@@ -110,6 +110,8 @@ enum Step {
         id: String,
         server: String,
         tool: String,
+        origin: Option<Value>,
+        wakeup_source: Option<String>,
         #[serde(default)]
         arguments: Value,
         #[serde(default)]
@@ -1152,6 +1154,8 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 id,
                 server,
                 tool,
+                origin,
+                wakeup_source,
                 arguments,
                 ask,
                 ask_as,
@@ -1192,6 +1196,12 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 });
                 let mut input = json!({"tool_name":raw_name,"tool_input":arguments,"tool_use_id":id,
                     "mcp_server":{"name":server,"source":"dynamic"}});
+                if let Some(origin) = origin {
+                    tool_msg["origin"] = origin.clone();
+                }
+                if let Some(source) = wakeup_source {
+                    tool_msg["wakeup_source"] = json!(source);
+                }
                 if let Some(agent) = task_id_scope {
                     tool_msg["agent_id"] = json!(agent);
                     input["agent_id"] = json!(agent);

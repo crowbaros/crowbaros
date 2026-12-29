@@ -881,3 +881,134 @@ fn a_held_antigravity_delegate_expires_when_its_turn_session_harness_or_caller_n
         );
     }
 }
+
+#[test]
+fn antigravity_a_helper_can_still_read_its_own_thread_by_id() {
+    let mut caller = Caller::start("1.6.3", "full-access");
+    let own = json!({"thread_id": caller.thread});
+    let implicit = caller.call("read_thread", None, &own);
+    assert_eq!(implicit["ok"], true, "{implicit}");
+    let explicit = caller.call("read_thread", Some("other-agent"), &own);
+    assert_eq!(explicit["ok"], true, "{explicit}");
+}
+
+#[test]
+fn antigravity_helpers_keep_local_reads_but_never_borrow_a_chosen_thread() {
+    for version in ["1.5.30", "1.6.3"] {
+        check_chosen_thread(version);
+    }
+}
+
+fn check_chosen_thread(version: &str) {
+    let mut caller = Caller::start(version, "full-access");
+    crate::common::search_target(&caller.lever);
+    let target = json!({"thread_id":"t-atlas"});
+    let request = caller.request("request_thread", Some(MAIN), &json!({"reason":"Check the draft"}));
+    write_frame(&mut caller.bridge, &request).unwrap();
+    let event = read_until(&mut caller.peer, |v| v["event"] == "request");
+    let allowed = call(
+        &mut handshake(&caller.lever.person),
+        json!({"op":"answer","thread":caller.thread,"request":event["request"],"answer":"once","responses":{"thread":"t-atlas"}}),
+    );
+    assert_eq!(allowed["reply"], "ok", "{allowed}");
+    assert_eq!(read_until(&mut caller.bridge, |v| v.get("ok").is_some())["ok"], true);
+    let read = caller.call("read_thread", Some(MAIN), &target);
+    assert_eq!(read["ok"], true, "{version} {read}");
+    assert!(
+        read["text"].as_str().unwrap().contains("north bank"),
+        "{version} {read}"
+    );
+    for agent in [None, Some(HELPER), Some("other-agent"), Some("unknown")] {
+        let read = caller.call("read_thread", agent, &target);
+        assert_eq!(read["ok"], false, "{agent:?}: {read}");
+        assert!(!read.to_string().contains("north bank"));
+    }
+    assert_eq!(caller.call("delegate_targets", None, &json!({}))["ok"], false);
+    let hidden = caller.call("read_thread", None, &target);
+    assert_eq!(hidden["ok"], false, "{version} {hidden}");
+    assert!(!hidden.to_string().contains("north bank"));
+    let db = rusqlite::Connection::open(caller.lever.database()).unwrap();
+    db.execute(
+        "UPDATE threads SET project_state='chosen',project_id='p-atlas' WHERE id=?1",
+        [&caller.thread],
+    )
+    .unwrap();
+    assert_eq!(caller.call("read_thread", Some("other-agent"), &target)["ok"], true);
+    assert_eq!(caller.call("read_thread", Some("unknown"), &target)["ok"], false);
+    let mut stale = caller.request("read_thread", Some("other-agent"), &target);
+    stale["session"] = json!("earlier");
+    assert_eq!(call(&mut caller.bridge, stale)["ok"], false);
+}
+
+#[test]
+fn antigravity_search_across_projects_requires_the_main_conversation_on_both_calls() {
+    for mode in ["full-access", "ask-first", "auto"] {
+        let mut caller = Caller::start("1.6.3", mode);
+        crate::common::search_target(&caller.lever);
+        let query = json!({"search":"ochre"});
+        let target = json!({"thread_id":"t-atlas"});
+        for agent in [None, Some(HELPER), Some("other-agent")] {
+            assert_eq!(caller.call("list_threads", agent, &query)["ok"], false);
+        }
+        let request = caller.request("list_threads", Some(MAIN), &query);
+        write_frame(&mut caller.bridge, &request).unwrap();
+        if mode != "full-access" {
+            crate::common::allow_search(&mut caller.peer, &mut handshake(&caller.lever.person), &caller.thread);
+        }
+        let result = read_until(&mut caller.bridge, |reply| reply.get("ok").is_some());
+        assert_eq!(result["ok"], true, "{result}");
+        let page: Value = serde_json::from_str(result["text"].as_str().unwrap()).unwrap();
+        assert_eq!(page["threads"][0]["thread_id"], "t-atlas");
+        for agent in [None, Some(HELPER), Some("other-agent")] {
+            let refusal = caller.call("read_thread", agent, &target);
+            assert_eq!(refusal["ok"], false, "{refusal}");
+            assert!(!refusal.to_string().contains("north bank"));
+        }
+        let result = caller.call("read_thread", Some(MAIN), &target);
+        assert_eq!(result["ok"], true, "{result}");
+        assert!(result["text"].as_str().unwrap().contains("north bank"));
+    }
+}
+
+#[test]
+fn an_older_antigravity_needs_caller_names_before_it_can_ask_for_a_thread() {
+    let mut caller = Caller::start("1.5.29", "full-access");
+    let answer = caller.call("request_thread", None, &json!({}));
+    assert_eq!(answer["ok"], false);
+    let text = answer["text"].as_str().unwrap();
+    assert!(
+        text.contains("does not say which agent") && text.contains("1.5.30"),
+        "{answer}"
+    );
+    assert!(!text.contains("reason"), "{answer}");
+}
+
+#[test]
+fn antigravity_explains_why_an_unnamed_caller_cannot_ask_for_private_history() {
+    for version in ["1.5.29", "1.6.3"] {
+        let mut caller = Caller::start(version, "full-access");
+        crate::common::search_target(&caller.lever);
+        if version == "1.6.3" {
+            assert_eq!(caller.call("delegate_targets", None, &json!({}))["ok"], false);
+        }
+        for (tool, args) in [
+            ("request_thread", json!({"reason":"Review the other discussion"})),
+            ("list_threads", json!({"search":"ochre"})),
+        ] {
+            let denied = caller.call(tool, None, &args);
+            assert_eq!(denied["ok"], false, "{denied}");
+            let text = denied["text"].as_str().unwrap();
+            assert!(
+                text.contains("does not say which agent") && text.contains("thread"),
+                "{denied}"
+            );
+            assert!(!text.contains("Atlas") && !text.contains("north bank"));
+        }
+        let read = caller.call("read_thread", None, &json!({"thread_id":"t-atlas"}));
+        assert_eq!(read["ok"], false, "{read}");
+        assert!(!read.to_string().contains("north bank"));
+        assert_eq!(caller.call("read_thread", None, &json!({}))["ok"], true);
+        let saved = resume(&mut caller.peer, &caller.thread);
+        assert_eq!(saved["turns"][0]["requests"], json!([]));
+    }
+}

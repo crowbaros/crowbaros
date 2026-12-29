@@ -16,6 +16,7 @@ pub enum DrawerCommand {
     Threads,
     Project,
     Stop,
+    Secret,
     Archive,
     Delete,
     Side,
@@ -24,7 +25,7 @@ pub enum DrawerCommand {
 
 impl DrawerCommand {
     /// Every command of the drawer's, in the order the list has them.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::Model,
         Self::Effort,
         Self::Mode,
@@ -37,6 +38,7 @@ impl DrawerCommand {
         Self::Threads,
         Self::Project,
         Self::Stop,
+        Self::Secret,
         Self::Archive,
         Self::Delete,
         Self::Side,
@@ -57,6 +59,7 @@ impl DrawerCommand {
             Self::Threads => "threads",
             Self::Project => "project",
             Self::Stop => "stop",
+            Self::Secret => "secret",
             Self::Archive => "archive",
             Self::Delete => "delete",
             Self::Side => "side",

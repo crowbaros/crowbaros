@@ -333,6 +333,10 @@ impl AgentController {
         self.composer.active_key(&self.state)
     }
 
+    pub(crate) fn staged_secrets(&self) -> Vec<StagedSecret> {
+        self.composer.secrets.current(&self.current_draft_key())
+    }
+
     pub(crate) fn spelling_scope(&mut self) -> crowbar_spelling::IgnoredWords {
         if let Some((turn, request, _)) = self.asks.structured_question(&self.state)
             && let Some(pending) = &mut self.asks.pending_question
@@ -413,7 +417,12 @@ impl AgentController {
         } else if self.state.no_harness() {
             not_ready("No harness is on", Some("Open the Agent’s surface for setup"))
         } else if self.state.new_thread_needs_setup() {
-            not_ready("Finish Model setup in Lever Settings to send", None)
+            not_ready(
+                self.state
+                    .setup_progress()
+                    .unwrap_or("Finish Model setup in Lever Settings to send"),
+                None,
+            )
         } else {
             let unusable = self.state.new_thread_instance_unusable()?;
             not_ready(&unusable.chip_label(), Some(DRAFT))
@@ -489,9 +498,12 @@ impl AgentController {
     }
 
     fn inserting_text(&self) -> bool {
-        self.composer
-            .current_intake(&self.state)
-            .any(|source| matches!(source, DraftIntake::PasteText | DraftIntake::Reference))
+        self.composer.current_intake(&self.state).any(|source| {
+            matches!(
+                source,
+                DraftIntake::PasteText | DraftIntake::Reference | DraftIntake::PrivatePaste | DraftIntake::SecretForm
+            )
+        })
     }
 
     fn input_question(&self) -> Option<(RequestLink, RequestQuestion)> {

@@ -265,6 +265,14 @@ from anywhere on the desktop.
   message text, within a project or across projects. Show the project,
   thread and matching excerpt. Open at that message with a way back to
   results. Distinguish no matches from work unavailable on another machine.
+  When the person asks the Agent to [search across projects](../../lever/README.md#search-across-projects),
+  include saved messages in threads without a project. Only the main
+  session of a turn the person started can search and read its matches.
+  Ask once for that turn, including in Auto. Full access proceeds directly.
+  Show the search, the harness and Model receiving the text and a link to
+  each thread read. Leave archived threads, attached Sides and tasks out.
+  Keep the person's option to choose a single thread. Neither path gives
+  control over a thread elsewhere.
 - **P39. Recognition.** Start with a folder icon or monogram. Allow an
   icon, image or accent. Use it consistently in the list, search, draft
   and launcher. Preserve theme contrast and always provide a text name.

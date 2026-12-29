@@ -103,6 +103,7 @@ pub(super) struct SendRequest {
     pub(super) shares: Vec<SendShare>,
     pub(super) images: Vec<SendImage>,
     pub(super) documents: Vec<SendDocument>,
+    pub(super) secrets: BTreeMap<String, SecretValue>,
     pub(super) delegate: Option<Box<SendDelegate>>,
     pub(super) resolved_delegate: Option<TurnDelegate>,
     pub(super) pre_saved_images: Vec<ImageAttachmentWire>,
@@ -116,6 +117,7 @@ impl SendRequest {
         catalog_folder: Option<crate::project::FolderFingerprint>,
     ) -> Result<Self, RequestOutcome> {
         let frame = to_wire(&ClientRequest::Send {
+            secrets: Default::default(),
             goal: None,
             conversation: None,
             draft_key: None,
@@ -148,6 +150,7 @@ impl SendRequest {
     /// or one a wait starts a turn with. It is checked as a client's is.
     pub(super) fn to_thread(thread: &str, text: &str) -> Result<Self, RequestOutcome> {
         let frame = to_wire(&ClientRequest::Send {
+            secrets: Default::default(),
             goal: None,
             conversation: None,
             draft_key: None,
@@ -214,6 +217,7 @@ impl SendRequest {
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
+            secrets: BTreeMap::new(),
             delegate: None,
             resolved_delegate: None,
             pre_saved_images,
@@ -249,6 +253,7 @@ impl From<SendRequest> for ClientRequest {
             shares: request.shares,
             images: request.images,
             documents: request.documents,
+            secrets: request.secrets,
             delegate: request.delegate,
         }
     }
@@ -291,6 +296,8 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::ResetInstance { .. }
         | ClientRequest::SetInstanceSecret { .. }
         | ClientRequest::RemoveInstanceSecret { .. }
+        | ClientRequest::ChangeMcpServers(_)
+        | ClientRequest::ImportMcpServers(_)
         | ClientRequest::AddProvider { .. }
         | ClientRequest::UpdateProvider { .. }
         | ClientRequest::RemoveProvider { .. }
@@ -410,6 +417,9 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::EndWait { .. }
         | ClientRequest::Notified { .. }
         | ClientRequest::TerminalText { .. }
+        | ClientRequest::McpServers
+        | ClientRequest::PreviewMcpServers
+        | ClientRequest::CheckMcpServer { .. }
         | ClientRequest::McpListTools { .. }
         | ClientRequest::McpCall { .. } => false,
     }
@@ -435,6 +445,8 @@ pub(super) fn unread_frame_writes_settings(op: &str) -> bool {
             | "reset-instance"
             | "set-instance-secret"
             | "remove-instance-secret"
+            | "change-mcp-servers"
+            | "import-mcp-servers"
             | "add-provider"
             | "update-provider"
             | "remove-provider"
@@ -797,6 +809,18 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             Ok(request @ ClientRequest::Fleet(_)) => request,
             _ => return refused("Check the machines, address and fleet action."),
         },
+        "mcp-servers" | "change-mcp-servers" | "check-mcp-server" | "preview-mcp-servers" | "import-mcp-servers" => {
+            match ClientRequest::deserialize(value) {
+                Ok(
+                    request @ (ClientRequest::McpServers
+                    | ClientRequest::PreviewMcpServers
+                    | ClientRequest::ImportMcpServers(_)
+                    | ClientRequest::ChangeMcpServers(_)
+                    | ClientRequest::CheckMcpServer { .. }),
+                ) => request,
+                _ => return refused("Check the MCP server name, command or address and variables."),
+            }
+        }
         "agent-home" => match serde_json::from_value::<ClientRequest>(value.clone()) {
             Ok(request @ ClientRequest::AgentHome(_)) => request,
             _ => return refused("Check the definition path, scope and action."),
@@ -1943,10 +1967,16 @@ fn send(value: &Value, conversation: Option<&str>) -> Decoded<SendRequest> {
     let retry = send_retry(value, continuing)?;
     let images = send_images(value)?;
     let documents = send_documents(value)?;
+    let secrets = send_secrets(value, &images, &documents)?;
     let delegate = send_delegate(value)?.map(Box::new);
     let text = match value.get("text").and_then(Value::as_str) {
         text if retry.is_some() => text.unwrap_or_default(),
-        Some(s) if !s.trim().is_empty() || (delegate.is_none() && (!images.is_empty() || !documents.is_empty())) => s,
+        Some(s)
+            if !s.trim().is_empty()
+                || (delegate.is_none() && (!images.is_empty() || !documents.is_empty() || !secrets.is_empty())) =>
+        {
+            s
+        }
         Some(_) if delegate.is_some() => {
             return refused("Write a message describing what to delegate.");
         }
@@ -2063,6 +2093,7 @@ fn send(value: &Value, conversation: Option<&str>) -> Decoded<SendRequest> {
         shares,
         images,
         documents,
+        secrets,
         delegate,
         resolved_delegate: None,
         pre_saved_images: Vec::new(),
@@ -2109,6 +2140,54 @@ fn send_delegate(value: &Value) -> Decoded<Option<SendDelegate>> {
         }
         _ => refused("Choose a delegation target with valid non-empty fields."),
     }
+}
+
+fn send_secrets(
+    value: &Value,
+    images: &[SendImage],
+    documents: &[SendDocument],
+) -> Decoded<BTreeMap<String, SecretValue>> {
+    let Some(raw) = value.get("secrets") else {
+        return Ok(BTreeMap::new());
+    };
+    let Some(fields) = raw
+        .as_object()
+        .filter(|fields| fields.len() <= crowbar_protocol::lever::MAX_SECRET_FIELDS)
+    else {
+        return refused("Attach up to eight named secrets.");
+    };
+    let text = value["text"].as_str().unwrap_or_default();
+    let mut secrets = BTreeMap::new();
+    for (name, field) in fields {
+        let Some(secret) = field
+            .as_str()
+            .filter(|s| !s.is_empty() && crowbar_protocol::lever::valid_secret_field(s))
+        else {
+            return refused("Each secret must be one line of up to 8192 bytes.");
+        };
+        if !crowbar_protocol::lever::valid_attached_secret_name(name)
+            || text.contains(secret)
+            || fields.keys().any(|key| key.contains(secret))
+            || images.iter().any(|image| {
+                image.label.as_ref().is_some_and(|label| label.contains(secret))
+                    || crate::attachments::sanitize_label(image.label.as_deref())
+                        .is_some_and(|label| label.contains(secret))
+            })
+            || documents.iter().any(|document| {
+                document.path.contains(secret)
+                    || document.name.as_ref().is_some_and(|name| name.contains(secret))
+                    || crate::attachments::sanitize_document_name(
+                        document.name.as_deref(),
+                        std::path::Path::new(&document.path),
+                    )
+                    .contains(secret)
+            })
+        {
+            return refused("Give each secret a public name and keep its value out of the message.");
+        }
+        secrets.insert(name.clone(), SecretValue::new(secret));
+    }
+    Ok(secrets)
 }
 
 fn send_documents(value: &Value) -> Decoded<Vec<SendDocument>> {
@@ -2289,7 +2368,41 @@ mod tests {
                 change,
             }))
         };
+        let server = crowbar_protocol::lever::SharedMcpServer {
+            id: "0123456789ab".into(),
+            revision: "a".repeat(32),
+            setup: crowbar_protocol::lever::McpSetup {
+                name: "books".into(),
+                target: crowbar_protocol::lever::McpTarget::Command {
+                    program: "books".into(),
+                    args: vec![],
+                },
+                variables: vec!["KEY".into()],
+                enabled: true,
+                excluded: vec!["example".into()],
+            },
+        };
         let mut requests = vec![
+            ClientRequest::McpServers,
+            ClientRequest::PreviewMcpServers,
+            ClientRequest::ImportMcpServers(crowbar_protocol::lever::McpSelection {
+                preview: "example".into(),
+                selected: vec![crowbar_protocol::lever::McpChoice {
+                    index: 0,
+                    name: "books".into(),
+                }],
+            }),
+            ClientRequest::CheckMcpServer {
+                server: Box::new(server.clone()),
+            },
+            ClientRequest::ChangeMcpServers(Box::new(crowbar_protocol::lever::McpChange::Save {
+                expected: None,
+                setup: server.setup.clone(),
+                values: [("KEY".into(), SecretValue::new("example"))].into(),
+            })),
+            ClientRequest::ChangeMcpServers(Box::new(crowbar_protocol::lever::McpChange::Remove {
+                expected: server,
+            })),
             ClientRequest::Status,
             ClientRequest::RemoteStatus,
             ClientRequest::Watch,
@@ -2464,6 +2577,7 @@ mod tests {
                 offset: 0,
             },
             ClientRequest::Send {
+                secrets: BTreeMap::from([("Example".into(), SecretValue::new("example-only"))]),
                 goal: None,
                 conversation: None,
                 draft_key: None,
@@ -2531,6 +2645,7 @@ mod tests {
             }),
             ClientRequest::ResolveDraft { key: "a".repeat(32) },
             ClientRequest::Send {
+                secrets: Default::default(),
                 goal: None,
                 conversation: None,
                 draft_key: Some("a".repeat(32)),
@@ -2780,6 +2895,7 @@ mod tests {
                 expected_revision: 6,
             }),
             ClientRequest::Send {
+                secrets: Default::default(),
                 goal: Some(Box::new(crowbar_protocol::lever::GoalWork {
                     goal: "g-map".into(),
                     expected_revision: 7,
@@ -3535,6 +3651,8 @@ mod tests {
             [
                 "add-instance",
                 "add-provider",
+                "change-mcp-servers",
+                "import-mcp-servers",
                 "remember-mode",
                 "remove-instance",
                 "remove-instance-secret",

@@ -6,6 +6,7 @@ impl Service {
         match self.mcp.confirmations.get(&peer) {
             Some(Confirmation::Removal(_)) => DecisionReason::RemoveCopies,
             Some(Confirmation::Secret(_)) => DecisionReason::PrivateInput,
+            Some(Confirmation::Search(_)) => DecisionReason::Request,
             Some(Confirmation::Thread(_)) => DecisionReason::ChooseThread,
             Some(Confirmation::Note(_)) => DecisionReason::KeepNote,
             Some(Confirmation::Image(_)) => DecisionReason::Image,

@@ -438,6 +438,7 @@ impl Destination {
     ) -> Result<Ended> {
         let options = &self.options;
         let request = ClientRequest::Send {
+            secrets: Default::default(),
             goal: self.goal.clone().map(Box::new),
             conversation: Some(self.id.clone()),
             request: None,

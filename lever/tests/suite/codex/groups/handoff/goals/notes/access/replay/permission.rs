@@ -180,3 +180,42 @@ fn goal_handoff_boundary_a_side_can_read_current_notes_and_its_parent_without_sh
         ENTRY
     );
 }
+
+#[test]
+fn search_across_projects_never_reveals_a_match_in_an_answer_based_on_another_projects_notes() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let mut project = Project::new(&dir.0, receiver(&other.0));
+    let (outside, folder) = appendix(&mut project, &dir.0);
+    let kept = call(
+        &mut project.peer,
+        json!({"op":"keep-note","project":outside,"draft":{"kind":"fact","text":ENTRY}}),
+    );
+    assert_eq!(kept["reply"], "note-kept", "{kept}");
+    let target = ordinary_thread(&mut project.peer, &outside, &folder);
+    move_parent(&mut project, &dir.0, &other.0);
+    let find = |words: &str| json!({"name":"list_threads","arguments":{"search":words}});
+    let turn = send_calls(
+        &other.0,
+        &mut project.peer,
+        &project.parent,
+        json!([
+            find(PART),
+            read(json!({"thread_id":target})),
+            find(QUESTION),
+            activity(&target, 2),
+            detail(&target, 2)
+        ]),
+    );
+    let result = tool_results(&mut project.peer, &project.parent, turn);
+    let replies = &result["replies"];
+    assert_eq!(replies[0]["threads"], json!([]), "{result}");
+    assert_eq!(replies[0]["has_more"], false);
+    assert!(replies[0].get("next_cursor").is_none());
+    assert!(replies[1]["error"].is_string());
+    assert_eq!(replies[2]["threads"][0]["thread_id"], target);
+    assert_eq!(replies[3]["turns"][0]["message"], QUESTION);
+    assert_eq!(replies[4]["turns"][0]["turn"], 2);
+    assert!(!result.to_string().contains(PART), "{result}");
+    assert_eq!(resume(&mut project.peer, &target)["turns"][1]["answer"], ENTRY);
+}

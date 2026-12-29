@@ -19,6 +19,9 @@ impl Composer {
         self.next_quote_id = archive.last_quote + 1;
         self.next_image_id = archive.last_image + 1;
         self.next_document_id = archive.last_document + 1;
+        self.secrets.last_id = archive.last_secret;
+        self.secrets.labels.clone_from(&archive.secrets);
+        self.secrets.clear(None);
         self.unsent_threads.clone_from(&archive.drafts);
         self.drafts.clone_from(&archive.followups);
         self.drafts.retain(|_, text| !text.is_empty());
@@ -160,7 +163,7 @@ impl Composer {
                 out.insert(key.clone());
             }
         }
-        for key in self.delegates.keys() {
+        for key in self.delegates.keys().chain(self.secrets.labels.keys()) {
             if !key.is_empty() && !key.starts_with(UNSENT_DRAFT_PREFIX) {
                 out.insert(key.clone());
             }
@@ -222,6 +225,7 @@ impl Composer {
                     && self.quotes.get(id) == last.quotes.get(id)
                     && self.attached_images.get(id) == last.images.get(id)
                     && self.attached_documents.get(id) == last.documents.get(id)
+                    && self.secrets.labels.get(id) == last.secrets.get(id)
                     && self.delegates.get(id) == last.delegates.get(id)
                     && self.goals.get(id) == last.goals.get(id)
                     && self.workspaces.get(id) == last.workspaces.get(id)
@@ -240,6 +244,7 @@ impl Composer {
             last_quote: self.next_quote_id - 1,
             last_image: self.next_image_id - 1,
             last_document: self.next_document_id - 1,
+            last_secret: self.secrets.last_id,
             ..DraftArchive::default()
         };
         for id in owners() {
@@ -253,6 +258,7 @@ impl Composer {
             copy_owner(id, &self.quotes, &mut drafts.quotes);
             copy_owner(id, &self.attached_images, &mut drafts.images);
             copy_owner(id, &self.attached_documents, &mut drafts.documents);
+            copy_owner(id, &self.secrets.labels, &mut drafts.secrets);
             copy_owner(id, &self.delegates, &mut drafts.delegates);
             copy_owner(id, &self.workspaces, &mut drafts.workspaces);
         }

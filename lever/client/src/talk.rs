@@ -141,6 +141,7 @@ fn build_send_request(
     message: &str,
 ) -> ClientRequest {
     ClientRequest::Send {
+        secrets: Default::default(),
         goal: None,
         conversation: None,
         request: None,
@@ -2040,6 +2041,7 @@ mod tests {
                 "continue",
             ),
             ClientRequest::Send {
+                secrets: Default::default(),
                 goal: None,
                 conversation: None,
                 request: None,
@@ -2081,6 +2083,7 @@ mod tests {
                 "start",
             ),
             ClientRequest::Send {
+                secrets: Default::default(),
                 goal: None,
                 conversation: None,
                 request: None,
@@ -2164,6 +2167,7 @@ mod tests {
         assert_eq!(
             handle.join().unwrap(),
             vec![ClientRequest::Send {
+                secrets: Default::default(),
                 goal: None,
                 conversation: None,
                 request: None,
@@ -2270,6 +2274,7 @@ mod tests {
         assert_eq!(
             handle.join().unwrap(),
             vec![ClientRequest::Send {
+                secrets: Default::default(),
                 goal: None,
                 conversation: None,
                 request: None,

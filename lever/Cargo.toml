@@ -35,17 +35,18 @@ image = { workspace = true, features = ["png", "jpeg", "webp"] }
 jiff = { workspace = true, features = ["serde"] }
 jpeg-encoder = "0.7"
 libc = { workspace = true }
-linux-raw-sys = { version = "0.12.1", features = ["landlock"] }
+linux-raw-sys = { version = "0.12.1", features = ["landlock", "netlink"] }
 png.workspace = true
 rusqlite = { version = "0.40", features = ["bundled", "functions"] }
 rustix = { workspace = true, features = ["event", "fs", "net", "param", "pipe", "process", "time"] }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }
 sha2 = { workspace = true }
-shlex = "2.0"
+shlex = { workspace = true }
 similar = "2.7"
 snow = { version = "0.10.3", default-features = false, features = ["use-curve25519", "use-chacha20poly1305", "use-getrandom", "use-sha2"] }
 tempfile = { workspace = true }
+toml = { workspace = true }
 unicase = { workspace = true }
 ureq = { workspace = true }
 # Accessibility bus for tree bridge (#530): async-io runs the bus thread, blocking-api matches Base.

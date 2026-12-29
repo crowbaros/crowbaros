@@ -25,6 +25,9 @@ depends on it. When Lever returns delegate results, the main session can
 start another group without a new message.
 
 Call the Crowbar tool `delegate_targets` in the parent thread.
+If a target says `checking-sign-in` or the `message` says Lever is checking
+sign-in, wait a moment and ask again once.
+
 If a reviewer's target has the status `catalog-unknown`, or the returned
 `message` says that Models haven't been read, call `list_harnesses` with that
 instance and ask again. If `targets` is still empty, give the person the returned `message` and stop.

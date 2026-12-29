@@ -232,7 +232,7 @@ impl Service {
         outcome.broadcasts.extend(self.send_held_prompts(log));
         self.tell_threads_above(&mut outcome.broadcasts, log);
         self.refresh_idle_timers();
-        outcome.broadcasts.extend(self.activity_changed());
+        outcome.broadcasts.extend(self.activity_changed(log));
         outcome
     }
 
@@ -268,6 +268,13 @@ impl Service {
             }
         }
 
+        if matches!(
+            op,
+            "mcp-servers" | "change-mcp-servers" | "check-mcp-server" | "preview-mcp-servers" | "import-mcp-servers"
+        ) && !matches!(self.peers.request_sender(), Some(RequestSender::Person))
+        {
+            return error_outcome(ErrorCode::Unauthorized, "Only the person can manage MCP servers.");
+        }
         if op == "instance-access" && self.request_from_thread() {
             return error_outcome(
                 ErrorCode::Unauthorized,
@@ -492,6 +499,11 @@ impl Service {
         {
             return error_outcome(ErrorCode::Unauthorized, super::catalog::PERSON_SWITCHES);
         }
+        if matches!(&request, ClientRequest::Send { secrets, .. } if !secrets.is_empty())
+            && !matches!(self.peers.request_sender(), Some(RequestSender::Person))
+        {
+            return error_outcome(ErrorCode::Unauthorized, "Only the person can attach a secret.");
+        }
         if from_thread && matches!(request, ClientRequest::Send { delegate: Some(_), .. }) {
             return error_outcome(
                 ErrorCode::Unauthorized,
@@ -679,6 +691,17 @@ impl Service {
             ClientRequest::SetTitleModel { titles } => self.handle_set_title_model(titles, log),
             ClientRequest::LinkedProject(request) => self.handle_linked_project(peer_id, *request),
             ClientRequest::Fleet(request) => self.handle_fleet(peer_id, *request),
+            ClientRequest::McpServers => self.manage_mcp(peer_id, super::instances::McpOperation::List),
+            ClientRequest::PreviewMcpServers => self.manage_mcp(peer_id, super::instances::McpOperation::Preview),
+            ClientRequest::ImportMcpServers(selection) => {
+                self.manage_mcp(peer_id, super::instances::McpOperation::Import(selection))
+            }
+            ClientRequest::CheckMcpServer { server } => {
+                self.manage_mcp(peer_id, super::instances::McpOperation::Check(server))
+            }
+            ClientRequest::ChangeMcpServers(change) => {
+                self.manage_mcp(peer_id, super::instances::McpOperation::Change(change))
+            }
             ClientRequest::AgentHome(request) => {
                 if !matches!(self.peers.request_sender(), Some(RequestSender::Person)) {
                     return error_outcome(
@@ -1065,6 +1088,11 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
     match op {
         op if capability_operation(op) => is_person,
         "agent-home"
+        | "mcp-servers"
+        | "preview-mcp-servers"
+        | "import-mcp-servers"
+        | "change-mcp-servers"
+        | "check-mcp-server"
         | "remote-status"
         | "fleet"
         | "delegate"

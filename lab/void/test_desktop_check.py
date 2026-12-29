@@ -172,7 +172,7 @@ class NotificationCardsReadTheirOwnLog(unittest.TestCase):
 
 class StudioSettingsNavigation(unittest.TestCase):
     pages = ['wallpapers', 'displays', 'windows', 'network', 'remote-access', 'sound', 'bluetooth',
-             'input', 'power', 'date-time', 'defaults', 'about', 'storage']
+             'input', 'power', 'date-time', 'defaults', 'mcp-servers', 'about', 'storage']
 
     def setUp(self):
         self.enterContext(patch.object(apps.time, 'sleep'))
@@ -194,7 +194,7 @@ class StudioSettingsNavigation(unittest.TestCase):
     def visits(self, theme):
         prefix = '05' if theme == 'light' else '06'
         steps = []
-        for suffix, page in zip(['', '0', '00', 'a', 'a0', *'bcde', 'e0', *'fgh'], self.pages, strict=True):
+        for suffix, page in zip(['', '0', '00', 'a', 'a0', *'bcde', 'e0', 'f', 'f0', 'g', 'h'], self.pages, strict=True):
             steps.extend(['ctrl+l', 'tab', 'ret', f'{prefix}{suffix}-settings-{page}-{theme}'])
             if theme == 'light' and page == 'sound':
                 steps.extend(['tab'] * 8 + ['left', 'tab', 'spc'])
@@ -247,6 +247,13 @@ class StudioSettingsNavigation(unittest.TestCase):
             apps.check_settings_page(self.session, 'remote-access', len(before))
             self.assertEqual(self.session.check.call_args.args[1], expected)
 
+    def test_the_shared_server_list_is_empty_on_a_fresh_desktop(self):
+        before = 'STUDIO event=mcp-servers-loaded count=0\n'
+        for value in ['count=0', 'count=1', 'unavailable']:
+            self.session.app_log.return_value = before + 'STUDIO event=mcp-servers-loaded ' + value
+            apps.check_settings_page(self.session, 'mcp-servers', len(before))
+            self.assertEqual(self.session.check.call_args.args[1], value == 'count=0')
+
     def test_launch_waits_for_a_fresh_theme_and_the_focused_settings_window(self):
         active = {'class': 'com.crowbaros.StudioSettings', 'address': 'settings'}
         self.session.app_log.return_value = 'STUDIO event=opened theme=nullkeel-dark reduced_motion=true\n'
@@ -273,8 +280,8 @@ class StudioSettingsNavigation(unittest.TestCase):
             'network-loaded ethernet=1 wifi=unavailable', 'remote-access-loaded enabled=false', 'sound-loaded sinks=1 sources=0',
             'sound-synced sinks=1 sources=0', 'sound-updated id=1 op=volume', 'sound-updated id=1 op=mute',
             'bluetooth-loaded state=unavailable devices=0', 'input-loaded live=true',
-            'power-loaded live=true', 'date-time-loaded zones=419', 'defaults-loaded count=6', 'system-loaded hostname=example',
-            'storage-loaded volumes=1',
+            'power-loaded live=true', 'date-time-loaded zones=419', 'defaults-loaded count=6', 'mcp-servers-loaded count=0',
+            'system-loaded hostname=example', 'storage-loaded volumes=1',
         ])
 
         def wait(name, probe):

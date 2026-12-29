@@ -507,6 +507,23 @@ pub(super) struct Brief<'a> {
     pub(super) focus_composer: bool,
 }
 
+pub(super) fn search_receipt(id: &str, title: &str, detail: &str, p: Palette) -> Stateful<Div> {
+    let text = format!("{title}. {detail}");
+    div()
+        .id(SharedString::from(format!("thread-search:{id}")))
+        .role(Role::Label)
+        .aria_label(text.clone())
+        .w_full()
+        .flex()
+        .items_start()
+        .gap(px(8.))
+        .text_size(p.interface.px(style::SMALL))
+        .line_height(p.interface.line(18.))
+        .text_color(rgb(p.muted))
+        .child(div().flex_none().pt(px(2.)).child(icon("search", p.muted, 14.)))
+        .child(div().flex_1().min_w_0().child(text))
+}
+
 pub(super) fn work_end(timeline: &[agent::TimelineItem<'_>]) -> usize {
     timeline
         .iter()
@@ -518,6 +535,7 @@ pub(super) fn work_end(timeline: &[agent::TimelineItem<'_>]) -> usize {
                     | agent::TimelineItem::InspectViewer(..)
                     | agent::TimelineItem::Recording(..)
                     | agent::TimelineItem::GeneratedImage(_)
+                    | agent::TimelineItem::ThreadSearch(..)
                     | agent::TimelineItem::WorkBurst { .. }
                     | agent::TimelineItem::Prompt { .. }
                     | agent::TimelineItem::Subagent(_)
@@ -1829,6 +1847,9 @@ impl AgentSurface {
             )
             .into_any_element(),
             agent::TimelineItem::Compaction(c) => compaction_row(&c.state, p).into_any_element(),
+            agent::TimelineItem::ThreadSearch(id, title, detail) => {
+                search_receipt(id, title, detail, p).into_any_element()
+            }
             agent::TimelineItem::InspectViewer(id, presentation) => self
                 .viewer_offer(id, presentation.clone(), scroll, p, window, cx)
                 .into_any_element(),

@@ -30,7 +30,7 @@ use extras::{Ability, Control, Extras, SettingsChange};
 use requests::Request;
 use serde::Deserialize;
 use serde_json::{Value, json};
-pub(crate) use setup::{HARNESS_SPEC, builtin_instance, configured_store, plausible_account_key};
+pub(crate) use setup::{HARNESS_SPEC, builtin_instance, configured_store, import_mcp, plausible_account_key};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::os::fd::RawFd;
 use std::path::Path;
@@ -771,6 +771,10 @@ fn input(context: Option<&str>, attachments: PromptAttachments<'_>, message: &st
 }
 
 impl Harness for Codex {
+    fn keeps_model_connection(&self) -> bool {
+        true
+    }
+
     fn pid(&self) -> Option<u32> {
         Some(self.process.pid())
     }

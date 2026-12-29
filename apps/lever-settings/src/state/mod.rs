@@ -1025,6 +1025,7 @@ pub(crate) fn state_label(status: &HarnessInstanceStatus) -> String {
         InstanceState::Off => "Off".into(),
         InstanceState::NotInstalled if status.config.enabled => "Install needed".into(),
         InstanceState::NotInstalled => "Off, not installed".into(),
+        InstanceState::CheckingSignIn => "Checking sign-in…".into(),
         InstanceState::NotSignedIn => "Not signed in".into(),
         InstanceState::SignedIn => match status.signed_in_as.as_deref() {
             Some(who) if !who.trim().is_empty() => format!("Signed in as {who}"),

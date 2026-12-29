@@ -482,7 +482,7 @@ fn following_a_staged_quotes_source_keeps_the_comment_being_written(cx: &mut Tes
     win.update(|w, cx| {
         view.update(cx, |v, cx| {
             v.edit_staged_quote(&quote, w, cx);
-            v.quotes.card.begin("Keep this".into(), cx);
+            v.quotes.card.begin("Keep this".into(), &v.model, cx);
         });
     });
     win.run_until_parked();
@@ -1689,7 +1689,7 @@ fn following_a_source_in_another_thread_waits_for_the_comments_paste(cx: &mut Te
         win.update(|w, cx| {
             view.update(cx, |v, cx| {
                 v.edit_staged_quote(&quote, w, cx);
-                v.quotes.card.begin("Keep".into(), cx);
+                v.quotes.card.begin("Keep".into(), &v.model, cx);
             });
         });
         win.update(gpui::Window::simulate_next_frame);

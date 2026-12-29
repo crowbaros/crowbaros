@@ -45,7 +45,7 @@ pub(super) fn trial_schema(seconds: u64) -> Value {
 }
 
 fn expected_revision(note: &str) -> Value {
-    json!({ "type": "integer", "minimum": 0, "maximum": u64::MAX, "description": format!("The revision from appearance get or the last change. Another saved revision is refused. {note}") })
+    json!({ "type": "integer", "minimum": 0, "maximum": u64::MAX, "description": format!("Must match appearance get or the last change. {note}") })
 }
 
 fn visual_properties() -> Value {
@@ -85,35 +85,35 @@ fn wallpaper_origin() -> Value {
 fn lock_layout() -> Value {
     json!({
         "type": "string", "enum": LockScreenLayout::ALL.map(LockScreenLayout::slug),
-        "description": "Centered stacks the clock and the sign-in controls. Left puts them at the left. Split puts the clock at the top left and the controls at the bottom right. Minimal is small, with a clock at the top and controls at the bottom."
+        "description": "Centered stacks the clock and controls. Left aligns both left. Split places them top left and bottom right. Minimal puts a small clock at top and controls at bottom."
     })
 }
 
 fn card_timeout() -> Value {
     json!({
         "type": "string", "enum": CardTimeout::ALL,
-        "description": "Start with the sign-in card hidden and hide it again after this much inactivity. The default is 30s. Choose never to keep the card visible."
+        "description": "Start hidden and hide again after inactivity (default 30s). Use never to stay visible."
     })
 }
 
 fn card_reveal() -> Value {
     json!({
         "type": "string", "enum": CardReveal::ALL,
-        "description": "Show the hidden card on a keypress, mouse movement or click, or both. Enter always brings it back. A key that reveals the card does not enter a password character or submit it."
+        "description": "Reveal by key, mouse movement or click. Enter always works. A revealing key never types or submits a password."
     })
 }
 
 fn clock_dim() -> Value {
     json!({
         "type": "integer", "minimum": 0, "maximum": ClockDim::MAX,
-        "description": "Dim the clock by this percentage independently of the wallpaper. Zero gives normal brightness."
+        "description": "Clock dimming in percent, separate from wallpaper. Zero is normal."
     })
 }
 
 fn hide_clock() -> Value {
     json!({
         "type": "boolean",
-        "description": "Hide the clock and date whenever the sign-in card is hidden. Off by default."
+        "description": "Hide clock and date with the card. Default off."
     })
 }
 
@@ -386,10 +386,10 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                     "visuals": {
                         "type":"object", "additionalProperties":false, "minProperties":1,
                         "properties":visual_properties(),
-                        "description":"Omit a setting to keep it. Use inherit on an override to follow the style or density."
+                        "description":"Omit unchanged settings. Use inherit to follow style or density."
                     },
                     "typography": super::typography::edits(),
-                    "text_size": super::typography::text_size("Body text size in pixels for every theme and display. Other text keeps its proportion to it. Display scale is separate."),
+                    "text_size": super::typography::text_size("Body text in pixels for all themes and displays. Other text scales with it. Display scale is separate."),
                     "icons": super::icons::edits(),
                     "cursor": super::cursor::edits(),
                     "reduced_motion": { "type": "boolean", "description": "Prefer less motion." },

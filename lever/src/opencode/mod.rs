@@ -10,6 +10,7 @@ mod permissions;
 mod probe;
 pub(crate) mod review;
 mod settings;
+pub(crate) use settings::import_mcp;
 #[cfg(test)]
 mod tests;
 

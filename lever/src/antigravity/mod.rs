@@ -3,6 +3,7 @@ mod questions;
 pub(crate) mod review;
 mod rules;
 mod settings;
+pub(crate) use settings::import_mcp;
 mod sign_in;
 mod tools;
 mod workers;
@@ -127,7 +128,7 @@ pub(crate) struct AntigravityDialect {
     server: Option<tools::LeverServer>,
 }
 
-pub(crate) const CALLERS_UNKNOWN: &str = "This Antigravity version does not say which agent made a call, so its threads cannot start or direct other work. Everything else in the thread keeps working.";
+pub(crate) const CALLERS_UNKNOWN: &str = "Antigravity does not say which agent made the call. Lever needs the main agent’s name to start or direct other work, search across projects or ask for another thread. Use Antigravity 1.5.30 or later with caller names.";
 
 /// The oldest CLI seen to tell the main agent's tool calls from a helper's.
 pub(crate) const NAMES_CALLERS: (u64, u64, u64) = (1, 5, 30);

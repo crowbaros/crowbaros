@@ -843,7 +843,11 @@ impl Service {
             let st = self.instance_status(inst);
             match st.state.for_work(inst.kind) {
                 InstanceState::Ready | InstanceState::SignedIn => return true,
-                InstanceState::NotSignedIn if self.instance_provider_models_seen(&inst.id) => return true,
+                InstanceState::CheckingSignIn | InstanceState::NotSignedIn
+                    if self.instance_provider_models_seen(&inst.id) =>
+                {
+                    return true;
+                }
                 _ => {}
             }
         }
@@ -1428,7 +1432,7 @@ impl Service {
         let changes = self.model_changes(thread_id, model);
         let saved = self.store.set_thread_model(thread_id, model, unix_now());
         if changes.is_some() && saved.is_ok() {
-            self.retire_secret_files(thread_id);
+            self.change_secret_target(thread_id);
         }
         (changes, saved)
     }
@@ -1949,7 +1953,7 @@ impl Service {
     }
 }
 
-pub(super) struct TargetTransition<'a> {
+pub(super) struct TargetTransition<'a, 's> {
     pub(super) thread_id: &'a str,
     pub(super) meta: &'a ThreadMeta,
     pub(super) instance_id: &'a str,
@@ -1957,11 +1961,13 @@ pub(super) struct TargetTransition<'a> {
     pub(super) model: Option<&'a str>,
     pub(super) requested_mode: Option<&'a str>,
     pub(super) expected_mode: Option<&'a str>,
+    pub(super) private: Option<&'s super::decode::SendRequest>,
     pub(super) requested_effort: Option<&'a str>,
     pub(super) known_modes: Option<&'a [String]>,
 }
 
-pub(super) struct TargetTransitionOutcome {
+pub(super) struct TargetTransitionOutcome<'s> {
+    pub(super) message: Option<super::secrets::PrivateMessage<'s>>,
     pub(super) meta: ThreadMeta,
     pub(super) mode_changed: bool,
     pub(super) effective_mode: String,
@@ -2012,11 +2018,11 @@ impl Service {
         Ok(goals)
     }
 
-    pub(super) fn apply_target_instance_transition(
+    pub(super) fn apply_target_instance_transition<'s>(
         &mut self,
-        req: TargetTransition<'_>,
+        req: TargetTransition<'_, 's>,
         log: &mut Log,
-    ) -> Result<Option<TargetTransitionOutcome>, RequestOutcome> {
+    ) -> Result<Option<TargetTransitionOutcome<'s>>, RequestOutcome> {
         let TargetTransition {
             thread_id,
             meta,
@@ -2025,6 +2031,7 @@ impl Service {
             model,
             requested_mode,
             expected_mode,
+            private,
             requested_effort,
             known_modes,
         } = req;
@@ -2035,14 +2042,16 @@ impl Service {
                 "Stop the Claude Code jobs in this thread or wait for them to finish before changing harnesses.",
             ));
         }
-        let check_access = |mode: &str| {
+        let prepare = |mode: &str| {
             if expected_mode.is_some_and(|shown| shown != mode) {
                 return Err(error_outcome(
                     ErrorCode::InvalidMode,
                     "Choose access for this harness before sending.",
                 ));
             }
-            Ok(())
+            private
+                .map(|request| self.prepare_private_message(thread_id, mode, request))
+                .transpose()
         };
         let session_inst = meta.session_instance.as_deref();
         let changed_access_family = current_target_id != instance_id
@@ -2051,7 +2060,7 @@ impl Service {
         if let Some(pending) = &meta.pending_move
             && session_inst == Some(instance_id)
         {
-            check_access(requested_mode.or(pending.mode.as_deref()).unwrap_or(&meta.mode))?;
+            let message = prepare(requested_mode.or(pending.mode.as_deref()).unwrap_or(&meta.mode))?;
             let cand_effort = requested_effort.or(pending.effort.as_deref());
             let reconciled_effort = self.reconcile_effort_for_target(thread_id, instance_id, model, cand_effort, log);
             let restored_mode = match self.record().cancel_pending_move(
@@ -2090,6 +2099,7 @@ impl Service {
                 },
             );
             return Ok(Some(TargetTransitionOutcome {
+                message,
                 meta: updated_meta,
                 mode_changed,
                 effective_mode: restored_mode,
@@ -2115,7 +2125,7 @@ impl Service {
                 None if changed_access_family && !factory::is_auto(base_mode) => (CHOOSE_ACCESS.into(), true),
                 None => self.reconcile_mode_for_target(base_mode, instance_id, known_modes),
             };
-            check_access(&new_mode)?;
+            let message = prepare(&new_mode)?;
             let base_effort = if let Some(eff) = requested_effort {
                 Some(eff)
             } else if current_target_id == instance_id {
@@ -2184,6 +2194,7 @@ impl Service {
                 },
             );
             return Ok(Some(TargetTransitionOutcome {
+                message,
                 meta: updated_meta,
                 mode_changed,
                 effective_mode: new_mode,
@@ -2199,7 +2210,7 @@ impl Service {
                 None if changed_access_family && !factory::is_auto(&meta.mode) => (CHOOSE_ACCESS.into(), true),
                 None => self.reconcile_mode_for_target(&meta.mode, instance_id, known_modes),
             };
-            check_access(&new_mode)?;
+            let message = prepare(&new_mode)?;
             let reconciled_effort = self.reconcile_effort_for_target(
                 thread_id,
                 instance_id,
@@ -2241,6 +2252,7 @@ impl Service {
                 },
             );
             return Ok(Some(TargetTransitionOutcome {
+                message,
                 meta: updated_meta,
                 mode_changed,
                 effective_mode: new_mode,
@@ -2294,6 +2306,7 @@ impl Service {
                 model: Some(model),
                 requested_mode: None,
                 expected_mode: None,
+                private: None,
                 requested_effort: None,
                 known_modes: Some(&catalog.modes),
             },

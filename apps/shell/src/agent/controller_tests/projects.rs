@@ -1997,6 +1997,7 @@ fn a_kept_auto_pick_uses_the_new_harness_mode_even_with_full_access_saved() {
                 status: StatusInfo {
                     harnesses: vec!["Coding".into(), "Writing".into()],
                     harness_ids: vec!["coding".into(), "writing".into()],
+                    pending_sign_in: Vec::new(),
                     default_mode: Some("full-access".into()),
                     new_thread: NewThreadStart {
                         instance: Some("writing".into()),
@@ -2053,6 +2054,7 @@ fn an_offer_before_the_instance_snapshot_cannot_send_with_the_wrong_default() {
     ctrl.handle_event(AgentEvent::Status(StatusInfo {
         harnesses: vec!["Work".into(), "Personal".into()],
         harness_ids: vec!["work".into(), "personal".into()],
+        pending_sign_in: Vec::new(),
         default_mode: Some("full-access".into()),
         new_thread: settings.clone(),
         ..status(true, true)
@@ -2113,6 +2115,7 @@ fn the_project_ceiling_waits_for_the_harness_even_when_the_offer_arrives_first()
         ctrl.handle_event(AgentEvent::Status(StatusInfo {
             harnesses: vec!["Work".into()],
             harness_ids: vec!["work".into()],
+            pending_sign_in: Vec::new(),
             default_mode: Some("full-access".into()),
             new_thread: settings.clone(),
             ..status(true, true)
@@ -2204,6 +2207,7 @@ fn an_early_offer_never_uses_codex_home_access_in_place_of_the_project_file() {
         let updated = ctrl.handle_event(AgentEvent::Status(StatusInfo {
             harnesses: vec!["Work".into()],
             harness_ids: vec!["work".into()],
+            pending_sign_in: Vec::new(),
             default_mode: Some(home.into()),
             new_thread: settings.clone(),
             ..status(true, true)

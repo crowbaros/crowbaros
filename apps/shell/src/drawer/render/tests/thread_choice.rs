@@ -397,6 +397,129 @@ fn the_record_names_the_thread_links_to_it_and_takes_it_back_only_while_the_turn
 }
 
 #[gpui::test]
+fn the_search_question_names_the_recipient_and_offers_only_this_turn_or_decline(cx: &mut TestAppContext) {
+    let (view, win) = card(cx, None);
+    let detail = "The Agent can search all projects and threads without one, then read matching threads this turn. Excerpts and messages go to this thread’s harness (Codex) and Model (small).\nSearch for “ochre”";
+    let ask = json!({"request":"find","kind":"list_threads","title":"Search across projects?",
+        "state":"waiting","detail":detail,"answers":[
+            {"answer":"once","name":"Allow this turn"},{"answer":"no","name":"Decline"}]});
+    show(&view, win, &ask, "working");
+    assert!(has(win, Role::Button, "Collapse Search across projects?"));
+    assert!(has(win, Role::Label, detail));
+    assert!(has(win, Role::Button, "Allow this turn"));
+    assert!(has(win, Role::Button, "Decline"));
+    assert_eq!(control_bounds(&view, win, "answer:find:always"), None);
+    win.simulate_keystrokes("alt-1");
+    frame(win);
+    assert_eq!(sending(&view, win).as_deref(), Some("once"));
+}
+
+#[gpui::test]
+fn a_settled_search_approval_is_labeled_search(cx: &mut TestAppContext) {
+    let (view, win) = card(cx, None);
+    for (state, answer) in [("answered", "once"), ("withdrawn", "timed_out")] {
+        let ask = json!({"request":"find","kind":"list_threads","title":"Search across projects?",
+            "state":state,"answer":answer,"answers":[
+                {"answer":"once","name":"Allow this turn"},{"answer":"no","name":"Decline"}]});
+        show(&view, win, &ask, "done");
+        assert!(has(win, Role::Label, "Request · Search"));
+    }
+}
+
+#[gpui::test]
+fn a_list_without_detail_cannot_hide_the_search_that_follows_it(cx: &mut TestAppContext) {
+    let (view, win) = card(cx, None);
+    deliver(
+        &view,
+        win,
+        json!({"reply":"resumed","thread":"parent","turns":[
+            {"turn":1,"state":"done","message":"Search","answer":"Done.","acts":[
+                {"act":"list","kind":"list_threads","title":"Listed threads","state":"done"},
+                {"act":"found","kind":"list_threads","title":"Searched messages across projects","state":"done",
+                    "detail":"Excerpts go to the current harness and Model."}]}]}),
+    );
+    frame(win);
+    assert!(has(
+        win,
+        Role::Label,
+        "Searched messages across projects. Excerpts go to the current harness and Model."
+    ));
+}
+
+#[gpui::test]
+fn search_discloses_the_recipient_even_when_work_is_folded(cx: &mut TestAppContext) {
+    let (view, win) = card(cx, None);
+    let title = "Searched messages across projects";
+    let detail = "Excerpts and messages go to this thread’s harness (Codex) and Model (small).";
+    let search = json!({"act":"found","kind":"list_threads","title":title,"state":"done","detail":detail});
+    let other = json!({"act":"other","kind":"read","title":"Read the draft","state":"done"});
+    let mut next = search.clone();
+    next["act"] = json!("found-again");
+    for (acts, count) in [
+        (json!([search]), 1),
+        (json!([other, search]), 1),
+        (json!([search, next]), 2),
+        (json!([search, other, next]), 2),
+    ] {
+        deliver(
+            &view,
+            win,
+            json!({"reply":"resumed","thread":"parent","turns":[
+            {"turn":1,"state":"done","message":"Find it","answer":"The north bank.","acts":acts}]}),
+        );
+        frame(win);
+        for expanded in [false, true] {
+            if expanded {
+                view.update_in(win, |v, w, cx| {
+                    v.action(ThreadAction::WorkBurst("burst:other".into()), w, cx);
+                });
+                frame(win);
+            }
+            let label = format!("{title}. {detail}");
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            let receipts = tree
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.role() == Role::Label && node.label() == Some(&label))
+                .count();
+            assert_eq!(receipts, count, "{acts}");
+            assert!(
+                !tree.nodes.iter().any(|(_, node)| {
+                    let name = node.label().unwrap_or_default();
+                    node.role() == Role::Button && name.to_lowercase().contains("searched")
+                        || name == title
+                        || name == detail
+                }),
+                "{acts}"
+            );
+            if !acts.as_array().unwrap().iter().any(|act| act["act"] == "other") {
+                break;
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn the_search_record_opens_the_thread_that_was_read(cx: &mut TestAppContext) {
+    let (view, win) = card(cx, None);
+    let mut read = json!({"request":"read","kind":"read_thread","title":"Read a thread found by search",
+        "state":"answered","choice":{"chosen":{"thread_id":"draft","title":"First draft","project":"Book"},"readable":true}});
+    show(&view, win, &read, "working");
+    assert!(has(win, Role::Link, "Read · First draft"));
+    assert!(has(win, Role::Group, "First draft · Book · Readable this turn"));
+    click_drawer_control(&view, win, "take-back:read");
+    assert_eq!(sending(&view, win).as_deref(), Some("take-back"));
+    read["choice"].as_object_mut().unwrap().remove("readable");
+    show(&view, win, &read, "done");
+    assert!(has(win, Role::Group, "First draft · Book"));
+    assert_eq!(control_bounds(&view, win, "take-back:read"), None);
+    click_drawer_control(&view, win, "read-thread:read");
+    view.read_with(win, |v, cx| {
+        assert_eq!(v.model.read(cx).agent.state().thread(), Some("draft"));
+    });
+}
+
+#[gpui::test]
 fn a_request_without_a_thread_says_how_it_ended(cx: &mut TestAppContext) {
     let (view, win) = card(cx, None);
     for (state, answer, receipt) in [

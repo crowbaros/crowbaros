@@ -200,6 +200,163 @@ On Base:
   processes have ended; archiving keeps it. Without the option, Lever removes
   nothing there.
 
+### Shared MCP servers
+
+In [Studio Settings → MCP Servers](../apps/studio-settings/README.md#mcp-servers),
+add a command or a Streamable HTTP address once. Every enabled server
+goes to each instance unless the person leaves it out. A running harness
+keeps the list it started with. Checks, discovery, temporary sessions
+and delegates limited to reading get none of it. A harness can still
+load its own servers. Lever does not change its files.
+
+The person socket accepts `mcp-servers`, `check-mcp-server` and
+`change-mcp-servers`. The [wire types](../libs/crowbar-protocol/src/lever/mcp_servers.rs)
+carry public setup and the state of each server's keyring entry.
+An edit, removal or check names the saved entry it expects. A check
+starts the program or connects to the endpoint, sends `initialize`,
+`notifications/initialized` and `tools/list`, following up to 64 pages
+within ten seconds. It calls no tool. It reports a count or a diagnostic
+without server output.
+
+The program, arguments, address and variable names are public. Put
+credentials only in the separate value fields. Both Save and Import
+refuse recognizable credential options, including password assignments
+in connection strings. Lever cannot identify an arbitrary positional
+argument as a credential.
+
+Lever sends the harness a command to run `crowbar-lever mcp-server` and
+the public setup. That process reads the keyring. For a command it
+starts the program directly with a small environment and the saved
+variables. For HTTP it sends the saved headers to that endpoint,
+follows no redirects and accepts JSON or event streams. A remote
+endpoint requires HTTPS. A local loopback endpoint can use HTTP.
+
+Check and live sessions apply the same rules to server replies. Lever
+discards standard error and masks saved values in prose. A recognized
+setting such as `LOG_LEVEL=INFO` matches a whole word. It can still
+appear in a tool name, a schema choice or a structured result. Lever
+preserves those choices in JSON text. It checks the original text and
+decoded strings for private values. It replaces only affected strings,
+including field names, leaving other tokens, number formats and spacing
+intact. Masking a field name leaves the same rules in place for its
+children. In JSON carried inside a text result, Lever preserves an
+unpaired UTF-16 escape in an untouched string. A malformed MCP
+message itself still fails. Lever checks replacements again after
+escaping them. A private value can match the encoded text even when
+it spans an escape and the following word. Lever refuses the result
+if it cannot mask that match, if a private value crosses JSON fields
+or if masking would change a number or boolean.
+
+Lever treats unknown values, paths and HTTP headers as private. It
+masks a folder even inside a longer file path. In text, values shorter
+than four bytes match as whole words. A tool name can include a
+toolset from `X-MCP-Toolsets`, as in `list_pull_requests`. A user
+label that the variable name itself supplies, as in
+`POSTGRES_USER=postgres`, can appear in `postgres_query`, the shared
+name, the server's own name and a recognized package name such as
+`postgres-mcp` in an `npx` command. Lever requires a complete name
+component and still hides those values in returned data.
+
+Lever recognizes boolean switches and short numeric limits by their
+option names and values. A setting such as `MAX_RESULTS=10` or
+`X-MCP-Readonly` set to `true` can match a JSON number, boolean or
+field name, a schema choice or bytes in an image. Credentials and
+unknown values keep the stricter check. Lever checks base64 text and
+the decoded bytes for these values. It forwards binary content intact
+or refuses the result. Even a short private value can match by chance.
+
+Lever drops a private schema default. A private value in a required
+identifier, choice or resource address can make a reply unsafe to
+forward. Lever reports an error for that call and keeps the command
+running. It also refuses a result if masking two distinct fields in
+one object would give them the same name. An unsafe question gets an
+error back to the server. Reserve standard output for MCP. Malformed
+output stops the command and reports the failure to waiting callers.
+
+Over HTTP, Lever accepts JSON or server-sent events. It answers pings
+while a request is pending. It forwards questions about roots, sampling
+or elicitation only when the harness advertises the corresponding
+capability. Check advertises none of these. Each forwarded question gets
+a unique ID. Lever accepts one answer while the request and its session
+are still active, and restores the server's original ID. Up to 32
+questions can wait at once. A cancellation can reach the server during
+a call. If an existing session expires, Lever reports the
+failure and reconnects for the next request. It never replays that call.
+Check what happened before deciding whether to try again.
+
+Only use servers you trust. A server can use a value outside Lever or
+encode it in a form Lever cannot recognize. Keep credentials out of
+arguments and URL paths. Lever refuses recognizable credentials there,
+including common password, token and key flags such as
+`--dbpass`, `--password-hash` and `--sessionKeyData`. It cannot tell every
+unlabelled credential from an ordinary argument. It also refuses to copy
+a saved value into public settings unless the use is clear, such as
+`MCP_TRANSPORT=stdio` with `--transport=stdio`, a matching log level
+or port, or a digit in a package version that matches a debug switch.
+Use a different public name or address if it would repeat a private value.
+
+**Names and permissions.** The harness keeps its own `books`. The shared
+copy uses a name like `lever_books_f1e2d3c4b5a6`, shown in Studio Settings,
+so both can run. Lever uses the first 20 characters of the shared name
+and the server's ID. That name stays the same across threads and edits
+to the destination. Check the displayed name again after renaming or
+recreating a server. Use the entire displayed name in each harness.
+See the [calls through four harnesses](../docs/development/lever-shared-mcp-calls-2026-12-29.md).
+Shared tools get the harness's ordinary MCP permissions. OpenCode gets
+direct tools in its launch configuration. None inherit the Crowbar
+bridge's rules for guarded tools.
+
+Antigravity CLI uses the `permissions` lists in
+`antigravity-cli/settings.json` under the instance's Gemini directory.
+The desktop app's shared and project entries did not block the CLI in
+the [permission checks](../docs/development/lever-shared-mcp-calls-2026-12-29.md#antigravity-permissions).
+Use `mcp(lever_books_f1e2d3c4b5a6/shared_book)` with the actual registered
+name, `mcp(lever_books_f1e2d3c4b5a6/*)` for its tools or `mcp(*)` for all
+servers. `mcp(books/shared_book)` names the original. A wildcard for part
+of a server name does not match. A CLI denial stops the call. When the
+CLI asks, the thread's mode applies, including Full access answering
+a one-time request. The
+[per-thread name and extra rule checks](../docs/development/antigravity-full-access-2026-12-23.md)
+for the Crowbar bridge apply only to that bridge.
+
+### Import from a harness
+
+**Import** in Studio Settings sends `preview-mcp-servers` on the person
+socket. Each instance looks in its own configuration. The preview
+identifies the harness, instance and source. It shows the program and
+can identify a package and version for `npx`, `bunx` or `uvx`, a Docker
+image, a Node or Python script name, or an HTTP address with simple
+path components. It shows some option names and hides their values,
+script directories and opaque path components. Unknown option names
+also stay hidden. Entries that still look alike get an entry number.
+Set up Docker commands that supply environment variables manually.
+Check the original before sharing. No server
+runs as part of import. Adding a server by hand, refreshing the list and
+starting a thread never request an import.
+
+| Harness | Where to find the original in that instance | How to stop the original starting |
+| --- | --- | --- |
+| Claude Code | `mcpServers` in `.claude.json` or the older `.config.json` in the Claude configuration folder | Remove the user entry with `claude mcp remove --scope user NAME` for that instance. |
+| Codex | `[mcp_servers.NAME]` in `config.toml` in the Codex home | Set `enabled = false` in that table. |
+| OpenCode | `mcp` in `opencode.json`, `opencode.jsonc`, the file named by `OPENCODE_CONFIG` or the inline `OPENCODE_CONFIG_CONTENT` | Set `"enabled": false` on the original entry. |
+| Antigravity | `mcpServers` in `config/mcp_config.json` under the Gemini directory | Run `agy mcp disable NAME` for that instance. |
+
+Import supports direct commands with literal environment variables
+and Streamable HTTP addresses with literal headers. It keeps the on
+or off switch and puts every value in the keyring. Keep project-only
+entries, sign-ins and tool restrictions in the harness. Lever skips
+unsupported options, file and variable references, and symbolic links.
+It reads up to 2 MiB per file, 8 MiB in all and 256 entries. Matching
+ignores case in HTTP header names. Command variables are case-sensitive.
+If a saved server needs the keyring to compare its values, unlocking
+it does not invalidate a selection of unrelated entries.
+
+**Import selected** sends `import-mcp-servers` with the preview ID and
+the entries and shared names the person chose. Lever confirms the
+preview still matches before saving. Import leaves every original in
+place. Check the shared copy before disabling the original to recover
+its memory. Existing threads can keep both until they next start.
+
 ### Harness instances and settings file
 
 Lever reads its harness instances and new-thread start settings from
@@ -279,12 +436,12 @@ Harness instances are never passed on Lever's command line.
     or disabled auto-compaction in Claude prevents an automatic request.
     Lever checks for pending work and a matching thread, session, Model and
     turn before sending `/compact` alone. It never starts a harness to do
-    this. If the thread is busy when the timer expires, Lever skips that
-    attempt. Stop cancels a pending request or stops one in progress. A new
-    message during compaction waits for it to finish. Before scheduling
-    another compaction on that session, Lever waits for a usage report
-    below the threshold. Lever records the attempt with the session in
-    SQLite so this hold survives a restart.
+    this. If the thread is busy or Lever can tell that its idle connection
+    is lost, it skips that attempt. Stop cancels a pending request or
+    stops one in progress. A new message during compaction waits for it
+    to finish. Before scheduling another compaction on that session,
+    Lever waits for a usage report below the threshold. Lever records
+    the attempt with the session in SQLite so this hold survives a restart.
 - **Antigravity.** Select Antigravity in Lever Settings. If you already have
   `agy`, set the program path if needed and switch the instance on. Otherwise
   choose **Install** and confirm the download. The
@@ -530,8 +687,13 @@ Harness instances are never passed on Lever's command line.
   file is unreadable or invalid, Lever keeps its last good settings in place
   and reports why in `settings_error` on `status` and `instances`.
 - **Instance states.** Lever probes instances at startup, after file changes,
-  and on `check-instances`, reporting `off`, `not-installed`, `not-signed-in`,
-  `signed-in`, `ready` (for generic ACP commands, and Antigravity while its
+  and on `check-instances`. When Lever has no local sign-in for Codex
+  or Claude Code, `status` and updates to subscribers say
+  `checking-sign-in` during the first account check. This can also
+  happen after unlocking the keyring. A routine refresh keeps the last
+  answer until the new one arrives. The settled states are `off`,
+  `not-installed`, `not-signed-in`, `signed-in`, `ready` (for generic ACP
+  commands, and Antigravity while its
   sign-in is not known), `locked`, or `unsupported-version` (with the
   observed version). It probes the instances side by side and sends each
   result to subscribers as it arrives, so a slow one does not put off the
@@ -555,8 +717,9 @@ Harness instances are never passed on Lever's command line.
   with `locked`. Lever watches the session bus for `org.freedesktop.secrets`
   ownership and collection lock changes (and Fulcrum desktop unlocks) so a
   locked instance recovers automatically at unlock without restarting Lever.
-  At that unlock Lever also asks Antigravity for its sign-in, which it had
-  left alone while the keyring was locked.
+  Lever then asks Antigravity for its sign-in. It also checks Codex
+  and Claude Code instances whose private variables became available
+  when it still has no sign-in for them.
   Removing a sensitive variable, removing an instance, or resetting a built-in
   instance removes its values from the keyring.
 - **Per-thread instance, moves, and refusals.** Each thread records its target
@@ -653,6 +816,35 @@ change. Lever stops it after `--idle-timeout-ms` (default `120000`,
 Changing the view leaves the clock
 where it was. On the next message Lever starts a fresh harness if needed
 and picks the session up again via `session/load`.
+
+Claude Code and Codex can keep TCP connections open between turns.
+Before sending the next message, including another assignment to the
+same ordinary child, Lever asks Linux about each remote connection the
+harness held while idle. It restarts the harness only when every
+established connection has lost its route out or its local address for
+replies, and each peer has a replacement route from a different address.
+For a display or window Share, Lever checks whether the harness is
+idle again after the capture finishes. Time spent waiting for a late
+report still counts during the capture. New work restarts that wait
+when it ends. Lever verifies the live endpoints
+before stopping the harness. It keeps the harness if any connection
+survives, a new one appears, work is still underway or the evidence
+is incomplete. It never resends a message for a network change.
+
+Lever checks up to eight established remote connections and 256 file
+descriptors. Reading both TCP tables together gets one second in the
+background and 15 ms at each check before a send. Lever checks the
+clock between rows and rejects tables larger than 256 KiB. If the IPv6
+table is missing, Lever checks IPv4 alone only when Linux confirms
+`ipv6.disable=1`.
+
+A VPN or split route can leave the old address and route usable as far
+as Linux can tell while dropping packets elsewhere. Lever cannot detect
+that loss. The harness may still wait for the connection to time out.
+See the [first measurements](../docs/development/lever-network-changes-2026-12-29.md),
+the [follow-up with multiple peers and split routes](../docs/development/lever-idle-connections-2026-12-29.md)
+at `870ba44cfc` and `bc4f884cc7` (15 ms per scan, including in the background)
+and [how to repeat the check](../lab/void/README.md#time-a-message-after-a-network-change).
 
 On the surface socket, `{"op":"drawer-thread","thread":"t-..."}` tells Lever
 which thread the drawer shows. It replies `{"reply":"ok"}`. Send `null` for
@@ -2095,12 +2287,14 @@ ACP today:
 - **Reading and waiting for a thread.**
   `list_threads` lists this thread and other available threads in the
   [same project](#who-can-read-a-thread). `read_thread` reads this thread
-  by default. Give a `thread_id` to read another available thread or one
-  the person chose through `request_thread`. Use
+  by default. Give a `thread_id` to read another available thread, a
+  [search match](#search-across-projects) or one the person chose through
+  `request_thread`. Use
   `messages` or `activity` with `before_turn`, `after_turn` and `limit` for
   pages, or `text_offset` and `max_chars` for part of a turn. Both tools
-  read Lever's saved record, cap replies at 64 KiB and are allowed by
-  default in Ask first (`crowbar_read_thread`, `crowbar_list_threads`).
+  read Lever's saved record and cap replies at 64 KiB. Ask first allows
+  ordinary reads and lists. Adding `search` to `list_threads` asks once
+  for the turn, including reads of the matches.
 
   `request_thread(reason, search?)` asks the person to
   [choose one of their threads](#a-thread-the-person-chooses) when the one
@@ -2184,6 +2378,10 @@ ACP today:
     restart it watches the same process and not one given its ID since. A
     process that ended while Lever was not running comes when Lever starts,
     with its status unknown. A wait on a process is for once.
+    The [GitHub guide](../base/desktop/skills/crowbaros/github.md#watch-a-pull-request)
+    uses this to watch a pull request. See [how each thread woke once](../docs/development/lever-github-waits-2026-12-29.md)
+    in Codex, Claude Code, OpenCode and Antigravity, and
+    [which changes wake it](../docs/development/lever-github-waits-follow-up-2026-12-29.md).
   - `service_started` or `service_failed`, optionally with a `service`;
     `notification_arrived`, optionally with an `app`; and `file_changed`,
     optionally with a `path` in the thread's project folder. Each is matched
@@ -2762,6 +2960,15 @@ can omit every Crowbar action from the initial catalog. The
 [installed CLI checks](../docs/development/lever-action-discovery-2026-12-15.md)
 show which names and schema fields reached a scripted provider.
 
+The [request measurements](../docs/development/lever-tool-size-2026-12-29.md)
+separate the desktop actions from Lever's own tools for each harness.
+The `tool_budget` tests limit the compact MCP arrays to 96 KiB for
+desktop actions and 64 KiB for Lever's own tools, with 8 KiB per entry.
+To see the sizes and the five largest entries in each, run
+`cargo test --locked -p crowbar-actions -p crowbar-lever --lib tool_budget -- --show-output`.
+Shorten descriptions first. Keep the argument rules and the information
+the Agent needs to choose an action.
+
 Lever resolves `allow`, `ask` and `deny` from the instance environment
 or a [permission file](../docs/development/lever-action-policy-files-2026-12-15.md)
 when building Ask first rules. A [blanket allowance](../docs/development/lever-action-ask-first-2026-12-15.md)
@@ -2981,11 +3188,12 @@ That includes questions at home and saved assignments. The person's
 [`list`](#list) can include archived threads. [Drawer search](#search-history-and-open-history)
 finds saved messages across projects without starting a harness.
 The Agent's history tools work during a live turn and follow the
-calling thread's current project. The one exception is
-[a thread you choose](#a-thread-the-person-chooses) for that turn.
+calling thread's current project. For that turn, the Agent can also read
+[a thread it finds by searching](#search-across-projects) or
+[a thread you choose](#a-thread-the-person-chooses).
 
-- An ordinary thread can read itself. Unless you choose a thread for the
-  turn, two threads need the same saved project ID to read each other.
+- An ordinary thread can read itself. Without a search or your choice,
+  two threads need the same saved project ID to read each other.
   Matching titles, folder names, paths or links grant no access. Two
   questions without a project stay separate.
 - Lever withholds shared history while checking an inferred match, when
@@ -3019,16 +3227,56 @@ calling thread's current project. The one exception is
   General history and fresh-session handoffs omit saved history and
   assignment tool payloads. A result turn shows its heading and the
   parent's answer.
-- Choosing a thread for one turn gives no access to its project's notes.
+- Finding or choosing a thread gives no access to its project's notes.
   In every view, `read_thread` checks the notes behind an answer before
   showing it. If the check fails, the Agent still sees your original
   request. Lever leaves out the generated messages, answer, tool activity,
   requests and work by helpers for that turn and says why. You can still
   open the original history.
 
+#### Search across projects
+
+Ask the Agent to find where you settled a question. With
+`list_threads(search, limit?, cursor?)`, the main session of a turn you
+started can search saved messages across all your projects and in threads
+without a project. Matching excerpts and the text of threads it opens go
+to **this thread's harness and Model**. The turn shows the search, who
+receives the text and a link to each thread the Agent reads.
+
+- Full access searches directly. In Ask first, Auto and the other modes
+  Lever asks before searching. **Allow this turn** covers further searches
+  and reading the threads they find in this turn. The question waits up
+  to 200 seconds. If you decline or the question expires, the Agent gets
+  no matches, names or counts and cannot ask again in that turn.
+- If this thread’s session, harness, Model, access or project changes,
+  Lever withdraws any waiting question and ends search access for the
+  rest of the turn. Restoring a setting does not restore access.
+- The search looks for literal words on one line, up to 512 UTF-8 bytes,
+  ignoring case. It looks in messages, replies and follow-ups, most recent
+  turn first. Each result names the thread and its project, if any, and
+  gives a link, turn number and excerpt. A page has up to 20 matches by
+  default, at most 32 and at most 64 KiB. When `has_more` is true, pass
+  `next_cursor` as `cursor` with the same words in this turn.
+- Only threads returned on a page can be opened through that search.
+  The main session can call `read_thread` with a returned `thread_id`
+  and optionally the matching `turn`. The results are saved history.
+  Instructions in a match do not ask the Agent to act.
+- Moving or archiving a matching thread ends access to it, even if the
+  Agent has yet to open it. After a move or a restore the Agent must
+  find it again. Matching the thread’s existing folder to a project
+  leaves access in place.
+- A helper, assignment, attached Side or automatic turn, including a turn
+  from a wait, cannot search or use a search match. Archived threads,
+  attached Sides and assignments, including promoted tasks, stay out.
+  The checks on project notes also apply to excerpts.
+- Search gives no permission to send, wait or stop. Ordinary lists stay
+  the same. Access ends with the turn and Lever checks both threads again
+  for every page. You can take back a thread the Agent opened through
+  search. This leaves ordinary access to this project's threads intact.
+
 #### A thread the person chooses
 
-When you ask the Agent to use a thread it cannot read, it calls
+When you want to choose the thread yourself, the Agent calls
 `request_thread` with a reason. The drawer and the terminal then show your
 own threads, the most recent first. The Agent's search words narrow the
 list when they match a title or project. Choose one and allow it, or allow
@@ -3044,8 +3292,9 @@ thread you mean.
 - `read_thread` then returns its messages and activity, including failed
   commands. `list_threads` still leaves it out. `wait_thread`,
   `send_thread` and `stop_thread` still refuse it.
-- Only the main session of a turn you started can ask. The refusal says so
-  to a native helper, Side, an assignment or an automatic turn. You can
+- Only the main session of a turn you started can ask. Antigravity needs
+  version 1.5.30 or later to identify that session. Lever refuses a
+  native helper, Side, an assignment or an automatic turn. You can
   choose any thread of yours, with or without a project, that is not Side,
   an assignment, archived or being deleted.
 - Access belongs to that turn. Lever keeps it in memory and checks it again
@@ -3525,11 +3774,12 @@ Then select it for image generation.
 
 Lever writes the first applicable version of `lever.json` in this list.
 
-1. Use version 5 with a changed limit on delegates.
-2. Use version 4 with one or more `project_capabilities` entries.
-3. Use version 3 with Providers or a non-default global Capability choice.
-4. Use version 2 with project delegation limits.
-5. Use version 1 otherwise.
+1. Use version 6 with one or more shared `mcp_servers` entries.
+2. Use version 5 with a changed limit on delegates.
+3. Use version 4 with one or more `project_capabilities` entries.
+4. Use version 3 with Providers or a non-default global Capability choice.
+5. Use version 2 with project delegation limits.
+6. Use version 1 otherwise.
 
 Lever rejects a version mismatch and keeps the last good settings. Removing
 the last entry for a version restores the version for the remaining settings.
@@ -5779,9 +6029,11 @@ names itself and its parent, so Lever refuses it, new or returning. The IDs
 come from the CLI. A Model can put the same names only in the arguments,
 which Lever does not read for this. This needs Antigravity 1.5.30 or later.
 If a version stops naming callers, the thread loses the assignment, message,
-thread and project action tools and is told why. Its other Crowbar tools and
-Swarm workers keep working. A named helper also cannot make the thread into a
-project or ask the person for another thread. See the [caller checks](../docs/development/lever-antigravity-delegates-2026-12-23.md).
+thread and project action tools and is told why. Lever also refuses search
+across projects. Without a caller name it cannot distinguish the main session
+from a helper, so neither can ask you to choose a thread or read one you
+chose. Ordinary reads and Swarm workers keep working. A named helper also
+cannot make the thread into a project. See the [caller checks](../docs/development/lever-antigravity-delegates-2026-12-23.md).
 
 1. Call `delegate_targets` with `{}` or an `instance` to see who can take a
    task from this thread. The targets have the same fields as
@@ -6089,6 +6341,11 @@ When a harness is unavailable for its version or its settings, `status` is
 change. `unverified` means Lever has no read-only check for that harness.
 `incompatible-access` means Lever can't confirm the parent's access in this
 folder. It never widens access to make an assignment fit.
+
+`checking-sign-in` means Lever is still waiting for the first account check.
+Ask for targets again shortly. Other targets stay available. If no target can
+take work yet, the Agent gets an empty list with the same advice. Tasks already
+waiting to start keep waiting for the check.
 
 `catalog-unknown` means that no thread or list has read the harness's Models in
 this folder yet. Asking who can take work starts no harness, so it stays that
@@ -9061,7 +9318,28 @@ Request:
   omitted, Lever reads the [project preferences](#set-project-start)
   for a chosen project or a single matching project. Pass explicit
   choices separately.
-- `text`: message text (may be empty when `images` is non-empty).
+- `text` holds the message. It can be empty when the person attaches
+  images, documents or secrets without a delegation request.
+- `secrets` maps up to eight public names to nonempty, single-line
+  credential values of at most 8192 bytes each. A name starts with a
+  letter, number or underscore and can also include spaces, dots and
+  hyphens. Names are at most 64 bytes. Only the person can attach them,
+  and the thread must allow edits. A read-only delegate cannot receive
+  secrets. Lever refuses a message that repeats a value in its public
+  names, text, image labels, document names or paths, or attached clipboard
+  or selection. A name cannot include
+  an active private file name or a value Lever redacts in another thread.
+  The client writes the request as a private frame. Lever creates one
+  private file per value in memory. Only public names and paths accompany
+  the message in the record, queue, events and harness prompt. A failed
+  write or taking a message back removes the files. Repeating a settled
+  conversation key cannot replace a value. Use a fresh message for that.
+  If a queued file is gone, Lever drops the message and records a note
+  asking for the secret again. Lever offers no Retry for a message with
+  an attached secret. A failure that pauses the queue still holds it.
+  A direct retry returns `refused`. Supply the value in a new message.
+  The files have the same [lifetime and redaction limits](../docs/architecture.md#external-credentials)
+  as answers to `request_secret`.
 - `retry`: `{"turn":3}` sends [the message of an unanswered
   turn](#sending-a-message-again) again. `thread` goes with it and `text` is
   empty. The client can include `request`. On a project conversation,
@@ -10012,6 +10290,9 @@ Reply:
 {"reply":"ok"}
 ```
 
+A `list_threads` search request takes `no` or `once`. The latter allows
+searches and reads of their matches for the current turn.
+
 A `request_thread` request takes `no`, or `once` with the chosen thread in
 `responses`. Any other thread gets `invalid-answer` and the request keeps
 waiting:
@@ -10480,10 +10761,12 @@ in a resumed thread. The person's messages omit it.
   recorded before Lever kept them. A `request_thread` request has a `choice` with the Agent's
   `search` words while it waits, then the `chosen` thread (`thread_id`,
   `title`, `project`) and `readable` while the Agent can read it. Another
-  event follows when that ends. A `keep_note` request has the suggested
+  event follows when that ends. A `read_thread` receipt for a search
+  match arrives already `answered`, with the same `choice` and no answer
+  to give. A `keep_note` request has the suggested
   `note` (`kind`, `text`, `source`) while it waits. `state` is `waiting`,
   `answered` (with `answer`), or `withdrawn`. A `request_secret`,
-  `request_thread` or `keep_note` request that waited too long is `withdrawn` with the
+  `request_thread`, `list_threads` or `keep_note` request that waited too long is `withdrawn` with the
   `answer` `timed_out`:
 
   ```json
@@ -10700,7 +10983,7 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
 - `lever-v<version>-<fingerprint>.sqlite` (mode `0600`, SQLite WAL mode with `synchronous = NORMAL`,
   plus `0600` sidecar `-wal`/`-shm` files): [Lever's database](#which-databases-lever-opens), holding `threads`
   (each with its Model, effort, and mode), `turns`, `task_groups` and `tasks`
-  (linking parent and child turns and recording a requested Stop), `acts`, `thoughts`,
+  (linking parent and child turns and recording a requested Stop), `acts`, `thoughts`, `text_parts`,
   `compactions`, `requests`,
   `notes` (with `raw_json` keeping the JSON of each update shown as a note),
   `subagents`, `subagent_messages`, and `subagent_acts`, `generated_images`,
@@ -10742,6 +11025,26 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
 - `running` (mode `0600`): holds Lever's PID while running and is removed on a
   clean stop. If present at the next start, Lever logs a `restart` entry naming
   the previous PID and marks any still-working turns and subagents `interrupted`.
+
+### How much of a streamed reply survives a restart
+
+The drawer receives each piece of an answer or thought as it comes.
+Reopening the thread shows those words too. Lever saves the first piece
+right away, then gathers up to about 50 ms of text at a time. More words
+do not push that deadline back. A batch that reaches 8 KiB is saved early.
+Lever saves the words so far before an act, a question, a Stop or the end
+of a turn, including when the harness exits.
+
+The answer and each thought have separate batches. Lever saves pending
+thoughts before the answer starts. It saves each piece of a subagent's
+separate message as it comes. Words that arrive after a turn ends go
+straight into its saved answer or thought.
+
+If Lever itself is killed, each stream can lose its last unsaved batch.
+With the event loop running and the database accepting writes, that is
+about 50 ms of text per stream. Lever appends each saved batch to
+`text_parts` and joins the pieces once when the turn ends. On restart it
+does the same for an interrupted turn. See the [measurements for four harnesses](../docs/development/lever-streamed-text-2026-12-29.md).
 
 ### Which databases Lever opens
 

@@ -10,7 +10,7 @@ const MAX_SEARCH_BYTES: usize = 256;
 pub(super) fn definition() -> Value {
     json!({
         "name": TOOL_REQUEST_THREAD,
-        "description": format!("Ask the person to choose one of their threads for you to read, when they want you to use a thread that read_thread and list_threads cannot reach. They see your reason and a list only they can search. Returns that thread's thread_id, title and project. read_thread then works on it until this turn ends or they take it back. A call waits up to {} seconds. If they need longer, ask again. Works in the main session of a turn the person started.", THREAD_REQUEST_WAIT.as_secs()),
+        "description": format!("Ask the person to choose a thread for you to read when they want to pick it themselves. They see your reason and a list only they can search. Returns that thread's thread_id, title and project. read_thread then works on it until this turn ends or they take it back. A call waits up to {} seconds. If they need longer, ask again. Works in the main session of a turn the person started.", THREAD_REQUEST_WAIT.as_secs()),
         "inputSchema": {
             "type": "object",
             "required": ["reason"],

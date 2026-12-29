@@ -77,6 +77,40 @@ fn inline_commands_send_the_whole_message_and_leave_the_quote_staged() {
 }
 
 #[test]
+fn completing_a_word_cannot_put_a_private_value_into_the_draft_or_move_the_caret_past_it() {
+    let mut ctrl = drawer();
+    edit(&mut ctrl, "Ask /rev", "");
+    ctrl.handle_intent(AgentIntent::StageSecrets(
+        [("Example".into(), crowbar_protocol::lever::SecretValue::new("review"))].into(),
+    ));
+    assert_eq!(ctrl.render_snapshot().staged_secrets.len(), 1);
+    assert_eq!(ctrl.menu().unwrap().items[0].id, "command:review");
+    ctrl.handle_intent(AgentIntent::TakeMenuRow);
+    assert_eq!(ctrl.current_draft(), "Ask /rev");
+    assert_eq!(ctrl.draft_caret(), Some("Ask /rev".len()));
+}
+
+#[test]
+fn inline_secret_opens_the_form_only_on_selection_and_keeps_the_surrounding_words() {
+    let mut ctrl = drawer();
+    edit(&mut ctrl, "Read /sec", " here");
+    let at = row(&ctrl, "command:secret");
+    let effects = ctrl.handle_intent(AgentIntent::ClickMenuRow(at));
+    assert!(effects.contains(&AgentEffect::OpenSecretForm));
+    assert_eq!(ctrl.current_draft(), "Read  here");
+    assert_eq!(ctrl.draft_caret(), Some("Read ".len()));
+    assert!(!ctrl.state().sending());
+    let draft = "Mention /secret as an example";
+    ctrl.handle_intent(AgentIntent::DraftChanged(draft.into()));
+    let effects = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(!effects.contains(&AgentEffect::OpenSecretForm));
+    assert!(has_command(
+        &effects,
+        |cmd| matches!(cmd, AgentCommand::Send {text, ..} if text == draft)
+    ));
+}
+
+#[test]
 fn inline_commands_complete_the_last_word_without_replacing_the_draft() {
     for before in ["Please ", "Résumé. ", "One\n\t", "See /tmp/foo then "] {
         let mut ctrl = drawer();
@@ -409,6 +443,37 @@ fn command_reply(thread: &str) -> AgentEvent {
         }],
         known: true,
     }
+}
+
+#[test]
+fn a_reopened_thread_keeps_private_attachments_out_of_an_inline_command() {
+    let mut ctrl = controller_with_two_threads();
+    let draft = "Please /compact before lunch";
+    ctrl.handle_intent(AgentIntent::StageSecrets(
+        [(
+            "Example".into(),
+            crowbar_protocol::lever::SecretValue::new("dummy-for-the-draft"),
+        )]
+        .into(),
+    ));
+    assert_eq!(ctrl.render_snapshot().staged_secrets.len(), 1);
+    ctrl.handle_intent(AgentIntent::DraftChanged(draft.into()));
+    let asked = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(!has_command(&asked, |command| matches!(
+        command,
+        AgentCommand::Send { .. }
+    )));
+    assert!(ctrl.render_snapshot().checking_commands);
+    let ready = ctrl.handle_event(command_reply("t-1"));
+    assert!(has_command(&ready, |command| matches!(
+        command, AgentCommand::Send { text, secrets, .. } if text == draft && secrets.is_empty()
+    )));
+    ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-1".into(),
+        turn: 2,
+    });
+    assert_eq!(ctrl.render_snapshot().staged_secrets.len(), 1);
+    assert!(!ctrl.render_snapshot().staged_secrets[0].missing);
 }
 
 #[test]

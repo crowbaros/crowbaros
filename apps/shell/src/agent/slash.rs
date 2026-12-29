@@ -41,6 +41,7 @@ impl DrawerAction for Own {
             Own::Threads => "Go to the list of threads",
             Own::Project => "Make this thread a project",
             Own::Stop => "Stop this turn",
+            Own::Secret => "Add a secret",
             Own::Archive => "Stop work and put this thread in Archived",
             Own::Delete => "Delete this thread for good",
             Own::Side | Own::Btw => "Ask or get something done alongside this conversation",
@@ -62,6 +63,7 @@ impl DrawerAction for Own {
             Own::FreeModels => state.active_free_models_instance().is_some(),
             Own::SignIn => state.sign_in_instance().is_some(),
             Own::Stop => state.can_stop(),
+            Own::Secret => state.thread_options_available() && !state.takes_text_only(),
             Own::Project if state.in_side() => false,
             Own::Launch => !state.beside_a_parent() && state.task_parent().is_none(),
             Own::Side | Own::Btw => state.side_source().is_some(),
@@ -103,6 +105,7 @@ impl DrawerAction for Own {
                     .is_empty()
                     .then(|| format!("{} has no effort levels.", state.model_label(&model)))
             }
+            Own::Secret if !self.offered(state) => Some("Open a message that accepts attachments.".into()),
             Own::Stop if !state.can_stop() => Some("Nothing is working.".into()),
             Own::Project | Own::Archive | Own::Delete if state.thread().is_none() => {
                 Some("This thread has not begun.".into())
@@ -203,6 +206,7 @@ pub(crate) enum Run {
     Threads,
     MakeProject,
     Stop,
+    Secret,
     Archive,
     Delete,
     Side(String),
@@ -460,6 +464,10 @@ pub(super) fn command_choices(text: &str, state: &AgentState, provider: Option<&
 fn target_status_refusal(name: &str, target: &DelegateTarget) -> (&'static str, String) {
     let status = target.status;
     match status {
+        DelegateStatus::CheckingSignIn => (
+            "Checking sign-in…",
+            format!("Lever is checking sign-in for {name}. Try again shortly."),
+        ),
         DelegateStatus::Off => ("Switched off", format!("{name} is turned off in Lever Settings.")),
         DelegateStatus::DelegationOff => (
             "Delegation disabled",
@@ -713,6 +721,7 @@ pub(super) fn commands(query: &str, state: &AgentState, stale_stop: Option<&str>
                 Own::Threads => Run::Threads,
                 Own::Project => Run::MakeProject,
                 Own::Stop => Run::Stop,
+                Own::Secret => Run::Secret,
                 Own::Archive => Run::Archive,
                 _ => Run::Delete,
             }),
@@ -1278,6 +1287,7 @@ pub(crate) fn resolve(text: &str, state: &AgentState) -> Resolve {
             Own::Threads => Run::Threads,
             Own::Project => Run::MakeProject,
             Own::Stop => Run::Stop,
+            Own::Secret => Run::Secret,
             Own::Archive => Run::Archive,
             _ => Run::Delete,
         });
@@ -1494,11 +1504,12 @@ mod tests {
                 "/new",
                 "/launch",
                 "/threads",
+                "/secret",
                 "/review",
                 "/compact"
             ]
         );
-        let review = &menu.items[10];
+        let review = &menu.items[11];
         assert_eq!(
             (review.tag.as_deref(), review.detail.as_str()),
             (Some("OpenCode"), "review changes")
@@ -1511,6 +1522,7 @@ mod tests {
         assert_eq!(menu.items[6].take, Take::Run(Run::Settings));
         assert_eq!(menu.items[7].take, Take::Run(Run::New));
         assert_eq!(menu.items[8].take, Take::Run(Run::Launch(String::new())));
+        assert_eq!(menu.items[10].take, Take::Run(Run::Secret));
         assert_eq!(menu.start(), 0);
     }
 

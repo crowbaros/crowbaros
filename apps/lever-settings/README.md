@@ -64,7 +64,8 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
 
 - **Harnesses** lists each instance, its state and an on/off switch. Select
   one to see its version and sign-in status. **Install needed** means the
-  instance is on but Lever could not find its program. **Signed in** and
+  instance is on but Lever could not find its program. **Checking sign-in…**
+  means Lever is waiting for the first answer from the harness. **Signed in** and
   **Not signed in** give the harness's own sign-in. **Installed** means Lever
   found the program and the harness could not say whether it is signed in.
   **No Models listed** means Lever returned an

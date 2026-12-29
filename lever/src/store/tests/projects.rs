@@ -28,6 +28,46 @@ fn folder(path: &Path) -> Folder {
 }
 
 #[test]
+fn a_saved_history_place_survives_registration_and_rollback_but_not_a_move_and_its_undo() {
+    let store = store_in_temp("history-place");
+    begin_thread(&store, "draft", "Draft");
+    let place = || store.thread_place("draft").unwrap().unwrap().2;
+    let before = place();
+    store
+        .conn
+        .execute_batch(
+            "INSERT INTO projects (id,name) VALUES ('book','Book'),('trip','Trip');
+         UPDATE threads SET project_state='matched',project_id='book';
+         UPDATE threads SET project_state='chosen',cwd=cwd,harness_instance=harness_instance;",
+        )
+        .unwrap();
+    assert!(before.still_holds(&place()));
+    for (away, back) in [
+        ("archived=1", "archived=0"),
+        ("cwd='/other'", "cwd='/tmp'"),
+        ("harness_instance='other'", "harness_instance='claude-code'"),
+        ("project_id='trip'", "project_id='book'"),
+        (
+            "project_id=NULL,project_choices='book,trip'",
+            "project_id='book',project_choices=NULL",
+        ),
+    ] {
+        let saved = place();
+        let move_thread = format!("UPDATE threads SET {away}");
+        let tx = store.conn.unchecked_transaction().unwrap();
+        tx.execute(&move_thread, []).unwrap();
+        assert!(!saved.still_holds(&place()), "{away}");
+        tx.rollback().unwrap();
+        assert!(saved.still_holds(&place()), "{away}");
+        store.conn.execute(&move_thread, []).unwrap();
+        store.conn.execute(&format!("UPDATE threads SET {back}"), []).unwrap();
+        assert!(!saved.still_holds(&place()), "{away}");
+        assert!(place().still_holds(&place()));
+    }
+    discard(store);
+}
+
+#[test]
 fn a_message_during_automatic_work_reopens_finished_work_only_when_accepted() {
     use crowbar_protocol::lever::{QueuedState, TurnOrigin};
     let store = store_in_temp("finished-messages");

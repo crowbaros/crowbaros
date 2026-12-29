@@ -600,6 +600,7 @@ mod tests {
         assert_eq!(
             lever
                 .request(&ClientRequest::Send {
+                    secrets: Default::default(),
                     goal: None,
                     conversation: None,
                     request: None,
@@ -649,6 +650,7 @@ mod tests {
         assert_eq!(
             lever
                 .request(&ClientRequest::Send {
+                    secrets: Default::default(),
                     goal: None,
                     conversation: None,
                     request: None,

@@ -93,6 +93,7 @@ impl Service {
         text: Option<String>,
     ) -> Option<Broadcast> {
         let thread = key.thread_id()?;
+        let text = text.filter(|s| !self.secret_files().private_on_this_machine(s));
         let source = self.slot_suggestion(key)?;
         if source.turn != turn || source.session != session {
             return None;

@@ -14,15 +14,13 @@ address of its provider built in, so for it this is an HTTPS proxy that answers
 as `opencode.ai` itself, with the certificate it leaves in FOLDER, and refuses
 every other name.
 """
-import gzip
-import http.server
 import itertools
 import json
 from pathlib import Path
-import ssl
-import subprocess
 import sys
 import time
+
+import stub_http
 
 STYLE = sys.argv[1]
 MESSAGES = itertools.count(1)
@@ -186,6 +184,9 @@ def opencode_report(messages):
 def step(request):
     """The next call to make, or the text to answer with."""
     tools = [tool.get("function", tool)["name"] for tool in request.get("tools") or []]
+    if tools and CALLS == "github":
+        from github_wait import step as watch
+        return watch(STYLE, request, list(results(request["messages"])), tools)
     body = json.dumps(request["messages"])
     if STYLE == "opencode" and tools:
         if any(asked(m, "Find reviewers after the helper reports.") for m in request["messages"]):
@@ -242,6 +243,10 @@ def step(request):
     said = list(results(request["messages"]))
     if len(said) < len(CALLS):
         call = {"id": f"call_{len(said)}", **CALLS[len(said)]}
+        if call["name"] == "shared_book":
+            call["name"] = next((name for name in tools if "lever_books_" in name and name.endswith("_shared_book")), "")
+            if not call["name"]:
+                return None, "Missing the shared book tool."
         if call["name"] == "CronDelete" and call["arguments"]["id"] == "$listed":
             call["arguments"] = {"id": said[-1].split(" — ")[0]}
         return call, None
@@ -296,44 +301,7 @@ def opencode(request):
     yield "data: [DONE]\n\n"
 
 
-class Handler(http.server.BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
-
-    def log_message(self, *_):
-        pass
-
-    def reply(self, body, kind="application/json"):
-        self.send_response(200)
-        self.send_header("content-type", kind)
-        self.send_header("content-length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def body(self):
-        if self.headers.get("transfer-encoding", "").lower() != "chunked":
-            data = self.rfile.read(int(self.headers.get("content-length", 0)))
-        else:
-            data = b""
-            while size := int(self.rfile.readline(), 16):
-                data += self.rfile.read(size)
-                self.rfile.readline()
-            self.rfile.readline()
-        return gzip.decompress(data) if self.headers.get("content-encoding") == "gzip" else data
-
-    def do_CONNECT(self):
-        if self.path.partition(":")[0] not in HOSTS:
-            return self.send_error(403)
-        self.send_response(200)
-        self.end_headers()
-        self.connection = CONTEXT.wrap_socket(self.connection, server_side=True)
-        self.rfile = self.connection.makefile("rb")
-        self.wfile = self.connection.makefile("wb", 0)
-
-    def do_HEAD(self):
-        self.send_response(200)
-        self.send_header("content-length", "0")
-        self.end_headers()
-
+class Handler(stub_http.Handler):
     def do_GET(self):
         self.reply(json.dumps(CATALOG if "api.json" in self.path else {}).encode())
 
@@ -348,20 +316,4 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.reply(b"{}")
 
 
-class Server(http.server.ThreadingHTTPServer):
-    def handle_error(self, request, client_address):
-        if not isinstance(sys.exception(), OSError):
-            super().handle_error(request, client_address)
-
-
-if STYLE == "opencode":
-    certificate, key = (f"{sys.argv[3]}/{name}.pem" for name in ("certificate", "key"))
-    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
-                    "-days", "2", "-subj", "/CN=opencode.ai", "-addext",
-                    "subjectAltName=" + ",".join(f"DNS:{host}" for host in HOSTS),
-                    "-keyout", key, "-out", certificate], check=True, stderr=subprocess.DEVNULL)
-    CONTEXT = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    CONTEXT.load_cert_chain(certificate, key)
-server = Server(("127.0.0.1", 0), Handler)
-print(server.server_port, flush=True)
-server.serve_forever()
+stub_http.serve(Handler, sys.argv[3], HOSTS if STYLE == "opencode" else ())

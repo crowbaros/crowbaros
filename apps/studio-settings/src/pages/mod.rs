@@ -10,6 +10,7 @@ pub(crate) mod date_time;
 pub(crate) mod default_apps;
 pub(crate) mod displays;
 pub(crate) mod input;
+pub(crate) mod mcp_servers;
 pub(crate) mod network;
 pub(crate) mod power;
 pub(crate) mod remote_access;
@@ -56,6 +57,7 @@ pub(crate) struct Backends {
     pub(crate) windows: Arc<dyn windows::DesktopSource>,
     pub(crate) settings_bridge: Arc<dyn FulcrumBridge>,
     pub(crate) network: Arc<dyn NetworkBackend>,
+    pub(crate) mcp: mcp_servers::Backend,
     pub(crate) remote: Arc<dyn remote_access::RemoteBackend>,
     pub(crate) bluetooth: Arc<dyn BluetoothBackend>,
     pub(crate) audio: Arc<dyn AudioBackend>,
@@ -79,6 +81,7 @@ impl Backends {
             windows: Arc::new(crowbar_actions::windows::SocketWindows::from_env()),
             settings_bridge: Arc::new(SocketFulcrumBridge::from_env()),
             network: Arc::new(SystemNetworkBackend::default()),
+            mcp: Arc::new(mcp_servers::request),
             remote: Arc::new(remote_access::SystemRemoteBackend),
             bluetooth: Arc::new(SystemBluetoothBackend),
             audio: Arc::new(SystemAudioBackend),
@@ -106,12 +109,13 @@ pub(crate) enum PageId {
     Power,
     DateTime,
     DefaultApps,
+    McpServers,
     About,
     Storage,
 }
 
 impl PageId {
-    pub(crate) const ALL: [Self; 14] = [
+    pub(crate) const ALL: [Self; 15] = [
         Self::Appearance,
         Self::Wallpapers,
         Self::Displays,
@@ -124,6 +128,7 @@ impl PageId {
         Self::Power,
         Self::DateTime,
         Self::DefaultApps,
+        Self::McpServers,
         Self::About,
         Self::Storage,
     ];
@@ -142,8 +147,9 @@ impl PageId {
             Self::Power => 9,
             Self::DateTime => 10,
             Self::DefaultApps => 11,
-            Self::About => 12,
-            Self::Storage => 13,
+            Self::McpServers => 12,
+            Self::About => 13,
+            Self::Storage => 14,
         }
     }
 
@@ -162,6 +168,7 @@ impl PageId {
             Self::Power => Icon::Power,
             Self::DateTime => Icon::Clock,
             Self::DefaultApps => Icon::Apps,
+            Self::McpServers => Icon::Terminal,
             Self::About => Icon::Info,
             Self::Storage => Icon::Drive,
         }
@@ -181,6 +188,7 @@ impl PageId {
             Self::Power => "Power",
             Self::DateTime => "Date & Time",
             Self::DefaultApps => "Default Apps",
+            Self::McpServers => "MCP Servers",
             Self::About => "About",
             Self::Storage => "Storage",
         }
@@ -201,6 +209,7 @@ impl PageId {
             Self::Power => StudioSettingsPage::Power,
             Self::DateTime => StudioSettingsPage::DateTime,
             Self::DefaultApps => StudioSettingsPage::DefaultApps,
+            Self::McpServers => StudioSettingsPage::McpServers,
             Self::About => StudioSettingsPage::About,
             Self::Storage => StudioSettingsPage::Storage,
         }
@@ -221,6 +230,7 @@ impl PageId {
             StudioSettingsPage::Power => Self::Power,
             StudioSettingsPage::DateTime => Self::DateTime,
             StudioSettingsPage::DefaultApps => Self::DefaultApps,
+            StudioSettingsPage::McpServers => Self::McpServers,
             StudioSettingsPage::About => Self::About,
             StudioSettingsPage::Storage => Self::Storage,
         }
@@ -331,6 +341,7 @@ pub(crate) struct Pages {
     pub(crate) windows: windows::WindowsPage,
     pub(crate) default_apps: default_apps::DefaultAppsPage,
     pub(crate) storage: storage::StoragePage,
+    pub(crate) mcp_servers: mcp_servers::McpPage,
     pub(crate) about: about::AboutPage,
 }
 
@@ -379,6 +390,7 @@ impl Pages {
             date_time: date_time::DateTimePage::new(backends.clock, window, cx),
             default_apps: default_apps::DefaultAppsPage::new(backends.default_apps_paths, backends.watch_settings, cx),
             storage: storage::StoragePage::new(backends.collect_storage, backends.snapshot_action, cx),
+            mcp_servers: mcp_servers::McpPage::new(backends.mcp, cx),
             about: about::AboutPage::new(backends.collect_system_info),
         }
     }
@@ -397,6 +409,7 @@ impl Pages {
             PageId::Power => &self.power,
             PageId::DateTime => &self.date_time,
             PageId::DefaultApps => &self.default_apps,
+            PageId::McpServers => &self.mcp_servers,
             PageId::About => &self.about,
             PageId::Storage => &self.storage,
         }
@@ -416,6 +429,7 @@ impl Pages {
             PageId::Power => &mut self.power,
             PageId::DateTime => &mut self.date_time,
             PageId::DefaultApps => &mut self.default_apps,
+            PageId::McpServers => &mut self.mcp_servers,
             PageId::About => &mut self.about,
             PageId::Storage => &mut self.storage,
         }

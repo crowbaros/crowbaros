@@ -7,7 +7,7 @@ fn properties() -> Value {
     json!({
         "treatment":{"type":"string","enum":Treatment::ALL},
         "folder":{"type":"string","enum":FolderColor::ALL},
-        "apps":{"type":"string","minLength":1,"maxLength":63,"description":"The icons of apps that are not CrowbarOS's own: own, or the ID of an installed pack from icon-packs list. An app the pack lacks keeps its own."}
+        "apps":{"type":"string","minLength":1,"maxLength":63,"description":"For non-CrowbarOS apps choose own or an installed ID from icon-packs list. Missing icons use own."}
     })
 }
 

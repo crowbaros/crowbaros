@@ -1956,6 +1956,30 @@ fn the_setup_page_names_the_access_source_only_when_it_sets_the_mode(cx: &mut Te
 }
 
 #[gpui::test]
+fn a_pending_sign_in_check_waits_for_the_answer_before_offering_sign_in(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::{HarnessKind, InstanceState};
+    let (view, window) = open("sensitive-set", cx);
+    for (state, label, disabled) in [
+        (InstanceState::CheckingSignIn, "Checking sign-in…", true),
+        (InstanceState::NotSignedIn, "Not signed in", false),
+    ] {
+        show_instances(&view, window, |i| {
+            if i.config.id == "opencode-work" {
+                i.config.kind = HarnessKind::Codex;
+                i.signed_in_as = None;
+                i.version = None;
+                i.state = state;
+            }
+        });
+        let tree = assert_window_tree(window);
+        let shown = format!("Work, opencode-work, {label}");
+        tree.assert_visible(Role::ListItem, &shown);
+        tree.assert_visible(Role::Status, &shown);
+        assert_eq!(tree.find(Role::Button, "Sign in").unwrap().disabled, disabled);
+    }
+}
+
+#[gpui::test]
 fn antigravity_shows_its_sign_in_and_the_button_that_changes_it(cx: &mut TestAppContext) {
     use crowbar_protocol::lever::{HarnessKind, InstanceState};
     let (view, window) = open("sensitive-set", cx);
@@ -1990,6 +2014,7 @@ fn an_empty_model_list_links_to_setup_only_when_the_next_step_is_there(cx: &mut 
         (InstanceState::UnsupportedVersion, false),
         (InstanceState::Locked, false),
         (InstanceState::NotInstalled, true),
+        (InstanceState::CheckingSignIn, false),
         (InstanceState::NotSignedIn, true),
         (InstanceState::SignedIn, true),
     ] {

@@ -3984,6 +3984,74 @@ fn commands_during_pending_move_return_target_instance_commands_and_cancel_resto
 }
 
 #[test]
+fn opencode_and_named_acp_sessions_search_across_projects_and_read_in_the_same_turn() {
+    for open_code in [false, true] {
+        let dir = TempDir::new();
+        let steps = json!([
+            {"kind":"mcp_call","id":"find","tool":"list_threads","arguments":{"search":"ochre"},"send_meta_session":true,"reply":"PAGE={mcp_result}"},
+            {"kind":"mcp_call","id":"read","tool":"read_thread","arguments":{"thread_id":"t-atlas"},"send_meta_session":true,"reply":"\nREAD={mcp_result}"}
+        ]);
+        let modes = if open_code {
+            json!(["build", "plan"])
+        } else {
+            json!(["ask-first", "full-access"])
+        };
+        let script = write_named_script(
+            &dir.0,
+            "history.json",
+            &json!({
+                "models":[{"id":"a/m1","name":"A 1"}], "default_model":"a/m1", "modes":true,"mode_values":modes,
+                "turns":[{"match":"Find a decision","steps":steps}]
+            }),
+        );
+        let instance = if open_code {
+            opencode_instance(
+                "fixture",
+                "OpenCode",
+                &dir.0.join("account"),
+                &script,
+                None,
+                None,
+                json!({}),
+            )
+        } else {
+            acp_instance("fixture", "ACP", &script, None)
+        };
+        let (_, lever) = start_with_settings(&dir.0, &json!({"version":1,"instances":[instance]}), &[]);
+        let mut peer = handshake(&lever.person);
+        wait_for_instances(&mut peer, |r| {
+            r["instances"].as_array().is_some_and(|rows| {
+                rows.iter()
+                    .any(|i| i["id"] == "fixture" && matches!(i["state"].as_str(), Some("ready" | "signed-in")))
+            })
+        });
+        search_target(&lever);
+        let work = dir.0.join("Book");
+        std::fs::create_dir(&work).unwrap();
+        let project = ask_lever(&mut peer, json!({"op":"open-project","path":work}));
+        let (thread, turn) = send_req(
+            &mut peer,
+            &json!({"op":"send","instance":"fixture","cwd":work,"project":project["project"],"mode":"full-access","text":"Find a decision"}),
+        );
+        let events = turn_events(&mut peer, &thread, turn);
+        assert_eq!(
+            events.last().unwrap()["event"],
+            "done",
+            "OpenCode {open_code}: {events:?}"
+        );
+        let text = text_of(&events);
+        assert!(
+            text.contains("Where was the ochre bridge?") && text.contains("We chose the north bank."),
+            "OpenCode {open_code}: {text}"
+        );
+        assert_eq!(
+            resume(&mut peer, &thread)["turns"][0]["requests"][0]["choice"]["chosen"]["thread_id"],
+            "t-atlas"
+        );
+    }
+}
+
+#[test]
 fn command_lookup_a_cold_acp_move_waits_for_the_new_sessions_command_report() {
     for retry in [false, true] {
         let (dir, mut lever, peer, thread, log) = move_with_commands(retry, retry, None);

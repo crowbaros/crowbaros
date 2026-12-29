@@ -613,7 +613,24 @@ impl Store {
         Ok(store)
     }
 
+    pub(crate) fn text_wait(&self) -> Option<std::time::Duration> {
+        self.conn.text_wait()
+    }
+
+    pub(crate) fn save_due_text(&self) -> Option<String> {
+        self.conn.save_due_text()
+    }
+
+    pub(crate) fn retrying_text(&self, thread: &str) -> bool {
+        self.conn.retrying_text(thread)
+    }
+
+    pub(crate) fn save_text(&self, thread: Option<&str>) -> Result<(), String> {
+        self.conn.save_text(thread)
+    }
+
     pub fn close(self) -> Result<(), String> {
+        self.save_text(None)?;
         let path = self.path;
         self.conn
             .close()

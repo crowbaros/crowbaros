@@ -278,6 +278,7 @@ pub struct HarnessLaunchOptions {
     /// Shared Lever MCP server specification for harnesses (such as OpenCode)
     /// that configure MCP servers at spawn time rather than per-session ACP.
     pub mcp_server: Option<McpServerSpec>,
+    pub shared_mcp_servers: Vec<McpServerSpec>,
     /// Lever thread ID when this harness process serves a single thread.
     pub thread_id: Option<String>,
     /// Optional cgroup v2 directory (`threads/<thread_id>`) into which the
@@ -1195,6 +1196,11 @@ pub trait Harness {
         &[]
     }
 
+    /// Whether the process may keep a Model connection open between turns.
+    fn keeps_model_connection(&self) -> bool {
+        false
+    }
+
     /// OS process ID of the harness child, when backed by a child process.
     fn pid(&self) -> Option<u32>;
     /// Kernel start time (in `/proc/<pid>/stat` ticks) of the harness child,
@@ -1315,9 +1321,23 @@ pub trait Harness {
         &'a self,
         thread: &str,
         evidence: Option<&'a str>,
+        _tool: &str,
         _arguments: &serde_json::Value,
     ) -> Option<&'a str> {
         evidence.or_else(|| self.session_for_thread(thread))
+    }
+
+    fn ordinary_read_session<'a>(
+        &'a self,
+        thread: &str,
+        evidence: &'a str,
+        arguments: &serde_json::Value,
+    ) -> Option<&'a str> {
+        if evidence == crate::mcp::OTHER_AGENT && self.requires_session_token() {
+            self.session_for_thread(thread)
+        } else {
+            self.request_call_session(thread, Some(evidence), crate::mcp::TOOL_READ_THREAD, arguments)
+        }
     }
 
     fn task_calls_ready(&self) -> std::task::Poll<bool> {
@@ -1502,10 +1522,9 @@ pub trait Harness {
         false
     }
 
-    /// Whether such work ran in this process, so that the harness may begin a
-    /// turn when it reports back.
-    fn had_background_work(&self) -> bool {
-        false
+    /// When the session last switched between running background tasks and having none.
+    fn background_work_changed_at(&self) -> Option<std::time::Instant> {
+        None
     }
 
     /// Whether a background session archival request is currently in flight.

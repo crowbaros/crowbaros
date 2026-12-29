@@ -256,6 +256,28 @@ fn idle_compaction_runs_once_on_the_live_session_and_a_follow_up_waits_for_it() 
 }
 
 #[test]
+fn idle_compaction_skips_a_lost_connection_before_recording_or_sending() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, thread) = turn(&dir, HarnessKind::ClaudeCode, "ready");
+    assert!(svc.lose_idle_connection_for_test(&thread, "main"));
+    let events = svc.compact_after_idle(Duration::from_secs(31), &mut log);
+    assert_eq!(events.len(), 0);
+    assert!(
+        !handle
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::SendPrompt { .. }))
+    );
+    let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
+    assert_eq!(latest_author(&db, &thread), (1, true));
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM idle_compactions", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
 fn idle_compaction_requires_current_usage_an_advertised_command_and_a_completed_turn() {
     for case in [
         "missing",

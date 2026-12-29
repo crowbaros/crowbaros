@@ -135,6 +135,7 @@ mod tests {
                 quotes: Vec::new(),
                 images: Vec::new(),
                 documents: Vec::new(),
+                secrets: Vec::new(),
                 delegate: None,
                 goal: None,
             }),

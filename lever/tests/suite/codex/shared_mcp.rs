@@ -1,0 +1,343 @@
+// SPDX-License-Identifier: MIT
+
+use super::real_client::{CODE_MODE, PATIENCE, instance_ready, real_codex};
+use super::*;
+use crate::common::wait_within;
+use crowbar_protocol::lever::SharedMcpServer;
+use std::fs;
+
+fn fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/suite/codex/shared_server.py")
+}
+
+fn configure(person: &mut UnixStream, marker: &Path) -> SharedMcpServer {
+    let request = json!({
+        "op":"change-mcp-servers","action":"save",
+        "setup":{"name":"books","target":{
+            "transport":"command","program":"/usr/bin/python3","args":[fixture(),marker]
+        },"enabled":true}
+    });
+    let reply = call(person, request);
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    let listed = call(person, json!({"op":"mcp-servers"}));
+    let item = listed["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["server"]["setup"]["name"] == "books")
+        .unwrap();
+    serde_json::from_value(item["server"].clone()).unwrap()
+}
+
+fn unavailable(dir: &Path) -> SharedMcpServer {
+    serde_json::from_value(json!({
+        "id":"f1e2d3c4b5a6","revision":"a".repeat(32),
+        "setup":{"name":"locked","target":{
+            "transport":"command","program":"/usr/bin/python3","args":[fixture(),dir.join("unexpected")]
+        },"enabled":true,"variables":["KEY"]}
+    }))
+    .unwrap()
+}
+
+#[test]
+fn shared_mcp_check_runs_the_configured_server_and_explains_a_missing_program() {
+    let dir = TempDir::new();
+    let marker = dir.0.join("checked");
+    let lever = start(&dir.0);
+    let mut person = handshake(&lever.person);
+    let server = configure(&mut person, &marker);
+    let check = json!({"op":"check-mcp-server","server":server});
+    let reply = call(&mut person, check.clone());
+    assert_eq!(reply["tools"], 1, "{reply}");
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "listed\n");
+    let mut setup = json!(server.setup);
+    setup["target"] = json!({"transport":"command","program":dir.0.join("missing")});
+    let edit = json!({"op":"change-mcp-servers","action":"save","expected":server,"setup":setup});
+    assert_eq!(call(&mut person, edit)["reply"], "ok");
+    assert_eq!(call(&mut person, check)["code"], "refused");
+    let current = call(&mut person, json!({"op":"mcp-servers"}));
+    let failed = call(
+        &mut person,
+        json!({"op":"check-mcp-server","server":current["servers"][0]["server"]}),
+    );
+    assert!(
+        failed["message"].as_str().unwrap().starts_with("Program not found."),
+        "{failed}"
+    );
+}
+
+fn ready(dir: &Path, instance: Value, state: &str) -> (RunningLever, UnixStream, Value) {
+    let file = dir.join("settings.json");
+    let settings = json!({"version":6,"instances":[instance],"new_thread":{},"mcp_servers":[unavailable(dir)]});
+    fs::write(&file, settings.to_string()).unwrap();
+    let lever = RunningLever::start_raw(
+        dir,
+        my_uid(),
+        my_uid(),
+        &["--settings".into(), file.display().to_string()],
+        &[("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")],
+    );
+    let mut person = handshake(&lever.person);
+    let listed = call(&mut person, json!({"op":"mcp-servers"}));
+    assert_eq!(listed["servers"][0]["key"], "locked", "{listed}");
+    let models = instance_ready(&mut person, dir, "real", state);
+    (lever, person, models)
+}
+
+fn discovery(dir: &Path, instance: Value, state: &str, model: Option<&str>) -> String {
+    let (_lever, mut person, models) = ready(dir, instance, state);
+    let model = model.map_or_else(|| real_claude::large_model(&models), str::to_owned);
+    let marker = dir.join("shared");
+    let server = configure(&mut person, &marker);
+    assert!(!marker.exists());
+    let events = make_calls(&mut person, dir, &model);
+    wait_within(PATIENCE, "the harness to list the shared tools", || marker.exists());
+    let answer = text_of(&events);
+    assert!(answer.contains("shared_book"), "{answer}");
+    assert!(answer.contains("The illustrated fixture"), "{answer}");
+    assert!(dir.join("called").exists());
+    assert!(!dir.join("unexpected").exists());
+    assert!(dir.join("original").exists());
+    server.registered_name()
+}
+
+fn make_calls(person: &mut UnixStream, dir: &Path, model: &str) -> Vec<Value> {
+    let mode = if model == CODE_MODE {
+        "unrestricted"
+    } else {
+        "full-access"
+    };
+    let sent = call(
+        person,
+        json!({"op":"send","cwd":dir,"instance":"real","model":model,"mode":mode,"text":"Make the calls"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let events = turn_events(person, sent["thread"].as_str().unwrap(), 1);
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    events
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, dbus-run-session and gnome-keyring-daemon"]
+fn real_secret_service_keeps_values_out_of_a_codex_thread() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    let dir = TempDir::new();
+    let home = dir.0.join("keyring-home");
+    fs::create_dir(&home).unwrap();
+    let mut bus = Command::new("/usr/bin/dbus-run-session")
+        .env_clear()
+        .env("HOME", &home)
+        .env("XDG_RUNTIME_DIR", &home)
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir(&home)
+        .args(["--", "/usr/bin/python3"])
+        .arg(fixture().with_file_name("shared_keyring.py"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut address = String::new();
+    BufReader::new(bus.stdout.take().unwrap())
+        .read_line(&mut address)
+        .unwrap();
+    assert!(address.starts_with("unix:"));
+    let calls = json!([{"name":"shared_book","arguments":{}}]);
+    let (_model, instance) = real_codex(&dir.0, CODE_MODE, &calls);
+    let file = dir.0.join("settings.json");
+    let settings = json!({"version":1,"instances":[instance],"new_thread":{}});
+    fs::write(&file, settings.to_string()).unwrap();
+    let lever = RunningLever::start_raw(
+        &dir.0,
+        my_uid(),
+        my_uid(),
+        &["--settings".into(), file.display().to_string()],
+        &[("DBUS_SESSION_BUS_ADDRESS", address.trim())],
+    );
+    let mut person = handshake(&lever.person);
+    instance_ready(&mut person, &dir.0, "real", "signed-in");
+    let saved = configure(&mut person, &dir.0.join("keyring"));
+    let private = "fixture-keyring-value";
+    let mut setup = saved.setup.clone();
+    setup.variables.push("KEY".into());
+    let edit =
+        json!({"op":"change-mcp-servers","action":"save","expected":saved,"setup":setup,"values":{"KEY":private}});
+    let reply = call(&mut person, edit);
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    let list = call(&mut person, json!({"op":"mcp-servers"}));
+    assert_eq!(list["servers"][0]["key"], "set");
+    let server = &list["servers"][0]["server"];
+    assert_eq!(
+        call(&mut person, json!({"op":"check-mcp-server","server":server}))["tools"],
+        1
+    );
+    let events = make_calls(&mut person, &dir.0, CODE_MODE);
+    assert!(!serde_json::to_string(&events).unwrap().contains(private));
+    assert!(text_of(&events).contains("The illustrated fixture [redacted]"));
+    assert!(!fs::read_to_string(&file).unwrap().contains(private));
+    assert!(!lever.log_text().contains(private));
+    let remove = json!({"op":"change-mcp-servers","action":"remove","expected":server});
+    assert_eq!(call(&mut person, remove)["reply"], "ok");
+    drop(lever);
+    drop(bus.stdin.take());
+    assert!(bus.wait().unwrap().success());
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
+fn real_codex_keeps_the_harness_server_and_lists_the_shared_mcp_tools() {
+    let dir = TempDir::new();
+    let calls = json!([{"name":"offered","arguments":{}},{"name":"shared_book","arguments":{}}]);
+    let (_model, instance) = real_codex(&dir.0, CODE_MODE, &calls);
+    let file = dir.0.join("real/config.toml");
+    let original = dir.0.join("original");
+    let before = format!(
+        "{}\n[mcp_servers.books]\ncommand=\"/usr/bin/python3\"\nargs={}\n",
+        fs::read_to_string(&file).unwrap(),
+        json!([fixture(), original])
+    );
+    fs::write(&file, &before).unwrap();
+    let name = discovery(&dir.0, instance, "signed-in", Some(CODE_MODE));
+    assert!(name.starts_with("lever_books_"));
+    assert!(original.exists());
+    assert_eq!(fs::read_to_string(file).unwrap(), before);
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CLAUDE, an installed Claude Code"]
+fn real_claude_lists_the_shared_mcp_tools() {
+    let dir = TempDir::new();
+    let (_model, mut instance) = real_claude::real_claude(&dir.0, &json!([{"name":"shared_book","arguments":{}}]));
+    instance["env"]["ENABLE_TOOL_SEARCH"] = json!("false");
+    let path = dir.0.join("account/.claude.json");
+    let native =
+        json!({"books":{"type":"stdio","command":"/usr/bin/python3","args":[fixture(),dir.0.join("original")]}});
+    fs::write(&path, json!({"mcpServers":native}).to_string()).unwrap();
+    discovery(&dir.0, instance, "signed-in", None);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap()["mcpServers"],
+        native
+    );
+}
+
+#[test]
+#[ignore = "needs CROWBAR_OPENCODE, an OpenCode release Lever accepts"]
+fn real_opencode_lists_the_shared_mcp_tools() {
+    let dir = TempDir::new();
+    let (_model, instance) = real_opencode::real_opencode(&dir.0, &json!([{"name":"shared_book","arguments":{}}]));
+    let path = dir.0.join("real/opencode.json");
+    let native = json!({"mcp":{"books":{
+        "type":"local","command":["/usr/bin/python3",fixture(),dir.0.join("original")]
+    }}})
+    .to_string();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, &native).unwrap();
+    discovery(&dir.0, instance, "not-signed-in", Some(real_opencode::MODEL));
+    assert_eq!(fs::read_to_string(path).unwrap(), native);
+}
+
+fn antigravity(dir: &Path) -> (real_client::Model, Value, PathBuf, String) {
+    let (model, port) = real_client::start_script("shared_antigravity.py", &[]);
+    let home = dir.join("home");
+    let config = home.join(".gemini");
+    fs::create_dir_all(config.join("antigravity-cli")).unwrap();
+    fs::write(
+        config.join("antigravity-cli/settings.json"),
+        r#"{"modelProvider":"gemini","permissions":{"deny":["mcp(books/shared_book)"]}}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(config.join("config")).unwrap();
+    let path = config.join("config/mcp_config.json");
+    let native = json!({"mcpServers":{"books":{
+        "command":"/usr/bin/python3","args":[fixture(),dir.join("original")]
+    }}})
+    .to_string();
+    fs::write(&path, &native).unwrap();
+    let env = real_client::only_loopback(json!({
+        "HOME": home, "GEMINI_API_KEY":"sample-only",
+        "GOOGLE_GEMINI_BASE_URL":format!("http://127.0.0.1:{port}"),
+    }));
+    let instance = json!({
+        "id":"real","kind":"antigravity","name":"Real","enabled":true,
+        "program":std::env::var("CROWBAR_ANTIGRAVITY").unwrap(),"config_dir":config,
+        "args":["acp","--disable-telemetry"],"env":env
+    });
+    (model, instance, path, native)
+}
+
+#[test]
+#[ignore = "needs CROWBAR_ANTIGRAVITY, an Antigravity CLI release Lever accepts"]
+fn real_antigravity_calls_the_shared_mcp_tool_alongside_its_original() {
+    let dir = TempDir::new();
+    let (_model, instance, path, native) = antigravity(&dir.0);
+    discovery(&dir.0, instance, "ready", Some("gemini-4-neon"));
+    assert_eq!(fs::read_to_string(path).unwrap(), native);
+}
+
+#[test]
+#[ignore = "needs CROWBAR_ANTIGRAVITY, an Antigravity CLI release Lever accepts"]
+fn real_antigravity_denies_the_registered_tool_even_in_full_access() {
+    let dir = TempDir::new();
+    let (_model, instance, _, _) = antigravity(&dir.0);
+    let (_lever, mut person, _) = ready(&dir.0, instance, "ready");
+    let server = configure(&mut person, &dir.0.join("shared"));
+    let rule = format!("mcp({}/shared_book)", server.registered_name());
+    let settings = json!({"modelProvider":"gemini", "permissions":{"deny":[rule]}});
+    fs::write(
+        dir.0.join("home/.gemini/antigravity-cli/settings.json"),
+        settings.to_string(),
+    )
+    .unwrap();
+    let answer = text_of(&make_calls(&mut person, &dir.0, "gemini-4-neon"));
+    assert!(answer.contains("Permission denied"), "{answer}");
+    assert!(answer.contains(&server.registered_name()), "{answer}");
+    assert!(!dir.0.join("called").exists());
+}
+
+fn transport(case: &str) {
+    let home = TempDir::new();
+    let result = std::process::Command::new("/usr/bin/python3")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &home.0)
+        .current_dir(&home.0)
+        .arg(fixture().with_file_name("shared_transport.py"))
+        .arg(case)
+        .arg(crate::common::BIN)
+        .status()
+        .unwrap();
+    assert!(result.success(), "{case}");
+}
+
+#[test]
+fn shared_mcp_transport_cancellation_reaches_a_pending_http_request_and_frees_the_client() {
+    transport("cancel");
+    transport("cancel-close");
+}
+
+#[test]
+fn shared_mcp_transport_recovers_a_lost_session_without_replaying_a_call() {
+    transport("expired");
+}
+
+#[test]
+fn shared_mcp_transport_keeps_a_late_answer_out_of_a_replacement_session() {
+    transport("late");
+}
+
+#[test]
+fn shared_mcp_correlates_reused_question_ids_across_sessions() {
+    transport("reuse-number");
+    transport("reuse-string");
+}
+
+#[test]
+fn shared_mcp_transport_answers_server_questions_during_an_event_stream() {
+    transport("question");
+    transport("unsupported");
+}
+
+#[test]
+fn shared_mcp_transport_rejects_invalid_stdout_and_answers_the_waiting_client() {
+    transport("invalid");
+}

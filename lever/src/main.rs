@@ -139,6 +139,13 @@ fn parse_options(args: &[String]) -> Option<Options> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == [crowbar_lever::shared_mcp::RUN_SERVER] {
+        if let Err(message) = crowbar_lever::shared_mcp::run() {
+            eprintln!("{message}");
+            return ExitCode::FAILURE;
+        }
+        return ExitCode::SUCCESS;
+    }
     if args.first().map(String::as_str) == Some("mcp-bridge") && args.len() == 1 {
         if let Err(err) = mcp::run_stdio_bridge() {
             eprintln!("crowbar-lever mcp-bridge: {err}");

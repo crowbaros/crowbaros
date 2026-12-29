@@ -30,7 +30,50 @@ enum SubagentActSource<'a> {
 }
 
 impl Service {
-    pub(super) fn apply_harness_event(&mut self, key: &HarnessKey, event: HarnessEvent, log: &mut Log) -> Effects {
+    fn redact_failure(&self, key: &HarnessKey, event: &mut HarnessEvent) {
+        let (thread, message) = match event {
+            HarnessEvent::InitializeFailed { failure } => {
+                let Some(thread) = key.thread_id() else { return };
+                (thread, &mut failure.message)
+            }
+            HarnessEvent::SessionFailed { thread_id, failure, .. }
+            | HarnessEvent::PromptFinished {
+                thread_id,
+                outcome: TurnOutcome::Failed(failure),
+                ..
+            }
+            | HarnessEvent::OwnTurnFinished {
+                thread_id,
+                outcome: TurnOutcome::Failed(failure),
+            } => (thread_id.as_str(), &mut failure.message),
+            HarnessEvent::SessionDeleted {
+                thread_id,
+                result: Err(message),
+            }
+            | HarnessEvent::ModelSetFailed { thread_id, message, .. }
+            | HarnessEvent::ModeSetFailed { thread_id, message, .. }
+            | HarnessEvent::EffortSetFailed { thread_id, message, .. }
+            | HarnessEvent::SwitchesSetFailed { thread_id, message, .. }
+            | HarnessEvent::HistoryLoadFailed { thread_id, message }
+            | HarnessEvent::SubagentUpdated {
+                thread_id,
+                error: Some(message),
+                ..
+            }
+            | HarnessEvent::LauncherRefused {
+                thread_id,
+                detail: Some(message),
+                ..
+            } => (thread_id.as_str(), message),
+            _ => return,
+        };
+        if let std::borrow::Cow::Owned(redacted) = self.turns.secrets().redact(thread, message) {
+            *message = redacted;
+        }
+    }
+
+    pub(super) fn apply_harness_event(&mut self, key: &HarnessKey, mut event: HarnessEvent, log: &mut Log) -> Effects {
+        self.redact_failure(key, &mut event);
         if matches!(
             event,
             HarnessEvent::ModelsProbed { result: Ok(_), .. } | HarnessEvent::SessionReady { .. }
@@ -2237,6 +2280,9 @@ impl Service {
     }
 
     fn on_title_updated(&mut self, thread_id: &str, title: &str, log: &mut Log) -> Effects {
+        if self.secret_files().private_on_this_machine(title) {
+            return Effects::default();
+        }
         // A title the person or a Model wrote stands over the harness's own.
         match self.record().title(thread_id, title, crate::store::TitleBy::Harness) {
             Ok(true) => {}

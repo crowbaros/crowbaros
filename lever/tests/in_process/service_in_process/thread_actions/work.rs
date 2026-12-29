@@ -385,6 +385,74 @@ impl Working {
 }
 
 #[test]
+fn delegate_targets_distinguishes_the_first_sign_in_check_from_a_signed_out_harness() {
+    use crowbar_protocol::lever::InstanceState;
+    for (answer, expected) in [
+        (InstanceState::SignedIn, "signed-in"),
+        (InstanceState::NotSignedIn, "not-signed-in"),
+    ] {
+        let extra = vec![json!({"id":"slow","name":"Slow","kind":"codex","program":"example"})];
+        let (mut pair, gate) = Pair::during_startup_check("full-access", answer, extra);
+        let status = |pair: &mut Pair| person(pair, &json!({"op":"status"}))["harnesses"][1]["state"].clone();
+        let targets = |pair: &mut Pair, args| result(&pair.response(&tool(pair, "main", "delegate_targets", args)));
+        assert_eq!(status(&mut pair), "checking-sign-in");
+        let only = targets(&mut pair, json!({"instance":"slow"}));
+        assert_eq!(only["targets"], json!([]), "{only}");
+        assert!(only["message"].as_str().unwrap().contains("checking sign-in"), "{only}");
+        assert!(only["message"].as_str().unwrap().contains("again"), "{only}");
+        offer_models(&mut pair, "fake");
+        let all = targets(&mut pair, json!({}));
+        assert_eq!(all["targets"][0]["status"], "available", "{all}");
+        let slow = &all["targets"][1];
+        assert_eq!(slow["status"], "checking-sign-in", "{all}");
+        assert!(slow["detail"].as_str().unwrap().contains("again"), "{all}");
+        assert!(slow.get("access").is_none(), "{all}");
+        gate.release();
+        catalog::settle_instances(&mut pair.service, &mut pair.log);
+        assert_eq!(status(&mut pair), expected);
+        let settled = targets(&mut pair, json!({}));
+        let target = &settled["targets"][1];
+        let expected_target = if answer == InstanceState::SignedIn {
+            "catalog-unknown"
+        } else {
+            "not-signed-in"
+        };
+        assert_eq!(target["status"], expected_target, "{settled}");
+        pair.start_gated_probe(&gate, answer);
+        assert_eq!(status(&mut pair), expected);
+    }
+}
+
+#[test]
+fn a_signed_out_answer_reaches_subscribers_while_another_sign_in_is_pending() {
+    use crowbar_protocol::lever::InstanceState;
+    let extra = vec![
+        json!({"id":"slow","name":"Slow","kind":"codex","program":"example"}),
+        json!({"id":"signed-out-first","name":"First","kind":"claude-code","program":"example"}),
+    ];
+    let (mut pair, _gate) = Pair::during_startup_check("full-access", InstanceState::SignedIn, extra);
+    let deadline = Instant::now() + LIMIT;
+    let snapshot = loop {
+        let effects = pair.service.on_probe_ready(&mut pair.log);
+        if let Some(event) = effects
+            .broadcasts
+            .iter()
+            .find(|event| event.message["event"] == "instances")
+        {
+            break event.message["instances"].clone();
+        }
+        assert!(Instant::now() < deadline, "no update after the first answer");
+        std::thread::yield_now();
+    };
+    assert_eq!(snapshot[1]["state"], "checking-sign-in", "{snapshot}");
+    assert_eq!(snapshot[2]["state"], "not-signed-in", "{snapshot}");
+    let request = json!({"op":"delegate-targets","thread":pair.caller});
+    let targets = person(&mut pair, &request);
+    assert_eq!(targets["targets"][1]["status"], "checking-sign-in", "{targets}");
+    assert_eq!(targets["targets"][2]["status"], "not-signed-in", "{targets}");
+}
+
+#[test]
 fn a_child_works_with_its_parents_access_and_its_answer_comes_back_once() {
     let mut pair = parent("full-access");
     let targets = pair.response(&tool(&pair, "main", "delegate_targets", json!({})));
@@ -724,6 +792,25 @@ fn stop_on_the_parent_the_child_or_everything_ends_the_work() {
             .any(|c| matches!(c, RecordedCall::CancelSession { session_id } if session_id == "main"));
         assert_eq!(parent_stopped, target != "child", "{target}");
     }
+}
+
+#[test]
+fn a_continued_child_resumes_its_session_once_after_losing_an_idle_connection() {
+    let mut working = Working::new("full-access");
+    let child = working.child.clone();
+    working.end(&child, 1);
+    assert!(working.pair.service.lose_idle_connection_for_test(&child, "child"));
+    let starts = working.pair.harness.spawns();
+    working.pair.harness.take_calls();
+    let again = give(&working.pair, "again", Some(&child));
+    assert_eq!(accepted(&working.pair.response(&again)), child);
+    assert!(working.open(2, "full-access").unwrap().contains("Fix the count"));
+    assert_eq!(working.pair.harness.spawns(), starts + 1);
+    let calls = working.pair.harness.take_calls();
+    let (_, images) = second_prompt(&calls, &child, "child", true);
+    assert!(images.is_empty());
+    working.end(&child, 2);
+    assert_eq!(working.task(), "done");
 }
 
 #[test]
