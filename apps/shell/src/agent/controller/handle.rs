@@ -1041,6 +1041,8 @@ impl AgentController {
                 && (self.composer.pending_key() == Some(key) || self.state.unanswered_send(key).is_some()));
         let is_disconnected = matches!(event, AgentEvent::Disconnected);
         let connected = matches!(event, AgentEvent::Connected { .. });
+        let pending_on_connect =
+            matches!(&event, AgentEvent::Connected { status, .. } if !status.pending_sign_in.is_empty());
         if let AgentEvent::Connected {
             resumed,
             preserved_thread,
@@ -1279,7 +1281,7 @@ impl AgentController {
             self.in_hand.child.check(&self.state, &mut effects);
         }
         let needs_status_refresh = changed && (turn_ended || (is_sent && !self.state.harness_started()));
-        if needs_status_refresh && self.state.configured() {
+        if (pending_on_connect || needs_status_refresh) && self.state.configured() {
             effects.push(AgentEffect::SendLeverCommand(AgentCommand::RefreshStatus));
         }
 

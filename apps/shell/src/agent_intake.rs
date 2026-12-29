@@ -46,7 +46,12 @@ fn ask(model: &Entity<Model>, text: &str, cx: &mut App) -> Result<AgentReply, &'
     }
     let waits = waits.or_else(|| (!is_on_its_way).then(|| "It was not sent".to_owned()));
     Ok(AgentReply::Asked {
-        waits: waits.map(|why| format!("{why}. Your words are in a draft in the Agent’s surface.")),
+        waits: waits.map(|mut why| {
+            if !why.ends_with(['.', '…', '?', '!']) {
+                why.push('.');
+            }
+            format!("{why} Your words are in a draft in the Agent’s surface.")
+        }),
     })
 }
 
