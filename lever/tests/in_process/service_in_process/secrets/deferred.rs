@@ -1,3 +1,5 @@
+mod delivery;
+
 use super::*;
 
 pub(super) fn assert_pending(reply: &Value, event: &Value) {

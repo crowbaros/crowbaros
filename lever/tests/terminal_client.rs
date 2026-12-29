@@ -4701,6 +4701,68 @@ fn end_private_request(stream: &mut UnixStream, answer: &str) {
 }
 
 #[test]
+fn private_terminal_waits_for_the_late_answer_to_reach_a_follow_up() {
+    let lab = Lab::empty();
+    let socket = lab.directory.join("runtime/crowbar-lever");
+    fs::create_dir_all(&socket).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(socket.join("person")).unwrap();
+    let (mut keys, screen) = terminal();
+    let child = lab
+        .agent(&["--resume", "t-1", "Connect"])
+        .stdin(screen.try_clone().unwrap())
+        .stderr(screen)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (mut stream, _) = listener.accept().unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    assert_eq!(read_framed(&mut stream), json!({"version":1}));
+    write_framed(&mut stream, &json!({"version":1}));
+    let send = read_framed(&mut stream);
+    assert_eq!(send["op"], "send");
+    assert_eq!(send["thread"], "t-1");
+    write_framed(&mut stream, &json!({"reply":"sent","thread":"t-1","turn":1}));
+    let mut card = private_request();
+    card["event"] = json!("request");
+    card["thread"] = json!("t-1");
+    card["turn"] = json!(1);
+    card["secret"]["fields"] = json!([{"name":"password","label":"Password"}]);
+    write_framed(&mut stream, &card);
+    let mut shown = Vec::new();
+    screen_until(&mut keys, &mut shown, "Password (hidden): ");
+    write_framed(&mut stream, &json!({"event":"done","thread":"t-1","turn":1}));
+    keys.write_all(b"example-hidden-input\n").unwrap();
+    let submitted = read_framed(&mut stream);
+    assert_eq!(submitted["op"], "answer-secret");
+    assert_eq!(submitted["request"], "r-1");
+    assert!(submitted["values"] == json!({"password":"example-hidden-input"}));
+    write_framed(&mut stream, &json!({"reply":"ok"}));
+    card.as_object_mut().unwrap().remove("secret");
+    card["state"] = json!("answered");
+    card["answer"] = json!("submitted");
+    write_framed(&mut stream, &card);
+    write_framed(
+        &mut stream,
+        &json!({"event":"message","origin":"private-input","thread":"t-1","turn":2,
+        "text":"Private input provided for turn 1."}),
+    );
+    card["answer"] = json!("provided");
+    write_framed(&mut stream, &card);
+    write_framed(
+        &mut stream,
+        &json!({"event":"text","thread":"t-1","turn":2,"text":"Connected."}),
+    );
+    write_framed(&mut stream, &json!({"event":"done","thread":"t-1","turn":2}));
+    drop(stream);
+    let ran = child.wait_with_output().unwrap();
+    let out = String::from_utf8_lossy(&ran.stdout);
+    assert!(ran.status.success());
+    assert!(out.contains("Connected."), "{out}");
+    assert!(!out.contains("example-hidden-input"));
+    assert!(!String::from_utf8_lossy(&shown).contains("example-hidden-input"));
+}
+
+#[test]
 fn private_terminal_answers_do_not_echo_or_enter_the_next_message() {
     for action in ["submit", "decline", "another client"] {
         let lab = Lab::empty();
