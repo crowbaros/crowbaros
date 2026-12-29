@@ -38,10 +38,10 @@ fn credential(word: &str) -> bool {
     .any(|suffix| label.ends_with(suffix))
 }
 
-pub(super) fn private_field(field: &str) -> bool {
+fn labelled(field: &str, sensitive: impl Fn(&str) -> bool) -> bool {
     field.split(|c: char| !c.is_ascii_alphabetic()).any(|part| {
         let lower = part.to_ascii_lowercase();
-        if credential(&lower) {
+        if sensitive(&lower) {
             return true;
         }
         let bytes = part.as_bytes();
@@ -50,14 +50,22 @@ pub(super) fn private_field(field: &str) -> bool {
             if bytes[at].is_ascii_uppercase()
                 && (bytes[at - 1].is_ascii_lowercase() || bytes.get(at + 1).is_some_and(u8::is_ascii_lowercase))
             {
-                if credential(&lower[start..at]) {
+                if sensitive(&lower[start..at]) {
                     return true;
                 }
                 start = at;
             }
         }
-        start != 0 && credential(&lower[start..])
+        start != 0 && sensitive(&lower[start..])
     })
+}
+
+pub(super) fn private_field(field: &str) -> bool {
+    labelled(field, credential)
+}
+
+pub(super) fn private_label(field: &str) -> bool {
+    labelled(field, |word| word == "private" || credential(word))
 }
 
 pub(super) fn label(value: &str) -> bool {
@@ -95,11 +103,12 @@ fn private_argument(arg: &str, next: Option<&str>) -> bool {
     if public_option(arg, next) {
         return false;
     }
-    let mut words = arg.split(['=', ':', ' ']).peekable();
-    while let Some(word) = words.next() {
-        if !word.contains('/') && (word.starts_with('-') || words.peek().is_some()) && private_field(word) {
-            return true;
-        }
+    if arg.split_inclusive(['=', ':', ' ', ';', ',', '&']).any(|word| {
+        let assignment = word.ends_with('=');
+        let option = !word.contains('/') && (word.starts_with('-') || word.ends_with([':', ' ']));
+        (assignment || option) && private_field(word)
+    }) {
+        return true;
     }
     arg.starts_with("-H")
         || arg.split_once('=').is_some_and(|(_, value)| value.starts_with("-H"))

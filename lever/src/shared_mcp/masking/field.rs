@@ -7,6 +7,8 @@ pub(super) enum Field {
     Definition,
     Tool,
     ToolName,
+    Server,
+    ServerName,
     Text,
     Binary,
     Schema,
@@ -16,9 +18,12 @@ pub(super) enum Field {
     Content,
     Annotations,
     Structured,
+    MaskedStructured,
     Address,
     Error,
     Identifier,
+    Choice,
+    Typed,
     Kind,
     Literal,
     Data,
@@ -38,17 +43,18 @@ impl Field {
             (Body, "capabilities") => Capabilities,
             (Body, "tools") => Tool,
             (Tool, "name") => ToolName,
-            (Tool, _) => return Definition.member(key),
-            (Body, "prompts" | "resources" | "resourceTemplates" | "serverInfo" | "arguments" | "roots") => Definition,
+            (Body, "serverInfo") => Server,
+            (Server, "name") => ServerName,
+            (Tool | Server, _) => return Definition.member(key),
+            (Body, "prompts" | "resources" | "resourceTemplates" | "arguments" | "roots") => Definition,
             (Definition, "arguments") => Definition,
             (Body, "structuredContent") => Structured,
             (Body | Definition | Content, "annotations") => Annotations,
             (Annotations, "audience") | (Body, "level") => Kind,
-            (
-                Annotations,
-                "title" | "readOnlyHint" | "destructiveHint" | "idempotentHint" | "openWorldHint" | "priority"
-                | "lastModified",
-            ) => Data,
+            (Annotations, "title" | "lastModified") => Data,
+            (Annotations, "readOnlyHint" | "destructiveHint" | "idempotentHint" | "openWorldHint" | "priority")
+            | (Body, "isError" | "progress" | "total")
+            | (Definition, "required") => Typed,
             (Body | Definition | Content, "uri" | "uriTemplate") => Address,
             (Body, "content" | "contents" | "messages") | (Content, "content" | "resource") => Content,
             (Body, "requestedSchema") | (Definition, "inputSchema" | "outputSchema") => Schema,
@@ -58,13 +64,13 @@ impl Field {
             (Content, "text") => Text,
             (
                 Body | Definition | Content,
-                "text" | "description" | "title" | "data" | "blob" | "isError" | "message" | "instructions" | "icons"
-                | "version" | "_meta" | "logger" | "progress" | "total" | "reason" | "required" | "completion"
-                | "model" | "stopReason",
+                "text" | "description" | "title" | "data" | "blob" | "message" | "instructions" | "icons" | "version"
+                | "_meta" | "logger" | "reason" | "completion" | "model" | "stopReason",
             ) => Data,
             (Schema, "properties" | "$defs" | "definitions" | "patternProperties" | "dependentSchemas") => Properties,
             (Schema, "$schema") => Dialect,
-            (Schema, "required" | "enum" | "const" | "default" | "$ref" | "$id" | "format" | "pattern") => Identifier,
+            (Schema, "required" | "enum" | "const" | "default" | "format" | "pattern") => Choice,
+            (Schema, "$ref" | "$id") => Identifier,
             (
                 Schema,
                 "items"
@@ -80,11 +86,13 @@ impl Field {
                 | "prefixItems"
                 | "propertyNames",
             ) => Schema,
+            (Schema, "description" | "title" | "examples") => Data,
             (
                 Schema,
-                "description" | "title" | "examples" | "minimum" | "maximum" | "minLength" | "maxLength" | "minItems"
-                | "maxItems" | "uniqueItems",
-            ) => Data,
+                "minimum" | "maximum" | "exclusiveMinimum" | "exclusiveMaximum" | "multipleOf" | "minLength"
+                | "maxLength" | "minItems" | "maxItems" | "uniqueItems" | "minProperties" | "maxProperties"
+                | "minContains" | "maxContains" | "nullable" | "deprecated" | "readOnly" | "writeOnly",
+            ) => Typed,
             (
                 Capabilities,
                 "tools" | "prompts" | "resources" | "logging" | "completions" | "tasks" | "listChanged" | "subscribe"

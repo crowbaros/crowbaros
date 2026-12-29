@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 mod field;
+mod json;
 
 use super::{PROTOCOL, Result, Values, credential_parts, exposes, matches_at, validation, whole_word};
 use aho_corasick::{AhoCorasick, AhoCorasickKind};
@@ -14,6 +15,7 @@ use serde_json::{Deserializer, Value};
 use std::cell::OnceCell;
 use zeroize::Zeroizing;
 
+const COLLISION: &str = "Two fields would have the same name after hiding private values. Check the server result.";
 const JSON_DATA: &str = "The result contains private data Lever cannot safely hide in JSON. Check the server’s output.";
 const BINARY: &str = "The server sent binary data Lever could not safely forward. Check the resource.";
 const CONFLICT: &str = "The server used a private value in an MCP identifier. Check its tool names and schemas.";
@@ -22,7 +24,8 @@ const CONFLICT: &str = "The server used a private value in an MCP identifier. Ch
 enum Protection {
     Private,
     Setting,
-    ToolComponent,
+    Service,
+    Toolset,
     Scalar,
 }
 
@@ -32,16 +35,17 @@ impl Protection {
     }
 
     fn protect_data(self) -> bool {
-        matches!(self, Self::Private | Self::ToolComponent)
+        matches!(self, Self::Private | Self::Service | Self::Toolset)
     }
 
-    fn conflicts(self, value: &str, text: &str, tool_name: bool) -> bool {
-        if tool_name && matches!(self, Self::ToolComponent) && text != value {
-            let separator = |ch| matches!(ch, '-' | '_' | '.');
-            return text.match_indices(value).any(|(at, _)| {
-                !text[..at].chars().next_back().is_none_or(separator)
-                    || !text[at + value.len()..].chars().next().is_none_or(separator)
-            });
+    fn conflicts(self, value: &str, text: &str, field: Field) -> bool {
+        if matches!(field, Field::Choice) {
+            return self.protect_data() && exposes(text, value);
+        }
+        if (matches!(field, Field::ToolName) && matches!(self, Self::Service | Self::Toolset) && text != value)
+            || (matches!(field, Field::ServerName) && matches!(self, Self::Service))
+        {
+            return !validation::complete_components(text, value);
         }
         self.private() && exposes(text, value)
     }
@@ -96,6 +100,41 @@ impl Mask<'_> {
         Ok(())
     }
 
+    fn check_encoded_string(&self, raw: &str, key: bool) -> Result<()> {
+        if raw.contains('\\')
+            && self.values.iter().any(|(value, kind)| {
+                let private = if key { kind.protect_data() } else { kind.private() };
+                private
+                    && raw
+                        .match_indices(value)
+                        .any(|(at, _)| matches_at(raw, value, at) && !json::unicode_digits(raw, at, value.len()))
+            })
+        {
+            return Err(JSON_DATA);
+        }
+        Ok(())
+    }
+
+    fn json_string(&self, decoded: &str, raw: &str, key: bool, keys: &mut json::ObjectKeys) -> Result<Option<String>> {
+        let field = if key { Field::Choice } else { Field::Identifier };
+        if self.check_identifier(decoded, field).is_ok() {
+            self.check_encoded_string(raw, key)?;
+            if key && !keys.accepts(decoded, decoded) {
+                return Err(COLLISION);
+            }
+            return Ok(None);
+        }
+        let mut masked = Zeroizing::new(decoded.to_owned());
+        self.text(&mut masked, true);
+        self.check_identifier(&masked, field).map_err(|_| JSON_DATA)?;
+        if key && !keys.accepts(&masked, decoded) {
+            return Err(COLLISION);
+        }
+        let token = serde_json::to_string(masked.as_str()).map_err(|_| JSON_DATA)?;
+        self.check_encoded_string(&token[1..token.len() - 1], key)?;
+        Ok(Some(token))
+    }
+
     fn content_text(&self, text: &mut String) -> Result<()> {
         if serde_json::from_str::<IgnoredAny>(text).is_err() {
             self.text(text, false);
@@ -107,45 +146,49 @@ impl Mask<'_> {
             }
             return Ok(());
         }
-        if self
-            .values
-            .iter()
-            .any(|(secret, kind)| kind.private() && secret.contains('"') && exposes(text, secret))
-        {
+        let spans_tokens = |document: &str| {
+            self.values
+                .iter()
+                .any(|(secret, kind)| kind.private() && secret.contains('"') && exposes(document, secret))
+        };
+        if spans_tokens(text) {
             return Err(JSON_DATA);
         }
-        if self.identifier(text).is_ok() && !text.contains('\\') {
+        if self.values.iter().all(|(_, kind)| !kind.private())
+            || (!text.contains('\\') && self.identifier(text).is_ok())
+        {
             return Ok(());
         }
+        let mut keys = json::ObjectKeys::default();
         let mut output = String::new();
         let mut kept = 0;
         let mut cursor = 0;
         while let Some(offset) = text[cursor..].find('"') {
             let start = cursor + offset;
-            if self.private_data(&text[cursor..start]) {
+            let syntax = &text[cursor..start];
+            if self.private_data(syntax) {
                 return Err(JSON_DATA);
             }
+            keys.syntax(syntax);
             let mut tokens = Deserializer::from_str(&text[start..]).into_iter::<String>();
-            let mut decoded = Zeroizing::new(tokens.next().ok_or(JSON_DATA)?.map_err(|_| JSON_DATA)?);
+            let decoded = Zeroizing::new(tokens.next().ok_or(JSON_DATA)?.map_err(|_| JSON_DATA)?);
             cursor = start + tokens.byte_offset();
-            if self.identifier(&decoded).is_ok() {
-                self.identifier(&text[start + 1..cursor - 1]).map_err(|_| JSON_DATA)?;
-                continue;
+            let raw = &text[start + 1..cursor - 1];
+            let key = text[cursor..].trim_start().starts_with(':');
+            if let Some(token) = self.json_string(&decoded, raw, key, &mut keys)? {
+                output.push_str(&text[kept..start]);
+                output.push_str(&token);
+                kept = cursor;
             }
-            if text[cursor..].trim_start().starts_with(':') {
-                return Err(JSON_DATA);
-            }
-            self.text(&mut decoded, true);
-            self.identifier(&decoded).map_err(|_| JSON_DATA)?;
-            output.push_str(&text[kept..start]);
-            output.push_str(&serde_json::to_string(decoded.as_str()).map_err(|_| JSON_DATA)?);
-            kept = cursor;
         }
         if self.private_data(&text[cursor..]) {
             return Err(JSON_DATA);
         }
         if kept != 0 {
             output.push_str(&text[kept..]);
+            if spans_tokens(&output) {
+                return Err(JSON_DATA);
+            }
             *text = output;
         }
         Ok(())
@@ -173,14 +216,14 @@ impl Mask<'_> {
     }
 
     fn identifier(&self, text: &str) -> Result<()> {
-        self.check_identifier(text, false)
+        self.check_identifier(text, Field::Identifier)
     }
 
-    fn check_identifier(&self, text: &str, tool_name: bool) -> Result<()> {
+    fn check_identifier(&self, text: &str, field: Field) -> Result<()> {
         if self
             .values
             .iter()
-            .any(|(secret, kind)| kind.conflicts(secret, text, tool_name))
+            .any(|(secret, kind)| kind.conflicts(secret, text, field))
         {
             return Err(CONFLICT);
         }
@@ -192,15 +235,23 @@ impl Mask<'_> {
             return Ok(kind);
         }
         match field {
-            Field::Properties | Field::Schema | Field::Identifier => {
-                self.identifier(key)?;
+            Field::Properties | Field::Choice => {
+                self.check_identifier(key, Field::Choice)?;
                 Ok(if matches!(field, Field::Properties) {
                     Field::Schema
                 } else {
-                    Field::Identifier
+                    Field::Choice
                 })
             }
-            Field::Structured if self.identifier(key).is_ok() => Ok(Field::Structured),
+            Field::Schema | Field::Identifier => {
+                self.identifier(key)?;
+                Ok(Field::Identifier)
+            }
+            Field::Structured if !self.private_data(key) => Ok(Field::Structured),
+            Field::Structured | Field::MaskedStructured => {
+                self.text(key, false);
+                Ok(Field::MaskedStructured)
+            }
             _ => {
                 self.text(key, false);
                 Ok(Field::Data)
@@ -224,9 +275,7 @@ impl Mask<'_> {
                     }
                     checked?;
                     if map.insert(key, child).is_some() {
-                        return Err(
-                            "Two fields would have the same name after hiding private values. Check the server result.",
-                        );
+                        return Err(COLLISION);
                     }
                 }
             }
@@ -263,16 +312,23 @@ impl Mask<'_> {
                     |_| "The resource address contains a private value. Check the server’s resource settings.",
                 )?,
                 Field::Structured => self.text(text, true),
-                Field::ToolName => self.check_identifier(text, true)?,
+                Field::MaskedStructured => {
+                    let exact_setting = self.values.iter().any(|(value, kind)| !kind.private() && text == value);
+                    self.text(text, !exact_setting);
+                }
+                Field::ToolName | Field::ServerName | Field::Choice => self.check_identifier(text, field)?,
                 Field::Text => self.content_text(text)?,
                 Field::Binary => self.binary(text)?,
                 Field::Literal => {}
                 _ => self.text(text, false),
             },
             Value::Number(_) | Value::Bool(_) | Value::Null
-                if matches!(field, Field::Structured | Field::Identifier) && self.private_data(&value.to_string()) =>
+                if matches!(
+                    field,
+                    Field::Structured | Field::MaskedStructured | Field::Data | Field::Identifier | Field::Choice
+                ) && self.private_data(&value.to_string()) =>
             {
-                return Err(if matches!(field, Field::Identifier) {
+                return Err(if matches!(field, Field::Identifier | Field::Choice) {
                     CONFLICT
                 } else {
                     JSON_DATA
@@ -337,14 +393,17 @@ fn protect(message: &mut Value, values: &Values, headers: bool) -> Result<()> {
         binary_patterns: OnceCell::new(),
     };
     for (key, value) in values {
-        let kind = if !headers && !validation::sensitive_variable(key, value.as_str()) {
-            Protection::Setting
-        } else if validation::tool_component(key, value.as_str(), headers) {
-            Protection::ToolComponent
-        } else if validation::ordinary_scalar(key, value.as_str(), headers) {
-            Protection::Scalar
+        let variable = if headers {
+            None
         } else {
-            Protection::Private
+            validation::Setting::classify(key, value.as_str())
+        };
+        let kind = match variable {
+            Some(validation::Setting::Service) => Protection::Service,
+            Some(_) => Protection::Setting,
+            None if headers && validation::toolset_header(key, value.as_str()) => Protection::Toolset,
+            None if validation::ordinary_scalar(key, value.as_str(), headers) => Protection::Scalar,
+            None => Protection::Private,
         };
         for part in credential_parts(key, value.as_str()) {
             mask.values.push((part, kind));

@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    credentials::{label, private_field},
+    credentials::{label, private_label},
     launcher,
 };
 
 #[derive(Clone, Copy, PartialEq)]
-pub(super) enum Setting {
+pub(in crate::shared_mcp) enum Setting {
     Name,
+    Service,
     Transport,
     Level,
     Port,
@@ -15,24 +16,31 @@ pub(super) enum Setting {
     Choice,
 }
 
-fn private_label(key: &str) -> bool {
-    private_field(key) || key.split('_').any(|part| part.eq_ignore_ascii_case("private"))
-}
-
 pub(in crate::shared_mcp) fn ordinary_scalar(key: &str, value: &str, headers: bool) -> bool {
+    if private_label(key) {
+        return false;
+    }
     let key = key.to_ascii_uppercase().replace('-', "_");
-    if (headers && !key.starts_with("X_MCP_")) || private_label(&key) {
+    if headers && !key.starts_with("X_MCP_") {
         return false;
     }
     let words = || key.split('_');
-    let switch = key.ends_with("LESS")
-        || key.ends_with("ONLY")
-        || words().any(|word| {
-            matches!(
-                word,
-                "NO" | "USE" | "ALLOW" | "ENABLE" | "DISABLE" | "ENABLED" | "DISABLED" | "SKIP"
-            )
-        });
+    let switch = words().any(|word| {
+        matches!(
+            word,
+            "HEADLESS"
+                | "READONLY"
+                | "ONLY"
+                | "NO"
+                | "USE"
+                | "ALLOW"
+                | "ENABLE"
+                | "DISABLE"
+                | "ENABLED"
+                | "DISABLED"
+                | "SKIP"
+        )
+    });
     (switch && matches!(value, "true" | "false" | "1" | "0"))
         || ((1..=5).contains(&value.len())
             && value.bytes().all(|b| b.is_ascii_digit())
@@ -40,7 +48,7 @@ pub(in crate::shared_mcp) fn ordinary_scalar(key: &str, value: &str, headers: bo
 }
 
 impl Setting {
-    pub(super) fn classify(key: &str, value: &str) -> Option<Self> {
+    pub(in crate::shared_mcp) fn classify(key: &str, value: &str) -> Option<Self> {
         if key.contains('-') || private_label(key) || super::private(value) {
             return None;
         }
@@ -72,6 +80,9 @@ impl Setting {
             "NAME" if label(value) => Some(Self::Name),
             "PROTOCOL" if matches!(value, "http" | "https" | "stdio" | "sse" | "streamable-http") => Some(Self::Choice),
             "USER" if value.eq_ignore_ascii_case("user") => Some(Self::Choice),
+            "USER" if label(value) && key.split('_').any(|word| word.eq_ignore_ascii_case(value)) => {
+                Some(Self::Service)
+            }
             "MODE" | "ENV" | "REGION" | "FORMAT" | "BY" | "FIELD" | "FLAG" | "TOOLSET" | "TOOLSETS" | "BRANCH"
                 if label(value) =>
             {
@@ -83,6 +94,16 @@ impl Setting {
 
     pub(super) fn permits(self, value: &str, program: &str, args: &[String], index: usize) -> bool {
         let arg = &args[index];
+        if self == Self::Service {
+            return launcher::package(program, args).is_some_and(|package| {
+                package.index == index
+                    && !super::super::exposes(arg.strip_suffix(package.name).unwrap_or(arg), value)
+                    && !package
+                        .version
+                        .is_some_and(|version| super::super::exposes(version, value))
+                    && super::complete_components(package.stem, value)
+            });
+        }
         if matches!(self, Self::Transport) && index == 0 && arg == value {
             return true;
         }

@@ -12,8 +12,7 @@ use crowbar_protocol::lever::{
     is_valid_instance_id,
 };
 pub(super) use launcher::summary;
-use setting::Setting;
-pub(super) use setting::ordinary_scalar;
+pub(super) use setting::{Setting, ordinary_scalar};
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -32,17 +31,17 @@ pub(super) fn private(text: &str) -> bool {
         })
 }
 
-pub(super) fn tool_component(key: &str, value: &str, headers: bool) -> bool {
-    let known = if headers {
-        key.eq_ignore_ascii_case("X-MCP-Toolsets")
-    } else {
-        key.ends_with("_USER") && !private_field(key) && key.split('_').any(|word| word.eq_ignore_ascii_case(value))
-    };
-    known && !private(value) && credentials::label(value)
+pub(super) fn complete_components(text: &str, value: &str) -> bool {
+    let separator = |ch| matches!(ch, '-' | '_' | '.');
+    text.match_indices(value).all(|(at, _)| {
+        !super::matches_at(text, value, at)
+            || (text[..at].chars().next_back().is_none_or(separator)
+                && text[at + value.len()..].chars().next().is_none_or(separator))
+    })
 }
 
-pub(super) fn sensitive_variable(key: &str, value: &str) -> bool {
-    Setting::classify(key, value).is_none()
+pub(super) fn toolset_header(key: &str, value: &str) -> bool {
+    key.eq_ignore_ascii_case("X-MCP-Toolsets") && !private(value) && credentials::label(value)
 }
 
 fn private_path(path: &str) -> bool {
@@ -174,7 +173,12 @@ pub(super) fn validate_values(setup: &McpSetup, values: &Values) -> Result<()> {
         };
         for secret in super::credential_parts(key, value.as_str()) {
             let exposed = |field: &String| super::exposes(field, secret);
-            if (exposed(&setup.name) && !(setting == Some(Setting::Name) && setup.name == secret))
+            let known_name = match setting {
+                Some(Setting::Name) => setup.name == secret,
+                Some(Setting::Service) => complete_components(&setup.name, secret),
+                _ => false,
+            };
+            if (exposed(&setup.name) && !known_name)
                 || setup.variables.iter().any(exposed)
                 || match &setup.target {
                     McpTarget::Http { address } => exposed(address),

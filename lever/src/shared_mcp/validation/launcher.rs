@@ -6,6 +6,7 @@ use std::path::Path;
 pub(super) struct Package<'a> {
     pub(super) index: usize,
     pub(super) name: &'a str,
+    pub(super) stem: &'a str,
     pub(super) version: Option<&'a str>,
 }
 
@@ -69,7 +70,12 @@ pub(super) fn package<'a>(program: &str, args: &'a [String]) -> Option<Package<'
     {
         return None;
     }
-    Some(Package { index, name, version })
+    Some(Package {
+        index,
+        name,
+        stem: package,
+        version,
+    })
 }
 
 fn image(args: &[String]) -> Option<&str> {

@@ -325,7 +325,7 @@ fn shared_mcp_paths_and_ordinary_flag_words_are_not_credential_labels() {
 }
 
 #[test]
-fn shared_mcp_matching_service_labels_work_at_registration_and_initialization() {
+fn shared_mcp_saving_service_labels_requires_a_matching_name_or_recognized_package() {
     for (key, value, name, program, args, accepted) in [
         ("POSTGRES_USER", "postgres", "postgres", "books", vec![], true),
         (
@@ -369,6 +369,8 @@ fn shared_mcp_matching_service_labels_work_at_registration_and_initialization() 
             false,
         ),
         ("POSTGRES_USER", "someone", "someone", "books", vec![], false),
+        ("LATEST_USER", "latest", "books", "npx", vec!["books@latest"], false),
+        ("POSTGRES_USER", "postgres", "mypostgres", "books", vec![], false),
         (
             "POSTGRES_PRIVATE_USER",
             "postgres",
@@ -413,6 +415,7 @@ fn shared_mcp_matching_service_labels_work_at_registration_and_initialization() 
 fn shared_mcp_server_names_allow_only_known_service_components() {
     for (key, value, name, accepted) in [
         ("POSTGRES_USER", "postgres", "postgres-mcp", true),
+        ("POSTGRES_USER", "postgres", "postgres", true),
         ("POSTGRES_USER", "postgres", "mypostgres-mcp", false),
         ("POSTGRES_USER", "someone", "someone-mcp", false),
         ("POSTGRES_PRIVATE_USER", "postgres", "postgres-mcp", false),

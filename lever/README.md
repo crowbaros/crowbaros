@@ -219,13 +219,17 @@ within ten seconds. It calls no tool. It reports a count or a diagnostic
 without server output.
 
 The program, arguments, address and variable names are public. Put
-credentials only in the separate value fields. Lever sends the harness
-a command to run `crowbar-lever mcp-server` and the public setup. That
-process reads the keyring. For a command it starts the program directly
-with a small environment and the saved variables. For HTTP it sends
-the saved headers to that endpoint, follows no redirects and accepts
-JSON or event streams. A remote endpoint requires HTTPS. A local
-loopback endpoint can use HTTP.
+credentials only in the separate value fields. Both Save and Import
+refuse recognizable credential options, including password assignments
+in connection strings. Lever cannot identify an arbitrary positional
+argument as a credential.
+
+Lever sends the harness a command to run `crowbar-lever mcp-server` and
+the public setup. That process reads the keyring. For a command it
+starts the program directly with a small environment and the saved
+variables. For HTTP it sends the saved headers to that endpoint,
+follows no redirects and accepts JSON or event streams. A remote
+endpoint requires HTTPS. A local loopback endpoint can use HTTP.
 
 Check and live sessions apply the same rules to server replies. Lever
 discards standard error and masks saved values in prose. A recognized
@@ -233,33 +237,36 @@ setting such as `LOG_LEVEL=INFO` matches a whole word. It can still
 appear in a tool name, a schema choice or a structured result. Lever
 preserves those choices in JSON text. It checks the original text and
 decoded strings for private values. It replaces only affected strings,
-leaving other tokens, number formats and spacing intact. If a private
-value crosses JSON fields, Lever refuses the result.
+including field names, leaving other tokens, number formats and spacing
+intact. It checks the replacements again after escaping them. If a
+private value crosses JSON fields or cannot be hidden without changing
+a number or boolean, Lever refuses the result.
 
 Lever treats unknown values, paths and HTTP headers as private. It
 masks a folder even inside a longer file path. In text, values shorter
 than four bytes match as whole words. A tool name can include a
 toolset from `X-MCP-Toolsets`, as in `list_pull_requests`. A user
 label that the variable name itself supplies, as in
-`POSTGRES_USER=postgres`, can appear in `postgres_query`. Lever
-requires a complete name component and still hides those values in
-returned data.
+`POSTGRES_USER=postgres`, can appear in `postgres_query`, the shared
+name, the server's own name and a recognized package name such as
+`postgres-mcp` in an `npx` command. Lever requires a complete name
+component and still hides those values in returned data.
 
 Lever recognizes boolean switches and short numeric limits by their
 option names and values. A setting such as `MAX_RESULTS=10` or
-`X-MCP-Readonly` set to `true` can match a JSON number or boolean, or
-bytes in an image. Credentials and unknown values keep the stricter
-check. Lever checks base64 text and the decoded bytes for these
-values. It forwards binary content intact or refuses the result.
-Even a short private value can match by chance.
+`X-MCP-Readonly` set to `true` can match a JSON number, boolean or
+field name, a schema choice or bytes in an image. Credentials and
+unknown values keep the stricter check. Lever checks base64 text and
+the decoded bytes for these values. It forwards binary content intact
+or refuses the result. Even a short private value can match by chance.
 
 Lever drops a private schema default. A private value in a required
 identifier, choice or resource address can make a reply unsafe to
 forward. Lever reports an error for that call and keeps the command
-running. It also refuses a result if masking two fields would give them
-the same name. An unsafe question gets an error back to the server.
-Reserve standard output for MCP. Malformed output stops the command
-and reports the failure to waiting callers.
+running. It also refuses a result if masking two distinct fields in
+one object would give them the same name. An unsafe question gets an
+error back to the server. Reserve standard output for MCP. Malformed
+output stops the command and reports the failure to waiting callers.
 
 Over HTTP, Lever accepts JSON or server-sent events. It answers pings
 while a request is pending. It forwards questions about roots, sampling

@@ -222,7 +222,11 @@ proptest! {
 fn shared_mcp_masking_a_json_string_never_restores_a_private_escape_sequence() {
     for secret in [r"north\nsouth", r"north\tsouth", r"north\rsouth"] {
         let values = [("KEY".into(), secret.into()), ("TOKEN".into(), "dummy-private".into())].into();
-        for line in [format!("{secret} dummy-private"), format!("dummy-private {secret}")] {
+        for line in [
+            format!("{secret} dummy-private"),
+            format!("dummy-private {secret}"),
+            format!(r"{} dummy-private", secret.replace(r"\n", r"\u000a")),
+        ] {
             let text = format!(r#"{{"line":"{line}"}}"#);
             for http in [true, false] {
                 let answer = text_result(&values, &text, http).unwrap_or_else(str::to_owned);
@@ -326,6 +330,7 @@ fn shared_mcp_json_escapes_are_not_exposed_setting_values() {
     for (key, value, text) in [
         ("LOG_LEVEL", "INFO", r#"{"snippet":"cut \ud83d"}"#),
         ("TAX_YEAR", "2026", r#"{"title":"More\u2026"}"#),
+        ("MAX_RESULTS", "10", r#"{"10":"title"}"#),
     ] {
         let values = [(key.into(), value.into())].into();
         assert_eq!(text_result(&values, text, false).as_deref(), Ok(text));
