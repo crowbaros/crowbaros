@@ -326,7 +326,7 @@ fn shared_mcp_transport_keeps_a_late_answer_out_of_a_replacement_session() {
 }
 
 #[test]
-fn shared_mcp_review_two_correlates_reused_question_ids_across_sessions() {
+fn shared_mcp_correlates_reused_question_ids_across_sessions() {
     transport("reuse-number");
     transport("reuse-string");
 }

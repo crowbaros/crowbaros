@@ -3,7 +3,7 @@
 use super::*;
 
 #[test]
-fn shared_mcp_review_two_settings_survive_tool_prompt_and_schema_definitions() {
+fn shared_mcp_settings_survive_tool_prompt_and_schema_definitions() {
     for (key, choice) in [
         ("LOG_LEVEL", "info"),
         ("LOG_LEVEL", "warn"),
@@ -49,7 +49,7 @@ fn shared_mcp_review_two_settings_survive_tool_prompt_and_schema_definitions() {
 }
 
 #[test]
-fn shared_mcp_review_two_text_boundaries_preserve_words_but_not_private_substrings() {
+fn shared_mcp_text_boundaries_preserve_words_but_not_private_substrings() {
     let values = [
         ("LOG_LEVEL".into(), "info".into()),
         ("MODE".into(), "read".into()),
@@ -69,7 +69,7 @@ fn shared_mcp_review_two_text_boundaries_preserve_words_but_not_private_substrin
 }
 
 #[test]
-fn shared_mcp_review_two_safely_refuses_private_names_and_colliding_dynamic_fields() {
+fn shared_mcp_safely_refuses_private_names_and_colliding_dynamic_fields() {
     let values = [
         ("API_KEY".into(), "example-private".into()),
         ("PASSWORD".into(), "other-private".into()),
@@ -87,7 +87,7 @@ fn shared_mcp_review_two_safely_refuses_private_names_and_colliding_dynamic_fiel
 }
 
 #[test]
-fn shared_mcp_review_two_accepts_benign_commands_and_recognizes_credential_labels() {
+fn shared_mcp_accepts_benign_commands_and_recognizes_credential_labels() {
     for word in ["token-counter", "auth-docs", "secret-santa"] {
         let target = McpTarget::Command {
             program: "npx".into(),
@@ -143,7 +143,7 @@ fn shared_mcp_review_two_accepts_benign_commands_and_recognizes_credential_label
 }
 
 #[test]
-fn shared_mcp_review_two_recognizes_public_syntax_only_in_its_expected_context() {
+fn shared_mcp_recognizes_public_syntax_only_in_its_expected_context() {
     for (key, value, program, args, expected) in [
         ("DEBUG", "1", "npx", vec!["-y", "book-server@1.2.0"], true),
         ("DEBUG", "1", "npx", vec!["@example/book-server@1"], true),
@@ -191,7 +191,7 @@ fn shared_mcp_review_two_recognizes_public_syntax_only_in_its_expected_context()
 }
 
 #[test]
-fn shared_mcp_review_two_keeps_all_headers_private_even_for_a_word_in_the_address() {
+fn shared_mcp_keeps_all_headers_private_even_for_a_word_in_the_address() {
     for key in ["X-Env", "Authorization", "MODE"] {
         let server = McpSetup {
             variables: vec![key.into()],
@@ -213,7 +213,7 @@ fn shared_mcp_review_two_keeps_all_headers_private_even_for_a_word_in_the_addres
 
 proptest! {
     #[test]
-    fn shared_mcp_review_two_unknown_variables_cannot_be_copied_as_public_choices(
+    fn shared_mcp_unknown_variables_cannot_be_copied_as_public_choices(
         key in "(UNLABELED|API_KEY|ACCESS_TOKEN|PASSWORD|SECRET_NAME|PRIVATE_KEY|CUSTOM|COOKIE)",
         word in "[a-z]{4,15}"
     ) {

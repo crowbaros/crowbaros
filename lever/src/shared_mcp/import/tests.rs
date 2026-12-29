@@ -281,7 +281,7 @@ fn shared_mcp_review_saved_header_matches_and_locked_comparisons_leave_unrelated
 }
 
 #[test]
-fn shared_mcp_review_two_import_shows_public_packages_and_hides_unknown_arguments() {
+fn shared_mcp_import_shows_public_packages_and_hides_unknown_arguments() {
     for (program, left, right) in [
         (
             "npx",
@@ -340,7 +340,7 @@ fn shared_mcp_review_two_import_shows_public_packages_and_hides_unknown_argument
 }
 
 #[test]
-fn shared_mcp_review_two_rejects_password_flags_before_preview_or_storage() {
+fn shared_mcp_rejects_password_flags_before_preview_or_storage() {
     let keys = MemoryKeyring::unlocked();
     for flag in [
         "--pass",

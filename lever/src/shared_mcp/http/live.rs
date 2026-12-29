@@ -259,7 +259,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shared_mcp_review_two_releases_every_question_when_the_call_ends_or_the_server_cancels() {
+    fn shared_mcp_releases_every_question_when_the_call_ends_or_the_server_cancels() {
         let (tx, _rx) = sync_channel(8);
         let client = Client::new("http://127.0.0.1:1", &Default::default());
         let mut calls = Calls {
