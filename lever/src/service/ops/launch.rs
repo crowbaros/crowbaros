@@ -363,6 +363,7 @@ impl Service {
             }
             return self.checked_parent_prompt(thread, turn, session, result.folder(), log);
         }
+        let pending = active.move_commit.as_ref().filter(|pending| !pending.committed);
         let current = !active.unsaved
             && expected.is_none_or(|start| active.mode == start.mode)
             && active.cwd == chosen.cwd
@@ -370,13 +371,20 @@ impl Service {
             && !record.stop_pending(Some(thread))
             && matches!(record.archived(thread), Ok(false))
             && record.meta(thread).ok().flatten().is_some_and(|meta| {
-                !meta.has_pending_move()
-                    && meta.cwd == chosen.cwd
+                meta.cwd == chosen.cwd
                     && meta.working_turn == Some(turn)
                     && meta.harness_instance == *instance
-                    && meta.session_instance.as_ref() == Some(instance)
-                    && meta.harness_session_id.as_ref() == Some(&session)
                     && meta.mode == active.mode
+                    && match pending {
+                        Some(pending) => {
+                            pending.matches_session(&meta, instance, &session, self.configured_access(instance))
+                        }
+                        None => {
+                            !meta.has_pending_move()
+                                && meta.session_instance.as_ref() == Some(instance)
+                                && meta.harness_session_id.as_ref() == Some(&session)
+                        }
+                    }
             })
             && self.ordinary_slot(thread) == Some(instance.as_str())
             && !self.session_disputed(instance, &session)
@@ -386,6 +394,7 @@ impl Service {
                 h.session_for_thread(thread) == Some(session.as_str())
                     && h.thread_for_session(&session) == Some(thread)
                     && !h.is_subagent_session(&session)
+                    && (pending.is_none() || h.session_current_mode(&session) == Some(active.mode.as_str()))
                     && expected.is_none_or(|start| {
                         h.session_current_mode(&session) == Some(start.mode.as_str())
                             && h.session_current_model(&session) == Some(start.model.as_str())
@@ -410,6 +419,11 @@ impl Service {
         if let Some(folder) = checked {
             self.confirm_session_folder(thread, folder);
         }
-        self.dispatch_checked_prompt(thread, session, None, log)
+        let mut events = match self.commit_ready_move(thread, &session, log) {
+            Ok(events) => events,
+            Err(events) => return events,
+        };
+        events.extend(self.dispatch_checked_prompt(thread, session, None, log));
+        events
     }
 }

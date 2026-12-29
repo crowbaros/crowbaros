@@ -472,3 +472,74 @@ fn a_waiting_message_keeps_the_mode_it_names_until_the_person_picks_one_or_moves
         run.ends();
     }
 }
+
+#[test]
+fn leaving_auto_on_the_source_session_revokes_consent_during_a_pending_move() {
+    let codex = "workspace-write+automatic";
+    let run = Run::starts(codex);
+    let store = &run.store;
+    store.allow_unreviewed("parent", codex).unwrap();
+    let target = PendingMoveUpdate {
+        target_instance: "elsewhere",
+        target_harness_name: "Elsewhere",
+        target_model: None,
+        target_mode: "auto",
+        target_effort: None,
+        mode_tightened: false,
+        mode_named: true,
+        task_handoff: false,
+        pre_move_harness_name: Some("Codex"),
+        pre_move_kind: None,
+        pre_move_accent: None,
+        pre_move_model: None,
+        pre_move_mode: Some(codex),
+        pre_move_effort: None,
+    };
+    store.set_pending_move_target("parent", &target, 20).unwrap();
+    assert!(store.allows_unreviewed("parent").unwrap());
+    for mode in ["read-only", codex] {
+        store.set_mode_before_move("parent", mode, 21).unwrap();
+        assert!(!store.allows_unreviewed("parent").unwrap());
+    }
+    run.ends();
+}
+
+#[test]
+fn unreviewed_delegates_belong_only_to_the_thread_that_stays_in_auto() {
+    let mut run = Run::starts("workspace-write+automatic");
+    let parent = "parent";
+    run.store.allow_unreviewed(parent, &AccessMode::AUTO.id()).unwrap();
+    for kind in 0..=2 {
+        run.begins(kind);
+        assert!(!run.store.allows_unreviewed(&run.threads.last().unwrap().id).unwrap());
+    }
+    super::sides::open_side(&run.store, 1);
+    assert!(!run.store.allows_unreviewed("aside").unwrap());
+    let path = run.store.path().to_owned();
+    run.store.close().unwrap();
+    run.store = Store::open(&path, 30).unwrap();
+    assert!(run.store.allows_unreviewed(parent).unwrap());
+    for mode in ["auto", "workspace-write+automatic", "auto"] {
+        run.store.choose_thread_mode(parent, mode, 31).unwrap();
+        assert!(run.store.allows_unreviewed(parent).unwrap());
+    }
+    for mode in [
+        "ask-first",
+        "plan",
+        "full-access",
+        "choose-access",
+        "workspace-write+automatic+network",
+    ] {
+        run.store.allow_unreviewed(parent, "auto").unwrap();
+        run.store.choose_thread_mode(parent, mode, 32).unwrap();
+        assert!(!run.store.allows_unreviewed(parent).unwrap());
+        assert!(run.store.allow_unreviewed(parent, "auto").is_err());
+        run.store.choose_thread_mode(parent, "auto", 33).unwrap();
+        assert!(!run.store.allows_unreviewed(parent).unwrap());
+    }
+    run.store.allow_unreviewed(parent, "auto").unwrap();
+    run.store.set_planning(parent, Some("session")).unwrap();
+    run.store.set_planning(parent, None).unwrap();
+    assert!(!run.store.allows_unreviewed(parent).unwrap());
+    run.ends();
+}

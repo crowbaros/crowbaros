@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use crowbar_protocol::lever::{
     AccessSource, HarnessInstanceStatus, InstanceState, ProjectStart, STARTING_MODES, StartDefaults, StartSource,
-    SwitchInfo, Switches,
+    SwitchInfo, Switches, is_auto_mode,
 };
 
 use super::super::types::{CommandInfo, EffortInfo, LastPick, Mark, ModeInfo, ModelInfo, NewThreadStart, Offer, Turn};
@@ -61,7 +61,7 @@ impl AgentState {
             self.modes
                 .iter()
                 .map(|m| m.id.as_str())
-                .filter(|id| self.permits_mode(id) && (*id != "auto" || self.auto_unavailable().is_none()))
+                .filter(|id| self.permits_mode(id) && (!is_auto_mode(id) || self.auto_unavailable().is_none()))
                 .collect()
         }
     }
@@ -239,11 +239,7 @@ impl AgentState {
             .or_else(|| self.project_mode())
             .or_else(|| self.new_thread.settings.access_for(instance))
         {
-            return self
-                .modes
-                .iter()
-                .find(|m| m.id == id)
-                .map(|mode| (mode.id.as_str(), None));
+            return (is_auto_mode(id) || self.modes.iter().any(|mode| mode.id == id)).then_some((id, None));
         }
         let offer = self.instance_offers.get(instance);
         if offer.is_some_and(|o| o.requires_mode) {
@@ -280,7 +276,7 @@ impl AgentState {
         if !self.offer_known || self.offer_instance.as_deref() != self.active_instance() {
             return None;
         }
-        if !self.modes.is_empty() && !self.modes.iter().any(|mode| mode.id == "auto") {
+        if !self.modes.is_empty() && !self.modes.iter().any(|mode| is_auto_mode(&mode.id)) {
             return Some(crowbar_protocol::lever::HARNESS_WITHOUT_AUTO);
         }
         let selected = self.shown_model()?;
@@ -302,7 +298,7 @@ impl AgentState {
     }
 
     pub(crate) fn access_problem(&self) -> Option<&'static str> {
-        if self.selected_mode().as_deref() == Some("auto") {
+        if self.selected_mode().as_deref().is_some_and(is_auto_mode) {
             return self.auto_unavailable();
         }
         let mode = self.remembered_mode()?;
@@ -315,7 +311,10 @@ impl AgentState {
     }
 
     pub(crate) fn remember_instance(&self) -> Option<&str> {
-        if self.mode_locked() || self.selected_mode().as_deref() != Some("auto") || self.auto_unavailable().is_none() {
+        if self.mode_locked()
+            || !self.selected_mode().as_deref().is_some_and(is_auto_mode)
+            || self.auto_unavailable().is_none()
+        {
             return None;
         }
         self.active_instance()
@@ -576,7 +575,7 @@ impl AgentState {
                 && self
                     .pending_mode
                     .as_deref()
-                    .is_some_and(|m| m != "auto" && !self.modes.iter().any(|o| o.id == m))
+                    .is_some_and(|m| !is_auto_mode(m) && !self.modes.iter().any(|o| o.id == m))
             {
                 self.pending_mode = None;
             }
@@ -800,7 +799,7 @@ impl AgentState {
     pub(crate) fn pick_mode(&mut self, mode: &str) -> ModePick {
         if self.mode_locked()
             || !self.permits_mode(mode)
-            || mode == "auto" && self.auto_unavailable().is_some()
+            || is_auto_mode(mode) && self.auto_unavailable().is_some()
             || self.access_problem().is_some() && !self.picker_modes().contains(&mode)
         {
             return ModePick::Refused;

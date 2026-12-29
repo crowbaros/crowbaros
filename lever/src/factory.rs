@@ -229,6 +229,12 @@ pub(crate) fn limited_access(instance: &HarnessInstanceConfig, access: DelegateA
     allows
 }
 
+pub(crate) use crowbar_protocol::lever::is_auto_mode as is_auto;
+
+pub(crate) fn auto_mode(kind: HarnessKind) -> Option<&'static str> {
+    describe(kind).known_modes.iter().copied().find(|mode| is_auto(mode))
+}
+
 pub(crate) fn ordinary_access(mode: &str) -> String {
     let network = AccessMode::parse(mode).is_none_or(|mode| mode.network);
     let access = match (mode_can_write(mode), network) {

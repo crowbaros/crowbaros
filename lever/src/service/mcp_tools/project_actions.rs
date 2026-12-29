@@ -451,7 +451,7 @@ impl Service {
                     ..Default::default()
                 });
             }
-            if ask && !action.approved {
+            if ask && !action.approved && !matches!(action.operation, Operation::Integrate(_, Some(_))) {
                 return self.ask_project_action(peer, action, log);
             }
             action.apply(peer, self, &checked)

@@ -16,6 +16,7 @@ use crowbar_protocol::lever::{
     same_access,
 };
 
+pub(super) const UNREVIEWED: &str = "This harness has no Auto mode. Nothing will review this delegate’s work.";
 const BUSY: &str = "This child is busy. Wait for it to finish or start fresh.";
 const GIVEN_UPWARD: &str = "A thread can’t give work to itself or to a thread above it. Start a fresh one.";
 const NOT_CONTINUED: &str =
@@ -233,23 +234,15 @@ impl Service {
             Some((_, saved)) => Some(continued(saved, choice.access).map_err(denied)?),
             None => choice.access.or(chosen),
         };
-        if giving.mode == "auto"
-            && giving.limited.is_none()
-            && !asked.is_some_and(DelegateAccess::limited)
-            && same_harness(giving.instance, inst)
-            && let Some(reason) = self.auto_unavailable(&inst.id, &parent.cwd, Some(&choice.model))
-        {
-            return Err(Refusal::Access(reason.to_owned()));
-        }
         let offer = self.read_only_offer(inst, &parent.cwd);
-        let forbidden = self.forbidden_modes(&inst.id, &parent.cwd);
+        let forbidden = self.delegate_policy(giving, inst, &parent.cwd);
         let given = give(
             Some(&giving.giver()),
             same_harness(giving.instance, inst),
             inst.kind,
             asked,
             offer,
-            if earlier.is_some() { &[] } else { forbidden },
+            if earlier.is_some() { &[] } else { &forbidden },
         )
         .map_err(|reason| {
             if offer.is_err() && asked != Some(DelegateAccess::Parent) {
@@ -279,7 +272,14 @@ impl Service {
                 }
                 let mode = match earlier {
                     Some((child, _)) => {
-                        let link = self.child_link(child)?;
+                        let mut link = self.child_link(child)?;
+                        if factory::is_auto(&giving.mode)
+                            && factory::auto_mode(inst.kind).is_none()
+                            && super::super::thread_access::acts_freely(&link.own_mode)
+                            && link.instance == inst.id
+                        {
+                            link.parent_allows_unreviewed = true;
+                        }
                         let needed = (choice.access == Some(DelegateAccess::Parent)).then_some(mode.as_str());
                         let mode = continued_mode(
                             &link.own_mode,
@@ -294,7 +294,7 @@ impl Service {
                     }
                     None => mode,
                 };
-                if mode == "auto"
+                if factory::is_auto(&mode)
                     && let Some(reason) = self.auto_unavailable(&inst.id, &parent.cwd, Some(&choice.model))
                 {
                     return Err(Refusal::Access(reason.to_owned()));
@@ -340,7 +340,14 @@ impl Service {
         let gets = given.access();
         let less = match &given {
             _ if chosen.is_some_and(|chosen| chosen.exceeds(gets)) => Some(ASKED_FOR_LESS),
-            Given::Parent(mode) if !same_access(&giving.mode, mode) => Some(HAS_LESS),
+            Given::Parent(mode) if factory::is_auto(&giving.mode) && super::super::thread_access::acts_freely(mode) => {
+                Some(UNREVIEWED)
+            }
+            Given::Parent(mode)
+                if !same_access(&giving.mode, mode) && !(factory::is_auto(&giving.mode) && factory::is_auto(mode)) =>
+            {
+                Some(HAS_LESS)
+            }
             _ => None,
         };
         Ok(Proposed::Start {
@@ -380,6 +387,13 @@ impl Service {
             return Err(refused(CHANGED));
         }
         let freely = self.parent_acts_freely(&request.thread, parent);
+        if self.needs_unreviewed_consent(&request.thread, parent, &proposed)?
+            && !(check.allowed && request.allow_unreviewed.as_ref() == Some(&parent.mode))
+        {
+            return Err(refused(
+                "This delegate needs Full access without review. Ask the Agent in this thread to give the work, or choose read-only access.",
+            ));
+        }
         if !check.allowed && proposed.iter().any(|member| member.needs_the_person(freely)) {
             return Err(refused(CHANGED));
         }
@@ -575,6 +589,15 @@ impl Service {
                 })
             }
             Given::Parent(mode) => {
+                if factory::is_auto(mode)
+                    && let Some(reason) = self.auto_unavailable(
+                        &inst.id,
+                        planning.directory.cwd.unwrap_or_default(),
+                        Some(&choice.model),
+                    )
+                {
+                    return Err(Refusal::Access(reason.to_owned()));
+                }
                 let (status, models) = self.ordinary_models(inst, planning.directory, Some(&planning.limits));
                 offers(status, None, &models, &choice.model, &choice.effort)?;
                 if let Some(child) = &choice.continue_child {

@@ -1659,14 +1659,25 @@ impl Service {
         }
     }
 
-    /// Reconciles `base_mode` against `target_id`'s offered modes, tightening
-    /// unsupported modes to `ask-first` and never loosening.
     pub(super) fn reconcile_mode_for_target(
         &self,
         base_mode: &str,
         target_id: &str,
         catalog_modes: Option<&[String]>,
     ) -> (String, bool) {
+        if factory::is_auto(base_mode) {
+            let auto = self
+                .instance_config(target_id)
+                .and_then(|instance| factory::auto_mode(instance.kind));
+            return match auto {
+                Some(mode)
+                    if catalog_modes.is_none_or(|modes| modes.is_empty() || modes.iter().any(|id| id == mode)) =>
+                {
+                    (mode.to_owned(), false)
+                }
+                _ => (CHOOSE_ACCESS.into(), true),
+            };
+        }
         if self.configured_access(target_id) {
             if AccessMode::parse(base_mode).is_some() {
                 return (base_mode.to_owned(), false);
@@ -1675,9 +1686,6 @@ impl Service {
         }
         if AccessMode::parse(base_mode).is_some() || matches!(base_mode, CONFIGURED_ACCESS | CHOOSE_ACCESS) {
             return (CHOOSE_ACCESS.into(), true);
-        }
-        if base_mode == "auto" {
-            return (base_mode.to_owned(), false);
         }
         if base_mode == crate::harness::STARTING_MODE {
             return (crate::harness::STARTING_MODE.to_string(), false);
@@ -2056,19 +2064,17 @@ impl Service {
             let dir = self.models_dir(instance_id, Some(&meta.cwd));
             self.model_catalog(instance_id, &dir).map(|c| c.modes.as_slice())
         });
+        let carried_auto_unavailable =
+            |mode: &str| factory::is_auto(mode) && self.auto_unavailable(instance_id, &meta.cwd, model).is_some();
         if let Some(from_id) = session_inst
             && from_id != instance_id
         {
             let goals = self.check_goal_move_source(thread_id, meta, log)?;
-            let base_mode = meta
-                .pending_move
-                .as_ref()
-                .filter(|p| p.mode_tightened)
-                .and_then(|p| p.mode.as_deref())
-                .unwrap_or(&meta.mode);
+            let base_mode = meta.mode_for_move();
             let (new_mode, mode_tightened) = match requested_mode {
                 Some(m) => (m.to_string(), false),
-                None if changed_access_family => (CHOOSE_ACCESS.into(), true),
+                None if carried_auto_unavailable(base_mode) => (CHOOSE_ACCESS.into(), true),
+                None if changed_access_family && !factory::is_auto(base_mode) => (CHOOSE_ACCESS.into(), true),
                 None => self.reconcile_mode_for_target(base_mode, instance_id, known_modes),
             };
             check_access(&new_mode)?;
@@ -2091,7 +2097,7 @@ impl Service {
                 target_mode: &new_mode,
                 target_effort: reconciled_effort.as_deref(),
                 mode_tightened,
-                mode_named: requested_mode.is_some(),
+                mode_named: requested_mode.is_some() || factory::is_auto(&new_mode),
                 task_handoff: goals
                     || self.recorded().needs_task_handoff(thread_id).map_err(|err| {
                         store_failed(log, &err);
@@ -2151,7 +2157,8 @@ impl Service {
         if session_inst.is_none() && current_target_id != instance_id {
             let (new_mode, _) = match requested_mode {
                 Some(m) => (m.to_string(), false),
-                None if changed_access_family => (CHOOSE_ACCESS.into(), true),
+                None if carried_auto_unavailable(&meta.mode) => (CHOOSE_ACCESS.into(), true),
+                None if changed_access_family && !factory::is_auto(&meta.mode) => (CHOOSE_ACCESS.into(), true),
                 None => self.reconcile_mode_for_target(&meta.mode, instance_id, known_modes),
             };
             check_access(&new_mode)?;
@@ -2167,7 +2174,7 @@ impl Service {
                 harness_name: Some(target_name),
                 model,
                 mode: Some(&new_mode),
-                mode_named: requested_mode.is_some(),
+                mode_named: requested_mode.is_some() || factory::is_auto(&new_mode),
                 effort: reconciled_effort.as_deref(),
             };
             if let Err(err) = self.record().set_thread_target_same_session(thread_id, &target) {
@@ -2338,7 +2345,7 @@ impl Service {
             && !catalog.modes.is_empty()
             && !catalog.modes.iter().any(|m| m == mode)
         {
-            if mode == "auto" {
+            if factory::is_auto(mode) {
                 return Err(error_outcome(
                     ErrorCode::InvalidMode,
                     crowbar_protocol::lever::HARNESS_WITHOUT_AUTO,
@@ -2439,7 +2446,7 @@ impl Service {
         if let Err(outcome) = self.check_mode(Some(&meta.harness_instance), Some(&meta.cwd), mode) {
             return outcome;
         }
-        if mode == "auto"
+        if crowbar_protocol::lever::is_auto_mode(mode)
             && let Some(reason) = self.auto_unavailable(&meta.harness_instance, &meta.cwd, meta.model.as_deref())
         {
             return error_outcome(ErrorCode::InvalidMode, reason);

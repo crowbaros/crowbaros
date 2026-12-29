@@ -129,7 +129,7 @@ impl Service {
             let mut members = None;
             for member in &mut receipt.tasks {
                 if let DelegateOutcome::Started { child, mode, .. } = &member.outcome
-                    && mode == "auto"
+                    && crowbar_protocol::lever::is_auto_mode(mode)
                 {
                     let group = members.get_or_insert_with(|| {
                         self.recorded()
@@ -288,6 +288,9 @@ impl Service {
                         || allowed.members != proposal.members
                     {
                         return Err(error_outcome(ErrorCode::Refused, CHANGED_SINCE));
+                    }
+                    if proposal.unreviewed {
+                        proposal.request.allow_unreviewed = Some(proposal.parent.mode.clone());
                     }
                     proposal.allowed = true;
                     if let Some(elsewhere) = allowed.elsewhere {

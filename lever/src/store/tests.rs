@@ -3443,6 +3443,7 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
     let mut request = DelegateGroup {
         goal: None,
         inherited_goal: false,
+        allow_unreviewed: None,
         fleet: None,
         messages: false,
         earlier_turns: false,

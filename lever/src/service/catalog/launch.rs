@@ -48,8 +48,9 @@ impl LaunchSelection {
         service: &Service,
         args: &LaunchThread,
         defaults: &ProjectStart,
-    ) -> Result<(), RequestOutcome> {
-        if let [instance] = self.candidates(service, args, defaults)?.as_slice() {
+    ) -> Result<bool, RequestOutcome> {
+        let candidates = self.candidates(service, args, defaults)?;
+        if let [instance] = candidates.as_slice() {
             service.resolve_send_instance(instance, false, None).map_err(|_| {
                 error_outcome(
                     ErrorCode::NoHarness,
@@ -57,7 +58,17 @@ impl LaunchSelection {
                 )
             })?;
         }
-        Ok(())
+        let implicit = service.default_instance_id();
+        Ok(candidates.iter().all(|id| {
+            let mode = args
+                .mode
+                .clone()
+                .or_else(|| defaults.mode_for(id, implicit.as_deref()).map(str::to_owned))
+                .unwrap_or_else(|| service.start_access(id));
+            service
+                .instance_config(id)
+                .is_some_and(|instance| super::super::thread_access::auto_covers(instance.kind, &mode))
+        }))
     }
 
     fn candidates(
@@ -172,13 +183,13 @@ impl LaunchSelection {
             )
         })?;
         let mode = choices.mode;
-        if mode == "auto"
+        let configured_access = mode == CONFIGURED_ACCESS && args.mode.is_none() && choices.project_baseline.is_none();
+        let mode = if configured_access { baseline.clone() } else { mode };
+        if crate::factory::is_auto(&mode)
             && let Some(reason) = service.auto_unavailable(instance, cwd, Some(&model))
         {
             return Err(error_outcome(ErrorCode::InvalidMode, reason));
         }
-        let configured_access = mode == CONFIGURED_ACCESS && args.mode.is_none() && choices.project_baseline.is_none();
-        let mode = if configured_access { baseline.clone() } else { mode };
         let inst = service.resolve_runnable_instance(instance, false, None)?;
         Ok(LaunchChoice {
             instance: instance.clone(),

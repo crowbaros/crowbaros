@@ -1390,10 +1390,9 @@ impl AgentState {
                 if !self.destination_chosen()
                     && !self.configured_access(self.active_instance())
                     && !self.modes.is_empty()
-                    && self
-                        .pending_mode
-                        .as_deref()
-                        .is_some_and(|m| m != "auto" && !self.modes.iter().any(|o| o.id == m))
+                    && self.pending_mode.as_deref().is_some_and(|m| {
+                        !crowbar_protocol::lever::is_auto_mode(m) && !self.modes.iter().any(|o| o.id == m)
+                    })
                 {
                     self.pending_mode = None;
                 }

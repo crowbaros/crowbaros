@@ -3174,17 +3174,18 @@ from what [Lever supports today](../lever/README.md#delegate).
   It takes the ordinary turn, approval and Stop paths, with the tools and MCP
   servers its harness has in any thread. It opens and uses windows in its own
   workspace. It shares one rule with Side, held in [one
-  module](../lever/src/service/sides.rs): nothing it runs may exceed the
-  access of any thread above it now, planning included. Lever compares the live
-  sessions after every request and harness event and stops work that exceeds it. Check
+  module](../lever/src/service/sides.rs). Check each link against the
+  parent's current access, planning included, and any permission the
+  person gave that parent for delegates without review. Lever compares the
+  live sessions after every request and harness event and stops work that
+  exceeds the limit. Check
   the parent, folder, project limits, access and Model again right before
   sending the brief. Refuse the child's calls that would launch an independent
   thread, read or send to another thread, change the project's settings or run
   its actions. Its own delegates and [messages in its
   group](../lever/README.md#task-messages) are left open. It can look up the project's notes and suggest one. Leave out
   the parent's shares and root allowances. The child asks for its own. The
-  answer returns even if the parent has less access by then, since the work
-  used the parent's own.
+  answer returns even if the parent has less access by then.
 - **Fulcrum owns window placement.** The drawer and Lever match the current
   attached assignment to the owning thread in a fresh Fulcrum snapshot.
   Only that child’s windows on workspace 0 qualify. Fulcrum reports the
@@ -3218,10 +3219,13 @@ from what [Lever supports today](../lever/README.md#delegate).
   mode, the two harnesses and the access asked for, and the target list, the
   person's card and the launch all use it. A delegate on the parent's own
   harness gets the parent's exact mode, whether or not that instance lists it.
-  On another harness it gets Full access from a parent with Full access. Lever
-  can't compare any other pair of modes, and never gives a mode that the
-  harness's policy forbids. Such a delegate gets a restricted session that can
-  only read, or a refusal where the harness has none. Two generic ACP programs don't share modes, so
+  Full access matches Full access across harnesses. Auto matches Auto
+  across Claude Code, Codex and Antigravity. Only Codex's exact
+  `AccessMode::AUTO` qualifies. A harness without Auto can take Full
+  access from an Auto parent only with the person's permission. A policy
+  that blocks Auto never triggers this exception. When no permitted mode
+  matches, use a restricted session that can only read, or refuse the
+  assignment where the harness has none. Two generic ACP programs don't share modes, so
   there only the same instance counts as the same harness. Where the parent or the
   delegate works, in a folder or a copy, makes no difference. An assignment that
   says it needs the parent's access is refused instead of getting less. A
@@ -3233,9 +3237,24 @@ from what [Lever supports today](../lever/README.md#delegate).
   the reason. Lever asks the person first when a delegate would have less and
   nobody asked for that, and when the parent must ask before it acts and the
   delegate would get the parent's access or run commands. The answer covers
-  the access and the work it showed and nothing else. The person's choice of
-  when the Agent may delegate still applies. Tell the delegate its own limits
+  the access and the work it showed. The person's choice of when the
+  Agent may delegate still applies. Tell the delegate its own limits
   with the brief, so that it doesn't take a blocked network for a broken one.
+- **An exception stays with the thread that asked.** For the first
+  unreviewed assignment, show what will run with Full access and explain
+  that nothing will review it. Wait for the person. Record permission by
+  thread ID only after rechecking the proposal. It survives a restart,
+  never transfers to another thread and ends in the transaction that
+  leaves Auto. Recheck it at admission, at a delayed start and while the
+  child works. A child that got Full access this way can pass on at most
+  Auto or a restricted session.
+- **Check the destination before skipping a question.** Moving between
+  harnesses with Auto preserves Auto. Without a match, require the person
+  to choose access. For a launch, message or Stop from Auto, compare the
+  actual destination mode with Auto on its harness. Ask if the destination
+  has more access or the modes can't be compared. Keep checks on the main
+  session, folder, setup, shares and root allowances. Auto still asks for
+  saved project actions and image generation.
 - **A copy is ready before its child starts.** A delegate shares the parent's
   folder or works in [its own copy](../lever/README.md#where-a-delegate-works)
   of the project. [One rule](../lever/src/service/delegation/place.rs) decides
@@ -3308,7 +3327,8 @@ from what [Lever supports today](../lever/README.md#delegate).
   person can discard one.
 - **One [operation](../lever/README.md#integrate-copies) brings back selected
   changes.** The original registered project folder is the destination for
-  both independent and assigned copies. A parent may take only reversible,
+  both independent and assigned copies. A verified parent in Auto or Full
+  access can act without a question. It may take only reversible,
   conflict-free edits with current authority and unambiguous evidence for
   its own assignment. The person chooses alternatives. Check the selected
   inputs, destination and authority again before each write. A changed

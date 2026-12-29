@@ -1,4 +1,4 @@
-use super::super::delegate_access::{Giver, UNCONFIRMED};
+use super::super::delegate_access::{Giver, UNCONFIRMED, Unreviewed};
 use super::super::instances::{FolderRules, ProjectResult};
 use super::super::turns::WorkingTurn;
 use super::super::wire::RequestOutcome;
@@ -6,6 +6,7 @@ use super::super::{sides, thread_access};
 use super::{Service, ThreadMeta, refused, storage};
 use crate::store::TaskEvidence;
 use crowbar_protocol::lever::{DelegateAccess, HarnessInstanceConfig};
+use std::borrow::Cow;
 
 pub(super) const CHANGED: &str =
     "The parent, its access or the folder changed before the work could start. Nothing was sent.";
@@ -14,6 +15,7 @@ pub(super) struct Giving<'a> {
     pub(super) instance: &'a HarnessInstanceConfig,
     pub(super) mode: String,
     pub(super) limited: Option<DelegateAccess>,
+    pub(super) unreviewed: Unreviewed,
 }
 
 impl Giving<'_> {
@@ -22,11 +24,36 @@ impl Giving<'_> {
             kind: self.instance.kind,
             mode: &self.mode,
             limited: self.limited,
+            unreviewed: self.unreviewed,
         }
     }
 }
 
 impl Service {
+    pub(super) fn delegate_policy(
+        &self,
+        giving: &Giving<'_>,
+        instance: &HarnessInstanceConfig,
+        cwd: &str,
+    ) -> Cow<'_, [String]> {
+        let mut forbidden = Cow::Borrowed(self.forbidden_modes(&instance.id, cwd));
+        if thread_access::has_auto(giving.instance.kind, &giving.mode) || giving.unreviewed == Unreviewed::CannotPassOn
+        {
+            let target = crate::factory::auto_mode(instance.kind).unwrap_or(crate::harness::FULL_ACCESS);
+            let offered = self
+                .model_catalog(&instance.id, &self.models_dir(&instance.id, Some(cwd)))
+                .filter(|catalog| !catalog.modes.is_empty())
+                .map_or_else(
+                    || self.instance_known_modes(&instance.id).contains(&target),
+                    |catalog| catalog.modes.iter().any(|mode| mode == target),
+                );
+            if !offered {
+                forbidden.to_mut().push(target.to_owned());
+            }
+        }
+        forbidden
+    }
+
     pub(super) fn giving(&self, thread: &str, parent: &ThreadMeta) -> Result<Giving<'_>, RequestOutcome> {
         let record = self.recorded();
         if record.being_deleted(thread)
@@ -49,10 +76,12 @@ impl Service {
         {
             return Err(refused(UNCONFIRMED));
         }
+        let mode = self.access_now(thread, &parent.mode);
         Ok(Giving {
             instance,
-            mode: self.access_now(thread, &parent.mode),
             limited: self.own_limit(thread, &instance.id)?,
+            unreviewed: self.unreviewed(thread, &mode).map_err(storage)?,
+            mode,
         })
     }
 

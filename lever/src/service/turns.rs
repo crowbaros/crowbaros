@@ -115,6 +115,17 @@ pub(super) struct PendingMoveCommit {
     pub(super) ready_session: Option<String>,
 }
 
+impl PendingMoveCommit {
+    pub(super) fn matches_session(&self, meta: &ThreadMeta, instance: &str, session: &str, configured: bool) -> bool {
+        meta.has_pending_move()
+            && meta.session_instance.as_deref() == Some(&self.from_instance)
+            && self.old_session_id.as_deref() == meta.harness_session_id.as_deref().filter(|sid| !sid.is_empty())
+            && self.to_instance == instance
+            && self.ready_session.as_deref() == Some(session)
+            && (!configured || self.confirmed_access.as_ref().is_some_and(|(sid, _)| sid == session))
+    }
+}
+
 pub(super) struct LaunchStart {
     pub(super) independent: bool,
     pub(super) project_baseline: Option<String>,
@@ -213,6 +224,10 @@ pub(super) struct ThreadRead {
 }
 
 impl WorkingTurn {
+    fn needs_folder_check(&self) -> bool {
+        self.task_context.is_some() || self.launch.is_some() || self.wait_spec.is_some()
+    }
+
     fn waiting_prompt(&self) -> Option<&WorkingTurn> {
         match &self.dispatch {
             TurnDispatch::HarnessStarted { waiting, .. } => waiting.as_deref(),
@@ -3364,7 +3379,7 @@ impl Service {
             return Vec::new();
         }
         let mut verify_auto = false;
-        if mode == "auto" {
+        if crate::factory::is_auto(&mode) {
             let Some(active) = self.turns.working_turn(thread_id) else {
                 return Vec::new();
             };
@@ -3380,7 +3395,7 @@ impl Service {
             {
                 return self.choose_access(thread_id, turn, crowbar_protocol::lever::HARNESS_WITHOUT_AUTO, log);
             }
-            verify_auto = !active.auto_verified;
+            verify_auto = mode == "auto" && !active.auto_verified;
         }
         let needs_mode = verify_auto
             || self.thread_harness(thread_id).is_some_and(|h| {
@@ -3418,23 +3433,36 @@ impl Service {
         }
         self.catalog.forget_pending_effort(thread_id);
         if let Some(active) = self.turns.working_turn(thread_id)
-            && (active.task_context.is_some() || active.launch.is_some() || active.wait_spec.is_some())
+            && (active.needs_folder_check() || active.move_commit.as_ref().is_some_and(|pending| !pending.committed))
         {
             let check = crate::harness::PromptCheck { turn };
             let Some(harness) = self.thread_harness_mut(thread_id) else {
                 return self.fail_turn(thread_id, turn, "The session ended before sending the message.", log);
             };
-            let ready = harness.prepare_prompt_access(check);
-            if let Some(active) = self.turns.working_turn_mut(thread_id) {
-                active.dispatch = if ready.is_ready() {
-                    TurnDispatch::ReadyForFolderCheck
-                } else {
-                    TurnDispatch::WaitingForPromptAccess { session_id }
-                };
+            if harness.prepare_prompt_access(check).is_pending() {
+                if let Some(active) = self.turns.working_turn_mut(thread_id) {
+                    active.dispatch = TurnDispatch::WaitingForPromptAccess { session_id };
+                }
+                return Vec::new();
             }
-            return Vec::new();
+            return self.prompt_access_ready(thread_id, session_id, log);
         }
         self.send_ready_prompt(thread_id, session_id, None, log)
+    }
+
+    pub(super) fn prompt_access_ready(&mut self, thread_id: &str, session_id: String, log: &mut Log) -> Vec<Broadcast> {
+        if let Some(active) = self.turns.working_turn_mut(thread_id)
+            && active.needs_folder_check()
+        {
+            active.dispatch = TurnDispatch::ReadyForFolderCheck;
+            return Vec::new();
+        }
+        let mut events = match self.commit_ready_move(thread_id, &session_id, log) {
+            Ok(events) => events,
+            Err(events) => return events,
+        };
+        events.extend(self.send_ready_prompt(thread_id, session_id, None, log));
+        events
     }
 
     fn change_target(&self, thread: &str, turn: u64, log: &mut Log) -> Option<crate::store::ChangeTarget> {
@@ -3983,8 +4011,10 @@ impl Service {
         {
             if !mc.committed {
                 let key = HarnessKey::Thread(thread_id.to_owned());
-                if active.task_context.is_some() && self.slot_instance_id(&key).as_deref() == Some(&mc.to_instance) {
-                    self.stop_harness_slot(&key, "after a failed parent handoff", log);
+                if (active.task_context.is_some() || mc.ready_session.is_some())
+                    && self.slot_instance_id(&key).as_deref() == Some(&mc.to_instance)
+                {
+                    self.stop_harness_slot(&key, "after a failed move", log);
                 }
                 let failed_move = NewThreadMove {
                     turn_number: turn,

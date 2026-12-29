@@ -1396,7 +1396,30 @@ impl Codex {
                 } else if self.unsaved {
                     access.for_title(&p.cwd)?
                 } else {
-                    access.select(&p.requested, &p.cwd)?
+                    let selected = access.select(&p.requested, &p.cwd);
+                    if access.requests_auto(&p.requested)
+                        && !selected
+                            .as_ref()
+                            .is_ok_and(|value| crowbar_protocol::lever::is_auto_mode(&value.id()))
+                    {
+                        let turn = match p.work.as_ref() {
+                            Some(Work::Open { turn, .. } | Work::CheckPrompt(PromptCheck { turn })) => *turn,
+                            Some(Work::Send { .. }) => p.turn.ok_or("The turn ended before its access was checked.")?,
+                            _ => return Err("The turn ended before its access was checked.".into()),
+                        };
+                        p.access = Some(access);
+                        p.work = None;
+                        p.turn = None;
+                        p.events.push(Event::AutoUnavailableBeforePrompt {
+                            thread_id: p.thread.clone(),
+                            turn,
+                            catalog: p.catalog(),
+                        });
+                        self.process.refuse("Codex could not keep Auto for this turn");
+                        self.push_exited();
+                        return Ok(());
+                    }
+                    selected?
                 };
                 if let Some(launch) = &p.launch
                     && (launch.mode != selected.id()

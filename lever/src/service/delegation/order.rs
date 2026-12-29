@@ -470,7 +470,7 @@ impl Service {
             instance.kind,
             (waiting.task.access, &waiting.task.mode),
             self.read_only_offer(instance, &folder.cwd),
-            self.forbidden_modes(&instance.id, &folder.cwd),
+            &self.delegate_policy(&giving, instance, &folder.cwd),
             waiting.allowed,
         )
         .map_err(NoStart::Refused)?;

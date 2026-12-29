@@ -57,7 +57,7 @@ impl Store {
         )?;
         let mut assignment = self.conn.query_row(
             "SELECT t.id,g.parent_thread,w.id,r.point,t.files,
-                t.state='done' AND t.limited_to='parent' AND w.state='done' AND w.stop_when IS NULL
+                t.state='done' AND t.limited_to='parent' AND w.state='done' AND w.stop_when IS NULL AND t.access=w.mode
                 AND g.stopped=0 AND g.delivery NOT IN ('held','suppressed') AND NOT g.on_hold
                 AND NOT child.archived AND NOT parent.archived AND parent.project_id=?3
                 AND child.cwd=?4 AND parent.cwd=?5 AND t.cwd=?5 AND g.folder_id=?6
@@ -73,7 +73,7 @@ impl Store {
                 AND EXISTS (SELECT 1 FROM turns active WHERE active.thread_id=g.parent_thread AND active.state='working'
                     AND active.stop_when IS NULL AND (active.turn_number IN (g.parent_turn,g.return_turn,t.return_turn)
                       OR active.origin='harness' AND active.continues IN (g.parent_turn,g.return_turn,t.return_turn))),
-                t.access,w.mode,start.mode
+                t.access,start.mode
              FROM tasks t JOIN task_groups g ON g.id=t.group_id JOIN threads parent ON parent.id=g.parent_thread
              JOIN turns start ON start.thread_id=g.parent_thread AND start.turn_number=g.parent_turn
              JOIN threads child ON child.id=t.child_thread
@@ -89,8 +89,9 @@ impl Store {
                     point: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
                     expected, reported: BTreeSet::new(),
                     automatic: row.get::<_, Option<bool>>(5)?.unwrap_or(false)
-                        && (6usize..=8).all(|column| row.get::<_,String>(column)
-                            .is_ok_and(|mode| crowbar_protocol::lever::same_access(&mode, "full-access")))
+                        && (6usize..=7).all(|column| row.get::<_,String>(column)
+                            .is_ok_and(|mode| crate::factory::is_auto(&mode)
+                                || crowbar_protocol::lever::same_access(&mode, "full-access")))
                         && users.len() == 1 && copy.from.as_slice() == std::slice::from_ref(&copy.source) && copy.start == CopyStart::Current,
                 };
                 Ok(data)

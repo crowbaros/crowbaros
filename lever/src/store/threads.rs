@@ -3115,8 +3115,13 @@ impl Store {
             self.conn
                 .execute(
                     "UPDATE goal_turns SET wake_mode=?3 WHERE thread=?1 AND turn=?2 AND wake_wait IS NOT NULL
-                 AND wake_mode='auto' AND NOT dispatch_attempted AND wake_hold IS NULL",
-                    params![thread, turn as i64, mode],
+                 AND wake_mode IN ('auto',?4) AND NOT dispatch_attempted AND wake_hold IS NULL",
+                    params![
+                        thread,
+                        turn as i64,
+                        mode,
+                        crowbar_protocol::lever::AccessMode::AUTO.id()
+                    ],
                 )
                 .map_err(|e| format!("could not choose access for the reminder: {e}"))?;
             self.keep_chosen_mode(thread, mode, now)?;
@@ -3137,6 +3142,7 @@ impl Store {
         self.conn
             .execute("UPDATE threads SET mode_named=1 WHERE id=?1", [thread_id])
             .map_err(|e| format!("could not keep the chosen mode: {e}"))?;
+        self.independent_access_choice(thread_id, mode)?;
         self.forget_side_choice(thread_id)?;
         self.forget_waiting_modes(thread_id)
     }

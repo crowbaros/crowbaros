@@ -800,7 +800,12 @@ impl Service {
                     replaces: Vec::new(),
                     elsewhere: None,
                 });
-                let mut answers = vec![("once".into(), "Allow once".into()), ("no".into(), "Decline".into())];
+                let allow = if proposal.is_some_and(|work| work.unreviewed) {
+                    "Allow for this thread"
+                } else {
+                    "Allow once"
+                };
+                let mut answers = vec![("once".into(), allow.into()), ("no".into(), "Decline".into())];
                 if let Some(elsewhere) = &elsewhere {
                     answers.insert(1, (ELSEWHERE.into(), elsewhere.label.into()));
                 }

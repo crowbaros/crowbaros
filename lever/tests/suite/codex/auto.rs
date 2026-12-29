@@ -5,6 +5,61 @@ use std::io::ErrorKind;
 use std::net::{Ipv4Addr, TcpListener};
 
 #[test]
+fn a_live_policy_refusal_holds_a_codex_auto_message_until_the_person_chooses() {
+    for existing in [false, true] {
+        let dir = TempDir::new();
+        let lever = start(&dir.0);
+        let mut peer = handshake(&lever.person);
+        let models = call(&mut peer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
+        let auto = "workspace-write+automatic";
+        assert!(
+            models["modes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|mode| mode["id"] == auto)
+        );
+        let send_auto = |peer: &mut UnixStream, thread: Option<&str>| {
+            let sent = call(
+                peer,
+                json!({"op":"send","thread":thread,"instance":"fixture","model":"fixture","cwd":"/tmp","mode":auto,"text":"check this"}),
+            );
+            assert_eq!(sent["reply"], "sent", "{sent}");
+            sent
+        };
+        let thread = existing.then(|| {
+            let sent = send_auto(&mut peer, None);
+            let thread = sent["thread"].as_str().unwrap();
+            assert_eq!(text_of(&turn_events(&mut peer, thread, 1)), "answered");
+            thread.to_owned()
+        });
+        fs::write(dir.0.join("record-prompts"), "").unwrap();
+        fs::write(
+            dir.0.join("requirements"),
+            json!({"allowedApprovalsReviewers":["user"]}).to_string(),
+        )
+        .unwrap();
+        let held = send_auto(&mut peer, thread.as_deref());
+        let thread = held["thread"].as_str().unwrap();
+        let choice = read_until(&mut peer, |v| {
+            matches!(v["event"].as_str(), Some("request" | "failed" | "done"))
+        });
+        assert_eq!(choice["kind"], "choose-access", "{choice}");
+        assert!(!dir.0.join("prompts").exists());
+        let answer = json!({"op":"answer","thread":thread,"request":choice["request"],"answer":"read-only"});
+        assert_eq!(call(&mut peer, answer.clone())["reply"], "ok");
+        assert_eq!(
+            text_of(&turn_events(&mut peer, thread, held["turn"].as_u64().unwrap())),
+            "answered"
+        );
+        assert_eq!(call(&mut peer, answer)["reply"], "error");
+        let prompts = fs::read_to_string(dir.0.join("prompts")).unwrap();
+        assert_eq!(prompts.lines().count(), 1, "{prompts}");
+        assert_eq!(resume(&mut peer, thread)["mode"], "read-only");
+    }
+}
+
+#[test]
 #[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
 fn real_codex_offers_auto_and_identifies_where_the_starting_mode_came_from() {
     for (source, mode) in [

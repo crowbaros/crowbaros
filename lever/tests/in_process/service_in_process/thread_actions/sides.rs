@@ -2020,6 +2020,18 @@ proptest! {
 }
 
 #[test]
+fn a_send_keeps_the_promoted_sides_existing_auto_mode_on_its_own_instance() {
+    let mut watched = Watched::new();
+    watched.change(&Change::ParentMode("auto"));
+    watched.beside.promote();
+    watched.change(&Change::ParentMode("full-access"));
+    assert_eq!(watched.beside.mode(), "auto");
+    let reply = watched.beside.message_from_parent(2);
+    assert_eq!(result(&reply)["delivered"], "started", "{reply}");
+    assert_eq!(watched.beside.mode(), "auto");
+}
+
+#[test]
 fn a_wider_mode_chosen_for_a_move_gives_side_nothing_until_the_parent_has_moved() {
     let mut watched = Watched::new();
     for (change, side) in [

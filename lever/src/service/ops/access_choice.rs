@@ -70,7 +70,7 @@ impl Service {
             return outcome;
         }
         let dir = self.models_dir(instance, cwd);
-        if mode == "auto"
+        if crowbar_protocol::lever::is_auto_mode(mode)
             || self.auto_unavailable(instance, &dir, model).is_none()
             || !self.model_catalog(instance, &dir).is_some_and(|catalog| {
                 catalog.modes.iter().any(|id| id == mode) && !catalog.forbidden.iter().any(|id| id == mode)
@@ -266,6 +266,9 @@ impl Service {
                 pending.mode_changed_to = Some(mode.to_owned());
             }
             mode.clone_into(&mut active.mode);
+            if crowbar_protocol::lever::AccessMode::parse(mode).is_some() {
+                active.access = Some(format!("choose:{mode}"));
+            }
             active.dispatch = if behind_report {
                 TurnDispatch::WaitingForReport
             } else {

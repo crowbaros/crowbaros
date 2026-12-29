@@ -116,6 +116,10 @@ pub struct InstanceAccess {
     pub complete: bool,
 }
 
+pub fn is_auto_mode(mode: &str) -> bool {
+    mode == "auto" || AccessMode::parse(mode) == Some(AccessMode::AUTO)
+}
+
 impl AccessMode {
     pub const AUTO: Self = Self {
         writes: WriteScope::Workspace,
@@ -470,6 +474,7 @@ pub(super) mod tests {
     fn only_the_standard_reviewed_workspace_is_auto() {
         for (mode, id) in canonical_modes() {
             let auto = id == "workspace-write+automatic";
+            assert_eq!(super::is_auto_mode(&id), auto, "{id}");
             assert_eq!(mode.label() == "Auto", auto, "{id}");
             assert_eq!(mode.display_name() == "Auto", auto, "{id}");
         }

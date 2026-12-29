@@ -1904,14 +1904,12 @@ fn delegate_refusal(retry: bool) {
     );
     let outcome = svc.handle_request(2, false, true, &call, &mut log);
     assert!(outcome.reply.is_none(), "{:?}", outcome.reply);
-    let card = outcome
-        .broadcasts
-        .iter()
-        .find(|b| b.message["event"] == "request")
-        .unwrap();
-    let approve = json!({"op":"answer","thread":thread,"request":card.message["request"],"answer":"once"});
-    let answer = svc.handle_request(1, true, false, &approve, &mut log).reply.unwrap();
-    assert_eq!(answer["reply"], "ok", "{answer}");
+    assert!(
+        !outcome
+            .broadcasts
+            .iter()
+            .any(|event| event.message["event"] == "request")
+    );
     let db = rusqlite::Connection::open(db_path).unwrap();
     let reply = access_choice::refuse_start(&mut svc, &handle, &mut log, &db, 2, "other", retry);
     assert_eq!(reply["ok"], false, "{reply}");

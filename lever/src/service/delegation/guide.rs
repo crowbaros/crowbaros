@@ -30,14 +30,19 @@ fn limited_access(access: DelegateAccess) -> &'static str {
 
 fn ordinary_access(kind: HarnessKind, mode: &str, parent: Option<&str>) -> String {
     if has_full_access(kind, mode) {
+        if parent.is_some_and(crate::factory::is_auto) {
+            return "You have Full access without review. The parent’s permission applies only to its own delegates."
+                .to_owned();
+        }
         return FULL.to_owned();
     }
     let name = full_mode_name(mode);
-    let mut text = if parent == Some(mode) {
-        format!("You have the parent’s access, {name}.")
-    } else {
-        format!("Your access is {name}, which is less than the parent’s.")
-    };
+    let mut text =
+        if parent == Some(mode) || crate::factory::is_auto(mode) && parent.is_some_and(crate::factory::is_auto) {
+            format!("You have the parent’s access, {name}.")
+        } else {
+            format!("Your access is {name}, which is less than the parent’s.")
+        };
     let configured = AccessMode::parse(mode);
     if !mode_can_write(mode) {
         text.push_str(NO_CHANGES);

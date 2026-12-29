@@ -289,3 +289,53 @@ fn check_stop(early: bool) {
     assert_eq!(finished["ok"], true, "stop {stop}, result {finished}");
     assert_eq!(stop["reply"], "error", "{stop}");
 }
+
+#[test]
+fn auto_brings_back_only_reported_edits_with_a_recovery_point_and_asks_to_run_a_saved_action() {
+    for (kind, mode, target) in [
+        (HarnessKind::ClaudeCode, "auto", "antigravity"),
+        (HarnessKind::Antigravity, "auto", "claude"),
+        (HarnessKind::Codex, "workspace-write+automatic", "claude"),
+    ] {
+        let mut work = super::asking::parent_on(kind, mode);
+        let original = work.pair.project.join("text");
+        fs::write(&original, "start\nsame\nlast\n").unwrap();
+        let parent = work.parent.clone();
+        let mut assignment = super::asking::with(target, &super::copies::own());
+        assignment["files"] = json!(["text"]);
+        let given = work.give_auto(&parent, "assignment", &[assignment]);
+        let child = given["tasks"][0]["child"].as_str().unwrap();
+        let task = work.text("SELECT id FROM tasks WHERE child_thread=?1", child);
+        let (_, path) = work.copy_of(child);
+        report(&mut work, child, Path::new(&path));
+        let pair = &mut work.pair;
+        if kind == HarnessKind::Codex {
+            pair.harness.require_bridge_confirmation();
+        }
+        let shown = success(pair, json!({"task":task}));
+        let selected = json!([shown["changes"][0]["id"]]);
+        let preview = success(pair, json!({"task":task,"selected":selected}));
+        let apply = json!({"task":task,"selected":selected,"preview":preview["digest"]});
+        let saved = success(pair, apply.clone());
+        assert_eq!(saved["state"], "applied", "{saved}");
+        assert!(saved["point"].is_string(), "{saved}");
+        assert_eq!(fs::read(&original).unwrap(), b"from task\nsame\nlast\n");
+        assert_eq!(integrate(pair, apply)["ok"], false);
+        let project = &saved["project"];
+        let update = by_person(
+            pair,
+            &json!({"op":"update-project","project":project,"scripts":[{"id":"check","name":"Check","command":"true"}]}),
+        );
+        assert_eq!(update["reply"], "project-updated", "{update}");
+        let call = tool(
+            pair,
+            "main",
+            "run_project_script",
+            json!({"project":project,"script_id":"check","expected_revision":update["revision"]}),
+        );
+        let card = pair.request(&call);
+        assert!(card["detail"].as_str().unwrap().contains("true"), "{card}");
+        assert_eq!(pair.answer(&card, "no")["reply"], "ok");
+        assert_eq!(pair.next()["ok"], false);
+    }
+}

@@ -915,6 +915,14 @@ impl<'a> Recorded<'a> {
         self.store.access_config(thread_id)
     }
 
+    pub(super) fn received_unreviewed(&self, thread: &str) -> Result<bool, String> {
+        self.store.received_unreviewed(thread)
+    }
+
+    pub(super) fn allows_unreviewed(&self, thread: &str) -> Result<bool, String> {
+        self.store.allows_unreviewed(thread)
+    }
+
     pub(super) fn assigned_mode(&self, child: &str, turn: u64) -> Result<Option<String>, String> {
         self.store.assigned_mode(child, turn)
     }

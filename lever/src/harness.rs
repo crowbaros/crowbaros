@@ -820,6 +820,11 @@ pub enum HarnessEvent {
         configured: String,
         source: Option<crowbar_protocol::lever::AccessSource>,
     },
+    AutoUnavailableBeforePrompt {
+        thread_id: String,
+        turn: u64,
+        catalog: ModelCatalog,
+    },
     PromptAccessReady {
         thread_id: String,
         session_id: String,

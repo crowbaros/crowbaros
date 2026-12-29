@@ -10813,6 +10813,46 @@ fn a_cancel_is_repeated_until_lever_takes_it_and_stops_once_the_copy_has_ended()
 }
 
 #[test]
+fn a_codex_draft_explains_why_its_selected_auto_mode_is_no_longer_offered() {
+    use crowbar_protocol::lever::{HARNESS_WITHOUT_AUTO, MODEL_WITHOUT_AUTO};
+    let auto = "workspace-write+automatic";
+    for (offered, reason) in [(true, MODEL_WITHOUT_AUTO), (false, HARNESS_WITHOUT_AUTO)] {
+        let mut state = AgentState::new(true);
+        state.set_connected_for_test(true);
+        state.apply(
+            AgentEvent::Instances(InstancesSnapshot {
+                instances: vec![harness_instance("work", "codex", "Work")],
+                ..Default::default()
+            }),
+            true,
+        );
+        state.pick_instance_model("work", "acme/small");
+        let mut catalog = offer();
+        catalog.instance = Some("work".into());
+        catalog.modes = ["read-only", "workspace-write", auto]
+            .map(|id| ModeInfo {
+                id: id.into(),
+                name: id.into(),
+            })
+            .to_vec();
+        state.apply(AgentEvent::Offer(catalog.clone()), true);
+        assert_eq!(state.pick_mode(auto), ModePick::Pending);
+        if offered {
+            catalog.models[0].auto_unavailable = true;
+        } else {
+            catalog.modes.pop();
+        }
+        state.apply(AgentEvent::Offer(catalog), true);
+        assert_eq!(state.access_problem(), Some(reason));
+        assert!(state.needs_access_choice(false));
+        assert_eq!(state.picker_modes(), ["read-only", "workspace-write"]);
+        assert_eq!(state.pick_mode(auto), ModePick::Refused);
+        assert_eq!(state.pick_mode("read-only"), ModePick::Pending);
+        assert!(!state.needs_access_choice(false));
+    }
+}
+
+#[test]
 fn a_model_that_loses_auto_requires_a_pick_and_remembers_it_only_on_request() {
     let mut state = AgentState::new(true);
     state.set_connected_for_test(true);

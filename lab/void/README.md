@@ -884,6 +884,38 @@ both siblings and the original intact. Closing the discard question keeps
 every copy. The final check compares the surviving files with the versions
 that were reviewed.
 
+### Check Auto across harnesses
+
+Use the [delegate copy scenario](scenarios/delegate_copies.py) as a
+starting point for a scripted check in a disposable guest. Use a new
+project and isolated settings for each run. Script the harness sessions
+and their own caller evidence locally. Use no account, live Model or
+personal project. Record each prompt's thread, harness, mode and task
+alongside the numbered drawer captures.
+
+1. Run once each with Claude Code, Codex and Antigravity as the Auto
+   parent. Leave delegation set to whenever useful. Give the other two
+   harnesses one task each in the project folder. Expect both prompts
+   without a Request, in Auto (`workspace-write+automatic` on Codex).
+   Repeat with an explicit read-only task and check its narrower tools.
+2. In a fresh parent turn give just one of the other two a copy of the
+   current files. Name one text file in the assignment. Have the child
+   edit and report it, then finish. Have the parent call `integrate_task`
+   to compare, select the edit, preview and apply that digest. Check the
+   original, the untouched copy, the saved point and the recovery preview.
+   Replay the digest and check that no second write occurs. Running a
+   saved project action must still wait for an answer.
+3. Give OpenCode work from Auto. Capture the warning about Full access
+   without review. Leave it unanswered and check that no brief arrives.
+   Decline, retry and allow for this thread. Check two successive Full
+   access prompts and just one approval. Give work from a fork and expect
+   its own Request. Leave Auto and return to it in the original thread.
+   Check the next assignment asks again.
+4. Move between the three Auto harnesses and send a message after each
+   move. Check the confirmed mode at the first prompt. Move to OpenCode
+   and check that sending waits for a choice of access. Save the request
+   counts and the compared, applied and recovered text with the captures.
+
 ### Review delegates in copies
 
 Run `lab/void/desktop_check.py --only delegate-copies` on its own. The

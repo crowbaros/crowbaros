@@ -8,7 +8,6 @@ use crate::project::ProjectError;
 use crate::project::recovery::Settlement;
 use crate::project::recovery::integration::{Check, Completed, Job, Plan as Selection};
 use crate::service::requests::task_scope;
-use crate::service::thread_access::acts_freely;
 use crate::service::unix_now;
 use crowbar_protocol::lever::{
     INTEGRATION_STALE, IntegrateCopies, IntegrationAction, IntegrationNotice, IntegrationResult, IntegrationState,
@@ -111,8 +110,7 @@ pub(super) fn prepare(
         Caller::Main(source)
             if task.is_some()
                 && request.action.copies().len() == 1
-                && acts_freely(&source.mode)
-                && !source.needs_approval(service)?
+                && source.can_integrate(service)
                 && source.caller.action_mode(service, &source.thread).as_ref() == Some(&source.mode)
                 && !record.being_deleted(&source.thread)
                 && !record.stop_pending(Some(&source.thread))
@@ -415,11 +413,7 @@ impl Service {
                 true,
             );
         };
-        if !label(&task, 128)
-            || !crate::mcp::valid_project_arguments(call.arguments)
-            || !acts_freely(&source.mode)
-            || !matches!(source.needs_approval(self), Ok(false))
-        {
+        if !label(&task, 128) || !crate::mcp::valid_project_arguments(call.arguments) || !source.can_integrate(self) {
             return respond(refused(PERSON), true);
         }
         let target = ReviewCopies::Task { task: task.clone() };

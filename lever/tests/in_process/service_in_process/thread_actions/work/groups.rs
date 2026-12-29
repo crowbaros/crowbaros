@@ -71,6 +71,12 @@ pub(super) fn open_on(working: &mut Working, thread: &str, session: &str, mode: 
         catalog: Some(one_model_catalog(model)),
         current_model: Some(model.into()),
     });
+    if mode == "auto" {
+        pair.selected(HarnessEvent::ModeSet {
+            thread_id: thread.into(),
+            turn: Some(1),
+        });
+    }
 }
 
 fn prompted(working: &Working, thread: &str) -> bool {

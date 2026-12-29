@@ -189,6 +189,52 @@ fn read_result(row: &rusqlite::Row<'_>, offset: u32, withhold: bool) -> rusqlite
 }
 
 impl Store {
+    pub(crate) fn received_unreviewed(&self, thread: &str) -> Result<bool, String> {
+        self.conn
+            .prepare_cached("SELECT 1 FROM meta WHERE key='received_unreviewed:'||?1 AND value='yes'")
+            .and_then(|mut query| query.exists([thread]))
+            .map_err(|e| format!("Could not check the delegate’s access: {e}"))
+    }
+
+    pub(in crate::store) fn independent_access_choice(&self, thread: &str, mode: &str) -> Result<(), String> {
+        if crowbar_protocol::lever::same_access(mode, crate::harness::FULL_ACCESS) {
+            self.conn
+                .execute(
+                    "DELETE FROM meta WHERE key='received_unreviewed:'||?1
+                 AND EXISTS(SELECT 1 FROM promotions WHERE child_thread=?1)",
+                    [thread],
+                )
+                .map_err(|e| format!("Could not record the independent access choice: {e}"))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn allows_unreviewed(&self, thread: &str) -> Result<bool, String> {
+        self.conn
+            .prepare_cached("SELECT 1 FROM meta WHERE key='unreviewed_delegates:'||?1 AND value='yes'")
+            .and_then(|mut query| query.exists([thread]))
+            .map_err(|e| format!("Could not check delegate access: {e}"))
+    }
+
+    pub(crate) fn allow_unreviewed(&self, thread: &str, mode: &str) -> Result<(), String> {
+        if !crate::factory::is_auto(mode) {
+            return Err("Choose Auto before allowing delegates without review.".into());
+        }
+        let saved = self
+            .conn
+            .execute(
+                "INSERT OR REPLACE INTO meta (key,value)
+             SELECT 'unreviewed_delegates:'||id,'yes' FROM threads
+             WHERE id=?1 AND mode=?2 AND planning_session IS NULL",
+                params![thread, mode],
+            )
+            .map_err(|e| format!("Could not save delegate access: {e}"))?;
+        if saved != 1 {
+            return Err("The thread’s access changed. Give the work again.".into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn group_to_stop(
         &self,
         parent: &str,
@@ -959,6 +1005,11 @@ impl Store {
             {
                 return Err("This parent cannot take the requested tasks.".into());
             }
+            if let Some(mode) = &request.allow_unreviewed
+                && plans.iter().any(|plan| matches!(plan, DelegatePlan::Parent {mode,..} | DelegatePlan::Waits {mode,..} if crowbar_protocol::lever::same_access(mode, crate::harness::FULL_ACCESS)))
+            {
+                self.allow_unreviewed(&request.thread, mode)?;
+            }
             let person_chose = by_person || self.chosen_on_turn(&request.thread, request.turn)?;
             for task in &request.replaces {
                 self.conn
@@ -1264,6 +1315,17 @@ impl Store {
             }
             self.set_thread_model(child, &choice.model, now)?;
             self.set_thread_effort(child, Some(&choice.effort), now)?;
+        }
+        if matches!(plan, DelegatePlan::Parent { mode, .. } if crowbar_protocol::lever::same_access(mode, crate::harness::FULL_ACCESS))
+        {
+            self.conn
+                .execute(
+                    "INSERT OR REPLACE INTO meta (key,value)
+                 SELECT 'received_unreviewed:'||?2,'yes' FROM meta
+                 WHERE key='unreviewed_delegates:'||?1 AND value='yes'",
+                    params![parent, child],
+                )
+                .map_err(|e| format!("Could not save the delegate’s access: {e}"))?;
         }
         let turn = self.create_turn(child, message, Some(TurnOrigin::Assignment), now)? as i64;
         if matches!(plan, DelegatePlan::Parent { session_id: None, .. }) {
