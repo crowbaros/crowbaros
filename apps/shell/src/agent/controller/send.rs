@@ -64,7 +64,11 @@ impl AgentController {
                 if let Some(range) = menu.inline.clone() {
                     let suffix = &self.composer.current_draft[range.end..];
                     let choice = slash::is_drawer_command(&text)
-                        && (range.start != 0 || suffix.trim().is_empty() || suffix.contains('\n'));
+                        && (range.start != 0
+                            || !matches!(
+                                slash::resolve(&format!("{}{suffix}", text.trim_end()), &self.state),
+                                Resolve::Run(_)
+                            ));
                     if choice {
                         self.slash_menu
                             .start_choice(&self.composer.current_draft, range.clone(), &text);

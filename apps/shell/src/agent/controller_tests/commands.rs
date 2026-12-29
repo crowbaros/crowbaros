@@ -914,3 +914,110 @@ fn command_lookup_filling_a_leading_choice_reuses_its_argument_separator() {
         assert!(ctrl.menu().is_none());
     }
 }
+
+#[test]
+fn command_lookup_reconnecting_retires_both_lists_from_the_previous_lever() {
+    let mut ctrl = resumed_with_quote();
+    ctrl.handle_event(command_catalog(None, true, &["old"]));
+    ctrl.handle_event(command_catalog(Some("t-1"), true, &[]));
+    ctrl.handle_event(AgentEvent::Disconnected);
+    let AgentEvent::Resumed(record) = crate::agent::wire::parse_agent_event(&serde_json::json!({
+        "reply":"resumed","thread":"t-1","title":"First","cwd":"/home/person/Code/site","turns":[]
+    }))
+    .unwrap() else {
+        unreachable!()
+    };
+    ctrl.handle_event(AgentEvent::Connected {
+        status: status(true, true),
+        resumed: Some(Box::new(record)),
+        preserved_thread: None,
+        resume_error: None,
+    });
+    assert!(!ctrl.state().commands_reported());
+    assert!(ctrl.state().harness_commands().is_empty());
+    ctrl.handle_event(command_catalog(None, true, &["review"]));
+    ctrl.handle_event(AgentEvent::CommandFallback {
+        thread: "t-1".into(),
+        instance: None,
+        commands: vec![CommandInfo {
+            name: "review".into(),
+            ..Default::default()
+        }],
+    });
+    let draft = "  Please /review before lunch  ";
+    ctrl.handle_intent(AgentIntent::DraftChanged(draft.into()));
+    let effects = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        has_command(
+            &effects,
+            |cmd| matches!(cmd, AgentCommand::Send { text, .. } if text == draft)
+        ),
+        "{effects:?}"
+    );
+    assert_eq!(ctrl.render_snapshot().staged_quotes.len(), 1);
+}
+
+#[test]
+fn command_lookup_hover_keeps_a_pending_send_intact() {
+    let mut ctrl = resumed_with_quote();
+    let draft = "Please /mo";
+    ctrl.handle_intent(AgentIntent::DraftChanged(draft.into()));
+    assert!(!ctrl.menu().unwrap().items.is_empty());
+    ctrl.handle_intent(AgentIntent::Enter);
+    ctrl.handle_event(command_catalog(Some("t-1"), false, &[]));
+    ctrl.handle_intent(AgentIntent::HoverMenuRow(0));
+    assert!(ctrl.render_snapshot().checking_commands);
+    let sent = ctrl.handle_event(command_catalog(None, true, &["mo"]));
+    assert!(
+        has_command(
+            &sent,
+            |cmd| matches!(cmd, AgentCommand::Send { text, .. } if text == draft)
+        ),
+        "{sent:?}"
+    );
+}
+
+#[test]
+fn command_lookup_retries_after_a_cancelled_send_and_an_empty_probe_event() {
+    let mut ctrl = resumed_with_quote();
+    ctrl.handle_intent(AgentIntent::DraftChanged("Read /tmp first".into()));
+    ctrl.handle_intent(AgentIntent::Enter);
+    ctrl.handle_event(command_catalog(Some("t-1"), false, &[]));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Wait".into()));
+    let cancelled = ctrl.handle_event(command_catalog(None, true, &[]));
+    assert!(!has_command(&cancelled, |cmd| matches!(cmd, AgentCommand::Send { .. })));
+    let draft = "  Please /review before lunch  ";
+    ctrl.handle_intent(AgentIntent::DraftChanged(draft.into()));
+    let again = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        has_command(&again, |cmd| matches!(cmd, AgentCommand::FetchCommands { .. })),
+        "{again:?}"
+    );
+    assert!(!has_command(&again, |cmd| matches!(cmd, AgentCommand::Send { .. })));
+    let sent = ctrl.handle_event(command_catalog(Some("t-1"), true, &["review"]));
+    assert!(has_command(
+        &sent,
+        |cmd| matches!(cmd, AgentCommand::Send { text, .. } if text == draft)
+    ));
+}
+
+#[test]
+fn command_lookup_a_choice_before_prose_still_opens_the_picker_and_preserves_the_suffix() {
+    let mut ctrl = drawer();
+    ctrl.handle_event(AgentEvent::Offer(sample_offer()));
+    edit(&mut ctrl, "/mod", " before lunch");
+    let at = row(&ctrl, "command:model");
+    ctrl.handle_intent(AgentIntent::ClickMenuRow(at));
+    assert_eq!(ctrl.menu().unwrap().kind, crate::agent::slash::MenuKind::Models);
+    let at = row(&ctrl, "choice:acme/large");
+    let picked = ctrl.handle_intent(AgentIntent::ClickMenuRow(at));
+    assert!(
+        has_command(
+            &picked,
+            |cmd| matches!(cmd, AgentCommand::SetModel { model, .. } if model == "acme/large")
+        ),
+        "{picked:?}"
+    );
+    assert_eq!(ctrl.current_draft(), " before lunch");
+    assert_eq!(ctrl.draft_caret(), Some(0));
+}

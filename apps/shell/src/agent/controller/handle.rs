@@ -1710,6 +1710,7 @@ impl AgentController {
                 | AgentIntent::RootState { .. }
                 | AgentIntent::SharesState { stopped: false, .. }
                 | AgentIntent::ShareTakeHighlight(_)
+                | AgentIntent::HoverMenuRow(_)
         ) {
             self.fetches.cancel_start();
             self.in_hand.opening_request = None;

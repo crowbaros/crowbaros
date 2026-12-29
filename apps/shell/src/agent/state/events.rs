@@ -480,6 +480,8 @@ impl AgentState {
                     || self.lever_version.is_some()
                     || self.harness_started
                     || !self.harnesses.is_empty()
+                    || !self.commands.is_empty()
+                    || self.thread_commands.is_some()
                     || self.no_harness
                     || self.missing_model.is_some()
                     || self.modes_loading
@@ -510,6 +512,8 @@ impl AgentState {
                 self.offer_unsupported = false;
                 self.sign_in_launched = false;
                 self.efforts.clear();
+                self.commands.clear();
+                self.thread_commands = None;
                 self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
                 self.thread_instance.suggestion = None;
                 self.connected = false;

@@ -390,6 +390,11 @@ impl AgentSurface {
         let show_count = !narrow_targets && !narrow_commands && menu.items.len() > LIST_ROWS;
         let resolves_drawer = menu.enter_sends && agent::slash::is_drawer_command(controller.draft.trim_end());
         let keys: &[&str] = match menu.items.get(highlight).map(|item| &item.take) {
+            Some(agent::slash::Take::Unavailable) if resolves_drawer && menu.takes_arrows() => &["↑↓ move  Esc close"],
+            Some(agent::slash::Take::Refuse(_)) if resolves_drawer && menu.takes_arrows() => {
+                &["↑↓ move  Tab details", "Esc close"]
+            }
+            Some(_) if resolves_drawer && menu.takes_arrows() => &["↑↓ move  Tab pick", "Esc close"],
             None | Some(agent::slash::Take::Unavailable) if resolves_drawer => &["Esc close"],
             Some(agent::slash::Take::Refuse(_)) if resolves_drawer => &["Tab details  Esc close"],
             Some(_) if resolves_drawer => &["Tab pick  Esc close"],

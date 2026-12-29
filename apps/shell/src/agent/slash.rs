@@ -789,7 +789,7 @@ pub(super) fn commands(query: &str, state: &AgentState, stale_stop: Option<&str>
     Menu {
         kind: MenuKind::Commands,
         inline: None,
-        enter_sends: false,
+        enter_sends: items.is_empty(),
         caret_only: false,
         title: None,
         note: items

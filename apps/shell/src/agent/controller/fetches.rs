@@ -52,7 +52,7 @@ enum CommandStatus {
     Reading,
     BeforeSend(String),
     Answered,
-    Failed,
+    Retry,
 }
 
 impl CommandRead {
@@ -327,7 +327,7 @@ impl CatalogFetches {
             self.asked_commands.take_if(|read| match read.status {
                 CommandStatus::Reading => !crowbar_protocol::lever::has_command_candidate(draft),
                 CommandStatus::BeforeSend(_) => false,
-                CommandStatus::Answered | CommandStatus::Failed => true,
+                CommandStatus::Answered | CommandStatus::Retry => true,
             });
         }
         if closed == Some(MenuKind::Targets) {
@@ -366,10 +366,11 @@ impl CatalogFetches {
 
     pub(super) fn cancel_start(&mut self) {
         self.checking_start = None;
-        if let Some(read) = &mut self.asked_commands
-            && matches!(read.status, CommandStatus::BeforeSend(_))
-        {
-            read.status = CommandStatus::Reading;
+        if let Some(read) = &mut self.asked_commands {
+            read.status = match read.status {
+                CommandStatus::BeforeSend(_) | CommandStatus::Reading => CommandStatus::Reading,
+                CommandStatus::Answered | CommandStatus::Retry => CommandStatus::Retry,
+            };
         }
     }
 
@@ -537,7 +538,7 @@ impl CatalogFetches {
         if self
             .asked_commands
             .as_ref()
-            .is_none_or(|read| !read.matches(state) || send.is_some() && matches!(read.status, CommandStatus::Failed))
+            .is_none_or(|read| !read.matches(state) || send.is_some() && matches!(read.status, CommandStatus::Retry))
         {
             let thread = state.thread().map(str::to_owned);
             let instance = state.active_instance().map(str::to_owned);
@@ -596,7 +597,7 @@ impl CatalogFetches {
         if let Some(read) = &mut self.asked_commands
             && !matches!(read.status, CommandStatus::Answered)
         {
-            read.status = CommandStatus::Failed;
+            read.status = CommandStatus::Retry;
         }
     }
 

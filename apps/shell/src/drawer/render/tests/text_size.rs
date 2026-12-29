@@ -880,3 +880,46 @@ fn staged_material_and_the_quote_popover_follow_the_text_size_and_keep_their_row
         }
     }
 }
+
+#[test]
+fn command_lookup_an_empty_standalone_command_search_offers_send() {
+    check_command_hints("/zzzzzz", &["Enter send", "Esc close"], &["↑↓ move", "Enter pick"]);
+}
+
+#[test]
+fn command_lookup_a_nested_search_offers_arrows_but_never_send() {
+    check_command_hints(
+        "/side ask about /mo",
+        &["↑↓ move", "Tab pick", "Esc close"],
+        &["Enter send"],
+    );
+}
+
+fn check_command_hints(draft: &str, expected: &[&str], absent: &[&str]) {
+    let (mut cx, model) = super::large_text_drawer(super::child_drawer);
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 1080., false, cx));
+    win.simulate_resize(size(px(360.), px(960.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_input(draft);
+    win.run_until_parked();
+    let nodes = Nodes::shown(win);
+    for &key in expected {
+        let (_, hint, bounds) = nodes
+            .0
+            .iter()
+            .find(|(role, text, _)| *role == Role::Label && text.contains(key))
+            .unwrap_or_else(|| panic!("{draft} missing {key}"));
+        assert_hint_fits(&view, win, hint, *bounds);
+    }
+    for &key in absent {
+        assert!(
+            !nodes
+                .0
+                .iter()
+                .any(|(role, text, _)| *role == Role::Label && text.contains(key)),
+            "{draft} {key}"
+        );
+    }
+}
