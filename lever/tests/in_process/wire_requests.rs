@@ -701,10 +701,6 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         },
         ClientRequest::InstanceAccess {
             id: "no-such-instance".into(),
-            change: None,
-        },
-        ClientRequest::InstanceAccess {
-            id: "no-such-instance".into(),
             change: Some(crowbar_protocol::lever::AccessChange {
                 choice: crowbar_protocol::lever::AccessChoice::Auto,
                 version: "version".into(),

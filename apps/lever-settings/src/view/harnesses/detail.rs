@@ -390,7 +390,9 @@ fn render_setup(
         .flex()
         .flex_col()
         .line_height(palette.interface.line(if roomy { 18. } else { 16. }));
-    if let Some(text) = state.access_from_harness(&id) {
+    if view.access.is_none()
+        && let Some(text) = state.access_from_harness(&id)
+    {
         pane = pane.child(
             crate::view::widgets::message("harness-access", text, palette.text, palette)
                 .mx(px(16.))

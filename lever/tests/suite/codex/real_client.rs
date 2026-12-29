@@ -1333,7 +1333,7 @@ fn real_codex_changes_only_the_persons_access_and_only_for_new_threads() {
     let path = dir.0.join("real/config.toml");
     let own = fs::read_to_string(&path).unwrap();
     let original = format!(
-        "# keep this\napproval_policy = \"on-request\" # and this\nsandbox_mode = \"workspace-write\"\napprovals_reviewer = \"user\"\n{own}"
+        "# keep this\napproval_policy = \"on-request\" # and this\nsandbox_mode = \"read-only\"\napprovals_reviewer = \"user\"\n{own}"
     );
     fs::write(&path, &original).unwrap();
     let lever = start_with_instances(&dir.0, vec![instance]);
@@ -1354,12 +1354,12 @@ fn real_codex_changes_only_the_persons_access_and_only_for_new_threads() {
         id.to_owned()
     };
     let initial = call(&mut peer, read.clone());
-    assert_eq!(initial["mode"], "workspace-write", "{initial}");
+    assert_eq!(initial["mode"], "read-only", "{initial}");
     let changed = original.replace("on-request", "never");
     fs::write(&path, &changed).unwrap();
     let mut settings = call(&mut peer, write("auto", &initial));
     assert_eq!(settings["conflict"], true, "{settings}");
-    assert_eq!(settings["mode"], "workspace-write+never");
+    assert_eq!(settings["mode"], "read-only+never");
     assert_eq!(fs::read_to_string(&path).unwrap(), changed);
     let mut existing = None;
     for (choice, mode, sandbox, policy, reviewer) in [
@@ -1371,7 +1371,7 @@ fn real_codex_changes_only_the_persons_access_and_only_for_new_threads() {
             "auto_review",
         ),
         ("full-access", "unrestricted", "danger-full-access", "never", "user"),
-        ("ask-first", "workspace-write", "workspace-write", "on-request", "user"),
+        ("ask-first", "read-only", "read-only", "on-request", "user"),
     ] {
         settings = call(&mut peer, write(choice, &settings));
         assert_eq!(settings["conflict"], false, "{settings}");
@@ -1407,4 +1407,47 @@ fn real_codex_changes_only_the_persons_access_and_only_for_new_threads() {
     fs::write(&path, "invalid [").unwrap();
     refuses("couldn’t read");
     assert_eq!(fs::read_to_string(&path).unwrap(), "invalid [");
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
+fn real_codex_changes_only_the_persons_access_flags_needed_for_auto() {
+    let dir = TempDir::new();
+    let (_model, instance) = real_codex(&dir.0, PLAIN_CALLS, &json!([]));
+    let path = dir.0.join("real/config.toml");
+    let own = fs::read_to_string(&path).unwrap();
+    let flags = "[sandbox_workspace_write]\nnetwork_access = true # keep this\nexclude_slash_tmp = true\nexclude_tmpdir_env_var = true\nwritable_roots = []\n";
+    let original = format!(
+        "sandbox_mode = \"read-only\"\napproval_policy = \"on-request\"\napprovals_reviewer = \"user\"\n{own}\n{flags}"
+    );
+    fs::write(&path, &original).unwrap();
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut peer = handshake(&lever.person);
+    let mut settings = call(&mut peer, json!({"op":"instance-access","id":"real"}));
+    assert_eq!(settings["mode"], "read-only", "{settings}");
+    for choice in ["full-access", "auto"] {
+        let notice = settings["auto_notice"].as_str().unwrap();
+        for change in [
+            "restrict network access",
+            "allow writes to /tmp",
+            "allow writes to $TMPDIR",
+        ] {
+            assert!(notice.contains(change), "{notice}");
+        }
+        settings = call(
+            &mut peer,
+            json!({"op":"instance-access","id":"real","change":{"choice":choice,"version":settings["version"]}}),
+        );
+        assert_eq!(settings["conflict"], false, "{settings}");
+        if choice == "full-access" {
+            assert!(fs::read_to_string(&path).unwrap().ends_with(flags));
+        }
+    }
+    assert!(settings["auto_notice"].is_null());
+    assert_eq!(settings["mode"], "workspace-write+automatic");
+    let expected = original
+        .replace("read-only", "workspace-write")
+        .replace("\"user\"", "\"auto_review\"")
+        .replace(flags, &flags.replace("true", "false"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), expected);
 }

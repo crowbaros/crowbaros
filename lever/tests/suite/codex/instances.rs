@@ -902,18 +902,30 @@ fn only_the_saved_instances_user_layer_can_change_and_codex_checks_its_version()
     assert_eq!(offered["source"], "user", "{offered}");
     assert!(offered["version"].is_string());
     let request = change(&offered["version"]);
-    for (name, expected) in [
-        (json!({"type":"project"}), "project"),
-        (json!({"type":"user","profile":"work"}), "profile"),
-        (json!({"type":"system"}), "managed"),
-        (json!({"type":"sessionFlags"}), "managed"),
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+    for settings in [
+        original.clone(),
+        json!({"sandbox_workspace_write":{"network_access":true}}),
+        json!({"sandbox_workspace_write":{"exclude_slash_tmp":true}}),
+        json!({"sandbox_workspace_write":{"exclude_tmpdir_env_var":true}}),
     ] {
-        origin(name);
-        let protected = call(&mut peer, request.clone());
-        assert_eq!(protected["source"], expected, "{protected}");
-        assert_eq!(protected["conflict"], true);
-        assert!(protected["version"].is_null() && !home.join("batch").exists());
+        fs::write(home.join("configured"), settings.to_string()).unwrap();
+        for (name, expected) in [
+            (json!({"type":"project"}), "project"),
+            (json!({"type":"user","profile":"work"}), "profile"),
+            (json!({"type":"system"}), "managed"),
+            (json!({"type":"sessionFlags"}), "managed"),
+            (json!({"type":"user","file":"/other/config.toml"}), "managed"),
+        ] {
+            origin(name);
+            let protected = call(&mut peer, request.clone());
+            assert_eq!(protected["source"], expected, "{protected}");
+            assert_eq!(protected["conflict"], true);
+            assert!(protected["version"].is_null() && !home.join("batch").exists());
+        }
     }
+    fs::write(home.join("configured"), original.to_string()).unwrap();
     origin(json!({"type":"user"}));
     fs::write(
         home.join("requirements"),
@@ -923,6 +935,8 @@ fn only_the_saved_instances_user_layer_can_change_and_codex_checks_its_version()
     assert_eq!(call(&mut peer, request.clone())["source"], "managed");
     assert!(!home.join("batch").exists());
     fs::write(home.join("requirements"), "null").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let request = change(&call(&mut peer, read)["version"]);
     fs::write(home.join("intervene"), r#"{"sandbox_mode":"read-only"}"#).unwrap();
     let conflict = call(&mut peer, request);
     assert_eq!(conflict["conflict"], true, "{conflict}");
@@ -942,4 +956,38 @@ fn only_the_saved_instances_user_layer_can_change_and_codex_checks_its_version()
         ])
     );
     assert!(!dir.0.join("batch").exists());
+}
+
+#[test]
+fn changing_access_preserves_threads_that_started_in_trusted_folders() {
+    use std::fs;
+    let dir = TempDir::new();
+    for (name, contents) in [
+        ("config.toml", ""),
+        ("requirements", "null"),
+        ("configured", r#"{"approval_policy":"on-request"}"#),
+        ("access-source", r#"{"type":"user"}"#),
+        ("trusted", "/tmp"),
+    ] {
+        fs::write(dir.0.join(name), contents).unwrap();
+    }
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let message = |peer: &mut UnixStream, existing: Option<&str>, mode: &str| {
+        let (id, n) = send(peer, existing, "hello");
+        let events = turn_events(peer, &id, n);
+        assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+        assert_eq!(resume(peer, &id)["mode"], mode);
+        id
+    };
+    let existing = message(&mut peer, None, "workspace-write");
+    let settings = call(&mut peer, json!({"op":"instance-access","id":"fixture"}));
+    assert_eq!(settings["mode"], "read-only", "{settings}");
+    let saved = call(
+        &mut peer,
+        json!({"op":"instance-access","id":"fixture","change":{"choice":"ask-first","version":settings["version"]}}),
+    );
+    assert_eq!(saved["conflict"], false, "{saved}");
+    message(&mut peer, None, "read-only");
+    message(&mut peer, Some(&existing), "workspace-write");
 }

@@ -2,7 +2,7 @@ use super::super::wire::{Effects, PeerReply, RequestOutcome, default_cwd, error_
 use super::super::{HarnessKey, Service};
 use crate::log::Log;
 use crate::{factory, settings};
-use crowbar_protocol::lever::{AccessChange, ErrorCode, InstanceAccess, Reply};
+use crowbar_protocol::lever::{AccessChange, ErrorCode, Reply};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 const FAILED: &str = "Lever couldn’t check access. Try again.";
@@ -10,7 +10,7 @@ const FAILED: &str = "Lever couldn’t check access. Try again.";
 pub(super) struct Pending {
     peer: u64,
     id: String,
-    result: Receiver<Result<(InstanceAccess, Option<String>), &'static str>>,
+    result: Receiver<crate::harness::InstanceAccessResult>,
 }
 
 impl Service {
@@ -52,6 +52,14 @@ impl Service {
                 keys.read_env(&instance.id, &instance.sensitive_env)
                     .map_err(|_| "Unlock the keyring and try again.")?
             };
+            if instance.sensitive_env.iter().any(|key| {
+                factory::describe(instance.kind)
+                    .person_settings_variables
+                    .contains(&key.as_str())
+                    && !secrets.iter().any(|(name, _)| name == key)
+            }) {
+                return Err("Set the private harness folder before changing access.");
+            }
             let config = settings::to_harness_config_with_secrets(&instance, &secrets);
             factory::instance_access(&config, &default_cwd(), change, current)
         }) else {

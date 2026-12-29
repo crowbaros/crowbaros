@@ -56,8 +56,9 @@ impl LeverSettingsView {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(editor) = &mut this.access {
+                    let refresh = saving && result.is_ok();
                     editor.result = Some(result);
-                    if saving {
+                    if refresh {
                         let instance = editor.query.instance.clone();
                         this.spawn_refresh_models(instance, false, cx);
                     }
@@ -113,7 +114,11 @@ impl AccessEditor {
                     ));
             }
         };
-        let name = AccessMode::parse(&access.mode).map_or_else(|| "Custom".into(), AccessMode::display_name);
+        let preset = CHOICES.iter().find(|(choice, _)| choice.mode().id() == access.mode);
+        let name = preset.map_or_else(
+            || AccessMode::parse(&access.mode).map_or_else(|| "Custom".into(), AccessMode::display_name),
+            |(_, label)| (*label).to_string(),
+        );
         if access.conflict {
             group = group.child(message(
                 "access-conflict",
@@ -131,20 +136,22 @@ impl AccessEditor {
                 palette,
             ));
         };
-        let status = if self.saved && !access.conflict {
-            format!("Saved {name} in config.toml.")
-        } else if access.source.is_none() {
-            "Access isn’t set in config.toml.".into()
-        } else {
-            format!("Codex access in config.toml · {name}")
-        };
-        let applies = if view
+        let overridden = view
             .state
             .snapshot()
             .new_thread
             .access_for(&self.query.instance)
-            .is_some()
-        {
+            .is_some();
+        let status = if self.saved && !access.conflict {
+            format!("Saved {name} in config.toml.")
+        } else if access.source.is_none() {
+            "Access isn’t set in config.toml.".into()
+        } else if !overridden {
+            format!("New threads use {name} from config.toml.")
+        } else {
+            format!("Codex access in config.toml · {name}")
+        };
+        let applies = if overridden {
             "Also affects Codex in the terminal. The mode in Threads takes priority in Lever."
         } else {
             "Applies to new threads and to Codex in the terminal. Existing threads keep their access."
@@ -154,12 +161,9 @@ impl AccessEditor {
             .child(message("access-scope", applies.into(), palette.muted, palette));
         let enabled = !view.state.draft_is_dirty() && view.state.snapshot().settings_error.is_none();
         let open = enabled && view.open_dropdown == Some(Dropdown::InstanceAccess);
-        let selected = self.choice.or_else(|| {
-            CHOICES
-                .iter()
-                .find(|(choice, _)| access.source.is_some() && choice.mode().id() == access.mode)
-                .map(|(choice, _)| *choice)
-        });
+        let selected = self
+            .choice
+            .or_else(|| access.source.and(preset.map(|(choice, _)| *choice)));
         let label = CHOICES
             .iter()
             .find(|(choice, _)| Some(*choice) == selected)
@@ -228,7 +232,14 @@ impl AccessEditor {
             ));
             group = group.child(message(
                 "access-description",
-                choice.mode().description(),
+                if choice == AccessChoice::Auto {
+                    access.auto_notice.as_ref().map_or_else(
+                        || choice.mode().description(),
+                        |notice| format!("{notice} {}", choice.mode().description()),
+                    )
+                } else {
+                    choice.mode().description()
+                },
                 palette.text,
                 palette,
             ));

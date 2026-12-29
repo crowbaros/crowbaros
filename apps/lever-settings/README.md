@@ -93,6 +93,8 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   removal. OpenCode also has a **Free hosted Models** switch.
   For Codex, **Codex access** shows what sets access for this instance.
   Choose **Auto**, **Ask first** or **Full access**, then **Save access**.
+  If Auto needs to change network access or allow writes in temporary
+  folders, Settings tells you which permissions will change before you save.
   Codex writes its own `config.toml`. This also affects Codex in a terminal
   using the same home. Existing threads keep their access. A mode you choose
   under **Threads** takes priority in Lever alone. If the file changes,

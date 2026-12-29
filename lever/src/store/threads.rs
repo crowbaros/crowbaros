@@ -2902,11 +2902,18 @@ impl Store {
             .map_err(|e| format!("could not read thread access: {e}"))
     }
 
-    pub(crate) fn keep_instance_access(&self, instance: &str, before: &str, after: &str) -> Result<(), String> {
+    pub(crate) fn keep_instance_access(&self, instance: &str, before: &[String; 3], after: &str) -> Result<(), String> {
         self.conn
             .execute(
-                "UPDATE threads SET baseline = ?3 WHERE baseline_instance = ?1 AND baseline = ?2",
-                params![instance, before, after],
+                "UPDATE threads SET baseline = ?3 WHERE baseline_instance = ?1
+                 AND baseline IN (SELECT value FROM json_each(?2))
+                 AND NOT EXISTS (SELECT 1 FROM meta WHERE key='access_source:'||threads.id AND value <> ?4)",
+                params![
+                    instance,
+                    serde_json::json!(before).to_string(),
+                    after,
+                    serde_json::json!(AccessSource::User).to_string()
+                ],
             )
             .map(|_| ())
             .map_err(|e| format!("could not keep thread access: {e}"))

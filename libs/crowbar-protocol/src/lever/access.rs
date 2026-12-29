@@ -82,6 +82,7 @@ impl AccessChoice {
         match self {
             Self::Auto => AccessMode::AUTO,
             Self::AskFirst => AccessMode {
+                writes: WriteScope::ReadOnly,
                 automatic: false,
                 ..AccessMode::AUTO
             },
@@ -109,6 +110,7 @@ pub struct InstanceAccess {
     pub source: Option<AccessSource>,
     pub version: Option<String>,
     pub conflict: bool,
+    pub auto_notice: Option<String>,
 }
 
 impl AccessMode {

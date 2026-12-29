@@ -1670,6 +1670,9 @@ pub struct AccountProbe {
     pub version: Option<String>,
 }
 
+pub(crate) type InstanceAccessResult =
+    Result<(crowbar_protocol::lever::InstanceAccess, Option<[String; 3]>), &'static str>;
+
 /// Zero-subprocess local sign-in detector for a harness kind.
 pub type LocalSignInDetector = fn(&[(String, String)], &[String]) -> Option<Option<String>>;
 /// Live subprocess account and version prober for a harness kind.

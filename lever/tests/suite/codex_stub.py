@@ -544,9 +544,13 @@ for line in sys.stdin:
             if full:
                 settings.update({"sandbox_mode": "danger-full-access", "approval_policy": "never"})
             result["origins"] = {key: {"name": {"type": "user", "profile": None}} for key in settings}
-        if (home / "access-source").exists():
+        if params.get("includeLayers") and (home / "access-source").exists():
             source = json.loads((home / "access-source").read_text())
-            result["origins"] = {key: {"name": source} for key in settings}
+            if source["type"] == "user":
+                source.setdefault("file", str(home / "config.toml"))
+            result["origins"] = {key: {"name": source} for key in settings if key != "sandbox_workspace_write"}
+            for field in settings.get("sandbox_workspace_write", {}):
+                result["origins"][f"sandbox_workspace_write.{field}"] = {"name": source}
             result["layers"] = [{"name": {"type": "user", "file": str(home / "config.toml")},
                                  "version": hashlib.sha256((home / "configured").read_bytes()).hexdigest()}]
         if (home / "configured-tier").exists():

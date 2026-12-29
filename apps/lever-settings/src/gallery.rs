@@ -406,6 +406,7 @@ impl GalleryBackend {
                 source: Some(AccessSource::User),
                 version: Some("initial".into()),
                 conflict: false,
+                auto_notice: None,
             }),
             capabilities: std::sync::Mutex::new(providers),
             home: std::sync::Mutex::new(GalleryHome::for_scene(scene)),

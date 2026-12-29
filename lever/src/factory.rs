@@ -109,7 +109,7 @@ pub(crate) fn instance_access(
     cwd: &str,
     change: Option<crowbar_protocol::lever::AccessChange>,
     current: impl Fn() -> bool,
-) -> Result<(crowbar_protocol::lever::InstanceAccess, Option<String>), &'static str> {
+) -> crate::harness::InstanceAccessResult {
     match config.kind {
         HarnessKind::Codex => codex::instance_access(config, cwd, change, current),
         _ => Err("This harness doesn’t offer access settings."),

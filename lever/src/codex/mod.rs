@@ -1,6 +1,5 @@
 mod access;
 mod access_settings;
-pub(crate) use access_settings::instance_access;
 mod commands;
 mod copies;
 mod discovery;
@@ -22,6 +21,7 @@ use crate::mcp::{self, McpServerSpec};
 use access::Access;
 #[cfg(test)]
 pub(crate) use access::opened_mode;
+pub(crate) use access_settings::instance_access;
 use copies::InCopy;
 use crowbar_protocol::lever::{CODEX_HOME_ENV, ProjectCopy, StartFailure};
 pub(crate) use discovery::discoverer;

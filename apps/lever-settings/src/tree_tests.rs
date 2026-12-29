@@ -4528,7 +4528,7 @@ fn codex_access_can_be_changed_by_keyboard_beside_levers_own_choice(cx: &mut Tes
                 snapshot.new_thread.mode = Some(AccessChoice::Auto.mode().id());
                 v.state.apply_snapshot(snapshot);
                 cx.notify();
-            })
+            });
         });
         window.run_until_parked();
         assert_window_tree(window).assert_visible(
@@ -4537,7 +4537,7 @@ fn codex_access_can_be_changed_by_keyboard_beside_levers_own_choice(cx: &mut Tes
         );
         for (current, next, label) in [
             ("Auto", "Full access", "Full access"),
-            ("Full access", "Ask first", "Workspace write"),
+            ("Full access", "Ask first", "Ask first"),
             ("Ask first", "Auto", "Auto"),
         ] {
             tab_to(window, "Codex access");
