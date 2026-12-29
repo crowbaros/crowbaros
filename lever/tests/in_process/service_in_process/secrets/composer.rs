@@ -251,7 +251,9 @@ fn completed_messages_leave_files_available_until_archive_or_delete() {
 fn a_harness_cannot_return_an_attached_value_as_a_title() {
     let mut s = Session::start("ask-first", attachment());
     let refused = s.send(json!({"op":"rename","thread":s.thread,"title":format!("Service {SAMPLE}")}));
-    assert_eq!(refused["reply"], "error");
+    assert_eq!(refused["reply"], "thread-refused");
+    assert_eq!(refused["code"], "refused");
+    assert_eq!(refused["thread"], s.thread);
     assert_private(&refused);
     s.handle.push_event(HarnessEvent::TitleUpdated {
         thread_id: s.thread.clone(),

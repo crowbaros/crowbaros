@@ -118,7 +118,7 @@ fn a_queue_receipt_owns_only_its_own_files_and_delivery_keeps_the_original_deadl
     secrets.delivered("q-2", 2);
     secrets.discard_queued("q-2");
     secrets.end_turn("t-1", 2);
-    secrets.expire(deadline - Duration::from_nanos(1));
+    secrets.expire(deadline.checked_sub(Duration::from_nanos(1)).unwrap());
     assert!(second.is_file());
     secrets.expire(deadline);
     erased(&second, b, "second-example".len());
