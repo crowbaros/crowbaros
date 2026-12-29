@@ -553,3 +553,43 @@ fn usage_limit_repeated_claude_refusals_keep_only_the_same_sessions_unexpired_re
         assert_eq!(next["failure"]["resets_at"], reset, "{change}: {next}");
     }
 }
+
+#[test]
+fn usage_limit_plain_retry_keeps_an_unchecked_queue_and_a_recurring_job() {
+    let dir = TempDir::new();
+    let at = scheduled::later() + 3600;
+    let [said, result] = api_error("Try later", &json!({"error":"rate_limit","api_error_status":429}));
+    let rejected = json!({"step":"session_event","message":{"type":"rate_limit_event",
+        "rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":at}}});
+    let (_lever, mut peer, parent) = parent_with_script(
+        &dir.0,
+        json!({"version":"2.1.354","rules":[
+            {"contains":"Parent only","steps":[scheduled::cron("a1b2c3d4",scheduled::later())]},
+            {"contains":"Find the index","steps":[{"step":"sleep_ms","ms":900},rejected,said,result]}
+        ]}),
+    );
+    let waits = json!({"op":"waits","thread":parent});
+    let scheduled = call(&mut peer, waits.clone())["waits"].clone();
+    assert_eq!(scheduled[0]["on"], "session", "{scheduled}");
+    let sent = call(&mut peer, json!({"op":"send","thread":parent,"text":"Find the index"}));
+    assert_eq!(sent["turn"], 2, "{sent}");
+    let queued = call(
+        &mut peer,
+        json!({"op":"send","thread":parent,"text":"Read the reports",
+        "delegate":{"kind":"exact","instance":"claude-code","model":"sonnet","effort":"high","access":"files-only"}}),
+    );
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    let end = turn_events(&mut peer, &parent, 2).pop().unwrap();
+    assert_eq!(end["failure"]["cause"], "usage-limit", "{end}");
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","thread":parent,"retry":{"turn":2,"repeat":true}}),
+    );
+    assert_eq!(sent["turn"], 3, "{sent}");
+    let end = turn_events(&mut peer, &parent, 3).pop().unwrap();
+    assert_eq!(end["failure"]["cause"], "usage-limit", "{end}");
+    assert_eq!(call(&mut peer, waits)["waits"], scheduled);
+    let record = resume(&mut peer, &parent);
+    assert_eq!(record["turns"][2]["message"], "Find the index");
+    assert_eq!(record["turns"][1]["queued"][0]["state"], "queued", "{record}");
+}

@@ -476,3 +476,41 @@ fn promotion_before_a_prompt_keeps_project_checks_and_removes_the_parent_from_it
         assert_eq!(dir.0.join("reviews").exists(), !restrict);
     }
 }
+
+#[test]
+fn usage_limit_plain_retry_precedes_an_unchecked_message_on_a_read_only_child() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = delegate_parent_in(&dir.0, Vec::new(), Path::new("/"));
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, &parent);
+    let receipt = call(&mut peer, limited_task(&parent, "count", "Private review"));
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
+    assert_eq!(task_ended(&mut watcher, &receipt)["state"], "done");
+    assert_eq!(call(&mut peer, promote(&receipt))["reply"], "ok");
+    let error = json!({"message":"Try later","codexErrorInfo":"usageLimitExceeded"});
+    std::fs::write(dir.0.join("turn-error"), error.to_string()).unwrap();
+    std::fs::write(dir.0.join("hold-error"), "").unwrap();
+    let turn = follow_up(&mut peer, child, "refused by the Model");
+    wait_until("the read-only prompt", || dir.0.join("turn-started").exists());
+    let queued = call(&mut peer, json!({"op":"send","thread":child,"text":"Next question"}));
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    std::fs::write(dir.0.join("release"), "").unwrap();
+    let failed = turn_events(&mut peer, child, turn).pop().unwrap();
+    assert_eq!(failed["failure"]["cause"], "usage-limit", "{failed}");
+    std::fs::write(dir.0.join("finding"), "Independent answer").unwrap();
+    let retry = call(
+        &mut peer,
+        json!({"op":"send","thread":child,"retry":{"turn":turn,"repeat":true}}),
+    );
+    assert_eq!(retry["turn"], 3, "{retry}");
+    let events = turn_events(&mut peer, child, 3);
+    assert_eq!(text_of(&events), "Independent answer", "{events:?}");
+    wait_until("the waiting question after Retry", || {
+        resume(&mut peer, child)["turns"][3]["state"] == "done"
+    });
+    let record = resume(&mut peer, child);
+    assert_eq!(record["turns"][2]["message"], "refused by the Model");
+    assert_eq!(record["turns"][3]["message"], "Next question");
+    assert_eq!(record["mode"], "read-only+never");
+}
