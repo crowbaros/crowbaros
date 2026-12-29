@@ -730,12 +730,26 @@ fn a_terminal_retry_of_the_second_project_line_omits_first_message_options() {
     wait_for("the second line to finish", || {
         person(&lab)(json!({"op":"list"}))["threads"][0]["state"] == "done"
     });
+    let answered = lab.rpc_messages();
+    let prompts: Vec<_> = answered
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|request| request["method"] == "session/prompt")
+        .collect();
+    assert_eq!(prompts.len(), 2);
+    let session = prompts[1]["params"]["sessionId"].as_str().unwrap();
     let identity = crowbar_protocol::lever::DirectoryIdentity::at(&folder).unwrap();
     let from = json!({"project":id,"cwd":thread["cwd"],"folder_identity":{folder.to_str().unwrap():identity}});
     let to = json!({"project":id,"cwd":folder,"folder_identity":identity});
     let moved = person(&lab)(json!({"op":"move-to-project","thread":thread["thread"],"turns":2,"from":from,"to":to}));
     assert_eq!(moved["reply"], "project-saved", "{moved}");
+    wait_for("the stub to log the moved conversation’s session close", || {
+        lab.rpc_messages().strip_prefix(&answered).unwrap().ends_with('\n')
+    });
     let before = lab.rpc_messages();
+    let close: Value = serde_json::from_str(before.strip_prefix(&answered).unwrap()).unwrap();
+    assert_eq!(close["method"], "session/close");
+    assert_eq!(close["params"]["sessionId"], session);
     let retry = |key: &str, message: &str| lab.run(&["project", id, "--key", key, "--use-copy", copy, message], "");
     let replay = retry(key, "the ending");
     assert_eq!(replay.status, 0, "{replay:?}");
