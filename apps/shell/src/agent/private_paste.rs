@@ -29,9 +29,16 @@ impl PrivatePaste {
             return None;
         }
         let mut covered = inserted.clone();
-        for (key, _) in matches(preview) {
-            let pasted = key.start.max(inserted.start)..key.end.min(inserted.end);
-            if !pasted.is_empty() && format_name(&preview[pasted]).is_none() {
+        for word in words(preview) {
+            let pasted = word.start.max(inserted.start)..word.end.min(inserted.end);
+            if pasted.is_empty() || format_name(&preview[pasted.clone()]).is_some() {
+                continue;
+            }
+            let candidates = [word.start..pasted.end, pasted.start..word.end, word];
+            if let Some(key) = candidates
+                .into_iter()
+                .find(|span| format_name(&preview[span.clone()]).is_some())
+            {
                 covered.start = covered.start.min(key.start);
                 covered.end = covered.end.max(key.end);
             }
@@ -125,13 +132,20 @@ fn assignment(prefix: &str) -> Option<&str> {
 }
 
 fn matches(text: &str) -> impl Iterator<Item = (Range<usize>, &'static str)> {
+    words(text).filter_map(|range| {
+        let name = format_name(&text[range.clone()])?;
+        Some((range, name))
+    })
+}
+
+fn words(text: &str) -> impl Iterator<Item = Range<usize>> {
     let mut offset = 0;
     text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-')))
-        .filter_map(move |word| {
+        .map(move |word| {
             let start = offset;
             let end = start + word.len();
             offset = end + text[end..].chars().next().map_or(0, char::len_utf8);
-            Some((start..end, format_name(word)?))
+            start..end
         })
 }
 
