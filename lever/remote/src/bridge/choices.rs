@@ -1,66 +1,16 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Call, ClientRequest as Local, Reply as Received, connect_person, lever, project, wire::Reply};
-use crowbar_ipc::frames::FramedStream;
-use crowbar_protocol::remote::Cursor;
-use smol::lock::{Semaphore, SemaphoreGuardArc};
-use std::{
-    io,
-    path::{Path, PathBuf},
-    sync::Arc,
-    thread,
-    time::Instant,
+use super::{
+    ClientRequest as Local, Reply as Received, project,
+    side::{Side, ask, error},
+    wire::Reply,
 };
+use crowbar_protocol::remote::Cursor;
+use std::{io, time::Instant};
 
-pub(super) struct Pool {
-    path: PathBuf,
-    slots: Arc<Semaphore>,
-}
-
-impl Pool {
-    pub(super) fn new(path: &Path) -> Self {
-        Self {
-            path: path.to_owned(),
-            slots: Arc::new(Semaphore::new(2)),
-        }
-    }
-
-    pub(super) fn reserve(&self) -> Option<SemaphoreGuardArc> {
-        self.slots.try_acquire_arc()
-    }
-
-    pub(super) fn start(&self, guard: SemaphoreGuardArc, cwd: Option<String>, cursor: Cursor, call: Call) {
-        let Some(cwd) = cwd else {
-            let _ = call.result.send(error("This working folder is unavailable."));
-            return;
-        };
-        let path = self.path.clone();
-        let _ = thread::Builder::new().name("remote-models".into()).spawn(move || {
-            let _guard = guard;
-            if let Ok(reply) = choices(&path, cwd, cursor, call.deadline) {
-                let _ = call.result.send(reply);
-            }
-        });
-    }
-}
-
-fn error(message: &str) -> Reply {
-    Reply::Error {
-        message: message.to_owned(),
-    }
-}
-
-fn ask(socket: &mut FramedStream, request: Local, deadline: Instant) -> io::Result<Received> {
-    socket.write_frame_before(&request, deadline)?;
-    Ok(lever::read_reply(
-        socket,
-        |peer| peer.read_frame_before(deadline),
-        |_, _| Ok(()),
-    )?)
-}
-
-fn choices(path: &Path, cwd: String, cursor: Cursor, deadline: Instant) -> io::Result<Reply> {
-    let mut socket = connect_person(path, deadline)?;
+pub(super) fn choices(side: &Side, cwd: String, cursor: Cursor) -> io::Result<Reply> {
+    let deadline = side.deadline;
+    let mut socket = side.connect(deadline)?;
     let cwd = (!cwd.is_empty()).then_some(cwd);
     let Received::Status(status) = ask(&mut socket, Local::Status, deadline)? else {
         return Ok(error("Lever could not read the available models."));
@@ -79,7 +29,7 @@ fn choices(path: &Path, cwd: String, cursor: Cursor, deadline: Instant) -> io::R
         let until = now + remaining / (harnesses.len() + 1) as u32;
         let mut peer = match connection.take() {
             Some(peer) => peer,
-            None => connect_person(path, until)?,
+            None => side.connect(until)?,
         };
         let result = ask(
             &mut peer,
@@ -137,6 +87,7 @@ mod tests {
     use serde_json::{Value, json};
     use std::{
         os::unix::net::{UnixListener, UnixStream},
+        thread,
         time::Duration,
     };
 
@@ -190,7 +141,8 @@ mod tests {
             });
             let cursor = Cursor::start().unwrap();
             let deadline = Instant::now() + Duration::from_secs(2);
-            let Reply::Choices { instances, .. } = choices(&path, String::new(), cursor, deadline).unwrap() else {
+            let side = Side::new(&path, deadline);
+            let Reply::Choices { instances, .. } = choices(&side, String::new(), cursor).unwrap() else {
                 panic!("expected model choices")
             };
             let available: Vec<_> = instances.iter().map(|i| i.id.as_str()).collect();

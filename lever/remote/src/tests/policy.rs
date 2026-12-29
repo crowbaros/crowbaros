@@ -2,11 +2,32 @@
 
 use super::*;
 
-const LEVER: &str = include_str!("../../../../libs/crowbar-protocol/fixtures/remote/v1/lever.json");
+fn requests() -> Vec<(Scope, Value)> {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../libs/crowbar-protocol/fixtures/remote/v1");
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|kind| kind == "json") {
+            let examples: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            for (scope, requests) in examples["requests"].as_object().into_iter().flatten() {
+                let scope = scope.parse::<Scope>().unwrap();
+                found.extend(
+                    requests
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|request| (scope, request.clone())),
+                );
+            }
+        }
+    }
+    assert!(found.len() > 20);
+    found
+}
 
 #[test]
 fn every_scope_combination_checks_each_v1_route_and_lever_operation_independently() {
-    let fixtures: Value = serde_json::from_str(LEVER).unwrap();
+    let fixtures = requests();
     let negotiate = serde_json::to_vec(&Negotiate {
         versions: vec!["v1".into()],
         scopes: scopes(63),
@@ -50,19 +71,16 @@ fn every_scope_combination_checks_each_v1_route_and_lever_operation_independentl
                 .is_ok()
             );
         }
-        for (name, requests) in fixtures["requests"].as_object().unwrap() {
-            let scope = name.parse::<Scope>().unwrap();
-            for op in requests.as_array().unwrap() {
-                let body = serde_json::to_vec(op).unwrap();
-                let result = call(&mut auth, routes::LEVER, &body);
-                if granted.contains(scope) {
-                    let Outcome::Lever(authorized, _) = result.unwrap() else {
-                        panic!()
-                    };
-                    assert_eq!(authorized, decode(&body).unwrap());
-                } else {
-                    assert!(matches!(result, Err(Error::Forbidden)));
-                }
+        for (scope, op) in &fixtures {
+            let body = serde_json::to_vec(op).unwrap();
+            let result = call(&mut auth, routes::LEVER, &body);
+            if granted.contains(*scope) {
+                let Outcome::Lever(authorized, _) = result.unwrap() else {
+                    panic!()
+                };
+                assert_eq!(authorized, decode(&body).unwrap());
+            } else {
+                assert!(matches!(result, Err(Error::Forbidden)));
             }
         }
     }

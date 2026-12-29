@@ -1,14 +1,8 @@
 // SPDX-License-Identifier: MIT
 
-use super::{ClientRequest as Local, Reply as Received, Session, io, lever, project, wire};
+use super::{ClientRequest as Local, Reply as Received, Session, io, lever, project, side::error, wire};
 use lever::{TAKE_BACK, TurnText};
 use wire::{Prompt, Reply, Request, SecretAnswer, Target, TextSource, TurnId};
-
-fn error(message: &str) -> Reply {
-    Reply::Error {
-        message: message.to_owned(),
-    }
-}
 
 fn refusal(reply: Received) -> Reply {
     match reply {
@@ -148,7 +142,7 @@ impl Session<'_> {
             Request::Turns { thread, before } => {
                 return self.turns(thread, before);
             }
-            Request::Choices { .. } => return Ok(error("The model list is busy. Try again.")),
+            Request::Choices { .. } => return Ok(error("Lever could not complete this request.")),
             Request::ReadImage { thread, image } => return self.image(thread, image),
             Request::TurnChanges { thread, turn } => return self.changes(thread, turn),
             Request::ReadText {
