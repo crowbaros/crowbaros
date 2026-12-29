@@ -539,6 +539,9 @@ proptest! {
 fn shared_mcp_scoped_service_packages_validate_the_name_separately_from_the_scope() {
     for (arg, allowed) in [
         ("@example/postgres-mcp", true),
+        ("@postgres-tools/books", true),
+        ("@postgres-tools/postgres-mcp", true),
+        ("@my-postgres/books", false),
         ("--package=@example/postgres-mcp@1.2.3", true),
         ("@postgres/books", false),
         ("@mypostgres/postgres-mcp", false),
