@@ -144,6 +144,29 @@ fn the_secret_command_opens_a_private_form_without_sending_a_message() {
 }
 
 #[test]
+fn a_late_stop_confirmation_keeps_a_value_staged_after_the_stop() {
+    let mut ctrl = restored();
+    act(&mut ctrl, ThreadAction::Open("t-1".into()));
+    let running = crate::agent::wire::parse_agent_event(&serde_json::json!({
+        "reply":"resumed","thread":"t-1","title":"Chapter","working":true,
+        "turns":[{"turn":1,"message":"Keep working","state":"working"}]
+    }))
+    .unwrap();
+    ctrl.handle_event(running);
+    let stop = ctrl.handle_intent(AgentIntent::StopTurn);
+    assert!(has_command(
+        &stop,
+        |cmd| matches!(cmd, AgentCommand::Stop { thread, .. } if thread == "t-1")
+    ));
+    add(&mut ctrl);
+    ctrl.handle_event(AgentEvent::Stopped {
+        thread: "t-1".into(),
+        turn: 1,
+    });
+    assert!(!ctrl.render_snapshot().staged_secrets[0].missing);
+}
+
+#[test]
 fn stopping_archiving_or_deleting_one_thread_clears_just_its_values() {
     for end in ["stop", "archive", "delete"] {
         let mut ctrl = restored();

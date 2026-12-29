@@ -19,6 +19,36 @@ fn check_file(s: &Session, message: &str) -> PathBuf {
 }
 
 #[test]
+fn the_first_private_file_reaches_a_session_that_reports_its_model() {
+    let s = Session::start_with_model("ask-first", attachment(), Some("acme/a"));
+    let message = s.handle.take_calls().into_iter().find_map(|call| match call {
+        RecordedCall::SendPrompt { text, .. } => Some(text),
+        _ => None,
+    });
+    check_file(&s, &message.expect("first prompt"));
+    s.check_storage();
+}
+
+#[test]
+fn a_failed_prompt_keeps_its_attached_value_out_of_the_failure_and_the_record() {
+    let mut s = Session::start("ask-first", attachment());
+    s.handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: s.thread.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Failed(format!("Unable to use {SAMPLE}").into()),
+    });
+    let events = s.service.on_harness_readable(&mut s.log);
+    assert!(events.broadcasts.iter().any(|event| event.message["event"] == "failed"));
+    for event in &events.broadcasts {
+        assert_private(&event.message);
+    }
+    let resumed = s.resume();
+    assert_eq!(resumed["turns"][0]["state"], "failed");
+    assert_private(&resumed);
+    s.check_storage();
+}
+
+#[test]
 fn a_first_message_keeps_only_the_name_and_path_and_redacts_even_after_stop() {
     let mut s = Session::start("ask-first", attachment());
     let resumed = s.resume();
