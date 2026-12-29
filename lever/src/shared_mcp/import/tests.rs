@@ -124,6 +124,7 @@ fn shared_mcp_failed_batch_removes_staged_private_values() {
             },
             variables: vec!["KEY".into()],
             enabled: true,
+            start_with_session: false,
             excluded: vec![],
         },
         values: [("KEY".into(), secret.into())].into(),
@@ -220,6 +221,7 @@ fn shared_mcp_review_saved_header_matches_and_locked_comparisons_leave_unrelated
                     address: "https://example.org/mcp".into(),
                 },
                 enabled: true,
+                start_with_session: false,
                 variables: vec!["Authorization".into()],
                 excluded: vec![],
             },
@@ -456,6 +458,7 @@ fn check_command(program: &str, args: Vec<String>, allowed: bool) {
         },
         variables: vec![],
         enabled: true,
+        start_with_session: false,
         excluded: vec![],
     };
     let save = Change::prepare(
@@ -562,6 +565,7 @@ fn shared_mcp_scoped_service_packages_validate_the_name_separately_from_the_scop
             },
             variables: vec!["POSTGRES_USER".into()],
             enabled: true,
+            start_with_session: false,
             excluded: vec![],
         };
         let edit = McpChange::Save {

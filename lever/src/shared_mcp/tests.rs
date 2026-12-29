@@ -20,6 +20,7 @@ fn setup() -> McpSetup {
         },
         variables: vec!["KEY".into()],
         enabled: true,
+        start_with_session: false,
         excluded: vec![],
     }
 }

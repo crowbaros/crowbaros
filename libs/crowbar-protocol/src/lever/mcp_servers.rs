@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::SecretValue;
+use super::serde_helpers::is_false;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -29,6 +30,8 @@ pub struct McpSetup {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variables: Vec<String>,
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub start_with_session: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub excluded: Vec<String>,
 }

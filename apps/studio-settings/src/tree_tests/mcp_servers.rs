@@ -213,6 +213,7 @@ fn shared_mcp_refresh_recovers_and_a_full_list_returns_focus_to_a_visible_row(cx
                     },
                     variables: vec!["KEY".into()],
                     enabled: true,
+                    start_with_session: false,
                     excluded: vec![],
                 },
             },
@@ -370,6 +371,7 @@ fn shared_mcp_failed_check_refreshes_the_row_when_the_keyring_locks(cx: &mut Tes
                         setup: McpSetup {
                             name: "books".into(),
                             enabled: true,
+                            start_with_session: false,
                             excluded: vec![],
                             variables: vec!["KEY".into()],
                             target: McpTarget::Command {

@@ -1616,6 +1616,7 @@ mod tests {
                 },
                 variables: vec!["Authorization".into()],
                 enabled: false,
+                start_with_session: false,
                 excluded: vec!["example".into()],
             },
         };
