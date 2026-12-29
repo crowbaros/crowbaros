@@ -491,6 +491,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             thread_id: None,
             copy_path: None,
             setup: false,
+            request_id: Some("run-1".into()),
         }),
         ClientRequest::CancelProjectScript(crowbar_protocol::lever::CancelProjectScript {
             run_id: "a-test".into(),

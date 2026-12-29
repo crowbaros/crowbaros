@@ -314,7 +314,10 @@ impl Service {
         if call.tool == mcp::TOOL_RUN_PROJECT_SCRIPT {
             let mut fields = call.arguments.clone();
             let point = fields.as_object_mut().and_then(|args| args.remove("integration"));
-            let Ok(run) = RunProjectScript::deserialize(fields) else {
+            let Some(run) = RunProjectScript::deserialize(fields)
+                .ok()
+                .filter(|run| run.request_id.is_none())
+            else {
                 return respond(invalid("Name a saved project action and its destination."), true);
             };
             if call.arguments.get("setup").is_some() {

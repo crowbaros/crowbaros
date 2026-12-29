@@ -2288,6 +2288,7 @@ pub(super) fn project_actions() -> (
     tests.command = "make check".into();
     let running = ProjectScriptRun {
         run_id: "a-1".into(),
+        request_id: None,
         project: "book".into(),
         script_id: "pdf".into(),
         name: pdf.name.clone(),

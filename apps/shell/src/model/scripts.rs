@@ -213,6 +213,7 @@ impl Scripts {
     pub(crate) fn begin(&mut self, action: &SavedAction, copy: Option<&str>) -> u64 {
         let run = ProjectScriptRun {
             run_id: String::new(),
+            request_id: None,
             project: action.project.clone(),
             script_id: action.script_id.clone(),
             name: action.name.clone(),

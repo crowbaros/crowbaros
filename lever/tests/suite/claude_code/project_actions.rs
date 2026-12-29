@@ -229,6 +229,7 @@ fn the_person_and_authorized_agent_run_the_same_saved_command_in_its_folder() {
         ]},
         action("another","run_project_script",json!({"project":"work","script_id":"tests","thread_id":"t-other"})),
         action("setup","run_project_script",json!({"project":"work","script_id":"tests","setup":true})),
+        action("request","run_project_script",json!({"project":"work","script_id":"tests","request_id":"mine"})),
         run("main"),{"step":"text","text":"Finished"}
     ]);
     let (lever, mut peer, thread, request) = launch_with_actions(&dir.0, "full-access", steps, command);
@@ -249,7 +250,13 @@ fn the_person_and_authorized_agent_run_the_same_saved_command_in_its_folder() {
     assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
     assert_eq!(
         calls(&dir.0),
-        json!([["helper", false], ["another", false], ["setup", false], ["main", true]]),
+        json!([
+            ["helper", false],
+            ["another", false],
+            ["setup", false],
+            ["request", false],
+            ["main", true]
+        ]),
         "{events:?}"
     );
     let second = script_event(&mut drawer, "succeeded");
@@ -267,9 +274,80 @@ fn the_person_and_authorized_agent_run_the_same_saved_command_in_its_folder() {
         assert_eq!(first[field], second[field], "{field}");
     }
     assert_ne!(first["run_id"], second["run_id"]);
+    for run in [&first, &second] {
+        assert_eq!(run.get("request_id"), None, "{run}");
+    }
     assert_eq!(fs::read(work.join("runs")).unwrap(), b"xx");
     assert_eq!(call(&mut peer, request)["reply"], "error");
     assert_eq!(fs::read(work.join("runs")).unwrap(), b"xx");
+}
+
+#[test]
+fn two_clients_that_start_the_same_action_at_once_each_follow_their_own_run() {
+    let dir = TempDir::new();
+    let (lever, mut person, thread, request) =
+        launch_with_actions(&dir.0, "ask-first", json!([]), "printf ready; sleep 30");
+    let launch = json!({"op":"launch-thread","project":request["project"],"instance":"claude-code",
+        "model":"sonnet","mode":"ask-first"});
+    let launched = call(&mut person, launch);
+    let beside = launched["thread_id"].as_str().unwrap();
+    simulated_action_group(&dir.0.join("groups"), beside);
+    let mut watcher = watch(&lever);
+    let longest = "x".repeat(128);
+    for (threads, end) in [
+        ([json!(thread), json!(beside)], "stopped"),
+        ([Value::Null, Value::Null], "failed"),
+    ] {
+        let mut clients = Vec::new();
+        for (name, thread) in ["phone", &longest].into_iter().zip(threads) {
+            let mut run = request.clone();
+            run["request_id"] = name.into();
+            run["thread_id"] = thread;
+            run.as_object_mut().unwrap().retain(|_, value| !value.is_null());
+            let mut client = handshake(&lever.person);
+            write_frame(&mut client, &run).unwrap();
+            clients.push((name, client));
+        }
+        let mut seen: Vec<Value> = Vec::new();
+        let mut follow = |field: &str, value: &str| {
+            let reached = |seen: &[Value], name: &str| {
+                seen.iter()
+                    .find(|event| event["request_id"] == name && event[field] == value)
+                    .map(|event| event["run_id"].clone())
+            };
+            loop {
+                if let (Some(first), Some(second)) = (reached(&seen, "phone"), reached(&seen, &longest)) {
+                    for event in &seen {
+                        let own = if event["request_id"] == "phone" {
+                            &first
+                        } else {
+                            &second
+                        };
+                        assert_eq!(event["run_id"], *own, "{event}");
+                    }
+                    assert_ne!(first, second);
+                    return [first, second];
+                }
+                seen.push(read_until(&mut watcher, |v| v["event"] == "project-script"));
+            }
+        };
+        let runs = if end == "stopped" {
+            follow("stdout", "ready")
+        } else {
+            follow("status", "starting")
+        };
+        for ((name, client), run) in clients.iter_mut().zip(&runs) {
+            if end == "stopped" {
+                let cancel = json!({"op":"cancel-project-script","run_id":run});
+                assert_eq!(call(&mut person, cancel)["reply"], "ok");
+            }
+            let result = read_until(client, |v| v.get("reply").is_some());
+            assert_eq!(result["status"], end, "{result}");
+            assert_eq!(result["run_id"], *run, "{result}");
+            assert_eq!(result["request_id"], *name, "{result}");
+        }
+        assert_eq!(follow("status", end), runs);
+    }
 }
 
 const LONG_FAILURE: &str = "seq 1 20000; echo 'Chapter nine stopped'; \
@@ -696,6 +774,11 @@ fn a_stale_revision_an_unknown_action_and_a_missing_control_group_start_nothing(
         json!({"thread_id":"t-unknown"}),
         json!({"setup":true}),
         json!({"copy_path":dir.0.join("work")}),
+        json!({"request_id":""}),
+        json!({"request_id":" "}),
+        json!({"request_id":"two\nlines"}),
+        json!({"request_id":"x".repeat(129)}),
+        json!({"request_id":7}),
     ] {
         let mut run = request.clone();
         run.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());

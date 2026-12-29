@@ -689,6 +689,7 @@ fn checking(kit: &Kit, applied: &IntegrationReceipt) -> (Check, ProjectScriptRun
     };
     let run = ProjectScriptRun {
         run_id: "test".into(),
+        request_id: None,
         project: "p".into(),
         script_id: "book".into(),
         name: "Check book".into(),

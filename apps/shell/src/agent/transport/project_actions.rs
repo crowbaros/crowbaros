@@ -432,6 +432,7 @@ impl ProjectActions {
             thread_id: None,
             copy_path: copy.map(str::to_owned),
             setup: false,
+            request_id: None,
         });
         match exchange(&mut stream, &request, start + Duration::from_secs(180)) {
             Some(Reply::ProjectScript(run))
@@ -765,9 +766,11 @@ pub(crate) mod tests {
                     thread_id: None,
                     copy_path: None,
                     setup: false,
+                    request_id: None,
                 })
             );
             let run = ProjectScriptRun {
+                request_id: None,
                 status: ProjectScriptStatus::Succeeded,
                 run_id: "run".into(),
                 project: "two".into(),

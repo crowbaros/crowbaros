@@ -160,7 +160,10 @@ holds up only other folders. Another four slots hold copies, first messages
 in one, and actions. Lever ends that work when its connection closes, so the
 bridge keeps the connection after the HTTP reply. A copy or a first message
 that takes longer than 15 seconds answers `preparing`, and the next request
-with its key learns how it went.
+with its key learns how it went. Each action goes to Lever with a new random
+`request_id`. The bridge answers with the run whose event carries it, so a run
+of the same action that the desktop starts at that moment is never taken for
+the phone's. The phone does not see this ID.
 
 If Lever goes away, the host discards outstanding work, returns HTTP 503
 for unavailable operations and rebuilds its view on a new connection.

@@ -26,6 +26,7 @@ fn saved() -> SavedAction {
 fn run(status: Status) -> ProjectScriptRun {
     ProjectScriptRun {
         run_id: "a-one".into(),
+        request_id: None,
         project: "one".into(),
         script_id: "pdf".into(),
         name: "Build PDF".into(),
@@ -329,6 +330,7 @@ fn request(copy: Option<&str>) -> ClientRequest {
         thread_id: None,
         copy_path: copy.map(str::to_owned),
         setup: false,
+        request_id: None,
     })
 }
 
