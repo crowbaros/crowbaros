@@ -1904,6 +1904,58 @@ fn a_model_list_that_fails_to_load_says_so_beside_the_sign_in_until_it_loads(cx:
 }
 
 #[gpui::test]
+fn the_setup_page_names_the_access_source_only_when_it_sets_the_mode(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::{AccessMode, AccessSource, HarnessKind, ModeInfo, Offer};
+    use crowbar_ui::crowbar_theme::builtin::{nullkeel_dark, nullkeel_light};
+    cx.update(crate::bind_settings_keys);
+    for theme in [nullkeel_dark(), nullkeel_light()] {
+        let (view, window) = open("harnesses", cx);
+        window.simulate_resize(size(px(720.), px(600.)));
+        let text = "New threads use Auto from config.toml.";
+        for pick in [false, true, false] {
+            window.update(|_, cx| {
+                view.update(cx, |v, cx| {
+                    v.palette = crowbar_ui::UiPalette::from_theme(&theme);
+                    v.sync_input_palettes(cx);
+                    let mut snapshot = v.state.snapshot().clone();
+                    let config = &mut snapshot.instances[0].config;
+                    config.kind = HarnessKind::from_word("codex").unwrap();
+                    config.name = "Codex".into();
+                    let instance = Some(config.id.clone());
+                    snapshot.new_thread.instance.clone_from(&instance);
+                    snapshot.new_thread.mode = pick.then(|| AccessMode::AUTO.id());
+                    v.state.apply_snapshot(snapshot);
+                    v.state.apply_offer(Offer {
+                        instance,
+                        supported: true,
+                        modes: vec![ModeInfo {
+                            id: AccessMode::AUTO.id(),
+                            name: AccessMode::AUTO.display_name(),
+                        }],
+                        access_source: Some(AccessSource::User),
+                        ..Default::default()
+                    });
+                    cx.notify();
+                });
+            });
+            window.run_until_parked();
+            let tree = assert_window_tree(window);
+            if pick {
+                assert!(tree.find(Role::Status, text).is_none());
+            } else {
+                let bounds = tree.assert_visible(Role::Status, text).bounds.unwrap();
+                let scale = f64::from(window.update(|w, _| w.scale_factor()));
+                assert!(bounds.x0 >= 0. && bounds.x1 <= 720. * scale, "{bounds:?}");
+            }
+        }
+        tab_to(window, "Setup");
+        window.simulate_keystrokes("enter");
+        assert_window_tree(window).assert_visible(Role::Status, text);
+        window.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
 fn antigravity_shows_its_sign_in_and_the_button_that_changes_it(cx: &mut TestAppContext) {
     use crowbar_protocol::lever::{HarnessKind, InstanceState};
     let (view, window) = open("sensitive-set", cx);

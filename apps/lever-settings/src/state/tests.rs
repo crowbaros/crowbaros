@@ -160,6 +160,7 @@ impl FakeBackend {
                 ],
                 default_model: Some("openai/gpt-5".into()),
                 free_hosted_models: false,
+                access_source: None,
                 modes: vec![],
                 steering: true,
             },
@@ -576,6 +577,7 @@ impl LeverBackend for FakeBackend {
             models: vec![],
             default_model: None,
             free_hosted_models: false,
+            access_source: None,
             modes: vec![],
             steering: false,
         });
