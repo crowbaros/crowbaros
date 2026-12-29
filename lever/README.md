@@ -530,10 +530,11 @@ Harness instances are never passed on Lever's command line.
   file is unreadable or invalid, Lever keeps its last good settings in place
   and reports why in `settings_error` on `status` and `instances`.
 - **Instance states.** Lever probes instances at startup, after file changes,
-  and on `check-instances`. While the first account check of Codex or
-  Claude Code is pending and Lever has no local sign-in, `status` and
-  updates to subscribers say `checking-sign-in`. A later check keeps the
-  last answer until the new one arrives. The settled states are `off`,
+  and on `check-instances`. When Lever has no local sign-in for Codex
+  or Claude Code, `status` and updates to subscribers say
+  `checking-sign-in` during the first account check. This can also
+  happen after unlocking the keyring. A routine refresh keeps the last
+  answer until the new one arrives. The settled states are `off`,
   `not-installed`, `not-signed-in`, `signed-in`, `ready` (for generic ACP
   commands, and Antigravity while its
   sign-in is not known), `locked`, or `unsupported-version` (with the
@@ -559,8 +560,9 @@ Harness instances are never passed on Lever's command line.
   with `locked`. Lever watches the session bus for `org.freedesktop.secrets`
   ownership and collection lock changes (and Fulcrum desktop unlocks) so a
   locked instance recovers automatically at unlock without restarting Lever.
-  At that unlock Lever also asks Antigravity for its sign-in, which it had
-  left alone while the keyring was locked.
+  Lever then asks Antigravity for its sign-in. It also checks Codex
+  and Claude Code instances whose private variables became available
+  when it still has no sign-in for them.
   Removing a sensitive variable, removing an instance, or resetting a built-in
   instance removes its values from the keyring.
 - **Per-thread instance, moves, and refusals.** Each thread records its target
