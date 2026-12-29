@@ -327,6 +327,9 @@ fn completed_workers_recheck_caller_and_target_before_returning_any_text() {
                 assert_eq!(payload(reply)["threads"], json!([]));
             } else {
                 assert_eq!(reply["ok"], false, "{change}: {reply}");
+                if matches!(change, "model" | "caller") {
+                    assert!(reply["text"].as_str().unwrap().contains("changed"), "{change}: {reply}");
+                }
             }
         }
         assert_eq!(h.read_found(&target)["ok"], false);

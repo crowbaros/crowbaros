@@ -58,7 +58,7 @@ fn refused(reason: &str) -> RequestOutcome {
 }
 
 impl Search {
-    fn current(&self, service: &Service) -> bool {
+    fn check_recipient(&self, service: &Service) -> Result<(), &'static str> {
         let call = McpCall {
             auth: &self.auth,
             session: &self.token,
@@ -66,9 +66,14 @@ impl Search {
             tool: mcp::TOOL_LIST_THREADS,
             arguments: &self.arguments,
         };
-        service
-            .search_recipient(&self.thread, &call)
-            .is_ok_and(|(turn, recipient, _)| self.turn == turn && self.recipient == recipient)
+        let (turn, recipient, _) = service.search_recipient(&self.thread, &call)?;
+        if self.turn != turn {
+            return Err(RESTRICTED);
+        }
+        if self.recipient != recipient {
+            return Err(CHANGED);
+        }
+        Ok(())
     }
 
     fn disclosure(&self) -> String {
@@ -331,7 +336,7 @@ impl Service {
         accepted: bool,
         log: &mut Log,
     ) -> Option<RequestOutcome> {
-        if id != pending.id || pending.deadline <= boottime() || !pending.search.current(self) {
+        if id != pending.id || pending.deadline <= boottime() || pending.search.check_recipient(self).is_err() {
             let events = self.search_withdrawn(peer, &pending, log);
             self.defer_broadcasts(events);
             return None;
@@ -422,22 +427,20 @@ impl Service {
     pub(in crate::service) fn advance_thread_searches(&mut self, effects: &mut wire::Effects) {
         for (peer, job) in std::mem::take(&mut self.mcp.searches) {
             let search = &job.search;
-            let outcome = if !self
-                .turns
-                .search_access(&search.thread, search.turn)
-                .is_some_and(|access| access.allows(&search.recipient))
-            {
-                refused(RESTRICTED)
-            } else {
-                match job.result.try_recv() {
-                    Ok(matches) if search.current(self) => self.finish_search(peer, search, matches),
-                    Ok(_) => refused(RESTRICTED),
+            let outcome = match self.turns.search_access(&search.thread, search.turn) {
+                Some(access) if !access.active() => refused(CHANGED),
+                Some(access) if access.allows(&search.recipient) => match job.result.try_recv() {
+                    Ok(matches) => match search.check_recipient(self) {
+                        Ok(()) => self.finish_search(peer, search, matches),
+                        Err(reason) => refused(reason),
+                    },
                     Err(mpsc::TryRecvError::Disconnected) => refused(FAILED),
                     Err(mpsc::TryRecvError::Empty) => {
                         self.mcp.searches.insert(peer, job);
                         continue;
                     }
-                }
+                },
+                _ => refused(RESTRICTED),
             };
             effects.push_outcome(Some(peer), outcome);
         }
