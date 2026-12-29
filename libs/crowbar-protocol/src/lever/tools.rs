@@ -128,6 +128,56 @@ pub fn action_tool_name(thing: &str, act: &str) -> String {
     format!("{}_{}", thing.replace('-', "_"), act.replace('-', "_"))
 }
 
+/// An OS action as it appears in the Crowbar MCP server's `tools/list` response.
+pub fn action_tool_definition(
+    name: &str,
+    description: &str,
+    input: &serde_json::Value,
+    mutates: bool,
+) -> serde_json::Value {
+    serde_json::json!({
+        "name": name,
+        "description": description,
+        "inputSchema": input,
+        "annotations": {
+            "readOnlyHint": !mutates,
+            "destructiveHint": mutates,
+            "idempotentHint": !mutates,
+            "openWorldHint": false
+        }
+    })
+}
+
+/// Checks the compact JSON size of a tool array and its largest entry.
+#[cfg(feature = "test-support")]
+pub fn check_tool_budget(tools: &[serde_json::Value], limit: usize) -> Result<(), String> {
+    const ENTRY_LIMIT: usize = 8 * 1024;
+    let bytes = serde_json::to_vec(tools).map_err(|e| e.to_string())?.len();
+    let mut sizes = Vec::with_capacity(tools.len());
+    for tool in tools {
+        let name = tool["name"].as_str().ok_or("Missing tool name")?;
+        sizes.push((tool.to_string().len(), name));
+    }
+    sizes.sort_unstable_by_key(|&(size, name)| (std::cmp::Reverse(size), name));
+    let largest = sizes
+        .iter()
+        .take(5)
+        .map(|(size, name)| format!("{name} ({size} bytes)"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let count = tools.len();
+    let report = format!(
+        "{count} MCP tools use {bytes} bytes of {limit}. The limit per tool is {ENTRY_LIMIT} bytes. The largest are {largest}."
+    );
+    if bytes > limit || sizes.first().is_some_and(|&(size, _)| size > ENTRY_LIMIT) {
+        return Err(format!(
+            "{report} Shorten tool and input field descriptions. Keep the argument constraints."
+        ));
+    }
+    println!("{report}");
+    Ok(())
+}
+
 /// A request for a personal dictionary change can show its word while waiting.
 /// Its input stays out of saved requests and acts, including imported history.
 pub fn is_personal_word_action(title: &str) -> bool {
