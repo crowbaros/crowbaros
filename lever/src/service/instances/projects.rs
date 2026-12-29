@@ -295,6 +295,7 @@ pub(in super::super) enum ProjectCheck {
         thread: String,
         queued_id: String,
         person_retry: bool,
+        needs_checked_folder: bool,
         folders: FolderRules,
     },
     ReportFolder {
@@ -1651,19 +1652,13 @@ impl Service {
             | ProjectCheck::Catalog { cwd, reserved }
             | ProjectCheck::Probe { cwd, reserved, .. } => Some((cwd.clone(), std::mem::take(reserved))),
             ProjectCheck::DrainDelegate {
-                queued_id,
+                needs_checked_folder,
                 folders: FolderRules { cwd, .. },
                 ..
-            } => {
-                let checked = matches!(
-                    self.recorded().queued_folder(queued_id),
-                    Ok(Some(crate::store::QueuedFolder::Checked(_)))
-                );
-                match self.recorded().reserved_project_folders() {
-                    Ok(roots) => (checked || self.catalog_needs_folder(&roots)).then(|| (cwd.clone(), roots)),
-                    Err(_) => return failed(),
-                }
-            }
+            } => match self.recorded().reserved_project_folders() {
+                Ok(roots) => (*needs_checked_folder || self.catalog_needs_folder(&roots)).then(|| (cwd.clone(), roots)),
+                Err(_) => return failed(),
+            },
             ProjectCheck::Capability(check)
             | ProjectCheck::ThreadImage { folders: check, .. }
             | ProjectCheck::Image(check)

@@ -289,6 +289,7 @@ impl Service {
                     queued_id,
                     person_retry,
                     folders,
+                    ..
                 } => {
                     delegate_drains.push((thread, queued_id, person_retry, folders, result));
                     continue;

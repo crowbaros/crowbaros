@@ -1058,7 +1058,11 @@ impl Service {
                     };
                     let needs_checked_folder = match self.recorded().queued_folder(&queued.id) {
                         Ok(Some(QueuedFolder::Checked(_))) => true,
-                        Ok(_) => false,
+                        Ok(Some(QueuedFolder::Unchecked)) => {
+                            let dir = self.models_dir(&delegate.instance, Some(&query_cwd));
+                            !self.uses_unscoped_catalog(&delegate.instance, &dir)
+                        }
+                        Ok(None) => false,
                         Err(_) => {
                             self.retry_delegate_drain(thread_id, person_retry);
                             return;
@@ -1071,6 +1075,7 @@ impl Service {
                                 thread: thread_id.to_owned(),
                                 queued_id: queued.id.clone(),
                                 person_retry,
+                                needs_checked_folder,
                                 folders: self.folder_rules(query_cwd),
                             },
                         );
@@ -3257,7 +3262,7 @@ impl Service {
                 .flatten();
             if self.catalog_needs_folder(&reserved)
                 || matches!(queued_folder, Some(QueuedFolder::Checked(_)))
-                || retry_move && first_queued.is_some()
+                || request.retry.is_some() && first_queued.is_some()
             {
                 return Err(self.check_project_folders(
                     client.peer_id,

@@ -175,7 +175,7 @@ impl Service {
         !reserved.is_empty() || self.has_project_capabilities()
     }
 
-    fn uses_unscoped_catalog(&self, instance: &str, dir: &str) -> bool {
+    pub(in super::super) fn uses_unscoped_catalog(&self, instance: &str, dir: &str) -> bool {
         self.catalog
             .instance(instance)
             .is_some_and(|slot| slot.matching_offers(dir, None).is_some())
