@@ -68,6 +68,7 @@ impl Session<'_> {
             }
         };
         Some(Local::Send {
+            secrets: Default::default(),
             goal: None,
             conversation: None,
             draft_key: None,
@@ -78,6 +79,7 @@ impl Session<'_> {
             retry: None,
             project,
             text,
+            has_quotes: false,
             cwd,
             workspace: None,
             instance,

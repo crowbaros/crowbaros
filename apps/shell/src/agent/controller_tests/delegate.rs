@@ -118,6 +118,7 @@ fn same_named_delegates_remain_distinct_in_the_list_and_on_the_unsent_message() 
 fn blocked_delegates_give_a_short_reason_and_explain_it_without_changing_access() {
     for (status, hint) in [
         (DelegateStatus::IncompatibleAccess, "Check thread access"),
+        (DelegateStatus::CheckingSignIn, "Checking sign-in…"),
         (DelegateStatus::NoModels, "No eligible Models"),
         (DelegateStatus::Off, "Switched off"),
         (DelegateStatus::DelegationOff, "Delegation disabled"),
@@ -262,13 +263,13 @@ fn picking_delegate_stages_removable_target_keeps_parent_settings_and_sends_with
             AgentEffect::SendLeverCommand(AgentCommand::Send {
                 thread: Some(t),
                 text,
-                delegate: Some(SendDelegate::Exact { access: DelegateAccess::Parent, instance, model, effort }),
+                delegate: Some(delegate),
                 ..
             }) if t == "t-parent"
                 && text == "Check @\"/tmp/a.rs\""
-                && instance == "codex"
-                && model == "gpt-5.4"
-                && effort == "high"
+                && matches!(delegate.as_ref(),
+                    SendDelegate::Exact { access: DelegateAccess::Parent, instance, model, effort }
+                        if instance == "codex" && model == "gpt-5.4" && effort == "high")
         )),
         "{send_effects:?}"
     );

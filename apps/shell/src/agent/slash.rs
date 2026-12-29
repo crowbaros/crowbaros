@@ -11,74 +11,23 @@
 use crate::agent::{self, AgentState, Provider};
 use crowbar_protocol::lever::{
     CommandKind, DelegateAccess, DelegateStatus, DelegateTarget, HarnessInstanceStatus, TurnDelegate, full_mode_name,
+    has_harness_command, valid_slash_name,
 };
+use std::ops::Range;
 
 const WORKING: &str = "The Agent is working on this thread. /stop ends the turn.";
 
-/// A command of the drawer's own.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Own {
-    Model,
-    Effort,
-    Mode,
-    DefaultMode,
-    FreeModels,
-    SignIn,
-    Settings,
-    New,
-    Launch,
-    Threads,
-    Project,
-    Stop,
-    Archive,
-    Delete,
-    Side,
-    Btw,
+pub(crate) use crowbar_protocol::lever::DrawerCommand as Own;
+
+trait DrawerAction {
+    fn description(self) -> &'static str;
+    fn takes_choice(self) -> bool;
+    fn offered(self, state: &AgentState) -> bool;
+    fn refusal(self, state: &AgentState) -> Option<String>;
 }
 
-impl Own {
-    /// Every command of the drawer's, in the order the list has them.
-    pub(crate) const ALL: [Own; 16] = [
-        Own::Model,
-        Own::Effort,
-        Own::Mode,
-        Own::DefaultMode,
-        Own::FreeModels,
-        Own::SignIn,
-        Own::Settings,
-        Own::New,
-        Own::Launch,
-        Own::Threads,
-        Own::Project,
-        Own::Stop,
-        Own::Archive,
-        Own::Delete,
-        Own::Side,
-        Own::Btw,
-    ];
-
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Own::Model => "model",
-            Own::Effort => "effort",
-            Own::Mode => "mode",
-            Own::DefaultMode => "default-mode",
-            Own::FreeModels => "free-models",
-            Own::SignIn => "sign-in",
-            Own::Settings => "settings",
-            Own::New => "new",
-            Own::Launch => "launch",
-            Own::Threads => "threads",
-            Own::Project => "project",
-            Own::Stop => "stop",
-            Own::Archive => "archive",
-            Own::Delete => "delete",
-            Own::Side => "side",
-            Own::Btw => "btw",
-        }
-    }
-
-    pub(crate) fn description(self) -> &'static str {
+impl DrawerAction for Own {
+    fn description(self) -> &'static str {
         match self {
             Own::Model => "Pick this thread's Model",
             Own::Effort => "Pick how hard the Model thinks",
@@ -92,6 +41,7 @@ impl Own {
             Own::Threads => "Go to the list of threads",
             Own::Project => "Make this thread a project",
             Own::Stop => "Stop this turn",
+            Own::Secret => "Add a secret",
             Own::Archive => "Stop work and put this thread in Archived",
             Own::Delete => "Delete this thread for good",
             Own::Side | Own::Btw => "Ask or get something done alongside this conversation",
@@ -99,15 +49,11 @@ impl Own {
     }
 
     /// Whether the command is finished by a choice from a list.
-    pub(crate) fn takes_choice(self) -> bool {
+    fn takes_choice(self) -> bool {
         matches!(
             self,
             Own::Model | Own::Effort | Own::Mode | Own::DefaultMode | Own::FreeModels
         )
-    }
-
-    fn named(name: &str) -> Option<Own> {
-        Own::ALL.into_iter().find(|own| own.name().eq_ignore_ascii_case(name))
     }
 
     /// Whether the list offers the command at all, as the thread now is.
@@ -117,6 +63,7 @@ impl Own {
             Own::FreeModels => state.active_free_models_instance().is_some(),
             Own::SignIn => state.sign_in_instance().is_some(),
             Own::Stop => state.can_stop(),
+            Own::Secret => state.thread_options_available() && !state.takes_text_only(),
             Own::Project if state.in_side() => false,
             Own::Launch => !state.beside_a_parent() && state.task_parent().is_none(),
             Own::Side | Own::Btw => state.side_source().is_some(),
@@ -158,6 +105,7 @@ impl Own {
                     .is_empty()
                     .then(|| format!("{} has no effort levels.", state.model_label(&model)))
             }
+            Own::Secret if !self.offered(state) => Some("Open a message that accepts attachments.".into()),
             Own::Stop if !state.can_stop() => Some("Nothing is working.".into()),
             Own::Project | Own::Archive | Own::Delete if state.thread().is_none() => {
                 Some("This thread has not begun.".into())
@@ -184,7 +132,7 @@ pub(crate) enum Typed<'a> {
     Command { name: &'a str, arg: &'a str },
 }
 
-pub(crate) fn typed(text: &str) -> Typed<'_> {
+pub(crate) fn leading(text: &str) -> Typed<'_> {
     let Some(rest) = text.strip_prefix('/') else {
         return Typed::Words;
     };
@@ -192,7 +140,7 @@ pub(crate) fn typed(text: &str) -> Typed<'_> {
         Some(at) => (&rest[..at], Some(rest[at..].trim())),
         None => (rest, None),
     };
-    if name.contains('/') || name.contains('\\') || text.contains('\n') && !name.eq_ignore_ascii_case("launch") {
+    if !name.is_empty() && !valid_slash_name(name) || text.contains('\n') && !name.eq_ignore_ascii_case("launch") {
         return Typed::Words;
     }
     match arg {
@@ -200,6 +148,20 @@ pub(crate) fn typed(text: &str) -> Typed<'_> {
         Some(_) if name.is_empty() => Typed::Words,
         Some(arg) => Typed::Command { name, arg },
     }
+}
+
+pub(crate) fn is_command(text: &str, state: &AgentState) -> bool {
+    has_harness_command(text, Some(state.harness_commands()))
+}
+
+fn command_at(text: &str, caret: usize) -> Option<(Range<usize>, &str)> {
+    let (before, after) = text.split_at_checked(caret)?;
+    let word = before.rsplit(char::is_whitespace).next()?;
+    let query = word.strip_prefix('/')?;
+    let start = caret - word.len();
+    let end = caret + after.find(char::is_whitespace).unwrap_or(after.len());
+    let name = &text[start + 1..end];
+    (name.is_empty() || valid_slash_name(name)).then_some((start..end, query))
 }
 
 /// What a list shows.
@@ -244,6 +206,7 @@ pub(crate) enum Run {
     Threads,
     MakeProject,
     Stop,
+    Secret,
     Archive,
     Delete,
     Side(String),
@@ -275,6 +238,9 @@ pub(crate) struct Item {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Menu {
     pub(crate) kind: MenuKind,
+    pub(crate) inline: Option<Range<usize>>,
+    pub(crate) enter_sends: bool,
+    pub(crate) caret_only: bool,
     /// What the list is of, for a list of choices.
     pub(crate) title: Option<String>,
     pub(crate) items: Vec<Item>,
@@ -301,9 +267,16 @@ pub(crate) enum Wants {
 }
 
 impl Menu {
+    pub(crate) fn takes_arrows(&self) -> bool {
+        !self.caret_only && !self.items.is_empty()
+    }
+
     pub(crate) fn empty_completion(&self, draft: &str) -> bool {
+        let draft = self.inline.clone().and_then(|range| draft.get(range)).unwrap_or(draft);
         self.items.is_empty()
-            && (self.kind == MenuKind::Targets || (self.kind == MenuKind::Commands && skill_query(draft).is_some()))
+            && (self.kind == MenuKind::Targets
+                || self.inline.is_some() && self.kind != MenuKind::Commands
+                || self.kind == MenuKind::Commands && skill_query(draft).is_some())
     }
 
     /// The row a new list starts on: the choice the thread is at, else the
@@ -315,6 +288,9 @@ impl Menu {
     fn of(kind: MenuKind, title: &str) -> Self {
         Menu {
             kind,
+            inline: None,
+            enter_sends: false,
+            caret_only: false,
             title: Some(title.to_string()),
             items: Vec::new(),
             note: None,
@@ -382,7 +358,7 @@ fn narrowed(items: Vec<(Item, String)>, query: &str, loose: bool) -> Vec<Item> {
 /// words or a harness command). Used so unsent drafts of plain text, paths,
 /// and harness commands are preserved while abandoned drawer commands are not.
 pub(crate) fn is_drawer_command(text: &str) -> bool {
-    match typed(text) {
+    match leading(text) {
         Typed::Name(name) | Typed::Command { name, .. } => Own::named(name).is_some(),
         Typed::Words => false,
     }
@@ -411,18 +387,53 @@ pub(super) fn skill_query(text: &str) -> Option<(&str, &str)> {
 /// The list the message box calls for, if it calls for one: the commands
 /// while a name is typed, and the choices of a command that takes one.
 /// `provider` is the provider picked in the rail of a list of Models.
+#[cfg(test)]
 pub(crate) fn menu(text: &str, state: &AgentState, provider: Option<&str>) -> Option<Menu> {
-    menu_for_draft(text, state, provider, false)
+    menu_for_draft(text, text.len(), state, provider, false, None)
+}
+
+pub(crate) fn standalone_drawer_command(text: &str) -> Option<Own> {
+    Own::named(text.trim_end().strip_prefix('/')?)
 }
 
 pub(super) fn menu_for_draft(
     text: &str,
+    caret: usize,
     state: &AgentState,
     provider: Option<&str>,
     keep_listed: bool,
+    stale_stop: Option<&str>,
 ) -> Option<Menu> {
-    if matches!(typed(text), Typed::Command { name, .. } if Own::named(name) == Some(Own::Launch)) {
+    if let Some((range, query)) = command_at(text, caret) {
+        if let Some(own) = standalone_drawer_command(text) {
+            return Some(commands(own.name(), state, stale_stop));
+        }
+        let drawer_command = is_drawer_command(text.trim_end());
+        if range.start == 0 && drawer_command {
+            return None;
+        }
+        let mut menu = commands(query, state, stale_stop);
+        if range != (0..text.len()) || caret != text.len() {
+            menu.inline = Some(range);
+            menu.enter_sends = true;
+            if drawer_command && menu.items.is_empty() {
+                menu.note = Some("No command by that name.".into());
+            }
+        }
+        return Some(menu);
+    }
+    if matches!(leading(text), Typed::Command { name, .. } if Own::named(name) == Some(Own::Launch)) {
         return None;
+    }
+    if caret != text.len() {
+        let (before, after) = text.split_at_checked(caret)?;
+        let (prefix, query) = skill_query(before)?;
+        if !after.starts_with(char::is_whitespace) {
+            return None;
+        }
+        let mut menu = skills("", query, state, keep_listed)?;
+        menu.inline = Some(prefix.len()..caret);
+        return Some(menu);
     }
     if let Some((prefix, query)) = mention(text)
         && !state.beside_a_parent()
@@ -433,23 +444,30 @@ pub(super) fn menu_for_draft(
     if let Some((prefix, query)) = skill_query(text) {
         return skills(prefix, query, state, keep_listed);
     }
-    match typed(text) {
-        Typed::Words => None,
-        Typed::Name(query) => Some(commands(query, state, None)),
-        Typed::Command { name, arg } => match Own::named(name)? {
-            Own::Model => Some(models(arg, state, provider)),
-            Own::Effort => Some(efforts(arg, state)),
-            Own::Mode => Some(modes(arg, state, false)),
-            Own::DefaultMode => Some(modes(arg, state, true)),
-            Own::FreeModels => Some(free_models(arg, state)),
-            _ => None,
-        },
+    command_choices(text, state, provider)
+}
+
+pub(super) fn command_choices(text: &str, state: &AgentState, provider: Option<&str>) -> Option<Menu> {
+    let Typed::Command { name, arg } = leading(text) else {
+        return None;
+    };
+    match Own::named(name)? {
+        Own::Model => Some(models(arg, state, provider)),
+        Own::Effort => Some(efforts(arg, state)),
+        Own::Mode => Some(modes(arg, state, false)),
+        Own::DefaultMode => Some(modes(arg, state, true)),
+        Own::FreeModels => Some(free_models(arg, state)),
+        _ => None,
     }
 }
 
 fn target_status_refusal(name: &str, target: &DelegateTarget) -> (&'static str, String) {
     let status = target.status;
     match status {
+        DelegateStatus::CheckingSignIn => (
+            "Checking sign-in…",
+            format!("Lever is checking sign-in for {name}. Try again shortly."),
+        ),
         DelegateStatus::Off => ("Switched off", format!("{name} is turned off in Lever Settings.")),
         DelegateStatus::DelegationOff => (
             "Delegation disabled",
@@ -669,6 +687,9 @@ fn skills(prefix: &str, query: &str, state: &AgentState, keep_listed: bool) -> O
     }
     Some(Menu {
         kind: MenuKind::Commands,
+        inline: None,
+        enter_sends: false,
+        caret_only: false,
         title: Some("Skills".into()),
         note: items.is_empty().then(|| "No skills reported yet.".into()),
         items,
@@ -700,6 +721,7 @@ pub(super) fn commands(query: &str, state: &AgentState, stale_stop: Option<&str>
                 Own::Threads => Run::Threads,
                 Own::Project => Run::MakeProject,
                 Own::Stop => Run::Stop,
+                Own::Secret => Run::Secret,
                 Own::Archive => Run::Archive,
                 _ => Run::Delete,
             }),
@@ -746,7 +768,7 @@ pub(super) fn commands(query: &str, state: &AgentState, stale_stop: Option<&str>
         ));
     }
     for command in state.harness_commands() {
-        if command.kind == CommandKind::Skill {
+        if command.kind == CommandKind::Skill || !valid_slash_name(&command.name) {
             continue;
         }
         // Drawer-owned command names take precedence over harness commands.
@@ -779,6 +801,9 @@ pub(super) fn commands(query: &str, state: &AgentState, stale_stop: Option<&str>
     let items = narrowed(items, query, true);
     Menu {
         kind: MenuKind::Commands,
+        inline: None,
+        enter_sends: items.is_empty(),
+        caret_only: false,
         title: None,
         note: items
             .is_empty()
@@ -1234,7 +1259,7 @@ pub(crate) enum Resolve {
 /// Reads a whole typed command, as `/mode plan` or `/stop`. What is no
 /// command of the drawer's goes to the Agent as it is.
 pub(crate) fn resolve(text: &str, state: &AgentState) -> Resolve {
-    let (name, arg) = match typed(text) {
+    let (name, arg) = match leading(text) {
         Typed::Words => return Resolve::Send,
         Typed::Name(name) => (name, ""),
         Typed::Command { name, arg } => (name, arg),
@@ -1262,6 +1287,7 @@ pub(crate) fn resolve(text: &str, state: &AgentState) -> Resolve {
             Own::Threads => Run::Threads,
             Own::Project => Run::MakeProject,
             Own::Stop => Run::Stop,
+            Own::Secret => Run::Secret,
             Own::Archive => Run::Archive,
             _ => Run::Delete,
         });
@@ -1269,7 +1295,7 @@ pub(crate) fn resolve(text: &str, state: &AgentState) -> Resolve {
     if arg.is_empty() {
         return Resolve::Fill(format!("/{} ", own.name()));
     }
-    let Some(menu) = menu(text, state, None) else {
+    let Some(menu) = command_choices(text, state, None) else {
         return Resolve::Send;
     };
     let effective_arg = if own == Own::Model {
@@ -1309,7 +1335,7 @@ pub(crate) fn resolve(text: &str, state: &AgentState) -> Resolve {
 /// Whether `draft` is `/model <arg>` and `<arg>` names at least one Model row
 /// exactly.
 pub(crate) fn has_exact_model_match(draft: &str, state: &AgentState) -> bool {
-    let Typed::Command { name, arg } = typed(draft) else {
+    let Typed::Command { name, arg } = leading(draft) else {
         return false;
     };
     if Own::named(name) != Some(Own::Model) {
@@ -1338,6 +1364,30 @@ pub(crate) fn has_exact_model_match(draft: &str, state: &AgentState) -> bool {
 mod tests {
     use super::*;
     use crate::agent::types::{CommandInfo, EffortInfo, ModeInfo, ModelInfo};
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn command_at_uses_the_prefix_for_search_and_the_whole_word_for_replacement(
+            left in r"(?s).{0,30}[ \n\t\p{Zs}]",
+            name in "[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,20}",
+            right in r"[ \n\t\p{Zs}](?s).{0,30}",
+        ) {
+            let draft = format!("{left}/{name}{right}");
+            let start = left.len();
+            let end = start + name.len() + 1;
+            prop_assert!(command_at(&draft, start).is_none());
+            for offset in 0..=name.len() {
+                let caret = start + 1 + offset;
+                prop_assert_eq!(command_at(&draft, caret), Some((start..end, &name[..offset])));
+            }
+            for at in 0..=draft.len() {
+                if !draft.is_char_boundary(at) {
+                    prop_assert!(command_at(&draft, at).is_none());
+                }
+            }
+        }
+    }
 
     fn model(id: &str, name: &str, provider: &str) -> ModelInfo {
         ModelInfo {
@@ -1410,30 +1460,30 @@ mod tests {
     }
 
     #[test]
-    fn a_command_is_one_line_that_begins_with_a_slash_and_a_name() {
-        assert_eq!(typed("hello"), Typed::Words);
-        assert_eq!(typed(""), Typed::Words);
-        assert_eq!(typed("/"), Typed::Name(""));
-        assert_eq!(typed("/mo"), Typed::Name("mo"));
-        assert_eq!(typed("/mode "), Typed::Command { name: "mode", arg: "" });
+    fn the_leading_command_is_separate_from_words_in_a_draft() {
+        assert_eq!(leading("hello"), Typed::Words);
+        assert_eq!(leading(""), Typed::Words);
+        assert_eq!(leading("/"), Typed::Name(""));
+        assert_eq!(leading("/mo"), Typed::Name("mo"));
+        assert_eq!(leading("/mode "), Typed::Command { name: "mode", arg: "" });
         assert_eq!(
-            typed("/mode  plan "),
+            leading("/mode  plan "),
             Typed::Command {
                 name: "mode",
                 arg: "plan"
             }
         );
         assert_eq!(
-            typed("/review the last commit"),
+            leading("/review the last commit"),
             Typed::Command {
                 name: "review",
                 arg: "the last commit"
             }
         );
-        assert_eq!(typed("/etc/hosts is wrong"), Typed::Words);
-        assert_eq!(typed("/ what"), Typed::Words);
-        assert_eq!(typed("/mode\nplan"), Typed::Words);
-        assert_eq!(typed(" /mode"), Typed::Words);
+        assert_eq!(leading("/etc/hosts is wrong"), Typed::Words);
+        assert_eq!(leading("/ what"), Typed::Words);
+        assert_eq!(leading("/mode\nplan"), Typed::Words);
+        assert_eq!(leading(" /mode"), Typed::Words);
     }
 
     #[test]
@@ -1454,11 +1504,12 @@ mod tests {
                 "/new",
                 "/launch",
                 "/threads",
+                "/secret",
                 "/review",
                 "/compact"
             ]
         );
-        let review = &menu.items[10];
+        let review = &menu.items[11];
         assert_eq!(
             (review.tag.as_deref(), review.detail.as_str()),
             (Some("OpenCode"), "review changes")
@@ -1471,6 +1522,7 @@ mod tests {
         assert_eq!(menu.items[6].take, Take::Run(Run::Settings));
         assert_eq!(menu.items[7].take, Take::Run(Run::New));
         assert_eq!(menu.items[8].take, Take::Run(Run::Launch(String::new())));
+        assert_eq!(menu.items[10].take, Take::Run(Run::Secret));
         assert_eq!(menu.start(), 0);
     }
 

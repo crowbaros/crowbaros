@@ -22,6 +22,7 @@ pub(crate) struct StatusInfo {
     pub(crate) harnesses: Vec<String>,
     /// Enabled harness instance IDs, matching `harnesses` order when supplied.
     pub(crate) harness_ids: Vec<String>,
+    pub(crate) pending_sign_in: Vec<String>,
     pub(crate) free_hosted_models: bool,
     /// Whether the person has chosen a Model source (free hosted Models or a
     /// signed-in/configured provider).
@@ -469,6 +470,11 @@ pub(crate) enum AgentEvent {
         model: String,
         efforts: Vec<EffortInfo>,
     },
+    CommandFallback {
+        thread: String,
+        instance: Option<String>,
+        commands: Vec<CommandInfo>,
+    },
     Commands {
         thread: Option<String>,
         instance: Option<String>,
@@ -643,6 +649,7 @@ pub(crate) enum AgentCommand {
         thread: String,
         task: String,
         text: String,
+        has_quotes: bool,
         request: Option<String>,
     },
     TaskEvidence {
@@ -792,6 +799,7 @@ pub(crate) enum AgentCommand {
         thread: Option<String>,
         instance: Option<String>,
         text: String,
+        has_quotes: bool,
         mode: Option<String>,
         model: Option<String>,
         effort: Option<String>,
@@ -799,7 +807,8 @@ pub(crate) enum AgentCommand {
         shares: Vec<SendShare>,
         images: Vec<SendImage>,
         documents: Vec<SendDocument>,
-        delegate: Option<SendDelegate>,
+        secrets: BTreeMap<String, crowbar_protocol::lever::SecretValue>,
+        delegate: Option<Box<SendDelegate>>,
     },
     Retry {
         conversation: Option<String>,

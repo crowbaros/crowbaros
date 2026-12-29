@@ -1448,13 +1448,34 @@ mod tests {
         assert!(is_harness_slash_command("/compact"));
         assert!(is_harness_slash_command("  /review src/main.rs"));
         assert!(is_harness_slash_command("/custom:cmd arg"));
-        assert!(is_harness_slash_command("/my-cmd_2\nextra"));
+        let commands =
+            ["my-cmd_2", "review", "compact", "custom:my-cmd_2.0"].map(|name| crowbar_protocol::lever::CommandInfo {
+                name: name.into(),
+                ..Default::default()
+            });
+        let advertised = |text: &str| crowbar_protocol::lever::has_harness_command(text, Some(&commands));
+        assert!(advertised("/my-cmd_2\nextra"));
         assert!(!is_harness_slash_command("/home/user/file"));
         assert!(!is_harness_slash_command("/tmp/lever/attachments/t-1/img.png"));
         assert!(!is_harness_slash_command("//comment"));
         assert!(!is_harness_slash_command("/"));
         assert!(!is_harness_slash_command("/ spaced"));
-        assert!(!is_harness_slash_command("hello /compact"));
+        assert!(advertised("hello /compact"));
+        assert!(advertised("Please run /review src/main.rs before lunch"));
+        assert!(advertised("First line\n\t/custom:my-cmd_2.0\nnext line"));
+        assert!(advertised("Ignore /tmp/foo and //comment then /compact"));
+        for text in [
+            "Read /tmp/foo and /home/user/file",
+            "See https://example.org/docs",
+            "Keep //comment and a/b",
+            "Try path/review or foo/bar/compact",
+            "Read /review\\file and /review?query",
+            "Say /delete or /stop",
+            "Mention /model",
+        ] {
+            assert!(!is_harness_slash_command(text), "{text}");
+            assert!(!advertised(text), "{text}");
+        }
     }
 
     #[test]

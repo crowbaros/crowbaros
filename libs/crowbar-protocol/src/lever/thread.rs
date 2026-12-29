@@ -1550,6 +1550,7 @@ pub struct RequestQuestion {
 
 pub const MAX_SECRET_FIELD_BYTES: usize = 8192;
 pub const MAX_SECRET_FIELDS: usize = 8;
+pub const MAX_ATTACHED_SECRET_NAME_BYTES: usize = 64;
 pub const SECRET_FILE_TTL_SECONDS: u64 = 24 * 60 * 60;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1573,6 +1574,15 @@ pub struct SecretRequest {
     pub fields: Vec<SecretField>,
     pub expires_at: i64,
     pub ttl_seconds: u64,
+}
+
+pub fn valid_attached_secret_name(name: &str) -> bool {
+    (1..=MAX_ATTACHED_SECRET_NAME_BYTES).contains(&name.len())
+        && name.trim() == name
+        && name.chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_')
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '_' | '-' | '.'))
 }
 
 pub fn valid_secret_field(value: &str) -> bool {

@@ -1,3 +1,5 @@
+mod across_projects;
+
 use super::*;
 use std::os::unix::fs::DirBuilderExt;
 

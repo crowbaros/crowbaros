@@ -14,6 +14,7 @@ impl Service {
         let mut effects = self.collect_instance_probes(log);
         effects.extend(super::instances::collect_instance_access(self, log));
         effects.extend(self.capabilities().collect(log));
+        effects.extend(self.collect_mcp());
         if !self.capabilities().provider_keys_busy() {
             self.finish_tool_lists(&mut effects.replies);
             for (peer_id, request) in self.take_deferred_capability_requests() {
@@ -80,6 +81,7 @@ impl Service {
         fds.extend(self.copy_fds());
         fds.extend(self.integration_fds());
         fds.extend(self.removal_fds());
+        fds.extend(self.thread_search_fds());
         if !self.checking_instances() {
             fds.extend(self.catalog_search_fds());
             fds.extend(self.catalog_key_fds());
@@ -110,6 +112,7 @@ impl Service {
             queue_drain,
             capture_expiry,
             departure,
+            self.recorded().text_wait(),
             self.next_held_start_wait(),
             self.next_project_check(),
             self.next_copy_deadline(),
@@ -121,6 +124,7 @@ impl Service {
             self.next_task_start(),
             self.next_steer_check(),
             self.next_catalog_search(),
+            self.next_command_wait(),
             self.next_model_reads(),
             self.next_change_wait(),
             self.next_launch_check(),
@@ -152,6 +156,7 @@ impl Service {
     /// did not, stops harnesses whose environment changed once idle, and stops
     /// any harness that has been idle for its timeout.
     pub(super) fn wake(&mut self, log: &mut Log) -> wire::Effects {
+        self.record().save_due_text(log);
         let mut effects = wire::Effects {
             broadcasts: self.peers.take_broadcasts(),
             replies: self.drain_peer_replies(),
@@ -166,6 +171,7 @@ impl Service {
         self.advance_departures(log);
         effects.extend(self.release_held(log));
         effects.extend(self.apply_pending_harness_events(log));
+        effects.extend(self.finish_command_waits(log));
         effects.extend(self.fleet_updates(log));
         self.collect_abandoned_fork_archives(log);
         self.recheck_deferred_fork_discards();
@@ -505,6 +511,7 @@ impl Service {
             };
             effects.push_outcome(peer_id, outcome);
         }
+        self.advance_thread_searches(&mut effects);
         self.advance_catalog_searches(log, &mut effects.replies);
         self.advance_model_reads(log, &mut effects.replies);
         self.advance_launches(log, &mut effects.replies);
@@ -614,7 +621,7 @@ impl Service {
         self.finish_discussions(&mut effects);
         effects.broadcasts.extend(self.take_deferred_broadcasts());
         self.tell_threads_above(&mut effects.broadcasts, log);
-        effects.broadcasts.extend(self.activity_changed());
+        effects.broadcasts.extend(self.activity_changed(log));
         effects.replies.extend(self.drain_peer_replies());
         self.finish_linked_project_calls(&mut effects);
         self.close_idle_windows(log);

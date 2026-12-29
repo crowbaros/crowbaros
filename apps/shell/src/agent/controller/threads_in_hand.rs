@@ -335,7 +335,14 @@ impl ThreadsInHand {
         self.live_revision += 1;
     }
 
-    pub(super) fn stop(&mut self, state: &AgentState, thread: &str, turn: Option<u64>) {
+    pub(super) fn stop<'a>(
+        &mut self,
+        state: &'a AgentState,
+        thread: &'a str,
+        turn: Option<u64>,
+        include_children: bool,
+    ) -> Vec<&'a str> {
+        let mut owners = vec![thread];
         if self
             .active
             .get(thread)
@@ -343,21 +350,17 @@ impl ThreadsInHand {
         {
             self.stopping.insert(thread.to_owned());
         }
-        if turn.is_none() {
-            self.stop_below(state, thread);
+        if include_children {
+            let attachments = Attachments::of(state.threads());
+            for child in state.threads() {
+                if self.active.contains_key(&child.thread) && attachments.is_under(child, thread) {
+                    self.stopping.insert(child.thread.clone());
+                    owners.push(child.thread.as_str());
+                }
+            }
         }
         self.live_revision += 1;
-    }
-
-    pub(super) fn stop_below(&mut self, state: &AgentState, thread: &str) {
-        let attachments = Attachments::of(state.threads());
-        self.stopping.extend(
-            state
-                .threads()
-                .iter()
-                .filter(|child| self.active.contains_key(&child.thread) && attachments.is_under(child, thread))
-                .map(|child| child.thread.clone()),
-        );
+        owners
     }
 
     pub(super) fn all_stopping(&self) -> bool {

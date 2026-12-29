@@ -354,7 +354,10 @@ fn project_limits(
                 || !instance.installed
                 || matches!(
                     instance.state,
-                    InstanceState::NotSignedIn | InstanceState::Locked | InstanceState::UnsupportedVersion
+                    InstanceState::CheckingSignIn
+                        | InstanceState::NotSignedIn
+                        | InstanceState::Locked
+                        | InstanceState::UnsupportedVersion
                 )
             {
                 Some(state.instance_label(&id))

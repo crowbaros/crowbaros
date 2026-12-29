@@ -5,6 +5,12 @@
 mod notes;
 mod reads;
 
+pub(super) enum ReadScope {
+    Ordinary,
+    Chosen,
+    Searched,
+}
+
 use super::HarnessKey;
 use super::journal::{PendingStop, WriteBehindJournal};
 use super::own_act::{ImageRecord, OwnAct};
@@ -45,8 +51,8 @@ use crowbar_protocol::lever::{
 };
 use crowbar_protocol::lever::{
     CompactionState, Event as WireEvent, HistoryLink, HistoryPage, HistoryPassage, ParentActivity, PendingRequest,
-    QueuedState, RequestLink, RequestState, SubagentState, TaskChild, TaskHistory, TaskParent, TaskReport, TaskSummary,
-    TurnFailure, TurnOrigin, TurnState,
+    QueuedState, RequestLink, RequestState, ShareRequestState, SubagentState, TaskChild, TaskHistory, TaskParent,
+    TaskReport, TaskSummary, TurnFailure, TurnOrigin, TurnState,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -1009,6 +1015,10 @@ impl<'a> Recorded<'a> {
             .path()
             .parent()
             .map(|parent| parent.join(folder).join(thread))
+    }
+
+    pub(super) fn text_wait(&self) -> Option<Duration> {
+        self.store.text_wait()
     }
 
     /// How long until Lever tries again to save an end the store did not
@@ -1980,6 +1990,10 @@ impl<'a> Recorded<'a> {
         self.store.sent_by(thread_id, turn)
     }
 
+    pub(super) fn turn_has_quotes(&self, thread_id: &str, turn: u64) -> Result<bool, String> {
+        self.store.turn_has_quotes(thread_id, turn)
+    }
+
     pub(super) fn message_sender(
         &self,
         thread: &str,
@@ -2625,7 +2639,7 @@ impl<'a> Recorder<'a> {
     }
 
     pub(super) fn match_projects(
-        &self,
+        &mut self,
         paths: std::collections::BTreeMap<String, Option<Vec<Folder>>>,
     ) -> Result<bool, ProjectError> {
         self.store.match_projects(paths)
@@ -2663,6 +2677,18 @@ impl<'a> Recorder<'a> {
     pub(super) fn lost_part(&mut self, thread_id: &str, turn: u64, err: &str, log: &mut Log) {
         store_failed(log, err);
         self.journal.mark_incomplete(thread_id, turn);
+    }
+
+    pub(super) fn save_due_text(&self, log: &mut Log) {
+        if let Some(err) = self.store.save_due_text() {
+            store_failed(log, &err);
+        }
+    }
+
+    pub(super) fn save_text(&self, thread: &str, log: &mut Log) {
+        if let Err(err) = self.store.save_text(Some(thread)) {
+            store_failed(log, &err);
+        }
     }
 
     /// Tries again to save each end the store did not take.
@@ -2787,6 +2813,12 @@ impl<'a> Recorder<'a> {
                 .map(|(project, thread)| super::wire::goals_changed(project, thread)),
         );
         for broadcast in broadcasts {
+            if let EventFrame::Event(event) = &broadcast.message
+                && let WireEvent::ShareRequest { thread, request, .. } = event.as_ref()
+                && request.state == ShareRequestState::Waiting
+            {
+                self.save_text(thread, log);
+            }
             if let EventFrame::Event(event) = &broadcast.message
                 && let WireEvent::Task { thread, task } = event.as_ref()
             {
@@ -3768,6 +3800,7 @@ impl<'a> Recorder<'a> {
     /// thread between its turns.
     pub(super) fn thread_deleted(&mut self, thread_id: &str) -> Result<Vec<Broadcast>, String> {
         let assignments = self.store.delete_thread(thread_id, unix_now())?;
+        self.turns.forget_search_match(thread_id);
         self.turns.secrets_mut().clear(Some(thread_id));
         self.journal.forget_returns(Some(thread_id), None);
         self.turns.remember_parent(thread_id, None);
@@ -4152,7 +4185,7 @@ impl<'a> Recorder<'a> {
         peer_instances: &[&str],
         continuation_key: Option<&str>,
         native_fork: bool,
-        fresh_goals: bool,
+        needs_handoff: bool,
     ) -> Result<(), String> {
         self.store.register_session(
             thread_id,
@@ -4160,7 +4193,7 @@ impl<'a> Recorder<'a> {
             peer_instances,
             continuation_key,
             native_fork,
-            fresh_goals,
+            needs_handoff,
         )
     }
 
@@ -4171,7 +4204,7 @@ impl<'a> Recorder<'a> {
         update: &PendingMoveUpdate<'_>,
     ) -> Result<(), String> {
         self.store.set_pending_move_target(thread_id, update, unix_now())?;
-        self.turns.retire_secret_files(thread_id, "session_changed");
+        self.turns.change_secret_target(thread_id, "session_changed");
         Ok(())
     }
 
@@ -4196,7 +4229,7 @@ impl<'a> Recorder<'a> {
     ) -> Result<(), String> {
         self.store
             .set_thread_target_same_session(thread_id, target, unix_now())?;
-        self.turns.retire_secret_files(thread_id, "session_changed");
+        self.turns.change_secret_target(thread_id, "session_changed");
         Ok(())
     }
 
@@ -4205,7 +4238,7 @@ impl<'a> Recorder<'a> {
         &mut self,
         thread_id: &str,
         commit: &CommitThreadMove<'_>,
-        goal_handoff: bool,
+        goal_handoff: Option<crate::store::GoalDelivery>,
     ) -> Result<ThreadMoveRecord, String> {
         let configured = self
             .turns
@@ -4217,7 +4250,7 @@ impl<'a> Recorder<'a> {
         let moved = self
             .store
             .commit_move_with_access(thread_id, commit, configured, goal_handoff, unix_now())?;
-        self.turns.retire_secret_files(thread_id, "session_changed");
+        self.turns.change_secret_target(thread_id, "session_changed");
         self.journal
             .move_returns(thread_id, commit.move_record.from_instance, commit.new_instance);
         Ok(moved)
@@ -4517,9 +4550,11 @@ impl<'a> Recorder<'a> {
         after_turn: bool,
         log: &mut Log,
     ) -> Vec<Broadcast> {
+        let raw_json = self.turns.secrets().redact(thread_id, raw_json);
+        let plain_text = self.turns.secrets().redact(thread_id, plain_text);
         let note = match self
             .store
-            .insert_note(thread_id, turn, raw_json, plain_text, after_turn, unix_now())
+            .insert_note(thread_id, turn, &raw_json, &plain_text, after_turn, unix_now())
         {
             Ok(note) => note,
             Err(err) => {

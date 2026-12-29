@@ -17,6 +17,7 @@ use crate::keyring::Keyring;
 use crate::opencode;
 #[cfg(test)]
 use crate::opencode::OpenCodeAcpDialect;
+use crate::shared_mcp::import::Source;
 use crowbar_protocol::lever::{
     AccessMode, DelegateAccess, DelegateStatus, HarnessInstanceConfig, HarnessKind, mode_can_write,
 };
@@ -28,27 +29,33 @@ type DiscovererBuilder =
 struct KindRegistration {
     spec: &'static HarnessKindSpec,
     discoverer: DiscovererBuilder,
+    import_mcp: Option<fn(&HarnessConfig, &mut Source<'_>)>,
 }
 
 static OPENCODE_KIND: KindRegistration = KindRegistration {
     spec: &opencode::HARNESS_SPEC,
     discoverer: opencode::discoverer,
+    import_mcp: Some(opencode::import_mcp),
 };
 static CLAUDE_CODE_KIND: KindRegistration = KindRegistration {
     spec: &claude::HARNESS_SPEC,
     discoverer: claude::discoverer,
+    import_mcp: Some(claude::import_mcp),
 };
 static CODEX_KIND: KindRegistration = KindRegistration {
     spec: &codex::HARNESS_SPEC,
     discoverer: codex::discoverer,
+    import_mcp: Some(codex::import_mcp),
 };
 static ANTIGRAVITY_KIND: KindRegistration = KindRegistration {
     spec: &antigravity::HARNESS_SPEC,
     discoverer: antigravity::discoverer,
+    import_mcp: Some(antigravity::import_mcp),
 };
 static ACP_KIND: KindRegistration = KindRegistration {
     spec: &acp::HARNESS_SPEC,
     discoverer: acp::discoverer,
+    import_mcp: None,
 };
 
 /// Every harness kind Lever recognizes, in built-in display order.
@@ -73,6 +80,12 @@ fn registration(kind: HarnessKind) -> &'static KindRegistration {
 /// Static description of `kind`, owned by its adapter module.
 pub(crate) fn describe(kind: HarnessKind) -> &'static HarnessKindSpec {
     registration(kind).spec
+}
+
+pub(crate) fn import_mcp(config: &HarnessConfig, source: &mut Source<'_>) {
+    if let Some(read) = registration(config.kind).import_mcp {
+        read(config, source);
+    }
 }
 
 /// Native image-generation contract declared by `kind`, if any.
@@ -116,6 +129,10 @@ pub(crate) fn instance_access(
         HarnessKind::Codex => codex::instance_access(config, cwd, change, targets, current, deadline),
         _ => Err("This harness doesn’t offer access settings."),
     }
+}
+
+pub(crate) fn thread_command(kind: HarnessKind) -> Option<crate::harness::HarnessCommand> {
+    (kind == HarnessKind::Codex).then(codex::compact_command)
 }
 
 pub(crate) fn background_compaction(instance: &HarnessInstanceConfig, version: Option<&str>) -> Option<bool> {
@@ -374,6 +391,7 @@ impl HarnessFactory for ProductionHarnessFactory {
             }
             if options.limited.is_some()
                 || options.mcp_server.is_some()
+                || !options.shared_mcp_servers.is_empty()
                 || options.wayland_display.is_some()
                 || !options.unsaved
             {
@@ -382,6 +400,13 @@ impl HarnessFactory for ProductionHarnessFactory {
                         .into(),
                 ));
             }
+        }
+        if (options.limited.is_some() || options.unsaved || options.thread_id.is_none())
+            && !options.shared_mcp_servers.is_empty()
+        {
+            return Err(HarnessSpawnError::Harness(
+                "Only an ordinary thread can use shared MCP servers.".into(),
+            ));
         }
         if let Some(limited) = &options.limited {
             let fits = match limited.access {

@@ -35,6 +35,20 @@ pub(crate) fn docked_ask_visible(picker_open: bool, menu_open: bool) -> bool {
     !picker_open && !menu_open
 }
 
+fn thread_progress(status: &'static str, p: Palette) -> impl IntoElement {
+    div()
+        .id("thread-progress")
+        .role(Role::Status)
+        .aria_label(status)
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .text_size(p.interface.px(style::SMALL))
+        .text_color(rgb(p.focus))
+        .child(style::state_dot(p.focus))
+        .child(status)
+}
+
 fn disclosure_icon(expanded: bool, color: u32) -> Svg {
     icon(if expanded { "chevron-down" } else { "chevron-right" }, color, 12.).flex_none()
 }
@@ -62,6 +76,7 @@ mod markdown_view;
 mod notes;
 mod picker;
 mod places;
+mod private_input;
 mod question_record;
 mod quotes;
 mod shares;
@@ -250,6 +265,9 @@ impl AgentSurface {
     /// full-size view or a quote, then the header menu, and otherwise along
     /// the drawer.
     fn tab_step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if forward && self.focus_paste_choice(window, cx) {
+            return;
+        }
         if self.navigation().search_open() {
             self.switch_search_scope(window, cx);
             return;
@@ -400,6 +418,7 @@ impl Render for AgentSurface {
         if behind_picker || !model.agent.drawer_up() {
             self.live_rows().borrow_mut().clear();
             self.clear_private_inputs(cx);
+            self.clear_private_entry(cx);
             return div().size_full();
         }
         let header_keys = self
@@ -407,6 +426,7 @@ impl Render for AgentSurface {
             .header_menu
             .get_or_insert_with(|| Rc::new(HeaderMenuFocus::new(cx)))
             .clone();
+        self.check_private_entry(cx);
         let fitted = self.fit_palette(window, cx);
         let (p, mark_asset, controller, agent_view, mut widths, reduced_motion) = {
             let m = self.model.read(cx);
@@ -803,6 +823,8 @@ impl Render for AgentSurface {
                             cx,
                         )),
                 );
+        } else if needs_choice && let Some(status) = state.setup_progress() {
+            body = body.child(thread_progress(status, p));
         } else if needs_choice {
             let sign_in = state.no_harness_signed_in();
             let (title, says) = if state.no_harness() {
@@ -881,9 +903,6 @@ impl Render for AgentSurface {
                             ),
                     ),
                 );
-            if !split && state.list_view() && !controller.project.saved.is_empty() {
-                body = body.child(self.thread_rows(&controller, None, p, window, cx));
-            }
         } else if state.list_view() {
             if split {
                 let free = state.may_leave() && !controller.project.saving;
@@ -951,19 +970,7 @@ impl Render for AgentSurface {
             } else {
                 "Working…"
             };
-            body = body.child(
-                div()
-                    .id("thread-progress")
-                    .role(Role::Status)
-                    .aria_label(status)
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .text_size(p.interface.px(style::SMALL))
-                    .text_color(rgb(p.focus))
-                    .child(style::state_dot(p.focus))
-                    .child(status),
-            );
+            body = body.child(thread_progress(status, p));
         } else if !state.turns().is_empty() {
             let controller = controller.clone();
             body = self.scroll.active.rows(
@@ -1155,6 +1162,10 @@ impl Render for AgentSurface {
                             .child(sharing),
                     )
                 });
+        }
+
+        if view == View::Choice && !split && state.list_view() && !controller.project.saved.is_empty() {
+            body = body.child(self.thread_rows(&controller, None, p, window, cx));
         }
 
         let error = if showing_project_form {
@@ -1474,6 +1485,10 @@ impl Render for AgentSurface {
         let main = main.children(closing_notice);
         let main_mounted = controller.folder_picker.is_none() && !showing_project_form && !subagent_narrow;
         let main = main.when(composing && main_mounted, |main| {
+            let main = main.children(self.private_panel_for_draft(column, window, p, cx));
+            if self.named_form().is_some() {
+                return main;
+            }
             main.child(
                 self.composer_area(
                     &controller,
@@ -1528,6 +1543,11 @@ impl Render for AgentSurface {
             .on_action(cx.listener(|this, _: &composer::Right, w, cx| {
                 this.dispatch_intent(AgentIntent::StepProvider(1), w, cx);
             }))
+            .capture_action(cx.listener(|this, _: &composer::Take, w, cx| {
+                if this.focus_paste_choice(w, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(cx.listener(|this, _: &composer::Take, w, cx| {
                 if this.has_quote_popover() {
                     this.step_quote_focus(w, cx);
@@ -1547,6 +1567,9 @@ impl Render for AgentSurface {
                 }
             }))
             .on_action(cx.listener(|this, _: &composer::Dismiss, w, cx| {
+                if this.dismiss_private_entry(w, cx) {
+                    return;
+                }
                 if this.model.read(cx).agent.project().linked.view.is_some() {
                     if this.linked_input().read(cx).has_context_menu() {
                         this.linked_input()
@@ -1611,7 +1634,8 @@ impl Render for AgentSurface {
                     cx.stop_propagation();
                     return;
                 }
-                if this.request_key(key, w, cx)
+                if this.entry_key(event, w, cx)
+                    || this.request_key(key, w, cx)
                     || (key == "escape" && this.cancel_column_drag(cx))
                     || this.private_key(event, w, cx)
                     || this.thread_choice_key(event, w, cx)
@@ -1970,7 +1994,8 @@ impl Render for AgentSurface {
                     cx.stop_propagation();
                     if should_take_composer_enter(event.is_held, &event.keystroke.modifiers, true)
                         && !this.activate_share_menu_row(false, w, cx)
-                        && !this.reveal_hidden_choice(cx)
+                        && (this.model.read(cx).agent.menu().is_some_and(|menu| menu.enter_sends)
+                            || !this.reveal_hidden_choice(cx))
                     {
                         if let Some(shown) = shown_ask
                             .as_ref()

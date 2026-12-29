@@ -7,6 +7,7 @@ mod launches;
 mod recovery;
 mod retries;
 mod rows;
+mod search;
 
 use super::compaction::{COMPACT, Candidate};
 use super::notices::{Notices, PendingNotice};
@@ -34,6 +35,7 @@ pub(super) use instructions::{Given, SessionStart};
 use launches::{SessionLaunches, Source};
 use retries::AfterFailure;
 pub(super) use retries::{Missing, NextRead};
+pub(super) use search::{SearchAccess, SearchHits, SearchPage, SearchRecipient};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque, hash_map};
 use std::time::{Duration, Instant};
 
@@ -158,6 +160,8 @@ pub(super) struct WorkingTurn {
     pub(super) launch: Option<Box<LaunchStart>>,
     pub(super) turn: u64,
     pub(super) message: String,
+    pub(super) harness_command: bool,
+    pub(super) has_quotes: bool,
     pub(super) from_person: bool,
     pub(super) given_by_person: bool,
     /// Bounded prior thread history handed to a fresh session when the thread
@@ -214,10 +218,12 @@ pub(super) struct WorkingTurn {
     /// the person's message took over what it was doing.
     pub(super) heard_before_prompt: bool,
     pub(super) reads: Vec<ThreadRead>,
+    pub(super) search: Option<Box<SearchAccess>>,
     pub(super) notices: Notices,
 }
 
 pub(super) struct ThreadRead {
+    pub(super) searched: bool,
     pub(super) request: String,
     pub(super) asking: String,
     pub(super) target: String,
@@ -251,6 +257,8 @@ impl WorkingTurn {
         Self {
             turn,
             message: String::new(),
+            harness_command: false,
+            has_quotes: false,
             recovery: None,
             wait_spec: None,
             private_input: None,
@@ -287,6 +295,7 @@ impl WorkingTurn {
             stop_asked: None,
             heard_before_prompt: false,
             reads: Vec::new(),
+            search: None,
             notices: Notices::default(),
         }
     }
@@ -551,6 +560,11 @@ impl TurnTracker {
 
     pub(super) fn forget_notices(&mut self, thread: &str) {
         self.pending_notices.retain(|notice| notice.thread != thread);
+    }
+
+    pub(super) fn change_secret_target(&mut self, thread: &str, reason: &'static str) {
+        self.secrets.change_target(thread, reason);
+        self.forget_stopped_secrets();
     }
 
     pub(super) fn retire_secret_files(&mut self, thread: &str, reason: &'static str) {
@@ -820,6 +834,66 @@ impl TurnTracker {
 
     pub(super) fn working_turn_mut(&mut self, thread_id: &str) -> Option<&mut WorkingTurn> {
         self.working_turns.get_mut(thread_id)
+    }
+
+    pub(super) fn search_access(&self, thread: &str, turn: u64) -> Option<&SearchAccess> {
+        self.working_turn(thread)
+            .filter(|active| active.turn == turn && active.stop_asked.is_none())?
+            .search
+            .as_deref()
+    }
+
+    pub(super) fn begin_search(
+        &mut self,
+        thread: &str,
+        turn: u64,
+        recipient: &SearchRecipient,
+        place: ThreadPlace,
+    ) -> Option<&SearchAccess> {
+        let active = self
+            .working_turn_mut(thread)
+            .filter(|active| active.turn == turn && active.stop_asked.is_none())?;
+        Some(
+            active
+                .search
+                .get_or_insert_with(|| SearchAccess::new(recipient.clone(), place)),
+        )
+    }
+
+    pub(super) fn forget_search_match(&mut self, thread: &str) {
+        for active in self.working_turns.values_mut() {
+            if let Some(search) = &mut active.search {
+                search.forget(thread);
+            }
+        }
+    }
+
+    pub(super) fn approve_search(&mut self, thread: &str, turn: u64, recipient: &SearchRecipient) {
+        if let Some(active) = self.working_turn_mut(thread)
+            && active.turn == turn
+            && active.stop_asked.is_none()
+            && let Some(access) = &mut active.search
+        {
+            access.approve(recipient);
+        }
+    }
+
+    pub(super) fn search_exclusions(
+        &self,
+        thread: &str,
+        turn: u64,
+        recipient: &SearchRecipient,
+    ) -> Option<Vec<String>> {
+        let access = self
+            .search_access(thread, turn)
+            .filter(|access| access.allows(recipient))?;
+        Some(
+            access
+                .withdrawn()
+                .chain(self.unavailable_history())
+                .map(str::to_owned)
+                .collect(),
+        )
     }
 
     pub(super) fn has_working_turn(&self, thread_id: &str) -> bool {
@@ -1332,6 +1406,7 @@ impl TurnTracker {
     }
 
     pub(super) fn push_pending_delete(&mut self, pending: PendingDelete) {
+        self.forget_search_match(&pending.thread);
         self.pending_deletes.push(pending);
     }
 
@@ -1378,6 +1453,7 @@ impl TurnTracker {
     /// Has a thread's old session let go once it is idle. `retired_turn` is
     /// the last turn that ran on it.
     pub(super) fn mark_session_reset(&mut self, thread_id: String, retired_turn: Option<u64>) -> Option<Option<u64>> {
+        self.forget_search_match(&thread_id);
         self.pending_session_resets.insert(thread_id, retired_turn)
     }
 
@@ -1656,6 +1732,7 @@ impl TurnTracker {
 
     pub(super) fn remember_side(&mut self, child: &str, parent: Option<&str>) {
         if let Some(parent) = parent {
+            self.forget_search_match(child);
             self.side_parents.insert(child.into(), parent.into());
         } else {
             self.side_parents.remove(child);
@@ -1675,6 +1752,7 @@ impl TurnTracker {
     }
 
     pub(super) fn remember_delegate(&mut self, delegate: AttachedDelegate) {
+        self.forget_search_match(&delegate.child);
         self.task_parents
             .insert(delegate.child, (delegate.parent, delegate.given_in));
     }
@@ -2177,6 +2255,7 @@ impl Service {
             || meta.needs_handoff
             || meta.needs_history
             || meta.has_pending_move()
+            || self.lost_idle_connection(key, &instance, &session)
         {
             return Vec::new();
         }
@@ -2198,6 +2277,7 @@ impl Service {
             thread.into(),
             WorkingTurn {
                 message: COMPACT.into(),
+                harness_command: true,
                 ..WorkingTurn::harness(turn, meta, dispatch)
             },
         );
@@ -2599,7 +2679,7 @@ impl Service {
         self.captures
             .cancel_for_stop(thread_id, requested_turn, "This turn was stopped.");
         if current {
-            self.retire_secret_files(thread_id, "stopped");
+            self.turns.retire_secret_files(thread_id, "stopped");
             self.withdraw_root_asks(thread_id, "The person stopped the thread.", log);
         } else {
             self.secret_files().stop_turn(Some(thread_id), requested_turn);
@@ -2675,6 +2755,7 @@ impl Service {
         hold: bool,
         log: &mut Log,
     ) -> Vec<Broadcast> {
+        self.record().save_text(thread_id, log);
         let mut broadcasts = Vec::new();
         if let Some(harness) = self.thread_harness_mut(thread_id) {
             harness.revoke_background_request(requested_turn.filter(|_| !current));
@@ -3077,7 +3158,13 @@ impl Service {
                 error: None,
             },
         };
-        let goal_handoff = active.task_context == Some(TaskContext::Handoff) && active.from_person;
+        let goal_handoff = (active.task_context == Some(TaskContext::Handoff) && active.from_person).then_some(
+            if active.harness_command {
+                crate::store::GoalDelivery::Deferred
+            } else {
+                crate::store::GoalDelivery::ThisTurn
+            },
+        );
         match self
             .record()
             .commit_thread_move(thread_id, &commit_payload, goal_handoff)
@@ -3778,6 +3865,13 @@ impl Service {
             let Some(active) = self.turns.working_turn(thread_id) else {
                 return Vec::new();
             };
+            if let Err(reason) = self
+                .turns
+                .secrets()
+                .prompt_ready(thread_id, turn, &active.message, &active.mode)
+            {
+                return self.fail_turn(thread_id, turn, reason, log);
+            }
             (
                 active.turn,
                 active.message.clone(),
@@ -3983,6 +4077,7 @@ impl Service {
             if let Some(active) = self.turns.working_turn_mut(thread_id) {
                 active.private_outcomes = private_outcomes.map(|(_, ids)| ids);
             }
+            self.secret_files().prompt_sent(thread_id, turn);
             self.turns.session_ran(thread_id, turn);
             self.record().prompt_sent(thread_id, turn, log);
         }
@@ -4033,7 +4128,8 @@ impl Service {
             ours,
             ..
         } = failure.into();
-        let message = message.as_str();
+        let message = self.turns.secrets().redact(thread_id, &message);
+        let message = message.as_ref();
         if let Some(waiting) = self.turns.withdraw_waiting_prompt(thread_id, Some(turn)) {
             let sender = self.unprompted_sender(&waiting);
             self.forget_changes(thread_id, turn, log);
@@ -4170,6 +4266,7 @@ impl Service {
         self.end_turn_in_fulcrum(thread_id);
         let goes_on = self.queue_can_follow(thread_id, turn, &state);
         broadcasts.extend(self.record().turn_ended(thread_id, turn, state, error, log));
+        broadcasts.extend(self.finish_ended_command_wait(thread_id, turn, log));
         broadcasts.extend(self.record().file_events(thread_id, turn, compared, log));
         if goes_on
             && !self.turns.has_working_turn(thread_id)

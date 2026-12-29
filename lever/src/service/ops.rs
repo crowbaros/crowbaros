@@ -18,6 +18,7 @@ use super::instances::{
 };
 use super::journal::UNSAVED_RETRY;
 use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slice_from};
+use super::secrets::PrivateMessage;
 use super::shares::AttachedSharePayload;
 use super::thread_access::ThreadPermit;
 use super::turns::{
@@ -207,6 +208,7 @@ struct ParsedSend<'a> {
     requested_model: Option<&'a str>,
     requested_mode: Option<&'a str>,
     expected_mode: Option<&'a str>,
+    private: Option<&'a SendRequest>,
     requested_effort: Option<&'a str>,
     requested_switches: &'a Switches,
     shares: Vec<SendShare>,
@@ -222,6 +224,7 @@ impl<'a> ParsedSend<'a> {
             requested_model: request.model.as_deref(),
             requested_mode: request.mode.as_deref(),
             expected_mode: request.expected_mode.as_deref(),
+            private: (!request.secrets.is_empty()).then_some(request),
             requested_effort: request.effort.as_deref(),
             requested_switches: request.switches.as_ref().unwrap_or(&NO_SWITCHES),
             shares: request.shares.clone(),
@@ -358,6 +361,7 @@ impl SendTarget {
 }
 
 struct PreparedTurn<'a> {
+    message: PrivateMessage<'a>,
     launch: Option<Box<LaunchStart>>,
     origin: SendOrigin<'a>,
     request: &'a SendRequest,
@@ -365,6 +369,7 @@ struct PreparedTurn<'a> {
     attached: AttachedSharePayload,
     access: Option<String>,
     begun: Option<SavedAccess>,
+    reconnect: bool,
     pre_resolved_cfg: Option<HarnessConfig>,
     images: Vec<PreparedImage>,
     documents: Vec<PreparedDocument>,
@@ -394,11 +399,14 @@ impl<'a> RecordedTurn<'a> {
     fn ready(origin: SendOrigin<'a>, request: &'a SendRequest, target: SendTarget, turn: u64, started_at: i64) -> Self {
         Self {
             prepared: PreparedTurn {
+                message: PrivateMessage::plain(&request.text),
                 launch: None,
                 origin,
                 request,
                 access: Some(target.mode.clone()),
                 begun: None,
+                reconnect: target.existing_session_id.is_some()
+                    && matches!(origin, SendOrigin::Assignment(DelegateAccess::Parent)),
                 target,
                 attached: AttachedSharePayload::default(),
                 pre_resolved_cfg: None,
@@ -834,6 +842,7 @@ impl Service {
     ) {
         match self.record().settle_steer(thread_id, &queued, &QueuedState::Dropped) {
             Ok(true) => {
+                self.secret_files().discard_queued(&queued.id);
                 queued.state = QueuedState::Dropped;
                 broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
@@ -896,6 +905,12 @@ impl Service {
             self.turns.drain_done(thread_id);
             return;
         };
+        if !self.turns.secrets().queued_ready(thread_id, &queued.id, &queued.text) {
+            self.drop_thread_send(thread_id, behind, queued, None, broadcasts, log);
+            let note = super::secrets::REENTER;
+            broadcasts.extend(self.record().note(thread_id, behind, note, note, true, log));
+            return;
+        }
         match self.recorded().queued_goal_access_changed(thread_id, &queued.id) {
             Ok(false) => {}
             Ok(true) => {
@@ -1161,6 +1176,7 @@ impl Service {
         ) {
             Ok(mut request) => {
                 request.queued_id = Some(queued.id.clone());
+                request.has_quotes = queued.has_quotes;
                 request.catalog_folder = folder;
                 request.resolved_delegate = resolved_delegate;
                 request.mode = queued
@@ -1545,7 +1561,7 @@ impl Service {
     /// Finishes what waited on the captures that came: tool calls, inline
     /// Shares, and `send` requests, each of which goes with its captures.
     pub(super) fn capture_ready(&mut self, log: &mut Log) -> Effects {
-        let effects = self.finish_captures(|service, id, mut send, effects| {
+        let mut effects = self.finish_captures(|service, id, mut send, effects| {
             if let Err(outcome) = service.check_conversation(&send.request, send.client.from_surface) {
                 send.refused = Some(outcome);
             }
@@ -1562,6 +1578,7 @@ impl Service {
             service.send_captured(*send, effects, log);
         });
         self.save_shared_pictures();
+        self.tell_threads_above(&mut effects.broadcasts, log);
         effects
     }
 
@@ -1676,6 +1693,7 @@ impl Service {
             self.drop_thread_capture_sessions(&thread_id);
             err_outcome
         } else {
+            self.refresh_idle_timer(&HarnessKey::Thread(thread_id.clone()));
             let out = self.send_from_client(client, &request, Some(attached), Some(thread_id.clone()), log);
             if out.reply.as_ref().is_some_and(ReplyFrame::is_error) {
                 self.drop_thread_capture_sessions(&thread_id);
@@ -2110,6 +2128,7 @@ impl Service {
                 expected_mode,
                 expected_start,
                 text,
+                has_quotes,
                 cwd,
                 workspace,
                 instance,
@@ -2120,6 +2139,7 @@ impl Service {
                 shares,
                 images,
                 documents,
+                secrets,
                 delegate,
             } => {
                 let resolved_delegate = if let Some(ref send_delegate) = delegate {
@@ -2177,6 +2197,7 @@ impl Service {
                     origin: None,
                     project,
                     text,
+                    has_quotes,
                     cwd,
                     workspace,
                     copy_limits,
@@ -2188,6 +2209,7 @@ impl Service {
                     shares,
                     images,
                     documents,
+                    secrets,
                     delegate,
                     resolved_delegate,
                     pre_saved_images: Vec::new(),
@@ -2224,6 +2246,17 @@ impl Service {
         pre_thread_id: Option<String>,
         log: &mut Log,
     ) -> RequestOutcome {
+        if !request.secrets.is_empty()
+            && request
+                .resolved_delegate
+                .as_ref()
+                .is_some_and(|delegate| delegate.access.limited())
+        {
+            return error_outcome(
+                ErrorCode::Refused,
+                "Remove the secret before sending to a read-only delegate.",
+            );
+        }
         if let Err(outcome) = self.check_conversation(request, client.from_surface) {
             return outcome;
         }
@@ -2247,15 +2280,18 @@ impl Service {
                     Ok(turn) => turn,
                     Err(outcome) => return outcome,
                 };
-                let sent_by = match self
-                    .recorded()
-                    .sent_by(request.thread.as_deref().unwrap_or_default(), retry.turn)
-                {
+                let thread = request.thread.as_deref().unwrap_or_default();
+                let sent_by = match self.recorded().sent_by(thread, retry.turn) {
                     Ok(sent_by) => sent_by,
+                    Err(err) => return error_outcome(ErrorCode::StorageError, &err),
+                };
+                let has_quotes = match self.recorded().turn_has_quotes(thread, retry.turn) {
+                    Ok(found) => found,
                     Err(err) => return error_outcome(ErrorCode::StorageError, &err),
                 };
                 again = SendRequest {
                     sent_by,
+                    has_quotes,
                     text: turn.message,
                     pre_saved_images: turn.images,
                     pre_saved_documents: turn.documents,
@@ -2300,6 +2336,7 @@ impl Service {
                 }
                 if !request.images.is_empty()
                     || !request.documents.is_empty()
+                    || !request.secrets.is_empty()
                     || !request.shares.is_empty()
                     || attached.is_some()
                 {
@@ -3107,6 +3144,19 @@ impl Service {
         } else {
             meta.working_turn.is_some() || self.thread_busy(tid)
         };
+        if busy
+            && parsed.private.is_some()
+            && meta.mode == CONFIGURED_ACCESS
+            && let Some(active) = self.turns.working_turn(tid)
+            && !matches!(
+                active.dispatch,
+                TurnDispatch::PromptInFlight { .. } | TurnDispatch::HarnessStarted { .. }
+            )
+            && let Some(initial) = &active.access
+            && AccessMode::parse(initial).is_some()
+        {
+            meta.mode.clone_from(initial);
+        }
         let steer_pending = !self.turns.has_working_turn(tid) && self.turns.has_pending_steer(tid);
         if requested_different_target
             && (busy
@@ -3378,7 +3428,7 @@ impl Service {
                             "Wait for the current turn to finish before sharing use for the next turn, or allow use for this thread.",
                         ));
                     }
-                    match self.prepare_attached_shares(tid, &parsed.shares, log) {
+                    match self.prepare_attached_shares(tid, &parsed.shares, &request.secrets) {
                         Ok(super::shares::PreparedAttachedShares::Ready(attached)) => Some(attached),
                         Ok(super::shares::PreparedAttachedShares::NeedsVisuals {
                             pre_attached,
@@ -3406,12 +3456,13 @@ impl Service {
                         model: desired_model.as_deref(),
                         requested_mode: parsed.requested_mode,
                         expected_mode: parsed.expected_mode,
+                        private: parsed.private,
                         requested_effort: parsed.requested_effort,
                         known_modes: None,
                     },
                     log,
                 )?;
-                let (updated_meta, pre_broadcast) = match transition {
+                let (updated_meta, pre_broadcast, message) = match transition {
                     Some(t) => {
                         self.update_last_pick(
                             Some(&instance_id),
@@ -3419,12 +3470,13 @@ impl Service {
                             Some(t.effective_effort.as_deref()),
                             log,
                         );
-                        (t.meta, Some(t.broadcast))
+                        (t.meta, Some(t.broadcast), t.message)
                     }
-                    None => (meta, None),
+                    None => (meta, None, None),
                 };
                 let mut outcome = self.queue_message(
                     client,
+                    message,
                     PendingTurnInput {
                         request,
                         catalog_folder,
@@ -3454,6 +3506,7 @@ impl Service {
             }
             return Err(self.queue_message(
                 client,
+                None,
                 PendingTurnInput {
                     request,
                     catalog_folder,
@@ -3498,6 +3551,7 @@ impl Service {
             {
                 return Err(self.queue_message(
                     client,
+                    None,
                     PendingTurnInput {
                         request,
                         catalog_folder,
@@ -3557,12 +3611,12 @@ impl Service {
         })))
     }
 
-    fn apply_send_target(
+    fn apply_send_target<'a>(
         &mut self,
         plan: SendPlan,
-        parsed: &ParsedSend<'_>,
+        parsed: &ParsedSend<'a>,
         log: &mut Log,
-    ) -> Result<SendTarget, RequestOutcome> {
+    ) -> Result<(SendTarget, Option<PrivateMessage<'a>>), RequestOutcome> {
         let ExistingSendPlan {
             thread_id,
             instance_id,
@@ -3575,7 +3629,7 @@ impl Service {
             had_needs_history,
             woken,
         } = match plan {
-            SendPlan::New(target) => return Ok(*target),
+            SendPlan::New(target) => return Ok((*target, None)),
             SendPlan::Existing(plan) => *plan,
         };
         let tid = thread_id.as_str();
@@ -3584,6 +3638,7 @@ impl Service {
             .requested_model
             .is_some_and(|model| meta.model.as_deref() != Some(model));
         let mut pre_turn_broadcasts = Vec::new();
+        let mut message = None;
         if requested_different_target
             && let Some(transition) = self.apply_target_instance_transition(
                 super::catalog::TargetTransition {
@@ -3594,6 +3649,7 @@ impl Service {
                     model: desired_model.as_deref(),
                     requested_mode: parsed.requested_mode,
                     expected_mode: parsed.expected_mode,
+                    private: parsed.private,
                     requested_effort: parsed.requested_effort,
                     known_modes: None,
                 },
@@ -3601,6 +3657,7 @@ impl Service {
             )?
         {
             meta = transition.meta;
+            message = transition.message;
             pre_turn_broadcasts.push(transition.broadcast);
         }
         let mut switches = if another_model {
@@ -3671,7 +3728,7 @@ impl Service {
             (None, meta.harness_session_id)
         };
 
-        Ok(SendTarget {
+        let target = SendTarget {
             recovery: None,
             thread_id,
             instance_id,
@@ -3694,7 +3751,8 @@ impl Service {
             pre_turn_broadcasts,
             woken,
             model_gave_way: false,
-        })
+        };
+        Ok((target, message))
     }
 
     pub(super) fn send_to_thread(
@@ -3751,7 +3809,7 @@ impl Service {
                     "The calling turn or session changed. The message was not queued.",
                 );
             }
-            self.queue_message(client, input, log)
+            self.queue_message(client, None, input, log)
         } else {
             return error_outcome(ErrorCode::Working, "The active turn cannot take this message.");
         };
@@ -3863,7 +3921,7 @@ impl Service {
             && !parsed.shares.is_empty()
         {
             self.validate_send_shares(&parsed.shares, plan.new_thread())?;
-            match self.prepare_attached_shares(plan.thread_id(), &parsed.shares, log)? {
+            match self.prepare_attached_shares(plan.thread_id(), &parsed.shares, &request.secrets)? {
                 super::shares::PreparedAttachedShares::Ready(attached) => attached,
                 super::shares::PreparedAttachedShares::NeedsVisuals {
                     pre_attached,
@@ -3887,7 +3945,15 @@ impl Service {
         let prepared_documents = attachments::prepare_send_documents(&request.documents)
             .map_err(|err| error_outcome(ErrorCode::InvalidRequest, &err))?;
         let thread_key = HarnessKey::Thread(plan.thread_id().to_string());
-        let needs_spawn = self.harness_would_start(&thread_key, plan.instance_id());
+        let reconnect = match &plan {
+            SendPlan::New(_) => false,
+            SendPlan::Existing(existing) => existing
+                .meta
+                .harness_session_id
+                .as_deref()
+                .is_some_and(|session| self.lost_idle_connection(&thread_key, plan.instance_id(), session)),
+        };
+        let needs_spawn = reconnect || self.harness_would_start(&thread_key, plan.instance_id());
         let pre_resolved_cfg = if needs_spawn
             && self
                 .instance_config(plan.instance_id())
@@ -3918,7 +3984,7 @@ impl Service {
         {
             return Err(error_outcome(ErrorCode::Refused, "The destination's Model changed."));
         }
-        let mut target = self.apply_send_target(plan, &parsed, log)?;
+        let (mut target, staged) = self.apply_send_target(plan, &parsed, log)?;
         if let SendOrigin::Action { permit, .. } = origin {
             if target.mode != permit.target_mode || !permit.accepts_model(target.desired_model.as_deref()) {
                 return Err(error_outcome(ErrorCode::Refused, "The destination's settings changed."));
@@ -3955,6 +4021,15 @@ impl Service {
             }
             conversation::check_access(request, &target.mode)?;
         }
+        let mode = if target.mode == CONFIGURED_ACCESS {
+            access.as_deref().unwrap_or(CONFIGURED_ACCESS)
+        } else {
+            &target.mode
+        };
+        let message = match staged {
+            Some(message) => message,
+            None => self.prepare_private_message(&target.thread_id, mode, request)?,
+        };
         let started_at = unix_now();
         if let (Some(tid), Some(turn)) = (parsed.requested_thread, target.woken) {
             target.pre_turn_broadcasts.extend(self.end_harness_turn(tid, turn, log));
@@ -3968,6 +4043,7 @@ impl Service {
             }
         }
         Ok(PreparedTurn {
+            message,
             launch,
             origin,
             request,
@@ -3975,6 +4051,7 @@ impl Service {
             attached,
             access,
             begun,
+            reconnect,
             pre_resolved_cfg,
             images: prepared_images,
             documents: prepared_documents,
@@ -4036,12 +4113,13 @@ impl Service {
     ) -> Result<RecordedTurn<'a>, RequestOutcome> {
         let target = &prepared.target;
         let request = prepared.request;
+        let message = &prepared.message;
         let dir = self.recorded().attachments_dir(&target.thread_id);
         let files = match TurnFiles::save(dir.as_deref(), &prepared) {
             Ok(files) => files,
             Err(err) => return Err(turn_write_failed(prepared.target.pre_turn_broadcasts, &err, log)),
         };
-        let title = target.new_thread.then(|| files.title(&request.text));
+        let title = target.new_thread.then(|| files.title(&message.text));
         let thread = title.as_deref().map(|title| NewThread {
             project: request.project.as_ref(),
             title,
@@ -4082,11 +4160,12 @@ impl Service {
             _ => self.record().turn_begun(
                 &target.thread_id,
                 thread,
-                &request.text,
+                &message.text,
                 request.mode.as_deref().filter(|_| !target.new_thread),
                 crate::store::TurnAttachments {
                     queued_id: request.queued_id.as_deref(),
                     sent_by: request.sent_by,
+                    has_quotes: request.has_quotes,
                     draft_key: request.draft_key.as_deref(),
                     linked: request.linked.as_deref(),
                     conversation: request.conversation.as_ref(),
@@ -4423,9 +4502,7 @@ impl Service {
             }
             return self.fail_turn(thread, turn, &message, log);
         }
-        let tasks = if active.task_context == Some(TaskContext::Handoff)
-            && !handoff::is_harness_slash_command(&active.message)
-        {
+        let tasks = if active.task_context == Some(TaskContext::Handoff) && !active.harness_command {
             match self.task_handoff(thread, turn, &folder.cwd) {
                 Ok(context) => context,
                 Err(message) => return self.fail_turn(thread, turn, &message, log),
@@ -4713,6 +4790,7 @@ impl Service {
             Err(outcome) => return outcome,
         };
         message.catalog_folder = plan.catalog_folder;
+        message.has_quotes = request.has_quotes;
         let now = unix_now();
         let start = crate::store::SideStart {
             request,
@@ -5024,12 +5102,14 @@ impl Service {
     fn launch_recorded_turn(&mut self, recorded: RecordedTurn<'_>, log: &mut Log) -> RequestOutcome {
         let RecordedTurn { prepared, files, turn } = recorded;
         let PreparedTurn {
+            mut message,
             launch,
             origin,
             request,
             mut target,
             attached,
             access,
+            reconnect,
             pre_resolved_cfg,
             ..
         } = prepared;
@@ -5042,14 +5122,14 @@ impl Service {
             SendOrigin::Wait(wait) => EventFrame::WaitMessage(Box::new(WaitMessage {
                 thread: target.thread_id.clone(),
                 turn,
-                text: request.text.clone(),
+                text: message.text.to_string(),
                 origin: TurnOrigin::Wait,
                 wait: wait.id.clone(),
             })),
             _ => WireEvent::Message {
                 thread: target.thread_id.clone(),
                 turn,
-                text: request.text.clone(),
+                text: message.text.to_string(),
                 origin: match origin {
                     SendOrigin::Assignment(_) => Some(TurnOrigin::Assignment),
                     SendOrigin::Launch { record, .. } if record.source.is_some() => Some(TurnOrigin::Launch),
@@ -5105,7 +5185,8 @@ impl Service {
             ));
         }
 
-        let is_slash = handoff::is_harness_slash_command(&request.text);
+        let session = target.move_commit.is_none().then_some(target.thread_id.as_str());
+        let is_slash = !request.has_quotes && self.has_harness_command(session, &target.instance_id, &request.text);
         let defer_goals = target.needs_handoff
             && !origin.is_person_message()
             && self.recorded().has_open_goals(&target.thread_id).unwrap_or(true);
@@ -5147,6 +5228,11 @@ impl Service {
             self.flush_pending_session_reset(&target.thread_id);
         }
 
+        self.secret_files().accept_message(&mut message, turn, None);
+        if let Some(id) = &request.queued_id {
+            self.secret_files().start_queued(id, turn);
+        }
+
         if let Some(alias) = attached.pending_alias
             && let Some(evicted_alias) = self.turns.insert_pending_share_alias(target.thread_id.clone(), alias)
         {
@@ -5173,6 +5259,12 @@ impl Service {
             || !is_slash
                 && !defer_goals
                 && (target.handoff_kind == Some(HandoffKind::Tasks) || task_context == Some(TaskContext::Handoff));
+        if reconnect
+            && let Some(session) = target.existing_session_id.as_deref()
+            && self.lost_idle_connection(&thread_key, &target.instance_id, session)
+        {
+            self.stop_harness_slot(&thread_key, "after losing the route to the Model", log);
+        }
         self.clear_idle_since(&thread_key);
         if origin.uses_surface() || !attached.audits.is_empty() {
             self.turns.shares_mut().turn_reached_fulcrum(&target.thread_id);
@@ -5203,7 +5295,9 @@ impl Service {
             WorkingTurn {
                 launch,
                 turn,
-                message: request.text.clone(),
+                message: message.text.into_owned(),
+                harness_command: is_slash,
+                has_quotes: request.has_quotes,
                 from_person: origin.is_person_message(),
                 given_by_person,
                 private_outcomes: None,
@@ -5264,6 +5358,7 @@ impl Service {
                 stop_asked: None,
                 heard_before_prompt: false,
                 reads: Vec::new(),
+                search: None,
                 notices: Default::default(),
             },
         );

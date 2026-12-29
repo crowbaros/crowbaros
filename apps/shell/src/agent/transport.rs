@@ -87,6 +87,7 @@ impl CommandSender {
     #[cfg(test)]
     pub(crate) fn send_message(&self, thread: Option<String>, text: String, mode: Option<String>) {
         self.dispatch(AgentCommand::Send {
+            secrets: Default::default(),
             goal: None,
             conversation: None,
             expected_mode: None,
@@ -97,6 +98,7 @@ impl CommandSender {
             thread,
             instance: None,
             text,
+            has_quotes: false,
             mode,
             model: None,
             effort: None,
@@ -656,11 +658,13 @@ pub(super) fn start_with_stream_clone(
                     thread,
                     task,
                     text,
+                    has_quotes,
                     request,
                 } => ClientRequest::Recheck {
                     thread,
                     task,
                     text,
+                    has_quotes,
                     request,
                 },
                 AgentCommand::TaskEvidence { thread } => ClientRequest::TaskEvidence { thread },
@@ -848,6 +852,7 @@ pub(super) fn start_with_stream_clone(
                     retry,
                     request,
                 } => ClientRequest::Send {
+                    secrets: Default::default(),
                     goal: None,
                     conversation,
                     expected_mode,
@@ -858,6 +863,7 @@ pub(super) fn start_with_stream_clone(
                     retry: Some(retry),
                     project: None,
                     text: String::new(),
+                    has_quotes: false,
                     cwd: None,
                     workspace: workspace.map(|place| place.workspace),
                     instance: None,
@@ -881,6 +887,7 @@ pub(super) fn start_with_stream_clone(
                     thread,
                     instance,
                     text,
+                    has_quotes,
                     mode,
                     model,
                     effort,
@@ -888,6 +895,7 @@ pub(super) fn start_with_stream_clone(
                     shares,
                     images,
                     documents,
+                    secrets,
                     delegate,
                 } => ClientRequest::Send {
                     goal,
@@ -906,6 +914,7 @@ pub(super) fn start_with_stream_clone(
                     thread,
                     retry: None,
                     text,
+                    has_quotes,
                     instance,
                     mode,
                     model,
@@ -914,7 +923,8 @@ pub(super) fn start_with_stream_clone(
                     shares,
                     images,
                     documents,
-                    delegate: delegate.map(Box::new),
+                    secrets,
+                    delegate,
                 },
                 AgentCommand::ReadAttachment { thread, id } => ClientRequest::ReadAttachment { thread, id },
                 AgentCommand::SetModel {
@@ -1657,9 +1667,9 @@ fn connect_and_bootstrap(
         }
     }
 
-    if let Err(e) = stream.write_frame_before(&ClientRequest::Watch, deadline) {
-        log::warn!("Asking Lever to watch threads: {}", frame_error_to_anyhow(e));
-    }
+    stream
+        .write_frame_before(&ClientRequest::Watch, deadline)
+        .map_err(|e| BootstrapError::Fatal(frame_error_to_anyhow(e)))?;
 
     let stream = stream.into_inner();
     stream

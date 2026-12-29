@@ -438,6 +438,7 @@ impl Destination {
     ) -> Result<Ended> {
         let options = &self.options;
         let request = ClientRequest::Send {
+            secrets: Default::default(),
             goal: self.goal.clone().map(Box::new),
             conversation: Some(self.id.clone()),
             request: None,
@@ -452,6 +453,7 @@ impl Destination {
             thread: thread.clone(),
             retry: None,
             text: line,
+            has_quotes: false,
             cwd: options.cwd.clone(),
             workspace: options.workspace.clone(),
             instance: options.instance.clone(),

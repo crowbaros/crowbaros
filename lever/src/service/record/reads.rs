@@ -1,9 +1,10 @@
 mod decisions;
 mod links;
+mod search;
 
 use super::super::turns::ThreadRead;
 use super::super::wire::{Broadcast, request_event, store_failed};
-use super::{Recorded, Recorder};
+use super::{ReadScope, Recorded, Recorder};
 use crate::log::Log;
 use crate::store::{NoteReplay, RequestRecord, ThreadPlace, WaitedTurn};
 use crate::thread_read::UNAVAILABLE;
@@ -17,11 +18,11 @@ fn chosen(choice: ThreadChoice) -> ThreadRequest {
 }
 
 impl Recorded<'_> {
-    fn place_of(&self, thread: &str) -> Option<(String, Option<String>, ThreadPlace)> {
+    pub(in crate::service) fn place_of(&self, thread: &str) -> Option<(String, Option<String>, ThreadPlace)> {
         self.store.thread_place(thread).ok().flatten()
     }
 
-    pub(super) fn ordinary_thread(&self, thread: &str) -> bool {
+    pub(in crate::service) fn ordinary_thread(&self, thread: &str) -> bool {
         self.agent_history_access(thread, thread).is_some()
             && self
                 .side_origin(thread)
@@ -35,18 +36,27 @@ impl Recorded<'_> {
             && self.ordinary_thread(thread)
     }
 
+    fn thread_choice(&self, thread: &str) -> Option<(ThreadChoice, ThreadPlace)> {
+        if !self.ordinary_thread(thread) {
+            return None;
+        }
+        let (title, project, place) = self.place_of(thread)?;
+        let choice = ThreadChoice::new(thread.to_owned(), &crate::fulcrum::strip_share_fences(&title), project);
+        Some((choice, place))
+    }
+
     pub(in crate::service) fn choosable_thread(
         &self,
         asking: &str,
         target: &str,
         request: &str,
     ) -> Option<(ThreadChoice, ThreadRead)> {
-        if asking == target || !self.ordinary_thread(target) {
+        if asking == target {
             return None;
         }
-        let (title, project, to) = self.place_of(target)?;
-        let choice = ThreadChoice::new(target.to_owned(), &crate::fulcrum::strip_share_fences(&title), project);
+        let (choice, to) = self.thread_choice(target)?;
         let read = ThreadRead {
+            searched: false,
             request: request.to_owned(),
             asking: asking.to_owned(),
             target: target.to_owned(),
@@ -76,7 +86,7 @@ impl Recorded<'_> {
                 active
                     .reads
                     .iter()
-                    .any(|read| read.target == target && self.places_now(read).is_some())
+                    .any(|read| !read.searched && read.target == target && self.places_now(read).is_some())
             })
     }
 
@@ -146,21 +156,80 @@ impl Recorder<'_> {
     }
 
     pub(in crate::service) fn read_thread_mcp(
-        &self,
+        &mut self,
         caller: &str,
         turn: u64,
         arguments: &serde_json::Value,
-    ) -> Result<String, String> {
+        scope: ReadScope,
+    ) -> Result<(String, Vec<Broadcast>), String> {
         let record = Recorded::new(self.store, self.journal, self.turns);
-        crate::thread_read::read_thread(
+        let access = self
+            .turns
+            .working_turn(caller)
+            .filter(|active| matches!(scope, ReadScope::Searched) && active.turn == turn)
+            .and_then(|active| active.search.as_deref());
+        let mut receipt = None;
+        let text = crate::thread_read::read_thread(
             self.store,
             caller,
             turn,
             &self.turns.unavailable_history(),
             arguments,
             crate::thread_read::MAX_THREAD_READ_BYTES,
-            |from, to| record.agent_history_access(from, to).is_some() || record.chose_to_read(from, turn, to),
-        )
+            |from, to| {
+                let ordinary = record.agent_history_access(from, to).is_some();
+                if let Some(access) = access
+                    && let Some((choice, place)) = record.thread_choice(to)
+                    && access.found(to, &place)
+                {
+                    let recorded = if ordinary {
+                        access.opened(to)
+                    } else {
+                        self.turns.working_turn(caller).is_some_and(|active| {
+                            active
+                                .reads
+                                .iter()
+                                .any(|read| read.searched && read.target == to && record.places_now(read).is_some())
+                        })
+                    };
+                    if !recorded {
+                        receipt = Some((choice, place, ordinary));
+                    }
+                    return true;
+                }
+                ordinary || !matches!(scope, ReadScope::Ordinary) && record.chose_to_read(from, turn, to)
+            },
+        )?;
+        let mut broadcasts = Vec::new();
+        if let Some((choice, to, ordinary)) = receipt {
+            let from = record.place_of(caller).ok_or(UNAVAILABLE)?.2;
+            let mut record = self
+                .store
+                .record_search_read(caller, turn, &choice)
+                .map_err(|_| UNAVAILABLE)?;
+            let search = self
+                .turns
+                .working_turn_mut(caller)
+                .and_then(|active| active.search.as_mut())
+                .ok_or(UNAVAILABLE)?;
+            search.record_read(&choice.thread);
+            if !ordinary {
+                self.allow_read(ThreadRead {
+                    searched: true,
+                    request: record.id.clone(),
+                    asking: caller.to_owned(),
+                    target: choice.thread,
+                    from,
+                    to,
+                });
+                self.mark_readable(caller, turn, &mut record);
+            }
+            broadcasts.push(Broadcast {
+                thread_id: caller.to_owned(),
+                message: request_event(caller, turn, &record),
+            });
+        }
+        Ok((text, broadcasts))
     }
 
     pub(in crate::service) fn choose_thread(&mut self, request: &str, choice: ThreadChoice, log: &mut Log) -> bool {
@@ -200,16 +269,43 @@ impl Recorder<'_> {
     pub(in crate::service) fn take_back(&mut self, thread: &str, request: &str) -> Vec<Broadcast> {
         let target = self.turns.working_turn_mut(thread).and_then(|active| {
             let read = active.reads.iter().find(|read| read.request == request)?;
+            if let Some(search) = &mut active.search {
+                search.revoke(&read.target);
+            }
             Some(read.target.clone())
         });
-        target.map_or_else(Vec::new, |target| self.end_reads(thread, &target))
+        target.map_or_else(Vec::new, |target| {
+            self.end_matching_reads(thread, |read| read.target == target)
+        })
     }
 
     pub(in crate::service) fn end_reads(&mut self, thread: &str, target: &str) -> Vec<Broadcast> {
+        if let Some(search) = self
+            .turns
+            .working_turn_mut(thread)
+            .and_then(|turn| turn.search.as_mut())
+        {
+            search.forget(target);
+        }
+        self.end_matching_reads(thread, |read| read.target == target)
+    }
+
+    pub(in crate::service) fn end_search(&mut self, thread: &str) -> Vec<Broadcast> {
+        if let Some(search) = self
+            .turns
+            .working_turn_mut(thread)
+            .and_then(|turn| turn.search.as_mut())
+        {
+            search.end();
+        }
+        self.end_matching_reads(thread, |read| read.searched)
+    }
+
+    fn end_matching_reads(&mut self, thread: &str, matches: impl Fn(&ThreadRead) -> bool) -> Vec<Broadcast> {
         let Some(active) = self.turns.working_turn_mut(thread) else {
             return Vec::new();
         };
-        let ended: Vec<_> = active.reads.extract_if(.., |read| read.target == target).collect();
+        let ended: Vec<_> = active.reads.extract_if(.., |read| matches(read)).collect();
         ended
             .iter()
             .filter_map(|read| {

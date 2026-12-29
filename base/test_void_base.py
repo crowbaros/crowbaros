@@ -1253,6 +1253,9 @@ class Desktop(BuildFixture):
                        'no permission to publish or delete'):
             self.assertIn(phrase, ' '.join(delegation.split()))
         for told in (delegation, council):
+            checking = next((part for part in told.split('\n\n') if '`checking-sign-in`' in part), '')
+            self.assertIn('ask again', ' '.join(checking.split()))
+            self.assertIn('`message`', checking)
             unread = next(part for part in told.split('\n\n') if '`catalog-unknown`' in part)
             self.assertIn('`list_harnesses`', unread)
             self.assertIn('ask again', ' '.join(unread.split()))
@@ -1281,6 +1284,95 @@ class Desktop(BuildFixture):
             self.assertIn(phrase, delegation)
         self.assertIn('delegation target', entry)
         self.assertIn('Hone', entry)
+
+    def test_github_waits_load_only_from_the_installed_github_guide(self):
+        self.install_skills()
+        guide = self.work / 'staging/usr/share/crowbaros/skills/crowbaros'
+        entry = (guide / 'SKILL.md').read_text()
+        self.assertNotIn('pull request', entry.split('---', 2)[1])
+        self.assertIn('watch a pull request', next(line for line in entry.splitlines() if '(github.md)' in line))
+        recipe = (guide / 'github.md').read_text()
+        for term in ('gh pr view', 'process_exited', 'set_wait'):
+            self.assertNotIn(term, entry)
+            self.assertIn(term, recipe)
+        for phrase in ('end the turn', 'restart', 'unknown', 'kill -TERM "-$pid"'):
+            self.assertIn(phrase, ' '.join(recipe.split()))
+        self.assertLess(recipe.index('`end_wait`'), recipe.index('kill -TERM'))
+
+    @unittest.skipUnless(shutil.which('jq'), 'needs jq to check the GitHub filter')
+    def test_github_watcher_ignores_transient_states_and_detects_a_change_to_report(self):
+        self.install_skills()
+        recipe = (self.work / 'staging/usr/share/crowbaros/skills/crowbaros/github.md').read_text()
+        query = recipe.split("--jq '", 1)[1].split("'", 1)[0]
+
+        def snapshot(mergeable='MERGEABLE', status='IN_PROGRESS', result='', legacy='PENDING',
+                     review='APPROVED', reverse=False):
+            checks = [{'name': 'Tests', 'status': status, 'conclusion': result},
+                      {'context': 'Lint', 'state': legacy}]
+            reviews = [{'id': 'first', 'state': review}, {'id': 'last', 'state': 'COMMENTED'}]
+            return json.dumps({'mergeable': mergeable, 'statusCheckRollup': checks[::-1] if reverse else checks,
+                               'reviews': reviews, 'comments': []})
+
+        same = [snapshot(), snapshot(mergeable='UNKNOWN'), snapshot(status='QUEUED'), snapshot(reverse=True)]
+        changed = [snapshot(mergeable='CONFLICTING'), snapshot(status='COMPLETED', result='SUCCESS'),
+                   snapshot(status='COMPLETED', result='FAILURE'), snapshot(legacy='FAILURE'),
+                   snapshot(review='DISMISSED'), snapshot(review='PENDING')]
+        empty = json.loads(snapshot())
+        empty['statusCheckRollup'] = []
+        same.append(json.dumps(empty))
+        more = json.loads(snapshot())
+        more['statusCheckRollup'].append({'name': 'Deploy', 'status': 'QUEUED'})
+        same.append(json.dumps(more))
+        output = subprocess.check_output(['jq', '-rc', query], text=True, input='\n'.join(same + changed)).splitlines()
+        self.assertEqual(len(output), 3 * (len(same) + len(changed)))
+        results, conflicts, pending = output[::3], output[1::3], output[2::3]
+        self.assertEqual(results[:len(same)], [results[0]] * len(same))
+        self.assertEqual(len(set(results)), len(changed))
+        self.assertEqual(conflicts[1], 'UNKNOWN')
+        self.assertEqual(conflicts[len(same)], 'CONFLICTING')
+        self.assertNotIn('Deploy', results[len(same) - 1])
+        self.assertIn('Deploy', pending[len(same) - 1])
+
+    def test_github_watcher_ends_on_the_first_change_read_error_or_limit(self):
+        self.install_skills()
+        recipe = (self.work / 'staging/usr/share/crowbaros/skills/crowbaros/github.md').read_text()
+        command = recipe.split('```sh\n', 1)[1].split('```', 1)[0]
+        wait_for_exit = command.replace('setsid -f ', 'setsid -f --wait ', 1)
+        (self.work / 'sleep').symlink_to(shutil.which('true'))
+        gh = self.work / 'gh'
+        gh.write_text('''#!/bin/sh
+[ "$1 $2" = "pr view" ] || exit 1
+echo read >> calls
+case "$result-$(wc -l < calls)" in
+  conflict-1|conflict-3) printf 'pending\\nCONFLICTING\\n' ;;
+  conflict-2) printf 'pending\\nUNKNOWN\\n' ;;
+  conflict-4) printf 'pending\\nMERGEABLE\\n' ;;
+  pending-1) printf 'pending\\nUNKNOWN\\n[]\\n' ;;
+  pending-2) printf 'pending\\nMERGEABLE\\n[Tests]\\n' ;;
+  pending-3) printf 'pending\\nMERGEABLE\\n[Tests,Deploy]\\n' ;;
+  pending-4|changed-3) echo merged ;;
+  failed-3|unavailable-1) exit 1 ;;
+  *) echo pending ;;
+esac
+''')
+        gh.chmod(0o755)
+        reads = self.work / 'calls'
+        for result, count, code in [
+            ('changed', 3, 0), ('failed', 3, 1), ('unavailable', 1, 1), ('unchanged', 31, 8),
+            ('conflict', 4, 0), ('pending', 4, 0),
+        ]:
+            with self.subTest(result=result):
+                reads.write_text('')
+                ran = subprocess.run(['bash', '-o', 'pipefail', '-c', wait_for_exit], cwd=self.work,
+                                     env={'PATH': f'{self.work}:{os.defpath}', 'result': result},
+                                     timeout=10, capture_output=True, text=True)
+                self.assertEqual(ran.returncode, code, ran.stderr)
+                self.assertEqual(reads.read_text().splitlines(), ['read'] * count)
+                if count == 1:
+                    self.assertEqual(ran.stdout, '')
+                else:
+                    self.assertEqual(ran.stdout.splitlines()[0], 'pending')
+                    self.assertRegex(ran.stdout.splitlines()[-1], r'^pid=\d+$')
 
     def test_installed_guide_covers_visible_edits_with_and_without_viewer(self):
         self.install_skills()

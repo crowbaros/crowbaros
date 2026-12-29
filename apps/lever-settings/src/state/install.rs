@@ -130,7 +130,10 @@ pub(crate) fn can_install(inst: &HarnessInstanceStatus) -> bool {
 pub(crate) fn can_sign_in(inst: &HarnessInstanceStatus) -> bool {
     inst.config.kind.offers_signin()
         && inst.config.enabled
-        && !matches!(inst.state, InstanceState::NotInstalled | InstanceState::Off)
+        && !matches!(
+            inst.state,
+            InstanceState::NotInstalled | InstanceState::Off | InstanceState::CheckingSignIn
+        )
 }
 
 impl LeverSettingsState {

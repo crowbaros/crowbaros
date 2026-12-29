@@ -772,8 +772,8 @@ impl Store {
         let mut query = self
             .conn
             .prepare(
-                "SELECT turn_number, length(CAST(answer AS BLOB)), started_from, mode
-             FROM turns WHERE thread_id=?1 AND turn_number IN
+                "SELECT turn_number, reply_bytes, started_from, mode
+             FROM live_turns WHERE thread_id=?1 AND turn_number IN
              (?2, (SELECT max(turn_number) FROM turns WHERE thread_id=?1))
              ORDER BY turn_number",
             )
@@ -1104,7 +1104,7 @@ impl Store {
                     DelegatePlan::Waits { .. } => ("starting", None, None),
                     _ => ("working", None, None),
                 };
-                let task_at = self.turn_answer_bytes(&request.thread, request.turn)?;
+                let task_at = self.save_answer_position(&request.thread, request.turn)?;
                 let task_seq = self.next_activity_seq(&request.thread)?;
                 self.conn
                     .execute(
@@ -1496,13 +1496,13 @@ impl Store {
                      WHEN t.state IN ('done','interrupted') AND c.state='done'
                      THEN coalesce(substr(CAST(c.answer AS BLOB),1,?2),X'')
                      WHEN t.ended_at IS NOT NULL THEN substr(CAST({PARTIAL_ANSWER} AS BLOB),1,?2)
-                     WHEN t.ended_at IS NULL AND c.state='working' THEN substr(CAST(c.answer AS BLOB),-?2)
+                     WHEN t.ended_at IS NULL AND c.state='working' THEN substr(CAST(c.reply AS BLOB),-?2)
                      END AS excerpt,
                 CASE WHEN t.ended_at IS NULL THEN
                     (SELECT substr(a.title,1,256) FROM acts a WHERE a.thread_id=t.child_thread
                      AND a.turn_number=t.child_turn ORDER BY a.seq DESC LIMIT 1) END AS activity
              FROM task_groups g JOIN tasks t ON t.group_id=g.id
-             LEFT JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
+             LEFT JOIN live_turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
              WHERE g.parent_thread=?1 AND {HAS_WORKING_ASSIGNMENT}
                AND NOT EXISTS (SELECT 1 FROM promotions p WHERE p.child_thread=t.child_thread)
                AND (t.ended_at IS NOT NULL OR t.stop_scope IS NULL)

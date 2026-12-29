@@ -138,6 +138,7 @@ impl Store {
     }
 
     pub(crate) fn record_notice(&self, notice: &NewNotice<'_>, now: i64) -> Result<NoteRecord, String> {
+        self.save_text(Some(notice.thread))?;
         let failed = |e| format!("could not record what the parent was told: {e}");
         self.all_or_none("record what the parent was told", || {
             for (task, child_turn) in notice.tasks {
@@ -155,8 +156,8 @@ impl Store {
                 .query_row(
                     "INSERT INTO notes (id,thread_id,turn_number,raw_json,plain_text,seq,activity_seq,at)
                      SELECT ?1,?2,?3,?4,?5,(SELECT COALESCE(MAX(seq),0)+1 FROM notes WHERE thread_id=?2),?6,
-                            length(CAST(answer AS BLOB))
-                     FROM turns WHERE thread_id=?2 AND turn_number=?3 RETURNING at",
+                            reply_bytes
+                     FROM live_turns WHERE thread_id=?2 AND turn_number=?3 RETURNING at",
                     params![
                         id,
                         notice.thread,

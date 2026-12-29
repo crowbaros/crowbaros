@@ -680,6 +680,29 @@ fn an_effort_check_failure_waits_for_a_retry_and_then_clears() {
 }
 
 #[test]
+fn inline_commands_follow_the_caret_without_cancelling_a_pending_folder_check() {
+    let mut ctrl = project_controller();
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    let scope = ctrl.state().catalog_scope();
+    let message = "Mention /delete here";
+    ctrl.handle_intent(AgentIntent::DraftChanged(message.into()));
+    no_start(&ctrl.handle_intent(AgentIntent::Enter));
+    assert!(ctrl.render_snapshot().checking_start);
+    no_start(&ctrl.handle_intent(AgentIntent::DraftAt {
+        text: message.into(),
+        caret: Some("Mention /delete".len()),
+    }));
+    assert!(ctrl.menu().is_some());
+    assert!(ctrl.render_snapshot().checking_start);
+    let sent = ctrl.handle_event(catalog(scope, AgentEvent::Offer(sample_offer())));
+    assert!(has_command(
+        &sent,
+        |cmd| matches!(cmd, AgentCommand::Send { text, .. } if text == message)
+    ));
+    assert!(!ctrl.confirm_delete());
+}
+
+#[test]
 fn changed_harness_settings_cancel_a_check_and_let_the_same_draft_retry() {
     let mut ctrl = project_controller();
     act(&mut ctrl, ThreadAction::NewInProject("one".into()));
@@ -1974,6 +1997,7 @@ fn a_kept_auto_pick_uses_the_new_harness_mode_even_with_full_access_saved() {
                 status: StatusInfo {
                     harnesses: vec!["Coding".into(), "Writing".into()],
                     harness_ids: vec!["coding".into(), "writing".into()],
+                    pending_sign_in: Vec::new(),
                     default_mode: Some("full-access".into()),
                     new_thread: NewThreadStart {
                         instance: Some("writing".into()),
@@ -2030,6 +2054,7 @@ fn an_offer_before_the_instance_snapshot_cannot_send_with_the_wrong_default() {
     ctrl.handle_event(AgentEvent::Status(StatusInfo {
         harnesses: vec!["Work".into(), "Personal".into()],
         harness_ids: vec!["work".into(), "personal".into()],
+        pending_sign_in: Vec::new(),
         default_mode: Some("full-access".into()),
         new_thread: settings.clone(),
         ..status(true, true)
@@ -2090,6 +2115,7 @@ fn the_project_ceiling_waits_for_the_harness_even_when_the_offer_arrives_first()
         ctrl.handle_event(AgentEvent::Status(StatusInfo {
             harnesses: vec!["Work".into()],
             harness_ids: vec!["work".into()],
+            pending_sign_in: Vec::new(),
             default_mode: Some("full-access".into()),
             new_thread: settings.clone(),
             ..status(true, true)
@@ -2181,6 +2207,7 @@ fn an_early_offer_never_uses_codex_home_access_in_place_of_the_project_file() {
         let updated = ctrl.handle_event(AgentEvent::Status(StatusInfo {
             harnesses: vec!["Work".into()],
             harness_ids: vec!["work".into()],
+            pending_sign_in: Vec::new(),
             default_mode: Some(home.into()),
             new_thread: settings.clone(),
             ..status(true, true)

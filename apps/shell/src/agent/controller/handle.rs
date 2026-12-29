@@ -45,7 +45,7 @@ impl AgentController {
             *returning = None;
         }
         self.asks.drawer_reset(&mut self.composer.drafts);
-        self.composer.current_draft.clear();
+        self.composer.replace_draft("");
         self.in_hand.clear_results();
         self.in_hand.cancel_delete();
         self.in_hand.child.promotion = None;
@@ -170,6 +170,7 @@ impl AgentController {
                 | AgentEvent::Resumed(_)
                 | AgentEvent::Recovered(_)
         );
+        self.clear_ended_secrets(&event);
         let archived_open = match &event {
             AgentEvent::Threads { threads, .. } | AgentEvent::ThreadChanges { threads, .. } => self
                 .state
@@ -366,10 +367,85 @@ impl AgentController {
         self.mark_visible_thread_seen(&mut effects);
         self.cancel_closed_inspection(inspection, &mut effects);
         self.tend_folders(&mut effects);
+        self.cancel_secret_send(&mut effects);
         self.composer
             .save_changes(&self.state, &self.in_hand, &self.project.linked.drafts, &mut effects);
         effects.append(&mut guidance);
         effects
+    }
+
+    pub(crate) fn check_secrets(
+        &self,
+        values: &std::collections::BTreeMap<String, crowbar_protocol::lever::SecretValue>,
+    ) -> Result<(), &'static str> {
+        if !self.composer_visible() || !self.accepts_files() || self.state.takes_text_only() {
+            return Err("Open a message that accepts attachments.");
+        }
+        let key = self.current_draft_key();
+        self.composer.secrets.check(&key, self.current_draft(), values)?;
+        if self
+            .composer
+            .attachment_text(&key)
+            .any(|text| values.values().any(|value| text.contains(value.as_str())))
+        {
+            return Err("Keep the secret out of quotes, comments, file names and paths.");
+        }
+        Ok(())
+    }
+
+    fn clear_ended_secrets(&mut self, event: &AgentEvent) {
+        match event {
+            AgentEvent::Stopped { thread, .. } if self.in_hand.stopping.contains(thread) => {}
+            AgentEvent::Stopped { thread, .. } | AgentEvent::Lifecycle { thread, .. } => {
+                self.composer.clear_secret_values(Some(thread));
+            }
+            AgentEvent::Threads { threads, .. } | AgentEvent::ThreadChanges { threads, .. } => {
+                for row in threads.iter().filter(|row| row.archived) {
+                    self.composer.clear_secret_values(Some(&row.thread));
+                }
+                if let AgentEvent::ThreadChanges { removed, .. } = event {
+                    for id in removed {
+                        self.composer.take_secret_labels(id);
+                    }
+                }
+            }
+            AgentEvent::Projects(..) | AgentEvent::ProjectArchived { .. } => {
+                let archived = |project: &str| match event {
+                    AgentEvent::Projects(hidden, ..) => hidden.iter().any(|p| p.id == project && p.archive.is_some()),
+                    AgentEvent::ProjectArchived { project: id, .. } => id == project,
+                    _ => false,
+                };
+                let owners: Vec<_> = self
+                    .composer
+                    .unsent_threads
+                    .iter()
+                    .filter(|draft| draft.project.as_ref().is_some_and(|p| archived(&p.id)))
+                    .map(|draft| draft.id.clone())
+                    .chain(
+                        self.state
+                            .threads()
+                            .iter()
+                            .filter(|t| t.project.as_deref().is_some_and(archived))
+                            .map(|t| t.thread.clone()),
+                    )
+                    .collect();
+                for id in owners {
+                    self.composer.clear_secret_values(Some(&id));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn cancel_secret_send(&mut self, effects: &mut Vec<AgentEffect>) {
+        if self.composer.waiting_for_cleared_secret() {
+            self.composer.waiting_for_save = None;
+            self.cancel_before_send(
+                self.composer.pending_thread().map(str::to_owned),
+                "A secret was removed. Check the message before sending again.",
+                effects,
+            );
+        }
     }
 
     fn cancel_closed_inspection(&self, inspection: Option<String>, effects: &mut Vec<AgentEffect>) {
@@ -787,7 +863,23 @@ impl AgentController {
             return Vec::new();
         }
         let mut resume_start = None;
+        let mut resume_send = None;
         match &event {
+            AgentEvent::Commands {
+                thread,
+                instance,
+                known,
+                ..
+            } => {
+                resume_send =
+                    self.fetches
+                        .commands_arrived(&self.state, thread.as_deref(), instance.as_deref(), *known);
+            }
+            AgentEvent::CommandFallback { thread, instance, .. } => {
+                resume_send = self
+                    .fetches
+                    .commands_arrived(&self.state, Some(thread), instance.as_deref(), true);
+            }
             AgentEvent::Catalog { scope, .. } if *scope != self.state.catalog_scope() || !self.state.connected() => {
                 return Vec::new();
             }
@@ -800,7 +892,10 @@ impl AgentController {
                     resume_start = self.fetches.resume_start(scope);
                 }
             }
-            AgentEvent::Disconnected | AgentEvent::Error { .. } => self.fetches.cancel_start(),
+            AgentEvent::Disconnected | AgentEvent::Error { .. } => {
+                self.fetches.cancel_start();
+                self.fetches.commands_failed();
+            }
             _ => {}
         }
         self.composer.keep_removed_quotes_in_front(&self.state);
@@ -1041,6 +1136,8 @@ impl AgentController {
                 && (self.composer.pending_key() == Some(key) || self.state.unanswered_send(key).is_some()));
         let is_disconnected = matches!(event, AgentEvent::Disconnected);
         let connected = matches!(event, AgentEvent::Connected { .. });
+        let pending_on_connect =
+            matches!(&event, AgentEvent::Connected { status, .. } if !status.pending_sign_in.is_empty());
         if let AgentEvent::Connected {
             resumed,
             preserved_thread,
@@ -1256,6 +1353,12 @@ impl AgentController {
                 "The available choices changed. Check them and send again.".into(),
                 &mut effects,
             );
+        } else if resume_send.as_deref() == Some(self.current_draft())
+            && self.composer_visible()
+            && !self.project_form_open()
+            && self.asks.pending_question.is_none()
+        {
+            self.send(&mut effects);
         } else if let Some(check) = resume_start
             && self.drawer_up
             && self.state.destination_chosen()
@@ -1279,7 +1382,7 @@ impl AgentController {
             self.in_hand.child.check(&self.state, &mut effects);
         }
         let needs_status_refresh = changed && (turn_ended || (is_sent && !self.state.harness_started()));
-        if needs_status_refresh && self.state.configured() {
+        if (pending_on_connect || needs_status_refresh) && self.state.configured() {
             effects.push(AgentEffect::SendLeverCommand(AgentCommand::RefreshStatus));
         }
 
@@ -1368,7 +1471,7 @@ impl AgentController {
             self.shares.sent(&self.state, &new_key, from.is_none(), &mut effects);
             if let Some(next) = self.acknowledge_message(from.as_deref(), &new_key, self.drawer_up) {
                 self.slash_menu.forget_dismissal_unless_for(&next);
-                self.composer.current_draft.clone_from(&next);
+                self.composer.replace_draft(&next);
                 effects.push(AgentEffect::SetComposerText(next));
             }
             if let Some(project) = self.in_hand.conversation_for(&new_key) {
@@ -1542,6 +1645,20 @@ impl AgentController {
 
     /// Handles an intent from the person or shell.
     pub(crate) fn handle_intent(&mut self, intent: AgentIntent) -> Vec<AgentEffect> {
+        if let AgentIntent::DraftAt { text, caret } = &intent
+            && text == &self.composer.current_draft
+        {
+            let mut effects = Vec::new();
+            if self.composer.caret != *caret {
+                self.composer.caret = *caret;
+                self.slash_menu.moved_caret();
+                if self.slash_menu.last_menu_kind.is_some() || self.menu().is_some() {
+                    self.reconcile_ui(&mut effects);
+                }
+                effects.push(AgentEffect::NotifyDrawer);
+            }
+            return effects;
+        }
         if self.state.stopping(self.stopping_threads())
             && matches!(
                 intent,
@@ -1572,6 +1689,7 @@ impl AgentController {
             self.keep_selection();
         }
         self.tend_folders(&mut effects);
+        self.cancel_secret_send(&mut effects);
         self.composer
             .save_changes(&self.state, &self.in_hand, &self.project.linked.drafts, &mut effects);
         effects
@@ -1587,10 +1705,62 @@ impl AgentController {
         }
     }
 
+    fn edit_draft(&mut self, caret: Option<usize>, mut text: String, effects: &mut Vec<AgentEffect>) {
+        let accepted = self.filter_draft_text(&mut text, effects);
+        let caret = if accepted { caret } else { Some(text.len()) };
+        let text_changed = text != self.composer.current_draft;
+        if self.composer.caret != caret || text_changed {
+            self.slash_menu.input_changed();
+            self.composer.caret = caret;
+        }
+        if !text_changed {
+            self.reconcile_ui(effects);
+            effects.push(AgentEffect::NotifyDrawer);
+            return;
+        }
+        effects.push(AgentEffect::ScrollToBottomIfNearBottom);
+        if accepted && !self.inserting_text() {
+            self.clear_input_notice();
+        }
+        if let Some(pq) = &mut self.asks.pending_question {
+            let active_qid = self
+                .state
+                .turns()
+                .iter()
+                .find(|t| t.turn == pq.link.turn)
+                .and_then(|t| t.requests.iter().find(|r| r.id == pq.link.request))
+                .and_then(|r| r.questions.get(pq.question_index))
+                .map(|q| q.id.clone());
+            self.composer.current_draft.clone_from(&text);
+            if let Some(qid) = active_qid {
+                let answer = pq.drafts.entry(qid).or_default();
+                if text.trim().is_empty() {
+                    answer.ignored = Default::default();
+                }
+                answer.custom = text;
+            }
+            effects.push(AgentEffect::SyncAgentView);
+            effects.push(AgentEffect::NotifyDrawer);
+            return;
+        }
+        self.composer.current_draft.clone_from(&text);
+        self.slash_menu.forget_dismissal_unless_for(&text);
+        if !self.state.list_view() {
+            if self.composer.said_of.as_deref() != Some(text.as_str()) {
+                self.composer.said_of = None;
+                self.state.clear_error();
+            }
+            self.composer.sync_current_text(&self.state, &text);
+        }
+        self.reconcile_ui(effects);
+        effects.push(AgentEffect::NotifyDrawer);
+    }
+
     fn update_intent(&mut self, intent: AgentIntent) -> Vec<AgentEffect> {
         if matches!(
             intent,
             AgentIntent::DraftChanged(_)
+                | AgentIntent::DraftAt { .. }
                 | AgentIntent::BrowseCommands
                 | AgentIntent::Enter
                 | AgentIntent::PickerOpened
@@ -1621,6 +1791,7 @@ impl AgentController {
                 | AgentIntent::RootState { .. }
                 | AgentIntent::SharesState { stopped: false, .. }
                 | AgentIntent::ShareTakeHighlight(_)
+                | AgentIntent::HoverMenuRow(_)
         ) {
             self.fetches.cancel_start();
             self.in_hand.opening_request = None;
@@ -1671,7 +1842,7 @@ impl AgentController {
                     .get(&self.composer.active_key(&self.state))
                     .cloned()
                     .unwrap_or_default();
-                self.composer.current_draft.clone_from(&draft);
+                self.composer.replace_draft(&draft);
                 if !draft.is_empty() {
                     effects.push(AgentEffect::SetComposerText(draft));
                 }
@@ -1739,45 +1910,8 @@ impl AgentController {
                     effects.push(AgentEffect::NotifyDrawer);
                 }
             }
-            AgentIntent::DraftChanged(text) => {
-                effects.push(AgentEffect::ScrollToBottomIfNearBottom);
-                let text_changed = text != self.composer.current_draft;
-                if text_changed && !self.inserting_text() {
-                    self.clear_input_notice();
-                }
-                if let Some(pq) = &mut self.asks.pending_question {
-                    let active_qid = self
-                        .state
-                        .turns()
-                        .iter()
-                        .find(|t| t.turn == pq.link.turn)
-                        .and_then(|t| t.requests.iter().find(|r| r.id == pq.link.request))
-                        .and_then(|r| r.questions.get(pq.question_index))
-                        .map(|q| q.id.clone());
-                    self.composer.current_draft.clone_from(&text);
-                    if let Some(qid) = active_qid {
-                        let answer = pq.drafts.entry(qid).or_default();
-                        if text.trim().is_empty() {
-                            answer.ignored = Default::default();
-                        }
-                        answer.custom = text;
-                    }
-                    effects.push(AgentEffect::SyncAgentView);
-                    effects.push(AgentEffect::NotifyDrawer);
-                    return effects;
-                }
-                self.composer.current_draft.clone_from(&text);
-                self.slash_menu.forget_dismissal_unless_for(&text);
-                if !self.state.list_view() {
-                    if text_changed && self.composer.said_of.as_deref() != Some(text.as_str()) {
-                        self.composer.said_of = None;
-                        self.state.clear_error();
-                    }
-                    self.composer.sync_current_text(&self.state, &text);
-                }
-                self.reconcile_ui(&mut effects);
-                effects.push(AgentEffect::NotifyDrawer);
-            }
+            AgentIntent::DraftChanged(text) => self.edit_draft(Some(text.len()), text, &mut effects),
+            AgentIntent::DraftAt { text, caret } => self.edit_draft(caret, text, &mut effects),
             AgentIntent::Linked(action) => {
                 if let ProjectPanel::Inspect(id) = &self.project.panel
                     && (self.project.get(id).is_some() || matches!(action, super::LinkedAction::Back))
@@ -1808,25 +1942,26 @@ impl AgentController {
                 if let Some(menu) = self.menu() {
                     self.take(&menu, &mut effects);
                 }
-                if !effects.iter().any(|e| matches!(e, AgentEffect::Focus(_))) {
+                if !effects
+                    .iter()
+                    .any(|e| matches!(e, AgentEffect::Focus(_) | AgentEffect::OpenSecretForm))
+                {
                     effects.push(AgentEffect::Focus(FocusTarget::Composer));
                 }
             }
             AgentIntent::HoverMenuRow(at) => {
                 if self.slash_menu.highlight != at {
                     self.slash_menu.highlight = at;
-                    self.slash_menu.navigated = true;
+                    self.slash_menu.navigated = self.menu().is_some_and(|menu| menu.inline.is_none());
                     effects.push(AgentEffect::NotifyDrawer);
                 }
             }
             AgentIntent::StepMenu(by) => {
-                if let Some(menu) = self.menu() {
+                if let Some(menu) = self.menu().filter(super::Menu::takes_arrows) {
                     let rows = menu.items.len() as isize;
-                    if rows > 0 {
-                        self.slash_menu.highlight = (self.slash_menu.highlight as isize + by).rem_euclid(rows) as usize;
-                        self.slash_menu.navigated = true;
-                        effects.push(AgentEffect::NotifyDrawer);
-                    }
+                    self.slash_menu.highlight = (self.slash_menu.highlight as isize + by).rem_euclid(rows) as usize;
+                    self.slash_menu.navigated = true;
+                    effects.push(AgentEffect::NotifyDrawer);
                 }
             }
             AgentIntent::StepProvider(by) => {
@@ -1921,6 +2056,7 @@ impl AgentController {
             }
             // Re-send stop even on `StopAllFromCompositor` so it queues behind any in-flight share-worker resume.
             AgentIntent::StopAllFromMark | AgentIntent::StopAllFromCompositor => {
+                self.composer.clear_secret_values(None);
                 if self.composer.waiting_for_save.take().is_some() {
                     self.cancel_before_send(
                         self.composer.pending_thread().map(str::to_owned),
@@ -2191,6 +2327,13 @@ impl AgentController {
                     return effects;
                 }
             }
+            AgentIntent::UpdateQuote { ref comment, .. }
+            | AgentIntent::RemoveQuote {
+                comment: Some(ref comment),
+                ..
+            } if self.check_public_text(comment).is_err() => {
+                self.refuse("Keep the secret value out of the comment.".into(), &mut effects);
+            }
             AgentIntent::UpdateQuote { id, comment } => {
                 if self.composer.update_quote(&self.state, id, comment).is_some() {
                     effects.push(AgentEffect::SyncAgentView);
@@ -2265,6 +2408,28 @@ impl AgentController {
                     }
                 }
             }
+            AgentIntent::StageSecrets(values) => match self.check_secrets(&values) {
+                Ok(()) => {
+                    self.composer.stage_secrets(&self.state, values);
+                    self.state.clear_error();
+                    effects.extend([
+                        AgentEffect::SyncAgentView,
+                        AgentEffect::RefreshWindows,
+                        AgentEffect::NotifyDrawer,
+                    ]);
+                }
+                Err(message) => self.refuse(message.into(), &mut effects),
+            },
+            AgentIntent::RemoveStagedSecret(id) => {
+                if self.composer.remove_secret(&self.state, id) {
+                    self.state.clear_error();
+                    effects.extend([
+                        AgentEffect::SyncAgentView,
+                        AgentEffect::RefreshWindows,
+                        AgentEffect::NotifyDrawer,
+                    ]);
+                }
+            }
             AgentIntent::RemoveStagedImage(id) => {
                 if self.composer.remove_staged_image(&self.state, id) {
                     effects.push(AgentEffect::SyncAgentView);
@@ -2317,7 +2482,7 @@ impl AgentController {
                 }
             }
             AgentIntent::ModelPickerFreeModels { instance, enabled } => {
-                self.run(
+                self.pick(
                     crate::agent::slash::Run::SetFreeModels { instance, enabled },
                     &mut effects,
                 );
@@ -2360,7 +2525,7 @@ impl AgentController {
                 effects.push(AgentEffect::NotifyDrawer);
             }
             AgentIntent::Pick(run) => {
-                self.run_with(run, false, &mut effects);
+                self.pick(run, &mut effects);
                 effects.push(AgentEffect::SyncAgentView);
                 effects.push(AgentEffect::NotifyDrawer);
             }
@@ -2425,7 +2590,7 @@ impl AgentController {
             return false;
         }
         let target = target.unwrap_or_else(|| self.composer.new_draft_in_view());
-        let (_, key) = self.composer.add_quote_to_target(
+        let key = match self.composer.add_quote_to_target(
             &self.state,
             super::types::NewStagedQuote {
                 target,
@@ -2438,7 +2603,13 @@ impl AgentController {
                 images,
                 set_sticky: chosen,
             },
-        );
+        ) {
+            Ok(key) => key,
+            Err(message) => {
+                self.refuse(message.into(), effects);
+                return false;
+            }
+        };
         if !chosen {
             self.state.clear_error();
         }
@@ -2478,6 +2649,7 @@ impl AgentController {
             self.composer.quotes.remove(thread);
             self.composer.attached_images.remove(thread);
             self.composer.attached_documents.remove(thread);
+            self.composer.take_secret_labels(thread);
             self.composer.delegates.remove(thread);
             self.composer.goals.remove(thread);
         }

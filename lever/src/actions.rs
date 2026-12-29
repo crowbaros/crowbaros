@@ -62,17 +62,12 @@ pub(crate) struct ActionTool {
 impl ActionTool {
     /// Renders this OS action as an MCP `tools/list` entry.
     pub(crate) fn to_mcp_tool_json(&self) -> Value {
-        json!({
-            "name": self.tool_name,
-            "description": self.description,
-            "inputSchema": self.input_schema,
-            "annotations": {
-                "readOnlyHint": !self.mutates,
-                "destructiveHint": self.mutates,
-                "idempotentHint": !self.mutates,
-                "openWorldHint": false
-            }
-        })
+        crowbar_protocol::lever::action_tool_definition(
+            &self.tool_name,
+            &self.description,
+            &self.input_schema,
+            self.mutates,
+        )
     }
 }
 
@@ -122,15 +117,7 @@ pub(crate) fn parse_description(bytes: &[u8]) -> Result<Vec<ActionTool>, String>
         if raw.person_only.contains(&command) {
             continue;
         }
-        let summary = [action.summary.trim(), action.description.trim()]
-            .into_iter()
-            .find(|s| !s.is_empty())
-            .unwrap_or(&command);
-        let description = match (action.needs_root, action.mutates) {
-            (true, true) => format!("{summary} Runs as root and may require the person's yes."),
-            (true, false) => format!("{summary} Reads as root."),
-            (false, _) => summary.to_owned(),
-        };
+        let description = action.tool_description();
         tools.push(ActionTool {
             tool_name,
             thing: action.thing,

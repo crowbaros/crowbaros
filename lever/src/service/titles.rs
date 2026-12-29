@@ -445,6 +445,9 @@ impl Service {
     /// The person names a thread. Their title stands until they ask for another.
     pub(super) fn handle_rename(&mut self, thread: &str, raw: &str, log: &mut Log) -> RequestOutcome {
         let title = one_line(raw);
+        if self.secret_files().private_on_this_machine(&title) {
+            return error_outcome(ErrorCode::Refused, "Keep private values and files out of the title.");
+        }
         if title.is_empty() {
             return error_outcome(ErrorCode::InvalidRequest, "A thread's title cannot be empty.");
         }
@@ -951,6 +954,9 @@ impl Service {
     }
 
     fn title_written(&mut self, ask: &TitleAsk, answer: &str, log: &mut Log) -> Vec<Broadcast> {
+        if self.secret_files().private_on_this_machine(answer) {
+            return self.title_failed(ask, "The title contained private information.", log);
+        }
         let Some(title) = title_from_answer(answer) else {
             return self.title_failed(ask, "The Model wrote no title.", log);
         };
@@ -989,6 +995,11 @@ impl Service {
     /// and the log says why. Where the person asked for the title, whoever
     /// watches the thread list is told why none was written.
     fn title_failed(&mut self, ask: &TitleAsk, why: &str, log: &mut Log) -> Vec<Broadcast> {
+        let why = if self.secret_files().private_on_this_machine(why) {
+            "The error contained private information."
+        } else {
+            why
+        };
         let _ = log.write(Event::Harness, &format!("no title for {}: {why}", ask.thread_id));
         let mut broadcasts = vec![titling_changed(&ask.thread_id, false)];
         if ask.asked {

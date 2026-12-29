@@ -806,6 +806,60 @@ is open, selecting it leaves the defaults alone.
 | --- | --- |
 | ![Chromium has focus and Viewer is checked in One Dark](docs/assets/viewer-choices.webp) | ![Media Player with its app and purpose in One Light](docs/assets/media-player.webp) |
 
+## MCP Servers
+
+Open **MCP Servers** or run `crowbaros-studio-settings --page mcp-servers`.
+Choose **Add server**, name the server and enter its command with any
+arguments or its HTTPS address. Quote arguments containing spaces. Lever
+runs the program directly. Use only commands and addresses you trust.
+
+**Add field** adds an environment variable for a command or a header
+for an HTTP server. Put a credential in **Private value**. The command,
+address and field names are visible. Lever keeps values in the desktop
+keyring. Leave a saved value blank to keep it. Changing the command or
+address requires entering the values again. If the keyring is locked,
+unlock the desktop and refresh with **F5**. The thread can still start
+without the server.
+
+Turn off a harness under **Where to share** to leave it out. Choose
+**Save server**. **Check** connects and counts the tools without calling
+one. It also refreshes the keyring status. The switch beside the name
+turns sharing on or off. **Edit** changes the setup and **Remove** asks
+before deleting the shared copy and its keyring entry. Running threads
+keep their setup until they next start. Delegates limited to reading
+never get shared servers.
+
+The harness can also start a server with the same name. Both can run.
+Use the [name shown for permission rules](../../lever/README.md#shared-mcp-servers)
+to refer to the shared copy. Tab and Shift+Tab move among the controls.
+Press Space to change a switch, Enter to activate a button or save from
+a field, and Escape to cancel.
+
+### Import from a harness
+
+Choose **Import** to read the [harness settings](../../lever/README.md#import-from-a-harness)
+and preview their servers. Look for a program, package or address to tell
+servers apart. Lever hides private values and some command and address
+details. Check the full original before sharing it. The preview lists
+identical entries once and explains which ones Lever cannot copy.
+Nothing is selected at first.
+
+If comparing a saved server requires unlocking the keyring, you can still
+choose other entries. Unlock and open **Import** again to compare that
+server. For names containing spaces or dots, Lever suggests a shared
+name with hyphens. You can edit it before saving.
+
+Use Tab and Space to choose the servers to copy. If two different
+setups have the same name, choose one or edit **Shared name** for each
+copy. Choose **Import selected** to save them, or Escape to cancel.
+Check a server before using it. If the source changes or ten minutes
+pass, open **Import** again.
+
+The original can still start with its harness and use memory. To stop
+it, open the MCP settings in the harness named beside the server and
+disable or remove that entry. **Remove** in Studio Settings removes
+only the shared copy.
+
 ## About
 
 Open **About** to see the computer name, operating system, kernel,

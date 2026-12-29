@@ -1029,6 +1029,7 @@ fn initialize_error_and_version_floor_clear_pending_state_without_retry() {
             thread_id: is_thread.then(|| "t-init".into()),
             cgroup_dir: None,
             mcp_server: None,
+            shared_mcp_servers: Vec::new(),
             wayland_display: None,
             free_hosted_models: false,
             background_compaction: None,
@@ -1203,6 +1204,7 @@ fn stream_events_require_active_turn_and_dedup_multiple_assistant_text_blocks() 
             thread_id: Some("t-stream".into()),
             cgroup_dir: None,
             mcp_server: None,
+            shared_mcp_servers: Vec::new(),
             wayland_display: None,
             free_hosted_models: false,
             background_compaction: None,
@@ -1291,6 +1293,7 @@ fn can_use_tool_omits_and_rejects_always_without_usable_rules_and_edit_invalidat
             thread_id: Some("t-perm".into()),
             cgroup_dir: None,
             mcp_server: None,
+            shared_mcp_servers: Vec::new(),
             wayland_display: None,
             free_hosted_models: false,
             background_compaction: None,
@@ -1470,6 +1473,7 @@ fn can_steer_requires_active_turn_without_deferred_finish_or_stop() {
             thread_id: Some("t-steer".into()),
             cgroup_dir: None,
             mcp_server: None,
+            shared_mcp_servers: Vec::new(),
             wayland_display: None,
             free_hosted_models: false,
             background_compaction: None,
@@ -1538,6 +1542,7 @@ fn cancel_async_message_distinguishes_confirmed_cancel_stop_and_unconfirmed() {
                 thread_id: Some("t-cancel".into()),
                 cgroup_dir: None,
                 mcp_server: None,
+                shared_mcp_servers: Vec::new(),
                 wayland_display: None,
                 free_hosted_models: false,
                 background_compaction: None,
@@ -1649,6 +1654,7 @@ fn empty_second_text_block_does_not_duplicate_first_streamed_block() {
             thread_id: Some("t-blk".into()),
             cgroup_dir: None,
             mcp_server: None,
+            shared_mcp_servers: Vec::new(),
             wayland_display: None,
             free_hosted_models: false,
             background_compaction: None,
@@ -1719,6 +1725,7 @@ fn a_program_that_cannot_be_executed_fails_the_turn_as_missing() {
         thread_id: Some("t-gone".into()),
         cgroup_dir: None,
         mcp_server: None,
+        shared_mcp_servers: Vec::new(),
         wayland_display: None,
         free_hosted_models: false,
         background_compaction: None,
@@ -2010,10 +2017,16 @@ fn private_call_evidence_expires_even_when_the_tool_result_never_arrives() {
             "message":{"role":"assistant","content":[{"type":"tool_use","id":"first","name":"mcp__crowbar__request_secret","input":input}]}}),
         &mut events,
     );
-    assert_eq!(h.request_call_session("parent", Some("first"), &input), Some("session"));
+    assert_eq!(
+        h.request_call_session("parent", Some("first"), "request_secret", &input),
+        Some("session")
+    );
     h.handle_message(json!({"type":"result","subtype":"error","is_error":true}), &mut events);
     h.send_prompt("parent", 2, "session", None, Default::default(), "Try again");
-    assert_eq!(h.request_call_session("parent", Some("first"), &input), None);
+    assert_eq!(
+        h.request_call_session("parent", Some("first"), "request_secret", &input),
+        None
+    );
 }
 
 #[test]
@@ -2986,9 +2999,15 @@ fn a_refused_tool_in_a_turn_claude_code_began_leaves_the_evidence_of_another_cal
         json!({"type":"control_request","request_id":"h","request":{
             "subtype":"hook_callback","callback_id":"lever-delegation","tool_use_id":"other","input":{}}}),
     );
-    assert_eq!(harness.request_call_session("t", Some("secret"), &input), Some("s"));
+    assert_eq!(
+        harness.request_call_session("t", Some("secret"), "request_secret", &input),
+        Some("s")
+    );
     heard(&mut harness, json!({"type":"result","subtype":"success"}));
-    assert_eq!(harness.request_call_session("t", Some("secret"), &input), None);
+    assert_eq!(
+        harness.request_call_session("t", Some("secret"), "request_secret", &input),
+        None
+    );
 }
 
 #[test]
@@ -3001,20 +3020,31 @@ fn background_work_holds_the_harness_until_the_last_of_it_ends() {
     };
     let mut harness = ClaudeHarness::spawn_with_options(&claude_thread_config(), options).unwrap();
     harness.thread_to_session.insert("t".into(), "s".into());
-    assert!(!harness.had_background_work());
+    assert!(harness.background_work_changed_at().is_none());
     for (tasks, holds) in [
         (json!([{"task_id":"a"},{"task_id":"b"}]), true),
         (json!([{"task_id":"b"}]), true),
         (json!([{"task_id":"watch","ambient":true}]), false),
         (json!([{"task_id":"c"}]), true),
         (json!([]), false),
+        (json!([]), false),
     ] {
+        let previous = harness.background_work_changed_at();
+        let changed = harness.has_background_work() != holds;
+        let before = std::time::Instant::now();
         harness.handle_message(
             json!({"type":"system","subtype":"background_tasks_changed","tasks":tasks}),
             &mut Vec::new(),
         );
         assert_eq!(harness.has_background_work(), holds, "{tasks}");
-        assert!(harness.had_background_work(), "{tasks}");
+        if changed {
+            assert!(
+                harness.background_work_changed_at().is_some_and(|at| at >= before),
+                "{tasks}"
+            );
+        } else {
+            assert_eq!(harness.background_work_changed_at(), previous, "{tasks}");
+        }
     }
 }
 

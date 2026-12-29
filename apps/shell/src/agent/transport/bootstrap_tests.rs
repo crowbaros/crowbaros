@@ -57,7 +57,8 @@ type Step = (&'static str, Vec<Vec<u8>>);
 
 fn serve_requests(mut peer: UnixStream, script: Vec<Step>, closes: bool) -> Vec<String> {
     let mut ops = Vec::new();
-    for (op, frames) in script {
+    let steps = script.len();
+    for (i, (op, frames)) in script.into_iter().enumerate() {
         let Ok(request) = crowbar_ipc::frames::read_frame::<serde_json::Value>(&mut peer, MAX_FRAME) else {
             return ops;
         };
@@ -65,6 +66,9 @@ fn serve_requests(mut peer: UnixStream, script: Vec<Step>, closes: bool) -> Vec<
             assert_eq!(request, serde_json::from_str::<serde_json::Value>(op).unwrap());
         } else {
             assert_eq!(request["op"], op);
+        }
+        if closes && i + 1 == steps && !frames.is_empty() {
+            peer.shutdown(std::net::Shutdown::Read).unwrap();
         }
         if frames.iter().any(|frame| peer.write_all(frame).is_err()) {
             break;
@@ -240,6 +244,16 @@ fn the_thread_restored_by_back_reopens_in_its_current_project_or_keeps_the_draft
 }
 
 #[test]
+fn a_pending_sign_in_needs_a_connection_that_can_watch_for_the_answer() {
+    const PENDING: &str = r#"{"reply":"status","version":"0.1.0","models_chosen":true,"harnesses":[{"id":"work","kind":"codex","name":"Work","state":"checking-sign-in"}]}"#;
+    let script: &[(&str, &[&str])] = &[("status", &[PENDING])];
+    let connected = bootstrap(FIRST, script);
+    assert!(connected.ends_with("then watch"), "{connected}");
+    let failed = bootstrap(Asked { closes: true, ..FIRST }, script);
+    assert!(failed.starts_with("fatal: "), "{failed}");
+}
+
+#[test]
 fn every_outcome_of_the_first_status_is_as_it_was() {
     let outcomes = [
         bootstrap(FIRST, &[("status", &[STATUS])]),
@@ -406,7 +420,7 @@ const EXPECTED_OF_RESUME: [&str; 21] = [
     "fatal: Unexpected resume reply from Lever: None",
     "fatal: Unexpected resume reply from Lever: None",
     "fatal: Unexpected resume reply from Lever: None",
-    "fatal: Unexpected resume reply from Lever: Some(Status(StatusInfo { lever_version: \"0.1.0\", harness_started: false, harnesses: [\"OpenCode\"], harness_ids: [\"h1\"], free_hosted_models: false, models_chosen: true, default_mode: None, new_thread: NewThreadStart { remembered_modes: {}, instance: None, model: None, effort: None, mode: None, switches: {} }, last_pick: LastPick { instance: None, model: None, effort: None }, settings_error: None }))",
+    "fatal: Unexpected resume reply from Lever: Some(Status(StatusInfo { lever_version: \"0.1.0\", harness_started: false, harnesses: [\"OpenCode\"], harness_ids: [\"h1\"], pending_sign_in: [], free_hosted_models: false, models_chosen: true, default_mode: None, new_thread: NewThreadStart { remembered_modes: {}, instance: None, model: None, effort: None, mode: None, switches: {} }, last_pick: LastPick { instance: None, model: None, effort: None }, settings_error: None }))",
     "connected to 0.1.0 resumed=None preserved=None error=None then watch",
     "connected to 0.1.0 resumed=None preserved=Some(\"t-1\") error=Some(\"Could not load the previous thread right now. Try again in a moment.\") then watch",
     "connected to 0.1.0 resumed=None preserved=Some(\"t-1\") error=Some(\"No.\") then watch",

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 pub(super) fn choice() -> Value {
     json!({
         "type": "string", "minLength": 1, "maxLength": 320,
-        "description": "A background filename of the applied theme, an ID from wallpaper list, @solid or @gradient. Paths are refused."
+        "description": "Applied theme filename, wallpaper list ID, @solid or @gradient. No paths."
     })
 }
 
@@ -22,7 +22,7 @@ pub(super) fn target() -> Value {
 pub(super) fn lock_choice() -> Value {
     json!({
         "type": "string", "minLength": 1, "maxLength": 320,
-        "description": "The lock screen's own wallpaper: what wallpaper set takes, or @desktop to follow the desktop."
+        "description": "A wallpaper set choice or @desktop to follow the desktop."
     })
 }
 
@@ -30,16 +30,16 @@ pub(super) fn lock_adjustments() -> Value {
     json!({
         "type": "object", "additionalProperties": false, "minProperties": 1,
         "properties": { "fit": fit(), "dim": dim(), "tint": tint() },
-        "description": "How the lock screen shows its own wallpaper. One that follows the desktop first gets a copy of the desktop's."
+        "description": "Adjusting a lock screen that follows the desktop first copies its wallpaper."
     })
 }
 
 fn fit() -> Value {
-    json!({ "type": "string", "enum": Fit::ALL, "description": "Fill covers the display and crops the rest. Fit shows the whole picture on the theme's canvas. Center shows it at its own size." })
+    json!({ "type": "string", "enum": Fit::ALL, "description": "Fill crops to cover. Fit shows the whole image on the theme canvas. Center keeps its size." })
 }
 
 fn dim() -> Value {
-    json!({ "type": "integer", "minimum": 0, "maximum": Dim::MOST, "description": "How much the wallpaper is darkened, in percent." })
+    json!({ "type": "integer", "minimum": 0, "maximum": Dim::MOST, "description": "Darken by this percentage." })
 }
 
 fn tint() -> Value {

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 use crowbar_protocol::lever::{
     CompactionState, GeneratedImageLaunchStatus, RetryOffer, TOOL_CAPTURE, TOOL_CAPTURE_DISPLAY, TOOL_CAPTURE_WINDOW,
-    TOOL_DESKTOP_CONTEXT, TOOL_READ_CLIPBOARD, TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_TREE,
-    TOOL_START_RECORDING, TOOL_STOP_RECORDING, TOOL_ZOOM, TaskSummary, TurnFailure, VideoWire, ViewedImageWire,
-    names_tool,
+    TOOL_DESKTOP_CONTEXT, TOOL_LIST_THREADS, TOOL_READ_CLIPBOARD, TOOL_READ_SELECTION, TOOL_READ_TERMINAL,
+    TOOL_READ_TREE, TOOL_START_RECORDING, TOOL_STOP_RECORDING, TOOL_ZOOM, TaskSummary, TurnFailure, VideoWire,
+    ViewedImageWire, names_tool,
 };
 use serde::Serialize;
 use std::fmt::Write as _;
@@ -146,6 +146,7 @@ impl Act {
             "delete" => "Delete",
             "move" => "Move",
             "search" => "Search",
+            TOOL_LIST_THREADS => "List threads",
             "command" | "execute" | "shell" | "bash" => "Command",
             "think" => "Think",
             "fetch" => "Fetch",
@@ -1414,6 +1415,7 @@ pub(crate) enum TimelineItem<'a> {
     Recording(&'a str, crowbar_protocol::lever::ThreadRecording),
     InspectViewer(&'a str, crowbar_protocol::viewer::Presentation),
     GeneratedImage(&'a GeneratedImageCard),
+    ThreadSearch(&'a str, &'a str, &'a str),
     Compaction(&'a Compaction),
     Thought(&'a Thought),
     WorkBurst {
@@ -1503,6 +1505,12 @@ fn place_act<'a>(act: &'a Act, pending: &mut Vec<WorkEntry<'a>>, items: &mut Vec
     } else if let Some(card) = &act.generated_image {
         flush_work_entries(pending, items);
         items.push(TimelineItem::GeneratedImage(card));
+    } else if act.kind == TOOL_LIST_THREADS
+        && act.state == ActState::Done
+        && let Some(detail) = act.detail.as_deref().filter(|text| !text.trim().is_empty())
+    {
+        flush_work_entries(pending, items);
+        items.push(TimelineItem::ThreadSearch(&act.id, &act.title, detail));
     } else {
         pending.push(WorkEntry::Act(act));
     }

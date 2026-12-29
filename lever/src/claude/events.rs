@@ -1402,14 +1402,13 @@ impl ClaudeHarness {
                     if is_new
                         && self.main_session_works()
                         && !self.stop_requested
-                        && matches!(
-                            crowbar_mcp_tool_name(name),
-                            Some(
-                                crate::mcp::TOOL_REQUEST_SECRET
-                                    | crate::mcp::TOOL_REQUEST_THREAD
-                                    | crate::mcp::TOOL_KEEP_NOTE
-                            )
-                        )
+                        && let Some(tool) = crowbar_mcp_tool_name(name)
+                        && (matches!(
+                            tool,
+                            crate::mcp::TOOL_REQUEST_SECRET
+                                | crate::mcp::TOOL_REQUEST_THREAD
+                                | crate::mcp::TOOL_KEEP_NOTE
+                        ) || crate::mcp::names_history_caller(tool, &input))
                         && let Some(session) = self.thread_to_session.get(&thread_id)
                         && child_task.as_ref().is_none_or(|task| {
                             self.task_to_thread
@@ -1418,7 +1417,7 @@ impl ClaudeHarness {
                         })
                     {
                         self.caller
-                            .observe_request(value, &call_id, session, child_task.as_deref(), &input);
+                            .observe_request(value, &call_id, session, child_task.as_deref(), tool, &input);
                     }
                     if let Some(ref task_id) = child_task {
                         events.push(HarnessEvent::SubagentAct {
@@ -1732,8 +1731,11 @@ impl ClaudeHarness {
             }
             "background_tasks_changed" => {
                 if let Some(tasks) = value["tasks"].as_array() {
-                    self.background_work = tasks.iter().any(|task| task["ambient"] != true);
-                    self.had_background_work |= self.background_work;
+                    let working = tasks.iter().any(|task| task["ambient"] != true);
+                    if self.background_work != working {
+                        self.background_work = working;
+                        self.background_work_changed_at = Some(std::time::Instant::now());
+                    }
                 }
             }
             "compact_boundary" if value["parent_tool_use_id"].is_null() => {
@@ -2388,7 +2390,7 @@ impl ClaudeHarness {
         self.step_work = background::StepWork::default();
         self.own_turn = OwnTurn::None;
         self.background_work = false;
-        self.had_background_work = false;
+        self.background_work_changed_at = None;
         self.schedule = schedule::Schedule::default();
         self.deferred_turn_finish = None;
         self.stop_requested = false;

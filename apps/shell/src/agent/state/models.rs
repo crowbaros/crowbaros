@@ -624,7 +624,17 @@ impl AgentState {
 
     /// The harness's commands for the drawer's thread.
     pub(crate) fn harness_commands(&self) -> &[CommandInfo] {
-        self.thread_commands.as_deref().unwrap_or(&self.commands)
+        self.thread_commands
+            .as_ref()
+            .map_or(&self.commands, |report| &report.commands)
+    }
+
+    pub(crate) fn commands_reported(&self) -> bool {
+        if self.thread.is_some() {
+            self.thread_commands.is_some()
+        } else {
+            !self.commands.is_empty()
+        }
     }
 
     pub(super) fn apply_draft_offer(&mut self, instance: &str, model: Option<&str>, switched: bool, keep_mode: bool) {

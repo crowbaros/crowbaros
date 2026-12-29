@@ -14,7 +14,7 @@
 //! otherwise move focus as usual. Typing a backtick wraps a selection or pairs
 //! inline code outside fenced blocks, and live Markdown styling composes with
 //! spelling waves and IME underlines while skipping drawer slash commands.
-//! While a list is open above the box (`list_open`), Up, Down, Tab, Shift+Tab,
+//! While a list is open above the box (`list_open`), Tab, Shift+Tab,
 //! and Escape pass through to whoever holds it, and Left and Right too while
 //! the list has a rail (`rail_open`).
 
@@ -205,8 +205,8 @@ impl Laid {
 pub(crate) struct Composer {
     suggestion: Option<String>,
     pub(crate) palette: crate::theme::Palette,
-    /// A list is open above the box, and takes Up, Down, Tab, and Escape.
     pub(crate) list_open: bool,
+    pub(crate) list_arrows: bool,
     /// The list has a rail beside it, which takes Left and Right.
     pub(crate) rail_open: bool,
     pub(crate) trap_tab: bool,
@@ -219,6 +219,7 @@ pub(crate) struct Composer {
     pastes: paste::Pastes,
     comment_session: Rc<()>,
     comment_paste_error: Option<PasteFailure>,
+    comment_guard: Option<CommentGuard>,
     whole_paste: bool,
     focus_handle: FocusHandle,
     state: TextBuffer,
@@ -235,12 +236,19 @@ pub(crate) struct Composer {
     writing: Writing,
 }
 
+struct CommentGuard {
+    model: WeakEntity<crate::model::Model>,
+    public: String,
+    notice: Option<&'static str>,
+}
+
 impl Composer {
     pub(crate) fn new(placeholder: impl Into<String>, max_len: usize, cx: &mut Context<Self>) -> Self {
         Self {
             suggestion: None,
             palette: crate::theme::Palette::default(),
             list_open: false,
+            list_arrows: false,
             rail_open: false,
             trap_tab: false,
             is_thread_input: false,
@@ -251,6 +259,7 @@ impl Composer {
             pastes: paste::Pastes::default(),
             comment_session: Rc::default(),
             comment_paste_error: None,
+            comment_guard: None,
             whole_paste: false,
             focus_handle: cx.focus_handle(),
             state: TextBuffer::new_multiline(placeholder, max_len),
@@ -296,14 +305,29 @@ impl Composer {
         );
     }
 
+    pub(crate) fn begin_quote_comment(
+        &mut self,
+        text: String,
+        model: &Entity<crate::model::Model>,
+        cx: &mut Context<Self>,
+    ) {
+        self.begin_comment(text, cx);
+        self.comment_guard = Some(CommentGuard {
+            model: model.downgrade(),
+            public: self.state.text().to_owned(),
+            notice: None,
+        });
+    }
+
     pub(crate) fn begin_comment(&mut self, text: String, cx: &mut Context<Self>) {
+        self.comment_guard = None;
         self.comment_session = Rc::default();
         self.writing = Writing::default();
         self.state.set_text(text);
         self.scroll_y = px(0.);
+        self.after_edit(cx);
         self.writing
             .enable(&self.state, |_| Some(Prose::Markdown), IgnoredWords::default(), cx);
-        self.after_edit(cx);
     }
 
     pub(crate) fn begin_note(&mut self, text: String, cx: &mut Context<Self>) {
@@ -345,17 +369,30 @@ impl Composer {
     pub(crate) fn take_comment(&mut self, cx: &mut Context<Self>) -> String {
         self.comment_session = Rc::default();
         self.comment_paste_error = None;
+        self.comment_guard = None;
         self.writing = Writing::default();
         cx.notify();
         self.state.take_text()
     }
 
     fn edited(&mut self, source: Input, cx: &mut Context<Self>) {
-        self.writing.changed(&self.state, source, cx);
         self.after_edit(cx);
+        self.writing.changed(&self.state, source, cx);
     }
 
     fn after_edit(&mut self, cx: &mut Context<Self>) {
+        if let Some(guard) = &mut self.comment_guard {
+            if let Some(model) = guard.model.upgrade()
+                && let Some(public) = model.read(cx).agent.undo_private_edit(&guard.public, self.state.text())
+            {
+                guard.public = public;
+                self.state.set_text(&guard.public);
+                guard.notice = Some("Keep the secret out of the comment.");
+            } else {
+                guard.notice = None;
+                self.state.text().clone_into(&mut guard.public);
+            }
+        }
         self.comment_paste_error = None;
         self.goal_x = None;
         self.manual_scroll = false;
@@ -368,7 +405,7 @@ impl Composer {
     }
 
     pub(crate) fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        if self.whole_paste {
+        if self.whole_paste || self.comment_guard.is_some() {
             let point = self.paste_point();
             self.comment_paste_error = None;
             if !self.paste_at(point, text, cx) {
@@ -384,7 +421,33 @@ impl Composer {
         self.pastes.begin(&self.state)
     }
 
+    pub(crate) fn preview_paste(&self, point: &PastePoint, text: &str) -> Option<paste::PastePreview> {
+        point.preview(&self.state, text)
+    }
+
+    pub(crate) fn paste_whole_at(&mut self, point: PastePoint, text: &str, cx: &mut Context<Self>) -> bool {
+        !point.exceeds_limit(&self.state, text) && self.paste_at(point, text, cx)
+    }
+
     pub(crate) fn paste_at(&mut self, point: PastePoint, text: &str, cx: &mut Context<Self>) -> bool {
+        if let Some(guard) = &mut self.comment_guard {
+            let Some(preview) = point.preview(&self.state, text) else {
+                return false;
+            };
+            if crate::agent::private_paste::contains_key(text)
+                || crate::agent::private_paste::contains_key(preview.text.as_str())
+                || preview.private_offer().is_some()
+            {
+                guard.notice = Some("This looks like a key. Paste it in the message to choose.");
+                return false;
+            }
+            if let Some(model) = guard.model.upgrade()
+                && model.read(cx).agent.check_public_text(preview.text.as_str()).is_err()
+            {
+                guard.notice = Some("Keep the secret out of the comment.");
+                return false;
+            }
+        }
         if self.whole_paste && point.exceeds_limit(&self.state, text) {
             self.comment_paste_error = Some(PasteFailure::TooLong);
             return false;
@@ -523,7 +586,7 @@ impl Composer {
     }
 
     fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
-        if self.list_open {
+        if self.list_arrows {
             return cx.propagate();
         }
         let to = self.vertical(false);
@@ -531,7 +594,7 @@ impl Composer {
     }
 
     fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
-        if self.list_open {
+        if self.list_arrows {
             return cx.propagate();
         }
         let to = self.vertical(true);
@@ -757,7 +820,10 @@ impl Composer {
         if self.pasting_comment() {
             Some("Pasting text…")
         } else {
-            self.comment_paste_error.map(|_| "Paste failed. Try again.")
+            self.comment_guard
+                .as_ref()
+                .and_then(|guard| guard.notice)
+                .or_else(|| self.comment_paste_error.map(|_| "Paste failed. Try again."))
         }
     }
 

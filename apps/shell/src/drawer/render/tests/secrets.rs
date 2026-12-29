@@ -849,3 +849,73 @@ fn a_failed_sign_in_stays_visible_with_the_keyboard_on_retry(cx: &mut TestAppCon
         }
     }
 }
+
+#[gpui::test]
+fn a_pasted_key_can_fill_one_empty_masked_field_without_submitting_the_request(cx: &mut TestAppContext) {
+    let (view, win) = form(
+        cx,
+        json!([
+            {"name":"login","label":"Login","secret":false},
+            {"name":"password","label":"Password"}
+        ]),
+        false,
+    );
+    let fields = inputs(&view, win);
+    let key = format!("ghp_{}", "a".repeat(36));
+    win.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!("KEY={key}\nOther words"))));
+    win.simulate_keystrokes("ctrl-v");
+    frame(win);
+    assert_cleared(win, &fields);
+    assert!(super::projects::has(win, Role::Button, "Fill request"));
+    super::focus_button(win, "Fill request");
+    win.simulate_keystrokes("space");
+    assert_focus(win, "Password");
+    win.update(|_, cx| {
+        assert!(fields[0].read(cx).is_empty());
+        assert!(fields[1].read(cx).is_masked());
+        assert!(fields[1].read(cx).text() == key);
+    });
+    assert_sending(&view, win, None);
+    view.read_with(win, |v, cx| {
+        let snap = v.model.read(cx).agent.render_snapshot();
+        assert_eq!(snap.draft, "KEY=[private]\nOther words");
+        assert!(snap.staged_secrets.is_empty());
+        assert!(!format!("{snap:?}").contains(&key));
+    });
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(!format!("{:?}", tree.nodes).contains(&key));
+}
+
+#[gpui::test]
+fn paste_never_fills_an_ambiguous_revealed_or_occupied_request(cx: &mut TestAppContext) {
+    for case in ["multiple", "revealed", "occupied", "changed"] {
+        let (view, win) = if case == "multiple" {
+            form(
+                cx,
+                json!([{"name":"one","label":"One"},{"name":"two","label":"Two"}]),
+                false,
+            )
+        } else {
+            single(cx)
+        };
+        let fields = inputs(&view, win);
+        win.update(|_, cx| {
+            fields[0].update(cx, |input, cx| match case {
+                "revealed" => input.set_masked(false, cx),
+                "occupied" => input.set_text("example", cx),
+                _ => {}
+            });
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!("ghp_{}", "a".repeat(36))));
+        });
+        win.simulate_keystrokes("ctrl-v");
+        frame(win);
+        if case == "changed" {
+            assert!(super::projects::has(win, Role::Button, "Fill request"));
+            win.update(|_, cx| fields[0].update(cx, |input, cx| input.set_text("example", cx)));
+            frame(win);
+        }
+        assert!(super::projects::has(win, Role::Button, "Keep private"));
+        assert!(!super::projects::has(win, Role::Button, "Fill request"));
+        assert_sending(&view, win, None);
+    }
+}

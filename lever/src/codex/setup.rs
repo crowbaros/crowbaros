@@ -2,6 +2,7 @@ use crate::harness::{
     AccountIdentity, AccountProbe, FirstTitleTiming, GuidanceFiles, HarnessConfig, HarnessKindSpec, InstructionChannel,
     PersonSettings, SettingsAbove, SettingsFiles, canonicalize_best_effort, texts_in,
 };
+use crate::shared_mcp::import::{Definition, Source};
 use crate::sys::{self, WorkerChild};
 use crowbar_protocol::lever::{
     CODEX_HOME_ENV, CODEX_INSTANCE_ID, DEFAULT_CODEX_PROGRAM, HarnessInstanceConfig, HarnessKind,
@@ -129,6 +130,26 @@ pub(crate) fn plausible_account_key(store: &str, saved: &str) -> bool {
 pub(super) fn configured_home(config: &HarnessConfig) -> PathBuf {
     let set = config.env.iter().find(|(name, _)| name == CODEX_HOME_ENV);
     set.map_or_else(|| config.home_dir().join(".codex"), |(_, folder)| folder.into())
+}
+
+pub(crate) fn import_mcp(config: &HarnessConfig, source: &mut Source<'_>) {
+    let path = configured_home(config).join("config.toml");
+    let mut source = source.scope("config.toml");
+    let Some(document) = source.file(&path, |text| toml::from_str(text).ok()) else {
+        return;
+    };
+    source.servers(&document, "mcp_servers", |entry| {
+        let definition = if let Some(command) = entry.get("command") {
+            Definition::only(entry, &["command", "args", "env", "enabled"])?;
+            Definition::command(command, entry.get("args"), entry.get("env"))?
+        } else if let Some(url) = entry.get("url") {
+            Definition::only(entry, &["url", "http_headers", "enabled"])?;
+            Definition::http(url, entry.get("http_headers"))?
+        } else {
+            return Err("This Codex entry has no command or URL.");
+        };
+        definition.switch(entry, "enabled", false)
+    });
 }
 
 pub(crate) fn configured_store(config: &HarnessConfig) -> io::Result<String> {

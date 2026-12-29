@@ -23,6 +23,14 @@ use super::types::{
 use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance};
 use crowbar_protocol::lever::DelegateTarget;
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+struct ThreadCommands {
+    commands: Vec<CommandInfo>,
+    #[serde(skip)]
+    fallback: bool,
+}
+
 /// Why the active thread's or composer's target harness instance cannot send right now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum InstanceUnusable {
@@ -30,6 +38,7 @@ pub(crate) enum InstanceUnusable {
     Off { name: String },
     Removed { name: String },
     NotInstalled { name: String },
+    CheckingSignIn { name: String },
     NotSignedIn { name: String },
     Locked { name: String },
     UnsupportedVersion { name: String },
@@ -44,6 +53,7 @@ impl InstanceUnusable {
         match inst.state.for_work(inst.config.kind) {
             InstanceState::Off => Some(Self::Off { name: name() }),
             InstanceState::NotInstalled => Some(Self::NotInstalled { name: name() }),
+            InstanceState::CheckingSignIn => (!has_models()).then(|| Self::CheckingSignIn { name: name() }),
             InstanceState::NotSignedIn => {
                 let free_hosted = inst.config.kind.supports_free_hosted_models() && inst.config.free_hosted_models;
                 (!free_hosted && !has_models()).then(|| Self::NotSignedIn { name: name() })
@@ -56,13 +66,14 @@ impl InstanceUnusable {
 
     /// Whether the person can resolve this state in Lever Settings.
     pub(crate) fn fixable_in_settings(&self) -> bool {
-        !matches!(self, Self::Removed { .. })
+        !matches!(self, Self::Removed { .. } | Self::CheckingSignIn { .. })
     }
 
     pub(crate) fn fixed_harness_hint(&self) -> &'static str {
         match self {
             Self::Removed { .. } => "This harness was removed. Start a new thread",
             Self::NoInstanceOn | Self::Off { .. } => "Turn on this harness in Lever Settings",
+            Self::CheckingSignIn { .. } => "Checking sign-in…",
             Self::NotSignedIn { .. } => "Sign in to this harness",
             Self::NotInstalled { .. } | Self::Locked { .. } | Self::UnsupportedVersion { .. } => {
                 "Check this harness in Lever Settings"
@@ -77,6 +88,7 @@ impl InstanceUnusable {
             Self::Off { .. } => "Off",
             Self::Removed { .. } => "Removed",
             Self::NotInstalled { .. } => "Not installed",
+            Self::CheckingSignIn { .. } => "Checking sign-in…",
             Self::NotSignedIn { .. } => "Not signed in",
             Self::Locked { .. } => "Locked",
             Self::UnsupportedVersion { .. } => "Unsupported",
@@ -90,6 +102,7 @@ impl InstanceUnusable {
             Self::Off { name }
             | Self::Removed { name }
             | Self::NotInstalled { name }
+            | Self::CheckingSignIn { name }
             | Self::NotSignedIn { name }
             | Self::Locked { name }
             | Self::UnsupportedVersion { name } => format!("{name} ({})", self.badge_tag()),
@@ -106,6 +119,7 @@ impl InstanceUnusable {
                 format!("{name} is not installed — pick another harness or open Lever Settings")
             }
             Self::NotInstalled { name } => format!("{name} is not installed — open Lever Settings"),
+            Self::CheckingSignIn { name } => format!("Checking sign-in for {name}…"),
             Self::NotSignedIn { name } if has_other_enabled => {
                 format!("{name} is not signed in — sign in below or pick another harness")
             }
@@ -242,6 +256,7 @@ struct DelegateTargetsCache {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct InstanceCatalog {
     items: Vec<HarnessInstanceStatus>,
+    pending_sign_in: Vec<String>,
     known: bool,
     delegate_targets: DelegateTargetsCache,
 }
@@ -253,8 +268,23 @@ impl InstanceCatalog {
 
     fn reset(&mut self) {
         self.items.clear();
+        self.pending_sign_in.clear();
         self.known = false;
         self.clear_delegate_targets();
+    }
+
+    fn checking_sign_in(&self) -> bool {
+        !self.pending_sign_in.is_empty()
+    }
+
+    fn checking(&self, id: &str) -> bool {
+        self.pending_sign_in.iter().any(|pending| pending == id)
+    }
+
+    fn update_sign_in(&mut self, pending: Vec<String>) -> bool {
+        let changed = self.pending_sign_in != pending;
+        self.pending_sign_in = pending;
+        changed
     }
 
     fn update(&mut self, items: Vec<HarnessInstanceStatus>) {
@@ -535,7 +565,7 @@ pub(crate) struct AgentState {
     /// The harness's commands, and those of the drawer's thread once Lever
     /// has said them.
     commands: Vec<CommandInfo>,
-    thread_commands: Option<Vec<CommandInfo>>,
+    thread_commands: Option<ThreadCommands>,
     /// The threads working and waiting, from Lever's `activity`.
     working_threads: Vec<String>,
     waiting_threads: Vec<String>,
@@ -876,12 +906,25 @@ impl AgentState {
         self.connected && self.threads.is_empty() && (self.no_harness || !self.models_chosen)
     }
 
+    pub(crate) fn setup_progress(&self) -> Option<&'static str> {
+        (self.new_thread_needs_setup() && self.instances.checking_sign_in()).then_some("Checking sign-in…")
+    }
+
     pub(crate) fn new_thread_instance_unusable(&self) -> Option<InstanceUnusable> {
         let target = self.inherited_instance(None)?;
-        let inst = self.instances.iter().find(|i| i.config.id == target)?;
-        InstanceUnusable::for_harness(inst, || {
+        self.target_problem(target, || {
             self.cwd().is_none() && self.offer_models(target).is_some_and(|models| !models.is_empty())
         })
+    }
+
+    fn target_problem(&self, target: &str, has_models: impl FnOnce() -> bool) -> Option<InstanceUnusable> {
+        if self.instances.checking(target) {
+            return (!has_models()).then(|| InstanceUnusable::CheckingSignIn {
+                name: self.enabled_harness_name(target).unwrap_or(target).to_owned(),
+            });
+        }
+        let instance = self.instances.iter().find(|i| i.config.id == target)?;
+        InstanceUnusable::for_harness(instance, has_models)
     }
 
     /// Enabled harness instances in Lever's configured order.
@@ -955,7 +998,7 @@ impl AgentState {
 
     pub(crate) fn no_harness_signed_in(&self) -> Option<&HarnessInstanceStatus> {
         let enabled = self.enabled_instances();
-        if enabled.iter().any(|instance| self.unusable(instance).is_none()) {
+        if self.instances.checking_sign_in() || enabled.iter().any(|instance| self.unusable(instance).is_none()) {
             return None;
         }
         let signed_out = || enabled.iter().filter(|instance| self.signs_in(instance));
@@ -999,8 +1042,8 @@ impl AgentState {
             return Some(InstanceUnusable::NoInstanceOn);
         }
         let target_id = self.active_instance()?;
-        if let Some(inst) = self.instances.iter().find(|i| i.config.id == target_id) {
-            return InstanceUnusable::for_harness(inst, || {
+        if self.instances.checking(target_id) || self.instances.iter().any(|i| i.config.id == target_id) {
+            return self.target_problem(target_id, || {
                 self.confirmed_hidden_model().is_some()
                     || self.offer_models(target_id).is_some_and(|models| !models.is_empty())
                     || self.new_thread.project.is_some() && !self.offer_known
@@ -1438,6 +1481,7 @@ impl AgentState {
         self.harness_started = status.harness_started;
         self.harnesses = status.harnesses;
         self.enabled_instance_ids = status.harness_ids;
+        changed |= self.instances.update_sign_in(status.pending_sign_in);
         self.models_chosen = status.models_chosen;
         self.no_harness = no_harness;
         self.settings_error = status.settings_error;
@@ -1719,6 +1763,9 @@ impl AgentState {
         if self.draft_project().is_some()
             && let Some(reason) = self.instance_unusable()
         {
+            if matches!(reason, InstanceUnusable::CheckingSignIn { .. }) {
+                return Some(reason.placeholder(false));
+            }
             if reason == InstanceUnusable::NoInstanceOn {
                 return Some("Draft not sent. Turn on a harness in Lever Settings.".into());
             }

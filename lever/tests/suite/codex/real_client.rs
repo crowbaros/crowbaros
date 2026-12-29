@@ -16,7 +16,7 @@ use std::time::Duration;
 /// A cold start of the real client on a small machine.
 pub(super) const PATIENCE: Duration = Duration::from_secs(30);
 pub(super) const PLAIN_CALLS: &str = "gpt-5.5";
-const CODE_MODE: &str = "gpt-6.2-astra";
+pub(super) const CODE_MODE: &str = "gpt-6.2-astra";
 
 pub(super) struct Model {
     server: Child,

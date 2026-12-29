@@ -307,6 +307,10 @@ fn the_delegate_picker_keeps_keyboard_help_in_a_narrow_drawer_at_large_text() {
         .iter()
         .find(|(role, text, _)| *role == Role::Label && text.contains("Enter") && text.contains("Esc"))
         .expect("keyboard help for picking and closing");
+    assert_hint_fits(&view, win, hint, *bounds);
+}
+
+fn assert_hint_fits(view: &Entity<AgentSurface>, win: &mut VisualTestContext, hint: &str, bounds: Bounds<Pixels>) {
     let mono = view.read_with(win, |v, cx| v.palette(cx).mono);
     let width = win.update(|w, _| {
         let run = TextRun {
@@ -315,13 +319,82 @@ fn the_delegate_picker_keeps_keyboard_help_in_a_narrow_drawer_at_large_text() {
             ..Default::default()
         };
         w.text_system()
-            .shape_line(hint.clone().into(), mono.px(style::META), &[run], None)
+            .shape_line(hint.to_owned().into(), mono.px(style::META), &[run], None)
             .width()
     });
     assert!(
         width <= bounds.size.width + px(1.),
         "{hint} needs {width:?} in {bounds:?}"
     );
+}
+
+#[test]
+fn inline_commands_keep_keyboard_help_visible_in_a_narrow_drawer_at_large_text() {
+    let (mut cx, model) = super::large_text_drawer(super::child_drawer);
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 1080., false, cx));
+    win.simulate_resize(size(px(360.), px(960.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    let check = |win: &mut VisualTestContext, expected: &[&str]| {
+        win.run_until_parked();
+        let nodes = Nodes::shown(win);
+        for &key in expected {
+            let (_, hint, bounds) = nodes
+                .0
+                .iter()
+                .find(|(role, text, _)| *role == Role::Label && text.contains(key))
+                .unwrap_or_else(|| panic!("missing {key}"));
+            assert_hint_fits(&view, win, hint, *bounds);
+            assert!(
+                bounds.left() >= px(0.) && bounds.right() <= px(360.),
+                "{key} {bounds:?}"
+            );
+        }
+    };
+    win.simulate_input("Read / here");
+    win.simulate_keystrokes("left left left left left");
+    let plain = ["↑↓ move", "Tab pick", "Enter send", "Esc close"];
+    check(win, &plain[1..]);
+    win.simulate_input("delete");
+    check(win, &plain);
+    win.simulate_keystrokes("down");
+    check(win, &["↑↓ move", "Enter pick", "Esc close"]);
+    deliver(
+        &view,
+        win,
+        json!({"event":"message","thread":"parent","turn":2,"text":"Check the introduction"}),
+    );
+    win.simulate_keystrokes("ctrl-a");
+    win.simulate_input("Read /stop");
+    win.simulate_keystrokes("down up");
+    check(win, &["↑↓ move", "Enter pick", "Esc close"]);
+    let stop = control_bounds(&view, win, "command:stop").unwrap();
+    deliver(&view, win, json!({"event":"done","thread":"parent","turn":2}));
+    check(win, &["↑↓ move", "Esc close"]);
+    assert_eq!(control_bounds(&view, win, "command:stop"), Some(stop));
+    deliver(
+        &view,
+        win,
+        json!({"reply":"models","supported":true,"models":[{"id":"example","name":"Example"}],
+            "modes":[{"id":"ask-first","name":"Ask first"},{"id":"full-access","name":"Full access"}]}),
+    );
+    win.simulate_keystrokes("ctrl-a");
+    win.simulate_input("Keep /mode this");
+    win.simulate_keystrokes("left left left left left tab");
+    check(win, &["↑↓ move", "Enter pick", "Esc close"]);
+    win.simulate_input("zzzzzz");
+    check(win, &["Esc close and keep text"]);
+    let nodes = Nodes::shown(win);
+    for key in ["Enter pick", "↑↓ move", "Enter send"] {
+        assert!(
+            !nodes
+                .0
+                .iter()
+                .any(|(role, text, _)| *role == Role::Label && text.contains(key)),
+            "{key}"
+        );
+    }
 }
 
 fn staged(
@@ -806,4 +879,62 @@ fn staged_material_and_the_quote_popover_follow_the_text_size_and_keep_their_row
             check_popover(&view, win, &fit);
         }
     }
+}
+
+#[test]
+fn command_lookup_an_empty_standalone_command_search_offers_send() {
+    let nodes = check_command_hints("/zzzzzz", &["Enter send", "Esc close"], &["↑↓ move", "Enter pick"]);
+    nodes.named(
+        Role::Label,
+        "No command by that name. Enter sends it to the Agent as it is.",
+    );
+}
+
+#[test]
+fn command_lookup_a_nested_search_offers_arrows_but_never_send() {
+    check_command_hints(
+        "/side ask about /mo",
+        &["↑↓ move", "Tab pick", "Esc close"],
+        &["Enter send"],
+    );
+}
+
+#[test]
+fn command_lookup_an_empty_nested_search_does_not_promise_to_send_the_draft() {
+    let nodes = check_command_hints(
+        "/side ask about /zzzzzz",
+        &["Esc close"],
+        &["Enter send", "↑↓ move", "Tab pick"],
+    );
+    nodes.named(Role::Label, "No command by that name.");
+}
+
+fn check_command_hints(draft: &str, expected: &[&str], absent: &[&str]) -> Nodes {
+    let (mut cx, model) = super::large_text_drawer(super::child_drawer);
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 1080., false, cx));
+    win.simulate_resize(size(px(360.), px(960.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_input(draft);
+    win.run_until_parked();
+    let nodes = Nodes::shown(win);
+    for &key in expected {
+        let (_, hint, bounds) = nodes
+            .0
+            .iter()
+            .find(|(role, text, _)| *role == Role::Label && text.split("  ").any(|part| part == key))
+            .unwrap_or_else(|| panic!("{draft} missing {key}"));
+        assert_hint_fits(&view, win, hint, *bounds);
+    }
+    for &key in absent {
+        assert!(
+            !nodes
+                .0
+                .iter()
+                .any(|(role, text, _)| *role == Role::Label && text.contains(key)),
+            "{draft} {key}"
+        );
+    }
+    nodes
 }

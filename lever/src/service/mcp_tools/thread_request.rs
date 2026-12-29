@@ -37,7 +37,11 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         let Ok((session, turn, None)) = self.request_caller(thread, call) else {
-            return refusal(RESTRICTED);
+            return refusal(
+                self.thread_harness(thread)
+                    .and_then(crate::harness::Harness::callers_unknown)
+                    .unwrap_or(RESTRICTED),
+            );
         };
         if !self.recorded().may_ask_the_person(thread, turn) {
             return refusal(RESTRICTED);
@@ -161,8 +165,10 @@ impl Service {
     #[cfg(any(test, feature = "test-support"))]
     pub fn expire_thread_requests_for_test(&mut self) {
         for held in self.mcp.confirmations.values_mut() {
-            if let Confirmation::Thread(pending) = held {
-                pending.deadline = Duration::ZERO;
+            match held {
+                Confirmation::Thread(pending) => pending.deadline = Duration::ZERO,
+                Confirmation::Search(pending) => pending.deadline = Duration::ZERO,
+                _ => {}
             }
         }
     }

@@ -1,6 +1,7 @@
 use super::{configured_dir, given_dir};
 use crate::harness::{HarnessConfig, PersonSettings, SettingsAbove, SettingsFiles, texts_in};
 use crate::project::checkouts::{places_of, shared_places_of};
+use crate::shared_mcp::import::{Definition, Source};
 use crowbar_protocol::lever::CLAUDE_CONFIG_DIR_ENV;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -38,6 +39,45 @@ fn state_files(config: &HarnessConfig) -> [PathBuf; 2] {
         .unwrap_or_else(|| config.home_dir())
         .join(".claude.json");
     [state, configured_dir(config).join(".config.json")]
+}
+
+pub(crate) fn import_mcp(config: &HarnessConfig, source: &mut Source<'_>) {
+    for (file, label) in state_files(config).into_iter().zip([".claude.json", ".config.json"]) {
+        let mut source = source.scope(label);
+        let Some(document) = source.file(&file, |text| serde_json::from_str(text).ok()) else {
+            continue;
+        };
+        source.servers(&document, "mcpServers", |entry| {
+            let transport = match entry.get("type") {
+                Some(Value::String(kind)) => Some(kind.as_str()),
+                Some(_) => return Err("Check the Claude Code server type."),
+                None => None,
+            };
+            let definition = match transport {
+                Some("stdio") | None if entry.get("command").is_some() => {
+                    Definition::only(entry, &["type", "command", "args", "env", "disabled"])?;
+                    Definition::command(&entry["command"], entry.get("args"), entry.get("env"))?
+                }
+                Some("http") | None if entry.get("url").is_some() => {
+                    Definition::only(entry, &["type", "url", "headers", "disabled"])?;
+                    Definition::http(&entry["url"], entry.get("headers"))?
+                }
+                _ => {
+                    return Err(
+                        "Use a stdio command or Streamable HTTP. Other Claude Code transports cannot be shared.",
+                    );
+                }
+            };
+            definition.switch(entry, "disabled", true)
+        });
+        if let Some(projects) = document.get("projects").and_then(Value::as_object) {
+            for project in projects.values() {
+                source.servers(project, "mcpServers", |_| {
+                    Err("This server is specific to a project. Set it up manually to share it outside that project.")
+                });
+            }
+        }
+    }
 }
 
 pub(super) fn servers_off(config: &HarnessConfig, folders: &[&Path]) -> Result<BTreeSet<String>, String> {

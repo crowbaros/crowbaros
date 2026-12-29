@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::{AgentSurface, links};
 use crowbar_protocol::lever::{
-    MAX_SECRET_FIELD_BYTES, MAX_SECRET_FIELDS, SecretRequest, SecretValue, valid_secret_field,
+    MAX_SECRET_FIELD_BYTES, MAX_SECRET_FIELDS, SecretField, SecretRequest, SecretValue, valid_secret_field,
 };
 use crowbar_ui::{TextInput, TextInputEvent, UiPalette};
 use gpui::{prelude::*, *};
@@ -38,12 +38,16 @@ impl SecretForm {
     }
 
     pub(super) fn new(request: &SecretRequest, palette: UiPalette, cx: &mut Context<AgentSurface>) -> Option<Self> {
-        if !(1..=MAX_SECRET_FIELDS).contains(&request.fields.len()) {
+        Self::fields(&request.fields, palette, cx)
+    }
+
+    pub(super) fn fields(fields: &[SecretField], palette: UiPalette, cx: &mut Context<AgentSurface>) -> Option<Self> {
+        if !(1..=MAX_SECRET_FIELDS).contains(&fields.len()) {
             return None;
         }
         let mut inputs = Vec::new();
         let mut subscriptions = Vec::new();
-        for field in &request.fields {
+        for field in fields {
             let input = cx.new(|cx| {
                 let placeholder = field.placeholder.clone().unwrap_or_default();
                 let label = if field.optional {

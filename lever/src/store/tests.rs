@@ -22,6 +22,7 @@ mod retries;
 mod returns;
 mod scheduled;
 mod sides;
+mod streaming;
 mod thread_reads;
 mod videos;
 mod viewed_images;

@@ -141,6 +141,7 @@ fn build_send_request(
     message: &str,
 ) -> ClientRequest {
     ClientRequest::Send {
+        secrets: Default::default(),
         goal: None,
         conversation: None,
         request: None,
@@ -155,6 +156,7 @@ fn build_send_request(
         thread: thread.map(str::to_string),
         retry: None,
         text: message.to_string(),
+        has_quotes: false,
         cwd: if thread.is_none() { cwd } else { None },
         workspace: None,
         instance: selection.instance.map(str::to_string),
@@ -2044,6 +2046,7 @@ mod tests {
                 "continue",
             ),
             ClientRequest::Send {
+                secrets: Default::default(),
                 goal: None,
                 conversation: None,
                 request: None,
@@ -2054,6 +2057,7 @@ mod tests {
                 thread: Some("t-1".into()),
                 retry: None,
                 text: "continue".into(),
+                has_quotes: false,
                 cwd: None,
                 workspace: None,
                 instance: Some("claude-code".into()),
@@ -2084,6 +2088,7 @@ mod tests {
                 "start",
             ),
             ClientRequest::Send {
+                secrets: Default::default(),
                 goal: None,
                 conversation: None,
                 request: None,
@@ -2094,6 +2099,7 @@ mod tests {
                 thread: None,
                 retry: None,
                 text: "start".into(),
+                has_quotes: false,
                 cwd: Some("/tmp/work".into()),
                 workspace: None,
                 instance: Some("opencode".into()),
@@ -2166,6 +2172,7 @@ mod tests {
         assert_eq!(
             handle.join().unwrap(),
             vec![ClientRequest::Send {
+                secrets: Default::default(),
                 goal: None,
                 conversation: None,
                 request: None,
@@ -2176,6 +2183,7 @@ mod tests {
                 thread: Some("t-1".into()),
                 retry: None,
                 text: "continue here".into(),
+                has_quotes: false,
                 cwd: None,
                 workspace: None,
                 instance: Some("claude-code".into()),
@@ -2271,6 +2279,7 @@ mod tests {
         assert_eq!(
             handle.join().unwrap(),
             vec![ClientRequest::Send {
+                secrets: Default::default(),
                 goal: None,
                 conversation: None,
                 request: None,
@@ -2281,6 +2290,7 @@ mod tests {
                 thread: Some("t-1".into()),
                 retry: None,
                 text: "check diff".into(),
+                has_quotes: false,
                 cwd: None,
                 workspace: None,
                 instance: None,

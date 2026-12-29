@@ -349,6 +349,7 @@ impl HarnessKind {
 pub enum InstanceState {
     Off,
     NotInstalled,
+    CheckingSignIn,
     NotSignedIn,
     SignedIn,
     /// An enabled, installed harness whose sign-in Lever does not know.
@@ -373,6 +374,7 @@ impl InstanceState {
         match self {
             Self::Off => "off",
             Self::NotInstalled => "not-installed",
+            Self::CheckingSignIn => "checking-sign-in",
             Self::NotSignedIn => "not-signed-in",
             Self::SignedIn => "signed-in",
             Self::Ready => "ready",
@@ -385,6 +387,7 @@ impl InstanceState {
         match self {
             Self::Off => "off",
             Self::NotInstalled => "not installed",
+            Self::CheckingSignIn => "checking sign-in",
             Self::NotSignedIn => "not signed in",
             Self::SignedIn => "signed in",
             Self::Ready => "ready",
@@ -1145,6 +1148,7 @@ pub enum DelegateStatus {
     NotInstalled,
     UnsupportedVersion,
     Locked,
+    CheckingSignIn,
     NotSignedIn,
     CatalogUnknown,
     NoModelSelection,
@@ -1166,6 +1170,7 @@ impl DelegateStatus {
             Self::NotInstalled => "not installed",
             Self::UnsupportedVersion => "unsupported version",
             Self::Locked => "keyring locked",
+            Self::CheckingSignIn => "checking sign-in",
             Self::NotSignedIn => "sign-in required",
             Self::CatalogUnknown => "Models for this folder have not been checked",
             Self::NoModelSelection => "the harness cannot list Models",

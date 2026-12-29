@@ -58,6 +58,7 @@ in `PROGRAMS`.
 | Remote access, [`crowbar-remote`](../lever/remote/README.md) | runit for local control, network off by default ([`remote-run`](../base/desktop/remote-run)) | The person's account |
 | A harness | Lever, one process for each thread that needs one, in that thread's control group | The person's account |
 | Lever's tool bridge, `crowbar-lever mcp-bridge` | A harness, as the server of the Agent's tools | The person's account |
+| A shared MCP server, `crowbar-lever mcp-server` | A harness, for each server the person shares with it. Lever can also check the server for Studio Settings | The person's account |
 | The `crowbar` command | The person at a terminal, Lever for a thread's action, or the update check | The person's account |
 | The Agent's terminal client, `crowbar-agent` | The person at a terminal | The person's account |
 | The root helper, `crowbar-root-helper` | runit (`root-helper-run`) | root |
@@ -1451,6 +1452,30 @@ Deleting the thread also deletes its pending outcomes. A delivery that
 can start or is in progress holds off deletion. If the harness is off,
 deletion erases the queued input.
 
+The person can also attach a credential to a message with **Add a secret**
+or `/secret`. The drawer saves only public names and attachment IDs with
+a draft. It holds values in wipeable memory until delivery or removal.
+A local check for a [short list of key formats](../apps/shell/README.md)
+keeps a matching paste out of the draft until the person chooses.
+Restarting the shell discards unsent values. Restored chips require a
+new value or removal. Discarding a draft, Stop, archive and deletion clear
+the corresponding values.
+
+The `secrets` field of a person's `send` request travels in a private
+frame. Lever requires writable access. It prepares the files before the
+message or queue entry commits, then passes only the names and paths to
+the record, clients and harness. A rejected write discards the files.
+Lever refuses a send if its text, names or shared clipboard or selection
+repeat an attached value. Stopping a send that awaits a history read or
+a capture discards its values immediately.
+A steered message and a queued message keep the same paths through
+delivery. Taking back the queue entry removes its files. A change of
+Model or harness retires delivered files. A message still waiting for
+its turn or session keeps its own files until dispatch. Lever checks
+the effective access and that the paths still name the files it created.
+If the files are gone, the person must attach the values again in a new
+message. Retry cannot replay a private attachment.
+
 Lever writes one file per supplied field, mode `0600`, under
 `$XDG_RUNTIME_DIR/crowbar-lever/secrets/<thread-id>/` on tmpfs in a
 directory of mode `0700`. It offers no disk fallback. Lever overwrites
@@ -2296,6 +2321,46 @@ the protocol code `fulcrum-codegen` writes from the XML in
 `fulcrum-sys`. [Fulcrum's README](../compositor/README.md#layout) and
 [Lever's](../lever/README.md) say what each module holds.
 
+### Shared MCP servers
+
+Studio Settings manages [the list in Lever](../lever/README.md#shared-mcp-servers)
+over the person socket. Only a person process can list, check or change
+servers. Lever runs keyring work and checks off the service loop. It
+compares the saved entry again before committing an edit. Public setup
+goes in Lever settings. Environment variables and HTTP headers have
+their values in the person's keyring, bound to the server, destination
+and revision. A replacement gets its own entry before the settings file
+changes. Failure discards the replacement. After a file reload Lever
+retires keys whose server, revision or destination has gone away.
+Cleanup runs off the service loop, retries after unlock and drops
+pending removals for keys the file uses again.
+
+Only the person's **Import** action asks the adapters to read their
+instances' MCP configuration. Each adapter knows its own paths, formats
+and options. Lever compares the entries including their private values.
+The preview carries names, sources, a summary and any reason an entry
+cannot be copied. Lever keeps a random preview ID and a private digest
+of the source entries for ten minutes. On confirmation it reads them
+again, checks the digest and validates each selected entry against the
+preview and the current list. It stages the keyring entries and saves
+the selection in one settings change.
+Import never writes a harness file.
+
+Lever takes a snapshot when it starts a thread's harness. It omits
+disabled servers, excluded instances and delegates limited to reading.
+The adapter registers each server separately, with a stable name for
+permission rules. No shared server gets the bridge's identity, authority
+or action permissions. Setup and launch leave the harness's own MCP list
+to the harness. The existing adapter checks on permission rules still
+apply.
+
+The harness launches `crowbar-lever mcp-server` with public setup. That
+process reads the values and talks to the program over standard I/O or
+to the address over Streamable HTTP. Only the configured program gets
+its variables and only the configured endpoint gets its headers. A
+locked keyring can prevent this server starting without preventing the
+thread starting. A running server keeps its own values.
+
 ### Paired machines in Lever
 
 The [fleet contract](../lever/fleet.md) keeps each thread, its record and
@@ -2971,10 +3036,20 @@ today from the deliveries that establish these guarantees.
   and reading position for Back.
 - **Check access before returning history.** Apply one visibility decision
   to lists, counts, snippets, direct reads, links, search and handoffs.
-  A person's search can find their Side threads. General Agent discovery
-  stays within the caller's project and excludes Side. A reference from
-  the person authorizes only the material they chose. For a thread outside
-  the project, the Agent raises a request and the
+  A person's search can find their Side threads. Ordinary Agent lists
+  stay within the caller's project and exclude attached Sides. For a
+  [search across projects](../lever/README.md#search-across-projects),
+  verify the main session of a turn the person started. Full access can
+  search directly. Otherwise ask once before scanning, including in Auto.
+  Keep that decision and the matches in the working turn. Bind them to
+  the live caller, access, harness, Model and project. Scan saved messages
+  off the service loop. Exclude assignments and attached Sides. Recheck
+  each match, including its project notes, before returning a bounded
+  page. Only the delivered threads become readable. Record the search,
+  disclose where the text goes and link each thread read. Neither search
+  nor a choice allows sending, waiting or stopping.
+  A reference from the person authorizes only the material they chose.
+  Keep the separate request when the
   [person chooses the thread](../lever/README.md#a-thread-the-person-chooses).
   The request carries no title, project or count. Clients list the threads
   the person already sees. Keep that access with the working turn, in

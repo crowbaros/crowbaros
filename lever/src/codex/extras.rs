@@ -6,6 +6,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 const FAST: &str = "fast";
 
+pub(crate) fn compact_command() -> HarnessCommand {
+    HarnessCommand {
+        kind: CommandKind::Compact,
+        name: "compact".into(),
+        description: "Summarize context and keep the thread's record".into(),
+        hint: None,
+    }
+}
+
 pub(super) fn probes(cwd: &str) -> Vec<(&'static str, Value)> {
     vec![
         ("skills/list", json!({"cwds":[cwd]})),
@@ -435,6 +444,9 @@ impl Extras {
 
     pub(super) fn commands(&self, thread_id: Option<&str>) -> HarnessEvent {
         let mut commands = vec![];
+        if thread_id.is_some() && !self.lacks(Ability::Compaction) {
+            commands.push(compact_command());
+        }
         let mut add = |kind, name: &str, description: &str, hint: Option<&str>| {
             commands.push(HarnessCommand {
                 kind,
@@ -443,18 +455,10 @@ impl Extras {
                 hint: hint.map(str::to_owned),
             });
         };
-        if thread_id.is_some() {
-            if !self.lacks(Ability::Compaction) {
-                add(
-                    CommandKind::Compact,
-                    "compact",
-                    "Summarize context and keep the thread's record",
-                    None,
-                );
-            }
-            if let Some(context) = &self.context {
-                add(CommandKind::Context, "context", context, None);
-            }
+        if thread_id.is_some()
+            && let Some(context) = &self.context
+        {
+            add(CommandKind::Context, "context", context, None);
         }
         if let Some(limits) = &self.limits {
             add(CommandKind::Limits, "limits", limits, None);
@@ -698,6 +702,24 @@ mod tests {
         assert!(!commands.iter().any(|cmd| cmd.kind == CommandKind::Context));
         let other = Extras::default();
         assert!(other.context.is_none() && other.limits.is_none());
+    }
+
+    #[test]
+    fn mentions_keep_the_entire_codex_prompt_and_leave_native_settings_alone() {
+        let mut extras = Extras::default();
+        let mut params = json!({});
+        let before = extras.switches();
+        for message in [
+            "  Please /compact  \n",
+            "Please run /review src/main.rs",
+            "Explain /plan on",
+            "Show /fast off",
+            "Check /limits and /context",
+        ] {
+            assert_eq!(extras.prepare(message, &mut params), Ok(Control::Send), "{message:?}");
+            assert_eq!(extras.switches(), before);
+        }
+        assert_eq!(extras.prepare("/compact\r\n", &mut params), Ok(Control::Compact));
     }
 
     #[test]

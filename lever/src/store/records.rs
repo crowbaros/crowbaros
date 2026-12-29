@@ -791,6 +791,7 @@ pub(crate) enum HistoryAccess {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ThreadPlace {
+    pub revision: i64,
     pub project: Option<String>,
     pub person_chose_project: bool,
     pub cwd: String,
@@ -800,7 +801,10 @@ pub(crate) struct ThreadPlace {
 impl ThreadPlace {
     pub(crate) fn still_holds(&self, now: &Self) -> bool {
         let project_found = self.project.is_none() && !now.person_chose_project;
-        self.cwd == now.cwd && (project_found || self.project == now.project) && self.instance == now.instance
+        self.revision == now.revision
+            && self.cwd == now.cwd
+            && (project_found || self.project == now.project)
+            && self.instance == now.instance
     }
 }
 
@@ -890,6 +894,12 @@ impl TitleBy {
             _ => None,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GoalDelivery {
+    ThisTurn,
+    Deferred,
 }
 
 /// Why a thread's next fresh harness session must receive a `<thread-history>` handoff.
@@ -1281,6 +1291,7 @@ pub struct QueuedRecord {
     /// Lever's ID for it, `q-...`.
     pub id: String,
     pub text: String,
+    pub(crate) has_quotes: bool,
     /// True when queued from the Agent's surface (drawer).
     pub from_surface: bool,
     pub from_person: bool,

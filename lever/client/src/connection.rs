@@ -600,6 +600,7 @@ mod tests {
         assert_eq!(
             lever
                 .request(&ClientRequest::Send {
+                    secrets: Default::default(),
                     goal: None,
                     conversation: None,
                     request: None,
@@ -610,6 +611,7 @@ mod tests {
                     thread: Some("t-1".into()),
                     retry: None,
                     text: "hi".into(),
+                    has_quotes: false,
                     cwd: None,
                     workspace: None,
                     instance: None,
@@ -648,6 +650,7 @@ mod tests {
         assert_eq!(
             lever
                 .request(&ClientRequest::Send {
+                    secrets: Default::default(),
                     goal: None,
                     conversation: None,
                     request: None,
@@ -658,6 +661,7 @@ mod tests {
                     thread: Some("t-1".into()),
                     retry: None,
                     text: "hi".into(),
+                    has_quotes: false,
                     cwd: None,
                     workspace: None,
                     instance: None,

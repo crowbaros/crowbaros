@@ -101,6 +101,9 @@ impl Service {
         {
             state = InstanceState::SignedIn;
         }
+        if state == InstanceState::NotSignedIn && self.instances.checking_sign_in(&inst.id) {
+            state = InstanceState::CheckingSignIn;
+        }
         let sensitive_env_set = if keyring_locked {
             Vec::new()
         } else {
@@ -184,6 +187,10 @@ impl Service {
                 .ok_or_else(|| error_outcome(ErrorCode::NoInstance, &format!("There is no harness instance '{id}'."))),
             None => Ok(&self.instances.settings().instances),
         }
+    }
+
+    pub(super) fn shared_mcp_servers(&self) -> &[crowbar_protocol::lever::SharedMcpServer] {
+        &self.instances.settings().mcp_servers
     }
 
     pub(super) fn instance_config(&self, id: &str) -> Option<&HarnessInstanceConfig> {
@@ -472,7 +479,10 @@ impl Service {
                     &format!("Harness instance '{}' is switched off.", inst.name),
                 ));
             }
-            InstanceState::NotSignedIn | InstanceState::SignedIn | InstanceState::Ready => {}
+            InstanceState::CheckingSignIn
+            | InstanceState::NotSignedIn
+            | InstanceState::SignedIn
+            | InstanceState::Ready => {}
         }
         Ok(inst.clone())
     }

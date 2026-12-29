@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+mod private_input;
 use super::super::AgentSurface;
 use super::{click_drawer_control, focus_button, new_thread_before_inventory, press_and_hold, projects};
 use crate::agent::{
@@ -1370,5 +1371,76 @@ fn a_staged_comment_is_kept_only_on_leaving_the_card_or_saving(cx: &mut TestAppC
         assert_eq!(snap.staged_quotes[1].id, ids[1]);
         assert_eq!(snap.draft, "Review the plan");
         assert!(!snap.state.sending());
+    });
+}
+
+#[gpui::test]
+fn a_delayed_key_never_enters_the_draft_while_typing_continues(cx: &mut TestAppContext) {
+    use crate::agent::{CommandSender, types::AgentCommand};
+
+    let (view, win) = composer(cx, 0);
+    let (tx, sent) = CommandSender::capture_commands();
+    win.update(|_, cx| {
+        let model = view.read(cx).model.clone();
+        model.update(cx, |m, _| m.agent_tx = Some(tx));
+    });
+    let key = format!("ghp_{}", "a".repeat(36));
+    let words = format!("EXAMPLE_KEY={key}\nKeep these notes.");
+    win.update(|_, cx| {
+        view.update(cx, |this, cx| {
+            let (owner, _) = this.model.update(cx, |m, _| m.agent.attachment_intake_context());
+            let delay = cx.background_executor().timer(std::time::Duration::from_secs(1));
+            let read = cx.background_executor().spawn(async move {
+                delay.await;
+                Ok(words.into_bytes())
+            });
+            this.receive_pasted_text(owner, read, cx);
+        });
+    });
+    win.simulate_input("while waiting");
+    win.executor().advance_clock(std::time::Duration::from_secs(2));
+    win.run_until_parked();
+    win.simulate_input(" and choosing");
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        let snap = v.model.read(cx).agent.render_snapshot();
+        assert!(!snap.draft.contains(&key));
+        assert_eq!(snap.draft, "Review while waiting and choosing");
+        assert!(snap.send_blocker().is_some());
+    });
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(!format!("{:?}", tree.nodes).contains(&key));
+    focus_button(win, "Keep private");
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        let snap = v.model.read(cx).agent.render_snapshot();
+        assert!(!snap.draft.contains(&key));
+        assert!(snap.draft.contains("EXAMPLE_KEY"));
+        assert!(snap.draft.ends_with("Keep these notes.while waiting and choosing"));
+        assert!(snap.send_blocker().is_none());
+        assert_eq!(snap.staged_secrets[0].name, "EXAMPLE_KEY");
+    });
+    assert!(!sent.try_iter().any(|cmd| matches!(cmd, AgentCommand::Send { .. })));
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    let mut messages = sent.try_iter().filter(|cmd| matches!(cmd, AgentCommand::Send { .. }));
+    let message = messages.next().unwrap();
+    assert!(!format!("{message:?}").contains(&key));
+    assert!(messages.next().is_none());
+    let AgentCommand::Send { text, secrets, .. } = message else {
+        unreachable!()
+    };
+    assert_eq!(
+        text,
+        "Review EXAMPLE_KEY=[private]\nKeep these notes.while waiting and choosing"
+    );
+    assert!(secrets["EXAMPLE_KEY"].as_str() == key);
+    projects::deliver(&view, win, serde_json::json!({"reply":"sent","thread":"t-1","turn":1}));
+    view.read_with(win, |v, cx| {
+        let snap = v.model.read(cx).agent.render_snapshot();
+        assert!(snap.staged_secrets.is_empty());
+        assert!(snap.draft.is_empty());
+        assert!(!format!("{snap:?}").contains(&key));
     });
 }

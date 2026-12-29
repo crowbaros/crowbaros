@@ -43,7 +43,7 @@ fn parse(call: &McpCall<'_>) -> Option<(Option<String>, DiscussionAction)> {
             || !name(&post.to)
             || post.text.len() > mcp::MAX_TASK_MESSAGE_BYTES
             || !mcp::safe_launch_message(&post.text)
-            || crate::excerpts::is_harness_slash_command(&post.text)
+            || crate::excerpts::starts_with_slash_command(&post.text)
             || args
                 .get("reply_to")
                 .is_some_and(|v| v.as_u64().is_none_or(|id| id == 0))

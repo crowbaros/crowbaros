@@ -3660,6 +3660,134 @@ fn a_claude_picture_lever_cannot_read_leaves_the_row_and_the_turn_alone() {
 }
 
 #[test]
+fn claude_automatic_calls_keep_ordinary_reads_without_using_a_search_or_a_chosen_thread() {
+    let dir = TempDir::new();
+    let step = |id: &str, tool: &str, arguments: Value| json!({"step":"call_mcp","id":id,"server":"crowbar","tool":tool,"arguments":arguments});
+    let mut steps = vec![
+        step("chosen", "request_thread", json!({"reason":"Review the draft"})),
+        step("search", "list_threads", json!({"search":"ochre"})),
+    ];
+    let mut expected = vec![json!(["chosen", true]), json!(["search", true])];
+    for (source, marker) in [
+        ("origin", json!({"kind":"task-notification"})),
+        ("wakeup_source", json!("schedule_wakeup")),
+    ] {
+        for (label, tool, arguments, allowed) in [
+            ("self", "read_thread", json!({"thread_id":null}), true),
+            ("local", "read_thread", json!({"thread_id":"t-book"}), true),
+            ("elsewhere", "read_thread", json!({"thread_id":"t-atlas"}), false),
+            ("find", "list_threads", json!({"search":"ochre"}), false),
+        ] {
+            let id = format!("{source}-{label}");
+            let mut call = step(&id, tool, arguments);
+            call[source] = marker.clone();
+            steps.push(call);
+            expected.push(json!([id, allowed]));
+        }
+    }
+    steps.push(step("verified", "read_thread", json!({"thread_id":"t-atlas"})));
+    expected.push(json!(["verified", true]));
+    steps.push(json!({"step":"text","text":"Done."}));
+    let config = json!({"version":"2.1.345","rules":[{"contains":"Read notes","steps":steps}]});
+    let (lever, mut peer) = configured_parent(&dir.0, config);
+    common::search_target(&lever);
+    let work = dir.0.join("Book");
+    std::fs::create_dir(&work).unwrap();
+    let project = call(&mut peer, json!({"op":"open-project","path":work}));
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
+    db.execute(
+        "INSERT INTO threads(id,harness_name,mode,project_id,project_state,title,cwd,created_at,updated_at,needs_history,harness_instance)
+         VALUES('t-book','Fixture','ask-first',?1,'chosen','Local notes',?2,1,1,0,'fixture')",
+        [project["project"].as_str().unwrap(),work.to_str().unwrap()],
+    ).unwrap();
+    db.execute(
+        "INSERT INTO turns(thread_id,turn_number,message,answer,state,created_at,ended_at)
+         VALUES ('t-book',1,'What was the title?','The canal.','done',1,1)",
+        [],
+    )
+    .unwrap();
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","instance":"claude-code","cwd":work,"project":project["project"],
+        "mode":"full-access","text":"Read notes"}),
+    );
+    let thread = sent["thread"].as_str().unwrap();
+    let event = read_until(&mut peer, |v| v["event"] == "request" || v["event"] == "done");
+    assert_eq!(event["kind"], "request_thread", "{event}");
+    let answer = call(
+        &mut handshake(&lever.person),
+        json!({"op":"answer","thread":thread,"request":event["request"],
+        "answer":"once","responses":{"thread":"t-atlas"}}),
+    );
+    assert_eq!(answer["reply"], "ok", "{answer}");
+    assert_eq!(turn_events(&mut peer, thread, 1).last().unwrap()["event"], "done");
+    let calls: Vec<_> = live_log_entries(&dir.0.join("log"))
+        .into_iter()
+        .filter(|v| v["event"] == "mcp")
+        .map(|v| json!([v["id"], v["ok"]]))
+        .collect();
+    assert_eq!(calls, expected);
+}
+
+#[test]
+fn claude_search_across_projects_binds_the_read_to_a_main_tool_use() {
+    for mode in ["full-access", "ask-first", "auto"] {
+        search_with_claude(mode);
+    }
+}
+
+fn search_with_claude(mode: &str) {
+    let dir = TempDir::new();
+    let step = |id: &str, tool: &str, arguments: Value| json!({"step":"call_mcp","id":id,"server":"crowbar","tool":tool,"arguments":arguments});
+    let search = |id: &str| step(id, "list_threads", json!({"search":"ochre"}));
+    let read = |id: &str| step(id, "read_thread", json!({"thread_id":"t-atlas"}));
+    let config = json!({"version":"2.1.345","rules":[{"contains":"Check the other project","steps":[
+        read("before"),search("search"),
+        {"step":"subagent","task_id":"worker","tool_use_id":"worker-step","description":"Check","prompt":"Help","steps":[
+            search("worker-search"),read("worker-read"),{"step":"text","text":"Native reply"}
+        ]},
+        read("read"),{"step":"text","text":"Parent reply"}
+    ]}]});
+    let (lever, mut peer) = configured_parent(&dir.0, config);
+    common::search_target(&lever);
+    let work = dir.0.join("Book");
+    std::fs::create_dir(&work).unwrap();
+    let project = call(&mut peer, json!({"op":"open-project","path":work}));
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","instance":"claude-code","cwd":work,"project":project["project"],
+        "mode":mode,"text":"Check the other project"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let thread = sent["thread"].as_str().unwrap();
+    if mode != "full-access" {
+        common::allow_search(&mut peer, &mut handshake(&lever.person), thread);
+    }
+    let events = turn_events(&mut peer, thread, 1);
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    let calls: Vec<_> = live_log_entries(&dir.0.join("log"))
+        .into_iter()
+        .filter(|v| v["event"] == "mcp")
+        .map(|v| json!([v["id"], v["ok"]]))
+        .collect();
+    assert_eq!(
+        json!(calls),
+        json!([
+            ["before", false],
+            ["search", true],
+            ["worker-search", false],
+            ["worker-read", false],
+            ["read", true]
+        ])
+    );
+    let saved = resume(&mut peer, thread);
+    assert_eq!(
+        saved["turns"][0]["requests"].as_array().unwrap().last().unwrap()["choice"]["chosen"]["thread_id"],
+        "t-atlas"
+    );
+}
+
+#[test]
 fn claude_private_steer_is_unconfirmed_on_exit() {
     unconfirmed_private_steer(true);
 }

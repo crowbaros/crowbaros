@@ -103,7 +103,7 @@ fn refusal(reason: &str) -> wire::RequestOutcome {
 fn unsupported_message(text: &str) -> Option<&'static str> {
     if !crate::mcp::safe_launch_message(text) {
         Some("Remove control and text direction characters from the message before sending.")
-    } else if crate::excerpts::is_harness_slash_command(text) {
+    } else if crate::excerpts::starts_with_slash_command(text) {
         Some("Use slash commands on the owning machine. Send a plain message here.")
     } else {
         None

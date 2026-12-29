@@ -15,7 +15,9 @@ mod real_copies;
 mod real_opencode;
 mod research;
 mod running_commands;
+mod shared_mcp;
 mod side;
+mod thread_search;
 mod trust;
 mod unanswered;
 mod versions;
@@ -832,6 +834,102 @@ fn explicit_recovery_keeps_previous_answers_and_withdraws_pre_restart_requests()
     );
     let events = turn_events(&mut peer, &tid, n);
     assert_eq!(text_of(&events), "recovered", "{events:?}");
+}
+
+#[test]
+fn inline_commands_defer_history_after_explicit_recovery() {
+    recovered_command("Please /compact before lunch", false, true);
+}
+
+#[test]
+fn a_completed_instance_probe_cannot_hide_the_recovered_threads_own_command() {
+    recovered_command("Please /compact before lunch", true, true);
+}
+
+#[test]
+fn a_cold_command_catalog_preserves_recovery_history_for_a_directory_in_prose() {
+    recovered_command("Please read /tmp before lunch", false, false);
+}
+
+#[test]
+fn a_fresh_codex_probe_preserves_the_entire_command_with_its_whitespace() {
+    recovered_command("  Please /compact  \n", true, true);
+}
+
+fn recovered_command(command: &str, probe: bool, is_command: bool) {
+    let dir = TempDir::new();
+    let mut lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (tid, turn) = send(&mut peer, None, "hello");
+    assert_eq!(text_of(&turn_events(&mut peer, &tid, turn)), "answered");
+    let offered = call(&mut peer, json!({"op":"commands","thread":tid}));
+    assert!(
+        offered["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|cmd| cmd["name"] == "compact"),
+        "{offered}"
+    );
+    lever.kill_and_wait();
+    std::fs::write(dir.0.join("missing"), "").unwrap();
+    std::fs::write(dir.0.join("record-parent"), "").unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    if probe {
+        let models = call(
+            &mut peer,
+            json!({"op":"models","instance":"fixture","cwd":"/tmp","refresh":true}),
+        );
+        assert_eq!(models["reply"], "models", "{models}");
+        let list = call(&mut peer, json!({"op":"commands","instance":"fixture"}));
+        assert_eq!(list["known"], true, "{list}");
+        assert!(
+            !list["commands"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|cmd| cmd["name"] == "compact")
+        );
+    }
+    let (_, turn) = send(&mut peer, Some(&tid), command);
+    let req = read_until(&mut peer, |v| v["event"] == "request" || v["event"] == "failed");
+    assert_eq!(req["state"], "waiting", "{req}");
+    assert_eq!(
+        call(
+            &mut peer,
+            json!({"op":"answer","thread":tid,"request":req["request"],"answer":"once"})
+        )["reply"],
+        "ok"
+    );
+    assert_eq!(text_of(&turn_events(&mut peer, &tid, turn)), "answered");
+    let reopened = call(&mut peer, json!({"op":"commands","thread":tid}));
+    assert!(
+        reopened["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "compact" && c["kind"] == "compact"),
+        "{reopened}"
+    );
+    if !is_command {
+        let prompts = side::prompts(&dir.0);
+        assert!(prompts[0][0].contains("<thread-history>"), "{prompts:?}");
+        assert!(prompts[0][0].contains("hello"));
+        assert_eq!(prompts[0].last().unwrap(), command);
+        return;
+    }
+    assert_eq!(side::prompts(&dir.0)[0], [command]);
+    for (text, answer) in [("with history", "recovered"), ("finish", "answered")] {
+        let (_, turn) = send(&mut peer, Some(&tid), text);
+        let events = turn_events(&mut peer, &tid, turn);
+        assert_eq!(text_of(&events), answer, "{events:?}");
+    }
+    let prompts = side::prompts(&dir.0);
+    assert_eq!(prompts.len(), 3);
+    assert!(prompts[1][0].contains("<thread-history>"));
+    assert!(prompts[1][0].contains("hello"));
+    assert_eq!(prompts[2], ["finish"]);
 }
 
 #[test]
@@ -3056,4 +3154,50 @@ fn a_codex_picture_lever_cannot_read_leaves_the_row_and_the_turn_alone() {
         "{record}"
     );
     assert!(!json!([events, record]).to_string().contains("UNREADABLE-PICTURE"));
+}
+
+#[test]
+fn command_lookup_a_reopened_codex_thread_keeps_its_compact_command_during_instance_fallback() {
+    let dir = TempDir::new();
+    let mut lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (thread, turn) = send(&mut peer, None, "hello");
+    assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "answered");
+    let offered = call(&mut peer, json!({"op":"commands","thread":thread}));
+    assert!(
+        offered["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|cmd| cmd["kind"] == "compact"),
+        "{offered}"
+    );
+    lever.kill_and_wait();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let models = call(
+        &mut peer,
+        json!({"op":"models","instance":"fixture","cwd":"/tmp","refresh":true}),
+    );
+    assert_eq!(models["reply"], "models", "{models}");
+    let instance = call(&mut peer, json!({"op":"commands","instance":"fixture"}));
+    assert_eq!(instance["known"], true, "{instance}");
+    assert!(
+        !instance["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|cmd| cmd["kind"] == "compact"),
+        "{instance}"
+    );
+    let fallback = call(&mut peer, json!({"op":"commands","thread":thread}));
+    assert!(
+        fallback["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|cmd| cmd["kind"] == "compact"),
+        "{fallback}"
+    );
+    assert_eq!(fallback["fallback"], true, "{fallback}");
 }

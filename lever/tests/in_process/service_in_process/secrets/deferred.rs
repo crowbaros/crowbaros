@@ -181,6 +181,85 @@ impl Session {
 }
 
 #[test]
+fn a_late_answer_does_not_give_the_follow_up_permission_to_search_other_projects() {
+    let mut s = Session::new("ask-first");
+    let event = s.deferred();
+    s.finish();
+    s.fill(&event);
+    s.wake();
+    s.prompt(2);
+    let (auth, session) = mcp_credentials(&s.handle, &s.thread);
+    let call = json!({"op":"mcp-call","auth":auth,"session":session,"meta_session":"main",
+        "tool":"list_threads","arguments":{"search":"draft"}});
+    let out = s.service.handle_request(15, false, true, &call, &mut s.log);
+    let reply = out.reply.unwrap();
+    assert_eq!(reply["ok"], false);
+    assert!(reply["text"].as_str().unwrap().contains("person started"));
+    let mut requests = out.broadcasts.iter().filter(|frame| frame.message["event"] == "request");
+    let receipt = &requests.next().unwrap().message;
+    assert_eq!(receipt["request"], event["request"]);
+    assert_eq!(receipt["answer"], "provided");
+    assert!(requests.next().is_none());
+    for frame in out.broadcasts {
+        assert_private(&frame.message);
+        assert!(!frame.message.to_string().contains("/secrets/"));
+    }
+    let history = s.resume();
+    assert_eq!(history["turns"][1]["requests"].as_array().unwrap().len(), 0);
+    finish_turn(&mut s.service, &s.handle, &mut s.log, &s.thread, 2);
+}
+
+#[test]
+fn an_attachment_and_a_late_private_reply_keep_separate_receipts_until_stop() {
+    let mut s = Session::start("ask-first", json!({"Account": LOGIN}));
+    let first = s.resume();
+    let attached = PathBuf::from(first["turns"][0]["message"].as_str().unwrap().lines().last().unwrap());
+    check_path(&s.runtime.0, &s.thread, &attached, LOGIN);
+    let mut reader = File::open(&attached).unwrap();
+    let event = s.deferred();
+    s.finish();
+    s.fill(&event);
+    let context = s.prompt(2);
+    let late = s.private_file(&context, &event);
+    let late_reader = File::open(&late).unwrap();
+    assert_ne!(attached, late);
+    check_path(&s.runtime.0, &s.thread, &attached, LOGIN);
+    let path = late.to_str().unwrap();
+    for text in [format!("{LOGIN} and {SAMPLE} from "), path.to_owned()] {
+        s.handle.push_event(HarnessEvent::TextChunk {
+            thread_id: s.thread.clone(),
+            text,
+        });
+        for broadcast in s.service.on_harness_readable(&mut s.log).broadcasts {
+            assert_private(&broadcast.message);
+            assert!(!broadcast.message.to_string().contains(path));
+        }
+    }
+    finish_turn(&mut s.service, &s.handle, &mut s.log, &s.thread, 2);
+    s.wake();
+    let resumed = s.resume();
+    assert_private(&resumed);
+    assert_eq!(resumed["turns"].as_array().unwrap().len(), 2);
+    assert_eq!(resumed["turns"][0]["requests"][0]["answer"], "provided");
+    assert_eq!(resumed["turns"][1]["origin"], "private-input");
+    assert!(
+        resumed["turns"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains(attached.to_str().unwrap())
+    );
+    assert!(!resumed.to_string().contains(path));
+    s.send(json!({"op":"stop","thread":s.thread}));
+    assert_erased(&late, late_reader);
+    assert!(!attached.exists());
+    let mut contents = Vec::new();
+    reader.read_to_end(&mut contents).unwrap();
+    assert_eq!(contents, vec![0; LOGIN.len()]);
+    s.check_storage();
+    s.assert_storage_omits(&[path]);
+}
+
+#[test]
 fn a_late_answer_starts_one_turn_in_the_requesting_thread_and_keeps_only_a_public_receipt() {
     let mut s = Session::new("ask-first");
     let event = s.deferred();

@@ -53,6 +53,7 @@ pub(crate) struct InterruptedThreadWork {
 pub struct TurnAttachments<'a> {
     pub queued_id: Option<&'a str>,
     pub(crate) sent_by: Option<MessageSource>,
+    pub(crate) has_quotes: bool,
     pub draft_key: Option<&'a str>,
     pub(crate) linked: Option<&'a super::LinkedMessage>,
     pub(crate) conversation: Option<&'a super::ConversationSend>,
@@ -95,6 +96,7 @@ pub(crate) struct NewQueuedTurn<'a> {
     pub(crate) catalog_folder: Option<QueuedFolder>,
     pub(crate) turn_number: u64,
     pub(crate) text: &'a str,
+    pub(crate) has_quotes: bool,
     pub(crate) from_surface: bool,
     pub(crate) from_person: bool,
     pub(crate) requires_caller: bool,
@@ -255,6 +257,9 @@ impl Store {
             self.choose_turn_mode(thread_id, mode, attachments.from_person)?;
         }
         let turn = self.create_turn(thread_id, message, attachments.origin.cloned(), now)?;
+        if attachments.has_quotes {
+            self.mark_turn_quotes(thread_id, turn)?;
+        }
         if attachments.from_person {
             self.person_wrote(thread_id, turn, attachments.retried_turn)?;
         }
@@ -437,6 +442,28 @@ impl Store {
         Ok(())
     }
 
+    pub(super) fn mark_turn_quotes(&self, thread: &str, turn: u64) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO meta (key,value) SELECT 'turn_quotes:'||id, '1' FROM turns
+                 WHERE thread_id=?1 AND turn_number=?2",
+                params![thread, turn as i64],
+            )
+            .map_err(|e| format!("could not mark quotes in the message: {e}"))?;
+        Ok(())
+    }
+
+    pub(crate) fn turn_has_quotes(&self, thread: &str, turn: u64) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM turns t JOIN meta m ON m.key='turn_quotes:'||t.id
+                 WHERE t.thread_id=?1 AND t.turn_number=?2)",
+                params![thread, turn as i64],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("could not check the message for quotes: {e}"))
+    }
+
     pub(super) fn create_turn(
         &self,
         thread_id: &str,
@@ -587,34 +614,46 @@ impl Store {
         now: i64,
     ) -> Result<&'static str, String> {
         let safe_chunk = super::strip_base64_png_payloads(chunk);
-        let begins_anew: bool = self
+        let (id, direct, begins_anew): (i64, bool, bool) = self
             .conn
-            .query_row(
-                "SELECT length(t.answer) > 0 AND substr(t.answer, -2) != char(10, 10) AND EXISTS (\
-                     SELECT 1 FROM acts a WHERE a.thread_id = t.thread_id AND a.turn_number = t.turn_number \
-                     AND a.at = length(CAST(t.answer AS BLOB)) \
-                     UNION ALL \
-                     SELECT 1 FROM thoughts h WHERE h.thread_id = t.thread_id AND h.turn_number = t.turn_number \
-                     AND h.at = length(CAST(t.answer AS BLOB))) \
-                 FROM turns t WHERE t.thread_id = ?1 AND t.turn_number = ?2",
-                params![thread_id, turn_number as i64],
-                |r| r.get(0),
+            .prepare_cached(
+                "SELECT t.id, t.state<>'working' OR octet_length(t.answer)=0, CASE WHEN octet_length(t.answer)>0 AND EXISTS (
+                     SELECT 1 FROM acts a WHERE a.thread_id=t.thread_id AND a.turn_number=t.turn_number
+                         AND a.at=t.reply_bytes
+                     UNION ALL
+                     SELECT 1 FROM thoughts h WHERE h.thread_id=t.thread_id AND h.turn_number=t.turn_number
+                         AND h.at=t.reply_bytes)
+                 THEN substr(t.reply,-2)<>char(10,10) ELSE 0 END
+                 FROM live_turns t WHERE t.thread_id=?1 AND t.turn_number=?2",
             )
-            .optional()
-            .map_err(|e| format!("could not read where the answer stands: {e}"))?
-            .unwrap_or(false);
-        let lead = if begins_anew && !safe_chunk.starts_with("\n\n") {
+            .and_then(|mut statement| {
+                statement.query_row(params![thread_id, turn_number as i64], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })
+            })
+            .map_err(|e| format!("could not read where the answer stands: {e}"))?;
+        let lead = if begins_anew && !safe_chunk.starts_with(ANSWER_BREAK) {
             ANSWER_BREAK
         } else {
             ""
         };
-        self.conn
-            .execute(
-                "UPDATE turns SET answer = answer || ?1 || ?2 WHERE thread_id = ?3 AND turn_number = ?4",
-                params![lead, safe_chunk.as_ref(), thread_id, turn_number as i64],
-            )
-            .map_err(|e| format!("could not append answer: {e}"))?;
-        self.touch_thread(thread_id, now)?;
+        if direct {
+            self.conn.save_before_answer(id);
+            self.all_or_none("append answer", || {
+                self.conn
+                    .execute(
+                        "UPDATE turns SET answer=answer||?1||?2 WHERE id=?3",
+                        params![lead, safe_chunk.as_ref(), id],
+                    )
+                    .map_err(|e| format!("could not append answer: {e}"))?;
+                self.touch_thread(thread_id, now)
+            })?;
+        } else if lead.is_empty() {
+            self.conn.gather_text(thread_id, id, "", &safe_chunk, now)?;
+        } else {
+            self.conn
+                .gather_text(thread_id, id, "", &format!("{lead}{safe_chunk}"), now)?;
+        }
         Ok(lead)
     }
 
@@ -626,6 +665,7 @@ impl Store {
         error: Option<&str>,
         now: i64,
     ) -> Result<(), String> {
+        self.save_text(Some(thread_id))?;
         let safe_error = error.map(|e| super::strip_base64_png_payloads(e).into_owned());
         self.conn
             .execute(
@@ -731,6 +771,7 @@ impl Store {
     /// Marks every currently-working turn and subagent as `interrupted` and
     /// returns the affected `(thread_id, turn_number)` pairs.
     pub fn interrupt_all_working(&self, now: i64) -> Result<Vec<(String, u64)>, String> {
+        self.save_text(None)?;
         super::schema::recover_tasks(&self.conn, now)?;
         let mut stmt = self
             .conn
@@ -773,6 +814,7 @@ impl Store {
     /// Marks the turns and subagents that SQLite still considers working for
     /// one thread as interrupted after its in-memory harness state is gone.
     pub(crate) fn interrupt_thread_working(&self, thread_id: &str, now: i64) -> Result<InterruptedThreadWork, String> {
+        self.save_text(Some(thread_id))?;
         self.all_or_none("interrupt thread work", || {
             let mut stmt = self
                 .conn
@@ -928,6 +970,7 @@ impl Store {
     }
 
     pub(crate) fn record_act(&self, patch: &ActPatch<'_>, now: i64) -> Result<(u64, ActRecord, bool), String> {
+        self.save_text(Some(patch.thread_id))?;
         let existing: Option<ExistingAct> = if patch.is_new {
             self.conn
                 .query_row(
@@ -1040,7 +1083,7 @@ impl Store {
             let new_title = safe_title.unwrap_or_else(|| "Act".to_string());
             let new_state = patch.state.cloned().unwrap_or(ActState::Pending);
             let new_detail = safe_detail;
-            let at = self.turn_answer_bytes(patch.thread_id, patch.turn_number)?;
+            let at = self.save_answer_position(patch.thread_id, patch.turn_number)?;
             self.conn
                     .execute(
                         "INSERT INTO acts (id, thread_id, turn_number, harness_call_id, kind, title, state, detail, seq, at, test_command) \
@@ -1082,10 +1125,11 @@ impl Store {
         Ok((recorded_turn, record, check_changed))
     }
 
-    pub(super) fn turn_answer_bytes(&self, thread_id: &str, turn_number: u64) -> Result<u64, String> {
+    pub(super) fn save_answer_position(&self, thread_id: &str, turn_number: u64) -> Result<u64, String> {
+        self.save_text(Some(thread_id))?;
         self.conn
             .query_row(
-                "SELECT length(CAST(answer AS BLOB)) FROM turns WHERE thread_id = ?1 AND turn_number = ?2",
+                "SELECT reply_bytes FROM live_turns WHERE thread_id = ?1 AND turn_number = ?2",
                 params![thread_id, turn_number as i64],
                 |r| r.get::<_, i64>(0),
             )
@@ -1153,55 +1197,63 @@ impl Store {
         now: i64,
     ) -> Result<(String, u64, u64, bool), String> {
         let safe_chunk = super::strip_base64_png_payloads(chunk);
-        let existing: Option<(String, u64, u64)> = if let Some(hid) = harness_thought_id {
-            self.conn
-                .query_row(
-                    "SELECT id, at, seq FROM thoughts WHERE thread_id = ?1 AND turn_number = ?2 AND harness_thought_id = ?3",
-                    params![thread_id, turn_number as i64, hid],
-                    |r| {
-                        Ok((
-                            r.get(0)?,
-                            r.get::<_, i64>(1)? as u64,
-                            r.get::<_, i64>(2)? as u64,
-                        ))
-                    },
+        if let Some(hid) = harness_thought_id
+            && let Some((id, at, seq, turn_id, working)) = self
+                .conn
+                .prepare_cached(
+                    "SELECT h.id,h.at,h.seq,t.id,t.state='working' FROM thoughts h JOIN turns t USING(thread_id,turn_number)
+                 WHERE h.thread_id=?1 AND h.turn_number=?2 AND h.harness_thought_id=?3",
                 )
-                .optional()
+                .and_then(|mut statement| {
+                    statement
+                        .query_row(params![thread_id, turn_number as i64, hid], |row| {
+                            Ok((
+                                row.get::<_, String>(0)?,
+                                row.get::<_, i64>(1)? as u64,
+                                row.get::<_, i64>(2)? as u64,
+                                row.get(3)?,
+                                row.get::<_, bool>(4)?,
+                            ))
+                        })
+                        .optional()
+                })
                 .map_err(|e| format!("could not query thought: {e}"))?
-        } else {
-            None
-        };
-        let (id, at, seq, is_new) = if let Some((id, at, seq)) = existing {
-            self.conn
-                .execute(
-                    "UPDATE thoughts SET text = text || ?1 WHERE id = ?2",
-                    params![safe_chunk.as_ref(), id],
-                )
-                .map_err(|e| format!("could not append thought: {e}"))?;
-            (id, at, seq, false)
-        } else {
-            let seq = self.next_activity_seq(thread_id)?;
-            let id = format!("th-{}", sys::random_hex(6));
-            let at = self.turn_answer_bytes(thread_id, turn_number)?;
-            self.conn
-                .execute(
-                    "INSERT INTO thoughts (id, thread_id, turn_number, harness_thought_id, text, seq, at) \
+        {
+            if working {
+                self.conn.gather_text(thread_id, turn_id, &id, &safe_chunk, now)?;
+            } else {
+                self.all_or_none("append thought", || {
+                    self.conn
+                        .execute(
+                            "UPDATE thoughts SET text=text||?1 WHERE id=?2",
+                            params![safe_chunk.as_ref(), id],
+                        )
+                        .map_err(|e| format!("could not append thought: {e}"))?;
+                    self.touch_thread(thread_id, now)
+                })?;
+            }
+            return Ok((id, at, seq, false));
+        }
+        let seq = self.next_activity_seq(thread_id)?;
+        let id = format!("th-{}", sys::random_hex(6));
+        let at = self.save_answer_position(thread_id, turn_number)?;
+        self.conn
+            .execute(
+                "INSERT INTO thoughts (id, thread_id, turn_number, harness_thought_id, text, seq, at) \
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    params![
-                        id,
-                        thread_id,
-                        turn_number as i64,
-                        harness_thought_id,
-                        safe_chunk.as_ref(),
-                        seq,
-                        at as i64
-                    ],
-                )
-                .map_err(|e| format!("could not insert thought: {e}"))?;
-            (id, at, seq as u64, true)
-        };
+                params![
+                    id,
+                    thread_id,
+                    turn_number as i64,
+                    harness_thought_id,
+                    safe_chunk.as_ref(),
+                    seq,
+                    at as i64
+                ],
+            )
+            .map_err(|e| format!("could not insert thought: {e}"))?;
         self.touch_thread(thread_id, now)?;
-        Ok((id, at, seq, is_new))
+        Ok((id, at, seq as u64, true))
     }
 
     /// Inserts or updates a context compaction status record on `turn_number`.
@@ -1299,7 +1351,7 @@ impl Store {
         } else {
             let seq = self.next_activity_seq(thread_id)?;
             let id = format!("cmp-{}", sys::random_hex(6));
-            let at = self.turn_answer_bytes(thread_id, turn_number)?;
+            let at = self.save_answer_position(thread_id, turn_number)?;
             self.conn
                 .execute(
                     "INSERT INTO compactions (id, thread_id, turn_number, harness_compaction_id, state, started_at, ended_at, seq, at) \
@@ -1452,12 +1504,13 @@ impl Store {
             documents,
             now,
         } = steer;
+        self.save_text(Some(thread_id))?;
         let seq = self.next_activity_seq(thread_id)?;
         let kept = self
             .conn
             .execute(
                 "INSERT INTO steers (thread_id, turn_number, text, shares, images, documents, at, seq, created_at) \
-                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, length(CAST(answer AS BLOB)), ?7, ?8 FROM turns \
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, reply_bytes, ?7, ?8 FROM live_turns \
                  WHERE thread_id = ?1 AND turn_number = ?2",
                 params![thread_id, turn_number as i64, text, shares, images, documents, seq, now],
             )
@@ -1482,6 +1535,7 @@ impl Store {
             catalog_folder,
             turn_number,
             text,
+            has_quotes,
             from_surface,
             from_person,
             requires_caller,
@@ -1547,6 +1601,11 @@ impl Store {
             if state == QueuedState::Queued {
                 self.reactivate_on_message(thread_id)?;
             }
+            if has_quotes {
+                self.conn
+                    .execute("INSERT INTO meta (key,value) VALUES ('queued_quotes:'||?1,'1')", [&id])
+                    .map_err(|e| format!("could not mark quotes in the queued message: {e}"))?;
+            }
             if let Some(folder) = catalog_folder {
                 let value = serde_json::to_string(&folder).map_err(|_| "could not encode the queued folder")?;
                 self.conn
@@ -1558,6 +1617,7 @@ impl Store {
         Ok(QueuedRecord {
             id,
             text: text.to_string(),
+            has_quotes,
             from_surface,
             from_person,
             requires_caller,
@@ -1705,7 +1765,8 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT turn_number, id, text, from_surface, had_shares, state, images, documents, from_person, requires_caller, delegate, mode, sender
+                "SELECT turn_number, id, text, from_surface, had_shares, state, images, documents, from_person, requires_caller, delegate, mode, sender,
+                        EXISTS (SELECT 1 FROM meta WHERE key='queued_quotes:'||queued.id)
                  FROM queued WHERE thread_id = ?1 AND turn_number BETWEEN ?3 AND ?4 AND (state = 'queued' OR (?2 AND state IN ('steering','confirming','dropped','uncertain'))) ORDER BY seq ASC",
             )
             .map_err(|e| format!("could not prepare queued query: {e}"))?;
@@ -1719,6 +1780,7 @@ impl Store {
                     QueuedRecord {
                         id: r.get(1)?,
                         text: r.get(2)?,
+                        has_quotes: r.get(13)?,
                         from_surface: r.get::<_, i64>(3)? != 0,
                         from_person: r.get(8)?,
                         requires_caller: r.get(9)?,
@@ -1898,6 +1960,7 @@ impl Store {
         now: i64,
         binding: Option<&str>,
     ) -> Result<RequestRecord, String> {
+        self.save_text(Some(request.thread_id))?;
         let all = self
             .conn
             .unchecked_transaction()
@@ -2079,6 +2142,29 @@ impl Store {
         serde_json::to_string(&questions)
             .map(Some)
             .map_err(|e| format!("could not encode questions: {e}"))
+    }
+
+    pub(crate) fn record_search_read(
+        &self,
+        thread: &str,
+        turn: u64,
+        choice: &ThreadChoice,
+    ) -> Result<RequestRecord, String> {
+        let id = format!("r-{}", sys::random_hex(6));
+        let chosen = serde_json::to_string(choice).map_err(|e| e.to_string())?;
+        self.conn
+            .execute(
+                "INSERT INTO requests(id,thread_id,turn_number,kind,title,answers,state,seq,choice)
+             SELECT ?1,?2,?3,?4,'Read a thread found by search','[]','answered',coalesce(max(seq),0)+1,?5
+               FROM requests WHERE thread_id=?2",
+                params![id, thread, turn as i64, crate::mcp::TOOL_READ_THREAD, chosen],
+            )
+            .map_err(|e| e.to_string())?;
+        self.requests_of(thread, Some(&id))?
+            .into_iter()
+            .next()
+            .map(|(_, record)| record)
+            .ok_or_else(|| "Could not save the thread link.".to_owned())
     }
 
     pub(crate) fn set_thread_choice(&self, request_id: &str, choice: &ThreadChoice) -> Result<(), String> {
