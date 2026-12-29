@@ -943,6 +943,7 @@ class Changes(unittest.TestCase):
             affected = classify.transitive_dependents({crate}, graph[1])
             self.assertTrue({'crowbar-lever', 'crowbar-remote'} & affected, path)
         script = step_script(step)
+        self.assertIn('-p crowbar-remote --lib real_lever -- --ignored ', script)
         for said, code, passes in [('ok. 2 passed; 0 failed', 0, True), ('ok. 0 passed; 0 failed', 0, False),
                                    ('FAILED. 1 passed; 1 failed', 101, False), ('', 101, False)]:
             with self.subTest(said=said), tempfile.TemporaryDirectory() as temp:

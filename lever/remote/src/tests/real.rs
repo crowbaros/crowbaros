@@ -14,6 +14,7 @@ use host::{
     TIMEOUT,
     client::{Phone, Socket},
 };
+use rustix::process::{Pid, Signal, getuid, kill_process};
 use std::{
     collections::VecDeque,
     env,
@@ -34,6 +35,11 @@ struct Process {
 
 impl Drop for Process {
     fn drop(&mut self) {
+        let _ = kill_process(Pid::from_child(&self.child), Signal::TERM);
+        let deadline = Instant::now() + TIMEOUT;
+        while Instant::now() < deadline && matches!(self.child.try_wait(), Ok(None)) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
         if std::thread::panicking() {
@@ -55,6 +61,7 @@ impl RealLever {
     /// Start Lever with the stub harness's script, and pair a phone.
     /// `script` is given the folder that [`Self::dir`] returns, for the files it names.
     /// `CROWBAR_LEVER` and `CROWBAR_STUB_HARNESS` name the two programs.
+    /// Lever has no control group here, so a command that the script starts has to end by itself.
     pub(crate) fn start(script: impl FnOnce(&Path) -> Value) -> Self {
         let (lever, stub) = (program("CROWBAR_LEVER"), program("CROWBAR_STUB_HARNESS"));
         let dir = TempDir::new().unwrap();
@@ -67,7 +74,7 @@ impl RealLever {
         fs::write(&scripted, script(dir.path()).to_string()).unwrap();
         fs::write(&settings, json!({"instances":[instance(&stub, &scripted)]}).to_string()).unwrap();
         let (state, person) = (dir.path().join("state"), sockets.join("person"));
-        let uid = rustix::process::getuid().as_raw().to_string();
+        let uid = getuid().as_raw().to_string();
         let mut command = Command::new(lever);
         command
             .env_clear()
