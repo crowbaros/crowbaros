@@ -753,3 +753,56 @@ fn a_page_fits_the_byte_and_message_limits_and_visits_each_hit_once() {
     assert_eq!(seen.len(), 319);
     h.end();
 }
+
+#[test]
+fn moving_then_returning_an_unopened_match_requires_a_fresh_search() {
+    let mut h = History::with_caller_in("Unrelated");
+    h.project(json!({"op":"open-project","path":h.dir.0.join("Unrelated")}));
+    let source = h.project(json!({"op":"open-project","path":h.dir.0.join("Manual")}));
+    let dest = h.project(json!({"op":"open-project","path":h.dir.0.join("Book"),"create":true}));
+    h.matched("project_id IS NOT NULL");
+    let target = h.target.clone();
+    finish_turn(&mut h.svc, &h.handle, &mut h.log, &target, 1);
+    let from = h.place(&source, "Manual/Pictures");
+    let to = h.place(&dest, "Book");
+    let page = h.approve_search(json!({"search":"draft"}));
+    assert_eq!(page["threads"][0]["thread_id"], target);
+    let request = json!({"op":"move-to-project","thread":target,"turns":1,"from":from,"to":to});
+    assert_eq!(h.project(request), dest);
+    assert_eq!(h.read_found(&target)["text"], CANNOT_READ);
+    let undo = json!({"op":"move-to-project","thread":target,"turns":1,"from":to,"to":from});
+    assert_eq!(h.project(undo), source);
+    assert_eq!(h.read_found(&target)["text"], CANNOT_READ);
+    let page = h.search_again(json!({"search":"draft"}));
+    assert_eq!(page["threads"][0]["thread_id"], target);
+    assert_eq!(h.read_found(&target)["ok"], true);
+    h.end();
+}
+
+#[test]
+fn a_new_model_withdraws_the_waiting_search_question() {
+    let mut h = History::start();
+    let request = h.search_ask(json!({"search":"draft"}));
+    h.handle.set_session_model("Caller", "changed");
+    let effects = h.svc.on_harness_readable(&mut h.log);
+    let shown = h.shown(0);
+    let answer = h.answer(&request, "once", None).0;
+    assert_eq!(shown[0]["state"], "withdrawn", "{shown} {answer}");
+    assert_eq!(answer["code"], "no-request");
+    assert!(effects.broadcasts.iter().any(|event| {
+        event.message["event"] == "request"
+            && event.message["request"] == request
+            && event.message["state"] == "withdrawn"
+    }));
+    h.end();
+}
+
+#[test]
+fn a_search_ended_by_a_model_change_explains_the_loss_of_access() {
+    let mut h = History::start();
+    h.approve_search(json!({"search":"draft"}));
+    h.change_reported_model();
+    let reply = h.refused_search(json!({"search":"draft"}));
+    assert!(reply["text"].as_str().unwrap().contains("changed"), "{reply}");
+    h.end();
+}

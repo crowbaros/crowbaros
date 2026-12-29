@@ -954,3 +954,11 @@ fn antigravity_search_across_projects_requires_the_main_conversation_on_both_cal
         assert!(result["text"].as_str().unwrap().contains("north bank"));
     }
 }
+
+#[test]
+fn an_older_antigravity_can_ask_the_person_to_choose_explicitly() {
+    let mut caller = Caller::start("1.5.29", "full-access");
+    let answer = caller.call("request_thread", None, &json!({}));
+    assert_eq!(answer["ok"], false);
+    assert!(answer["text"].as_str().unwrap().contains("reason"), "{answer}");
+}
