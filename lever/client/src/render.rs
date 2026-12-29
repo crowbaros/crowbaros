@@ -412,7 +412,7 @@ struct SubagentAnswer {
 pub(crate) fn no_answer(failure: Option<&TurnFailure>, message: Option<&str>) -> String {
     let message = message.map(str::trim).filter(|text| !text.is_empty());
     let reason = failure
-        .and_then(TurnFailure::reason)
+        .and_then(|failure| failure.reason_with_reset(failure.resets_at.map(crate::sys::local_stamp)))
         .filter(|_| !message.is_some_and(is_instance_sign_in_hint));
     match (reason, message) {
         (Some(reason), Some(message)) => format!("{} ({})", plain(&reason), plain(message)),
@@ -1182,11 +1182,23 @@ mod tests {
     #[test]
     fn an_unanswered_turn_gives_the_cause_and_the_harness_words_and_a_sign_in_once() {
         let failure = |cause| TurnFailure {
+            resets_at: None,
             cause,
             instance: Some("work".into()),
             harness: "Codex".into(),
             offers_sign_in: false,
         };
+        let limit = TurnFailure {
+            resets_at: Some(1_800_000_000),
+            ..failure(FailureCause::UsageLimit)
+        };
+        assert_eq!(
+            no_answer(Some(&limit), None),
+            format!(
+                "Codex has reached a usage limit. It resets at {}.",
+                crate::sys::local_stamp(1_800_000_000)
+            )
+        );
         let signed_out = failure(FailureCause::NotSignedIn);
         assert_eq!(
             no_answer(Some(&signed_out), Some("401 Unauthorized")),

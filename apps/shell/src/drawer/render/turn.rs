@@ -25,8 +25,11 @@ pub(crate) fn yolo_amber(p: Palette) -> u32 {
 
 pub(super) use crate::tokens::field_fill;
 
-fn unanswered_summary(turn: &agent::Turn) -> String {
-    let reason = turn.failure.as_ref().and_then(TurnFailure::reason);
+fn unanswered_summary(turn: &agent::Turn, reset: Option<String>) -> String {
+    let reason = turn
+        .failure
+        .as_ref()
+        .and_then(|failure| failure.reason_with_reset(reset));
     let lead = if turn.answer.trim().is_empty() {
         "Not answered."
     } else {
@@ -641,7 +644,12 @@ impl AgentSurface {
             _ => "",
         };
         let scope = format!("turn-err-{number}");
-        let summary = unanswered_summary(turn);
+        let reset = turn
+            .failure
+            .as_ref()
+            .and_then(|failure| failure.resets_at)
+            .and_then(|at| format_message_time(at, view.now, crowbar_ui::time_format::current(cx)));
+        let summary = unanswered_summary(turn, reset);
         let details = !error.is_empty() && summary != error;
         let again = controller.can_retry(number);
         let question = turn

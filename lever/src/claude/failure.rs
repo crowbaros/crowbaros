@@ -11,6 +11,8 @@ const RESUMED_TOO_LATE: &str = "Lever ended this turn after Claude Code tried to
 #[derive(Default)]
 pub(super) struct ApiFailure {
     cause: Option<FailureCause>,
+    rejected: bool,
+    resets_at: Option<i64>,
     gave_up: Option<Failure>,
     ended_turn: bool,
 }
@@ -41,7 +43,14 @@ impl ApiFailure {
 
     pub(super) fn heard_from_model(&mut self) {
         self.cause = None;
+        self.rejected = false;
+        self.resets_at = None;
         self.gave_up = None;
+    }
+
+    pub(super) fn rate_limit(&mut self, info: &Value) {
+        self.rejected = info["status"] == "rejected";
+        self.resets_at = info["resetsAt"].as_i64();
     }
 
     pub(super) fn reported(&mut self, message: &Value) {
@@ -55,6 +64,12 @@ impl ApiFailure {
         }
         if self.ended_turn && known.is_none() && result["subtype"] == "error_during_execution" {
             return RESUMED_TOO_LATE.into();
+        }
+        if self.rejected && matches!(known, None | Some(FailureCause::RateLimited | FailureCause::UsageLimit)) {
+            return Failure {
+                resets_at: self.resets_at,
+                ..Failure::new(message, Some(FailureCause::UsageLimit))
+            };
         }
         Failure::new(message, known)
     }
@@ -71,7 +86,7 @@ fn cause(message: &Value) -> Option<FailureCause> {
     }
     match message["api_error_status"].as_u64()? {
         401 => Some(FailureCause::NotSignedIn),
-        429 => Some(FailureCause::UsageLimit),
+        429 => Some(FailureCause::RateLimited),
         529 => Some(FailureCause::ModelUnavailable),
         404 if message["api_error_type"] == "not_found_error" => Some(FailureCause::ModelUnavailable),
         _ => None,

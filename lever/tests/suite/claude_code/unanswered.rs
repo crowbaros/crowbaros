@@ -38,6 +38,30 @@ fn ended(steps: &Value) -> (Value, Value) {
 }
 
 #[test]
+fn usage_limit_reset_uses_only_a_rejected_claude_subscription_limit() {
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 3600;
+    let [said, result] = api_error("Try later", &json!({"error":"rate_limit","api_error_status":429}));
+    for (status, time, cause, reset) in [
+        ("rejected", json!(at), "usage-limit", json!(at)),
+        ("rejected", Value::Null, "usage-limit", Value::Null),
+        ("rejected", json!(at * 1000), "usage-limit", Value::Null),
+        ("allowed_warning", json!(at), "rate-limited", Value::Null),
+        ("allowed", json!(at), "rate-limited", Value::Null),
+    ] {
+        let event = json!({"step":"emit","message":{"type":"rate_limit_event",
+            "rate_limit_info":{"status":status,"rateLimitType":"five_hour","resetsAt":time}}});
+        let (end, turn) = ended(&json!([event, said, result]));
+        assert_eq!(end["failure"]["cause"], cause, "{end}");
+        assert_eq!(end["failure"]["resets_at"], reset, "{end}");
+        assert_eq!(turn["failure"], end["failure"]);
+    }
+}
+
+#[test]
 fn claude_stops_trying_after_a_few_seconds_without_a_network() {
     let mut steps: Vec<Value> = (1..=5).map(|n| api_retry(n, Value::Null, "unknown")).collect();
     steps.push(json!({"step":"sleep_ms","ms":60_000}));
@@ -73,19 +97,19 @@ fn an_answer_after_claude_gave_up_forgets_the_network_as_the_cause() {
     let [said, result] = api_error("API Error: Request rejected (429)", &limit);
     let (end, turn) = answered_late(Some(said["message"].clone()), result["result"].clone());
     assert_eq!(turn["answer"], "Back again", "{turn}");
-    assert_eq!(end["failure"]["cause"], "usage-limit", "{end}");
+    assert_eq!(end["failure"]["cause"], "rate-limited", "{end}");
     assert_eq!(end["message"], "API Error: Request rejected (429)");
 
     let cut = json!({"subtype":"error_during_execution","is_error":true,"errors":["[ede_diagnostic] aborted"]});
     let (end, _) = answered_late(Some(said["message"].clone()), cut.clone());
     assert_eq!(
-        end["failure"]["cause"], "usage-limit",
+        end["failure"]["cause"], "rate-limited",
         "the newest trouble is the cause: {end}"
     );
     let mut named = cut.clone();
     named["api_error_status"] = json!(429);
     let (end, _) = answered_late(None, named);
-    assert_eq!(end["failure"]["cause"], "usage-limit", "{end}");
+    assert_eq!(end["failure"]["cause"], "rate-limited", "{end}");
     let (end, _) = answered_late(None, cut);
     assert_eq!(end["event"], "failed", "{end}");
     assert!(end.get("failure").is_none(), "{end}");
@@ -147,7 +171,7 @@ fn what_claude_code_reports_becomes_the_cause_and_is_never_taken_for_the_reply()
         (
             "API Error: Request rejected (429)",
             json!({"error":"rate_limit","api_error_status":429,"api_error_type":"rate_limit_error"}),
-            json!("usage-limit"),
+            json!("rate-limited"),
         ),
         (
             "Credit balance is too low",

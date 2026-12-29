@@ -622,6 +622,74 @@ fn what_codex_reports_about_a_failed_turn_becomes_its_cause_and_its_words_are_ke
 }
 
 #[test]
+fn usage_limit_reset_uses_the_last_exhausted_codex_window_only_for_a_plan_limit() {
+    let dir = TempDir::new();
+    let lever = start_with_instances(&dir.0, vec![]);
+    let mut peer = handshake(&lever.person);
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 3600;
+    let window = |used, at| json!({"usedPercent":used, "resetsAt":at});
+    for (info, cause, primary, secondary, reset) in [
+        (
+            "usageLimitExceeded",
+            "usage-limit",
+            window(100, at),
+            window(30, at + 600),
+            json!(at),
+        ),
+        (
+            "usageLimitExceeded",
+            "usage-limit",
+            window(100, at),
+            window(100, at + 600),
+            json!(at + 600),
+        ),
+        (
+            "usageLimitExceeded",
+            "usage-limit",
+            window(20, at),
+            window(99, at + 600),
+            Value::Null,
+        ),
+        (
+            "usageLimitExceeded",
+            "usage-limit",
+            window(100, 1),
+            Value::Null,
+            Value::Null,
+        ),
+        (
+            "rateLimitExceeded",
+            "rate-limited",
+            window(100, at),
+            Value::Null,
+            Value::Null,
+        ),
+        (
+            "apiKeySpendLimitExceeded",
+            "usage-limit",
+            window(100, at),
+            Value::Null,
+            Value::Null,
+        ),
+    ] {
+        let error = json!({"message":"Try later", "codexErrorInfo":info});
+        let limits = json!({"primary":primary, "secondary":secondary});
+        std::fs::write(dir.0.join("turn-error"), error.to_string()).unwrap();
+        std::fs::write(dir.0.join("turn-limits"), limits.to_string()).unwrap();
+        let (thread, turn) = send(&mut peer, None, "refused by the Model");
+        let events = turn_events(&mut peer, &thread, turn);
+        let failed = events.last().unwrap();
+        assert_eq!(failed["failure"]["cause"], cause, "{failed}");
+        assert_eq!(failed["failure"]["resets_at"], reset, "{failed}");
+        assert_eq!(resume(&mut peer, &thread)["turns"][0]["failure"], failed["failure"]);
+    }
+}
+
+#[test]
 fn a_failed_assignment_is_not_the_persons_to_send_again_but_a_later_question_is() {
     let dir = TempDir::new();
     let (_lever, mut peer, parent) = delegate_parent(&dir.0);

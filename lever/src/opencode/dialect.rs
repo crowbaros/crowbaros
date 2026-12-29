@@ -412,6 +412,7 @@ impl AcpDialect for OpenCodeAcpDialect {
         match error["data"]["errorName"].as_str() {
             Some("provider.transport") => Some(FailureCause::Unreachable),
             Some("provider.quota") => Some(FailureCause::UsageLimit),
+            Some("provider.rate_limit") => Some(FailureCause::RateLimited),
             _ => GenericAcpDialect.failure_cause(error),
         }
     }

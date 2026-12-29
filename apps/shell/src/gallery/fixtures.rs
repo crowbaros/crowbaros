@@ -585,6 +585,7 @@ pub(super) fn trouble_thread() -> ResumedThread {
         (4000, 3970),
     );
     first.failure = Some(TurnFailure {
+        resets_at: None,
         cause: FailureCause::Unreachable,
         instance: Some("opencode".into()),
         harness: "OpenCode".into(),
@@ -1461,6 +1462,7 @@ pub(super) fn needs_sign_in(turn: &mut Turn) {
     turn.acts.clear();
     turn.state = TurnState::Failed("Not logged in · Please run /login".into());
     turn.failure = Some(TurnFailure {
+        resets_at: None,
         cause: FailureCause::NotSignedIn,
         instance: Some("claude-code".into()),
         harness: "Claude Code".into(),

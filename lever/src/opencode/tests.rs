@@ -2694,6 +2694,7 @@ fn a_failed_prompt_has_a_cause_only_where_opencode_names_one() {
     for (error, cause) in [
         (named("provider.transport"), Some(FailureCause::Unreachable)),
         (named("provider.quota"), Some(FailureCause::UsageLimit)),
+        (named("provider.rate_limit"), Some(FailureCause::RateLimited)),
         (named("provider.internal"), None),
         (named("provider.invalid-request"), None),
         (

@@ -21,6 +21,7 @@ impl Service {
         thread: &str,
         turn: u64,
         cause: Option<FailureCause>,
+        resets_at: Option<i64>,
         ours: bool,
         log: &mut Log,
     ) {
@@ -35,7 +36,11 @@ impl Service {
                 .as_deref()
                 .and_then(|id| self.instance_config(id))
                 .is_some_and(|instance| instance.kind.offers_signin());
+        let now = super::wire::unix_now();
         let failure = TurnFailure {
+            resets_at: resets_at.filter(|&at| {
+                cause == FailureCause::UsageLimit && at > now && at - now <= super::later::MAX_AHEAD_SECS
+            }),
             cause,
             offers_sign_in,
             harness: meta.map_or_else(

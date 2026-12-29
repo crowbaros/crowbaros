@@ -1344,6 +1344,8 @@ for line in sys.stdin:
             emit("item/completed", turnId=str(turn), item={**item, "status":"completed", "exitCode":0})
             done("Checked.")
         elif text == "refused by the Model":
+            if (home / "turn-limits").exists():
+                emit("account/rateLimits/updated", rateLimits=json.loads((home / "turn-limits").read_text()))
             emit("turn/completed", turn={"id": str(turn), "status": "failed", "error": json.loads((home / "turn-error").read_text())})
         elif text == "broken":
             print("invalid JSON",flush=True)

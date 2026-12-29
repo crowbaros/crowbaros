@@ -197,6 +197,7 @@ impl Window {
 pub(super) struct Extras {
     skills: BTreeMap<String, Skill>,
     limits: Option<String>,
+    pub(super) resets_at: Option<i64>,
     context: Option<String>,
     pub(super) last_usage_turn: Option<String>,
     fast_tiers: Option<HashMap<String, String>>,
@@ -231,6 +232,7 @@ impl Extras {
         self.skills.clear();
         self.offers_planning = false;
         self.limits = None;
+        self.resets_at = None;
     }
 
     pub(super) fn clear_context(&mut self) {
@@ -347,11 +349,17 @@ impl Extras {
                 if limits["limitId"].as_str().is_some_and(|id| id != "codex") {
                     return None;
                 }
-                let rows: Vec<_> = ["primary", "secondary"]
+                let windows: Vec<_> = ["primary", "secondary"]
                     .iter()
                     .filter_map(|key| Window::deserialize(&limits[*key]).ok())
-                    .map(|w| w.describe())
                     .collect();
+                self.resets_at = windows
+                    .iter()
+                    .filter(|window| window.used_percent >= 100)
+                    .map(|window| window.resets_at)
+                    .collect::<Option<Vec<_>>>()
+                    .and_then(|times| times.into_iter().max());
+                let rows: Vec<_> = windows.iter().map(Window::describe).collect();
                 self.limits = (!rows.is_empty()).then(|| rows.join(" · "));
             }
             "thread/tokenUsage/updated" if thread_id.is_some() => {

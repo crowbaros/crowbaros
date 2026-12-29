@@ -18,6 +18,9 @@ pub const RESULT_WAITS: &str = "The result of an assignment waits. It follows on
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnFailure {
     pub cause: FailureCause,
+    /// The account's reset time in Unix seconds, when the harness reported one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<String>,
     pub harness: String,
@@ -36,11 +39,22 @@ impl TurnFailure {
             FailureCause::Unreachable => format!("{harness} could not reach its Model. Check your connection."),
             FailureCause::NotSignedIn => format!("{harness} needs you to sign in."),
             FailureCause::UsageLimit => format!("{harness} has reached a usage limit."),
+            FailureCause::RateLimited => format!("{harness} received too many requests. Try again shortly."),
             FailureCause::ModelUnavailable => format!("{harness} cannot use this Model right now."),
             FailureCause::HarnessMissing => format!("{harness} could not start. Check that it is installed."),
             FailureCause::HarnessStopped => format!("{harness} stopped before it finished."),
             FailureCause::Other(_) => return None,
         })
+    }
+
+    pub fn reason_with_reset(&self, local: Option<String>) -> Option<String> {
+        let mut reason = self.reason()?;
+        if self.cause == FailureCause::UsageLimit
+            && let Some(time) = local
+        {
+            reason.push_str(&format!(" It resets at {time}."));
+        }
+        Some(reason)
     }
 
     /// Whether the next message would meet the same trouble. Lever then keeps
@@ -52,6 +66,7 @@ impl TurnFailure {
             FailureCause::Unreachable
                 | FailureCause::NotSignedIn
                 | FailureCause::UsageLimit
+                | FailureCause::RateLimited
                 | FailureCause::HarnessMissing
         )
     }

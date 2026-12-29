@@ -37,11 +37,11 @@ impl Offline {
         }
     }
 
-    pub(super) fn outcome(&self, turn: &Value, stopping: bool) -> TurnOutcome {
+    pub(super) fn outcome(&self, turn: &Value, stopping: bool, resets_at: Option<i64>) -> TurnOutcome {
         match turn["status"].as_str() {
             Some("completed") => TurnOutcome::Done,
             Some("interrupted") => self.interrupted(stopping),
-            _ => failed(&turn["error"]),
+            _ => failed(&turn["error"], resets_at),
         }
     }
 
@@ -86,10 +86,14 @@ fn from_model(method: &str, params: &Value) -> bool {
     }
 }
 
-pub(super) fn failed(error: &Value) -> TurnOutcome {
+fn failed(error: &Value, resets_at: Option<i64>) -> TurnOutcome {
     let message = error["message"].as_str().map(str::trim).filter(|text| !text.is_empty());
     let said = message.map_or_else(|| UNEXPLAINED.into(), |text| Failure::from(text.to_owned()));
-    TurnOutcome::Failed(Failure::new(said, cause(error)))
+    let mut failure = Failure::new(said, cause(error));
+    if error["codexErrorInfo"] == "usageLimitExceeded" {
+        failure.resets_at = resets_at;
+    }
+    TurnOutcome::Failed(failure)
 }
 
 fn cause(error: &Value) -> Option<FailureCause> {
@@ -97,8 +101,8 @@ fn cause(error: &Value) -> Option<FailureCause> {
     if let Some(kind) = info.as_str() {
         return match kind {
             "unauthorized" => Some(FailureCause::NotSignedIn),
+            "rateLimitExceeded" => Some(FailureCause::RateLimited),
             "usageLimitExceeded"
-            | "rateLimitExceeded"
             | "apiKeySpendLimitExceeded"
             | "projectSpendLimitExceeded"
             | "organizationSpendLimitExceeded" => Some(FailureCause::UsageLimit),

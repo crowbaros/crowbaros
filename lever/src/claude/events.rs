@@ -202,6 +202,9 @@ impl ClaudeHarness {
             "control_request" => self.handle_control_request(&value, events),
             "control_cancel_request" => self.handle_control_cancel(&value, events),
             "stream_event" => self.handle_stream_event(&value, events),
+            "rate_limit_event" if value["parent_tool_use_id"].is_null() && self.main_session_works() => {
+                self.api_failure.rate_limit(&value["rate_limit_info"]);
+            }
             "assistant" => {
                 if let Some(thread) = &self.options.thread_id {
                     self.caller

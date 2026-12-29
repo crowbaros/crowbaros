@@ -654,9 +654,11 @@ impl Codex {
             && let Some(helper) = p.unclaimed_turns.get_mut(sid)
             && params["turn"]["id"] == helper.id.as_str()
         {
-            helper.ended = Some(super::helper_end(
-                helper.offline.outcome(&params["turn"], helper.stopping),
-            ));
+            helper.ended = Some(super::helper_end(helper.offline.outcome(
+                &params["turn"],
+                helper.stopping,
+                p.extras.resets_at,
+            )));
             return;
         }
         if !child && p.session.as_deref() != Some(sid) && !(checking_limited && method == "thread/settings/updated") {
@@ -763,7 +765,7 @@ impl Codex {
         match method {
             "error" if offline.gives_up_on(params) => self.give_up(child.then_some(sid)),
             "turn/completed" => {
-                let outcome = offline.outcome(&params["turn"], stopping);
+                let outcome = offline.outcome(&params["turn"], stopping, p.extras.resets_at);
                 let terminate = turn_id.map_or_else(Vec::new, |turn| {
                     let command_outcome = if stopping { &TurnOutcome::Stopped } else { &outcome };
                     p.commands

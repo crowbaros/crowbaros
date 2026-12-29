@@ -177,6 +177,7 @@ mod tests {
     #[test]
     fn a_saved_cause_is_named_unless_our_own_reason_says_more() {
         let failed = |cause| TurnFailure {
+            resets_at: None,
             cause,
             instance: Some("work".into()),
             harness: "Codex".into(),

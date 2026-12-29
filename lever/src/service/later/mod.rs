@@ -30,7 +30,7 @@ use schedule::{
     START_RETRY, Unsaved, WATCHER_RETRY, WaitLoad, advance_time, calendar, file_what, gap_after_restart, hour_full,
     parse_on, parse_set_wait, state_of, wait_event, wait_wire,
 };
-pub(super) use schedule::{LaterWaits, parse_wait_note, wait_note};
+pub(super) use schedule::{LaterWaits, MAX_AHEAD_SECS, parse_wait_note, wait_note};
 
 use super::Service;
 use super::machine_events::{format_machine_event_json, project_path};

@@ -2424,7 +2424,7 @@ impl Service {
             let state = if active.stop_asked.is_some() {
                 TurnState::Stopped
             } else {
-                self.note_failure(tid, active.turn, Some(FailureCause::HarnessStopped), false, log);
+                self.note_failure(tid, active.turn, Some(FailureCause::HarnessStopped), None, false, log);
                 TurnState::Interrupted
             };
             if active.stop_asked.is_none()
@@ -3954,6 +3954,7 @@ impl Service {
         let Failure {
             message,
             cause,
+            resets_at,
             passing,
             ours,
         } = failure.into();
@@ -3962,7 +3963,7 @@ impl Service {
             let sender = self.unprompted_sender(&waiting);
             self.forget_changes(thread_id, turn, log);
             self.turns.shares_mut().turn_ended(thread_id, turn);
-            self.note_failure(thread_id, turn, cause, ours, log);
+            self.note_failure(thread_id, turn, cause, resets_at, ours, log);
             let mut events = self
                 .record()
                 .turn_ended(thread_id, turn, TurnState::Failed, Some(message), log);
@@ -4045,7 +4046,7 @@ impl Service {
                 }
             }
         }
-        self.note_failure(thread_id, turn, cause, ours, log);
+        self.note_failure(thread_id, turn, cause, resets_at, ours, log);
         broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Failed, Some(message), log));
         broadcasts.extend(self.tell_side(sender, log));
         self.refresh_idle_timers();

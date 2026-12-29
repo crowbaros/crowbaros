@@ -2373,7 +2373,7 @@ impl Service {
                         Err(err) => store_failed(log, &err),
                     }
                 }
-                self.note_failure(thread_id, turn, failure.cause, failure.ours, log);
+                self.note_failure(thread_id, turn, failure.cause, failure.resets_at, failure.ours, log);
                 broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Failed, Some(&msg), log));
                 broadcasts.push(self.recorded().turn_unanswered(thread_id, turn, Some(&msg)));
             }

@@ -285,6 +285,8 @@ wire_word! {
         NotSignedIn => "not-signed-in",
         /// The account has reached a usage or spending limit.
         UsageLimit => "usage-limit",
+        /// A request was throttled without an account limit.
+        RateLimited => "rate-limited",
         /// The Model does not exist for this account, or is out of capacity.
         ModelUnavailable => "model-unavailable",
         /// The harness's program could not be started.
