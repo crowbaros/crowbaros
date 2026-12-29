@@ -4960,6 +4960,29 @@ The size shown counts each file once. On a filesystem that shares extents
 between copies, less may come back. Nothing is chosen by size or age, and a
 missing checkout is only reported.
 
+#### A compiler cache
+
+[sccache](https://github.com/mozilla/sccache) can reuse compiled dependencies
+between checkouts. It is optional and nothing here sets it up. In
+[the trial](development/build-reuse-2026-12-29.md), a second checkout's Lever
+build took about 31% less processor time, and the first build into an empty cache
+took more. It pays when you build several checkouts. To try it, install
+sccache and set these in the shells you build from:
+
+```sh
+export RUSTC_WRAPPER=sccache SCCACHE_CACHE_SIZE=10G
+sccache --show-stats
+```
+
+`RUSTC_WRAPPER` replaces a `rustc-wrapper` in your Cargo settings. Cargo's
+target and intermediate folders stay private to each checkout, and the cache
+drops its oldest entries at the size you set. Unset `RUSTC_WRAPPER` and run
+`sccache --stop-server` to go back. The compilers run under sccache's server,
+which `capacity.py` does not count as the build's memory.
+
+Never start a checkout from a copy of another's target folder. Cargo compares
+file times, so it can run the other checkout's code.
+
 `knots --prune` and `fields --prune` rewrite a list with the rows it has that
 the code still gives.
 
