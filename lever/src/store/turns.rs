@@ -242,14 +242,15 @@ impl Store {
         now: i64,
     ) -> Result<(), BeginTurnError> {
         self.check_goal_wake(thread, GoalWake::Wait(&wait.id))?;
-        let taken = self
+        let after_stop = self
             .conn
-            .execute(
+            .query_row(
                 "DELETE FROM waits WHERE id=?1 AND thread_id=?2 AND pending=?3 AND spec=?4 AND held IS NULL
                 AND kind='time' AND repeat=0 AND next_at<=?5 AND retry_after_stop IS NOT NULL
                 AND EXISTS (SELECT 1 FROM threads WHERE id=?2 AND archived=0 AND (waits_stopped=0 OR waits.retry_after_stop=1))
                 AND (SELECT max(turn_number) FROM turns WHERE thread_id=?2)=?6
-                AND NOT EXISTS (SELECT 1 FROM turns WHERE thread_id=?2 AND state='working')",
+                AND NOT EXISTS (SELECT 1 FROM turns WHERE thread_id=?2 AND state='working')
+                RETURNING retry_after_stop",
                 params![
                     wait.id,
                     thread,
@@ -258,10 +259,13 @@ impl Store {
                     now,
                     turn.map(|value| value as i64)
                 ],
+                |row| row.get::<_, bool>(0),
             )
-            .map_err(|error| format!("Could not take the scheduled retry. {error}"))?;
-        if taken != 1 {
-            return Err(BeginTurnError::RetryChanged);
+            .optional()
+            .map_err(|error| format!("Could not take the scheduled retry. {error}"))?
+            .ok_or(BeginTurnError::RetryChanged)?;
+        if after_stop {
+            self.set_waits_stopped(Some(thread), false)?;
         }
         Ok(())
     }

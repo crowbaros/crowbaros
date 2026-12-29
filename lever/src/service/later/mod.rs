@@ -1019,7 +1019,9 @@ impl Service {
             }
             broadcasts.push(wait_event(&record, "waiting", None, &self.later.clock));
         } else {
-            self.later.live.remove(&record.id);
+            if self.later.live.remove(&record.id).is_some_and(|live| live.retry) {
+                self.later.stopped.remove(&record.thread_id);
+            }
             broadcasts.push(wait_event(&record, "ended", Some("came"), &self.later.clock));
         }
         Some(record.thread_id)
