@@ -187,6 +187,8 @@ impl AgentRenderSnapshot {
             Some("Check delivery before sending another message")
         } else if self.intake_progress.is_some() {
             self.intake_progress
+        } else if self.staged_secrets.len() > crowbar_protocol::lever::MAX_SECRET_FIELDS {
+            Some("Remove secrets until eight or fewer remain")
         } else if self.staged_secrets.iter().any(|secret| secret.missing) {
             Some("Add the missing secret again or remove it")
         } else if self.checking_start {

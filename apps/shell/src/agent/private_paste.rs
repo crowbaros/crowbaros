@@ -38,15 +38,7 @@ impl PrivatePaste {
         for (range, kind) in &self.keys {
             let assigned = assignment(&text[..range.start]);
             let base = assigned.unwrap_or(kind);
-            let mut name = base.to_owned();
-            for i in 2.. {
-                if !values.contains_key(&name) && !taken.contains(&name.as_str()) {
-                    break;
-                }
-                let suffix = format!(" {i}");
-                base[..base.floor_char_boundary(MAX_ATTACHED_SECRET_NAME_BYTES - suffix.len())].clone_into(&mut name);
-                name.push_str(&suffix);
-            }
+            let name = available_name(base, |name| values.contains_key(name) || taken.contains(&name));
             message.push_str(&text[start..range.start]);
             if range.len() != text.len() {
                 if assigned == Some(name.as_str()) {
@@ -67,6 +59,19 @@ impl PrivatePaste {
         }
         Ok((message, values))
     }
+}
+
+pub(crate) fn available_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
+    let mut name = base.to_owned();
+    for i in 2.. {
+        if !taken(&name) {
+            break;
+        }
+        let suffix = format!(" {i}");
+        base[..base.floor_char_boundary(MAX_ATTACHED_SECRET_NAME_BYTES - suffix.len())].clone_into(&mut name);
+        name.push_str(&suffix);
+    }
+    name
 }
 
 pub(crate) fn contains_key(text: &str) -> bool {

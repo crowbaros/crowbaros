@@ -125,8 +125,66 @@ impl AttachedSecrets {
             self.values.remove(id);
         }
         labels.retain(|s| !sent.contains(&s.id));
-        if !labels.is_empty() {
-            self.labels.entry(destination.to_owned()).or_default().extend(labels);
+        if labels.is_empty() {
+            return;
+        }
+        let target = self.labels.entry(destination.to_owned()).or_default();
+        for mut label in labels {
+            if let Some(i) = target.iter().position(|other| other.name == label.name) {
+                if !self.values.contains_key(&label.id) {
+                    continue;
+                }
+                if !self.values.contains_key(&target[i].id) {
+                    target[i] = label;
+                    continue;
+                }
+                label.name = crate::agent::private_paste::available_name(&label.name, |name| {
+                    target.iter().any(|other| other.name == name)
+                });
+            }
+            target.push(label);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn a_late_receipt_keeps_each_unsent_value_once_under_a_distinct_name(
+            name in "[A-Z][A-Z0-9_]{0,63}",
+            owner_ready in any::<bool>(),
+            thread_ready in any::<bool>(),
+        ) {
+            let mut state = AttachedSecrets::default();
+            state.stage("draft:1".into(), [("Sent".into(), SecretValue::new("sent-example"))].into());
+            state.stage("draft:1".into(), [(name.clone(), SecretValue::new("first-example"))].into());
+            state.stage("t-1".into(), [(name.clone(), SecretValue::new("second-example"))].into());
+            if !owner_ready {
+                state.clear(Some("draft:1"));
+            }
+            if !thread_ready {
+                state.clear(Some("t-1"));
+            }
+            state.acknowledge("draft:1", "t-1", &[1]);
+            let labels = state.current("t-1");
+            prop_assert!(state.current("draft:1").is_empty());
+            prop_assert_eq!(labels.len(), 1 + usize::from(owner_ready && thread_ready));
+            prop_assert_eq!(&labels[0].name, &name);
+            prop_assert!(labels.iter().all(|s| valid_attached_secret_name(&s.name)));
+            let mut actual = state.values.values().map(SecretValue::as_str).collect::<Vec<_>>();
+            actual.sort_unstable();
+            let expected: Vec<_> = [owner_ready.then_some("first-example"), thread_ready.then_some("second-example")]
+                .into_iter().flatten().collect();
+            prop_assert_eq!(actual, expected);
+            if owner_ready || thread_ready {
+                prop_assert_eq!(state.for_send(&labels).unwrap().len(), labels.len());
+            } else {
+                prop_assert!(state.for_send(&labels).is_none());
+            }
         }
     }
 }

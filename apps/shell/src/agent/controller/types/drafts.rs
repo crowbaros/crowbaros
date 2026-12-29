@@ -217,7 +217,7 @@ impl DraftArchive {
         for (owner, labels) in &self.secrets {
             let mut names = HashSet::new();
             if !owners.contains(owner)
-                || !(1..=crowbar_protocol::lever::MAX_SECRET_FIELDS).contains(&labels.len())
+                || labels.is_empty()
                 || !labels.iter().all(|label| {
                     (1..=self.last_secret).contains(&label.id)
                         && ids.insert(label.id)

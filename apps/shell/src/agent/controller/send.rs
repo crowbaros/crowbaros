@@ -478,6 +478,9 @@ impl AgentController {
         {
             return;
         }
+        if staged_secrets.len() > crowbar_protocol::lever::MAX_SECRET_FIELDS {
+            return self.refuse("Remove secrets until eight or fewer remain.".into(), effects);
+        }
         let Some(secrets) = self.composer.secrets.for_send(&staged_secrets) else {
             return self.refuse("Add the missing secret again or remove it.".into(), effects);
         };

@@ -291,3 +291,27 @@ fn choosing_private_saves_only_the_public_lines_before_and_during_dispatch() {
     assert!(after.secrets.is_empty());
     assert!(!serde_json::to_string(&after).unwrap().contains(&key));
 }
+
+#[test]
+fn a_late_first_message_receipt_cannot_replace_a_fresh_value_with_a_missing_copy() {
+    let mut ctrl = new_draft();
+    ctrl.handle_intent(AgentIntent::DraftChanged("First message".into()));
+    let draft = archive(&ctrl.handle_intent(AgentIntent::Enter));
+    ctrl.handle_event(saved_event(&draft, true));
+    let edited = add(&mut ctrl);
+    let mut ctrl = AgentController::restore(edited, 21);
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    ctrl.handle_event(connected(true));
+    act(&mut ctrl, ThreadAction::Open("t-1".into()));
+    ctrl.handle_event(resumed());
+    let thread = add(&mut ctrl);
+    let settled = ctrl.handle_event(AgentEvent::DraftResolved {
+        key: draft.key().unwrap().to_owned(),
+        thread: Some("t-1".into()),
+    });
+    no_replay(&settled);
+    let record = archive(&settled);
+    assert_eq!(record.secrets["t-1"], thread.secrets["t-1"]);
+    assert_eq!(ctrl.render_snapshot().staged_secrets.len(), 1);
+    assert!(!ctrl.render_snapshot().staged_secrets[0].missing);
+}
