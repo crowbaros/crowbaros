@@ -18,7 +18,7 @@ use crate::observation::Observation;
 use crate::project::copies::{CopyLimits, version};
 use crate::project::{
     CheckedFolders, Folder, FolderFingerprint, FolderJob, PreparedProject, ProjectError, ProjectMaker, ProjectTarget,
-    open_unfollowed,
+    StartFolders, open_unfollowed,
 };
 use crate::store::{CheckedFolder, DelegateGroup, TaskResultPage};
 use crowbar_protocol::lever::{
@@ -69,7 +69,7 @@ impl ProjectScope {
         let paths: Vec<_> = self.rules.iter().map(|rule| PathBuf::from(&rule.folder)).collect();
         let mut inspect = |cwd: &str, process, copy: Option<&ProjectCopy>| {
             let mut resolved = resolve(Some(PathBuf::from(cwd)), &paths, true, process)?;
-            let folders = resolved.launch_folders(home, roots, copy, &paths)?;
+            let folders = resolved.launch_folders(home, roots, copy, &paths)?.session;
             restrictions.extend(
                 self.rules
                     .iter()
@@ -573,13 +573,13 @@ struct FolderCheck {
 }
 
 impl FolderCheck {
-    fn verified_folders(&self, home: &Path, reserved: &[Folder]) -> Option<Vec<Folder>> {
+    fn verified_folders(&self, home: &Path, reserved: &[Folder]) -> Option<StartFolders> {
         let folder = self.folder.as_ref()?;
-        let mut folders = Folder::for_start(&folder.cwd, home, reserved).ok()?;
-        if folders.is_empty() && Path::new(&folder.cwd) == home {
-            folders = Folder::ancestors(&folder.cwd);
+        let folders = StartFolders::check(&folder.cwd, home, reserved).ok()?;
+        if folders.projects().is_empty() && Path::new(&folder.cwd) != home {
+            return None;
         }
-        let current = folders.first()?;
+        let current = folders.session.first()?;
         current.is(&folder.cwd, &folder.identity).then_some(folders)
     }
 
@@ -589,10 +589,19 @@ impl FolderCheck {
         reserved: &[Folder],
         copy: Option<&ProjectCopy>,
         rules: &[PathBuf],
-    ) -> Option<Vec<Folder>> {
+    ) -> Option<StartFolders> {
         let folders = self.verified_folders(home, reserved)?;
         if let Some(copy) = copy {
-            verify_copy_destination(&folders, home, reserved, copy, true, rules, Some(&mut self.matches)).ok()?;
+            verify_copy_destination(
+                folders.projects(),
+                home,
+                reserved,
+                copy,
+                true,
+                rules,
+                Some(&mut self.matches),
+            )
+            .ok()?;
         }
         Some(folders)
     }
@@ -605,11 +614,11 @@ fn destination_folders(
     copy: Option<&CheckedCopy>,
     rules: &[PathBuf],
     resolved: Option<&mut FolderCheck>,
-) -> Result<Vec<Folder>, ProjectError> {
-    let checked = Folder::for_start(path, home, reserved)?;
+) -> Result<StartFolders, ProjectError> {
+    let checked = StartFolders::check(path, home, reserved)?;
     if let Some((copy, exact_root)) = copy {
         verify_copy_destination(
-            &checked,
+            checked.projects(),
             home,
             reserved,
             copy,
@@ -644,7 +653,7 @@ fn verify_copy_destination(
     let source = resolve(Some(copy.source.path.clone().into()), rules, true, None).ok_or_else(invalid)?;
     let root = source
         .verified_folders(home, reserved)
-        .and_then(|items| items.into_iter().next())
+        .and_then(|items| items.into_projects().into_iter().next())
         .ok_or_else(invalid)?;
     if !copy.source.is(&root.path, &root.identity) {
         return Err(invalid());
@@ -666,7 +675,10 @@ fn check_task_copy(
     compare_by: Option<Instant>,
 ) -> Result<CheckedTaskCopy, &'static str> {
     let mut check = resolve(Some(copy.working.path.clone().into()), rules, true, None).ok_or(COPY_CHANGED)?;
-    let folders = check.verified_folders(home, reserved).ok_or(COPY_CHANGED)?;
+    let folders = check
+        .verified_folders(home, reserved)
+        .ok_or(COPY_CHANGED)?
+        .into_projects();
     verify_copy_destination(&folders, home, reserved, copy, true, rules, Some(&mut check.matches)).map_err(
         |error| match error.message() {
             crate::project::copies::INTERRUPTED_UPDATE => crate::project::copies::INTERRUPTED_UPDATE,
@@ -767,7 +779,7 @@ pub(in super::super) struct ProjectResult {
     pub(in super::super) actions: Option<CheckedActions>,
     pub(in super::super) launch_settings_current: bool,
     image_matches: Option<Vec<bool>>,
-    pub(in super::super) destination: Option<Result<Vec<Folder>, ProjectError>>,
+    pub(in super::super) destination: Option<Result<StartFolders, ProjectError>>,
     pub(in super::super) checked_copy: Option<CheckedCopy>,
     pub(in super::super) verified_job: Option<String>,
     limits: Option<FolderRules>,
@@ -837,8 +849,16 @@ impl ProjectResult {
         }
     }
 
+    pub(in super::super) fn checked_folders(&self) -> Option<&StartFolders> {
+        self.destination.as_ref()?.as_ref().ok()
+    }
+
     pub(in super::super) fn launch_folders(&self) -> Option<&[Folder]> {
-        self.destination.as_ref()?.as_deref().ok()
+        Some(&self.checked_folders()?.session)
+    }
+
+    pub(in super::super) fn into_project_folders(self) -> Option<Vec<Folder>> {
+        self.destination?.ok().map(StartFolders::into_projects)
     }
 
     pub(in super::super) fn matches(&self) -> Option<&[bool]> {
@@ -1881,11 +1901,11 @@ impl Service {
                 let verified_job = retry_job.and_then(|(job, path, process)| {
                     let folders = destination.as_ref()?.as_ref().ok()?;
                     let running = resolve(Some(path), &[], false, Some(process))?.folder?;
-                    let matches = folders.first().map_or_else(
-                        || Path::new(&running.cwd) == home,
-                        |folder| folder.is(&running.cwd, &running.identity),
-                    );
-                    matches.then_some(job)
+                    folders
+                        .session
+                        .first()?
+                        .is(&running.cwd, &running.identity)
+                        .then_some(job)
                 });
                 let scope = scope
                     .zip(launch_roots.as_ref())
@@ -1895,7 +1915,7 @@ impl Service {
                     .and_then(|(source, roots)| {
                         let mut caller = resolve(Some(source.cwd), &folders, true, source.process)?;
                         let checked = caller.launch_folders(&home, &roots, source.copy.as_deref(), &folders)?;
-                        Some((checked, caller.matches))
+                        Some((checked.session, caller.matches))
                     })
                     .unwrap_or_default();
                 let copies = task_copies.map_or_else(BTreeMap::new, |(copies, roots)| {

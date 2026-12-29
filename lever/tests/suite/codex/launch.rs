@@ -227,6 +227,7 @@ fn codex_source_on_launch_follows_the_file_or_a_saved_mode_even_under_a_single_m
 enum HomeRetry {
     LiveLaunch,
     ReopenedLaunch,
+    EnclosingProject,
     Replaced,
 }
 
@@ -247,7 +248,10 @@ fn retry_at_home(case: HomeRetry) {
     let mut lever = start(&dir.0);
     let mut peer = handshake(&lever.person);
     let message = "refused by the Model";
-    let id = if matches!(case, HomeRetry::Replaced) {
+    if matches!(case, HomeRetry::EnclosingProject) {
+        open(&mut peer, &dir.0);
+    }
+    let id = if matches!(case, HomeRetry::EnclosingProject | HomeRetry::Replaced) {
         let sent = call(
             &mut peer,
             json!({"op":"send","instance":"fixture","mode":"read-only","text":message}),
@@ -344,6 +348,11 @@ fn usage_limit_home_retry_accepts_a_plain_talk_launch_with_its_session_open() {
 #[test]
 fn usage_limit_home_retry_sends_the_first_plain_talk_message_after_restart() {
     retry_at_home(HomeRetry::ReopenedLaunch);
+}
+
+#[test]
+fn usage_limit_home_retry_keeps_an_ordinary_thread_out_of_an_enclosing_project() {
+    retry_at_home(HomeRetry::EnclosingProject);
 }
 
 #[test]

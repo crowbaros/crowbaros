@@ -81,7 +81,7 @@ pub(super) struct SendRequest {
     pub(super) queued_id: Option<String>,
     pub(super) sent_by: Option<crate::store::MessageSource>,
     pub(super) catalog_folder: Option<crate::project::FolderFingerprint>,
-    pub(super) retry_folders: Option<Vec<crate::project::Folder>>,
+    pub(super) retry_folders: Option<crate::project::StartFolders>,
     pub(super) draft_key: Option<String>,
     pub(super) expected_mode: Option<String>,
     pub(super) expected_start: Option<Box<crowbar_protocol::lever::ProjectStart>>,

@@ -12,8 +12,8 @@ use super::delegation::{
     DelegateCheck, DelegatePlans, DelegateRequester, NoRecovery, NoStart, PlannedStart, TaskDelivery,
 };
 use super::instances::{
-    AssignmentCheck, AutomaticStart, CheckedCopy, DirectoryRequest, FolderRules, ProjectCheck, ProjectResult,
-    RecoveryCheck, StartCheck, StartCopy,
+    AssignmentCheck, AutomaticStart, DirectoryRequest, FolderRules, ProjectCheck, ProjectResult, RecoveryCheck,
+    StartCheck, StartCopy,
 };
 use super::journal::UNSAVED_RETRY;
 use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slice_from};
@@ -35,7 +35,7 @@ use crate::harness::{HarnessConfig, ModelCatalog, SessionHistory, Switches};
 use crate::log::Log;
 use crate::mcp::Delivery;
 use crate::project::copies::CopyLimits;
-use crate::project::{Folder, FolderFingerprint, ProjectError};
+use crate::project::{Folder, FolderFingerprint, ProjectError, StartFolders};
 use crate::store::{
     Admission, CheckedFolder, DelegatePlan, GoalTurn, HandoffKind, NewThread, NoteInput, QueuedFolder, QueuedRecord,
     SavedAccess, TaskEvidence, TaskReturn, ThreadMeta, ThreadRecord, WaitRecord,
@@ -74,7 +74,7 @@ enum StartFolder {
 
 pub(super) enum Drain<'a> {
     Automatic(&'a CheckedStarts),
-    Person(Option<&'a [Folder]>),
+    Person(Option<&'a StartFolders>),
     Delegate {
         queued_id: &'a str,
         person_retry: bool,
@@ -681,14 +681,12 @@ impl Service {
         self.recorded().outside_projects(folders)
     }
 
-    fn retry_in_folder(&self, queued: &str, folders: Option<&[Folder]>) -> bool {
+    fn retry_in_folder(&self, queued: &str, folders: Option<&StartFolders>) -> bool {
         match self.recorded().queued_folder(queued) {
             Ok(None) => true,
-            Ok(Some(QueuedFolder::Checked(saved))) => {
-                folders.is_some_and(|checked| saved == FolderFingerprint::checked(checked))
-            }
+            Ok(Some(QueuedFolder::Checked(saved))) => folders.is_some_and(|checked| saved == checked.fingerprint()),
             Ok(Some(QueuedFolder::Unchecked)) => match folders {
-                Some(checked) => self.outside_projects(checked).unwrap_or(false),
+                Some(checked) => self.outside_projects(checked.projects()).unwrap_or(false),
                 None => self
                     .recorded()
                     .reserved_project_folders()
@@ -704,14 +702,15 @@ impl Service {
         instance: &str,
         cwd: &str,
         expected: Option<QueuedFolder>,
-        destination: Option<&Result<Vec<Folder>, ProjectError>>,
-        copy: Option<&CheckedCopy>,
+        result: &ProjectResult,
     ) -> StartFolder {
-        let folders = match destination {
+        let copy = result.checked_copy.as_ref();
+        let checked = match &result.destination {
             Some(Ok(folders)) => folders,
             None | Some(Err(ProjectError::Storage(_))) => return StartFolder::Retry,
             Some(Err(_)) => return StartFolder::Changed,
         };
+        let folders = checked.projects();
         match self.recorded().check_catalog_folder(thread, folders) {
             Ok(true) => {}
             Ok(false) => return StartFolder::Changed,
@@ -733,7 +732,7 @@ impl Service {
             Err(ProjectError::Storage(_)) => return StartFolder::Retry,
             Err(_) => return StartFolder::Changed,
         }
-        let folder = FolderFingerprint::checked(folders);
+        let folder = checked.fingerprint();
         let expected = match expected {
             Some(QueuedFolder::Checked(saved)) => Some(saved),
             Some(QueuedFolder::Unchecked) => match self.outside_projects(folders) {
@@ -784,14 +783,7 @@ impl Service {
                 return StartFolder::Changed;
             }
             if recovery_group.is_none() || result.destination.is_some() {
-                return self.checked_automatic_folder(
-                    thread,
-                    &start.instance,
-                    &start.cwd,
-                    expected,
-                    result.destination.as_ref(),
-                    result.checked_copy.as_ref(),
-                );
+                return self.checked_automatic_folder(thread, &start.instance, &start.cwd, expected, result);
             }
         }
         let reserved = if home {
@@ -970,16 +962,12 @@ impl Service {
                             self.retry_delegate_drain(thread_id, person_retry);
                             return;
                         }
-                        let checked_folders = result
-                            .destination
-                            .as_ref()
-                            .and_then(|r| r.as_ref().ok())
-                            .map(Vec::as_slice);
+                        let checked_folders = result.checked_folders();
                         if !self.retry_in_folder(&queued.id, checked_folders) {
                             self.turns.drain_done(thread_id);
                             return;
                         }
-                        checked_folders.map(FolderFingerprint::checked)
+                        checked_folders.map(StartFolders::fingerprint)
                     } else {
                         let Ok(expected) = self.recorded().queued_folder(&queued.id) else {
                             self.retry_delegate_drain(thread_id, person_retry);
@@ -993,8 +981,7 @@ impl Service {
                                 &meta.harness_instance,
                                 &meta.cwd,
                                 expected,
-                                result.destination.as_ref(),
-                                result.checked_copy.as_ref(),
+                                result,
                             ) {
                                 StartFolder::Ready(folder) => folder,
                                 StartFolder::Retry => {
@@ -1105,7 +1092,7 @@ impl Service {
                         self.turns.drain_done(thread_id);
                         return;
                     }
-                    folders.map(FolderFingerprint::checked)
+                    folders.map(StartFolders::fingerprint)
                 }
                 (None, Drain::Automatic(checked)) => {
                     match self.automatic_folder(thread_id, AutomaticWork::Queued(&queued.id), checked) {
@@ -1652,9 +1639,10 @@ impl Service {
         request.copy_limits = limits.as_ref().ok().cloned().flatten();
         send.refused = match result.destination {
             Some(Ok(_)) if limits.is_err() => limits.err(),
-            Some(Ok(folders)) if request.catalog_folder == Some(FolderFingerprint::checked(&folders)) => {
+            Some(Ok(checked)) if request.catalog_folder == Some(checked.fingerprint()) => {
+                let folders = checked.projects();
                 if let Some(thread) = &request.thread {
-                    self.checked_thread_folder(thread, cwd, &folders, checked_copy).err()
+                    self.checked_thread_folder(thread, cwd, folders, checked_copy).err()
                 } else {
                     let chosen = match &request.project {
                         Some(crate::store::ThreadProject::Chosen(id)) => Some(id.as_str()),
@@ -1662,7 +1650,7 @@ impl Service {
                     };
                     match self
                         .recorded()
-                        .project_for_new_thread(chosen, request.workspace.as_ref(), &folders)
+                        .project_for_new_thread(chosen, request.workspace.as_ref(), folders)
                     {
                         Ok(project) => {
                             request.project = Some(project);
@@ -1803,7 +1791,7 @@ impl Service {
                     },
                 );
             }
-            return self.send_or_query_inner(client, request, None, None, None, log);
+            return self.send_or_query(client, request, None, None, None, log);
         }
         let cwd = if let Some((thread, instance, mode)) = selection(&request) {
             if let Err((code, message)) =
@@ -1860,7 +1848,7 @@ impl Service {
                 );
             }
         }
-        self.send_or_query(client, request, None, log)
+        self.send_or_query(client, request, None, None, None, log)
     }
 
     pub(super) fn checked_destination(
@@ -1884,7 +1872,8 @@ impl Service {
         };
         let checked_copy = result.checked_copy.as_ref();
         match result.destination {
-            Some(Ok(folders)) => {
+            Some(Ok(checked)) => {
+                let fingerprint = checked.fingerprint();
                 let selected = match &request {
                     DirectoryRequest::Client(request) => selection(request),
                     DirectoryRequest::Send(_) => None,
@@ -1911,21 +1900,21 @@ impl Service {
                     }
                 };
                 if let Some(thread) = target {
-                    let meta = match self.checked_thread_folder(thread, cwd, &folders, checked_copy) {
+                    let meta = match self.checked_thread_folder(thread, cwd, checked.projects(), checked_copy) {
                         Ok(meta) => meta,
                         Err(outcome) => return outcome,
                     };
                     if let Some(job) = result.verified_job
                         && self.session_wait(thread).is_some_and(|current| current.wait == job)
                     {
-                        self.confirm_session_folder(thread, FolderFingerprint::checked(&folders));
+                        self.confirm_session_folder(thread, fingerprint);
                     }
                     if let Some((_, instance, _)) = selected
                         && let Err((code, message)) = self.select_session_folder(
                             thread,
                             instance.unwrap_or(&meta.harness_instance),
                             cwd,
-                            FolderFingerprint::checked(&folders),
+                            fingerprint,
                             log,
                         )
                     {
@@ -1934,11 +1923,11 @@ impl Service {
                 }
                 match request {
                     DirectoryRequest::Client(request) => {
-                        self.send_or_query_inner(client, *request, Some(&folders), None, limits, log)
+                        self.send_or_query(client, *request, Some(&checked), None, limits, log)
                     }
                     DirectoryRequest::Send(mut request) => {
-                        request.catalog_folder = Some(FolderFingerprint::checked(&folders));
-                        request.retry_folders = Some(folders);
+                        request.catalog_folder = Some(fingerprint);
+                        request.retry_folders = Some(checked);
                         request.copy_limits = limits;
                         self.send_from_client(client, &request, None, None, log)
                     }
@@ -1991,7 +1980,7 @@ impl Service {
     ) -> RequestOutcome {
         let mut request = request;
         let checked_folders = match &result.destination {
-            Some(Ok(found)) => Some(found.as_slice()),
+            Some(Ok(found)) => Some(found),
             Some(Err(error)) => {
                 if let Err(outcome) = self.route_conversation(&mut request, client.from_surface) {
                     return outcome;
@@ -2005,30 +1994,20 @@ impl Service {
             Err(outcome) => return outcome,
         };
         let request = match checked_folders.filter(|_| !models_read && result.checked_copy.is_some()) {
-            Some(copy) => match self.wait_for_copy_models(client, request, &folders.cwd, copy) {
+            Some(copy) => match self.wait_for_copy_models(client, request, &folders.cwd, copy.projects()) {
                 Some(request) => request,
                 None => return RequestOutcome::default(),
             },
             None => request,
         };
-        self.send_or_query_inner(client, request, checked_folders, Some((folders, result)), limits, log)
+        self.send_or_query(client, request, checked_folders, Some((folders, result)), limits, log)
     }
 
     fn send_or_query(
         &mut self,
         client: SendClient,
         request: ClientRequest,
-        folders: Option<&[Folder]>,
-        log: &mut Log,
-    ) -> RequestOutcome {
-        self.send_or_query_inner(client, request, folders, None, None, log)
-    }
-
-    fn send_or_query_inner(
-        &mut self,
-        client: SendClient,
-        request: ClientRequest,
-        folders: Option<&[Folder]>,
+        checked: Option<&StartFolders>,
         folder_check: Option<(&FolderRules, &ProjectResult)>,
         copy_limits: Option<CopyLimits>,
         log: &mut Log,
@@ -2039,6 +2018,7 @@ impl Service {
             Ok(conversation) => conversation,
             Err(outcome) => return outcome,
         };
+        let folders = checked.map(StartFolders::projects);
         let membership = match &request {
             ClientRequest::Send {
                 thread: None,
@@ -2077,7 +2057,7 @@ impl Service {
         };
         match request {
             ClientRequest::Resume { thread, .. } => {
-                self.handle_resume(client.peer_id, &thread, folders.map(FolderFingerprint::checked), log)
+                self.handle_resume(client.peer_id, &thread, checked.map(StartFolders::fingerprint), log)
             }
             ClientRequest::SetProjectStart(change) => self.set_project_start(change, folders),
             ClientRequest::SetMode { thread, mode } => self.handle_set_mode(client.peer_id, &thread, &mode, log),
@@ -2090,7 +2070,7 @@ impl Service {
                 &thread,
                 instance.as_deref(),
                 &model,
-                folders.map(FolderFingerprint::checked),
+                checked.map(StartFolders::fingerprint),
                 log,
             ),
             ClientRequest::SetEffort { thread, effort } => self.handle_set_effort(&thread, effort.as_deref(), log),
@@ -2189,8 +2169,8 @@ impl Service {
                     conversation,
                     sent_by: None,
                     queued_id: None,
-                    catalog_folder: folders.map(FolderFingerprint::checked),
-                    retry_folders: folders.filter(|_| thread.is_some()).map(<[Folder]>::to_vec),
+                    catalog_folder: checked.map(StartFolders::fingerprint),
+                    retry_folders: checked.filter(|_| thread.is_some()).cloned(),
                     draft_key,
                     expected_mode,
                     expected_start: expected_start.or_else(|| {
@@ -2445,7 +2425,7 @@ impl Service {
             {
                 self.drain_queue(
                     thread,
-                    Drain::Person(request.retry_folders.as_deref()),
+                    Drain::Person(request.retry_folders.as_ref()),
                     &mut outcome.broadcasts,
                     log,
                 );
@@ -4374,7 +4354,8 @@ impl Service {
         }) else {
             return Vec::new();
         };
-        let checked = result.launch_folders().and_then(|folders| {
+        let checked = result.checked_folders().and_then(|checked| {
+            let folders = &checked.session;
             let current = result.folder()?;
             if !folders.first()?.is(&current.cwd, &current.identity)
                 || (active.task_context != Some(TaskContext::Handoff) || active.folder.is_some())
@@ -4383,7 +4364,7 @@ impl Service {
             {
                 return None;
             }
-            self.checked_thread_folder(thread, &active.cwd, folders, result.checked_copy.as_ref())
+            self.checked_thread_folder(thread, &active.cwd, checked.projects(), result.checked_copy.as_ref())
                 .ok()
         });
         if active.task_context == Some(TaskContext::Handoff) {

@@ -1,7 +1,7 @@
 use super::{Service, unavailable, wire};
 use crate::fleet::ProjectContact;
 use crate::log::Log;
-use crate::project::{Folder, FolderFingerprint};
+use crate::project::Folder;
 use crate::service::catalog::LaunchChoice;
 use crate::service::decode::SendRequest;
 use crate::service::instances::{FolderRules, ProjectCheck, ProjectResult};
@@ -431,9 +431,10 @@ impl Service {
             return None;
         };
         let message = &pending.message;
-        let Some(checked) = result.launch_folders() else {
+        let Some(folders) = result.checked_folders() else {
             return Some(refusal(CHANGED));
         };
+        let checked = folders.projects();
         let Some(matches) = result.matches() else {
             return Some(refusal(CHANGED));
         };
@@ -451,7 +452,7 @@ impl Service {
             || self
                 .checked_thread_folder(&target.thread, &target.place.folder, checked, None)
                 .is_err()
-            || !self.session_matches_folders(&target.thread, checked)
+            || !self.session_matches_folders(&target.thread, &folders.session)
         {
             return Some(refusal(CHANGED));
         }
@@ -471,8 +472,8 @@ impl Service {
             Err(outcome) => return Some(outcome),
         };
         request.linked = Some(Box::new(message.clone()));
-        request.catalog_folder = Some(FolderFingerprint::checked(checked));
-        request.retry_folders = Some(checked.to_vec());
+        request.catalog_folder = Some(folders.fingerprint());
+        request.retry_folders = Some(folders.clone());
         request.expected_mode.clone_from(&expected.mode);
         let client = SendClient {
             peer_id: peer,

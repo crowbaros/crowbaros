@@ -795,10 +795,11 @@ impl Service {
         };
         let copy_folder_ok = match &result.destination {
             Some(Ok(folders)) => {
-                match self
-                    .recorded()
-                    .checked_copy_folder_matches(cwd, folders, result.checked_copy.is_some())
-                {
+                match self.recorded().checked_copy_folder_matches(
+                    cwd,
+                    folders.projects(),
+                    result.checked_copy.is_some(),
+                ) {
                     Ok(matches) => matches,
                     Err(error @ ProjectError::Storage(_)) => {
                         return Err(error_outcome(error.code(), error.message()));
@@ -812,15 +813,15 @@ impl Service {
             Some(Ok(folders))
                 if copy_matches
                     && copy_folder_ok
-                    && thread.is_none_or(|id| self.recorded().catalog_folder_matches(id, folders))
+                    && thread.is_none_or(|id| self.recorded().catalog_folder_matches(id, folders.projects()))
                     && result.folder().is_none_or(|folder| {
-                        folders.first().is_none_or(|checked| {
+                        folders.session.first().is_some_and(|checked| {
                             std::path::Path::new(&checked.path) == std::path::Path::new(&folder.cwd)
                                 && checked.identity == folder.identity
                         })
                     }) =>
             {
-                Some(folders.as_slice())
+                Some(folders.projects())
             }
             None if copy_matches
                 && self

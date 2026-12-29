@@ -50,7 +50,7 @@ impl ImageScope {
             paths,
             Some(&mut checked),
         );
-        current.is_ok_and(|folders| folders == self.session) && checked.matches == self.matched
+        current.is_ok_and(|folders| folders.session == self.session) && checked.matches == self.matched
     }
 }
 
@@ -251,7 +251,11 @@ impl Service {
         Ok(ImageScope {
             limit,
             matched: matched.to_vec(),
-            session: result.destination.and_then(Result::ok).ok_or_else(unavailable_folder)?,
+            session: result
+                .destination
+                .and_then(Result::ok)
+                .ok_or_else(unavailable_folder)?
+                .session,
             copy: result.checked_copy,
             reserved,
             process,
@@ -272,11 +276,11 @@ impl Service {
             .filter(|flags| flags.len() == check.paths.len())
             .ok_or_else(unavailable_folder)?;
         if let Some(thread) = check.thread() {
-            let folders = result.launch_folders().ok_or_else(unavailable_folder)?;
-            self.checked_thread_folder(thread, &check.cwd, folders, result.checked_copy.as_ref())?;
+            let folders = result.checked_folders().ok_or_else(unavailable_folder)?;
+            self.checked_thread_folder(thread, &check.cwd, folders.projects(), result.checked_copy.as_ref())?;
             let verify_session = !check.paths.is_empty() || self.session_catalog_folder(thread).is_some();
             if self.recorded().working_cwd(thread).is_some_and(|cwd| cwd != check.cwd)
-                || (verify_session && !self.session_matches_folders(thread, folders))
+                || (verify_session && !self.session_matches_folders(thread, &folders.session))
             {
                 return Err(unavailable_folder());
             }
