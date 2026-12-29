@@ -248,6 +248,35 @@ one-time request. The
 [per-thread name and extra rule checks](../docs/development/antigravity-full-access-2026-12-23.md)
 for the Crowbar bridge apply only to that bridge.
 
+### Import from a harness
+
+**Import** in Studio Settings sends `preview-mcp-servers` on the person
+socket. Each instance looks in its own configuration. The preview
+identifies the harness, instance and source, with a program name or
+HTTP host and counts of arguments and private values. No server runs
+as part of import. Adding a server by hand, refreshing the list and
+starting a thread never request an import.
+
+| Harness | Where to find the original in that instance | How to stop the original starting |
+| --- | --- | --- |
+| Claude Code | `mcpServers` in `.claude.json` or the older `.config.json` in the Claude configuration folder | Remove the user entry with `claude mcp remove --scope user NAME` for that instance. |
+| Codex | `[mcp_servers.NAME]` in `config.toml` in the Codex home | Set `enabled = false` in that table. |
+| OpenCode | `mcp` in `opencode.json`, `opencode.jsonc`, the file named by `OPENCODE_CONFIG` or the inline `OPENCODE_CONFIG_CONTENT` | Set `"enabled": false` on the original entry. |
+| Antigravity | `mcpServers` in `config/mcp_config.json` under the Gemini directory | Run `agy mcp disable NAME` for that instance. |
+
+Import supports direct commands with literal environment variables
+and Streamable HTTP addresses with literal headers. It keeps the on
+or off switch and puts every value in the keyring. Keep project-only
+entries, sign-ins and tool restrictions in the harness. Lever skips
+unsupported options, file and variable references, and symbolic links.
+It reads up to 2 MiB per file, 8 MiB in all and 256 entries.
+
+**Import selected** sends `import-mcp-servers` with the preview ID and
+the entries and shared names the person chose. Lever confirms the
+preview still matches before saving. Import leaves every original in
+place. Check the shared copy before disabling the original to recover
+its memory. Existing threads can keep both until they next start.
+
 ### Harness instances and settings file
 
 Lever reads its harness instances and new-thread start settings from

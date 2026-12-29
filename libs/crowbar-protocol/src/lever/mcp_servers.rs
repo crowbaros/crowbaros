@@ -75,6 +75,35 @@ pub struct McpSnapshot {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpPreview {
+    pub id: String,
+    pub entries: Vec<McpPreviewEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpPreviewEntry {
+    pub name: String,
+    pub sources: Vec<String>,
+    pub detail: String,
+    pub selectable: bool,
+    pub conflict: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpSelection {
+    pub preview: String,
+    pub selected: Vec<McpChoice>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpChoice {
+    pub index: usize,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum McpChange {
     Save {

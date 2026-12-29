@@ -78,6 +78,11 @@ fn saving_and_rolling_back_do_not_move_credentials_between_destinations() {
         values,
     };
     let stage = |change| Change::prepare(vec![saved.clone()], change, keys.as_ref());
+    let private_name = McpSetup {
+        name: "first-example".into(),
+        ..setup()
+    };
+    assert!(stage(edit(private_name, Values::new())).is_err());
     assert!(stage(edit(changed.setup, Values::new())).is_err());
     let rotate = || edit(setup(), [("KEY".into(), "replacement-example".into())].into());
     keys.fail_next(KeyringError::Failed("example-error-details".into()));
@@ -111,6 +116,7 @@ fn saving_and_rolling_back_do_not_move_credentials_between_destinations() {
 fn shared_mcp_rejects_ambiguous_or_private_targets_before_accessing_the_keyring() {
     for arg in [
         "--api-key",
+        "--key",
         "--token=private",
         "Bearer private",
         "--password",
@@ -127,6 +133,7 @@ fn shared_mcp_rejects_ambiguous_or_private_targets_before_accessing_the_keyring(
     for url in [
         "http://example.org",
         "https://name@example.org",
+        "https://sk-example.example.org/mcp",
         "https://example.org/?key=private",
         "https://example.org/#private",
         "file:///tmp/local",
@@ -140,6 +147,7 @@ fn shared_mcp_rejects_ambiguous_or_private_targets_before_accessing_the_keyring(
     for fields in [
         vec!["Authorization", "authorization"],
         vec!["Mcp-Session-Id"],
+        vec!["ghp_example"],
         vec!["Host"],
         vec!["\r\n"],
     ] {

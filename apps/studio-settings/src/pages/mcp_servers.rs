@@ -2,14 +2,16 @@
 
 mod backend;
 mod editor;
+mod import;
 mod view;
 
-use super::{SettingsPage, common::tab_focus};
+use super::{PageId, SettingsPage, common::tab_focus};
 use crate::{Settings, async_state::AsyncState, theme::Palette};
 pub(crate) use backend::{Backend, request};
 use crowbar_protocol::lever::{ClientRequest, MAX_MCP_SERVERS, McpChange, McpSnapshot, Reply, SharedMcpServer};
 use editor::Editor;
 use gpui::{Context, Div, FocusHandle, Window};
+use import::Import;
 
 const UNEXPECTED: &str = "Lever could not show the MCP servers. Check its version and try again.";
 
@@ -34,8 +36,10 @@ pub(crate) struct McpPage {
     state: AsyncState<McpSnapshot>,
     rows: Vec<Row>,
     editor: Option<Editor>,
+    preview: Option<Import>,
     removing: Option<SharedMcpServer>,
     add: FocusHandle,
+    import: FocusHandle,
     cancel: FocusHandle,
     confirm: FocusHandle,
     origin: Option<FocusHandle>,
@@ -56,8 +60,10 @@ impl McpPage {
             state: AsyncState::new(),
             rows: Vec::new(),
             editor: None,
+            preview: None,
             removing: None,
             add: tab_focus(cx),
+            import: tab_focus(cx),
             cancel: tab_focus(cx),
             confirm: tab_focus(cx),
             origin: None,
@@ -97,13 +103,62 @@ impl McpPage {
         .detach();
     }
 
+    fn preview(&mut self, cx: &mut Context<Settings>) {
+        if !self.state.begin_mutation("Reading harness settings…") {
+            return;
+        }
+        self.origin = Some(self.import.clone());
+        let backend = self.backend.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { backend(&ClientRequest::PreviewMcpServers) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let page = &mut this.pages.mcp_servers;
+                page.state.busy = false;
+                page.state.status.clear();
+                if this.page == PageId::McpServers {
+                    match result {
+                        Ok(Reply::McpPreview(preview)) => {
+                            page.preview = Some(Import::new(preview, cx));
+                            this.navigation.reveal = true;
+                        }
+                        other => page.state.finish_mutation_err(
+                            other.err().unwrap_or_else(|| UNEXPECTED.into()),
+                            "Could not preview servers",
+                        ),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn apply_selected(&mut self, cx: &mut Context<Settings>) {
+        let (Some(preview), Some(snapshot)) = (&self.preview, self.state.value()) else {
+            return;
+        };
+        match preview.selection(snapshot, cx) {
+            Ok(selection) => self.apply_request(ClientRequest::ImportMcpServers(selection), cx),
+            Err(reason) => {
+                self.state.error = Some(reason.into());
+                cx.notify();
+            }
+        }
+    }
     fn apply(&mut self, change: McpChange, cx: &mut Context<Settings>) {
+        self.apply_request(ClientRequest::ChangeMcpServers(Box::new(change)), cx);
+    }
+
+    fn apply_request(&mut self, request: ClientRequest, cx: &mut Context<Settings>) {
         if !self.state.begin_mutation("Saving MCP servers…") {
             return;
         }
         let backend = self.backend.clone();
         let task = cx.background_executor().spawn(async move {
-            match backend(&ClientRequest::ChangeMcpServers(Box::new(change)))? {
+            match backend(&request)? {
                 Reply::Ok => Ok(list(&backend)),
                 _ => Err(String::from(UNEXPECTED)),
             }
@@ -114,8 +169,7 @@ impl McpPage {
                 let page = &mut this.pages.mcp_servers;
                 match result {
                     Ok(snapshot) => {
-                        page.return_to_list = page.editor.take().is_some() || page.removing.is_some();
-                        page.removing = None;
+                        page.return_to_list = page.close_form();
                         match snapshot {
                             Ok(snapshot) => page
                                 .state
@@ -138,7 +192,7 @@ impl McpPage {
     }
 
     fn close_form(&mut self) -> bool {
-        let closed = self.editor.take().is_some() || self.removing.take().is_some();
+        let closed = self.editor.take().is_some() || self.removing.take().is_some() || self.preview.take().is_some();
         if closed {
             self.state.error = None;
             self.state.status.clear();
@@ -147,10 +201,10 @@ impl McpPage {
     }
 
     fn focus_list(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
-        let origin = self
-            .origin
-            .take()
-            .filter(|handle| self.rows.iter().any(|row| row.edit == *handle || row.remove == *handle));
+        let origin = self.origin.take().filter(|handle| {
+            (self.rows.len() < MAX_MCP_SERVERS && *handle == self.import)
+                || self.rows.iter().any(|row| row.edit == *handle || row.remove == *handle)
+        });
         window.focus(origin.as_ref().unwrap_or_else(|| self.first_control()), cx);
     }
 
@@ -197,7 +251,7 @@ impl SettingsPage for McpPage {
     }
 
     fn can_refresh(&self) -> bool {
-        self.editor.is_none() && self.removing.is_none() && self.state.can_refresh()
+        self.editor.is_none() && self.removing.is_none() && self.preview.is_none() && self.state.can_refresh()
     }
 
     fn blocks_close(&self) -> bool {
@@ -209,7 +263,7 @@ impl SettingsPage for McpPage {
             "Reading MCP servers…".into()
         } else if !self.state.status.is_empty() {
             self.state.status.clone()
-        } else if self.editor.is_some() || self.removing.is_some() {
+        } else if self.editor.is_some() || self.removing.is_some() || self.preview.is_some() {
             "Esc to cancel".into()
         } else if self.state.value().is_none() {
             "MCP servers unavailable".into()
@@ -224,7 +278,7 @@ impl SettingsPage for McpPage {
 
     fn cancel_escape(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
         if self.state.busy {
-            return self.editor.is_some() || self.removing.is_some();
+            return self.editor.is_some() || self.removing.is_some() || self.preview.is_some();
         }
         if !self.close_form() {
             return false;
@@ -235,6 +289,10 @@ impl SettingsPage for McpPage {
     }
 
     fn prepare_render(&mut self, p: Palette, window: &mut Window, _: &FocusHandle, cx: &mut Context<Settings>) {
+        if let Some(preview) = &mut self.preview {
+            preview.prepare(p, self.state.busy, &self.cancel, window, cx);
+            return;
+        }
         if let Some(editor) = &self.editor {
             for input in editor.fields() {
                 input.update(cx, |field, _| {
@@ -276,7 +334,8 @@ impl SettingsPage for McpPage {
                 .collect();
             if std::mem::take(&mut self.return_to_list)
                 || previous.iter().any(|row| row.focused(window))
-                || (self.rows.len() == MAX_MCP_SERVERS && self.add.is_focused(window))
+                || (self.rows.len() == MAX_MCP_SERVERS
+                    && (self.add.is_focused(window) || self.import.is_focused(window)))
             {
                 self.focus_list(window, cx);
             }
@@ -284,7 +343,7 @@ impl SettingsPage for McpPage {
     }
 
     fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
-        if self.editor.is_some() || self.removing.is_some() {
+        if self.editor.is_some() || self.removing.is_some() || self.preview.is_some() {
             window.focus(&self.cancel, cx);
         } else if self.state.value().is_some() {
             window.focus(self.first_control(), cx);

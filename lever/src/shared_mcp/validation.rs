@@ -11,7 +11,7 @@ use std::path::Path;
 const PRIVATE: &str = "Keep credentials out of names, commands and addresses. Use a variable or HTTP header.";
 const MAX_SETUP_BYTES: usize = 16 * 1024;
 
-fn private(text: &str) -> bool {
+pub(super) fn private(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     let field = lower
         .trim_start_matches('-')
@@ -37,17 +37,22 @@ fn private(text: &str) -> bool {
     ]
     .iter()
     .any(|key| field == *key || field.ends_with(&format!("-{key}")) || field.ends_with(&format!("_{key}")))
+        || field == "key" && lower.starts_with('-')
         || lower.contains("://")
-        || lower
-            .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'))
-            .any(|part| {
-                ["sk-", "ghp_", "github_pat_", "xoxb-", "xoxp-", "eyjh"]
-                    .iter()
-                    .any(|marker| part.starts_with(marker))
-            })
+        || credential_marker(&lower)
+}
+
+fn credential_marker(lower: &str) -> bool {
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'))
+        .any(|part| {
+            ["sk-", "ghp_", "github_pat_", "xoxb-", "xoxp-", "eyjh"]
+                .iter()
+                .any(|marker| part.starts_with(marker))
+        })
         || lower.contains("-----begin ")
         || lower.contains("bearer ")
-        || text
+        || lower
             .split(|c: char| !c.is_ascii_alphanumeric())
             .any(|part| part.len() >= 32 && part.bytes().any(|b| b.is_ascii_digit()))
 }
@@ -69,6 +74,9 @@ pub(super) fn validate_setup(setup: &McpSetup) -> Result<()> {
         return Err("Shorten the server settings to 16 KiB or less.");
     }
     for key in &setup.variables {
+        if credential_marker(&key.to_ascii_lowercase()) {
+            return Err(PRIVATE);
+        }
         if key.is_empty()
             || key.len() > 128
             || !key.bytes().all(|b| {
@@ -114,7 +122,7 @@ pub(super) fn validate_setup(setup: &McpSetup) -> Result<()> {
             if checked.is_insecure() {
                 return Err("Use HTTPS for a remote server. HTTP is available only on this machine.");
             }
-            if private(checked.path) {
+            if credential_marker(&checked.host.to_ascii_lowercase()) || private(checked.path) {
                 return Err(PRIVATE);
             }
             let mut names = HashSet::new();

@@ -268,8 +268,10 @@ impl Service {
             }
         }
 
-        if matches!(op, "mcp-servers" | "change-mcp-servers" | "check-mcp-server")
-            && !matches!(self.peers.request_sender(), Some(RequestSender::Person))
+        if matches!(
+            op,
+            "mcp-servers" | "change-mcp-servers" | "check-mcp-server" | "preview-mcp-servers" | "import-mcp-servers"
+        ) && !matches!(self.peers.request_sender(), Some(RequestSender::Person))
         {
             return error_outcome(ErrorCode::Unauthorized, "Only the person can manage MCP servers.");
         }
@@ -685,6 +687,10 @@ impl Service {
             ClientRequest::LinkedProject(request) => self.handle_linked_project(peer_id, *request),
             ClientRequest::Fleet(request) => self.handle_fleet(peer_id, *request),
             ClientRequest::McpServers => self.manage_mcp(peer_id, super::instances::McpOperation::List),
+            ClientRequest::PreviewMcpServers => self.manage_mcp(peer_id, super::instances::McpOperation::Preview),
+            ClientRequest::ImportMcpServers(selection) => {
+                self.manage_mcp(peer_id, super::instances::McpOperation::Import(selection))
+            }
             ClientRequest::CheckMcpServer { server } => {
                 self.manage_mcp(peer_id, super::instances::McpOperation::Check(server))
             }
@@ -1071,6 +1077,8 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
         op if capability_operation(op) => is_person,
         "agent-home"
         | "mcp-servers"
+        | "preview-mcp-servers"
+        | "import-mcp-servers"
         | "change-mcp-servers"
         | "check-mcp-server"
         | "remote-status"

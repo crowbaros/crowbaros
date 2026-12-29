@@ -766,6 +766,8 @@ pub enum ClientRequest {
         total_bytes: Option<u64>,
     },
     McpServers,
+    PreviewMcpServers,
+    ImportMcpServers(super::McpSelection),
     CheckMcpServer {
         server: Box<super::SharedMcpServer>,
     },
@@ -1166,6 +1168,7 @@ pub enum Reply {
         message: String,
     },
     McpServers(super::McpSnapshot),
+    McpPreview(super::McpPreview),
     McpServerChecked {
         tools: usize,
     },

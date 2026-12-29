@@ -383,6 +383,9 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         | WireReply::ProjectScript(_)
         | WireReply::Tasks(_)
         | WireReply::ThreadLaunched(_)
+        | WireReply::McpServers(_)
+        | WireReply::McpPreview(_)
+        | WireReply::McpServerChecked { .. }
         | WireReply::McpTools { .. }
         | WireReply::McpResult { .. }
         | WireReply::Instance { .. }

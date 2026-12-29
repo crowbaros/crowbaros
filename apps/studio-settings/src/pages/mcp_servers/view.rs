@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{McpPage, Row, Settings, SettingsPage, editor::Editor};
+use super::{McpPage, Row, Settings, SettingsPage, editor::Editor, import::Import};
 use crate::{
     layout::{self, Layout},
     pages::{
@@ -289,6 +289,68 @@ impl View<'_, '_> {
                 }
             }))
     }
+
+    fn import(&self, page: &McpPage, preview: &Import) -> Div {
+        let mut form = column()
+            .gap_3()
+            .child(self.heading("Import from harnesses"))
+            .child(self.note(
+                "Choose servers you trust to share across harnesses. Arguments and private values are hidden. \
+                 Lever saves values in your keyring.",
+            ))
+            .child(self.note(
+                "Each original can still start. To recover memory, turn it off or remove it in the named \
+                 harness’s MCP settings. Import leaves those files intact.",
+            ));
+        if preview.rows.is_empty() {
+            form = form.child(common::message_card(
+                self.p,
+                "No servers found in your harness settings.",
+            ));
+        }
+        for (index, row) in preview.rows.iter().enumerate() {
+            let entry = &row.entry;
+            let sources = entry.sources.join(", ");
+            let mut group = column();
+            if entry.selectable {
+                let select = self.switch(&row.focus, &entry.name, row.selected, move |page, cx| {
+                    if let Some(row) = page.preview.as_mut().and_then(|preview| preview.rows.get_mut(index)) {
+                        row.selected = !row.selected;
+                        page.state.error = None;
+                        cx.notify();
+                    }
+                });
+                group = group.child(select.aria_label(format!("Import {} from {sources}", entry.name)));
+            } else {
+                group = group.child(self.heading(&entry.name));
+            }
+            group = group.child(self.note(sources)).child(self.note(&entry.detail));
+            if entry.conflict {
+                group = group.child(
+                    self.note("Different settings share this name. Choose one or give each a different shared name."),
+                );
+            }
+            if row.selected
+                && let Some(name) = &row.name
+            {
+                group = group.child(self.field(name, &row.name_label(index)));
+            }
+            form = form.child(common::reveal_group(group, row.focus.is_focused(self.window), self.cx));
+        }
+        let confirm = View {
+            enabled: self.enabled && preview.rows.iter().any(|row| row.selected),
+            ..*self
+        };
+        form.child(
+            line()
+                .child(self.button(&page.cancel, "Cancel", false, |page, w, cx| {
+                    page.cancel_escape(w, cx);
+                }))
+                .child(confirm.button(&page.confirm, "Import selected", true, |page, _, cx| {
+                    page.apply_selected(cx);
+                })),
+        )
+    }
 }
 
 impl McpPage {
@@ -317,17 +379,30 @@ impl McpPage {
         if let Some(editor) = &self.editor {
             return root.child(view.editor(self, editor));
         }
+        if let Some(preview) = &self.preview {
+            return root.child(view.import(self, preview));
+        }
         if let Some(server) = &self.removing {
             return root.child(view.removal(self, server));
         }
         let mut actions = line();
         if snapshot.servers.len() < MAX_MCP_SERVERS {
-            actions = actions.child(view.button(&self.add, "Add server", true, |page, w, cx| {
-                page.origin = None;
-                page.edit(None, w, cx);
-            }));
+            actions = actions
+                .child(view.button(&self.add, "Add server", true, |page, w, cx| {
+                    page.origin = None;
+                    page.edit(None, w, cx);
+                }))
+                .child(view.button(&self.import, "Import", false, |page, _, cx| {
+                    page.preview(cx);
+                }));
         }
         let mut page = root.child(actions);
+        if snapshot.servers.len() < MAX_MCP_SERVERS {
+            page = page
+                .child(view.note("Import reads your harness settings to preview servers. You choose which to copy."));
+        } else {
+            page = page.child(view.note("You have 64 shared servers. Remove one to add another."));
+        }
         if snapshot.servers.is_empty() {
             return page.child(common::message_card(
                 p,

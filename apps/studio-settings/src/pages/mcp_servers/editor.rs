@@ -32,7 +32,7 @@ pub(super) struct Editor {
     pub power: FocusHandle,
 }
 
-fn input(
+pub(super) fn input(
     label: &str,
     initial: &str,
     max: usize,
@@ -217,6 +217,10 @@ impl McpPage {
 
     pub(super) fn save(&mut self, cx: &mut Context<Settings>) {
         if self.state.is_in_flight() {
+            return;
+        }
+        if self.preview.is_some() {
+            self.apply_selected(cx);
             return;
         }
         let Some(editor) = &self.editor else {

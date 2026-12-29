@@ -6,6 +6,8 @@
 //! `HarnessFactory` that captures spawned environments — never touching the
 //! host's session bus or keyring.
 
+mod shared_mcp;
+
 use crate::common;
 
 use common::fake_harness::{FakeHarnessFactory, FakeHarnessHandle};

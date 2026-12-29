@@ -135,6 +135,8 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::SetDelegation { .. }
         | ClientRequest::SetTitleModel { .. }
         | ClientRequest::McpServers
+        | ClientRequest::PreviewMcpServers
+        | ClientRequest::ImportMcpServers(_)
         | ClientRequest::CheckMcpServer { .. }
         | ClientRequest::ChangeMcpServers(_)
         | ClientRequest::AgentHome(_)
@@ -211,6 +213,14 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
     };
     vec![
         ClientRequest::McpServers,
+        ClientRequest::PreviewMcpServers,
+        ClientRequest::ImportMcpServers(crowbar_protocol::lever::McpSelection {
+            preview: "example".into(),
+            selected: vec![crowbar_protocol::lever::McpChoice {
+                index: 0,
+                name: "books".into(),
+            }],
+        }),
         ClientRequest::CheckMcpServer {
             server: Box::new(server.clone()),
         },
@@ -932,6 +942,8 @@ fn a_thread_or_unknown_process_cannot_use_the_person_socket_to_manage_the_agents
         json!({"op":"linked-project","action":"links"}),
         json!({"op":"fleet","action":"offer","name":"Other","listen":"127.0.0.1:0"}),
         json!({"op":"mcp-servers"}),
+        json!({"op":"preview-mcp-servers"}),
+        json!({"op":"import-mcp-servers"}),
         json!({"op":"check-mcp-server"}),
         json!({"op":"change-mcp-servers"}),
         json!({"op":"agent-home","action":"list"}),

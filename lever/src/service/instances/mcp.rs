@@ -4,9 +4,14 @@ use super::super::wire::{Effects, PeerReply, ReplyFrame, RequestOutcome, error_o
 use super::{InstanceCoordinator, start_worker};
 use crate::keyring::Keyring;
 use crate::probe::ProbeRunner;
+use crate::shared_mcp::import::{Catalog, EXPIRED, Lease};
 use crate::shared_mcp::{Change, check, key_status};
 use crate::sys::WakeSender;
-use crowbar_protocol::lever::{ErrorCode, McpChange, McpServerStatus, McpSnapshot, Reply, SharedMcpServer};
+use crate::{factory, settings};
+use crowbar_protocol::lever::{
+    ErrorCode, HarnessInstanceConfig, McpChange, McpPreview, McpSelection, McpServerStatus, McpSnapshot, Reply,
+    SharedMcpServer,
+};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 const FAILED: &str = "Lever could not check the MCP servers. Try again.";
@@ -14,12 +19,15 @@ const STALE: &str = "Settings changed. Refresh the MCP servers and try again.";
 
 pub(in crate::service) enum McpOperation {
     List,
+    Preview,
+    Import(McpSelection),
     Check(Box<SharedMcpServer>),
     Change(Box<McpChange>),
 }
 
 enum Answer {
     Reply(Box<Reply>),
+    Preview(McpPreview, Lease),
     Save(Change),
 }
 
@@ -40,13 +48,43 @@ impl Pending {
     }
 }
 
+fn catalog(sources: &[HarnessInstanceConfig], servers: &[SharedMcpServer], keys: &dyn Keyring) -> Catalog {
+    let mut catalog = Catalog::default();
+    for instance in sources {
+        let mut source = catalog.source(format!("{} · {}", instance.kind.label(), instance.id));
+        let variables = factory::describe(instance.kind).person_settings_variables;
+        if instance
+            .sensitive_env
+            .iter()
+            .any(|key| variables.contains(&key.as_str()))
+        {
+            source.problem("This harness uses a private settings location. Add its servers manually.");
+            continue;
+        }
+        factory::import_mcp(&settings::to_harness_config(instance), &mut source);
+    }
+    catalog.compare(servers, keys);
+    catalog
+}
+
 fn perform(
     operation: McpOperation,
     servers: Vec<SharedMcpServer>,
     harnesses: Vec<(String, String)>,
+    sources: Vec<HarnessInstanceConfig>,
+    lease: Option<Lease>,
     keys: &dyn Keyring,
 ) -> Result {
     match operation {
+        McpOperation::Preview => {
+            let (preview, lease) = catalog(&sources, &servers, keys).preview()?;
+            Ok(Answer::Preview(preview, lease))
+        }
+        McpOperation::Import(selection) => {
+            let lease = lease.filter(|lease| lease.accepts(&selection)).ok_or(EXPIRED)?;
+            let entries = catalog(&sources, &servers, keys);
+            entries.apply(&lease, selection, servers, keys).map(Answer::Save)
+        }
         McpOperation::List => {
             let servers = servers
                 .into_iter()
@@ -87,6 +125,14 @@ impl InstanceCoordinator {
         };
         let servers = self.settings().mcp_servers.clone();
         let before = servers.clone();
+        let (sources, lease) = match &operation {
+            McpOperation::Preview => {
+                self.mcp_preview = None;
+                (self.settings().instances.clone(), None)
+            }
+            McpOperation::Import(_) => (self.settings().instances.clone(), self.mcp_preview.clone()),
+            _ => (Vec::new(), None),
+        };
         let harnesses = self
             .settings()
             .instances
@@ -95,7 +141,7 @@ impl InstanceCoordinator {
             .collect();
         let keys = self.keyring();
         let Ok(result) = start_worker(wake.clone(), move || {
-            perform(operation, servers, harnesses, keys.as_ref())
+            perform(operation, servers, harnesses, sources, lease, keys.as_ref())
         }) else {
             return error_outcome(ErrorCode::HarnessError, FAILED);
         };
@@ -118,7 +164,10 @@ impl InstanceCoordinator {
         let mut settings = self.settings().clone();
         settings.mcp_servers = std::mem::take(&mut change.servers);
         match self.save_settings(settings) {
-            Ok(()) => Reply::Ok.into(),
+            Ok(()) => {
+                self.mcp_preview = None;
+                Reply::Ok.into()
+            }
             Err(_) => error_reply(
                 ErrorCode::StorageError,
                 "Could not save the servers. Check permission to write Lever settings and try again.",
@@ -139,6 +188,12 @@ impl InstanceCoordinator {
             Err(TryRecvError::Disconnected) => error_reply(ErrorCode::HarnessError, FAILED),
             Ok(Err(reason)) => error_reply(ErrorCode::Refused, reason),
             Ok(Ok(Answer::Reply(reply))) => (*reply).into(),
+            Ok(Ok(Answer::Preview(preview, lease))) => {
+                if pending.peer.is_some() {
+                    self.mcp_preview = Some(lease);
+                }
+                Reply::McpPreview(preview).into()
+            }
             Ok(Ok(Answer::Save(mut change))) => {
                 let message = self.commit_mcp(&pending.before, &mut change);
                 let committed = !message.is_error();

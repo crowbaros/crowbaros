@@ -23,7 +23,12 @@ fn activate(cx: &mut VisualTestContext, role: Role, name: &str) {
 
 fn edit(cx: &mut VisualTestContext, name: &str, value: &str) {
     reach(cx, name);
-    focused(cx, Role::TextInput, name);
+    let role = if name.starts_with("Private value ") {
+        Role::PasswordInput
+    } else {
+        Role::TextInput
+    };
+    focused(cx, role, name);
     keypress(cx, "ctrl-a");
     cx.simulate_input(value);
     cx.run_until_parked();
@@ -219,4 +224,87 @@ fn shared_mcp_refresh_recovers_and_a_full_list_returns_focus_to_a_visible_row(cx
     activate(cx, Role::Button, "Edit catalog-0");
     keypress(cx, "escape");
     focused(cx, Role::Button, "Edit catalog-0");
+}
+
+#[gpui::test]
+fn shared_mcp_import_is_explicit_and_keyboard_selection_resolves_conflicts(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::{McpPreview, McpPreviewEntry};
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    let counts = Arc::new(Mutex::new((0, 0)));
+    let seen = counts.clone();
+    backends.mcp = Arc::new(move |request| {
+        let mut seen = seen.lock().unwrap();
+        match request {
+            ClientRequest::McpServers => Fake::default().request(request),
+            ClientRequest::PreviewMcpServers => {
+                seen.0 += 1;
+                let entries = ["Claude Code", "Codex", "OpenCode", "Antigravity"]
+                    .into_iter()
+                    .map(|source| {
+                        let available = source != "Antigravity";
+                        McpPreviewEntry {
+                            name: if source == "OpenCode" {
+                                "notes".into()
+                            } else {
+                                "books".into()
+                            },
+                            sources: vec![source.into()],
+                            detail: if available {
+                                "books · 1 argument · 1 private value · On"
+                            } else {
+                                "Keep this tool rule in the harness."
+                            }
+                            .into(),
+                            selectable: available,
+                            conflict: matches!(source, "Claude Code" | "Codex"),
+                        }
+                    })
+                    .collect();
+                Ok(Reply::McpPreview(McpPreview {
+                    id: "available".into(),
+                    entries,
+                }))
+            }
+            ClientRequest::ImportMcpServers(selection) => {
+                assert_eq!(selection.preview, "available");
+                let choices: Vec<_> = selection
+                    .selected
+                    .iter()
+                    .map(|row| (row.index, row.name.as_str()))
+                    .collect();
+                assert_eq!(choices, [(0, "books"), (1, "collection")]);
+                seen.1 += 1;
+                Ok(Reply::Ok)
+            }
+            _ => panic!("unexpected request"),
+        }
+    });
+    cx.update(crate::bind_settings_keys);
+    cx.update(bind_text_input_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new_at_page(paths, backends, PageId::McpServers, w, cx));
+    resize(cx, 760., 550.);
+    keypress(cx, "f5");
+    assert_eq!(*counts.lock().unwrap(), (0, 0));
+    activate(cx, Role::Button, "Import");
+    focused(cx, Role::Switch, "Import books from Claude Code");
+    keypress(cx, "escape");
+    focused(cx, Role::Button, "Import");
+    assert_eq!(*counts.lock().unwrap(), (1, 0));
+    activate(cx, Role::Button, "Import");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Switch, "Import books from Antigravity")
+            .is_none()
+    );
+    activate(cx, Role::Switch, "Import books from Claude Code");
+    activate(cx, Role::Switch, "Import books from Codex");
+    activate(cx, Role::Button, "Import selected");
+    let error = cx.read(|cx| view.read(cx).pages.active(PageId::McpServers).error());
+    assert!(error.unwrap().contains("Rename"));
+    assert_eq!(*counts.lock().unwrap(), (2, 0));
+    edit(cx, "Shared name 2 · books", "collection");
+    activate(cx, Role::Button, "Import selected");
+    assert_eq!(*counts.lock().unwrap(), (2, 1));
+    focused(cx, Role::Button, "Import");
 }

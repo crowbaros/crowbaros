@@ -2265,6 +2265,16 @@ their values in the person's keyring, bound to the server, destination
 and revision. A replacement gets its own entry before the settings file
 changes. Failure discards the replacement.
 
+Only the person's **Import** action asks the adapters to read their
+instances' MCP configuration. Each adapter knows its own paths, formats
+and options. Lever compares the entries including their private values.
+The preview carries names, sources, a summary and any reason an entry
+cannot be copied. Lever keeps a random preview ID and a private digest
+of the entries for ten minutes. On confirmation it reads them again,
+checks the digest and validates the selected names. It stages their
+keyring entries and saves the selection in one settings change.
+Import never writes a harness file.
+
 Lever takes a snapshot when it starts a thread's harness. It omits
 disabled servers, excluded instances and delegates limited to reading.
 The adapter registers each server separately, with a stable name for

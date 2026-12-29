@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 mod http;
+pub(crate) mod import;
 mod local;
 mod secrets;
 #[cfg(test)]
@@ -127,18 +128,19 @@ pub fn run() -> Result<()> {
 }
 
 fn credentials(values: &Values) -> impl Iterator<Item = &str> {
-    values.values().flat_map(|value| {
-        let full = value.as_str();
-        let token = full
-            .split_once(' ')
-            .filter(|(scheme, _)| {
-                ["bearer", "basic", "token"]
-                    .iter()
-                    .any(|known| scheme.eq_ignore_ascii_case(known))
-            })
-            .map(|(_, token)| token.trim());
-        std::iter::once(full).chain(token).filter(|part| !part.is_empty())
-    })
+    values.values().flat_map(|value| credential_parts(value.as_str()))
+}
+
+fn credential_parts(full: &str) -> impl Iterator<Item = &str> {
+    let token = full
+        .split_once(' ')
+        .filter(|(scheme, _)| {
+            ["bearer", "basic", "token"]
+                .iter()
+                .any(|known| scheme.eq_ignore_ascii_case(known))
+        })
+        .map(|(_, token)| token.trim());
+    std::iter::once(full).chain(token).filter(|part| !part.is_empty())
 }
 
 fn exposes(text: &str, secret: &str) -> bool {

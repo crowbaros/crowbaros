@@ -85,6 +85,7 @@ pub(super) struct InstanceCoordinator {
     continuation_keys: HashMap<String, String>,
     access: Option<access::Pending>,
     mcp: Option<mcp::Pending>,
+    mcp_preview: Option<crate::shared_mcp::import::Lease>,
     provider_keys: ProviderKeys,
     last_capabilities: Option<CapabilityStatus>,
 }
@@ -215,6 +216,7 @@ impl InstanceCoordinator {
             continuation_keys,
             access: None,
             mcp: None,
+            mcp_preview: None,
             provider_keys,
             last_capabilities: None,
         }

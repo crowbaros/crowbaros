@@ -834,6 +834,24 @@ to refer to the shared copy. Tab and Shift+Tab move among the controls.
 Press Space to change a switch, Enter to activate a button or save from
 a field, and Escape to cancel.
 
+### Import from a harness
+
+Choose **Import** to read the [harness settings](../../lever/README.md#import-from-a-harness)
+and preview their servers. The preview hides arguments, address paths
+and private values. It lists identical entries once and explains which
+ones Lever cannot copy. Nothing is selected at first.
+
+Use Tab and Space to choose the servers to copy. If two different
+setups have the same name, choose one or edit **Shared name** for each
+copy. Choose **Import selected** to save them, or Escape to cancel.
+Check a server before using it. If the source changes or ten minutes
+pass, open **Import** again.
+
+The original can still start with its harness and use memory. To stop
+it, open the MCP settings in the harness named beside the server and
+disable or remove that entry. **Remove** in Studio Settings removes
+only the shared copy.
+
 ## About
 
 Open **About** to see the computer name, operating system, kernel,

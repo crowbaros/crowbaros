@@ -76,22 +76,32 @@ pub(crate) struct Change {
 
 impl Change {
     pub(crate) fn prepare(current: Vec<SharedMcpServer>, edit: McpChange, keyring: &dyn Keyring) -> Result<Self> {
+        Self::batch(current, [edit], keyring)
+    }
+
+    pub(super) fn batch(
+        current: Vec<SharedMcpServer>,
+        edits: impl IntoIterator<Item = McpChange>,
+        keyring: &dyn Keyring,
+    ) -> Result<Self> {
         let mut change = Self {
             servers: current,
             stored: Vec::new(),
             retired: Vec::new(),
         };
-        let result = match edit {
-            McpChange::Save {
-                expected,
-                setup,
-                values,
-            } => change.save(expected.as_ref(), setup, values, keyring),
-            McpChange::Remove { expected } => change.remove(&expected, keyring),
-        };
-        if let Err(error) = result {
-            change.cleanup(false, keyring)?;
-            return Err(error);
+        for edit in edits {
+            let result = match edit {
+                McpChange::Save {
+                    expected,
+                    setup,
+                    values,
+                } => change.save(expected.as_ref(), setup, values, keyring),
+                McpChange::Remove { expected } => change.remove(&expected, keyring),
+            };
+            if let Err(error) = result {
+                change.cleanup(false, keyring)?;
+                return Err(error);
+            }
         }
         Ok(change)
     }
@@ -123,6 +133,9 @@ impl Change {
         if let Some(old) = expected {
             let pos = self.servers.iter().position(|s| s == old).ok_or(CHANGED)?;
             if old.setup.target == setup.target && old.setup.variables == setup.variables && values.is_empty() {
+                if old.setup.name != setup.name {
+                    validation::validate_values(&setup, &read(old, keyring)?)?;
+                }
                 self.servers[pos].setup = setup;
                 return validate_servers(&self.servers);
             }

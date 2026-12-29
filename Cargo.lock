@@ -1692,6 +1692,7 @@ dependencies = [
  "similar",
  "snow",
  "tempfile",
+ "toml 1.2.3+spec-1.1.0",
  "unicase",
  "ureq",
  "zbus 5.19.1",

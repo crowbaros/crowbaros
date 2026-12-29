@@ -272,7 +272,10 @@ asked. Suggestions start on. With them off no lookup is made.
    each starts, and where a new thread begins. They may have several of one
    harness, each with its own sign-in.
    In Studio Settings they can share an MCP server across harnesses and
-   leave any instance out. The harness still loads its own servers and
+   leave any instance out. They can enter it themselves or ask to see
+   what their harnesses have and choose which servers to copy. Only that
+   import reads a harness's server list for sharing. It leaves the
+   originals in place. The harness still loads its own servers and
    applies its own rules. Sharing never gives these tools to a delegate
    limited to reading. Changes take effect when a thread next starts.
 5. **Not intrusive.** The Agent's surface never comes up on its own. The
