@@ -92,7 +92,7 @@ args = ["--catalog", "private-argument"]
 env = { KEY = "example-one" }
 
 [mcp_servers.web]
-url = "https://example.org/private-path"
+url = "http://127.0.0.1:1/private-path"
 http_headers = { Authorization = "Bearer example-web" }
 
 [mcp_servers.indirect]
@@ -106,7 +106,7 @@ bearer_token_env_var = "EXAMPLE_REFERENCE"
           },
         }"#.to_owned()),
         (&agy, json!({"mcpServers":{
-            "web":{"serverUrl":"https://example.org/private-path","headers":{"Authorization":"Bearer example-web"}},
+            "web":{"serverUrl":"http://127.0.0.1:1/private-path","headers":{"Authorization":"Bearer example-web"}},
             "notes":{"command":"note-server","env":{"KEY":"example-notes"},"disabled":true},
             "restricted":{"command":"other","includeTools":["read"]}
         }}).to_string()),

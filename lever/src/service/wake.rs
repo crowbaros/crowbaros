@@ -114,6 +114,7 @@ impl Service {
             departure,
             self.recorded().text_wait(),
             self.next_held_start_wait(),
+            self.next_mcp_refresh(),
             self.next_project_check(),
             self.next_copy_deadline(),
             self.next_preparing(),
@@ -181,6 +182,7 @@ impl Service {
         self.take_fulcrum_input_on_wake();
         self.give_up_unanswered_live_list(log);
         self.trigger_due_discovery(log);
+        self.refresh_mcp_tools();
         effects.broadcasts.extend(self.retry_stops(log));
         effects.broadcasts.extend(self.record().retry_withdrawals(log));
         self.record().save_endings();

@@ -2146,13 +2146,9 @@ impl Service {
         let sensitive_env = self
             .instance_config(instance_id)
             .map_or_else(Vec::new, |instance| instance.sensitive_env.clone());
-        let shared_mcp_servers = mcp_server.as_ref().map_or_else(Vec::new, |bridge| {
-            self.shared_mcp_servers()
-                .iter()
-                .filter(|server| server.offered_to(instance_id))
-                .filter_map(|server| crate::shared_mcp::registration(&bridge.command, server))
-                .collect()
-        });
+        let shared_mcp_servers = mcp_server
+            .as_ref()
+            .map_or_else(Vec::new, |bridge| self.shared_mcp_servers(&bridge.command, instance_id));
         let spawn_opts = HarnessLaunchOptions {
             shared_mcp_servers: shared_mcp_servers.clone(),
             limited_home: limited_home.clone(),

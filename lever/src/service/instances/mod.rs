@@ -87,6 +87,7 @@ pub(super) struct InstanceCoordinator {
     access: Option<access::Pending>,
     mcp: Option<mcp::Pending>,
     mcp_cleanup: mcp::Cleanup,
+    mcp_refresh: mcp::Refresh,
     mcp_preview: Option<crate::shared_mcp::import::Lease>,
     provider_keys: ProviderKeys,
     last_capabilities: Option<CapabilityStatus>,
@@ -201,6 +202,7 @@ impl InstanceCoordinator {
             &settings.settings().providers,
         );
         Self {
+            mcp_refresh: mcp::Refresh::new(&settings.settings().mcp_servers),
             settings,
             #[cfg(any(test, feature = "test-support"))]
             store_home_for_test,
@@ -454,6 +456,17 @@ impl Service {
         self.instances.manage_mcp(peer, operation)
     }
 
+    pub(super) fn next_mcp_refresh(&self) -> Option<std::time::Duration> {
+        if self.instances.mcp.is_some() {
+            return None;
+        }
+        self.instances.mcp_refresh.wait()
+    }
+
+    pub(super) fn refresh_mcp_tools(&mut self) {
+        self.instances.refresh_mcp_tools();
+    }
+
     pub(super) fn collect_mcp(&mut self) -> Effects {
         self.instances.collect_mcp()
     }
@@ -559,6 +572,7 @@ impl Service {
         }
         self.instances.refresh_provider_keys();
         self.instances.retry_mcp_cleanup();
+        self.instances.mcp_refresh.request();
         let mut effects = self.refresh_keyring_instances(log);
         effects.broadcasts.extend(self.capability_broadcast_if_changed());
         effects
@@ -573,6 +587,7 @@ impl Service {
         }
         if desktop_unlocked {
             self.instances.retry_mcp_cleanup();
+            self.instances.mcp_refresh.request();
         }
         self.instances.last_desktop_locked = desktop_locked;
         desktop_unlocked
@@ -913,6 +928,7 @@ impl Service {
         if clean_removed_secrets {
             if prev.mcp_servers != next.mcp_servers {
                 self.instances.retire_mcp_keys(&prev.mcp_servers);
+                self.instances.mcp_refresh.request();
             }
             for old in prev.providers.iter().filter(|old| old.needs_secret()) {
                 let kept = next.provider(&old.id).is_some_and(|new| {

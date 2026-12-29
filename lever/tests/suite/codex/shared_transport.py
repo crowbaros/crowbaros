@@ -5,6 +5,8 @@ import select
 import subprocess
 import sys
 import threading
+import time
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
@@ -75,6 +77,11 @@ class Handler(BaseHTTPRequestHandler):
             answered.set()
             self.reply(202)
             return
+        if case == "lazy-http" and method == "tools/list":
+            result = {"tools": [tool("next" if seen else "check")]}
+            reply = {"jsonrpc": "2.0", "id": request["id"], "result": result}
+            self.reply(200, json.dumps(reply).encode())
+            return
         assert method == "tools/call"
         seen.append(request["id"])
         if case == "expired" and session == "1" or (case == "late" or reused) and request["id"] == 3:
@@ -86,6 +93,10 @@ class Handler(BaseHTTPRequestHandler):
             if case == "cancel-close":
                 return
         result = {"jsonrpc": "2.0", "id": request["id"], "result": {"content": []}}
+        if case == "lazy-http":
+            data = f"data: {json.dumps(changed())}\n\ndata: {json.dumps(result)}\n\n"
+            self.reply(200, data.encode(), "text/event-stream")
+            return
         if case in ("question", "unsupported") or case == "late" and request["id"] == 2 or reused:
             question = {"jsonrpc": "2.0", "id": question_id, "method": "elicitation/create",
                         "params": {"message": "Choose", "requestedSchema": {"type": "object"}}}
@@ -121,13 +132,163 @@ def receive():
     return json.loads(data)
 
 
+def tool(name):
+    return {"name": name, "inputSchema": {"type": "object"}}
+
+
+def changed():
+    return {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
+
+
+def local_server():
+    assert not any(k.startswith("CROWBAR_MCP_") for k in os.environ)
+    with Path("starts").open("a") as log:
+        print(os.getpid(), file=log)
+    for line in sys.stdin:
+        request = json.loads(line)
+        method = request["method"]
+        if method == "initialize":
+            if Path("slow").exists():
+                time.sleep(30)
+            result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {"listChanged": True}}}
+        elif method == "notifications/initialized":
+            continue
+        elif method == "tools/list":
+            result = {"tools": [tool(Path("current").read_text())]}
+        elif method == "notifications/cancelled":
+            assert request["params"]["requestId"] == 42
+            Path("cancelled").touch()
+            print(json.dumps({"jsonrpc": "2.0", "id": 42, "result": {"content": []}}), flush=True)
+            continue
+        else:
+            assert method == "tools/call"
+            name = request["params"]["name"]
+            assert name == Path("current").read_text()
+            with Path("seen").open("a") as calls:
+                print(request["id"], file=calls)
+            if request["id"] == 42:
+                Path("holding").touch()
+                continue
+            if request["id"] == 7:
+                Path("current").write_text("next")
+                print(json.dumps(changed()), flush=True)
+            result = {"content": [{"type": "text", "text": name}]}
+        print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+
+
+if case == "lazy-server":
+    local_server()
+    sys.exit(0)
+
+
+def wait_for(path):
+    limit = time.monotonic() + 5
+    while not Path(path).exists():
+        assert time.monotonic() < limit, path
+        time.sleep(0.01)
+
+
+def command_case():
+    global child
+    target = {"transport": "command", "program": sys.executable, "args": [__file__, "lazy-server"]}
+    setup = {"name": "books", "target": target, "enabled": True}
+    config = {"id": "0123456789ab", "revision": "a" * 32, "setup": setup}
+    env = dict(os.environ, CROWBAR_MCP_TOOLS=base64.b64encode(os.fsencode(Path.cwd() / "saved")).decode())
+
+    def start():
+        global child
+        env["CROWBAR_MCP_SERVER"] = base64.b64encode(json.dumps(config).encode()).decode()
+        child = subprocess.Popen([sys.argv[2], "mcp-server"], env=env, stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+        send("init", "initialize", protocolVersion="2025-06-18", capabilities={})
+        assert receive()["result"]["capabilities"]["tools"]["listChanged"]
+        send(None, "notifications/initialized")
+        send(1, "tools/list")
+        return receive()
+
+    def stop():
+        child.stdin.close()
+        assert child.wait(timeout=5) == 0
+        if Path("starts").exists():
+            for pid in Path("starts").read_text().splitlines():
+                assert not Path("/proc", pid).exists(), "Server outlived its thread"
+
+    Path("current").write_text("read")
+    try:
+        if case == "lazy-cancel":
+            Path("slow").touch()
+            assert "error" in start()
+            send(2, "tools/call", name="read")
+            wait_for("starts")
+            send(None, "notifications/cancelled", requestId=2)
+            assert child.wait(timeout=4) == 0
+            assert not Path("seen").exists()
+            stop()
+            Path("slow").unlink()
+            start()
+            send(42, "tools/call", name="read")
+            wait_for("holding")
+            send(None, "notifications/cancelled", requestId=42)
+            send(43, "tools/call", name="read")
+            assert receive()["id"] == 43
+            assert Path("cancelled").exists()
+            stop()
+            return
+        assert "error" in start() and not Path("starts").exists()
+        send(2, "tools/call", name="read")
+        send(3, "tools/call", name="read")
+        for expected in (2, 3):
+            answer = receive()
+            assert answer["id"] == expected and answer["result"]["content"][0]["text"] == "read", answer
+        assert len(Path("starts").read_text().splitlines()) == 1
+        stop()
+        assert start()["result"]["tools"] == [tool("read")]
+        send(4, "ping")
+        assert receive()["id"] == 4
+        assert len(Path("starts").read_text().splitlines()) == 1
+        stop()
+        assert start()["result"]["tools"] == [tool("read")]
+        send(7, "tools/call", name="read")
+        replies = [receive(), receive()]
+        assert changed() in replies and any(r.get("id") == 7 for r in replies), replies
+        send(8, "tools/list")
+        assert receive()["result"]["tools"] == [tool("next")]
+        send(9, "tools/call", name="read")
+        assert "no longer" in receive()["error"]["message"]
+        assert len(Path("starts").read_text().splitlines()) == 2
+        stop()
+        assert start()["result"]["tools"] == [tool("next")]
+        Path("current").write_text("new")
+        send(10, "tools/call", name="next")
+        assert receive() == changed()
+        assert "no longer" in receive()["error"]["message"]
+        send(11, "tools/list")
+        assert receive()["result"]["tools"] == [tool("new")]
+        assert Path("seen").read_text().splitlines() == ["2", "3", "7"]
+        stop()
+        target["program"] = "/nonexistent/mcp-program"
+        assert "error" in start()
+        send("missing", "tools/call", name="read")
+        failure = receive()
+        assert failure["id"] == "missing" and "Program not found" in failure["error"]["message"], failure
+        assert child.wait(timeout=4) != 0
+    finally:
+        child.kill()
+        child.wait()
+
+
+if case in ("lazy", "lazy-cancel"):
+    command_case()
+    sys.exit(0)
+
+
 with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     target = {"transport": "http", "address": f"http://127.0.0.1:{server.server_port}/mcp"}
     if case == "invalid":
         target = {"transport": "command", "program": sys.executable, "args": [__file__, "server"]}
-    setup = {"name": "books", "target": target, "enabled": True}
+    setup = {"name": "books", "target": target, "enabled": True, "start_with_session": case != "lazy-http"}
     config = {"id": "0123456789ab", "revision": "a" * 32, "setup": setup}
     env = dict(os.environ, CROWBAR_MCP_SERVER=base64.b64encode(json.dumps(config).encode()).decode())
     with subprocess.Popen([sys.argv[2], "mcp-server"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -137,7 +298,18 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
             send(1, "initialize", protocolVersion="2025-06-18",
                  capabilities={**supported, "experimental": {"other": {}}, "tasks": {}})
             hello = receive()
-            if case == "invalid":
+            if case == "lazy-http":
+                assert initialized == 0
+                send(None, "notifications/initialized")
+                send(12, "tools/list")
+                assert "error" in receive() and initialized == 0
+                send(2, "tools/call", name="check")
+                replies = [receive(), receive()]
+                assert changed() in replies and any(r.get("id") == 2 for r in replies), replies
+                assert initialized == 1 and seen == [2] and capabilities == supported
+                send(13, "tools/list")
+                assert receive()["result"]["tools"] == [tool("next")]
+            elif case == "invalid":
                 assert hello["id"] == 1 and "error" in hello and "MCP" in hello["error"]["message"]
                 assert child.wait(timeout=4) != 0
                 assert b"private-invalid-output" not in child.stderr.read()

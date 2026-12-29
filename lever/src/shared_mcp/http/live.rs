@@ -1,22 +1,31 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Client, EXPIRED};
-use crate::shared_mcp::{CHECK_TIME, FAILED, PROTOCOL, Result, error, read_message, send};
+use crate::shared_mcp::{
+    CHECK_TIME, FAILED, PROTOCOL, Result, Tools,
+    cache::SessionCache,
+    error, send,
+    session::{self, Inbox, Opening},
+    start_exchange, tools,
+};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::Write;
-use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::mpsc::SyncSender;
 use std::time::{Duration, Instant};
 
-enum Event {
-    Input(Result<Option<Value>>),
+type Event = session::Event<Response, Client>;
+
+enum Response {
     Message(u64, Value),
     Done(u64, Result<Value>),
+    Refreshed(u64, Result<Tools>),
 }
 
 struct Pending {
     id: Option<Value>,
     cancelled: bool,
+    tool: bool,
     generation: u64,
 }
 
@@ -28,25 +37,30 @@ struct Calls {
     generation: u64,
     expired: bool,
     hello: Option<Value>,
-}
-
-fn listen(tx: SyncSender<Event>) -> Result<()> {
-    std::thread::Builder::new()
-        .spawn(move || {
-            let mut input = std::io::stdin().lock();
-            loop {
-                let request = read_message(&mut input);
-                let last = !matches!(request, Ok(Some(_)));
-                if tx.send(Event::Input(request)).is_err() || last {
-                    return;
-                }
-            }
-        })
-        .map_err(|_| FAILED)?;
-    Ok(())
+    refreshing: bool,
+    again: bool,
 }
 
 impl Calls {
+    fn refresh(&mut self, client: &Client) -> Result<()> {
+        if self.refreshing {
+            self.again = true;
+            return Ok(());
+        }
+        self.refreshing = true;
+        let mut endpoint = client.clone();
+        let generation = self.generation;
+        let tx = self.tx.clone();
+        std::thread::Builder::new()
+            .spawn(move || {
+                let deadline = Instant::now() + CHECK_TIME;
+                let result = tools::list(|request| endpoint.discovery(&request, deadline));
+                let _ = tx.send(Event::Server(Response::Refreshed(generation, result)));
+            })
+            .map_err(|_| FAILED)?;
+        Ok(())
+    }
+
     fn live(&self, serial: u64) -> bool {
         !self.expired
             && self
@@ -164,6 +178,7 @@ impl Calls {
         self.pending.insert(
             serial,
             Pending {
+                tool: request["method"] == "tools/call",
                 id: id.cloned(),
                 cancelled: false,
                 generation: self.generation,
@@ -172,9 +187,10 @@ impl Calls {
         std::thread::Builder::new()
             .spawn(move || {
                 let answer = endpoint.exchange(&request, None, |message| {
-                    tx.send(Event::Message(serial, message)).map_err(|_| FAILED)
+                    tx.send(Event::Server(Response::Message(serial, message)))
+                        .map_err(|_| FAILED)
                 });
-                let _ = tx.send(Event::Done(serial, answer));
+                let _ = tx.send(Event::Server(Response::Done(serial, answer)));
             })
             .map_err(|_| FAILED)?;
         Ok(())
@@ -213,41 +229,98 @@ impl Client {
         Ok(())
     }
 
-    pub(in crate::shared_mcp) fn serve(&mut self) -> Result<()> {
-        let (tx, rx) = sync_channel(8);
-        listen(tx.clone())?;
+    fn discovery(&mut self, request: &Value, deadline: Instant) -> Result<Value> {
+        let endpoint = self.clone();
+        self.exchange(request, Some(deadline), |message| {
+            if message.get("id").is_some() {
+                endpoint.post(&crate::shared_mcp::server_answer(&message), Some(deadline))?;
+            }
+            Ok(())
+        })
+    }
+
+    pub(in crate::shared_mcp) fn serve(mut self, opening: Option<Opening>, cache: SessionCache) -> Result<()> {
+        let mut inbox = Inbox::<Response, Self>::new(cache)?;
+        let mut output = std::io::stdout().lock();
+        let hello = opening.as_ref().map(|o| o.hello.clone());
+        if let Some(opening) = opening {
+            let Some(client) = inbox.open(opening, &mut output, move |hello, deadline| {
+                let tools = start_exchange(hello, |request| self.discovery(&request, deadline))?;
+                Ok((self, tools))
+            })?
+            else {
+                return Ok(());
+            };
+            self = client;
+        }
         let mut calls = Calls {
-            tx,
+            tx: inbox.tx.clone(),
             pending: HashMap::new(),
             questions: HashMap::new(),
             next: 0,
             generation: 0,
             expired: false,
-            hello: None,
+            hello,
+            refreshing: false,
+            again: false,
         };
-        let mut output = std::io::stdout().lock();
         let mut closed: Option<Instant> = None;
         loop {
-            let event = if let Some(deadline) = closed
-                && !calls.pending.values().any(|job| job.id.is_some() && !job.cancelled)
-            {
+            let event = if let Some(request) = inbox.queued.pop_front() {
+                Event::Input(Ok(Some(request)))
+            } else if let Some(deadline) = closed {
                 if calls.pending.values().all(|job| job.cancelled) {
                     break;
                 }
-                let Ok(event) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) else {
+                let Ok(event) = inbox
+                    .rx
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                else {
                     break;
                 };
                 event
             } else {
-                rx.recv().map_err(|_| FAILED)?
+                inbox.rx.recv().map_err(|_| FAILED)?
             };
             match event {
                 Event::Input(request) => match request? {
-                    Some(request) => calls.start(self, request, &mut output)?,
+                    Some(request) => {
+                        if !inbox.list.handled(&request, &mut output)? {
+                            calls.start(&mut self, request, &mut output)?;
+                        }
+                    }
                     None => closed = Some(Instant::now() + Duration::from_secs(1)),
                 },
-                Event::Message(serial, message) => calls.forward(self, serial, message, &mut output)?,
-                Event::Done(serial, answer) => calls.finish(serial, answer, &mut output)?,
+                Event::Ready(_) => return Err(PROTOCOL),
+                Event::Server(Response::Message(serial, message)) => {
+                    if message["method"] == tools::CHANGED && message.get("id").is_none() && calls.live(serial) {
+                        calls.refresh(&self)?;
+                    } else {
+                        calls.forward(&self, serial, message, &mut output)?;
+                    }
+                }
+                Event::Server(Response::Done(serial, answer)) => {
+                    if calls.live(serial)
+                        && calls.pending.get(&serial).is_some_and(|p| p.tool)
+                        && answer.as_ref().is_ok_and(tools::may_be_gone)
+                    {
+                        calls.refresh(&self)?;
+                    }
+                    calls.finish(serial, answer, &mut output)?;
+                }
+                Event::Server(Response::Refreshed(generation, result)) => {
+                    calls.refreshing = false;
+                    if !calls.expired && generation == calls.generation {
+                        match result {
+                            Ok(tools) => inbox.list.update(tools, true, &mut output)?,
+                            Err(EXPIRED) => calls.expired = true,
+                            Err(_) => send(&mut output, &json!({"jsonrpc":"2.0","method":tools::CHANGED}))?,
+                        }
+                    }
+                    if std::mem::take(&mut calls.again) && !calls.expired {
+                        calls.refresh(&self)?;
+                    }
+                }
             }
         }
         Ok(())
@@ -257,6 +330,7 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc::sync_channel;
 
     #[test]
     fn shared_mcp_releases_every_question_when_the_call_ends_or_the_server_cancels() {
@@ -267,6 +341,7 @@ mod tests {
             pending: HashMap::from([(
                 1,
                 Pending {
+                    tool: true,
                     id: Some(json!(1)),
                     cancelled: false,
                     generation: 1,
@@ -277,6 +352,8 @@ mod tests {
             generation: 1,
             expired: false,
             hello: None,
+            refreshing: false,
+            again: false,
         };
         let mut output = Vec::new();
         for id in 1..=32 {

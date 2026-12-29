@@ -5,11 +5,16 @@ mod payloads;
 mod settings;
 
 use super::*;
-use crate::keyring::{KeyringError, MemoryKeyring};
+use crate::keyring::{Keyring, KeyringError, MemoryKeyring};
 use crowbar_protocol::lever::{McpChange, McpKeyStatus, McpSetup};
 use proptest::prelude::*;
 use std::io::{BufReader, Write};
 use std::net::TcpListener;
+
+fn check(server: &SharedMcpServer, keyring: &dyn Keyring) -> Result<usize> {
+    let values = secrets::read(server, keyring)?;
+    discover(server, &values, Instant::now() + CHECK_TIME).map(|tools| tools.len())
+}
 
 fn setup() -> McpSetup {
     McpSetup {

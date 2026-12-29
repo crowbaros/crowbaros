@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: MIT
+
+use super::{CHECK_TIME, McpTarget, Result, SharedMcpServer, Tools, Values, discover, secrets, tools};
+use crate::keyring::Keyring;
+use crate::{runtime_dir, sys};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use rustix::fs::{Mode, OFlags, mkdirat, openat, renameat};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::fs::File;
+use std::io::Read;
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+const ENV_CACHE: &str = "CROWBAR_MCP_TOOLS";
+const AGE: Duration = Duration::from_secs(24 * 60 * 60);
+const LIMIT: u64 = tools::MAX_BYTES as u64 + 1024;
+const WRITE_FAILED: &str =
+    "Lever could not save the tool list. Check permission to write Lever settings and try again.";
+pub(super) const UNAVAILABLE: &str =
+    "Lever has no saved tools for this server. Check the server in Settings and try again.";
+
+#[derive(Clone, Default)]
+pub(crate) struct ToolCache(Option<PathBuf>);
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Saved {
+    setup: String,
+    program: String,
+    checked: SystemTime,
+    tools: Tools,
+}
+
+fn name(server: &SharedMcpServer) -> Result<String> {
+    let hash = Sha256::digest(serde_json::to_vec(server).map_err(|_| super::INVALID)?);
+    Ok(format!("{hash:x}.json"))
+}
+
+fn stamp(server: &SharedMcpServer, values: &Values) -> String {
+    let McpTarget::Command { program, args } = &server.setup.target else {
+        return String::new();
+    };
+    let mut digest = Sha256::new();
+    let path = values.get("PATH").map(|v| [("PATH".to_owned(), v.as_str().to_owned())]);
+    let program = crate::harness::resolve_executable(program, path.as_ref().map_or(&[], |p| p.as_slice()));
+    let script = args.first().map(PathBuf::from).filter(|p| p.is_absolute());
+    for path in program.into_iter().chain(script) {
+        if let Ok(info) = path.metadata()
+            && info.is_file()
+        {
+            for v in [
+                info.dev(),
+                info.ino(),
+                info.len(),
+                info.ctime() as u64,
+                info.ctime_nsec() as u64,
+            ] {
+                digest.update(v.to_le_bytes());
+            }
+        }
+    }
+    format!("{:x}", digest.finalize())
+}
+
+impl Saved {
+    fn fresh(&self, server: &SharedMcpServer, values: &Values) -> bool {
+        self.checked.elapsed().is_ok_and(|age| age < AGE) && self.program == stamp(server, values)
+    }
+}
+
+impl ToolCache {
+    pub(crate) fn for_settings(settings: Option<&Path>) -> Self {
+        Self(
+            settings
+                .and_then(|p| std::path::absolute(p).ok())
+                .map(|p| p.with_added_extension("mcp-tools")),
+        )
+    }
+
+    pub(crate) fn register(&self, spec: &mut crate::mcp::McpServerSpec) {
+        if let Some(path) = &self.0 {
+            spec.env
+                .push((ENV_CACHE.into(), STANDARD.encode(path.as_os_str().as_bytes())));
+        }
+    }
+
+    pub(super) fn from_env() -> Self {
+        let path = std::env::var(ENV_CACHE)
+            .ok()
+            .and_then(|text| STANDARD.decode(text).ok());
+        Self(
+            path.as_deref()
+                .and_then(|p| runtime_dir::normalize_abs_dir(Path::new(OsStr::from_bytes(p)))),
+        )
+    }
+
+    fn dir(&self, create: bool) -> Option<OwnedFd> {
+        let path = self.0.as_ref()?;
+        let uid = sys::current_uid();
+        let parent = runtime_dir::open_verified_root_dir(path.parent()?, Some(uid))?;
+        let component = path.file_name()?.to_str()?;
+        if create
+            && let Err(err) = mkdirat(&parent, component, Mode::from_raw_mode(0o700))
+            && err != rustix::io::Errno::EXIST
+        {
+            return None;
+        }
+        let dir = runtime_dir::open_verified_subdir(parent.as_fd(), component, uid, None)?;
+        (rustix::fs::fstat(&dir).ok()?.st_mode & 0o077 == 0).then_some(dir)
+    }
+
+    fn read(&self, server: &SharedMcpServer) -> Option<Saved> {
+        let file = name(server).ok()?;
+        let dir = self.dir(false)?;
+        let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+        let input = File::from(openat(&dir, file.as_str(), flags, Mode::empty()).ok()?);
+        let info = input.metadata().ok()?;
+        if !info.is_file() || info.uid() != sys::current_uid() || info.mode() & 0o077 != 0 || info.len() > LIMIT {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        input.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+        if bytes.len() as u64 > LIMIT {
+            return None;
+        }
+        let mut saved: Saved = serde_json::from_slice(&bytes).ok()?;
+        if saved.setup != file || saved.checked.elapsed().is_err() {
+            return None;
+        }
+        saved.tools = saved.tools.validate().ok()?;
+        Some(saved)
+    }
+
+    pub(super) fn load(&self, server: &SharedMcpServer) -> Result<Tools> {
+        self.read(server).map(|saved| saved.tools).ok_or(UNAVAILABLE)
+    }
+
+    pub(super) fn session(&self, server: &SharedMcpServer, values: &Values) -> SessionCache {
+        SessionCache {
+            cache: self.clone(),
+            server: server.clone(),
+            program: stamp(server, values),
+        }
+    }
+
+    pub(crate) fn check(&self, server: &SharedMcpServer, keys: &dyn Keyring) -> Result<usize> {
+        let deadline = Instant::now() + CHECK_TIME;
+        let values = secrets::read(server, keys)?;
+        let session = self.session(server, &values);
+        let tools = discover(server, &values, deadline)?;
+        let count = tools.len();
+        if self.0.is_some() {
+            session.save(tools)?;
+        }
+        Ok(count)
+    }
+
+    pub(crate) fn refresh(&self, server: &SharedMcpServer, keys: &dyn Keyring) {
+        if server.setup.enabled && self.0.is_some() {
+            let values = if server.setup.variables.iter().any(|name| name == "PATH") {
+                let Ok(values) = secrets::read(server, keys) else {
+                    return;
+                };
+                values
+            } else {
+                Values::new()
+            };
+            if !self.read(server).is_some_and(|saved| saved.fresh(server, &values)) {
+                let _ = self.check(server, keys);
+            }
+        }
+    }
+
+    pub(crate) fn retain(&self, servers: &[SharedMcpServer]) {
+        let Some(dir) = self.dir(false) else { return };
+        let files: HashSet<_> = servers
+            .iter()
+            .filter(|s| s.setup.enabled)
+            .filter_map(|s| name(s).ok())
+            .collect();
+        runtime_dir::sweep_regular_files_at(dir.as_fd(), sys::current_uid(), |file| {
+            file.strip_suffix(b".json")
+                .is_some_and(|s| s.len() == 64 && s.iter().all(u8::is_ascii_hexdigit))
+                && std::str::from_utf8(file).is_ok_and(|s| !files.contains(s))
+        });
+    }
+}
+
+pub(super) struct SessionCache {
+    cache: ToolCache,
+    server: SharedMcpServer,
+    program: String,
+}
+
+impl SessionCache {
+    pub(super) fn save(&self, tools: Tools) -> Result<()> {
+        let saved = Saved {
+            setup: name(&self.server)?,
+            program: self.program.clone(),
+            checked: SystemTime::now(),
+            tools,
+        };
+        let bytes = serde_json::to_vec(&saved).map_err(|_| WRITE_FAILED)?;
+        if bytes.len() as u64 > LIMIT {
+            return Err(WRITE_FAILED);
+        }
+        let dir = self.cache.dir(true).ok_or(WRITE_FAILED)?;
+        let temp = format!(".{}.tmp", sys::random_hex(16));
+        runtime_dir::create_private_file_at(dir.as_fd(), &temp, &bytes, false).map_err(|_| WRITE_FAILED)?;
+        renameat(&dir, temp.as_str(), &dir, saved.setup.as_str()).map_err(|_| {
+            runtime_dir::unlink_at(dir.as_fd(), &temp);
+            WRITE_FAILED
+        })
+    }
+}

@@ -189,8 +189,19 @@ impl Service {
         }
     }
 
-    pub(super) fn shared_mcp_servers(&self) -> &[crowbar_protocol::lever::SharedMcpServer] {
-        &self.instances.settings().mcp_servers
+    pub(super) fn shared_mcp_servers(&self, exe: &std::path::Path, instance: &str) -> Vec<crate::mcp::McpServerSpec> {
+        let cache = self.instances.mcp_cache();
+        self.instances
+            .settings()
+            .mcp_servers
+            .iter()
+            .filter(|server| server.offered_to(instance))
+            .filter_map(|server| {
+                let mut spec = crate::shared_mcp::registration(exe, server)?;
+                cache.register(&mut spec);
+                Some(spec)
+            })
+            .collect()
     }
 
     pub(super) fn instance_config(&self, id: &str) -> Option<&HarnessInstanceConfig> {

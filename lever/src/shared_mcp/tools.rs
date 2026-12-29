@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: MIT
+
+use super::{PROTOCOL, Result, error};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::HashSet;
+
+const MAX_TOOLS: usize = 2048;
+pub(super) const MAX_BYTES: usize = 4 * 1024 * 1024;
+const TOO_LARGE: &str = "The server’s tool list exceeds 2,048 tools or 4 MiB. Choose fewer tools on the server.";
+const INCOMPLETE: &str = "The server sent an incomplete tool definition.";
+pub(super) const CHANGED: &str = "notifications/tools/list_changed";
+pub(super) const MISSING: &str = "This server no longer offers that tool. List its tools again and choose another.";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(super) struct Tools(Vec<Value>);
+
+impl Tools {
+    pub(super) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub(super) fn contains(&self, name: &Value) -> bool {
+        self.0.iter().any(|tool| &tool["name"] == name)
+    }
+
+    pub(super) fn reply(&self, request: &Value) -> Value {
+        if !request["params"]["cursor"].is_null() {
+            return error(&request["id"], -32602, "List the tools again without a cursor.");
+        }
+        json!({"jsonrpc":"2.0","id":request["id"],"result":{"tools":self.0}})
+    }
+
+    pub(super) fn validate(self) -> Result<Self> {
+        let mut pages = Pages::default();
+        for tool in self.0 {
+            pages.add(tool)?;
+        }
+        Ok(pages.tools)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Pages {
+    pub(super) tools: Tools,
+    names: HashSet<String>,
+    cursors: HashSet<String>,
+    bytes: usize,
+}
+
+impl Pages {
+    fn add(&mut self, mut tool: Value) -> Result<()> {
+        let name = tool["name"].as_str().ok_or(INCOMPLETE)?;
+        if name.is_empty()
+            || name.len() > 256
+            || name.contains(|c: char| c.is_control() || c.is_whitespace())
+            || !self.names.insert(name.to_owned())
+            || !tool["inputSchema"].is_object()
+            || tool.get("outputSchema").is_some_and(|schema| !schema.is_object())
+            || tool.get("annotations").is_some_and(|a| !a.is_object())
+            || ["description", "title"]
+                .iter()
+                .any(|k| tool.get(k).is_some_and(|s| !s.is_string()))
+        {
+            return Err(INCOMPLETE);
+        }
+        tool.as_object_mut().ok_or(INCOMPLETE)?.retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "name" | "title" | "description" | "inputSchema" | "outputSchema" | "annotations"
+            )
+        });
+        self.bytes += serde_json::to_vec(&tool).map_err(|_| PROTOCOL)?.len() + 1;
+        if self.bytes + 1 > MAX_BYTES || self.tools.len() >= MAX_TOOLS {
+            return Err(TOO_LARGE);
+        }
+        self.tools.0.push(tool);
+        Ok(())
+    }
+
+    pub(super) fn accept(&mut self, mut list: Value, id: &Value) -> Result<Option<Value>> {
+        if list["jsonrpc"] != "2.0" || list.get("id") != Some(id) || list.get("error").is_some() {
+            return Err("The server could not list its tools. Check its permissions.");
+        }
+        let definitions = list
+            .get_mut("result")
+            .and_then(|body| body.get_mut("tools"))
+            .and_then(Value::as_array_mut)
+            .ok_or(PROTOCOL)?;
+        for tool in definitions.drain(..) {
+            self.add(tool)?;
+        }
+        let cursor = &list["result"]["nextCursor"];
+        if cursor.is_null() {
+            return Ok(None);
+        }
+        let cursor = cursor.as_str().ok_or(PROTOCOL)?;
+        if cursor.is_empty() || cursor.len() > 2048 || !self.cursors.insert(cursor.to_owned()) {
+            return Err("The server sent an invalid or repeated page of tools.");
+        }
+        if self.cursors.len() >= 64 {
+            return Err("The server has more than 64 pages of tools. Check its tool settings.");
+        }
+        Ok(Some(json!({"cursor":cursor})))
+    }
+}
+
+pub(super) fn list(mut exchange: impl FnMut(Value) -> Result<Value>) -> Result<Tools> {
+    let mut pages = Pages::default();
+    let mut params = json!({});
+    loop {
+        let id = json!(pages.cursors.len() + 2);
+        let response = exchange(json!({"jsonrpc":"2.0","id":id,"method":"tools/list","params":params}))?;
+        let Some(next) = pages.accept(response, &id)? else {
+            return Ok(pages.tools);
+        };
+        params = next;
+    }
+}
+
+pub(super) fn may_be_gone(reply: &Value) -> bool {
+    matches!(reply["error"]["code"].as_i64(), Some(-32601 | -32602)) || reply["result"]["isError"] == true
+}
