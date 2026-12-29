@@ -302,16 +302,13 @@ impl Client {
             match event {
                 Event::Input(request) => match request? {
                     Some(request) => {
-                        if calls.expired
-                            && request["method"] == "tools/list"
-                            && let Some(id) = request.get("id")
-                            && let Err(reason) = calls.reconnect(&mut self)
-                        {
-                            send(&mut output, &error(id, -32000, reason))?;
-                            continue;
-                        }
                         if !inbox.list.handled(&request, &mut output)? {
                             calls.start(&mut self, request, &mut output)?;
+                        } else if calls.expired
+                            && inbox.list.has_waiters()
+                            && let Err(reason) = calls.reconnect(&mut self)
+                        {
+                            inbox.list.expire(reason, &mut output)?;
                         }
                     }
                     None => closed = Some(Instant::now() + Duration::from_secs(1)),

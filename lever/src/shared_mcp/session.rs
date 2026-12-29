@@ -328,7 +328,9 @@ impl LiveList {
     }
 
     pub(super) fn expire(&mut self, reason: &'static str, output: &mut impl Write) -> Result<()> {
-        self.pending = None;
+        if self.pending.take() == Some(Refresh::Changed) {
+            self.running = Some(Refresh::Changed);
+        }
         self.finish(Err(reason), output)
     }
 
