@@ -3731,12 +3731,12 @@ class PortalChecks(unittest.TestCase):
                                   '            )']
                     lines += ['         ]', '      )']
             replies[asked] = '\n'.join([*lines, '   ]'])
-        call = f'--session --print-reply {boot_checks.PORTAL} org.freedesktop.portal.Settings.ReadAll array:string:'
+        call = f'6 --session --print-reply {boot_checks.PORTAL} org.freedesktop.portal.Settings.ReadAll array:string:'
         answers = ''.join(f"{shlex.quote(call + asked)}) printf '%s\\n' {shlex.quote(reply)};;\n"
                           for asked, reply in replies.items())
         with tempfile.TemporaryDirectory() as tmp:
             stub = Path(tmp) / 'dbus-send'
-            stub.write_text(f'#!/bin/sh\ncase "$*" in\n{answers}*) echo "unexpected call: $*" >&2; exit 1;;\nesac\n')
+            stub.write_text(f'#!/bin/sh\ncase "$# $*" in\n{answers}*) echo "unexpected call: $*" >&2; exit 1;;\nesac\n')
             stub.chmod(0o755)
             read = subprocess.run(['sh', '-c', boot_checks.PORTAL_SETTINGS_IN_GUEST], capture_output=True, text=True,
                                   check=True, env={**os.environ, 'PATH': f'{tmp}:{os.environ["PATH"]}'})
