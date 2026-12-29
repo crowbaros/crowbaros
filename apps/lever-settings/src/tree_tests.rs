@@ -4535,10 +4535,15 @@ fn codex_access_can_be_changed_by_keyboard_beside_levers_own_choice(cx: &mut Tes
             Role::Status,
             "Also affects Codex in the terminal. The mode in Threads takes priority in Lever.",
         );
-        for (current, next, label) in [
-            ("Auto", "Full access", "Full access"),
-            ("Full access", "Ask first", "Ask first"),
-            ("Ask first", "Auto", "Auto"),
+        assert_window_tree(window).assert_visible(
+            Role::Status,
+            "Codex uses Ask first here. Access in other folders can depend on trust.",
+        );
+        for (current, next) in [
+            ("Ask first", "Ask first"),
+            ("Ask first", "Full access"),
+            ("Full access", "Ask first"),
+            ("Ask first", "Auto"),
         ] {
             tab_to(window, "Codex access");
             window.simulate_keystrokes("enter");
@@ -4551,7 +4556,7 @@ fn codex_access_can_be_changed_by_keyboard_beside_levers_own_choice(cx: &mut Tes
             window.simulate_keystrokes("enter");
             window.run_until_parked();
             let tree = assert_window_tree(window);
-            tree.assert_visible(Role::Status, &format!("Saved {label} in config.toml."));
+            tree.assert_visible(Role::Status, &format!("Saved {next} in config.toml."));
             assert_eq!(
                 tree.assert_visible(Role::ComboBox, "Codex access").value.as_deref(),
                 Some(next)

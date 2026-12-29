@@ -402,11 +402,12 @@ impl GalleryBackend {
         }
         let backend = Self {
             access: std::sync::Mutex::new(InstanceAccess {
-                mode: AccessChoice::Auto.mode().id(),
+                mode: AccessChoice::AskFirst.mode().id(),
                 source: Some(AccessSource::User),
                 version: Some("initial".into()),
                 conflict: false,
                 auto_notice: None,
+                complete: false,
             }),
             capabilities: std::sync::Mutex::new(providers),
             home: std::sync::Mutex::new(GalleryHome::for_scene(scene)),
@@ -429,6 +430,7 @@ impl LeverBackend for GalleryBackend {
         if let Some(change) = change {
             access.conflict = access.version.as_ref() != Some(&change.version);
             if !access.conflict {
+                access.complete = true;
                 access.mode = change.choice.mode().id();
                 access.version = Some(access.mode.clone());
             }

@@ -2,15 +2,16 @@ use super::super::wire::{Effects, PeerReply, RequestOutcome, default_cwd, error_
 use super::super::{HarnessKey, Service};
 use crate::log::Log;
 use crate::{factory, settings};
-use crowbar_protocol::lever::{AccessChange, ErrorCode, Reply};
+use crowbar_protocol::lever::{AccessChange, ErrorCode, HarnessInstanceConfig, InstanceAccess, Reply};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 const FAILED: &str = "Lever couldn’t check access. Try again.";
 
+type Answer = Result<(InstanceAccess, Option<crate::harness::AccessBaselines>, Vec<String>), &'static str>;
+
 pub(super) struct Pending {
     peer: u64,
-    id: String,
-    result: Receiver<crate::harness::InstanceAccessResult>,
+    result: Receiver<Answer>,
 }
 
 impl Service {
@@ -43,9 +44,21 @@ impl Service {
         else {
             return error_outcome(ErrorCode::HarnessError, FAILED);
         };
+        let mut targets = Vec::new();
+        if change.is_some() {
+            for candidate in &self.instances.settings.settings().instances {
+                if candidate.kind == instance.kind {
+                    let Ok(folders) = self.store.instance_access_folders(&candidate.id) else {
+                        return error_outcome(ErrorCode::StorageError, "Lever couldn’t check existing threads. Try again.");
+                    };
+                    targets.push((candidate.clone(), folders));
+                }
+            }
+        }
         let current = self.instances.settings.check_on_worker();
         let keys = self.instances.keyring();
         let Ok(result) = super::start_worker(wake, move || {
+            let resolve = |instance: &HarnessInstanceConfig| {
             let secrets = if instance.sensitive_env.is_empty() {
                 Vec::new()
             } else {
@@ -60,12 +73,30 @@ impl Service {
             }) {
                 return Err("Set the private harness folder before changing access.");
             }
-            let config = settings::to_harness_config_with_secrets(&instance, &secrets);
-            factory::instance_access(&config, &default_cwd(), change, current)
+            Ok(settings::to_harness_config_with_secrets(instance, &secrets))
+            };
+            let config = resolve(&instance)?;
+            let folder = |config: &crate::harness::HarnessConfig| {
+                (factory::describe(config.kind).person_settings)(config).folders.first()?.canonicalize().ok()
+            };
+            let home = folder(&config);
+            let mut ids = vec![id.clone()];
+            let mut folders = std::collections::BTreeSet::new();
+            for (candidate, paths) in targets {
+                if candidate.id != id {
+                    if home.is_none() || resolve(&candidate).ok().and_then(|other| folder(&other)) != home {
+                        continue;
+                    }
+                    ids.push(candidate.id);
+                }
+                folders.extend(paths);
+            }
+            let (access, changes) = factory::instance_access(&config, &default_cwd(), change, folders.into_iter().collect(), current)?;
+            Ok((access, changes, ids))
         }) else {
             return error_outcome(ErrorCode::HarnessError, FAILED);
         };
-        self.instances.access = Some(Pending { peer, id, result });
+        self.instances.access = Some(Pending { peer, result });
         RequestOutcome::default()
     }
 
@@ -82,18 +113,19 @@ impl Service {
             }
             Err(TryRecvError::Disconnected) => Err(FAILED),
         };
-        let id = &pending.id;
         let message = match result {
-            Ok((settings, before)) => {
+            Ok((settings, before, ids)) => {
                 if before.is_some() || settings.conflict {
+                    for id in &ids {
                     self.forget_catalogs(id, log);
                     let key = HarnessKey::Probe(id.clone());
                     if self.probe_harness(id).is_some() && !self.slot_has_active_work(&key) {
                         self.stop_harness_slot(&key, "to check access", log);
                     }
+                    }
                 }
                 if let Some(previous) = before
-                    && let Err(err) = self.store.keep_instance_access(id, &previous, &settings.mode)
+                    && let Err(err) = self.store.keep_instance_access(&ids, &previous)
                 {
                     store_failed(log, &err);
                     error_reply(

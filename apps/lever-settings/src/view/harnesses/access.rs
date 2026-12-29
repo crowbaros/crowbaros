@@ -114,6 +114,14 @@ impl AccessEditor {
                     ));
             }
         };
+        if access.mode == crowbar_protocol::lever::CHOOSE_ACCESS {
+            return group.child(message(
+                "access-managed",
+                "Managed settings don’t allow the access in config.toml. Check access in Codex.".into(),
+                palette.text,
+                palette,
+            ));
+        }
         let preset = CHOICES.iter().find(|(choice, _)| choice.mode().id() == access.mode);
         let name = preset.map_or_else(
             || AccessMode::parse(&access.mode).map_or_else(|| "Custom".into(), AccessMode::display_name),
@@ -146,6 +154,8 @@ impl AccessEditor {
             format!("Saved {name} in config.toml.")
         } else if access.source.is_none() {
             "Access isn’t set in config.toml.".into()
+        } else if !access.complete {
+            format!("Codex uses {name} here. Access in other folders can depend on trust.")
         } else if !overridden {
             format!("New threads use {name} from config.toml.")
         } else {
@@ -187,7 +197,7 @@ impl AccessEditor {
             for (choice, label) in CHOICES {
                 let key = format!("access-option-{label}");
                 let focus = view.focus_for(&key, cx);
-                let changed = access.source.is_none() || access.mode != choice.mode().id();
+                let changed = !access.complete || access.mode != choice.mode().id();
                 menu = menu.child(select_option(
                     key,
                     label,

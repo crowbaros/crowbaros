@@ -17480,6 +17480,9 @@ fn only_the_person_can_read_or_change_the_harness_access_file() {
         json!({"op":"instance-access","id":"work"}),
         json!({"op":"instance-access","id":"work","change":{"choice":"full-access","version":"earlier"}}),
     ] {
+        let thread = svc.handle_thread_request(2, true, id, &request, &mut log);
+        assert_eq!(thread.reply.unwrap()["code"], "unauthorized");
+        assert!(thread.broadcasts.is_empty());
         for (person, tool, code) in [
             (true, false, "unauthorized"),
             (false, false, "unsupported"),

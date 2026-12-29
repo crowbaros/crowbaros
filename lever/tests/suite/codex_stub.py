@@ -496,6 +496,8 @@ for line in sys.stdin:
         (home / "configured").write_text(json.dumps(settings))
         result = {"status": "ok", "version": hashlib.sha256((home / "configured").read_bytes()).hexdigest()}
     elif method == "config/read":
+        if params["cwd"] == "/tmp" and (home / "late-edit").exists():
+            (home / "late-edit").replace(home / "config.toml")
         full = (home / "full").exists() or params["cwd"] == "/var"
         tightened = (home / "read-only").exists()
         if owner and (home / "tighten-at-open").exists():
@@ -553,6 +555,10 @@ for line in sys.stdin:
                 result["origins"][f"sandbox_workspace_write.{field}"] = {"name": source}
             result["layers"] = [{"name": {"type": "user", "file": str(home / "config.toml")},
                                  "version": hashlib.sha256((home / "configured").read_bytes()).hexdigest()}]
+        if params.get("includeLayers") and params["cwd"] == "/tmp" and (home / "access-project").exists():
+            project = json.loads((home / "access-project").read_text())
+            result["config"].update(project)
+            result["origins"].update({key: {"name": {"type": "project"}} for key in project})
         if (home / "configured-tier").exists():
             result["config"]["service_tier"] = (home / "configured-tier").read_text()
         if is_limited:

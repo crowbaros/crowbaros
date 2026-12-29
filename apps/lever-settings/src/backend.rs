@@ -533,12 +533,18 @@ impl LeverBackend for LiveLeverBackend {
     }
 
     fn instance_access(&self, id: &str, change: Option<AccessChange>) -> Result<InstanceAccess, BackendError> {
-        match self.request(&ClientRequest::InstanceAccess {
-            id: id.to_owned(),
-            change,
-        })? {
-            Reply::InstanceAccess(access) => Ok(access),
-            _ => Err(BackendError::Transport("Couldn’t check access. Try again.".into())),
+        let checking = change.is_none();
+        let request = ClientRequest::InstanceAccess { id: id.to_owned(), change };
+        let deadline = Instant::now() + REQUEST_TIMEOUT;
+        loop {
+            match self.request_before(&request, deadline) {
+                Err(BackendError::Refused { code, .. }) if checking && code == "working" && Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Ok(Reply::InstanceAccess(access)) => return Ok(access),
+                Err(error) => return Err(error),
+                _ => return Err(BackendError::Transport("Couldn’t check access. Try again.".into())),
+            }
         }
     }
 

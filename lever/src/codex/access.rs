@@ -268,31 +268,21 @@ impl Access {
             })?;
             project.trust_level.as_deref()
         });
-        self.configured = self.for_trust(trust);
-        self.selected = self.configured;
-        self
-    }
-
-    pub(super) fn baselines(&self) -> [String; 3] {
-        [None, Some("trusted"), Some("untrusted")].map(|trust| self.for_trust(trust).id())
-    }
-
-    fn for_trust(&self, trust: Option<&str>) -> AccessMode {
-        let mut configured = self.configured;
         if matches!(trust, Some("trusted" | "untrusted")) {
             if self.config.sandbox_mode.is_none() {
-                configured.writes = WriteScope::Workspace;
+                self.configured.writes = WriteScope::Workspace;
                 if let Some(ws) = &self.config.sandbox_workspace_write {
-                    configured.network = ws.network_access;
-                    configured.exclude_tmp = ws.exclude_slash_tmp;
-                    configured.exclude_tmpdir = ws.exclude_tmpdir_env_var;
+                    self.configured.network = ws.network_access;
+                    self.configured.exclude_tmp = ws.exclude_slash_tmp;
+                    self.configured.exclude_tmpdir = ws.exclude_tmpdir_env_var;
                 }
             }
             if trust == Some("untrusted") && self.config.approval_policy.is_none() {
-                configured.review = Review::Untrusted;
+                self.configured.review = Review::Untrusted;
             }
         }
-        configured
+        self.selected = self.configured;
+        self
     }
 
     pub(super) fn limit(&mut self, result: &Value) -> Result<(), Failure> {

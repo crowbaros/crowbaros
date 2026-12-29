@@ -111,6 +111,7 @@ pub struct InstanceAccess {
     pub version: Option<String>,
     pub conflict: bool,
     pub auto_notice: Option<String>,
+    pub complete: bool,
 }
 
 impl AccessMode {

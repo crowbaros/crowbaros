@@ -48,7 +48,6 @@ struct Current {
     settings: InstanceAccess,
     version: String,
     file: (u64, u64, i64, i64),
-    baselines: [String; 3],
     resets: Vec<&'static str>,
 }
 
@@ -96,8 +95,14 @@ fn read(probe: &mut Probe, path: &Path, store: &str, cwd: &str) -> Result<Curren
     }
     let source = source(&result, &requirements, path);
     let access = Access::read(&result).map_err(|_| "Codex uses custom permissions. Check access in Codex.")?;
-    let baselines = access.baselines();
-    let mode = access.for_cwd(cwd).configured_id();
+    let mut access = access.for_cwd(cwd);
+    let mode = access.configured_id();
+    let mode = if source == Some(AccessSource::Managed)
+        && (access.limit(&requirements).is_err() || !access.modes().contains(&mode)) {
+        crowbar_protocol::lever::CHOOSE_ACCESS.into()
+    } else {
+        mode
+    };
     let mut resets = Vec::new();
     let mut settings = InstanceAccess {
         mode,
@@ -105,6 +110,8 @@ fn read(probe: &mut Probe, path: &Path, store: &str, cwd: &str) -> Result<Curren
         version: None,
         conflict: false,
         auto_notice: None,
+        complete: ["approval_policy", "sandbox_mode", "approvals_reviewer"]
+            .iter().all(|key| result["origins"][key]["name"]["type"] == "user"),
     };
     let mut version = String::new();
     if matches!(source, None | Some(AccessSource::User)) {
@@ -159,18 +166,43 @@ fn read(probe: &mut Probe, path: &Path, store: &str, cwd: &str) -> Result<Curren
         settings,
         version,
         file,
-        baselines,
         resets,
     })
+}
+
+fn projected_access(mut config: Value, cwd: &str, edits: &[Value], path: &Path) -> Option<(String, String)> {
+    let before = Access::read(&config).ok()?.for_cwd(cwd).configured_id();
+    let layer_origins = config["origins"].take();
+    let origins = layer_origins.as_object()?;
+    for edit in edits {
+        let key = edit["keyPath"].as_str()?;
+        if let Some(origin) = origins.get(key) {
+            let name = &origin["name"];
+            if name["type"] != "packagedDefaults" && !(name["type"] == "user"
+                && name["profile"].is_null() && name["file"].as_str().map(Path::new) == Some(path)) {
+                continue;
+            }
+        }
+        let mut setting = &mut config["config"];
+        for part in key.split('.') {
+            setting = &mut setting[part];
+        }
+        *setting = edit["value"].clone();
+    }
+    let after = Access::read(&config).ok()?.for_cwd(cwd).configured_id();
+    (before != after).then_some((before, after))
 }
 
 pub(crate) fn instance_access(
     config: &HarnessConfig,
     cwd: &str,
     change: Option<AccessChange>,
+    folders: Vec<(String, String)>,
     current: impl Fn() -> bool,
 ) -> crate::harness::InstanceAccessResult {
-    let path = configured_home(config).join("config.toml");
+    let home = configured_home(config);
+    let resolved = home.canonicalize().map_err(|_| "Check this instance’s Codex folder, then try again.")?;
+    let path = resolved.join("config.toml");
     file_version(&path)?;
     let store = configured_store(config).map_err(|_| UNREADABLE)?;
     let mut probe = Probe::start(config, Duration::from_secs(10)).map_err(|_| UNREADABLE)?;
@@ -195,9 +227,23 @@ pub(crate) fn instance_access(
             );
         }
     }
+    let mut baselines = crate::harness::AccessBaselines::new();
+    for (folder, source) in folders {
+        if Path::new(&source).is_dir()
+            && let Ok(config) = probe.request("config/read", json!({"cwd":source,"includeLayers":true}))
+            && let Some(change) = projected_access(config, &source, &edits, &path)
+        {
+            baselines.insert(folder, change);
+        }
+    }
     let params = json!({"filePath":path, "expectedVersion":before.version, "edits":edits});
-    if !current() || file_version(&path)? != before.file {
+    if !current() || home.canonicalize().ok().as_ref() != Some(&resolved) {
         return Err(CHANGED);
+    }
+    if file_version(&path)? != before.file {
+        let mut latest = read(&mut probe, &path, &store, cwd)?;
+        latest.settings.conflict = true;
+        return Ok((latest.settings, None));
     }
     writable(&path)?;
     let written = probe.request("config/batchWrite", params);
@@ -206,7 +252,7 @@ pub(crate) fn instance_access(
         .as_ref()
         .is_ok_and(|r| r["status"] == "ok" && r["version"] == after.version && after.settings.mode == mode.id())
     {
-        return Ok((after.settings, Some(before.baselines)));
+        return Ok((after.settings, Some(baselines)));
     }
     if after.settings.version == before.settings.version {
         return Err(NOT_SAVED);

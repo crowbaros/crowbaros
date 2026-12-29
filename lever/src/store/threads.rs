@@ -2902,18 +2902,27 @@ impl Store {
             .map_err(|e| format!("could not read thread access: {e}"))
     }
 
-    pub(crate) fn keep_instance_access(&self, instance: &str, before: &[String; 3], after: &str) -> Result<(), String> {
+    pub(crate) fn instance_access_folders(&self, instance: &str) -> Result<Vec<(String, String)>, String> {
+        self.conn.prepare(
+            "SELECT DISTINCT folder, CASE
+                 WHEN folder = work OR instr(folder, work || '/') = 1 THEN source || substr(folder, length(work) + 1)
+                 ELSE folder END
+             FROM (SELECT coalesce(t.access_cwd,t.cwd) AS folder, c.details->>'$.working.path' AS work,
+                          c.details->>'$.source.path' AS source
+                   FROM threads t LEFT JOIN project_copies c ON c.id=t.copy_id
+                   WHERE t.baseline_instance=?1 AND t.baseline IS NOT NULL)"
+        )
+        .and_then(|mut query| query.query_map([instance], |row| Ok((row.get(0)?, row.get(1)?)))?.collect())
+        .map_err(|e| format!("could not read thread folders: {e}"))
+    }
+
+    pub(crate) fn keep_instance_access(&self, instances: &[String], baselines: &crate::harness::AccessBaselines) -> Result<(), String> {
         self.conn
             .execute(
-                "UPDATE threads SET baseline = ?3 WHERE baseline_instance = ?1
-                 AND baseline IN (SELECT value FROM json_each(?2))
-                 AND NOT EXISTS (SELECT 1 FROM meta WHERE key='access_source:'||threads.id AND value <> ?4)",
-                params![
-                    instance,
-                    serde_json::json!(before).to_string(),
-                    after,
-                    serde_json::json!(AccessSource::User).to_string()
-                ],
+                "UPDATE threads SET baseline = saved.value->>1 FROM json_each(?2) AS saved
+                 WHERE baseline_instance IN (SELECT value FROM json_each(?1)) AND coalesce(access_cwd,cwd) = saved.key
+                 AND baseline = saved.value->>0",
+                params![serde_json::json!(instances).to_string(), serde_json::json!(baselines).to_string()],
             )
             .map(|_| ())
             .map_err(|e| format!("could not keep thread access: {e}"))
