@@ -3,6 +3,7 @@
 use super::{PROTOCOL, Result, error};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
 const MAX_TOOLS: usize = 2048;
@@ -17,6 +18,12 @@ pub(super) const MISSING: &str = "This server no longer offers that tool. List i
 pub(super) struct Tools(Vec<Value>);
 
 impl Tools {
+    pub(super) fn fingerprint(&self) -> Result<[u8; 32]> {
+        let mut hash = Sha256::new();
+        serde_json::to_writer(&mut hash, self).map_err(|_| PROTOCOL)?;
+        Ok(hash.finalize().into())
+    }
+
     pub(super) fn len(&self) -> usize {
         self.0.len()
     }

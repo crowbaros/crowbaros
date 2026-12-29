@@ -15,7 +15,7 @@ const TOO_MANY: &str = "Too many pending requests. Wait for one to finish.";
 pub(super) struct Opening {
     pub(super) hello: Value,
     first: Value,
-    listed: Option<Tools>,
+    listed: Option<[u8; 32]>,
     pub(super) deadline: Instant,
 }
 
@@ -53,7 +53,7 @@ pub(super) fn wait(
             Some("tools/list") => match cache.load(server) {
                 Ok(tools) => {
                     let reply = tools.reply(&request);
-                    listed = Some(tools);
+                    listed = Some(tools.fingerprint()?);
                     reply
                 }
                 Err(reason) => error(id, -32000, reason),
@@ -149,7 +149,10 @@ impl<T: Send + 'static, C: Send + 'static> Inbox<T, C> {
                     }
                 }
                 Ok(Event::Ready(Ok((client, tools)))) => {
-                    let changed = listed.is_some_and(|old| old != tools);
+                    let changed = match listed {
+                        Some(old) => old != tools.fingerprint()?,
+                        None => false,
+                    };
                     self.list.update(tools, changed, output)?;
                     return Ok(Some(client));
                 }
@@ -175,7 +178,7 @@ pub(super) struct LiveList {
 
 impl LiveList {
     pub(super) fn update(&mut self, tools: Tools, notify: bool, output: &mut impl Write) -> Result<()> {
-        let _ = self.cache.save(tools.clone());
+        let _ = self.cache.save(&tools);
         self.current = Some(tools);
         if notify {
             send(output, &json!({"jsonrpc":"2.0", "method":tools::CHANGED}))?;

@@ -89,12 +89,15 @@ impl InstanceCoordinator {
         let stop = Arc::new(AtomicBool::new(false));
         let cancelled = stop.clone();
         if let Ok(done) = start_worker(wake, move || {
+            if cancelled.load(Ordering::Acquire) {
+                return;
+            }
             cache.retain(&servers);
             for server in &servers {
                 if cancelled.load(Ordering::Acquire) {
                     return;
                 }
-                cache.refresh(server, keys.as_ref());
+                cache.refresh(server, keys.as_ref(), &cancelled);
             }
         }) {
             self.mcp_refresh.running = Some(Active { stop, done });

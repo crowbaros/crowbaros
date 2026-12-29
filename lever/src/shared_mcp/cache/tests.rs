@@ -94,12 +94,12 @@ fn shared_mcp_only_discovery_needs_the_keyring_and_neither_lists_nor_probes_star
     let mut server = save(keys.as_ref(), command(&source), None, "dummy-private-key");
     program(&source, "read");
     server.setup.enabled = false;
-    cache.refresh(&server, keys.as_ref());
+    cache.refresh(&server, keys.as_ref(), &AtomicBool::new(false));
     assert!(!starts.exists());
     server.setup.enabled = true;
     assert!(list(&cache, &server)["error"].is_object());
     assert!(!starts.exists());
-    cache.refresh(&server, keys.as_ref());
+    cache.refresh(&server, keys.as_ref(), &AtomicBool::new(false));
     let file = cache.0.as_ref().unwrap().join(name(&server).unwrap());
     let bytes = fs::read_to_string(&file).unwrap();
     assert!(!bytes.contains("dummy-private-key") && !bytes.contains("omit-me"));
@@ -123,11 +123,41 @@ fn shared_mcp_only_discovery_needs_the_keyring_and_neither_lists_nor_probes_star
     );
     assert_ne!(name(&replacement), name(&server));
     assert!(cache.load(&replacement).is_err());
+    let running = cache.session(&server, &Values::new());
     cache.retain(std::slice::from_ref(&replacement));
     assert!(!file.exists());
-    cache.refresh(&replacement, keys.as_ref());
+    assert_eq!(running.save(&Tools::default()), Err(WRITE_FAILED));
+    assert!(!file.exists());
+    cache.refresh(&replacement, keys.as_ref(), &AtomicBool::new(false));
     assert_eq!(fs::read_to_string(&starts).unwrap(), "start\nstart\n");
     assert_eq!(list(&cache, &replacement)["result"]["tools"][0]["name"], "read");
+}
+
+#[test]
+fn shared_mcp_cancelling_a_refresh_during_a_keyring_read_skips_startup_and_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("books.py");
+    program(&source, "read");
+    let cache = ToolCache::for_settings(Some(&dir.path().join("settings")));
+    let keys = MemoryKeyring::unlocked();
+    let server = save(keys.as_ref(), command(&source), None, "dummy-private-key");
+    let file = cache.0.as_ref().unwrap().join(name(&server).unwrap());
+    let cancelled = AtomicBool::new(false);
+    let (release, gate) = std::sync::mpsc::channel();
+    keys.delay_next_read(gate);
+    std::thread::scope(|scope| {
+        scope.spawn(|| cache.refresh(&server, keys.as_ref(), &cancelled));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !file.exists() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        cancelled.store(true, Ordering::Release);
+        cache.retain(&[]);
+        release.send(()).unwrap();
+    });
+    assert!(!source.with_extension("starts").exists());
+    assert!(!file.exists());
 }
 
 #[test]
@@ -139,13 +169,13 @@ fn shared_mcp_rechecks_an_expired_list_and_a_replaced_program_independently_of_l
     let keys = MemoryKeyring::unlocked();
     let server = save(keys.as_ref(), command(&source), None, "dummy-private-key");
     program(&source, "read");
-    cache.refresh(&server, keys.as_ref());
-    cache.refresh(&server, keys.as_ref());
+    cache.refresh(&server, keys.as_ref(), &AtomicBool::new(false));
+    cache.refresh(&server, keys.as_ref(), &AtomicBool::new(false));
     assert_eq!(fs::read_to_string(&starts).unwrap(), "start\n");
     let replacement = dir.path().join("new");
     program(&replacement, "new");
     fs::rename(&replacement, &source).unwrap();
-    cache.refresh(&server, keys.as_ref());
+    cache.refresh(&server, keys.as_ref(), &AtomicBool::new(false));
     assert_eq!(list(&cache, &server)["result"]["tools"][0]["name"], "new");
     let file = cache.0.as_ref().unwrap().join(name(&server).unwrap());
     let mut saved = cache.read(&server).unwrap();
@@ -153,13 +183,13 @@ fn shared_mcp_rechecks_an_expired_list_and_a_replaced_program_independently_of_l
     fs::write(&file, serde_json::to_vec(&saved).unwrap()).unwrap();
     assert_eq!(list(&cache, &server)["result"]["tools"][0]["name"], "new");
     assert_eq!(fs::read_to_string(&starts).unwrap(), "start\nstart\n");
-    cache.refresh(&server, keys.as_ref());
+    cache.refresh(&server, keys.as_ref(), &AtomicBool::new(false));
     assert_eq!(fs::read_to_string(&starts).unwrap(), "start\nstart\nstart\n");
     let mut other = server.clone();
     other.setup.excluded.push("other".into());
     assert!(cache.load(&other).is_err());
     fs::write(&source, "print('not an MCP message', flush=True)").unwrap();
-    cache.refresh(&server, keys.as_ref());
+    cache.refresh(&server, keys.as_ref(), &AtomicBool::new(false));
     assert_eq!(list(&cache, &server)["result"]["tools"][0]["name"], "new");
 }
 
@@ -174,8 +204,9 @@ fn shared_mcp_rejects_corrupt_oversized_replayed_and_nonprivate_cache_entries() 
         None,
         "dummy-private-key",
     );
+    cache.reserve(&server).unwrap();
     let session = cache.session(&server, &Values::new());
-    session.save(Tools::default()).unwrap();
+    session.save(&Tools::default()).unwrap();
     let folder = cache.0.as_ref().unwrap();
     let file = folder.join(name(&server).unwrap());
     let original = fs::read(&file).unwrap();
@@ -199,7 +230,7 @@ fn shared_mcp_rejects_corrupt_oversized_replayed_and_nonprivate_cache_entries() 
     assert_eq!(cache.load(&other), Err(UNAVAILABLE));
     symlink(&replay, &file).unwrap();
     assert_eq!(cache.load(&server), Err(UNAVAILABLE));
-    session.save(Tools::default()).unwrap();
+    session.save(&Tools::default()).unwrap();
     assert_eq!(fs::read(&replay).unwrap(), original);
     assert_eq!(cache.load(&server).unwrap().len(), 0);
 }

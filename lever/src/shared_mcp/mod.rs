@@ -159,6 +159,12 @@ pub fn run() -> Result<()> {
         }
     };
     let cache = cache.session(&server, &values);
+    if let Some(opening) = &opening
+        && Instant::now() >= opening.deadline
+    {
+        opening.fail(TIMEOUT)?;
+        return Err(TIMEOUT);
+    }
     match &server.setup.target {
         McpTarget::Command { program, args } => local::serve(program, args, values, opening, cache),
         McpTarget::Http { address } => http::Client::new(address, &values).serve(opening, cache),

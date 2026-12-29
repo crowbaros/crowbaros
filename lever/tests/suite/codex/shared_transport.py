@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import os
 import select
@@ -193,7 +194,11 @@ def command_case():
     target = {"transport": "command", "program": sys.executable, "args": [__file__, "lazy-server"]}
     setup = {"name": "books", "target": target, "enabled": True}
     config = {"id": "0123456789ab", "revision": "a" * 32, "setup": setup}
-    env = dict(os.environ, CROWBAR_MCP_TOOLS=base64.b64encode(os.fsencode(Path.cwd() / "saved")).decode())
+    folder = Path.cwd() / "saved"
+    folder.mkdir(mode=0o700)
+    setup_id = hashlib.sha256(json.dumps(config, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+    (folder / (setup_id + ".json")).touch(mode=0o600)
+    env = dict(os.environ, CROWBAR_MCP_TOOLS=base64.b64encode(os.fsencode(folder)).decode())
 
     def start():
         global child

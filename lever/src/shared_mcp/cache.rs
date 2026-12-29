@@ -7,7 +7,7 @@ use super::{CHECK_TIME, McpTarget, Result, SharedMcpServer, Tools, Values, disco
 use crate::keyring::Keyring;
 use crate::{runtime_dir, sys};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use rustix::fs::{Mode, OFlags, mkdirat, openat, renameat};
+use rustix::fs::{Mode, OFlags, RenameFlags, mkdirat, openat, renameat_with};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -18,6 +18,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 const ENV_CACHE: &str = "CROWBAR_MCP_TOOLS";
@@ -33,11 +34,11 @@ pub(crate) struct ToolCache(Option<PathBuf>);
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Saved {
+struct Saved<T = Tools> {
     setup: String,
     program: String,
     checked: SystemTime,
-    tools: Tools,
+    tools: T,
 }
 
 fn name(server: &SharedMcpServer) -> Result<String> {
@@ -152,31 +153,56 @@ impl ToolCache {
         }
     }
 
-    pub(crate) fn check(&self, server: &SharedMcpServer, keys: &dyn Keyring) -> Result<usize> {
-        let deadline = Instant::now() + CHECK_TIME;
-        let values = secrets::read(server, keys)?;
-        let session = self.session(server, &values);
-        let tools = discover(server, &values, deadline)?;
-        let count = tools.len();
-        if self.0.is_some() {
-            session.save(tools)?;
+    fn reserve(&self, server: &SharedMcpServer) -> Result<()> {
+        let dir = self.dir(true).ok_or(WRITE_FAILED)?;
+        match runtime_dir::create_private_file_at(dir.as_fd(), &name(server)?, &[], false) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            Err(_) => Err(WRITE_FAILED),
         }
-        Ok(count)
     }
 
-    pub(crate) fn refresh(&self, server: &SharedMcpServer, keys: &dyn Keyring) {
-        if server.setup.enabled && self.0.is_some() {
-            let values = if server.setup.variables.iter().any(|name| name == "PATH") {
-                let Ok(values) = secrets::read(server, keys) else {
-                    return;
-                };
-                values
-            } else {
-                Values::new()
+    pub(crate) fn check(&self, server: &SharedMcpServer, keys: &dyn Keyring) -> Result<usize> {
+        self.discover_if_current(server, keys, &AtomicBool::new(false))
+    }
+
+    fn discover_if_current(
+        &self,
+        server: &SharedMcpServer,
+        keys: &dyn Keyring,
+        cancelled: &AtomicBool,
+    ) -> Result<usize> {
+        let deadline = Instant::now() + CHECK_TIME;
+        let publish = self.0.is_some() && server.setup.enabled;
+        if publish {
+            self.reserve(server)?;
+        }
+        let values = secrets::read(server, keys)?;
+        let session = self.session(server, &values);
+        if cancelled.load(Ordering::Acquire) || Instant::now() >= deadline {
+            return Err(super::TIMEOUT);
+        }
+        let tools = discover(server, &values, deadline)?;
+        if publish && !cancelled.load(Ordering::Acquire) {
+            session.save(&tools)?;
+        }
+        Ok(tools.len())
+    }
+
+    pub(crate) fn refresh(&self, server: &SharedMcpServer, keys: &dyn Keyring, cancelled: &AtomicBool) {
+        if !server.setup.enabled || self.0.is_none() || cancelled.load(Ordering::Acquire) {
+            return;
+        }
+        let values = if server.setup.variables.iter().any(|name| name == "PATH") {
+            let Ok(values) = secrets::read(server, keys) else {
+                return;
             };
-            if !self.read(server).is_some_and(|saved| saved.fresh(server, &values)) {
-                let _ = self.check(server, keys);
-            }
+            values
+        } else {
+            Values::new()
+        };
+        if !self.read(server).is_some_and(|saved| saved.fresh(server, &values)) && !cancelled.load(Ordering::Acquire) {
+            let _ = self.discover_if_current(server, keys, cancelled);
         }
     }
 
@@ -202,7 +228,7 @@ pub(super) struct SessionCache {
 }
 
 impl SessionCache {
-    pub(super) fn save(&self, tools: Tools) -> Result<()> {
+    pub(super) fn save(&self, tools: &Tools) -> Result<()> {
         let saved = Saved {
             setup: name(&self.server)?,
             program: self.program.clone(),
@@ -213,12 +239,11 @@ impl SessionCache {
         if bytes.len() as u64 > LIMIT {
             return Err(WRITE_FAILED);
         }
-        let dir = self.cache.dir(true).ok_or(WRITE_FAILED)?;
+        let dir = self.cache.dir(false).ok_or(WRITE_FAILED)?;
         let temp = format!(".{}.tmp", sys::random_hex(16));
         runtime_dir::create_private_file_at(dir.as_fd(), &temp, &bytes, false).map_err(|_| WRITE_FAILED)?;
-        renameat(&dir, temp.as_str(), &dir, saved.setup.as_str()).map_err(|_| {
-            runtime_dir::unlink_at(dir.as_fd(), &temp);
-            WRITE_FAILED
-        })
+        let result = renameat_with(&dir, temp.as_str(), &dir, saved.setup.as_str(), RenameFlags::EXCHANGE);
+        runtime_dir::unlink_at(dir.as_fd(), &temp);
+        result.map_err(|_| WRITE_FAILED)
     }
 }
