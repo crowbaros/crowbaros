@@ -504,6 +504,34 @@ fn a_failed_command_read_leaves_the_pasted_draft_ready_to_retry() {
 }
 
 #[test]
+fn sending_with_a_quote_reuses_the_command_read_started_while_typing() {
+    let mut ctrl = resumed_with_quote();
+    let mut effects = ctrl.handle_intent(AgentIntent::DraftChanged("Please /comp".into()));
+    let draft = "Please /compact before lunch";
+    effects.extend(ctrl.handle_intent(AgentIntent::DraftChanged(draft.into())));
+    effects.extend(ctrl.handle_intent(AgentIntent::Enter));
+    assert_eq!(
+        effects
+            .iter()
+            .filter(|effect| matches!(
+                effect,
+                AgentEffect::SendLeverCommand(AgentCommand::FetchCommands { .. })
+            ))
+            .count(),
+        1
+    );
+    assert!(!has_command(&effects, |cmd| matches!(cmd, AgentCommand::Send { .. })));
+    let sent = ctrl.handle_event(command_reply("t-1"));
+    assert!(
+        has_command(
+            &sent,
+            |cmd| matches!(cmd, AgentCommand::Send { text, .. } if text == draft)
+        ),
+        "{sent:?}"
+    );
+}
+
+#[test]
 fn a_catalog_reply_cannot_send_an_edited_draft() {
     let mut ctrl = resumed_with_quote();
     ctrl.handle_intent(AgentIntent::DraftChanged("Please /compact now".into()));

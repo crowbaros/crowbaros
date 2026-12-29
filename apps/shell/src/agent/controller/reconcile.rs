@@ -73,7 +73,11 @@ impl AgentController {
             if self.slash_menu.last_menu_kind == Some(MenuKind::Targets) {
                 self.state.invalidate_delegate_targets();
             }
-            self.fetches.menu_closed(self.slash_menu.last_menu_kind, &self.state);
+            self.fetches.menu_closed(
+                self.slash_menu.last_menu_kind,
+                &self.state,
+                &self.composer.current_draft,
+            );
             self.slash_menu.last_menu_kind = menu_kind;
         }
 

@@ -311,7 +311,7 @@ impl CatalogFetches {
         }
     }
 
-    pub(super) fn menu_closed(&mut self, closed: Option<MenuKind>, state: &AgentState) {
+    pub(super) fn menu_closed(&mut self, closed: Option<MenuKind>, state: &AgentState, draft: &str) {
         if should_reset_offer_on_menu_close(closed, state) {
             self.asked_offer = false;
             if closed == Some(MenuKind::Models) {
@@ -323,8 +323,11 @@ impl CatalogFetches {
                 .retain(|(inst, model)| state.has_efforts_for_instance(inst.as_deref(), model));
         }
         if closed == Some(MenuKind::Commands) && state.harness_commands().is_empty() {
-            self.asked_commands
-                .take_if(|read| matches!(read.status, CommandStatus::Answered | CommandStatus::Failed));
+            self.asked_commands.take_if(|read| match read.status {
+                CommandStatus::Reading => !crowbar_protocol::lever::has_command_candidate(draft),
+                CommandStatus::BeforeSend(_) => false,
+                CommandStatus::Answered | CommandStatus::Failed => true,
+            });
         }
         if closed == Some(MenuKind::Targets) {
             self.asked_delegate_targets = None;
