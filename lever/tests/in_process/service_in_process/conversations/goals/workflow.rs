@@ -684,18 +684,31 @@ fn reopen_for_goal_retry(mut book: Book) -> Book {
     book
 }
 
-fn check_goal_retry(prompted: bool, stopped: bool) {
+enum GoalRetry {
+    Prompt,
+    Session,
+    AfterStop,
+    InCopy,
+    Denied,
+}
+
+fn check_goal_retry(case: GoalRetry) {
     use crate::service_in_process::retry::{account_limit, at_reset, reset_passed};
     let mut book = reopen_for_goal_retry(Book::open());
-    let thread = book.idle();
+    let (thread, workspace) = match case {
+        GoalRetry::InCopy => book.in_copy(),
+        _ => (book.idle(), json!({"type":"root","folder":book.folder})),
+    };
     let [goal, _] = book.two_goals(&thread);
     let mut book = reopen_for_goal_retry(book);
     let message = "Look for the backup";
-    let work = book.goal_work(&thread, &goal, "read-index", message);
+    let mut work = book.goal_work(&thread, &goal, "read-index", message);
+    work["workspace"] = workspace;
     let sent = book.call_as(TERMINAL, &work);
     assert_eq!(sent["turn"], 2, "{sent}");
     let at = unix_now() + 3600;
     let failure = account_limit(Some(at));
+    let prompted = !matches!(case, GoalRetry::Session);
     if prompted {
         drive_init_and_session(
             &mut book.svc,
@@ -706,6 +719,18 @@ fn check_goal_retry(prompted: bool, stopped: bool) {
             "ask-first",
         );
         wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+        if matches!(case, GoalRetry::Denied) {
+            book.harness.push_event(command_request(&thread, 17));
+            let asked = book
+                .svc
+                .on_harness_readable(&mut book.log)
+                .broadcasts
+                .into_iter()
+                .find(|event| event.message["event"] == "request")
+                .unwrap();
+            let no = book.call(json!({"op":"answer","thread":thread,"request":asked.message["request"],"answer":"no"}));
+            assert_eq!(no["reply"], "ok", "{no}");
+        }
         book.harness.push_event(HarnessEvent::PromptFinished {
             thread_id: thread.clone(),
             turn: 2,
@@ -737,7 +762,7 @@ fn check_goal_retry(prompted: bool, stopped: bool) {
     let scheduled = book.call_as(TERMINAL, &request);
     assert_eq!(scheduled["reply"], "ok", "{scheduled}");
     let waits = json!({"op":"waits","thread":thread});
-    if stopped {
+    if matches!(case, GoalRetry::AfterStop) {
         assert_eq!(book.call(json!({"op":"stop","thread":thread}))["reply"], "ok");
         let held = book.call(waits.clone())["waits"][0].clone();
         assert_eq!(held["held"], "stop", "{held}");
@@ -749,6 +774,11 @@ fn check_goal_retry(prompted: bool, stopped: bool) {
     let mut book = reopen_for_goal_retry(book);
     book.svc.on_wake(&mut book.log);
     let pending = book.call(waits.clone());
+    if matches!(case, GoalRetry::Denied) {
+        assert_eq!(pending["waits"][0]["held"], "goal-denied", "{pending}");
+        book.assert_no_work();
+        return;
+    }
     assert!(pending["waits"][0]["held"].is_null(), "{pending}");
     drive_init_and_session(
         &mut book.svc,
@@ -777,7 +807,7 @@ fn check_goal_retry(prompted: bool, stopped: bool) {
         book.db
             .query_row(
                 "SELECT dispatch_attempted AND revision=1 AND goal=?2 AND wake_hold IS NULL
-         FROM goal_turns WHERE thread=?1 AND turn=3",
+                 FROM goal_turns WHERE thread=?1 AND turn=3",
                 [thread.as_str(), goal["goal"].as_str().unwrap()],
                 |row| row.get::<_, bool>(0)
             )
@@ -787,17 +817,24 @@ fn check_goal_retry(prompted: bool, stopped: bool) {
 
 #[test]
 fn usage_limit_reset_resends_a_prompted_goal_message_once_after_restart() {
-    check_goal_retry(true, false);
+    for case in [GoalRetry::Prompt, GoalRetry::InCopy] {
+        check_goal_retry(case);
+    }
 }
 
 #[test]
 fn usage_limit_reset_after_stop_and_cancel_retries_the_chosen_goal_after_restart() {
-    check_goal_retry(true, true);
+    check_goal_retry(GoalRetry::AfterStop);
 }
 
 #[test]
 fn usage_limit_reset_delivers_goal_instructions_after_session_start_failed() {
-    check_goal_retry(false, false);
+    check_goal_retry(GoalRetry::Session);
+}
+
+#[test]
+fn usage_limit_reset_keeps_a_goal_on_hold_after_the_person_denied_a_request() {
+    check_goal_retry(GoalRetry::Denied);
 }
 
 #[test]

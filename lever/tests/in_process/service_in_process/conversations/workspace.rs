@@ -1,7 +1,7 @@
 use super::*;
 
 impl Book {
-    fn in_copy(&mut self) -> (String, Value) {
+    pub(super) fn in_copy(&mut self) -> (String, Value) {
         let prepared = self.call(json!({"op":"create-project-copy","project":self.project,"key":"index"}));
         assert_eq!(prepared["reply"], "project-copy", "{prepared}");
         let copy = &prepared["copy"];

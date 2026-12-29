@@ -1242,27 +1242,29 @@ fn usage_limit_rescheduled_after_idle_stop_allows_approval_without_granting_pers
     drive_init_and_session(&mut rig.svc, &rig.handle, &mut rig.log, &thread, "s-1", "ask-first");
     assert_eq!(rig.prompts(), [(2, "Check the index".to_owned())]);
     let (auth, session) = mcp_credentials(&rig.handle, &thread);
-    let call = json!({"op":"mcp-call","auth":auth,"session":session,
-        "tool":"request_thread","arguments":{"reason":"Check an earlier draft"}});
-    let refused = rig.svc.handle_request(3, false, true, &call, &mut rig.log);
-    assert!(refused.reply.is_some_and(|reply| {
-        reply["text"]
-            .as_str()
-            .is_some_and(|reason| reason.starts_with("Only the main session of a turn the person started"))
-    }));
-    let events = rig.events([HarnessEvent::PermissionRequested {
-        thread_id: thread.clone(),
-        harness_subagent_id: None,
-        subagent_title: None,
-        handle: 13,
-        harness_call_id: "update".into(),
-        kind: Some("command".into()),
-        title: "Update the index".into(),
-        detail: None,
-        path: None,
-        answers: vec![("once".into(), "Allow once".into())],
-        questions: Vec::new(),
-    }]);
+    for (tool, arguments) in [
+        ("request_thread", json!({"reason":"Check an earlier draft"})),
+        (
+            "keep_note",
+            json!({"kind":"fact","text":"The index is on the last page."}),
+        ),
+    ] {
+        let call = json!({"op":"mcp-call","auth":auth,"session":session,"tool":tool,"arguments":arguments});
+        let refused = rig
+            .svc
+            .handle_request(3, false, true, &call, &mut rig.log)
+            .reply
+            .unwrap();
+        assert_eq!(refused["ok"], false, "{tool} {refused}");
+        assert!(
+            refused["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("Only the main session of a turn the person started"),
+            "{tool} {refused}"
+        );
+    }
+    let events = rig.events([command_request(&thread, 13)]);
     let asked = events
         .iter()
         .find(|event| event["event"] == "request")
@@ -1270,16 +1272,13 @@ fn usage_limit_rescheduled_after_idle_stop_allows_approval_without_granting_pers
     assert_eq!(asked["state"], "waiting", "{asked}");
     let answer = json!({"op":"answer","thread":thread,"request":asked["request"],"answer":"once"});
     assert_eq!(rig.ask(PERSON, &answer)["reply"], "ok");
-    assert!(rig.handle.calls().iter().any(|call| matches!(call,
-        RecordedCall::AnswerPermission { handle: 13, answer: Some(choice) } if choice == "once"
-    )));
-    assert!(
-        db.query_row("SELECT waits_stopped FROM threads WHERE id=?1", [&thread], |row| row
-            .get::<_, bool>(
-            0
-        ))
-        .unwrap()
-    );
+    assert_eq!(permission_answers(&rig.handle), [(13, Some("once".into()))]);
+    let held: bool = db
+        .query_row("SELECT waits_stopped FROM threads WHERE id=?1", [&thread], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert!(held);
 }
 
 #[test]
