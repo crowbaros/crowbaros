@@ -151,8 +151,8 @@ The archive stays as it is.
   they run on Depot. Lint would wait up to about 37 s more for the four apps it
   also builds without GPUI.
 - **A crate boundary for Lever's messages: not from this.** No push in the
-  sample shows the edit alone, and apps outside Lever read those messages, and these logs do not
-  say which apps could have been left alone.
+  sample shows the edit alone. Apps outside Lever read those messages too, and
+  these logs do not say which apps could have been left alone.
 
 No Interface leg was the last to finish before `CI passed` in any of the 61
 runs that show it. On pull requests that was a Lever leg. On `main` it was
