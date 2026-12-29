@@ -241,6 +241,41 @@ fn a_refused_private_move_leaves_the_original_thread_and_its_file_alone() {
     check_path(&s.runtime.0, &s.thread, &old, "old-example");
 }
 
+#[test]
+fn a_failed_private_file_write_leaves_the_original_thread_and_its_file_alone() {
+    let (mut s, old) = ready_to_move();
+    let before = s.resume();
+    s.service.set_secret_runtime_dir_for_test(old.clone());
+    let reply = s.send(json!({"op":"send","text":"Move","thread":s.thread,"instance":"other","mode":"ask-first","secrets":attachment()}));
+    assert_eq!(reply["code"], "storage-error", "{reply}");
+    let after = s.resume();
+    assert_eq!(after["instance"], before["instance"]);
+    assert_eq!(after["pending_move"], before["pending_move"]);
+    assert_eq!(after["turns"], before["turns"]);
+    check_path(&s.runtime.0, &s.thread, &old, "old-example");
+}
+
+#[test]
+fn a_refused_private_send_leaves_the_harness_turn_working() {
+    let mut s = Session::new("plan");
+    s.finish();
+    s.handle.report_own_turns();
+    s.handle.push_event(HarnessEvent::OwnTurnBegan {
+        thread_id: s.thread.clone(),
+        message: String::new(),
+        source: crowbar_lever::harness::OwnTurnSource::Report {
+            turn: 1,
+            reference: "report-1".into(),
+        },
+    });
+    s.service.on_harness_readable(&mut s.log);
+    let before = s.resume();
+    assert_eq!(before["turns"][1]["state"], "working", "{before}");
+    let reply = s.send(json!({"op":"send","text":"Check","thread":s.thread,"secrets":attachment()}));
+    assert_eq!(reply["code"], "refused", "{reply}");
+    assert_eq!(s.resume()["turns"], before["turns"]);
+}
+
 fn begin_move() -> (Session, PathBuf) {
     let (mut s, old) = ready_to_move();
     let sent = s.send(json!({"op":"send","text":"Move","thread":s.thread,"instance":"other","mode":"ask-first","secrets":attachment()}));

@@ -367,3 +367,23 @@ fn document_names_paths_and_image_labels_must_keep_attached_values_private() {
     assert_eq!(fs::read_dir(&s.runtime.0).unwrap().count(), 0);
     s.check_storage();
 }
+
+#[test]
+fn cleaned_attachment_names_cannot_contain_a_private_value() {
+    let mut s = Session::new("ask-first");
+    s.finish();
+    let path = s.dir.0.join("notes.txt");
+    fs::write(&path, "public").unwrap();
+    for (field, item) in [
+        ("documents", json!({"path":path,"name":"example-\\field-α.txt"})),
+        ("images", json!({"label":"example-\tfield-α","mime_type":"image/png","data_base64":diagram_png()})),
+    ] {
+        let mut send = json!({"op":"send","thread":s.thread,"text":"Read it","secrets":attachment()});
+        send[field] = json!([item]);
+        let reply = s.send(send);
+        assert_eq!(reply["code"], "invalid-request", "{field}: {reply}");
+        assert!(reply["message"].as_str().unwrap().contains("secret"));
+    }
+    assert_eq!(s.resume()["turns"].as_array().unwrap().len(), 1);
+    s.check_storage();
+}
