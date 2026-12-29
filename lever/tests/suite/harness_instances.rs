@@ -2935,6 +2935,67 @@ fn antigravity_reconfirms_the_mode_after_a_model_reply_omits_it() {
 }
 
 #[test]
+fn opencode_gets_a_pending_result_then_one_private_follow_up_after_the_tool_exits() {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let dir = TempDir::new();
+    let runtime = TempDir(Path::new("/dev/shm").join(dir.0.file_name().unwrap()));
+    std::fs::DirBuilder::new().mode(0o700).create(&runtime.0).unwrap();
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "modes": true,
+            "turns": [
+                {"match":"Pair the tablet","steps":[{"kind":"mcp_call","id":"pair","tool":"request_secret",
+                    "arguments":{"label":"Device code","reason":"Connect the tablet","timeoutMs":25},
+                    "reply":"{mcp_result}"}]},
+                {"match":"Private input provided for turn 1.","steps":[{"kind":"text","text":"Paired."}]}
+            ]
+        }),
+    );
+    let log = dir.0.join("stub.log");
+    let lever = Stub::opencode(&script).log(&log).start_with_env(
+        &dir.0,
+        my_uid(),
+        &[("XDG_RUNTIME_DIR", runtime.0.to_str().unwrap())],
+    );
+    let mut peer = handshake(&lever.person);
+    let mut person = handshake(&lever.person);
+    let (thread, turn) = send(&mut peer, None, "Pair the tablet");
+    let events = turn_events(&mut peer, &thread, turn);
+    assert_eq!(events.last().unwrap()["event"], "done");
+    let pending: Value = serde_json::from_str(&text_of(&events)).unwrap();
+    assert_eq!(pending["status"], "pending");
+    let card = &resume(&mut person, &thread)["turns"][0]["requests"][0];
+    assert_eq!(card["state"], "waiting");
+    assert_eq!(card["request"], pending["request"]);
+    assert_eq!(card["secret"]["expires_at"], pending["expires_at"]);
+    let sample = "example-tablet-code";
+    let answer = ask_lever(
+        &mut person,
+        json!({
+            "op":"answer-secret","thread":thread,"request":card["request"],"values":{"secret":sample},
+        }),
+    );
+    assert_eq!(answer["reply"], "ok");
+    let follow_up = turn_events(&mut peer, &thread, turn + 1);
+    assert_eq!(text_of(&follow_up), "Paired.");
+    let history = resume(&mut person, &thread);
+    assert_eq!(history["turns"].as_array().unwrap().len(), 2);
+    assert_eq!(history["turns"][1]["origin"], "private-input");
+    for public in [history, Value::Array(follow_up)] {
+        let text = public.to_string();
+        assert!(!text.contains(sample) && !text.contains("crowbar-lever/secrets/"));
+    }
+    let prompts = stub_prompts(&log);
+    assert_eq!(
+        prompts.iter().filter(|p| p.contains("crowbar-lever/secrets/")).count(),
+        1
+    );
+    assert!(prompts.iter().all(|p| !p.contains(sample)));
+}
+
+#[test]
 fn antigravity_ask_first_goes_directly_to_one_private_request() {
     let dir = TempDir::new();
     let script = write_script(

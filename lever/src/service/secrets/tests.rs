@@ -191,3 +191,45 @@ fn every_utf8_chunk_boundary_preserves_public_text_and_hides_the_longest_active_
     secrets.clear(Some("t-1"));
     assert_eq!(stream.flush(&secrets, "t-1"), "[redacted]");
 }
+
+#[test]
+fn only_the_first_matching_steer_reply_can_release_one_follow_up_even_with_no_file() {
+    let runtime = Runtime::new();
+    let mut prompt = prompt();
+    prompt.fields[0].optional = true;
+    for retry in [true, false] {
+        for repeated in [true, false] {
+            let mut secrets = runtime.secrets();
+            let origin = origin("t-1");
+            let recipient = Recipient {
+                instance: "example".into(),
+                session: Some("main".into()),
+                model: None,
+                mode: "ask-first".into(),
+                cwd: "/tmp".into(),
+            };
+            secrets
+                .provide(&origin, &prompt, BTreeMap::new(), Some(("r-1", recipient)))
+                .unwrap();
+            secrets.end_turn("t-1", 1);
+            secrets.forget_stopped(|_| false);
+            assert_eq!(secrets.pending_inputs().len(), 1);
+            let context = secrets.steer_input("r-1", 5).unwrap();
+            assert!(secrets.steer_input("r-1", 6).is_none());
+            assert!(secrets.input_steer_answered(6, repeated).is_none());
+            assert!(secrets.pending_inputs().is_empty());
+            assert!(secrets.input_steer_answered(5, retry).is_some());
+            assert!(secrets.input_steer_answered(5, repeated).is_none());
+            assert!(secrets.steer_input("r-1", 7).is_none());
+            if retry {
+                let pending = secrets.pending_inputs();
+                assert_eq!(pending.len(), 1);
+                assert!(!pending[0].can_steer);
+                secrets.start_input("r-1");
+                assert_eq!(secrets.take_input("r-1").unwrap().2, context);
+            }
+            assert!(secrets.pending_inputs().is_empty());
+            assert!(secrets.take_input("r-1").is_none());
+        }
+    }
+}

@@ -995,6 +995,17 @@ class FocusedDrawer(unittest.TestCase):
             with self.subTest(regions=regions), self.assertRaises(AssertionError):
                 drive(regions)
 
+    def test_the_script_finishes_the_requesting_turn_then_answers_the_private_follow_up(self):
+        script = {'rules': drawer.PRIVATE_REQUESTS}
+        messages = [{'role': 'user', 'content': 'Check the sample deadline'}]
+        body = {'messages': messages, 'tools': [{'function': {'name': 'crowbar_request_secret'}}]}
+        call = stub_model.decide_response(script, body)
+        self.assertEqual(call['name'], 'crowbar_request_secret')
+        messages.append({'role': 'tool', 'tool_call_id': call['id'], 'content': '{"status":"pending"}'})
+        self.assertEqual(stub_model.decide_response(script, body)['text'], 'The code request is still open.')
+        messages.append({'role': 'user', 'content': 'Private input provided for turn 1.'})
+        self.assertEqual(stub_model.decide_response(script, body)['text'], 'The reading list is ready.')
+
     def test_the_two_scripted_chapters_use_the_same_model_call_id(self):
         script = agent_threads._default_stub_script('/tmp', '/home/person')
         for chapter in ['first', 'second', 'withdrawn']:
