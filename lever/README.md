@@ -11202,6 +11202,14 @@ fingerprint, and a `lever.sqlite`, stay as they are, and the Lever that made one
 opens it again. The person can delete one, with its `-wal` and `-shm` files,
 once they no longer need the Lever that made it.
 
+Some indexes are not part of the schema's text, because they only make reads
+faster. Lever adds any that are missing each time it opens its database, so a
+new one changes neither the name nor what is saved. A Lever without them can
+open the same file. The first start after one is added takes longer with a long
+history. When the disk is too full for them, Lever starts without them, says so
+in its log and tries again at the next start. See
+[what they save and cost](../docs/development/lever-activity-lookups-2026-12-29.md).
+
 The first start with a new name therefore lists no earlier threads, projects,
 copies or waits. The folders beside the database and each thread's own files
 stay, with any work in them that is saved nowhere else.
