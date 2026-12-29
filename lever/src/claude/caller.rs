@@ -44,6 +44,13 @@ enum Call {
     Claimed,
 }
 
+struct RequestCall {
+    owner: String,
+    tool: String,
+    arguments: Value,
+    ordinary_only: bool,
+}
+
 #[derive(Default)]
 pub(super) struct ParentCalls {
     session: Option<String>,
@@ -51,7 +58,7 @@ pub(super) struct ParentCalls {
     seen_prompts: Option<HashSet<String>>,
     turn_digests: Vec<String>,
     calls: HashMap<String, Call>,
-    request_calls: HashMap<String, (String, String, Value)>,
+    request_calls: HashMap<String, RequestCall>,
     reports: Option<reports::Reports>,
     origins: reports::Origins,
 }
@@ -299,25 +306,41 @@ impl ParentCalls {
             && input.is_object()
             && message.get("isReplay").is_none()
             && message.get("is_replay").is_none()
-            && (child.is_some()
-                || (message.get("parent_tool_use_id") == Some(&Value::Null)
-                    && main_only(message)
-                    && (!crate::mcp::names_history_caller(tool, input) || main_event(message))))
+            && (child.is_some() || (message.get("parent_tool_use_id") == Some(&Value::Null) && main_only(message)))
         {
             self.request_calls.insert(
                 id.to_owned(),
-                (child.unwrap_or(session).to_owned(), tool.to_owned(), input.clone()),
+                RequestCall {
+                    owner: child.unwrap_or(session).to_owned(),
+                    tool: tool.to_owned(),
+                    arguments: input.clone(),
+                    ordinary_only: child.is_none()
+                        && (crate::mcp::names_history_caller(tool, input) || tool == crate::mcp::TOOL_REQUEST_THREAD)
+                        && !main_event(message),
+                },
             );
         }
     }
 
+    fn observed_request(&self, id: &str, tool: &str, arguments: &Value) -> Option<&RequestCall> {
+        self.request_calls
+            .get(id)
+            .filter(|call| call.tool == tool && call.arguments == *arguments)
+    }
+
+    pub(super) fn ordinary_read_session(&self, id: &str, arguments: &Value) -> Option<&str> {
+        self.observed_request(id, crate::mcp::TOOL_READ_THREAD, arguments)
+            .map(|call| call.owner.as_str())
+    }
+
     pub(super) fn request_session(&self, id: &str, tool: &str, arguments: &Value) -> Option<&str> {
-        let (owner, name, observed) = self.request_calls.get(id)?;
-        (tool == name && arguments == observed).then_some(owner)
+        self.observed_request(id, tool, arguments)
+            .filter(|call| !call.ordinary_only)
+            .map(|call| call.owner.as_str())
     }
 
     pub(super) fn retire_subagent(&mut self, task: &str) {
-        self.request_calls.retain(|_, (owner, _, _)| owner != task);
+        self.request_calls.retain(|_, call| call.owner != task);
     }
 
     pub(super) fn finish(&mut self, id: &str) {
@@ -643,6 +666,38 @@ mod tests {
                 _ => calls.answer_permission("one", 1, action == "approved"),
             }
             assert_eq!(claim(&mut calls), action == "approved", "{action}");
+        }
+    }
+
+    #[test]
+    fn an_automatic_read_needs_its_observed_call_and_cannot_use_a_private_grant() {
+        use crate::mcp::{TOOL_LIST_THREADS, TOOL_READ_THREAD, TOOL_REQUEST_THREAD};
+
+        for (field, value) in [
+            ("origin", json!({"kind":"task-notification"})),
+            ("wakeup_source", json!("schedule_wakeup")),
+            ("wakeup_source", json!("loop_wakeup")),
+        ] {
+            let mut calls = parent();
+            let mut event = message();
+            event[field] = value;
+            let input = json!({"thread_id":"t-local"});
+            calls.observe_request(&event, "read", "owner", None, TOOL_READ_THREAD, &input);
+            assert_eq!(calls.ordinary_read_session("read", &input), Some("owner"));
+            assert_eq!(calls.request_session("read", TOOL_READ_THREAD, &input), None);
+            assert_eq!(calls.ordinary_read_session("unseen", &input), None);
+            assert_eq!(
+                calls.ordinary_read_session("read", &json!({"thread_id":"t-other"})),
+                None
+            );
+            for tool in [TOOL_LIST_THREADS, TOOL_REQUEST_THREAD] {
+                let search = json!({"search":"ochre"});
+                calls.observe_request(&event, tool, "owner", None, tool, &search);
+                assert_eq!(calls.request_session(tool, tool, &search), None);
+                assert_eq!(calls.ordinary_read_session(tool, &search), None);
+            }
+            calls.finish("read");
+            assert_eq!(calls.ordinary_read_session("read", &input), None);
         }
     }
 

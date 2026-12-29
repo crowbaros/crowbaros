@@ -24,6 +24,7 @@ use super::decode::McpCall;
 use super::delegation::Card;
 use super::instances::ProjectCaller;
 use super::proposed::Proposed;
+use super::record::ReadScope;
 use super::secrets::boottime;
 use super::shares::{CaptureSite, PendingInputOp};
 use super::thread_recordings::RecordingCaller;
@@ -698,9 +699,10 @@ impl Service {
                 return mcp_error("No active harness session for this tool call.");
             };
             let sid = if tool == mcp::TOOL_READ_THREAD && arguments.get("thread_id").is_some() {
-                harness
-                    .request_call_session(&owner_tid, meta_session, tool, arguments)
-                    .unwrap_or(sid)
+                let Some(session) = harness.ordinary_read_session(&owner_tid, sid, arguments) else {
+                    return mcp_error("Could not identify the calling thread for this tool call.");
+                };
+                session
             } else {
                 sid
             };
@@ -944,10 +946,17 @@ impl Service {
                     return self.find_notes(&thread_id, turn, &call);
                 }
                 let result = if tool == mcp::TOOL_READ_THREAD {
-                    let searched = !is_subagent
-                        && arguments.get("thread_id").is_some()
-                        && self.can_read_search(&thread_id, turn, &call);
-                    self.record().read_thread_mcp(&thread_id, turn, arguments, searched)
+                    let scope = if is_subagent || arguments.get("thread_id").and_then(Value::as_str).is_none() {
+                        ReadScope::Ordinary
+                    } else if self.can_read_search(&thread_id, turn, &call) {
+                        ReadScope::Searched
+                    } else if matches!(self.request_caller(&thread_id, &call), Ok((_, current, None)) if current == turn)
+                    {
+                        ReadScope::Chosen
+                    } else {
+                        ReadScope::Ordinary
+                    };
+                    self.record().read_thread_mcp(&thread_id, turn, arguments, scope)
                 } else {
                     self.recorded()
                         .list_threads_mcp(&thread_id, arguments)

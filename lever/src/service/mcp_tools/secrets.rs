@@ -49,7 +49,11 @@ impl Service {
         call: &McpCall<'a>,
     ) -> Result<(&'a str, u64, Option<String>), &'static str> {
         let harness = self.thread_harness(thread).ok_or(RESTRICTED)?;
-        if call.meta_session.is_none() && (call.session.is_empty() || harness.bridge_requires_confirmation().is_some())
+        if call.meta_session.is_none()
+            && (call.session.is_empty()
+                || harness.bridge_requires_confirmation().is_some()
+                || harness.requires_session_token()
+                    && matches!(call.tool, mcp::TOOL_REQUEST_THREAD | mcp::TOOL_READ_THREAD))
         {
             return Err(RESTRICTED);
         }

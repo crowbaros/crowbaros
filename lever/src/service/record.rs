@@ -5,6 +5,12 @@
 mod notes;
 mod reads;
 
+pub(super) enum ReadScope {
+    Ordinary,
+    Chosen,
+    Searched,
+}
+
 use super::HarnessKey;
 use super::journal::{PendingStop, WriteBehindJournal};
 use super::own_act::{ImageRecord, OwnAct};

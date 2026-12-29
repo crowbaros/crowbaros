@@ -834,6 +834,13 @@ impl Harness for ClaudeHarness {
         self.caller.request_session(evidence?, tool, arguments)
     }
 
+    fn ordinary_read_session<'a>(&'a self, thread: &str, evidence: &'a str, arguments: &Value) -> Option<&'a str> {
+        if self.stop_requested || !self.main_session_works() || self.active_thread_id() != Some(thread) {
+            return None;
+        }
+        self.caller.ordinary_read_session(evidence, arguments)
+    }
+
     fn task_calls_ready(&self) -> std::task::Poll<bool> {
         if self.pending_session.is_some()
             && self.pending_controls.values().any(|control| {

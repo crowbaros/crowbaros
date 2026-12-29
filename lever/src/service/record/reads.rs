@@ -4,7 +4,7 @@ mod search;
 
 use super::super::turns::ThreadRead;
 use super::super::wire::{Broadcast, request_event, store_failed};
-use super::{Recorded, Recorder};
+use super::{ReadScope, Recorded, Recorder};
 use crate::log::Log;
 use crate::store::{NoteReplay, RequestRecord, ThreadPlace, WaitedTurn};
 use crate::thread_read::UNAVAILABLE;
@@ -160,13 +160,13 @@ impl Recorder<'_> {
         caller: &str,
         turn: u64,
         arguments: &serde_json::Value,
-        searched: bool,
+        scope: ReadScope,
     ) -> Result<(String, Vec<Broadcast>), String> {
         let record = Recorded::new(self.store, self.journal, self.turns);
         let access = self
             .turns
             .working_turn(caller)
-            .filter(|active| searched && active.turn == turn)
+            .filter(|active| matches!(scope, ReadScope::Searched) && active.turn == turn)
             .and_then(|active| active.search.as_deref());
         let mut receipt = None;
         let text = crate::thread_read::read_thread(
@@ -187,7 +187,7 @@ impl Recorder<'_> {
                     }
                     return true;
                 }
-                ordinary || record.chose_to_read(from, turn, to)
+                ordinary || !matches!(scope, ReadScope::Ordinary) && record.chose_to_read(from, turn, to)
             },
         )?;
         let mut broadcasts = Vec::new();
