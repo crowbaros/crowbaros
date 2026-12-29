@@ -238,9 +238,12 @@ appear in a tool name, a schema choice or a structured result. Lever
 preserves those choices in JSON text. It checks the original text and
 decoded strings for private values. It replaces only affected strings,
 including field names, leaving other tokens, number formats and spacing
-intact. It checks the replacements again after escaping them. If a
-private value crosses JSON fields or cannot be hidden without changing
-a number or boolean, Lever refuses the result.
+intact. Masking a field name leaves the same rules in place for its
+children. If a server cuts a string between two halves of a UTF-16
+surrogate pair, Lever preserves the escape in an untouched string.
+It checks replacements again after escaping them. If a private value
+crosses JSON fields or cannot be hidden without changing a number or
+boolean, Lever refuses the result.
 
 Lever treats unknown values, paths and HTTP headers as private. It
 masks a folder even inside a longer file path. In text, values shorter

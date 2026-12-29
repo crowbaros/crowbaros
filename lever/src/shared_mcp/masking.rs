@@ -107,7 +107,7 @@ impl Mask<'_> {
                 private
                     && raw
                         .match_indices(value)
-                        .any(|(at, _)| matches_at(raw, value, at) && !json::unicode_digits(raw, at, value.len()))
+                        .any(|(at, _)| matches_at(raw, value, at) && !json::escape_syntax(raw, at, value.len()))
             })
         {
             return Err(JSON_DATA);
@@ -125,7 +125,11 @@ impl Mask<'_> {
             return Ok(None);
         }
         let mut masked = Zeroizing::new(decoded.to_owned());
-        self.text(&mut masked, true);
+        if key {
+            self.text(&mut masked, Protection::protect_data);
+        } else {
+            self.text(&mut masked, Protection::private);
+        }
         self.check_identifier(&masked, field).map_err(|_| JSON_DATA)?;
         if key && !keys.accepts(&masked, decoded) {
             return Err(COLLISION);
@@ -137,12 +141,12 @@ impl Mask<'_> {
 
     fn content_text(&self, text: &mut String) -> Result<()> {
         if serde_json::from_str::<IgnoredAny>(text).is_err() {
-            self.text(text, false);
+            self.text(text, |_| true);
             return Ok(());
         }
         if !text.trim_start().starts_with(['{', '[', '"']) {
             if self.private_data(text) {
-                self.text(text, true);
+                self.text(text, Protection::private);
             }
             return Ok(());
         }
@@ -170,12 +174,15 @@ impl Mask<'_> {
                 return Err(JSON_DATA);
             }
             keys.syntax(syntax);
-            let mut tokens = Deserializer::from_str(&text[start..]).into_iter::<String>();
-            let decoded = Zeroizing::new(tokens.next().ok_or(JSON_DATA)?.map_err(|_| JSON_DATA)?);
+            let mut tokens = Deserializer::from_str(&text[start..]).into_iter::<json::Token>();
+            let token = tokens.next().ok_or(JSON_DATA)?.map_err(|_| JSON_DATA)?;
             cursor = start + tokens.byte_offset();
             let raw = &text[start + 1..cursor - 1];
             let key = text[cursor..].trim_start().starts_with(':');
-            if let Some(token) = self.json_string(&decoded, raw, key, &mut keys)? {
+            if key && token.truncated && self.private_data(&token.decoded) {
+                return Err(JSON_DATA);
+            }
+            if let Some(token) = self.json_string(&token.decoded, raw, key, &mut keys)? {
                 output.push_str(&text[kept..start]);
                 output.push_str(&token);
                 kept = cursor;
@@ -194,9 +201,9 @@ impl Mask<'_> {
         Ok(())
     }
 
-    fn text(&self, text: &mut String, structured: bool) {
+    fn text(&self, text: &mut String, include: impl Fn(Protection) -> bool) {
         for &(secret, kind) in &self.values {
-            if structured && !kind.private() {
+            if !include(kind) {
                 continue;
             }
             let mut output = String::new();
@@ -247,13 +254,12 @@ impl Mask<'_> {
                 self.identifier(key)?;
                 Ok(Field::Identifier)
             }
-            Field::Structured if !self.private_data(key) => Ok(Field::Structured),
-            Field::Structured | Field::MaskedStructured => {
-                self.text(key, false);
-                Ok(Field::MaskedStructured)
+            Field::Structured => {
+                self.text(key, Protection::protect_data);
+                Ok(Field::Structured)
             }
             _ => {
-                self.text(key, false);
+                self.text(key, |_| true);
                 Ok(Field::Data)
             }
         }
@@ -307,32 +313,31 @@ impl Mask<'_> {
                             | "emergency"
                     ) => {}
                 Field::Dialect if field::standard_dialect(text) => {}
-                Field::Kind | Field::Identifier | Field::Dialect => self.identifier(text)?,
+                Field::Reference if text.starts_with('#') => self.check_identifier(text, Field::Choice)?,
+                Field::Kind | Field::Identifier | Field::Dialect | Field::Reference => self.identifier(text)?,
                 Field::Address => self.identifier(text).map_err(
                     |_| "The resource address contains a private value. Check the server’s resource settings.",
                 )?,
-                Field::Structured => self.text(text, true),
-                Field::MaskedStructured => {
-                    let exact_setting = self.values.iter().any(|(value, kind)| !kind.private() && text == value);
-                    self.text(text, !exact_setting);
-                }
+                Field::Structured => self.text(text, Protection::private),
                 Field::ToolName | Field::ServerName | Field::Choice => self.check_identifier(text, field)?,
                 Field::Text => self.content_text(text)?,
                 Field::Binary => self.binary(text)?,
                 Field::Literal => {}
-                _ => self.text(text, false),
+                _ => self.text(text, |_| true),
             },
             Value::Number(_) | Value::Bool(_) | Value::Null
                 if matches!(
                     field,
-                    Field::Structured | Field::MaskedStructured | Field::Data | Field::Identifier | Field::Choice
+                    Field::Structured | Field::Data | Field::Identifier | Field::Choice | Field::Reference
                 ) && self.private_data(&value.to_string()) =>
             {
-                return Err(if matches!(field, Field::Identifier | Field::Choice) {
-                    CONFLICT
-                } else {
-                    JSON_DATA
-                });
+                return Err(
+                    if matches!(field, Field::Identifier | Field::Choice | Field::Reference) {
+                        CONFLICT
+                    } else {
+                        JSON_DATA
+                    },
+                );
             }
             _ => {}
         }

@@ -96,12 +96,14 @@ impl Setting {
         let arg = &args[index];
         if self == Self::Service {
             return launcher::package(program, args).is_some_and(|package| {
+                let (scope, name) = package.stem.split_once('/').unwrap_or(("", package.stem));
                 package.index == index
                     && !super::super::exposes(arg.strip_suffix(package.name).unwrap_or(arg), value)
+                    && !super::super::exposes(scope, value)
                     && !package
                         .version
                         .is_some_and(|version| super::super::exposes(version, value))
-                    && super::complete_components(package.stem, value)
+                    && super::complete_components(name, value)
             });
         }
         if matches!(self, Self::Transport) && index == 0 && arg == value {

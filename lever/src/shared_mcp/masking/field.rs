@@ -18,11 +18,11 @@ pub(super) enum Field {
     Content,
     Annotations,
     Structured,
-    MaskedStructured,
     Address,
     Error,
     Identifier,
     Choice,
+    Reference,
     Typed,
     Kind,
     Literal,
@@ -70,7 +70,8 @@ impl Field {
             (Schema, "properties" | "$defs" | "definitions" | "patternProperties" | "dependentSchemas") => Properties,
             (Schema, "$schema") => Dialect,
             (Schema, "required" | "enum" | "const" | "default" | "format" | "pattern") => Choice,
-            (Schema, "$ref" | "$id") => Identifier,
+            (Schema, "$ref") => Reference,
+            (Schema, "$id") => Identifier,
             (
                 Schema,
                 "items"
@@ -79,6 +80,9 @@ impl Field {
                 | "allOf"
                 | "not"
                 | "additionalProperties"
+                | "additionalItems"
+                | "unevaluatedProperties"
+                | "unevaluatedItems"
                 | "if"
                 | "then"
                 | "else"

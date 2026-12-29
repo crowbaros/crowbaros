@@ -536,6 +536,10 @@ fn shared_mcp_json_checks_truncated_unicode_without_rewriting_clean_strings() {
         let safe = text_result(&values, text, false).unwrap_or_else(str::to_owned);
         assert!(!safe.contains("ummy-private"));
     }
+    assert!(text_result(&values, r#"{"dummy-private\ud83d":"x"}"#, false).is_err());
+    let switches = [("HEADLESS".into(), "true".into())].into();
+    let text = r#"{"snippet":"cut \ud83d"}"#;
+    assert_eq!(text_result(&switches, text, false).as_deref(), Ok(text));
 }
 
 #[test]

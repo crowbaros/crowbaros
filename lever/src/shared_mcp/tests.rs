@@ -365,7 +365,7 @@ fn shared_mcp_private_values_do_not_change_the_wire_format() {
         reply,
         json!({"jsonrpc":"2.0","id":42,"result":{
             "content":[{"type":"text","text":"[redacted]"}],
-            "structuredContent":{"item":"[redacted]","[redacted]":"[redacted]"}
+            "structuredContent":{"item":"[redacted]","[redacted]":"text"}
         }})
     );
 }
@@ -584,7 +584,7 @@ fn shared_mcp_review_common_values_leave_ids_envelopes_and_schema_identifiers_in
     redact(&mut content, &values).unwrap();
     assert_eq!(
         content["result"]["structuredContent"],
-        json!({"[redacted]":{"[redacted]":"[redacted]","type":"[redacted]"},"page":"[redacted] and 200"})
+        json!({"[redacted]":{"text":"text","type":"[redacted]"},"page":"[redacted] and 200"})
     );
 }
 
