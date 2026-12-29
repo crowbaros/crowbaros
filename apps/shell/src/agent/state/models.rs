@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use crowbar_protocol::lever::{
-    HarnessInstanceStatus, InstanceState, ProjectStart, STARTING_MODES, StartDefaults, StartSource, SwitchInfo,
-    Switches,
+    AccessSource, HarnessInstanceStatus, InstanceState, ProjectStart, STARTING_MODES, StartDefaults, StartSource,
+    SwitchInfo, Switches,
 };
 
 use super::super::types::{CommandInfo, EffortInfo, LastPick, Mark, ModeInfo, ModelInfo, NewThreadStart, Offer, Turn};
@@ -183,7 +183,11 @@ impl AgentState {
                 "Effort",
                 source(&self.pending_effort, self.project_effort().map(|(_, s)| s)),
             ),
-            ("Mode", source(&self.pending_mode, mode)),
+            (
+                "Mode",
+                self.shown_access_source()
+                    .unwrap_or_else(|| source(&self.pending_mode, mode)),
+            ),
         ];
         let defaults = self
             .active_instance()
@@ -219,25 +223,56 @@ impl AgentState {
         }
     }
 
+    fn configured_mode(&self) -> Option<(&str, Option<AccessSource>)> {
+        let instance = self.active_instance()?;
+        if !self.offer_known || self.offer_instance.as_deref() != Some(instance) {
+            self.draft_project()?;
+            return self.pending_mode().or_else(|| self.project_mode()).map(|id| (id, None));
+        }
+        if let Some(id) = self
+            .pending_mode
+            .as_deref()
+            .or_else(|| self.project_mode())
+            .or_else(|| self.new_thread.settings.access_for(instance))
+        {
+            return self
+                .modes
+                .iter()
+                .find(|m| m.id == id)
+                .map(|mode| (mode.id.as_str(), None));
+        }
+        let source = self.instance_offers.get(instance).and_then(|offer| offer.access_source);
+        Some((&self.modes.first()?.id, source))
+    }
+
+    pub(super) fn access_source(&self) -> Option<AccessSource> {
+        if self.thread.is_some() {
+            return self.thread_instance.access_source;
+        }
+        if !self.configured_access(self.active_instance()) {
+            return None;
+        }
+        self.configured_mode()?.1
+    }
+
+    pub(crate) fn shown_access_source(&self) -> Option<&'static str> {
+        self.access_source().map(AccessSource::label)
+    }
+
+    pub(crate) fn shown_mode_name(&self, id: &str) -> String {
+        let mut name = crowbar_protocol::lever::mode_name(id, &self.modes);
+        if let Some(source) = self.shown_access_source() {
+            name.push_str(" · ");
+            name.push_str(source);
+        }
+        name
+    }
+
     pub(crate) fn shown_mode(&self) -> Option<String> {
         if self.thread.is_some() {
             self.mode.clone()
         } else if self.configured_access(self.active_instance()) {
-            let instance = self.active_instance()?;
-            if !self.offer_known || self.offer_instance.as_deref() != Some(instance) {
-                return self
-                    .new_thread
-                    .project
-                    .as_ref()
-                    .and_then(|_| self.pending_mode().or_else(|| self.project_mode()))
-                    .map(str::to_owned);
-            }
-            self.pending_mode
-                .as_deref()
-                .or_else(|| self.project_mode())
-                .or_else(|| self.new_thread.settings.access_for(instance))
-                .map_or_else(|| self.modes.first(), |id| self.modes.iter().find(|m| m.id == id))
-                .map(|m| m.id.clone())
+            self.configured_mode().map(|(mode, _)| mode.to_owned())
         } else {
             self.pending_mode()
                 .or_else(|| self.project_mode())

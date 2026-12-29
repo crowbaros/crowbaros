@@ -1098,6 +1098,7 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
     );
     state.apply(
         AgentEvent::Resumed(ResumedThread {
+            access_source: None,
             current_turn: None,
             needs_history: false,
             suggestion: None,
@@ -1128,6 +1129,7 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
             models: Vec::new(),
             default_model: None,
             free_hosted_models: true,
+            access_source: None,
             modes: vec![
                 ModeInfo {
                     id: "ask-first".into(),
@@ -1149,6 +1151,7 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
             models: Vec::new(),
             default_model: None,
             free_hosted_models: false,
+            access_source: None,
             modes: Vec::new(),
             steering: false,
         }),
@@ -1172,6 +1175,7 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
 
     state.apply(
         AgentEvent::ThreadUpdated {
+            access_source: None,
             thread: "t-1".into(),
             title: None,
             cwd: None,
@@ -1249,6 +1253,7 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
     );
     new_thread_state.apply(
         AgentEvent::ThreadUpdated {
+            access_source: None,
             thread: "t-2".into(),
             title: None,
             cwd: None,
@@ -1285,6 +1290,7 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
     fallback_only.set_connected_for_test(true);
     fallback_only.apply(
         AgentEvent::Resumed(ResumedThread {
+            access_source: None,
             current_turn: None,
             needs_history: false,
             suggestion: None,
@@ -1311,6 +1317,7 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
     assert_eq!(fallback_only.session_instance(), None);
     fallback_only.apply(
         AgentEvent::ThreadUpdated {
+            access_source: None,
             thread: "t-3".into(),
             title: None,
             cwd: None,
@@ -2931,6 +2938,60 @@ fn a_long_provider_rail_tracks_its_own_selection_when_the_keys_wrap(cx: &mut gpu
                     < menu.rail.len()
             );
         });
+    }
+}
+
+#[gpui::test]
+fn the_drawer_names_the_access_source_until_the_person_picks_even_the_same_mode(cx: &mut gpui::TestAppContext) {
+    use crate::agent::{AgentEvent, AgentIntent, ThreadAction, wire::parse_agent_event};
+    use crowbar_theme::builtin::{nullkeel_dark, nullkeel_light};
+    use gpui::{Focusable, Role, px, size};
+    use serde_json::json;
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    for theme in [nullkeel_dark(), nullkeel_light()] {
+        let model = child_drawer(cx);
+        model.update(cx, |m, _| {
+            m.themes = Some(crate::theme_catalog::showing(&theme));
+            let ctrl = &mut m.agent;
+            ctrl.handle_event(AgentEvent::Instances(
+                serde_json::from_value(json!({"instances":[
+                {"id":"work","name":"Work","kind":"codex","program":"codex","enabled":true,"state":"signed-in"}
+            ], "new_thread":{"instance":"work","model":"example"}}))
+                .unwrap(),
+            ));
+            ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+            ctrl.handle_event(
+                parse_agent_event(&json!({
+                    "reply":"models","instance":"work","supported":true,"models":[{"id":"example","name":"Example"}],
+                    "access_source":"user","modes":[
+                        {"id":"workspace-write+automatic","name":"Auto"},
+                        {"id":"read-only","name":"Read only"}
+                    ]
+                }))
+                .unwrap(),
+            );
+        });
+        let (view, win) =
+            cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1080., false, cx));
+        win.simulate_resize(size(px(360.), px(480.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.run_until_parked();
+        let label = "Auto · config.toml";
+        assert!(projects::has(win, Role::Button, label));
+        let access = win.debug_bounds("composer-access").unwrap();
+        assert!(access.left() >= px(0.) && access.right() <= px(360.));
+        win.simulate_input("/mode Auto");
+        win.run_until_parked();
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        assert!(!projects::has(win, Role::Button, label));
+        assert!(projects::has(win, Role::Button, "Auto"));
+        view.read_with(win, |v, cx| {
+            let state = v.model.read(cx).agent.state();
+            assert_eq!(state.pending_mode(), Some("workspace-write+automatic"));
+        });
+        win.update(|w, _| w.remove_window());
     }
 }
 

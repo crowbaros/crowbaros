@@ -402,8 +402,10 @@ pub(super) mod tests {
             assert_eq!(mode.label() == "Auto", auto, "{id}");
             assert_eq!(mode.display_name() == "Auto", auto, "{id}");
         }
-        assert_eq!(AccessMode::AUTO.description(),
-            "Can run commands and write in the workspace and /tmp and $TMPDIR. Network restricted. Codex reviews requests for more access.");
+        assert_eq!(
+            AccessMode::AUTO.description(),
+            "Can run commands and write in the workspace and /tmp and $TMPDIR. Network restricted. Codex reviews requests for more access."
+        );
     }
 
     #[test]
