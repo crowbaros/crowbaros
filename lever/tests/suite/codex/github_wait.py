@@ -3,7 +3,10 @@ import re
 
 
 def explain(snapshot):
-    pr, _ = json.JSONDecoder().raw_decode(snapshot[snapshot.index('{"'):])
+    try:
+        pr, _ = json.JSONDecoder().raw_decode(snapshot[snapshot.index("{"):])
+    except ValueError:
+        return snapshot
     if pr["state"] != "OPEN":
         change = "was " + pr["state"].lower()
     elif pr["mergeable"] == "CONFLICTING":
@@ -27,6 +30,9 @@ def step(style, body, said, tools):
         command = 'export PATH="$PWD/bin:$PATH"\n' + command
         if style == "codex":
             return {"id": name, "name": "exec_command", "arguments": {"cmd": command, "login": False}}, None
+        if style == "antigravity":
+            return {"name": "run_command", "arguments": {"CommandLine": command, "toolSummary": "Pull request watch",
+                                                         "WaitMsBeforeAsync": 10000}}, None
         return {"id": name, "name": "Bash" if style == "claude" else "shell", "arguments": {"command": command}}, None
 
     url = "https://github.com/example/book/pull/42"
@@ -34,7 +40,7 @@ def step(style, body, said, tools):
     if "[A wait you set came:" in body:
         if said and "Fresh snapshot" in said[-1]:
             return None, explain(said[-1])
-        return shell("reread", "echo 'Fresh snapshot'\n" + read)
+        return shell("reread", f"echo 'Fresh snapshot'\n{read} | cat")
     if "Watch pull request #42." not in body:
         return None, "ready"
     if not said:
@@ -49,7 +55,7 @@ def step(style, body, said, tools):
     pid = re.search(r"pid=(\d+)", said[1])
     if not pid or "draft-a" not in said[1] or "IN_PROGRESS" not in said[1]:
         return None, said[1]
-    key = {"codex": "set_wait", "claude": "mcp__crowbar__set_wait", "opencode": "crowbar_set_wait"}[style]
+    key = {"claude": "mcp__crowbar__set_wait", "opencode": "crowbar_set_wait"}.get(style, "set_wait")
     if style == "claude" and key not in tools and len(said) == 2:
         return {"id": "load", "name": "ToolSearch", "arguments": {"query": f"select:{key}"}}, None
     if len(said) == 2 or (len(said) == 3 and key in said[-1]):

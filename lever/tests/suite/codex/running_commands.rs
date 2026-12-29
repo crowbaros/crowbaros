@@ -225,15 +225,16 @@ fn scripted_shell(kind: &str, dir: &Path, calls: &Value) -> (real_client::Model,
 
 fn ask_shell(kind: &str, lever: &RunningLever, work: &Path, prompt: &str) -> (UnixStream, String) {
     let mut peer = handshake(&lever.person);
-    let state = if kind == "opencode" {
-        "not-signed-in"
-    } else {
-        "signed-in"
+    let state = match kind {
+        "opencode" => "not-signed-in",
+        "antigravity" => "ready",
+        _ => "signed-in",
     };
     let models = real_client::instance_ready(&mut peer, work, "real", state);
     let (model, mode) = match kind {
         "claude" => (real_claude::large_model(&models), "full-access"),
         "opencode" => (real_opencode::MODEL.to_owned(), "full-access"),
+        "antigravity" => ("gemini-4-neon".to_owned(), "full-access"),
         _ => (PLAIN_CALLS.to_owned(), "unrestricted"),
     };
     let sent = call(

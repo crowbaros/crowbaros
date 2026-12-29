@@ -5,6 +5,23 @@ use std::os::unix::fs::PermissionsExt;
 
 const GUIDE: &str = include_str!("../../../../../base/desktop/skills/crowbaros/github.md");
 
+fn antigravity(dir: &Path) -> (real_client::Model, Value) {
+    let program = std::env::var("CROWBAR_ANTIGRAVITY").expect("set CROWBAR_ANTIGRAVITY to the program");
+    let (model, port) = real_client::start_script("gemini_stub.py", &[]);
+    let home = dir.join("real");
+    fs::create_dir_all(home.join("antigravity-cli")).unwrap();
+    fs::write(
+        home.join("antigravity-cli/settings.json"),
+        r#"{"modelProvider":"gemini"}"#,
+    )
+    .unwrap();
+    let env = real_client::only_loopback(json!({"GEMINI_API_KEY":"example",
+        "GOOGLE_GEMINI_BASE_URL":format!("http://127.0.0.1:{port}")}));
+    let instance = json!({"id":"real","kind":"antigravity","name":"Real","enabled":true,
+        "program":program,"args":["acp","--disable-telemetry"],"config_dir":home,"env":env});
+    (model, instance)
+}
+
 fn github(work: &Path) -> real_client::Model {
     let (server, port) = real_client::start_script("github_stub.py", &[work.to_str().unwrap()]);
     fs::create_dir(work.join("bin")).unwrap();
@@ -58,7 +75,11 @@ fn watch(kind: &str, update: Value, expected: &str, restart: bool) {
         "statusCheckRollup":[{"__typename":"CheckRun","name":"Tests","status":"IN_PROGRESS","conclusion":""}]});
     let before = format!("{pr}\n");
     fs::write(work.join("snapshot"), &before).unwrap();
-    let (_model, instance) = scripted_shell(kind, &dir.0, &json!("github"));
+    let (_model, instance) = if kind == "antigravity" {
+        antigravity(&dir.0)
+    } else {
+        scripted_shell(kind, &dir.0, &json!("github"))
+    };
     let group = DelegatedCgroupGuard::try_create().expect("delegated cgroup v2");
     let start = || quick_idle_in(&dir.0, instance.clone(), &group.root, 120_000);
     let mut lever = start();
@@ -154,6 +175,12 @@ fn each_change(kind: &str) {
         watch(kind, update, expected, false);
     }
     watch(kind, checks("SUCCESS"), "at draft-b — Tests failed", true);
+}
+
+#[test]
+#[ignore = "needs CROWBAR_ANTIGRAVITY, gh and delegated cgroup v2"]
+fn antigravity_wakes_once_for_each_change() {
+    each_change("antigravity");
 }
 
 #[test]
