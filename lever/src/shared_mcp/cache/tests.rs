@@ -319,3 +319,42 @@ proptest! {
         prop_assert_ne!(name(&base).unwrap(), original);
     }
 }
+
+#[test]
+fn shared_mcp_a_superseded_probe_cannot_reserve_its_removed_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("server.py");
+    let cache = ToolCache::for_settings(Some(&dir.path().join("settings")));
+    let keys = MemoryKeyring::unlocked();
+    let server = save(keys.as_ref(), command(&source), None, "dummy-private-key");
+    let retiring = cache.session(&server, &Values::new());
+    let cancelled = AtomicBool::new(true);
+    assert!(cache.discover_if_current(&server, keys.as_ref(), &cancelled).is_err());
+    assert_eq!(retiring.save(&Tools::default()), Err(WRITE_FAILED));
+    assert!(cache.load(&server).is_err());
+}
+
+#[test]
+fn shared_mcp_a_list_already_offered_survives_removal_for_that_adapter_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("server.py");
+    program(&source, "read");
+    let cache = ToolCache::for_settings(Some(&dir.path().join("settings")));
+    let keys = MemoryKeyring::unlocked();
+    let server = save(keys.as_ref(), command(&source), None, "dummy-private-key");
+    assert_eq!(cache.check(&server, keys.as_ref()), Ok(1));
+    let mut live = cache.session(&server, &Values::new());
+    let mut waiting = session::Waiting::default();
+    let mut init = Vec::new();
+    crate::shared_mcp::send(&mut init, &crate::shared_mcp::initialize()).unwrap();
+    waiting.wait(&server, &mut live, &mut Cursor::new(init), &mut Vec::new()).unwrap();
+    cache.retain(&[]);
+    assert!(cache.load(&server).is_err());
+    let mut output = Vec::new();
+    let mut input = Vec::new();
+    crate::shared_mcp::send(&mut input, &json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
+    waiting.wait(&server, &mut live, &mut Cursor::new(input), &mut output).unwrap();
+    let reply: Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(reply["result"]["tools"][0]["name"],"read");
+    assert_eq!(live.save(&live.load().unwrap()),Err(WRITE_FAILED));
+}
