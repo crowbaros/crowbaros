@@ -618,6 +618,87 @@ mod tests {
     }
 
     #[test]
+    fn every_configuration_offers_only_allowed_modes_and_auto_exactly_when_allowed() {
+        let mut access = Access::read(&json!({"config":{}})).unwrap();
+        let modes = every_mode();
+        let allows =
+            |list: &Option<Vec<String>>, name: &str| list.as_ref().is_none_or(|rows| rows.iter().any(|s| s == name));
+        for sandboxes in subsets(&["read-only", "workspace-write", "danger-full-access"]) {
+            for policies in subsets(&["untrusted", "on-request", "never"]) {
+                for reviewers in subsets(&["user", "auto_review", "guardian_subagent"]) {
+                    access
+                        .limit(&json!({"requirements":{
+                            "allowedSandboxModes":sandboxes,
+                            "allowedApprovalPolicies":policies,
+                            "allowedApprovalsReviewers":reviewers,
+                        }}))
+                        .unwrap();
+                    let auto = allows(&sandboxes, "workspace-write")
+                        && allows(&policies, "on-request")
+                        && (allows(&reviewers, "auto_review") || allows(&reviewers, "guardian_subagent"));
+                    for &configured in &modes {
+                        access.configured = configured;
+                        let offered = access.modes();
+                        assert_eq!(
+                            offered.iter().filter(|id| *id == "workspace-write+automatic").count(),
+                            usize::from(auto)
+                        );
+                        for id in offered {
+                            let mode = AccessMode::parse(&id).unwrap();
+                            let scope = match mode.writes {
+                                WriteScope::ReadOnly => "read-only",
+                                WriteScope::Workspace => "workspace-write",
+                                WriteScope::Unrestricted => "danger-full-access",
+                            };
+                            let policy = match mode.review {
+                                Review::Untrusted => "untrusted",
+                                Review::OnRequest => "on-request",
+                                Review::Never => "never",
+                            };
+                            assert!(allows(&sandboxes, scope));
+                            assert!(allows(&policies, policy));
+                            assert!(if mode.automatic {
+                                allows(&reviewers, "auto_review") || allows(&reviewers, "guardian_subagent")
+                            } else {
+                                allows(&reviewers, "user")
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_source_belongs_to_an_effective_access_setting_and_never_to_an_explicit_pick() {
+        let read = json!({
+            "config":{"projects":{"/work":{"trust_level":"trusted"}},"sandbox_workspace_write":{"network_access":true}},
+            "origins":{"sandbox_workspace_write.network_access":{"name":{"type":"user"}},
+                "projects./work.trust_level":{"name":{"type":"user"}},"model":{"name":{"type":"project"}}}
+        });
+        let access = Access::read(&read).unwrap();
+        assert_eq!(access.source(), None);
+        let mut here = access.for_cwd("/work");
+        assert_eq!(here.source(), Some(AccessSource::User));
+        assert_eq!(here.selected_source("choose:workspace-write+network"), None);
+        assert_eq!(here.selected_source(CONFIGURED_ACCESS), Some(AccessSource::User));
+        here.limit(&json!({"requirements":{"allowedSandboxModes":["read-only"]}}))
+            .unwrap();
+        assert_eq!(here.source(), None);
+        for (name, expected) in [
+            (json!({"type":"user","profile":"writing"}), AccessSource::Profile),
+            (json!({"type":"project"}), AccessSource::Project),
+            (json!({"type":"system"}), AccessSource::Managed),
+        ] {
+            let result = json!({"config":{"approval_policy":"never","sandbox_mode":"danger-full-access"},
+                "origins":{"approval_policy":{"name":name},"sandbox_mode":{"name":{"type":"user"}}}});
+            let access = Access::read(&result).unwrap();
+            assert_eq!(access.source(), Some(expected));
+            assert_eq!(access.modes()[0], "unrestricted");
+        }
+    }
+
+    #[test]
     fn a_mode_lever_gives_opens_exactly_where_no_requirement_forbids_it() {
         let modes = every_mode();
         let mut access = Access::read(&json!({"config":{}})).unwrap();

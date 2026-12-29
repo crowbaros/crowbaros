@@ -39,8 +39,8 @@ use super::records::*;
 use crate::harness::{ImportedAct, SessionHistory, Switches};
 use crate::sys;
 use crowbar_protocol::lever::{
-    AccessMode, AccessSource, ActState, DelegateAccess, HarnessKind, NotePlace, SubagentState, TaskChild, TaskCopy, TaskHistory,
-    TaskParent, TaskPrerequisite, TaskState, TaskSummary, ThreadState, TurnOrigin, TurnState,
+    AccessMode, AccessSource, ActState, DelegateAccess, HarnessKind, NotePlace, SubagentState, TaskChild, TaskCopy,
+    TaskHistory, TaskParent, TaskPrerequisite, TaskState, TaskSummary, ThreadState, TurnOrigin, TurnState,
 };
 use returns::Arrival;
 use rusqlite::{OptionalExtension, params, params_from_iter, types::Value as SqlValue};
@@ -2854,7 +2854,7 @@ impl Store {
         })
     }
 
-    pub(crate) fn record_access_source(&self, thread: &str, source: AccessSource) -> Result<(), String> {
+    fn record_access_source(&self, thread: &str, source: AccessSource) -> Result<(), String> {
         let value = serde_json::to_string(&source).map_err(|e| e.to_string())?;
         self.conn
             .execute(
@@ -2866,11 +2866,18 @@ impl Store {
     }
 
     fn access_source(&self, thread: &str) -> Result<Option<AccessSource>, String> {
-        let saved = self.conn
-            .query_row("SELECT value FROM meta WHERE key='access_source:'||?1", [thread], |row| row.get::<_, String>(0))
+        let saved = self
+            .conn
+            .query_row(
+                "SELECT value FROM meta WHERE key='access_source:'||?1",
+                [thread],
+                |row| row.get::<_, String>(0),
+            )
             .optional()
             .map_err(|e| format!("could not read the source of thread access: {e}"))?;
-        saved.map(|value| serde_json::from_str(&value).map_err(|e| e.to_string())).transpose()
+        saved
+            .map(|value| serde_json::from_str(&value).map_err(|e| e.to_string()))
+            .transpose()
     }
 
     pub(crate) fn access_config(&self, thread_id: &str) -> Result<Option<(String, String)>, String> {
@@ -2943,7 +2950,7 @@ impl Store {
         &self,
         thread_id: &str,
         turn: Option<u64>,
-        mode: &str,
+        (mode, source): (&str, Option<AccessSource>),
         configured: &str,
         cwd: &str,
         session: Option<&str>,
@@ -2971,6 +2978,9 @@ impl Store {
                     ],
                 )
                 .map_err(|e| e.to_string())?;
+            if let Some(source) = source.filter(|_| confirmed && mode == configured) {
+                self.record_access_source(thread_id, source)?;
+            }
             if let Some(turn) = turn {
                 self.conn
                     .execute(

@@ -4187,7 +4187,7 @@ impl<'a> Recorder<'a> {
                 return Ok(false);
             };
             self.store
-                .set_effective_access(thread_id, None, mode, configured, &cwd, session)?;
+                .set_effective_access(thread_id, None, (mode, None), configured, &cwd, session)?;
             return Ok(meta.mode != mode);
         };
         if let Some(pending) = active.move_commit.as_mut().filter(|pending| !pending.committed) {
@@ -4196,11 +4196,14 @@ impl<'a> Recorder<'a> {
                 .map(|sid| (sid.to_owned(), configured.to_owned()));
             return Ok(false);
         }
-        self.store
-            .set_effective_access(thread_id, Some(active.turn), mode, configured, &active.cwd, session)?;
-        if let Some(source) = source {
-            self.store.record_access_source(thread_id, source)?;
-        }
+        self.store.set_effective_access(
+            thread_id,
+            Some(active.turn),
+            (mode, source),
+            configured,
+            &active.cwd,
+            session,
+        )?;
         let changed = active.mode != mode || source.is_some();
         active.mode = mode.to_string();
         active.access = Some(format!("{configured}/{mode}"));

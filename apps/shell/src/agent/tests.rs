@@ -8427,6 +8427,16 @@ fn the_drawer_uses_only_the_current_instances_access_and_its_own_explicit_pick()
     state.pick_instance_model("personal", "model");
     assert_eq!(state.shown_mode().as_deref(), Some("unrestricted"));
     assert_eq!(state.shown_access_source(), Some("config.toml"));
+    let mut sent = state.clone();
+    sent.begin_sending("Check the work", None);
+    sent.apply(
+        AgentEvent::Sent {
+            thread: "t-1".into(),
+            turn: 1,
+        },
+        true,
+    );
+    assert_eq!(sent.shown_access_source(), Some("config.toml"));
     state.pick_mode("unrestricted");
     assert_eq!(state.shown_access_source(), None);
     state.pick_instance_model("work", "model");
