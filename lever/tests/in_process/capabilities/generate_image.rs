@@ -581,6 +581,50 @@ fn a_subagent_ending_cancels_its_generation_with_the_parent_still_working() {
 }
 
 #[test]
+fn a_phone_is_asked_for_the_main_sessions_image_and_a_subagents_waits_on_the_desktop() {
+    let mut caller = Caller::new("ask-first", "http://127.0.0.1:9");
+    caller.harness.register_subagent("child", Some("main"));
+    caller.harness.push_event(HarnessEvent::SubagentUpdated {
+        thread_id: caller.thread.clone(),
+        harness_subagent_id: "child".into(),
+        title: Some("Worker".into()),
+        state: Some("working".into()),
+        error: None,
+        launch: None,
+    });
+    caller.svc.on_harness_readable(&mut caller.log);
+    caller.call["meta_session"] = json!("child");
+    let asked = caller.generate(json!({"prompt":"circles"}));
+    let (subagents, _) = caller.approval(&asked);
+    caller.call["meta_session"] = json!("main");
+    let asked = caller
+        .svc
+        .handle_request(PEER + 1, false, true, &caller.call, &mut caller.log);
+    let (main, _) = caller.approval(&asked);
+    let status = |caller: &mut Caller| {
+        let status = json!({"op":"remote-status"});
+        let reply = caller
+            .svc
+            .handle_request(19, true, false, &status, &mut caller.log)
+            .reply
+            .unwrap();
+        let prompts = reply["prompts"][&caller.thread].as_array().cloned().unwrap_or_default();
+        let ids: Vec<_> = prompts
+            .iter()
+            .map(|prompt| prompt["request"].as_str().unwrap().to_owned())
+            .collect();
+        (ids, reply["desktop"].clone())
+    };
+    assert_eq!(status(&mut caller), (vec![main.clone()], json!([caller.thread])));
+    caller.answer(&subagents, "no");
+    assert_eq!(status(&mut caller), (vec![main.clone()], Value::Null));
+    let decline = json!({"op":"answer","thread":caller.thread,"request":main,"answer":"no"});
+    let answered = caller.svc.handle_request(19, true, false, &decline, &mut caller.log);
+    assert_eq!(answered.reply.unwrap()["reply"], "ok");
+    assert_eq!(status(&mut caller), (vec![], Value::Null));
+}
+
+#[test]
 fn wrapped_image_acts_keep_their_details_and_output_out_of_the_drawer_and_history() {
     let (_listener, url) = unused_destination();
     let mut caller = Caller::new("full-access", &url);

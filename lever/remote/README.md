@@ -133,6 +133,8 @@ more than the phone can show:
 - keep a note, which the person can edit first
 - visit a child's window, bring it over, or return from it
 - a system action, where the drawer hides private fields
+- anything a subagent asks for except a secret, since the drawer names the
+  subagent and the phone cannot
 
 Lever decides which is which, and keeps a kind it does not know on the
 desktop. Show a desktop wait as **Waiting on desktop**. A question from

@@ -955,7 +955,10 @@ impl Service {
                 turns::RequestTarget::Harness(_)
                 | turns::RequestTarget::Access
                 | turns::RequestTarget::DeferredSecret => Some(AnswerPlace::Phone),
-                turns::RequestTarget::Bridge(peer) => self.answer_place(peer),
+                turns::RequestTarget::Bridge(peer) => self.answer_place(peer).map(|place| {
+                    let unnamed = waiting.record.subagent.is_some() && waiting.record.secret.is_none();
+                    if unnamed { AnswerPlace::Desktop } else { place }
+                }),
             };
             match place {
                 Some(AnswerPlace::Phone) => status
