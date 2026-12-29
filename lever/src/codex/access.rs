@@ -386,6 +386,9 @@ impl Access {
     pub(super) fn id(&self) -> String {
         self.selected.id()
     }
+    pub(super) fn configured_mode(&self) -> AccessMode {
+        self.configured
+    }
     pub(super) fn configured_id(&self) -> String {
         self.configured.id()
     }

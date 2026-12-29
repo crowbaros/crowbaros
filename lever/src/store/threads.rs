@@ -2968,17 +2968,14 @@ impl Store {
         while let Some(row) = rows.next().map_err(|e| e.to_string())? {
             let value = |n: usize| row.get::<_, String>(n).map_err(|e| e.to_string());
             let folder = value(2)?;
-            let Some((before, after)) = baselines.get(&value(1)?).and_then(|m| m.get(&folder)) else {
+            let Some(projection) = baselines.get(&value(1)?).and_then(|m| m.get(&folder)) else {
                 missing = true;
                 continue;
             };
-            if let (Some(mode), Some(baseline), Some(current)) = (
-                AccessMode::parse(&value(3)?),
-                AccessMode::parse(&value(4)?),
-                AccessMode::parse(before),
-            ) && crate::harness::kept_access(mode, baseline, current) == Some(mode)
+            if let (Some(mode), Some(baseline)) = (AccessMode::parse(&value(3)?), AccessMode::parse(&value(4)?))
+                && projection.preserves(mode, baseline)
             {
-                updates.insert(value(0)?, after);
+                updates.insert(value(0)?, &projection.after);
             }
         }
         self.conn

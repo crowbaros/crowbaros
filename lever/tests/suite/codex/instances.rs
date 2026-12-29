@@ -1197,3 +1197,34 @@ fn a_saved_change_preserves_older_threads_and_another_instances_own_profile() {
         "unrestricted"
     );
 }
+
+#[test]
+fn saving_ask_first_preserves_a_thread_started_with_no_file_access_setting() {
+    let dir = TempDir::new();
+    for (name, contents) in [
+        ("config.toml", ""),
+        ("requirements", "null"),
+        ("configured", "{}"),
+        ("access-source", r#"{"type":"user"}"#),
+    ] {
+        std::fs::write(dir.0.join(name), contents).unwrap();
+    }
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let message = |peer: &mut UnixStream, thread: Option<&str>| {
+        let (id, turn) = send(peer, thread, "hello");
+        let events = turn_events(peer, &id, turn);
+        assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+        let mode = resume(peer, &id)["mode"].as_str().unwrap().to_owned();
+        (id, mode)
+    };
+    let (id, initial) = message(&mut peer, None);
+    let settings = call(&mut peer, json!({"op":"instance-access","id":"fixture"}));
+    let saved = call(
+        &mut peer,
+        json!({"op":"instance-access","id":"fixture","change":{"choice":"ask-first","version":settings["version"]}}),
+    );
+    assert_eq!(saved["conflict"], false, "{saved}");
+    assert_eq!(message(&mut peer, None).1, "read-only");
+    assert_eq!(message(&mut peer, Some(&id)).1, initial);
+}

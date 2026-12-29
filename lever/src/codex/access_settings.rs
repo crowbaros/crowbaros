@@ -1,6 +1,6 @@
 use super::access::{Access, access_source, approval, reviewer, sandbox};
 use super::setup::{Probe, configured_home, configured_store};
-use crate::harness::HarnessConfig;
+use crate::harness::{AccessProjection, HarnessConfig};
 use crowbar_protocol::lever::{AccessChange, AccessChoice, AccessSource, InstanceAccess, WriteScope};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -166,8 +166,13 @@ fn read(probe: &mut Probe, path: &Path, store: &str, cwd: &str) -> Result<Curren
     })
 }
 
-fn projected_access(mut config: Value, cwd: &str, edits: &[Value], path: &Path) -> Option<(String, String)> {
-    let before = Access::read(&config).ok()?.for_cwd(cwd).configured_id();
+fn projected_access(mut config: Value, cwd: &str, edits: &[Value], path: &Path) -> Option<AccessProjection> {
+    let before = Access::read(&config).ok()?;
+    let inherited = before
+        .select(crowbar_protocol::lever::CONFIGURED_ACCESS, cwd)
+        .ok()?
+        .configured_mode();
+    let configured = before.for_cwd(cwd).configured_mode();
     for edit in edits {
         let key = edit["keyPath"].as_str()?;
         if let Some(origin) = config["origins"].as_object()?.get(key) {
@@ -188,7 +193,11 @@ fn projected_access(mut config: Value, cwd: &str, edits: &[Value], path: &Path) 
         config["origins"][key] = json!({"name":{"type":"user","file":path}});
     }
     let after = Access::read(&config).ok()?.for_cwd(cwd).configured_id();
-    Some((before, after))
+    Some(AccessProjection {
+        configured,
+        inherited,
+        after,
+    })
 }
 
 pub(crate) fn instance_access(
