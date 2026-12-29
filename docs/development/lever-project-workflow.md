@@ -4,24 +4,31 @@ Issue #2025 has a deterministic cross-client check in the in-process Lever
 suite. Run it from the repository root with the capacity wrapper so builds
 share the machine safely.
 
+On a fresh checkout, prepare the pinned GPUI source before the first Cargo
+command.
+
+```sh
+python3 third_party/gpui/packaging/prepare-gpui.py
+```
+
 ```sh
 python3 base/capacity.py run -- cargo test --locked -p crowbar-lever --test in_process -- \
-  service_in_process::conversations::goals::workflow::g9_cross_client_project_workflow_keeps_requests_goals_and_receipts_distinct_through_restart
+  service_in_process::conversations::goals::workflow::
 ```
 
 The check creates a disposable Git project and an ordinary manuscript project.
-It starts six requests in the first project from the drawer and terminal,
-including overlapping and queued requests, a correction and a scoped Stop. An
-ordinary independent thread starts from the drawer, and a separate request
-starts in the manuscript project from the terminal. The check drives all three
-scripted sessions, answers a real decision on the first thread while the
-independent thread is progressing, rejects an answer addressed to the wrong
-thread, observes a file change, disconnects after receipts, restarts Lever and
-replays accepted, refused and dropped receipts. It verifies the exact prompts,
-stopped and interrupted turns, goal revisions, file-change summary, project
-folders, manuscript receipt and absence of duplicate work. The harness is
-scripted, so this check proves routing, persistence and ownership without
-inference or provider access.
+It starts six requests in the first project from the drawer and terminal. Those
+requests include one independent thread and five overlapping or queued goal
+requests. It corrects one goal, stops another and sends a seventh request from
+the terminal in the manuscript project. The check drives all three scripted
+sessions, answers a real decision on the first thread while the independent
+thread is progressing, rejects an answer addressed to the wrong thread,
+observes a file change after restart, disconnects after receipts, restarts
+Lever and replays accepted, refused and dropped receipts. It verifies exact
+prompts, stopped and interrupted turns, goal revisions, the file-change
+summary, project folders, the manuscript receipt and absence of duplicate
+work. The harness is scripted, so this check proves routing, persistence and
+ownership without inference or provider access.
 
 Lever does not store the text of an unsent drawer draft. The in-process check
 therefore verifies the receipt identity and the returned thread. The desktop
@@ -32,7 +39,6 @@ draft route verifies text, destination and staged material across restart.
 Run these checks one at a time on a fresh build of the same revision.
 
 ```sh
-python3 third_party/gpui/packaging/prepare-gpui.py
 python3 lab/void/desktop_check.py --only project-desktop
 python3 lab/void/desktop_check.py --only project-capacity
 python3 lab/void/desktop_check.py --only assignment-recovery
@@ -50,7 +56,11 @@ covers the default drawer on one display, including keyboard navigation and
 focus retention when incoming work arrives. The project gallery covers the
 project list at narrow and wide layouts, larger text and Dark and Light themes.
 These routes use the local scripted Model or fixed records. They are plumbing
-and presentation checks, not live Model evidence.
+and presentation checks, not live Model evidence. The in-process check owns
+deterministic routing and persistence. The project desktop and draft routes own
+the ordinary-folder workflow, keyboard paths and unsent drawer draft text. The
+project gallery owns layout sizes, text size and themes. It was unavailable in
+this validation environment because its Wayland prerequisites were missing.
 
 `project_gallery.py` needs `sway`, `swaymsg`, `wtype` and `grim` on `PATH` for
 its headless Wayland display. The issue #2025 validation could not run this
@@ -69,3 +79,29 @@ persistence. Live Model behavior, cost and timing remain unknown unless they
 are measured with the same workload on the designated CrowbarOS machine.
 Record live observations separately from scripted results and include the
 input, observed result and any state that could not be reached.
+
+## Scripted validation record
+
+On 2026-12-28, revision `335699e7c7` was tested against base
+`d89d2c4c61`. The in-process workflow command above passed once and then five
+repeated runs. The held assignment-result workflow passed once and then five
+repeated runs. The terminal project suite passed 44 tests. The scripted run
+used the fake harness, a disposable Git project, a separate manuscript folder,
+six first-project requests and a seventh manuscript request. It observed zero
+manual harness switches, two interrupted project turns, one rejected
+misdirected answer and no unverified completions. No live provider answered
+these scripted turns.
+
+The dependency case uses queue order as its deterministic stand-in. An
+independent baseline run was not measured, so differences in manual switches,
+interruptions, misplaced requests or unverified completions remain unknown.
+
+## Live validation record
+
+On 2026-12-28, the fresh desktop routes for project-desktop, assignment-recovery
+and drafts passed with 60, 25 and 27 checks. They used fixed scripted Models,
+so they verified the drawer, terminal, drafts, recovery and presentation
+plumbing. The project-capacity selector was unavailable in the validation
+checkout. The project gallery was unavailable because `sway`, `swaymsg`,
+`wtype` and `grim` were missing. No live Model cost or timing claim was
+measured, and no live-model bug was found or fixed in this run.
