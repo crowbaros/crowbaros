@@ -809,7 +809,7 @@ fn a_search_ended_by_a_model_change_explains_the_loss_of_access() {
 
 #[test]
 fn restoring_a_thread_or_its_project_never_restores_an_unopened_match() {
-    for whole_project in [false, true] {
+    for (whole_project, opened) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut h = History::with_caller_in("Work");
         let target = h.target.clone();
         h.project(json!({"op":"open-project","path":h.dir.0.join("Work")}));
@@ -820,6 +820,10 @@ fn restoring_a_thread_or_its_project_never_restores_an_unopened_match() {
             h.approve_search(json!({"search":"draft"}))["threads"][0]["thread_id"],
             target
         );
+        if opened {
+            assert_eq!(h.read_found(&target)["ok"], true);
+            assert_eq!(h.shown(0)[1]["choice"]["readable"], true);
+        }
         if whole_project {
             let preview = h.person(json!({"op":"preview-project-archive","project":project}));
             let archived = h.person(json!({"op":"archive-project","project":project,"revision":preview["revision"]}));
@@ -832,13 +836,16 @@ fn restoring_a_thread_or_its_project_never_restores_an_unopened_match() {
                 assert_eq!(result["reply"], "archived", "{result}");
             }
         }
+        if opened {
+            assert!(h.shown(0)[1]["choice"].get("readable").is_none());
+        }
         assert_eq!(h.read_found(&target)["text"], CANNOT_READ);
         assert_eq!(
             h.search_again(json!({"search":"draft"}))["threads"][0]["thread_id"],
             target
         );
         assert_eq!(h.read_found(&target)["ok"], true);
-        let read = h.shown(0)[1]["request"].clone();
+        let read = h.shown(0)[1 + usize::from(opened)]["request"].clone();
         assert_eq!(h.answer(&read, "take-back", None).0["reply"], "ok");
         assert_eq!(h.search_again(json!({"search":"draft"}))["threads"], json!([]));
         h.end();

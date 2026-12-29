@@ -71,17 +71,6 @@ impl SearchAccess {
         self.cursors.clear();
     }
 
-    pub(super) fn remember_matches(&mut self, place: &mut impl FnMut(&str) -> Option<ThreadPlace>) {
-        for (target, saved) in &mut self.found {
-            if saved.project.is_none()
-                && let Some(now) = place(target)
-                && saved.still_holds(&now)
-            {
-                *saved = now;
-            }
-        }
-    }
-
     pub(super) fn withdrawn(&self) -> impl Iterator<Item = &str> {
         self.withdrawn.iter().map(String::as_str)
     }
@@ -101,7 +90,12 @@ impl SearchAccess {
         found: Vec<(String, ThreadPlace)>,
         next: Option<(String, String, HistoryCursor)>,
     ) {
-        self.found.extend(found);
+        for (thread, place) in found {
+            if self.found.get(&thread).is_some_and(|old| !old.still_holds(&place)) {
+                self.opened.remove(&thread);
+            }
+            self.found.insert(thread, place);
+        }
         if let Some(next) = next {
             self.cursors.push_front(next);
             self.cursors.truncate(32);
@@ -124,8 +118,13 @@ impl SearchAccess {
         self.opened.insert(thread.to_owned());
     }
 
-    pub(in crate::service) fn revoke(&mut self, thread: &str) {
+    pub(in crate::service) fn forget(&mut self, thread: &str) {
         self.found.remove(thread);
+        self.opened.remove(thread);
+    }
+
+    pub(in crate::service) fn revoke(&mut self, thread: &str) {
+        self.forget(thread);
         self.withdrawn.insert(thread.to_owned());
     }
 }

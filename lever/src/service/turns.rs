@@ -843,10 +843,10 @@ impl TurnTracker {
         )
     }
 
-    pub(super) fn remember_search_matches(&mut self, mut place: impl FnMut(&str) -> Option<ThreadPlace>) {
+    pub(super) fn forget_search_match(&mut self, thread: &str) {
         for active in self.working_turns.values_mut() {
             if let Some(search) = &mut active.search {
-                search.remember_matches(&mut place);
+                search.forget(thread);
             }
         }
     }
@@ -1386,6 +1386,7 @@ impl TurnTracker {
     }
 
     pub(super) fn push_pending_delete(&mut self, pending: PendingDelete) {
+        self.forget_search_match(&pending.thread);
         self.pending_deletes.push(pending);
     }
 
@@ -1432,6 +1433,7 @@ impl TurnTracker {
     /// Has a thread's old session let go once it is idle. `retired_turn` is
     /// the last turn that ran on it.
     pub(super) fn mark_session_reset(&mut self, thread_id: String, retired_turn: Option<u64>) -> Option<Option<u64>> {
+        self.forget_search_match(&thread_id);
         self.pending_session_resets.insert(thread_id, retired_turn)
     }
 
@@ -1710,6 +1712,7 @@ impl TurnTracker {
 
     pub(super) fn remember_side(&mut self, child: &str, parent: Option<&str>) {
         if let Some(parent) = parent {
+            self.forget_search_match(child);
             self.side_parents.insert(child.into(), parent.into());
         } else {
             self.side_parents.remove(child);
@@ -1729,6 +1732,7 @@ impl TurnTracker {
     }
 
     pub(super) fn remember_delegate(&mut self, delegate: AttachedDelegate) {
+        self.forget_search_match(&delegate.child);
         self.task_parents
             .insert(delegate.child, (delegate.parent, delegate.given_in));
     }

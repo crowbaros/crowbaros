@@ -269,17 +269,23 @@ impl Recorder<'_> {
     pub(in crate::service) fn take_back(&mut self, thread: &str, request: &str) -> Vec<Broadcast> {
         let target = self.turns.working_turn_mut(thread).and_then(|active| {
             let read = active.reads.iter().find(|read| read.request == request)?;
+            if let Some(search) = &mut active.search {
+                search.revoke(&read.target);
+            }
             Some(read.target.clone())
         });
-        target.map_or_else(Vec::new, |target| self.end_reads(thread, &target))
+        target.map_or_else(Vec::new, |target| {
+            self.end_matching_reads(thread, |read| read.target == target)
+        })
     }
 
     pub(in crate::service) fn end_reads(&mut self, thread: &str, target: &str) -> Vec<Broadcast> {
-        let Some(active) = self.turns.working_turn_mut(thread) else {
-            return Vec::new();
-        };
-        if let Some(search) = &mut active.search {
-            search.revoke(target);
+        if let Some(search) = self
+            .turns
+            .working_turn_mut(thread)
+            .and_then(|turn| turn.search.as_mut())
+        {
+            search.forget(target);
         }
         self.end_matching_reads(thread, |read| read.target == target)
     }

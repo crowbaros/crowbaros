@@ -2627,12 +2627,7 @@ impl<'a> Recorder<'a> {
         &mut self,
         paths: std::collections::BTreeMap<String, Option<Vec<Folder>>>,
     ) -> Result<bool, ProjectError> {
-        let changed = self.store.match_projects(paths)?;
-        if changed {
-            self.turns
-                .remember_search_matches(|id| Some(self.store.thread_place(id).ok()??.2));
-        }
-        Ok(changed)
+        self.store.match_projects(paths)
     }
 
     pub(super) fn choose_project(
@@ -3713,6 +3708,7 @@ impl<'a> Recorder<'a> {
     /// thread between its turns.
     pub(super) fn thread_deleted(&mut self, thread_id: &str) -> Result<Vec<Broadcast>, String> {
         let assignments = self.store.delete_thread(thread_id, unix_now())?;
+        self.turns.forget_search_match(thread_id);
         self.turns.secrets_mut().clear(Some(thread_id));
         self.journal.forget_returns(Some(thread_id), None);
         self.turns.remember_parent(thread_id, None);
