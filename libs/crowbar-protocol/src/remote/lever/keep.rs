@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Event, Reply, Snapshot, Thread};
+use super::{Event, Reply, Row, Snapshot, SubagentItem, Thread, Turn, Work};
 use crate::remote::{Feature, Features};
 
 impl Thread {
@@ -11,19 +11,54 @@ impl Thread {
     }
 }
 
+impl Turn {
+    fn keep(&mut self, features: Features) {
+        for row in &mut self.rows {
+            match row {
+                Row::Work { work, .. } => work.keep(features),
+                Row::Subagent { items, .. } => items.iter_mut().for_each(|item| match item {
+                    SubagentItem::Work { work } => work.keep(features),
+                    SubagentItem::Message { .. } => {}
+                }),
+                Row::Steer { .. } | Row::Thought { .. } => {}
+            }
+        }
+    }
+}
+
+impl Work {
+    fn keep(&mut self, features: Features) {
+        if !features.contains(Feature::Commands) {
+            self.background = false;
+        }
+    }
+}
+
 impl Reply {
     /// Leave out what a session with these features cannot read.
     pub fn keep(&mut self, features: Features) {
-        if let Self::Threads { threads, .. } = self {
-            threads.iter_mut().for_each(|thread| thread.keep(features));
+        match self {
+            Self::Threads { threads, .. } => threads.iter_mut().for_each(|thread| thread.keep(features)),
+            Self::Turns { turns, .. } => turns.iter_mut().for_each(|turn| turn.keep(features)),
+            _ => {}
         }
     }
 }
 
 impl Event {
     pub(in crate::remote) fn keep(&mut self, features: Features) {
-        if let Self::Threads { threads, .. } = self {
-            threads.iter_mut().for_each(|thread| thread.keep(features));
+        match self {
+            Self::Threads { threads, .. } => threads.iter_mut().for_each(|thread| thread.keep(features)),
+            Self::Turn { turn } => turn.keep(features),
+            Self::CommandsChanged { .. } if !features.contains(Feature::Commands) => *self = Self::unreadable(),
+            _ => {}
+        }
+    }
+
+    fn unreadable() -> Self {
+        Self::Threads {
+            threads: Vec::new(),
+            removed: Vec::new(),
         }
     }
 }
@@ -31,6 +66,7 @@ impl Event {
 impl Snapshot {
     pub(in crate::remote) fn keep(&mut self, features: Features) {
         self.threads.iter_mut().for_each(|thread| thread.keep(features));
+        self.turns.iter_mut().for_each(|turn| turn.keep(features));
     }
 }
 

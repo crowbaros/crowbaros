@@ -7,10 +7,16 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 const V1: &str = include_str!("../../../../fixtures/remote/v1/lever.json");
-const FEATURES: [(Feature, &str); Feature::ALL.len()] = [(
-    Feature::Details,
-    include_str!("../../../../fixtures/remote/v1/details.json"),
-)];
+const FEATURES: [(Feature, &str); Feature::ALL.len()] = [
+    (
+        Feature::Details,
+        include_str!("../../../../fixtures/remote/v1/details.json"),
+    ),
+    (
+        Feature::Commands,
+        include_str!("../../../../fixtures/remote/v1/commands.json"),
+    ),
+];
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -55,7 +61,14 @@ fn event(event: Event, features: Features) -> Event {
 fn each_feature_adds_to_v1_only_for_a_session_that_reads_it() {
     let golden: Examples = serde_json::from_str(V1).unwrap();
     let replies = shape(&golden.replies);
-    let events = shape(&golden.events);
+    let turns = golden.replies.iter().filter_map(|reply| match reply {
+        Reply::Turns { turns, .. } => Some(turns),
+        _ => None,
+    });
+    let turns = turns.flatten().map(|turn| Event::Turn {
+        turn: Box::new(turn.clone()),
+    });
+    let events = shape(golden.events.iter().cloned().chain(turns).collect::<Vec<_>>());
     let v1 = |reply: &Reply| {
         golden
             .replies

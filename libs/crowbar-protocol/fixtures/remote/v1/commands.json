@@ -1,0 +1,41 @@
+{
+  "requests": {
+    "lever:read": [
+      {"type":"commands","thread":"t1","instance":null},
+      {"type":"commands","thread":null,"instance":"h1"}
+    ],
+    "lever:operate": [
+      {"type":"unqueue","thread":"t1","queued":"q1"},
+      {"type":"stop_command","thread":"t1","work":"w1"},
+      {"type":"withdraw_task","thread":"t1","task":"k1"},
+      {"type":"stop_group","thread":"t1","group":"g1"}
+    ]
+  },
+  "replies": [
+    {"type":"commands","cursor":{"epoch":"1123456789abcdef0123456789abcdef","sequence":"7"},"commands":[
+      {"kind":"slash","name":"review","description":"Review the changes","hint":"branch"},
+      {"kind":"skill","name":"release-notes","description":"Write release notes","hint":null},
+      {"kind":"compact","name":"compact","description":"","hint":null},
+      {"kind":"planning","name":"plan","description":"Planning off","hint":"on | off"},
+      {"kind":"speed","name":"fast","description":"Standard speed","hint":"on | off"},
+      {"kind":"context","name":"context","description":"150 of 500 tokens used","hint":null},
+      {"kind":"limits","name":"limits","description":"80% of the week left","hint":null}
+    ],"known":true,"more":false},
+    {"type":"commands","cursor":{"epoch":"1123456789abcdef0123456789abcdef","sequence":"7"},"commands":[],"known":false,"more":false},
+    {"type":"turns","cursor":{"epoch":"1123456789abcdef0123456789abcdef","sequence":"7"},"turns":[
+      {"thread":"t1","turn":"1","state":"running","message":"Start the server","answer":"","rows":[
+        {"type":"work","at":0,"work":{"id":"w1","title":"Server","state":"running","preview":"Listening","background":true}},
+        {"type":"subagent","at":0,"id":"s1","title":"Watch","state":"running",
+         "items":[{"type":"work","work":{"id":"w2","title":"Watcher","state":"running","preview":"","background":true}}]}
+      ],"error":null,"queued":[],"cut":[],"images":[],"changes":null}
+    ],"more":false}
+  ],
+  "events": [
+    {"type":"turn","turn":{"thread":"t1","turn":"1","state":"running","message":"Start the server","answer":"","rows":[
+      {"type":"work","at":0,"work":{"id":"w1","title":"Server","state":"running","preview":"Listening","background":true}},
+      {"type":"subagent","at":0,"id":"s1","title":"Watch","state":"running",
+       "items":[{"type":"work","work":{"id":"w2","title":"Watcher","state":"running","preview":"","background":true}}]}
+    ],"error":null,"queued":[],"cut":[],"images":[],"changes":null}},
+    {"type":"commands_changed","thread":"t1"}
+  ]
+}

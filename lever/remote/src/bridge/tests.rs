@@ -7,11 +7,11 @@ use serde_json::{Value, json};
 use std::os::unix::net::UnixListener;
 use wire::Request;
 
-fn request(peer: &mut UnixStream) -> ClientRequest {
+pub(super) fn request(peer: &mut UnixStream) -> ClientRequest {
     read_frame(peer, LARGE_MAX_FRAME).unwrap()
 }
 
-fn send(peer: &mut UnixStream, value: Value) {
+pub(super) fn send(peer: &mut UnixStream, value: Value) {
     write_frame(peer, &value).unwrap();
 }
 
@@ -25,7 +25,7 @@ fn resumed(id: &str, answer: &str) -> Value {
     ]})
 }
 
-fn scripted(lever: impl FnOnce(&mut UnixStream) + Send, client: impl FnOnce(&mut Session<'_>)) {
+pub(super) fn scripted(lever: impl FnOnce(&mut UnixStream) + Send, client: impl FnOnce(&mut Session<'_>)) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("person");
     let listener = UnixListener::bind(&path).unwrap();

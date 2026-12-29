@@ -28,6 +28,7 @@ fn turn() -> Value {
 pub(crate) struct Person {
     writer: Arc<Mutex<UnixStream>>,
     actions: mpsc::Receiver<Value>,
+    turn: Arc<Mutex<Value>>,
 }
 
 impl Person {
@@ -36,6 +37,8 @@ impl Person {
         let writer = Arc::new(Mutex::new(reader.try_clone().unwrap()));
         let (tx, actions) = mpsc::channel();
         let output = Arc::clone(&writer);
+        let turn = Arc::new(Mutex::new(turn()));
+        let current = Arc::clone(&turn);
         thread::spawn(move || {
             while let Ok(request) = read_frame::<Value>(&mut reader, DEFAULT_MAX_FRAME) {
                 let op = request["op"].as_str().unwrap();
@@ -56,8 +59,10 @@ impl Person {
                         "t":[{"request":"allow","answers":[{"answer":"once"}]},
                              {"request":"private","secret":{"reason":"Sign in","fields":[{"name":"code","label":"Code"}],"ttl_seconds":300,"expires_at":2000000000}}]
                     }}),
-                    "resume" => json!({"reply":"resumed","thread":"t","working":true,"turns":[turn()]}),
-                    "read-turns" => json!({"reply":"turns","thread":"t","turns":[turn()]}),
+                    "resume" => {
+                        json!({"reply":"resumed","thread":"t","working":true,"turns":[*current.lock().unwrap()]})
+                    }
+                    "read-turns" => json!({"reply":"turns","thread":"t","turns":[*current.lock().unwrap()]}),
                     "read-text" => {
                         assert_eq!(request["text"], "act");
                         assert_eq!(request["act"], "a");
@@ -69,6 +74,9 @@ impl Person {
                         assert_eq!(request["id"], "img-a");
                         json!({"reply":"attachment","id":"img-a","mime_type":"image/png","width":1,"height":1,"data_base64":PNG})
                     }
+                    "commands" => json!({"reply":"commands","thread":request["thread"],"instance":"h","commands":[
+                        {"name":"review","description":"Review the changes"},{"kind":"skill","name":"notes"},{"name":"stop"}
+                    ]}),
                     _ => {
                         tx.send(request.clone()).unwrap();
                         match op {
@@ -98,7 +106,11 @@ impl Person {
                 }
             }
         });
-        Self { writer, actions }
+        Self { writer, actions, turn }
+    }
+
+    pub(super) fn set_turn(&self, turn: Value) {
+        *self.turn.lock().unwrap() = turn;
     }
 
     pub(super) fn event(&self, event: Value) {

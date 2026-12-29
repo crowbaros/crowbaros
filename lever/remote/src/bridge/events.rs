@@ -79,6 +79,7 @@ impl Session<'_> {
             self.threads.remove(id);
             self.refresh.remove(id);
             self.deferred.remove(id);
+            self.offered.forget(id);
         }
         let mut threads = Vec::new();
         for summary in summaries {
@@ -291,6 +292,15 @@ impl Session<'_> {
                     turn: TurnId(turn),
                     summary: project::changes(changes),
                 })?;
+            }
+            Event::Commands {
+                thread: Some(thread),
+                commands,
+                ..
+            } => {
+                if self.threads.contains_key(&thread) && self.offered.changed(&thread, &commands) {
+                    self.publish(Update::CommandsChanged { thread })?;
+                }
             }
             Event::Request { .. } | Event::ShareRequest { .. } => self.next_status = Instant::now(),
             Event::ActOutput { thread, .. } | Event::Thought { thread, .. } | Event::SubagentText { thread, .. } => {
