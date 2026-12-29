@@ -313,6 +313,9 @@ connection and job or command. One more control, `--case offline`, leaves
 no route for a new connection either. Both programs should keep their
 original connection until its route returns.
 
+See the [first measurements](../../docs/development/lever-network-changes-2026-12-29.md)
+and the [follow-up for split routes, multiple peers and child assignments](../../docs/development/lever-idle-connections-2026-12-29.md).
+
 ### Review a drawer change
 
 ```sh
