@@ -1,6 +1,6 @@
 //! Keeps pictures written as base64 out of stored diffs without losing a line.
 
-use super::{MIN_BASE64_IMAGE_RUN, base64_scan_step, find_next_image_magic, has_any_image_magic};
+use super::{IMAGE_BASE64_MAGICS, MIN_BASE64_IMAGE_RUN, base64_scan_step, find_next_image_magic, has_any_image_magic};
 use std::borrow::Cow;
 
 #[cfg(test)]
@@ -53,96 +53,127 @@ fn picture_run(content: &str, start: usize) -> (usize, usize) {
     (end, count)
 }
 
-fn wrapped_length(content: &str) -> Option<usize> {
-    let body = content.trim_end_matches('=');
-    if content.len() - body.len() > 2
-        || body.contains('=')
-        || !body.contains(|c: char| c.is_ascii_alphanumeric() || c == '/')
-        || find_next_image_magic(body).is_some_and(|(at, ..)| at == 0)
-    {
-        return None;
-    }
-    let (mut at, mut count) = (0, content.len() - body.len());
-    while at < body.len() {
-        let (step, added) = base64_scan_step(body.as_bytes(), at)?;
-        at += step;
-        count += added;
-    }
-    Some(count)
-}
-
-fn continued(first: &Line<'_>, count: usize, following: &[Line<'_>]) -> (usize, usize) {
-    let (mut taken, mut total, mut width) = (0, count, count.max(MIN_WRAPPED_LINE));
-    let mut previous = first;
-    for line in following {
-        if previous.content.ends_with('=') || line.marker != first.marker {
-            break;
-        }
-        let Some(length) = wrapped_length(line.content).filter(|length| *length >= width) else {
+/// How far base64 reaches from the start of a line, and its characters. It
+/// ends after `=` padding.
+fn opening_run(content: &str) -> (usize, usize) {
+    let bytes = content.as_bytes();
+    let (mut end, mut count) = (0, 0);
+    while end < bytes.len() && !(bytes[end] != b'=' && end > 0 && bytes[end - 1] == b'=') {
+        let Some((step, added)) = base64_scan_step(bytes, end) else {
             break;
         };
-        width = length;
-        total += length;
-        taken += 1;
-        previous = line;
+        end += step;
+        count += added;
     }
-    (taken, total)
+    if content[..end].contains(|c: char| c.is_ascii_alphanumeric() || c == '/')
+        && !IMAGE_BASE64_MAGICS.iter().any(|(magic, ..)| content.starts_with(magic))
+    {
+        (end, count)
+    } else {
+        (0, 0)
+    }
+}
+
+struct Wrapped {
+    /// The lines that go on with the picture, and how much of each is its own.
+    lines: Vec<(usize, usize)>,
+    total: usize,
+    /// Base64 characters that open the line after those.
+    tail: usize,
+}
+
+/// Follows a picture from the line before `next` through one version of the
+/// file, the one without the lines marked `other`.
+fn follow(lines: &[Line<'_>], next: usize, count: usize, other: &str) -> Wrapped {
+    let mut wrapped = Wrapped {
+        lines: Vec::new(),
+        total: count,
+        tail: 0,
+    };
+    let mut width = count.max(MIN_WRAPPED_LINE);
+    for (at, line) in lines.iter().enumerate().skip(next) {
+        if line.marker == other || line.marker.is_empty() && line.content.starts_with('\\') {
+            continue;
+        }
+        if line.marker.is_empty() {
+            break;
+        }
+        let (end, length) = opening_run(line.content);
+        let rest = &line.content[end..];
+        let closed = rest.starts_with(['"', '\'', '`', ')', '<']) || rest.starts_with("\\\"");
+        if length < width || !(rest.is_empty() || closed) {
+            wrapped.tail = length;
+            break;
+        }
+        wrapped.lines.push((at, end));
+        wrapped.total += length;
+        width = length;
+        if closed || line.content.ends_with('=') {
+            break;
+        }
+    }
+    wrapped
 }
 
 /// Replaces each picture that a unified diff holds as base64 with a short
-/// placeholder. Every line stays, with its marker and its line ending.
+/// placeholder. Every line stays, with its marker and its line ending, and the
+/// diff never gets longer.
 ///
 /// The lines that go on with a wrapped picture each become the placeholder.
-/// Such a line follows directly, has the same marker, is base64 throughout and
-/// is at least as long as the picture's lines before it. A shorter last line
-/// stays as written, because it looks the same as an ordinary short line.
+/// Such a line comes next in the old or the new version of the file, is base64
+/// up to its end or a closing quote, bracket or tag, and is at least as long as
+/// the picture's lines before it. A shorter last line stays as written, because
+/// it looks the same as an ordinary short line.
 pub(crate) fn strip_base64_images_from_patch(patch: &str) -> Cow<'_, str> {
     if !has_any_image_magic(patch) {
         return Cow::Borrowed(patch);
     }
     let lines = lines(patch);
+    let mut goes_on = vec![None; lines.len()];
     let mut out = String::with_capacity(patch.len());
     let mut replaced = false;
-    let mut next = 0;
-    while let Some(line) = lines.get(next) {
-        next += 1;
+    for (at, line) in lines.iter().enumerate() {
         out.push_str(line.marker);
         let content = line.content;
         let mut cursor = 0;
-        let mut continuation = None;
+        if let Some((end, placeholder)) = goes_on[at] {
+            out.push_str(placeholder);
+            cursor = end;
+        }
         while let Some((rel, magic, prefix, placeholder)) = find_next_image_magic(&content[cursor..]) {
             let start = cursor + rel;
             let (end, count) = picture_run(content, start);
-            let (taken, total) = if end == content.len() {
-                continued(line, count, &lines[next..])
+            let before = &content[cursor..start];
+            let named = before.to_ascii_lowercase().ends_with(prefix);
+            let mut picture = count >= MIN_BASE64_IMAGE_RUN;
+            if end == content.len() && !content.ends_with('=') && !line.marker.is_empty() {
+                for other in ["-", "+"].into_iter().filter(|other| *other != line.marker) {
+                    let wrapped = follow(&lines, at + 1, count, other);
+                    let plain = named || count >= MIN_WRAPPED_LINE;
+                    let whole = wrapped.total + if plain { wrapped.tail } else { 0 };
+                    if picture || whole >= MIN_BASE64_IMAGE_RUN && (plain || wrapped.lines.len() > 1) {
+                        picture = true;
+                        for (at, end) in wrapped.lines {
+                            goes_on[at] = Some((end, placeholder));
+                            replaced = true;
+                        }
+                    }
+                }
+            }
+            let from = start - if named { prefix.len() } else { 0 };
+            if picture && end - from >= placeholder.len() {
+                out.push_str(&content[cursor..from]);
+                out.push_str(placeholder);
+                replaced = true;
+                cursor = end;
             } else {
-                (0, count)
-            };
-            if total < MIN_BASE64_IMAGE_RUN {
                 let past = start + magic.len();
                 out.push_str(&content[cursor..past]);
                 cursor = past;
-                continue;
             }
-            let before = &content[cursor..start];
-            let named = before.to_ascii_lowercase().ends_with(prefix);
-            let address = if named { prefix.len() } else { 0 };
-            out.push_str(&before[..before.len() - address]);
-            out.push_str(placeholder);
-            replaced = true;
-            cursor = end;
-            continuation = Some((taken, placeholder));
         }
         out.push_str(&content[cursor..]);
         out.push_str(line.ending);
-        if let Some((taken, placeholder)) = continuation {
-            for line in &lines[next..next + taken] {
-                out.push_str(line.marker);
-                out.push_str(placeholder);
-                out.push_str(line.ending);
-            }
-            next += taken;
-        }
     }
     if replaced {
         Cow::Owned(out)

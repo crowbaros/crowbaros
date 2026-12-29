@@ -102,9 +102,15 @@ fn wrapped() -> impl Strategy<Value = Vec<Written>> {
                 let last = lines.last_mut().unwrap();
                 last.replace_range(last.len() - 2.., "==");
             }
+            let opening = format!("{prefix}{magic}{first}");
+            let kept = if opening.len() < placeholder.len() {
+                &opening
+            } else {
+                placeholder
+            };
             let mut written = vec![Written {
-                before: format!("{lead}{prefix}{magic}{first}"),
-                after: format!("{lead}{placeholder}"),
+                after: format!("{lead}{kept}"),
+                before: format!("{lead}{opening}"),
             }];
             written.extend(lines.into_iter().map(|before| Written {
                 before,
@@ -176,6 +182,7 @@ proptest! {
         let before = parts.concat();
         let after = strip_base64_images_from_patch(&before);
         prop_assert_eq!(endings(&before), endings(&after));
+        prop_assert!(after.len() <= before.len());
         for (old, new) in before.split(['\r', '\n']).zip(after.split(['\r', '\n'])) {
             prop_assert_eq!(marker(old), marker(new));
             let content = &new[marker(new).map_or(0, char::len_utf8)..];
@@ -199,15 +206,20 @@ fn a_picture_goes_on_only_in_lines_that_plainly_belong_to_it() {
         (format!("+{}", "/".repeat(76)), true),
         (format!("+{}", "B".repeat(75)), false),
         (format!("-{full}"), false),
-        (format!(" {full}"), false),
+        (format!(" {full}"), true),
         (format!("+ {full}"), false),
         (format!("+{full};"), false),
+        (format!("+{full}(1)"), false),
         (format!("+{}", "-".repeat(76)), false),
         (format!("+KEY={full}"), false),
         (format!("+\n+{full}"), false),
         (format!("@@ -9 +9 @@\n+{full}"), false),
     ] {
-        let kept = if goes_on { format!("+{PNG}") } else { next.clone() };
+        let kept = if goes_on {
+            format!("{}{PNG}", &next[..1])
+        } else {
+            next.clone()
+        };
         assert_eq!(
             strip_base64_images_from_patch(&format!("{first}\n{next}\n+foo\n")),
             format!("+{PNG}\n{kept}\n+foo\n")
@@ -216,5 +228,50 @@ fn a_picture_goes_on_only_in_lines_that_plainly_belong_to_it() {
             strip_base64_images_from_patch(&format!("{first}==\n{next}")),
             format!("+{PNG}\n{next}")
         );
+    }
+}
+
+#[test]
+fn both_versions_of_an_edited_picture_are_replaced() {
+    let row = |letter: &str| letter.repeat(64);
+    let (first, tail) = (format!("iVBORw0KGgo{}", "A".repeat(53)), "Q".repeat(9));
+    let before = format!(
+        "@@ -1,7 +1,7 @@\n {first}\n {}\n-{}\n-{}\n-{tail}\n\\ No newline at end of file\n+{}\n+{}\n {}\n+{tail}\n foo\n",
+        row("B"),
+        row("C"),
+        row("D"),
+        row("E"),
+        row("F"),
+        row("G"),
+    );
+    let after = format!(
+        "@@ -1,7 +1,7 @@\n {PNG}\n {PNG}\n-{PNG}\n-{PNG}\n-{tail}\n\\ No newline at end of file\n+{PNG}\n+{PNG}\n {PNG}\n+{tail}\n foo\n"
+    );
+    assert_eq!(strip_base64_images_from_patch(&before), after);
+}
+
+#[test]
+fn a_small_picture_wrapped_inside_markup_is_replaced_and_the_markup_stays() {
+    let picture = format!("iVBORw0KGgo{}==", "A".repeat(79));
+    let tag = "+<img src=\"";
+    for (at, last) in [(32, PNG.to_owned()), (47, picture[47..].to_owned())] {
+        let (first, rest) = picture.split_at(at);
+        assert_eq!(
+            strip_base64_images_from_patch(&format!("{tag}data:image/png;base64,{first}\n+{rest}\">\n+foo\n")),
+            format!("{tag}{PNG}\n+{last}\">\n+foo\n")
+        );
+    }
+}
+
+#[test]
+fn a_mention_of_how_a_picture_starts_leaves_the_next_line() {
+    for start in ["/9j/", "magic: /9j/", "iVBORw0KGgo"] {
+        for next in [
+            "ba7816bf".repeat(8),
+            "libs/crowbar/protocol/fixtures/remote/v1/threads/list".into(),
+        ] {
+            let patch = format!("+{start}\n+{next}\n+foo\n");
+            assert_eq!(strip_base64_images_from_patch(&patch), patch);
+        }
     }
 }

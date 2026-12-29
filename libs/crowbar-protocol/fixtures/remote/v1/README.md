@@ -285,8 +285,8 @@ do not match. A path never opens a file.
 - `[PNG image omitted]` or `[JPEG image omitted]` in `text` stands for a
   picture that the file holds as base64, and for any base64 characters
   directly after it on the line when it has no `=` padding. A picture wrapped
-  over several lines has it on each of them, except that a shorter last line
-  stays as written. Every line of the diff keeps its marker and its line
+  over several lines has it on each of them, except that a very short first
+  line and a shorter last line stay as written. Every line of the diff keeps its marker and its line
   ending. `truncated` does not count a picture, and `incomplete` in the
   summary is true.
 - `binary` means that a side is not text.

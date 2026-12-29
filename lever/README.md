@@ -10109,10 +10109,11 @@ of a picture that a file holds as base64, and sets `incomplete`. Every line of
 the diff stays, and so does the text before and after the picture. Base64
 characters directly after a picture that has no `=` padding count as part of it.
 A picture wrapped over several lines gets the placeholder on each of them. Lever
-takes a line as more of the picture only when it follows directly, has the same
-`+`, `-` or space in front, is base64 throughout and is at least as long as the
-picture's lines before it. A shorter last line therefore stays as written,
-because it looks the same as an ordinary short line.
+takes a line as more of the picture only when it comes next in the old or the
+new version of the file, is base64 up to its end or a closing quote, bracket or
+tag, and is at least as long as the picture's lines before it. A shorter last
+line therefore stays as written, because it looks the same as an ordinary short
+line. A first line shorter than the placeholder stays too.
 
 #### `preview-recovery-point` and `restore-recovery-point`
 
