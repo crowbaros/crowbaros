@@ -4939,6 +4939,10 @@ CI is [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). Its jobs are
 on `main` alone, `Base boots`. `CI passed` passes when the jobs a change needs
 do. In `Rust`, `Lint` lints every crate and saves the build cache, `Crates` tests
 every crate but Lever, and Lever's tests are shared between runners of their own.
+`Crates` also checks the sandbox that CI tests downloaded harnesses in. That
+check needs no Rust, so on a pull request that selects no crate but Lever and
+`xtask`, whose tests run in `Guardrails`, `Crates` runs it without installing
+Rust or restoring the build cache.
 `Interface` starts only the legs a change needs:
 
 | Leg | What it runs |
