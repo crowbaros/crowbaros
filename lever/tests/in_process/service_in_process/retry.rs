@@ -26,7 +26,14 @@ impl Rig {
             .unwrap();
         assert_eq!(sent["reply"], "sent", "{sent}");
         let thread = sent["thread"].as_str().unwrap().to_owned();
-        drive_init_and_session(&mut svc, &handle, &mut log, &thread, "s-1", "full-access");
+        drive_init_and_session(
+            &mut svc,
+            &handle,
+            &mut log,
+            &thread,
+            "s-1",
+            message["mode"].as_str().unwrap(),
+        );
         handle.take_calls();
         Self {
             svc,
@@ -1074,7 +1081,10 @@ pub(super) fn reset_passed(dir: &TempDir) -> rusqlite::Connection {
     );
     assert_eq!(
         db.execute(
-            "UPDATE turns SET failure=json_set(failure,'$.resets_at',?1) WHERE turn_number=1",
+            "UPDATE turns SET failure=json_set(failure,'$.resets_at',?1)
+             WHERE (thread_id,turn_number) IN (
+               SELECT thread_id,json_extract(spec,'$.retry.retry.turn') FROM waits WHERE retry_after_stop IS NOT NULL
+             )",
             [due]
         )
         .unwrap(),
@@ -1200,6 +1210,76 @@ fn a_person_can_choose_the_reset_again_after_canceling_a_stopped_retry() {
     assert_eq!(rig.ask(PERSON, &waits)["waits"][0]["held"], "stop");
     assert_eq!(rig.handle.spawns(), 0);
     assert_eq!(rig.turns().len(), 1);
+}
+
+#[test]
+fn usage_limit_rescheduled_after_idle_stop_allows_approval_without_granting_person_started_tools() {
+    let dir = TempDir::new();
+    let mut rig = Rig::sending(&dir, json!({"op":"send","text":"Check the index","mode":"ask-first"}));
+    let thread = rig.thread.clone();
+    let at = unix_now() + 3600;
+    rig.fail(1, account_limit(Some(at)));
+    rig.handle.mark_exited(&thread);
+    rig.svc.on_wake(&mut rig.log);
+    let request = at_reset(&thread, 1, at);
+    assert_eq!(rig.ask(PERSON, &request)["reply"], "ok");
+    assert!(
+        !rig.svc
+            .harness_poll_fds()
+            .iter()
+            .any(|fd| fd.key.thread_id() == Some(&thread))
+    );
+    assert_eq!(rig.ask(PERSON, &json!({"op":"stop","thread":thread}))["reply"], "ok");
+    let wait = rig.ask(PERSON, &json!({"op":"waits","thread":thread}))["waits"][0].clone();
+    assert_eq!(wait["held"], "stop", "{wait}");
+    assert_eq!(
+        rig.ask(PERSON, &json!({"op":"end-wait","wait":wait["wait"]}))["reply"],
+        "ok"
+    );
+    assert_eq!(rig.ask(PERSON, &request)["reply"], "ok");
+    let db = reset_passed(&dir);
+    rig.wake();
+    drive_init_and_session(&mut rig.svc, &rig.handle, &mut rig.log, &thread, "s-1", "ask-first");
+    assert_eq!(rig.prompts(), [(2, "Check the index".to_owned())]);
+    let (auth, session) = mcp_credentials(&rig.handle, &thread);
+    let call = json!({"op":"mcp-call","auth":auth,"session":session,
+        "tool":"request_thread","arguments":{"reason":"Check an earlier draft"}});
+    let refused = rig.svc.handle_request(3, false, true, &call, &mut rig.log);
+    assert!(refused.reply.is_some_and(|reply| {
+        reply["text"]
+            .as_str()
+            .is_some_and(|reason| reason.starts_with("Only the main session of a turn the person started"))
+    }));
+    let events = rig.events([HarnessEvent::PermissionRequested {
+        thread_id: thread.clone(),
+        harness_subagent_id: None,
+        subagent_title: None,
+        handle: 13,
+        harness_call_id: "update".into(),
+        kind: Some("command".into()),
+        title: "Update the index".into(),
+        detail: None,
+        path: None,
+        answers: vec![("once".into(), "Allow once".into())],
+        questions: Vec::new(),
+    }]);
+    let asked = events
+        .iter()
+        .find(|event| event["event"] == "request")
+        .unwrap_or_else(|| panic!("{events:?} {:?}", rig.handle.calls()));
+    assert_eq!(asked["state"], "waiting", "{asked}");
+    let answer = json!({"op":"answer","thread":thread,"request":asked["request"],"answer":"once"});
+    assert_eq!(rig.ask(PERSON, &answer)["reply"], "ok");
+    assert!(rig.handle.calls().iter().any(|call| matches!(call,
+        RecordedCall::AnswerPermission { handle: 13, answer: Some(choice) } if choice == "once"
+    )));
+    assert!(
+        db.query_row("SELECT waits_stopped FROM threads WHERE id=?1", [&thread], |row| row
+            .get::<_, bool>(
+            0
+        ))
+        .unwrap()
+    );
 }
 
 #[test]

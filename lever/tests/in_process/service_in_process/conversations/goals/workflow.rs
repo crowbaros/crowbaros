@@ -667,6 +667,139 @@ fn g9_restart_holds_an_assignment_result_until_the_parent_reconnects_and_recover
     restarted.shutdown(&mut parent_log).unwrap();
 }
 
+fn reopen_for_goal_retry(mut book: Book) -> Book {
+    drop(book.svc);
+    let (svc, harness, log, _) = build_with_config(
+        &book.state,
+        full_capabilities(),
+        None,
+        HarnessConfig {
+            kind: HarnessKind::ClaudeCode,
+            ..fake_config()
+        },
+    );
+    book.svc = svc;
+    book.harness = harness;
+    book.log = log;
+    book
+}
+
+fn check_goal_retry(prompted: bool, stopped: bool) {
+    use crate::service_in_process::retry::{account_limit, at_reset, reset_passed};
+    let mut book = reopen_for_goal_retry(Book::open());
+    let thread = book.idle();
+    let [goal, _] = book.two_goals(&thread);
+    let mut book = reopen_for_goal_retry(book);
+    let message = "Look for the backup";
+    let work = book.goal_work(&thread, &goal, "read-index", message);
+    let sent = book.call_as(TERMINAL, &work);
+    assert_eq!(sent["turn"], 2, "{sent}");
+    let at = unix_now() + 3600;
+    let failure = account_limit(Some(at));
+    if prompted {
+        drive_init_and_session(
+            &mut book.svc,
+            &book.harness,
+            &mut book.log,
+            &thread,
+            "book",
+            "ask-first",
+        );
+        wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+        book.harness.push_event(HarnessEvent::PromptFinished {
+            thread_id: thread.clone(),
+            turn: 2,
+            outcome: TurnOutcome::Failed(failure),
+        });
+    } else {
+        drive_harness_start(&mut book.svc, &mut book.log, &thread);
+        book.harness.push_event(HarnessEvent::Initialized);
+        book.svc.on_harness_readable(&mut book.log);
+        book.harness.push_event(HarnessEvent::SessionFailed {
+            thread_id: thread.clone(),
+            turn: 2,
+            failure,
+            no_models: false,
+        });
+    }
+    book.svc.on_harness_readable(&mut book.log);
+    let was_prompted = book
+        .db
+        .query_row(
+            "SELECT prompted FROM turns WHERE thread_id=?1 AND turn_number=2 AND state='failed'",
+            [&thread],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap();
+    assert_eq!(was_prompted, prompted);
+    let mut request = at_reset(&thread, 2, at);
+    request["retry"]["repeat"] = json!(true);
+    let scheduled = book.call_as(TERMINAL, &request);
+    assert_eq!(scheduled["reply"], "ok", "{scheduled}");
+    let waits = json!({"op":"waits","thread":thread});
+    if stopped {
+        assert_eq!(book.call(json!({"op":"stop","thread":thread}))["reply"], "ok");
+        let held = book.call(waits.clone())["waits"][0].clone();
+        assert_eq!(held["held"], "stop", "{held}");
+        assert_eq!(book.call(json!({"op":"end-wait","wait":held["wait"]}))["reply"], "ok");
+        let again = book.call_as(TERMINAL, &request);
+        assert_eq!(again["reply"], "ok", "{again}");
+    }
+    drop(reset_passed(&book.state));
+    let mut book = reopen_for_goal_retry(book);
+    book.svc.on_wake(&mut book.log);
+    let pending = book.call(waits.clone());
+    assert!(pending["waits"][0]["held"].is_null(), "{pending}");
+    drive_init_and_session(
+        &mut book.svc,
+        &book.harness,
+        &mut book.log,
+        &thread,
+        "book",
+        "ask-first",
+    );
+    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
+    book.svc.on_wake(&mut book.log);
+    assert_eq!(book.call(waits)["waits"], json!([]));
+    assert_eq!(send_prompts(&book, &thread), [(3, message.to_owned())]);
+    let instruction = format!(
+        "The person chose project goal {} at revision 1",
+        goal["goal"].as_str().unwrap()
+    );
+    let calls = book.harness.calls();
+    assert!(
+        calls.iter().any(|call| matches!(call,
+            RecordedCall::SendPrompt { turn: 3, context: Some(context), .. } if context.contains(&instruction)
+        )),
+        "{calls:?}"
+    );
+    assert!(
+        book.db
+            .query_row(
+                "SELECT dispatch_attempted AND revision=1 AND goal=?2 AND wake_hold IS NULL
+         FROM goal_turns WHERE thread=?1 AND turn=3",
+                [thread.as_str(), goal["goal"].as_str().unwrap()],
+                |row| row.get::<_, bool>(0)
+            )
+            .unwrap()
+    );
+}
+
+#[test]
+fn usage_limit_reset_resends_a_prompted_goal_message_once_after_restart() {
+    check_goal_retry(true, false);
+}
+
+#[test]
+fn usage_limit_reset_after_stop_and_cancel_retries_the_chosen_goal_after_restart() {
+    check_goal_retry(true, true);
+}
+
+#[test]
+fn usage_limit_reset_delivers_goal_instructions_after_session_start_failed() {
+    check_goal_retry(false, false);
+}
+
 #[test]
 fn usage_limit_a_new_message_supersedes_a_goal_held_retry_even_after_restart() {
     use crate::service_in_process::retry::{account_limit, at_reset};
