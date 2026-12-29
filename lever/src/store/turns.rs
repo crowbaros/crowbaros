@@ -1794,6 +1794,17 @@ impl Store {
             .transpose()
     }
 
+    pub(crate) fn has_checked_queue(&self, thread_id: &str) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM queued q JOIN meta m ON m.key='queued_folder:' || q.id
+                 WHERE q.thread_id=?1 AND q.state='queued' AND m.value!='null')",
+                [thread_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("could not check the queued folders: {e}"))
+    }
+
     pub(crate) fn queued_threads(&self) -> Result<Vec<String>, String> {
         let failed = |e| format!("could not find threads with waiting messages: {e}");
         self.conn

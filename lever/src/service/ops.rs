@@ -3254,15 +3254,12 @@ impl Service {
                 .recorded()
                 .reserved_project_folders()
                 .map_err(|error| error_outcome(error.code(), error.message()))?;
-            let queued_folder = first_queued
-                .as_ref()
-                .map(|(_, next)| self.recorded().queued_folder(&next.id))
-                .transpose()
-                .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
-                .flatten();
             if self.catalog_needs_folder(&reserved)
-                || matches!(queued_folder, Some(QueuedFolder::Checked(_)))
-                || request.retry.is_some() && first_queued.is_some()
+                || first_queued.is_some()
+                    && self
+                        .recorded()
+                        .has_checked_queue(tid)
+                        .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
             {
                 return Err(self.check_project_folders(
                     client.peer_id,
