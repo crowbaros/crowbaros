@@ -12354,7 +12354,7 @@ fn choose_access_accepts_only_the_keyed_mode_in_light_and_dark(cx: &mut gpui::Te
         model.read_with(win, |m, _| {
             let pending = m.agent.pending_ask().unwrap();
             assert!(
-                matches!(pending.kind,PendingAskKind::Request{sending:Some(ref key),..} if key=="plan"),
+                matches!(&pending.kind, PendingAskKind::Request { request, sending:Some(label),.. } if request.sending.as_deref()==Some("plan") && label=="Plan"),
                 "{pending:?}"
             );
         });

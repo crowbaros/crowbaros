@@ -348,8 +348,7 @@ pub(super) fn refuse_start(
         .replies
         .into_iter()
         .find(|r| r.peer_id == peer)
-        .map(|r| r.message)
-        .unwrap_or_else(|| project_reply(svc, log, peer));
+        .map_or_else(|| project_reply(svc, log, peer), |r| r.message);
     assert!(reply.to_string().contains("Auto disabled by settings."), "{reply}");
     assert!(
         !handle
@@ -380,7 +379,7 @@ fn stop_withdraws_the_choice_and_restart_never_sends_the_message() {
 }
 
 #[test]
-fn only_the_drawer_can_remember_one_offered_mode_before_sending() {
+fn the_drawer_and_terminal_can_remember_one_offered_mode_before_sending() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
     let settings = json!({"op":"set-new-thread","new_thread":{"instance":"fake","model":"acme/a"}});
@@ -390,7 +389,7 @@ fn only_the_drawer_can_remember_one_offered_mode_before_sending() {
         surface(&mut svc, &mut log, &settings).reply.unwrap()["code"],
         "unsupported"
     );
-    assert_eq!(request(&mut svc, &mut log, settings)["reply"], "new-thread");
+    assert_eq!(request(&mut svc, &mut log, settings.clone())["reply"], "new-thread");
     let mut expected = svc.settings_snapshot().new_thread.clone();
     let choice = |mode: &str| json!({"op":"remember-mode","instance":"fake","model":"acme/a","mode":mode});
     let plan = choice("plan");
@@ -429,4 +428,12 @@ fn only_the_drawer_can_remember_one_offered_mode_before_sending() {
         && b.message["new_thread"]["remembered_modes"]["fake"] == "plan"));
     expected.remembered_modes.insert("fake".into(), "plan".into());
     assert_eq!(svc.settings_snapshot().new_thread, expected);
+    let clear = request(&mut svc, &mut log, settings);
+    assert_eq!(clear["reply"], "new-thread", "{clear}");
+    assert!(svc.settings_snapshot().new_thread.remembered_modes.is_empty());
+    let saved = request(&mut svc, &mut log, plan.clone());
+    assert_eq!(saved["reply"], "ok", "{saved}");
+    assert_eq!(svc.settings_snapshot().new_thread, expected);
+    let agent = svc.handle_thread_request(3, true, "t-agent", &plan, &mut log);
+    assert_eq!(agent.reply.unwrap()["code"], "invalid-mode");
 }

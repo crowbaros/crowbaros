@@ -2,6 +2,7 @@ use crate::log::Log;
 use crate::service::turns::{RequestTarget, TurnDispatch, Waiting, WorkingTurn};
 use crate::service::wire::{Broadcast, RequestOutcome, ThreadChange, error_outcome, ok_reply, thread_updated};
 use crate::service::{HarnessKey, Service};
+use crate::store::HandoffKind;
 use crowbar_protocol::lever::{CHOOSE_ACCESS, ErrorCode, RequestState};
 
 const REMEMBER: &str = "remember-";
@@ -19,6 +20,21 @@ struct HeldAccess {
     model: Option<String>,
     effort: Option<String>,
     switches: crowbar_protocol::lever::Switches,
+}
+
+fn history_source<'a>(
+    current: Option<HandoffKind>,
+    previous: Option<&'a str>,
+    movement: Option<(bool, &'a str)>,
+) -> Option<(HandoffKind, Option<&'a str>)> {
+    match movement {
+        Some((true, _)) => None,
+        Some((false, from)) => Some((
+            current.map_or(HandoffKind::Harness, |kind| kind.combine(HandoffKind::Harness)),
+            Some(from),
+        )),
+        None => current.map(|kind| (kind, previous)),
+    }
 }
 
 impl WorkingTurn {
@@ -151,16 +167,17 @@ impl Service {
             active.user_documents = message.documents;
             active.delegate = message.delegate;
             if !crate::handoff::is_harness_slash_command(&active.message)
-                && let Some(kind) = meta.effective_handoff_kind()
-            {
-                active.handoff_prompt = self.render_handoff_for_turn(
-                    &thread,
-                    turn,
-                    &active.cwd,
-                    &meta.harness_name,
-                    kind,
+                && let Some((kind, from)) = history_source(
+                    meta.effective_handoff_kind(),
                     meta.handoff_from_harness.as_deref(),
-                );
+                    active
+                        .move_commit
+                        .as_ref()
+                        .map(|pending| (pending.shared_resume, pending.from_harness_name.as_str())),
+                )
+            {
+                active.handoff_prompt =
+                    self.render_handoff_for_turn(&thread, turn, &active.cwd, &meta.harness_name, kind, from);
                 active.handoff_pending |= active.handoff_prompt.is_some();
             }
             self.turns.begin_working_turn(thread.clone(), active);
@@ -275,5 +292,25 @@ impl Service {
             subscribe: None,
             broadcasts,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_held_harness_move_restores_history_only_for_a_fresh_session() {
+        assert_eq!(
+            history_source(None, None, Some((false, "Source"))),
+            Some((HandoffKind::Harness, Some("Source")))
+        );
+        assert_eq!(
+            history_source(Some(HandoffKind::Project), None, Some((false, "Source"))),
+            Some((HandoffKind::ProjectAndHarness, Some("Source")))
+        );
+        assert_eq!(
+            history_source(Some(HandoffKind::Tasks), None, Some((true, "Source"))),
+            None
+        );
     }
 }

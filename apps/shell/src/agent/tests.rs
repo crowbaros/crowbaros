@@ -10798,6 +10798,17 @@ fn a_remembered_mode_only_applies_to_its_instance_and_requires_a_new_choice_if_u
     state.apply(
         AgentEvent::Offer(Offer {
             instance: Some("work".into()),
+            modes: Vec::new(),
+            ..offer()
+        }),
+        true,
+    );
+    assert!(state.access_problem().is_none());
+    assert!(!state.picker_modes().is_empty());
+    assert_eq!(state.shown_mode().as_deref(), Some("plan"));
+    state.apply(
+        AgentEvent::Offer(Offer {
+            instance: Some("work".into()),
             modes: vec![ModeInfo {
                 id: "ask-first".into(),
                 name: "Ask first".into(),

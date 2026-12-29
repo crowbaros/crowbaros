@@ -13,7 +13,9 @@ use super::{RequestSender, SendCaller, SendClient, Service};
 use crate::channel::PeerProcess;
 use crate::log::Log;
 use crate::project::FolderJob;
-use crowbar_protocol::lever::{ClientRequest, ErrorCode, Event as WireEvent, GuidanceTarget, TextName};
+use crowbar_protocol::lever::{
+    ClientRequest, DelegateOutcome, ErrorCode, Event as WireEvent, GuidanceTarget, Reply as WireReply, TextName,
+};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -41,6 +43,21 @@ struct AutoReceipt {
     reply: wire::PeerReply,
     bridge: bool,
     prompts: Vec<(String, u64)>,
+}
+
+fn refuse_member(message: &mut wire::ReplyFrame, thread: &str, reason: String) -> Option<String> {
+    if let wire::ReplyFrame::Reply(reply) = message
+        && let WireReply::Delegated(receipt) = reply.as_mut()
+        && receipt.tasks.len() > 1
+        && let Some(member) = receipt
+            .tasks
+            .iter_mut()
+            .find(|member| matches!(&member.outcome,DelegateOutcome::Started{child,..} if child==thread))
+    {
+        member.outcome = DelegateOutcome::Refused { refusal: reason };
+        return None;
+    }
+    Some(reason)
 }
 
 impl PeerState {
@@ -75,7 +92,7 @@ impl PeerState {
                     Some(active) => !matches!(active.dispatch, super::turns::TurnDispatch::PromptInFlight { .. }),
                     None => {
                         if let Err(reason) = store.auto_dispatch(thread, *turn) {
-                            refusal = Some(reason);
+                            refusal = refuse_member(&mut held.reply.message, thread, reason);
                         }
                         false
                     }
@@ -89,6 +106,13 @@ impl PeerState {
             } else if !held.prompts.is_empty() {
                 self.awaiting_auto.push(held);
                 continue;
+            } else if held.bridge && matches!(held.reply.message.as_reply(), Some(WireReply::Delegated(_))) {
+                let outcome = super::mcp_tools::task_reply(wire::RequestOutcome {
+                    reply: Some(held.reply.message),
+                    ..Default::default()
+                });
+                let Some(message) = outcome.reply else { continue };
+                held.reply.message = message;
             }
             self.keep_reply(held.reply);
         }
@@ -1046,7 +1070,6 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
         | "set-new-thread"
         | "terminal-text" => is_person,
         "notified"
-        | "remember-mode"
         | "drawer-thread"
         | "ask-side"
         | "side-parent"
@@ -1065,5 +1088,46 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
         | "open-generated-image" => !is_person,
         "mcp-list-tools" | "mcp-call" => false,
         _ => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crowbar_protocol::lever::{DelegateAccess, DelegateMember, DelegateReceipt};
+
+    #[test]
+    fn a_late_refusal_keeps_the_other_members_and_their_order() {
+        let receipt = DelegateReceipt {
+            thread: "parent".into(),
+            turn: 1,
+            key: "index".into(),
+            group: "review".into(),
+            tasks: ["a", "b", "c"]
+                .into_iter()
+                .map(|child| DelegateMember {
+                    task: format!("task-{child}"),
+                    outcome: DelegateOutcome::Started {
+                        child: child.into(),
+                        access: DelegateAccess::Parent,
+                        mode: "auto".into(),
+                        why: None,
+                        overlaps: Vec::new(),
+                        copy: None,
+                    },
+                })
+                .collect(),
+        };
+        for rejected in [vec![1], vec![2, 0], vec![0, 1, 2]] {
+            let mut expected = receipt.clone();
+            let mut frame = WireReply::Delegated(receipt.clone()).into();
+            for index in rejected {
+                let thread = ["a", "b", "c"][index];
+                let reason = format!("Auto refused on {thread}");
+                assert_eq!(refuse_member(&mut frame, thread, reason.clone()), None);
+                expected.tasks[index].outcome = DelegateOutcome::Refused { refusal: reason };
+            }
+            assert_eq!(frame.as_reply(), Some(&WireReply::Delegated(expected)));
+        }
     }
 }

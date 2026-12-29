@@ -210,43 +210,63 @@ fn goal_overlap_a_thread_stop_includes_the_prompt_on_the_wire_and_the_report() {
 
 #[test]
 fn message_behind_a_report_is_held_when_auto_is_refused() {
-    let mut book = Book::open();
-    let thread = book.idle();
-    let goals = book.two_goals(&thread);
-    let first = book.goal_work(&thread, &goals[0], "index", "Check references");
-    assert_eq!(book.call_as(TERMINAL, &first)["turn"], 2);
-    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
-    book.harness.set_session_mode("book", "ask-first");
-    finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
-    book.harness.take_calls();
-    let sent = book.call_as(
-        TERMINAL,
-        &json!({"op":"send","thread":thread,"text":"Compare endings","mode":"auto"}),
-    );
-    assert_eq!(sent["turn"], 3, "{sent}");
-    assert!(
-        book.harness
-            .calls()
-            .iter()
-            .any(|c| matches!(c, RecordedCall::SetSessionMode {turn: Some(3), mode, ..} if mode == "auto"))
-    );
-    begin(&mut book, &thread, Start::Report(2));
-    book.harness.push_event(HarnessEvent::ModeSetFailed {
-        thread_id: thread.clone(),
-        turn: Some(3),
-        message: "Auto disabled by settings".into(),
-    });
-    book.svc.on_harness_readable(&mut book.log);
-    let record = book.call(json!({"op":"resume","thread":thread}));
-    assert_eq!(record["turns"][2]["state"], "working", "{}", record["turns"][2]);
-    assert!(
-        record["turns"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|turn| turn["requests"].as_array().is_some_and(|requests| requests
+    for report_first in [true, false] {
+        let mut book = Book::open();
+        let thread = book.idle();
+        let goals = book.two_goals(&thread);
+        let first = book.goal_work(&thread, &goals[0], "index", "Check references");
+        assert_eq!(book.call_as(TERMINAL, &first)["turn"], 2);
+        wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+        book.harness.set_session_mode("book", "ask-first");
+        finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+        book.harness.take_calls();
+        let sent = book.call_as(
+            TERMINAL,
+            &json!({"op":"send","thread":thread,"text":"Compare endings","mode":"auto"}),
+        );
+        assert_eq!(sent["turn"], 3, "{sent}");
+        assert!(
+            book.harness
+                .calls()
                 .iter()
-                .any(|r| r["kind"] == "choose-access" && r["state"] == "waiting"))),
-        "{record}"
-    );
+                .any(|c| matches!(c, RecordedCall::SetSessionMode {turn: Some(3), mode, ..} if mode == "auto"))
+        );
+        if report_first {
+            begin(&mut book, &thread, Start::Report(2));
+        }
+        book.harness.push_event(HarnessEvent::ModeSetFailed {
+            thread_id: thread.clone(),
+            turn: Some(3),
+            message: "Auto disabled by settings".into(),
+        });
+        book.svc.on_harness_readable(&mut book.log);
+        if !report_first {
+            begin(&mut book, &thread, Start::Report(2));
+        }
+        book.harness.push_event(HarnessEvent::TextChunk {
+            thread_id: thread.clone(),
+            text: "Report.".into(),
+        });
+        book.svc.on_harness_readable(&mut book.log);
+        let record = book.call(json!({"op":"resume","thread":thread}));
+        assert_eq!(record["turns"][2]["answer"], "", "{record}");
+        assert_eq!(record["turns"][3]["answer"], "Report.", "{record}");
+        assert_eq!(record["turns"][2]["state"], "working", "{}", record["turns"][2]);
+        assert!(
+            record["turns"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|turn| turn["requests"].as_array().is_some_and(|requests| requests
+                    .iter()
+                    .any(|r| r["kind"] == "choose-access" && r["state"] == "waiting"))),
+            "{record}"
+        );
+        book.harness.push_event(HarnessEvent::Exited);
+        book.svc.on_harness_readable(&mut book.log);
+        let record = book.call(json!({"op":"resume","thread":thread}));
+        assert_eq!(record["turns"][2]["state"], "working", "{record}");
+        assert_eq!(record["turns"][2]["requests"][0]["state"], "waiting", "{record}");
+        assert_eq!(record["turns"][3]["state"], "interrupted", "{record}");
+    }
 }

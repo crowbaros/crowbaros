@@ -126,17 +126,21 @@ impl Service {
         let mut prompts = Vec::new();
         if let Some(WireReply::Delegated(receipt)) = outcome.reply.as_ref().and_then(ReplyFrame::as_reply) {
             let mut receipt = receipt.clone();
+            let mut members = None;
             for member in &mut receipt.tasks {
                 if let DelegateOutcome::Started { child, mode, .. } = &member.outcome
                     && mode == "auto"
                 {
-                    let Some(turn) = self
-                        .recorded()
-                        .task_for_child(child)
-                        .ok()
-                        .flatten()
-                        .filter(|(_, task)| task.id == member.task)
-                        .and_then(|(_, task)| task.child)
+                    let group = members.get_or_insert_with(|| {
+                        self.recorded()
+                            .group_tasks(&receipt.thread, &receipt.group)
+                            .unwrap_or_default()
+                    });
+                    let Some(turn) = group
+                        .iter()
+                        .find(|task| task.id == member.task)
+                        .and_then(|task| task.child.as_ref())
+                        .filter(|bound| bound.thread == *child)
                         .map(|child| child.turn)
                     else {
                         outcome.reply = Some(mcp_result(
@@ -156,7 +160,12 @@ impl Service {
             }
             outcome.reply = Some(WireReply::Delegated(receipt).into());
         }
-        self.await_auto(peer, true, prompts, task_reply(outcome))
+        if prompts.is_empty() {
+            task_reply(outcome)
+        } else {
+            outcome.subscribe = None;
+            self.await_auto(peer, true, prompts, outcome)
+        }
     }
 
     pub(in super::super) fn targets_reply(&self, thread: &str, mut outcome: RequestOutcome) -> RequestOutcome {

@@ -110,6 +110,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::SetEffort { .. }
         | ClientRequest::SetSwitch { .. }
         | ClientRequest::Commands { .. }
+        | ClientRequest::RememberMode { .. }
         | ClientRequest::SetMode { .. }
         | ClientRequest::SetDefaultMode { .. }
         | ClientRequest::Instances
@@ -153,7 +154,6 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::OpenViewedImage(_)
         | ClientRequest::OpenVideo(_)
         | ClientRequest::ResolveDraft { .. }
-        | ClientRequest::RememberMode { .. }
         | ClientRequest::Notified { .. }
         | ClientRequest::SearchHistory(_)
         | ClientRequest::OpenHistory { .. }

@@ -5210,6 +5210,7 @@ impl Service {
                 desired_switches: target.switches,
                 mode: target.mode,
                 access,
+                auto_verified: false,
                 dispatch: TurnDispatch::WaitingForInit,
                 unsaved: false,
                 stop_asked: None,

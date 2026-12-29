@@ -1098,6 +1098,7 @@ impl Service {
                     harness.set_session_model(thread_id, Some(turn), session_id, &model);
                 }
                 if let Some(active) = self.turns.working_turn_mut(thread_id) {
+                    active.auto_verified = false;
                     active.dispatch = TurnDispatch::WaitingForModel;
                     active.model_before_switch.clone_from(&current_model);
                 }
@@ -1561,11 +1562,10 @@ impl Service {
 
     fn on_mode_set(&mut self, thread_id: &str, turn: Option<u64>, log: &mut Log) -> Effects {
         if let Some(turn) = turn
-            && self
-                .turns
-                .working_prompt(thread_id, turn)
-                .is_some_and(|a| matches!(a.dispatch, TurnDispatch::WaitingForMode))
+            && let Some(active) = self.turns.working_prompt_mut(thread_id, turn)
+            && matches!(active.dispatch, TurnDispatch::WaitingForMode)
         {
+            active.auto_verified = active.mode == "auto";
             return Effects {
                 broadcasts: self.continue_after_setting(thread_id, log),
                 replies: Vec::new(),

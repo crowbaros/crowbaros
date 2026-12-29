@@ -191,6 +191,7 @@ pub(super) struct WorkingTurn {
     /// The thread's mode, which the session is set to before the prompt.
     pub(super) mode: String,
     pub(super) access: Option<String>,
+    pub(super) auto_verified: bool,
     pub(super) dispatch: TurnDispatch,
     /// Something of this turn did not reach the database.
     pub(super) unsaved: bool,
@@ -258,6 +259,7 @@ impl WorkingTurn {
             desired_switches: Default::default(),
             mode: meta.mode,
             access: None,
+            auto_verified: false,
             dispatch,
             unsaved: false,
             stop_asked: None,
@@ -2395,7 +2397,9 @@ impl Service {
             });
         }
 
-        while let Some(active) = self.turns.take_working_turn(tid) {
+        while !self.choosing_access(tid)
+            && let Some(active) = self.turns.take_working_turn(tid)
+        {
             let sender = self.unprompted_sender(&active);
             broadcasts.extend(self.tell_side(sender, log));
             let state = if active.stop_asked.is_some() {
@@ -3144,6 +3148,7 @@ impl Service {
                     harness.set_session_model(thread_id, Some(turn), &session_id, &model);
                 }
                 if let Some(active) = self.turns.working_turn_mut(thread_id) {
+                    active.auto_verified = false;
                     active.dispatch = TurnDispatch::WaitingForModel;
                     active.model_before_switch = current_model;
                 }
@@ -3336,6 +3341,7 @@ impl Service {
                     harness.set_session_effort(thread_id, turn, &session_id, effort);
                 }
                 if let Some(active) = self.turns.working_turn_mut(thread_id) {
+                    active.auto_verified = false;
                     active.dispatch = TurnDispatch::WaitingForEffort;
                 }
                 return Vec::new();
@@ -3348,6 +3354,7 @@ impl Service {
         {
             harness.set_session_switches(thread_id, turn, &session_id, &wanted);
             if let Some(active) = self.turns.working_turn_mut(thread_id) {
+                active.auto_verified = false;
                 active.dispatch = TurnDispatch::WaitingForSwitches;
             }
             return Vec::new();
@@ -3369,14 +3376,7 @@ impl Service {
             {
                 return self.choose_access(thread_id, turn, crowbar_protocol::lever::HARNESS_WITHOUT_AUTO, log);
             }
-            verify_auto = matches!(
-                active.dispatch,
-                TurnDispatch::WaitingForInit
-                    | TurnDispatch::WaitingForSession
-                    | TurnDispatch::WaitingForModel
-                    | TurnDispatch::WaitingForEffort
-                    | TurnDispatch::WaitingForSwitches
-            );
+            verify_auto = !active.auto_verified;
         }
         let needs_mode = verify_auto
             || self.thread_harness(thread_id).is_some_and(|h| {
@@ -4146,6 +4146,7 @@ impl Service {
             && !matches!(
                 active.dispatch,
                 TurnDispatch::WaitingForMode
+                    | TurnDispatch::ChoosingAccess
                     | TurnDispatch::WaitingForEffort
                     | TurnDispatch::WaitingForSwitches
                     | TurnDispatch::WaitingForModel

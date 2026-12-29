@@ -447,7 +447,11 @@ fn choose_start_access(
     for (id, label) in &options {
         eprintln!("  {id}  {label}");
     }
-    if !interactive || options.is_empty() {
+    if options.is_empty() {
+        eprintln!("This harness offers no other modes. Choose another harness or Model.");
+        return Ok(Some(Ended::Failed));
+    }
+    if !interactive {
         eprintln!("Choose an available mode with --mode.");
         return Ok(Some(Ended::Failed));
     }
@@ -500,8 +504,9 @@ fn check_start_choices(
                 .model
                 .or_else(|| selection.project.as_deref()?.model.as_deref()),
         )
+        && let Some(ended) = choose_start_access(lever, offer, selection, interactive, reason)?
     {
-        return choose_start_access(lever, offer, selection, interactive, reason);
+        return Ok(Some(ended));
     }
     let has_modes = offer.modes.iter().any(|m| AccessMode::parse(&m.id).is_some());
     let project = selection.project.as_deref();

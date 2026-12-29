@@ -252,6 +252,7 @@ impl AgentState {
         (!self.permits_mode(mode)
             || self.offer_known
                 && self.offer_instance.as_deref() == self.active_instance()
+                && !self.modes.is_empty()
                 && !self.modes.iter().any(|offered| offered.id == mode))
         .then_some("Choose access. This harness no longer offers the remembered mode.")
     }

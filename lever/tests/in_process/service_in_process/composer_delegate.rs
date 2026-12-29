@@ -1896,4 +1896,14 @@ fn a_delegate_waits_for_auto_and_returns_the_late_refusal() {
     let db = rusqlite::Connection::open(db_path).unwrap();
     let reply = access_choice::refuse_start(&mut svc, &handle, &mut log, &db, 2, "other");
     assert_eq!(reply["ok"], false, "{reply}");
+    let replay = svc
+        .handle_request(3, false, true, &call, &mut log)
+        .reply
+        .unwrap_or_else(|| project_reply(&mut svc, &mut log, 3));
+    assert_eq!(replay, reply);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM tasks", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
 }
