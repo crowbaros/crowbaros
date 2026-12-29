@@ -657,7 +657,7 @@ impl Codex {
             helper.ended = Some(super::helper_end(helper.offline.outcome(
                 &params["turn"],
                 helper.stopping,
-                p.extras.resets_at,
+                &p.extras.limits,
             )));
             return;
         }
@@ -765,7 +765,7 @@ impl Codex {
         match method {
             "error" if offline.gives_up_on(params) => self.give_up(child.then_some(sid)),
             "turn/completed" => {
-                let outcome = offline.outcome(&params["turn"], stopping, p.extras.resets_at);
+                let outcome = offline.outcome(&params["turn"], stopping, &p.extras.limits);
                 let terminate = turn_id.map_or_else(Vec::new, |turn| {
                     let command_outcome = if stopping { &TurnOutcome::Stopped } else { &outcome };
                     p.commands

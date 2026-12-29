@@ -695,6 +695,31 @@ fn usage_limit_reset_uses_the_last_exhausted_codex_window_only_for_a_plan_limit(
 }
 
 #[test]
+fn usage_limit_reset_codex_gateway_spend_uses_its_own_cap_and_never_a_rolling_window() {
+    let dir = TempDir::new();
+    let lever = start_with_instances(&dir.0, vec![]);
+    let mut peer = handshake(&lever.person);
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 3600;
+    let error = json!({"message":"Spend cap reached", "codexErrorInfo":"gatewaySpendLimitExceeded"});
+    std::fs::write(dir.0.join("turn-error"), error.to_string()).unwrap();
+    for remaining in [0, 40] {
+        let limits = json!({
+            "primary":{"usedPercent":100, "resetsAt":at + 7200},
+            "spendControlReached":true, "individualLimit":{"limit":"100","remainingPercent":remaining,"resetsAt":at}
+        });
+        std::fs::write(dir.0.join("turn-limits"), limits.to_string()).unwrap();
+        let (thread, turn) = send(&mut peer, None, "refused by the Model");
+        let failed = turn_events(&mut peer, &thread, turn).pop().unwrap();
+        assert_eq!(failed["failure"]["cause"], "usage-limit", "{failed}");
+        assert_eq!(failed["failure"]["resets_at"], json!((remaining == 0).then_some(at)));
+    }
+}
+
+#[test]
 fn a_failed_assignment_is_not_the_persons_to_send_again_but_a_later_question_is() {
     let dir = TempDir::new();
     let (_lever, mut peer, parent) = delegate_parent(&dir.0);

@@ -194,10 +194,64 @@ impl Window {
 }
 
 #[derive(Default)]
+pub(super) struct AccountLimits {
+    windows: [Option<Window>; 2],
+    spend_reached: Option<bool>,
+    individual_reset: Option<i64>,
+}
+
+impl AccountLimits {
+    fn update(&mut self, limits: &Value) {
+        for (window, key) in self.windows.iter_mut().zip(["primary", "secondary"]) {
+            if !limits[key].is_null() {
+                *window = Window::deserialize(&limits[key]).ok();
+            }
+        }
+        if let Some(reached) = limits["spendControlReached"].as_bool() {
+            self.spend_reached = Some(reached);
+        }
+        let individual = &limits["individualLimit"];
+        if !individual.is_null() {
+            self.individual_reset = individual["resetsAt"].as_i64().filter(|_| {
+                individual["remainingPercent"].as_i64().is_some_and(|left| left <= 0)
+                    && individual["limit"]
+                        .as_str()
+                        .is_some_and(|limit| !limit.is_empty() && limit != "unlimited")
+            });
+        }
+    }
+
+    fn describe(&self) -> Option<String> {
+        let rows: Vec<_> = self.windows.iter().flatten().map(Window::describe).collect();
+        (!rows.is_empty()).then(|| rows.join(" · "))
+    }
+
+    pub(super) fn spend_reset(&self) -> Option<i64> {
+        self.individual_reset.filter(|_| self.spend_reached != Some(false))
+    }
+
+    pub(super) fn usage_reset(&self) -> Option<i64> {
+        let mut reset = if self.spend_reached == Some(true) {
+            Some(self.spend_reset()?)
+        } else {
+            None
+        };
+        for window in self
+            .windows
+            .iter()
+            .flatten()
+            .filter(|window| window.used_percent >= 100)
+        {
+            reset = reset.max(Some(window.resets_at?));
+        }
+        reset
+    }
+}
+
+#[derive(Default)]
 pub(super) struct Extras {
     skills: BTreeMap<String, Skill>,
-    limits: Option<String>,
-    pub(super) resets_at: Option<i64>,
+    pub(super) limits: AccountLimits,
     context: Option<String>,
     pub(super) last_usage_turn: Option<String>,
     fast_tiers: Option<HashMap<String, String>>,
@@ -231,8 +285,7 @@ impl Extras {
         self.model = None;
         self.skills.clear();
         self.offers_planning = false;
-        self.limits = None;
-        self.resets_at = None;
+        self.limits = AccountLimits::default();
     }
 
     pub(super) fn clear_context(&mut self) {
@@ -343,24 +396,16 @@ impl Extras {
                     .all(|m| modes.iter().any(|mode| mode["mode"] == *m));
             }
             "account/rateLimits/read" | "account/rateLimits/updated" => {
+                if method == "account/rateLimits/read" {
+                    self.limits = AccountLimits::default();
+                }
                 let limits = payload["rateLimitsByLimitId"]
                     .get("codex")
                     .unwrap_or(&payload["rateLimits"]);
                 if limits["limitId"].as_str().is_some_and(|id| id != "codex") {
                     return None;
                 }
-                let windows: Vec<_> = ["primary", "secondary"]
-                    .iter()
-                    .filter_map(|key| Window::deserialize(&limits[*key]).ok())
-                    .collect();
-                self.resets_at = windows
-                    .iter()
-                    .filter(|window| window.used_percent >= 100)
-                    .map(|window| window.resets_at)
-                    .collect::<Option<Vec<_>>>()
-                    .and_then(|times| times.into_iter().max());
-                let rows: Vec<_> = windows.iter().map(Window::describe).collect();
-                self.limits = (!rows.is_empty()).then(|| rows.join(" · "));
+                self.limits.update(limits);
             }
             "thread/tokenUsage/updated" if thread_id.is_some() => {
                 let tokens = &payload["tokenUsage"];
@@ -464,8 +509,8 @@ impl Extras {
                 add(CommandKind::Context, "context", context, None);
             }
         }
-        if let Some(limits) = &self.limits {
-            add(CommandKind::Limits, "limits", limits, None);
+        if let Some(limits) = self.limits.describe() {
+            add(CommandKind::Limits, "limits", &limits, None);
         }
         if self.fast_tier().is_some() {
             add(
@@ -554,7 +599,7 @@ impl Extras {
                 "/limits" if arg.is_empty() => {
                     return Ok(Control::Answer(
                         self.limits
-                            .clone()
+                            .describe()
                             .unwrap_or_else(|| "Account limits are unavailable.".into()),
                     ));
                 }
@@ -667,6 +712,50 @@ mod tests {
     }
 
     #[test]
+    fn usage_limit_reset_retains_omitted_codex_windows_until_a_full_snapshot() {
+        let mut extras = Extras::default();
+        let read = "account/rateLimits/read";
+        let update = "account/rateLimits/updated";
+        let primary = json!({"rateLimits":{"primary":{"usedPercent":100,"resetsAt":200}}});
+        let secondary = json!({"rateLimits":{"secondary":{"usedPercent":100,"resetsAt":100}}});
+        extras.observe(read, &primary, None);
+        extras.observe(update, &secondary, None);
+        assert_eq!(extras.limits.usage_reset(), Some(200));
+        let another = json!({"rateLimits":{"limitId":"another","primary":{"usedPercent":100,"resetsAt":900}}});
+        extras.observe(update, &another, None);
+        assert_eq!(extras.limits.usage_reset(), Some(200));
+        let unknown = json!({"rateLimits":{"primary":{"usedPercent":100,"resetsAt":null}}});
+        extras.observe(update, &unknown, None);
+        assert_eq!(extras.limits.usage_reset(), None);
+        extras.observe(read, &secondary, None);
+        assert_eq!(extras.limits.usage_reset(), Some(100));
+        extras.observe(
+            update,
+            &json!({"rateLimits":{"secondary":{"usedPercent":12,"resetsAt":100}}}),
+            None,
+        );
+        assert_eq!(extras.limits.usage_reset(), None);
+        extras.observe(read, &primary, None);
+        extras.reset_models();
+        assert_eq!(extras.limits.usage_reset(), None);
+    }
+
+    #[test]
+    fn usage_limit_reset_requires_an_exhausted_individual_spend_cap() {
+        let mut limits = AccountLimits::default();
+        limits.update(&json!({"primary":{"usedPercent":100,"resetsAt":200},"spendControlReached":true}));
+        assert_eq!(limits.usage_reset(), None);
+        for (limit, remaining, at) in [("unlimited", 0, None), ("15", 25, None), ("15", 0, Some(100))] {
+            limits.update(&json!({"individualLimit":{"limit":limit,"remainingPercent":remaining,"resetsAt":100}}));
+            assert_eq!(limits.spend_reset(), at);
+            assert_eq!(limits.usage_reset(), at.map(|_| 200));
+        }
+        limits.update(&json!({"spendControlReached":false}));
+        assert_eq!(limits.spend_reset(), None);
+        assert_eq!(limits.usage_reset(), Some(200));
+    }
+
+    #[test]
     fn limits_use_the_signed_in_accounts_windows_and_context_uses_only_the_latest_turn() {
         let mut extras = Extras::default();
         let limits = json!({
@@ -705,7 +794,8 @@ mod tests {
         assert!(commands.iter().any(|cmd| cmd.kind == CommandKind::Limits));
         assert!(!commands.iter().any(|cmd| cmd.kind == CommandKind::Context));
         let other = Extras::default();
-        assert!(other.context.is_none() && other.limits.is_none());
+        assert!(other.context.is_none() && other.limits.describe().is_none());
+        assert!(other.limits.usage_reset().is_none() && other.limits.spend_reset().is_none());
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! What Codex's own errors say about why a turn was not answered. The names
 //! and texts are those of the app-server's `TurnError`.
 
+use super::extras::AccountLimits;
 use crate::harness::{Failure, TurnOutcome};
 use crowbar_protocol::lever::FailureCause;
 use serde_json::Value;
@@ -37,11 +38,11 @@ impl Offline {
         }
     }
 
-    pub(super) fn outcome(&self, turn: &Value, stopping: bool, resets_at: Option<i64>) -> TurnOutcome {
+    pub(super) fn outcome(&self, turn: &Value, stopping: bool, limits: &AccountLimits) -> TurnOutcome {
         match turn["status"].as_str() {
             Some("completed") => TurnOutcome::Done,
             Some("interrupted") => self.interrupted(stopping),
-            _ => failed(&turn["error"], resets_at),
+            _ => failed(&turn["error"], limits),
         }
     }
 
@@ -86,14 +87,18 @@ fn from_model(method: &str, params: &Value) -> bool {
     }
 }
 
-fn failed(error: &Value, resets_at: Option<i64>) -> TurnOutcome {
+fn failed(error: &Value, limits: &AccountLimits) -> TurnOutcome {
     let message = error["message"].as_str().map(str::trim).filter(|text| !text.is_empty());
     let said = message.map_or_else(|| UNEXPLAINED.into(), |text| Failure::from(text.to_owned()));
-    let mut failure = Failure::new(said, cause(error));
-    if error["codexErrorInfo"] == "usageLimitExceeded" {
-        failure.resets_at = resets_at;
-    }
-    TurnOutcome::Failed(failure)
+    let resets_at = match error["codexErrorInfo"].as_str() {
+        Some("usageLimitExceeded") => limits.usage_reset(),
+        Some("gatewaySpendLimitExceeded") => limits.spend_reset(),
+        _ => None,
+    };
+    TurnOutcome::Failed(Failure {
+        resets_at,
+        ..Failure::new(said, cause(error))
+    })
 }
 
 fn cause(error: &Value) -> Option<FailureCause> {
@@ -103,6 +108,7 @@ fn cause(error: &Value) -> Option<FailureCause> {
             "unauthorized" => Some(FailureCause::NotSignedIn),
             "rateLimitExceeded" => Some(FailureCause::RateLimited),
             "usageLimitExceeded"
+            | "gatewaySpendLimitExceeded"
             | "apiKeySpendLimitExceeded"
             | "projectSpendLimitExceeded"
             | "organizationSpendLimitExceeded" => Some(FailureCause::UsageLimit),

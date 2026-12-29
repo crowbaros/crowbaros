@@ -1214,8 +1214,10 @@ ACP today:
 - **When the account resets.** A `usage-limit` failure can carry `resets_at`
   in Unix seconds. The drawer and terminal show it in local time. For
   `usageLimitExceeded`, Codex supplies the account windows it has used up.
-  If several are exhausted, all must have reset times and the last one
-  applies. Claude Code reports a rejected account limit in
+  Partial updates keep the windows they omit. If several are exhausted,
+  all must have reset times and the last one applies. A gateway spend
+  limit uses the exhausted individual cap's own reset. Claude Code
+  reports a rejected account limit in
   `rate_limit_event`. Lever keeps its `resetsAt` when present, or
   `overageResetsAt` for rejected overage. OpenCode can give a wait in
   milliseconds with a quota, budget or plan limit. Lever rounds the
