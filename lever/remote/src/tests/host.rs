@@ -9,7 +9,7 @@ use crowbar_protocol::remote::{Cursor, Frame, lever::Event};
 use person::{PNG, Person};
 use std::{net::SocketAddr, os::unix::net::UnixListener, path::PathBuf, time::Duration};
 
-pub(crate) const TIMEOUT: Duration = Duration::from_secs(8);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(30);
 
 struct Host {
     _server: server::Server,

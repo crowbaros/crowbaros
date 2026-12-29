@@ -7,10 +7,13 @@ mod threads;
 use super::*;
 use crowbar_ipc::frames::{FramedStream, LARGE_MAX_FRAME, VERSION_1};
 use crowbar_protocol::{
-    lever::{HarnessInstanceConfig, HarnessKind},
+    lever::{HarnessInstanceConfig, HarnessKind, OPENCODE_INSTANCE_ID},
     remote::{Frame, lever as wire},
 };
-use host::client::{Phone, Socket};
+use host::{
+    TIMEOUT,
+    client::{Phone, Socket},
+};
 use std::{
     collections::VecDeque,
     env,
@@ -18,8 +21,6 @@ use std::{
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
-
-const WAIT: Duration = Duration::from_secs(30);
 
 fn program(name: &str) -> PathBuf {
     let path = env::var_os(name).unwrap_or_else(|| panic!("set {name} to the built program"));
@@ -91,7 +92,7 @@ impl RealLever {
             child: command.spawn().unwrap(),
             log: state.join("lever.log"),
         };
-        let deadline = Instant::now() + WAIT;
+        let deadline = Instant::now() + TIMEOUT;
         while connect(&person).is_err() {
             assert!(process.child.try_wait().unwrap().is_none(), "Lever ended as it started");
             assert!(Instant::now() < deadline, "Lever did not open its person socket");
@@ -147,7 +148,7 @@ impl RealLever {
 fn instance(stub: &Path, script: &Path) -> HarnessInstanceConfig {
     let path = |path: &Path| path.to_str().unwrap().to_owned();
     HarnessInstanceConfig {
-        id: "stub".into(),
+        id: OPENCODE_INSTANCE_ID.into(),
         kind: HarnessKind::OpenCode,
         name: "Stub".into(),
         accent: String::new(),
@@ -166,7 +167,7 @@ fn instance(stub: &Path, script: &Path) -> HarnessInstanceConfig {
 }
 
 fn connect(person: &Path) -> std::io::Result<FramedStream> {
-    let deadline = Instant::now() + WAIT;
+    let deadline = Instant::now() + TIMEOUT;
     let mut socket = FramedStream::connect_before(person, LARGE_MAX_FRAME, deadline)?;
     socket.handshake_before(VERSION_1, deadline)?;
     Ok(socket)
@@ -181,7 +182,7 @@ pub(crate) struct View {
 impl View {
     /// Take events until `ready` finds what it looks for.
     pub(crate) fn until<T>(&mut self, ready: impl Fn(&wire::Snapshot) -> Option<T>) -> T {
-        let deadline = Instant::now() + WAIT;
+        let deadline = Instant::now() + TIMEOUT;
         loop {
             if let Some(found) = ready(&self.snapshot) {
                 return found;
@@ -204,7 +205,7 @@ pub(crate) struct Desktop {
 impl Desktop {
     /// Send a request and return its reply. Events that come first wait for [`Self::event`].
     pub(crate) fn ask(&mut self, request: &Value) -> Value {
-        let deadline = Instant::now() + WAIT;
+        let deadline = Instant::now() + TIMEOUT;
         self.socket.write_frame_before(request, deadline).unwrap();
         loop {
             let message: Value = self.socket.read_frame_before(deadline).unwrap();
@@ -218,7 +219,7 @@ impl Desktop {
 
     /// The next event that `wanted` accepts. Those before it are dropped.
     pub(crate) fn event(&mut self, wanted: impl Fn(&Value) -> bool) -> Value {
-        let deadline = Instant::now() + WAIT;
+        let deadline = Instant::now() + TIMEOUT;
         loop {
             let event = match self.events.pop_front() {
                 Some(event) => event,

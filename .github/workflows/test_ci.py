@@ -943,6 +943,13 @@ class Changes(unittest.TestCase):
             affected = classify.transitive_dependents({crate}, graph[1])
             self.assertTrue({'crowbar-lever', 'crowbar-remote'} & affected, path)
         script = step_script(step)
+        for said, code, passes in [('ok. 2 passed; 0 failed', 0, True), ('ok. 0 passed; 0 failed', 0, False),
+                                   ('FAILED. 1 passed; 1 failed', 101, False), ('', 101, False)]:
+            with self.subTest(said=said), tempfile.TemporaryDirectory() as temp:
+                cargo = f'cargo() {{ if [[ "$1" == test ]]; then echo "test result: {said};"; return {code}; fi; }}\n'
+                result = subprocess.run(['bash', '-e', '-c', cargo + script], cwd=REPO_ROOT, capture_output=True,
+                                        env=dict(os.environ, RUNNER_TEMP=temp))
+                self.assertEqual(result.returncode == 0, passes, result.stderr)
         tests = 0
         for source in (REPO_ROOT / 'lever/remote/src').rglob('*.rs'):
             text = source.read_text()
