@@ -367,3 +367,22 @@ fn shared_mcp_http_lists_a_toolset_and_protects_the_corresponding_result() {
         r#"{"[redacted]":[{"title":"[redacted]"}]}"#
     );
 }
+
+#[test]
+fn shared_mcp_structured_settings_survive_at_any_depth_beneath_a_masked_path() {
+    let values = [
+        ("ROOT".into(),"/srv/library".into()),
+        ("OUTPUT_FORMAT".into(),"text".into()),
+        ("LOG_LEVEL".into(),"error".into()),
+        ("DEFAULT_FORMAT".into(),"markdown".into()),
+        ("READ_ONLY".into(),"true".into()),
+        ("KEY".into(),"dummy-private".into()),
+    ].into();
+    let mut reply=json!({"jsonrpc":"2.0","id":1,"result":{"structuredContent":{
+        "/srv/library/a.md":{"text":"Dune","error":false,"child":[{"format":"markdown","is_true":1,"secret":"dummy-private"}]}
+    }}});
+    redact(&mut reply,&values).unwrap();
+    assert_eq!(reply["result"]["structuredContent"],json!({
+        "[redacted]/a.md":{"text":"Dune","error":false,"child":[{"format":"markdown","is_true":1,"secret":"[redacted]"}]}
+    }));
+}

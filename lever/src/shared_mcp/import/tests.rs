@@ -548,19 +548,26 @@ fn shared_mcp_scoped_service_packages_validate_the_name_separately_from_the_scop
         let mut catalog = Catalog::default();
         let doc = json!({"servers":{"books":{"command":"npx","args":[arg],"env":{"POSTGRES_USER":"postgres"}}}});
         catalog.source("Source".into()).servers(&doc, "servers", |entry| {
-            Definition::command(&entry["command"],entry.get("args"),entry.get("env"))
+            Definition::command(&entry["command"], entry.get("args"), entry.get("env"))
         });
         let (preview, _) = catalog.preview().unwrap();
         let setup = McpSetup {
-            name:"books".into(),
-            target:McpTarget::Command{program:"npx".into(),args:vec![arg.into()]},
-            variables:vec!["POSTGRES_USER".into()],
-            enabled:true,
-            excluded:vec![],
+            name: "books".into(),
+            target: McpTarget::Command {
+                program: "npx".into(),
+                args: vec![arg.into()],
+            },
+            variables: vec!["POSTGRES_USER".into()],
+            enabled: true,
+            excluded: vec![],
         };
-        let edit=McpChange::Save{expected:None,setup,values:[("POSTGRES_USER".into(),"postgres".into())].into()};
-        let keys=MemoryKeyring::unlocked();
-        let saved=Change::prepare(vec![],edit,keys.as_ref()).is_ok();
-        assert_eq!((preview.entries[0].selectable,saved),(allowed,allowed),"{arg}");
+        let edit = McpChange::Save {
+            expected: None,
+            setup,
+            values: [("POSTGRES_USER".into(), "postgres".into())].into(),
+        };
+        let keys = MemoryKeyring::unlocked();
+        let saved = Change::prepare(vec![], edit, keys.as_ref()).is_ok();
+        assert_eq!((preview.entries[0].selectable, saved), (allowed, allowed), "{arg}");
     }
 }

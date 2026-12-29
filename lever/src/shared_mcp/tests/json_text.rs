@@ -482,23 +482,68 @@ fn shared_mcp_masking_structured_paths_preserves_numeric_child_names() {
         "/srv/library/1":"first","/srv/library/10":"last"
     }}});
     redact(&mut reply, &path_and_limits()).unwrap();
-    assert_eq!(reply["result"]["structuredContent"],json!({
-        "[redacted]":{"1":"first","10":"last"},
-        "[redacted]/1":"first","[redacted]/10":"last"
-    }));
+    assert_eq!(
+        reply["result"]["structuredContent"],
+        json!({
+            "[redacted]":{"1":"first","10":"last"},
+            "[redacted]/1":"first","[redacted]/10":"last"
+        })
+    );
 }
 
 #[test]
 fn shared_mcp_boolean_subschemas_keep_their_meaning_and_check_nested_choices() {
-    let values = [("ANONYMIZED_TELEMETRY".into(), "false".into()), ("KEY".into(), "dummy-private".into())].into();
-    for keyword in ["additionalProperties", "unevaluatedProperties", "unevaluatedItems", "additionalItems"] {
+    let values = [
+        ("ANONYMIZED_TELEMETRY".into(), "false".into()),
+        ("KEY".into(), "dummy-private".into()),
+    ]
+    .into();
+    for keyword in [
+        "additionalProperties",
+        "unevaluatedProperties",
+        "unevaluatedItems",
+        "additionalItems",
+    ] {
         let mut reply = json!({"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"read",
             "inputSchema":{"type":"object",(keyword):false}
         }]}});
         let original = reply.clone();
-        assert_eq!(redact(&mut reply,&values),Ok(()),"{keyword}");
-        assert_eq!(reply,original);
-        reply["result"]["tools"][0]["inputSchema"][keyword]=json!({"enum":["dummy-private"]});
-        assert!(redact(&mut reply,&values).is_err(),"{keyword}");
+        assert_eq!(redact(&mut reply, &values), Ok(()), "{keyword}");
+        assert_eq!(reply, original);
+        reply["result"]["tools"][0]["inputSchema"][keyword] = json!({"enum":["dummy-private"]});
+        assert!(redact(&mut reply, &values).is_err(), "{keyword}");
     }
+}
+
+#[test]
+fn shared_mcp_json_checks_truncated_unicode_without_rewriting_clean_strings() {
+    let values = [("API_KEY".into(), "dummy-private".into())].into();
+    for text in [
+        r#"{"snippet":"cut \ud83d"}"#,
+        r#"{"snippet":"cut \ude00"}"#,
+        r#"{"snippet":"cut \ud83d","token":"dummy-private"}"#,
+        r#"{"snippet":"cut \ud83d\ude00 \ud83d","token":"dummy-private"}"#,
+    ] {
+        assert_eq!(text_result(&values, text, false).unwrap(), text.replace("dummy-private","[redacted]"));
+    }
+    for text in [
+        r#"{"snippet":"cut \ud83d \u0064ummy-private"}"#,
+        r#"{"snippet":"\u0064ummy-private\ud83d"}"#,
+    ] {
+        let safe=text_result(&values,text,false).unwrap_or_else(str::to_owned);
+        assert!(!safe.contains("ummy-private"));
+    }
+}
+
+#[test]
+fn shared_mcp_single_character_escape_letters_are_syntax_but_literal_values_stay_private() {
+    for letter in ["n","r","t","b","f"] {
+        let values=[("CONFIRM".into(),letter.into())].into();
+        let text=format!(r#"{{"body":"\{letter}\{letter}","answer":"{letter}"}}"#);
+        let expected=format!(r#"{{"body":"\{letter}\{letter}","answer":"[redacted]"}}"#);
+        assert_eq!(text_result(&values,&text,false).unwrap(),expected);
+    }
+    let values=[("CONFIRM".into(),"n".into())].into();
+    let text=r#"{"answer":"\\n","other":"\u006e"}"#;
+    assert_eq!(text_result(&values,text,false).unwrap(),r#"{"answer":"\\[redacted]","other":"[redacted]"}"#);
 }
