@@ -7,6 +7,7 @@ mod commands;
 mod delegation;
 mod diffs;
 mod history;
+mod projects;
 mod threads;
 
 use super::*;

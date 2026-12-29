@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Event, Reply, Row, Snapshot, SubagentItem, Thread, Turn, Work};
+use super::{Event, Project, Reply, Row, Snapshot, SubagentItem, Thread, Turn, Work};
 use crate::remote::{Feature, Features};
 
 impl Thread {
@@ -43,12 +43,23 @@ impl Work {
     }
 }
 
+fn keep_projects(projects: &mut Vec<Project>, features: Features) {
+    if features.contains(Feature::Projects) {
+        return;
+    }
+    projects.retain(|project| project.details.as_ref().is_none_or(|details| !details.archived));
+    for project in projects {
+        project.details = None;
+    }
+}
+
 impl Reply {
     /// Leave out what a session with these features cannot read.
     pub fn keep(&mut self, features: Features) {
         match self {
             Self::Threads { threads, .. } => threads.iter_mut().for_each(|thread| thread.keep(features)),
             Self::Turns { turns, .. } => turns.iter_mut().for_each(|turn| turn.keep(features)),
+            Self::Projects { projects, .. } => keep_projects(projects, features),
             _ => {}
         }
     }
@@ -59,8 +70,12 @@ impl Event {
         match self {
             Self::Threads { threads, .. } => threads.iter_mut().for_each(|thread| thread.keep(features)),
             Self::Turn { turn } => turn.keep(features),
+            Self::Projects { projects } => keep_projects(projects, features),
             Self::CommandsChanged { .. } if !features.contains(Feature::Commands) => *self = Self::unreadable(),
             Self::Waits { .. } | Self::Task { .. } if !features.contains(Feature::Delegation) => {
+                *self = Self::unreadable();
+            }
+            Self::NotesChanged { .. } | Self::ProjectRun { .. } if !features.contains(Feature::Projects) => {
                 *self = Self::unreadable();
             }
             _ => {}
@@ -82,6 +97,7 @@ impl Snapshot {
         }
         self.threads.iter_mut().for_each(|thread| thread.keep(features));
         self.turns.iter_mut().for_each(|turn| turn.keep(features));
+        keep_projects(&mut self.projects, features);
     }
 }
 

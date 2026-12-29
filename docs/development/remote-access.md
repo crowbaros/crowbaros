@@ -89,7 +89,8 @@ CrowbarOS already enforces strict boundaries that remote access must preserve:
     long-lived session tokens never appear in socket URLs or logs.
 - **R08. Explicit capability scopes.** Enforce per-route and per-operation
   scopes from day one:
-  - `lever:read`: inspect projects, threads, turns, `ReadText`, `TurnChanges`,
+  - `lever:read`: inspect projects with their branches, copies, saved actions
+    and notes, threads, turns, `ReadText`, `TurnChanges`,
     read-only images, activity, the commands a harness offers, delegated tasks
     and their evidence, and scheduled waits, and search saved messages.
   - `lever:operate`: start threads, upload attachments, send, steer, stop a
@@ -97,7 +98,9 @@ CrowbarOS already enforces strict boundaries that remote access must preserve:
     or a task that waits to start, answer harness questions/permissions, update
     Model/effort/mode, rename, archive and sync `Seen`/unread state, delete or
     finish a thread, ask for a new title, fork from a message, retry a failed
-    turn and end a scheduled wait.
+    turn and end a scheduled wait. Browse folders in the person's home, open,
+    create, change, archive and restore projects, prepare a copy and run or
+    stop a saved action.
   - `lever:secrets`: submit third-party `AnswerSecret` values.
   - `remote:manage`: list and revoke paired devices (never exposing raw
     secrets).
@@ -211,7 +214,10 @@ CrowbarOS already enforces strict boundaries that remote access must preserve:
   extends the host toward desktop parity, one feature at a time. File diffs,
   attachments and quotes, history search, thread deletion and Fork are part of
   it. A thread whose windows are still open is deleted only once they close,
-  and the choice to end them stays on the desktop. Deferred from v1: Side
-  conversations, creating or browsing new project folders, worktree copies,
-  council setup, undo/rollback, Lever Settings, background push, unified
-  multi-machine fleet aggregation and `/api/v1/system/*` OS controls.
+  and the choice to end them stays on the desktop. The phone also manages
+  projects, starts a thread in a copy and follows saved actions. It names
+  folders from the person's home and reaches none outside it or below a hidden
+  one. Cloning a repository, changing notes or saved actions and trusting copy
+  setup stay on the desktop. Deferred from v1: Side conversations, council
+  setup, undo/rollback, Lever Settings, background push, unified multi-machine
+  fleet aggregation and `/api/v1/system/*` OS controls.

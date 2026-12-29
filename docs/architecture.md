@@ -3908,9 +3908,10 @@ client lives in a separate repository.
   worker owns the persistent person connection and updates the snapshot
   and ring together. Model discovery uses up to two separate connections,
   and delegation lookups two more, so a harness probe or a folder check
-  cannot block Stop. Messages with attachments use up to two more. The host
-  stages their files in its private state until Lever has copied them. Each
-  WebSocket reads from its
+  cannot block Stop. Searches, deletes and messages with attachments use up
+  to two each, projects and their folders six, and copies, first messages in
+  one and saved actions four. The host stages attached files in its private
+  state until Lever has copied them. Each WebSocket reads from its
   own cursor. Requests never enter the replay buffer. A session names the
   [features](../libs/crowbar-protocol/fixtures/remote/v1/README.md#features)
   its decoder reads. The host leaves everything else out of replies and

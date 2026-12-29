@@ -114,8 +114,8 @@ The worker refreshes pending prompts and desktop waits at least once a
 second while idle and rechecks the prompt before forwarding an answer.
 Only harness prompts and third-party secret requests have answer IDs.
 Show a desktop wait as **Waiting on desktop**.
-The bridge never opens a file path that a client sends. An image must be
-in the named thread and turn. Sent attachments are PNGs up to 2 MiB. Generated
+An image is named by its thread and turn, never by a path. A read must match
+a record there. Sent images are PNGs up to 2 MiB. Generated
 and viewed images use Lever's stored PNG previews.
 
 `read_diff` returns the changes in one file of a turn, 32 KiB at a time. The
@@ -136,6 +136,26 @@ they stay until they expire, ten minutes after they were last used, also
 across a restart. Files that no message has claimed go with a revoked
 device. Cleanup removes only files with names the host generates, and only
 in this folder. A path in Lever's refusal never reaches the phone.
+
+### Projects and folders
+
+The bridge takes a folder path only to list folders, open one as a project,
+add one to a project, or name the parent of a new one. All four need
+`lever:operate`. Turning a thread into a project uses `Projects` in the home
+under the same rules. The path starts at the home that Lever reports. The
+bridge opens the folder, reads back where that led and refuses one outside
+the home or below a hidden folder. Lever gets that resolved path. To open a
+project it also gets the folder's identity, so a folder swapped in between
+is refused. Replies name folders from the home. Lever's message about a
+folder elsewhere is replaced by a plain one.
+
+Up to four project requests use connections of their own. Listing, opening
+and creating folders has two more, so a network folder that never answers
+holds up only other folders. Another four slots hold copies, first messages
+in one, and actions. Lever ends that work when its connection closes, so the
+bridge keeps the connection after the HTTP reply. A copy or a first message
+that takes longer than 15 seconds answers `preparing`, and the next request
+with its key learns how it went.
 
 If Lever goes away, the host discards outstanding work, returns HTTP 503
 for unavailable operations and rebuilds its view on a new connection.

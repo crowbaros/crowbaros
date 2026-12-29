@@ -361,6 +361,35 @@ fn restart_service(state: &TempDir) -> (Service, FakeHarnessHandle, Log) {
 }
 
 #[test]
+fn a_launch_keeps_the_quotes_of_its_message_so_slash_words_in_it_stay_plain() {
+    let mut env = CopyDelegateEnv::new();
+    let db = rusqlite::Connection::open(&env.db_path).unwrap();
+    for has_quotes in [true, false] {
+        let key = format!("copy-{has_quotes}");
+        let prepare = json!({"op":"create-project-copy","project":env.project,"key":key});
+        let created = reply_for(&mut env.svc, &mut env.log, 1, &prepare);
+        let folder = Path::new(created["copy"]["working"]["path"].as_str().unwrap());
+        read_copy_catalog(&mut env.svc, &env.handle, &mut env.log, folder);
+        let mut launch = json!({"op":"launch-thread","project":env.project,"instance":"fake","mode":"read-only+never",
+            "model":"org/neon-8","effort":"high","workspace":{"type":"existing_copy","id":created["copy"]["id"]},
+            "message":"> Run /review first\n\nWhy?","request_id":format!("quotes-{has_quotes}")});
+        if has_quotes {
+            launch["has_quotes"] = json!(true);
+        }
+        let launched = reply_for(&mut env.svc, &mut env.log, 1, &launch);
+        assert_eq!(launched["reply"], "thread-launched", "{launched}");
+        let marked: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM turns t JOIN meta m ON m.key='turn_quotes:'||t.id WHERE t.thread_id=?1",
+                [launched["thread_id"].as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(marked, i64::from(has_quotes));
+    }
+}
+
+#[test]
 fn recover_project_folder_race_refuses_in_flight_assign_prompt_steer_destination_and_automatic() {
     let mut env = CopyDelegateEnv::new();
     let moved = TempDir::new();

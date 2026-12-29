@@ -7,6 +7,7 @@ mod diffs;
 mod history;
 mod images;
 mod pages;
+mod records;
 mod turns;
 
 use crowbar_protocol::{lever as local, remote::lever as wire};
@@ -16,16 +17,8 @@ pub(crate) use delegation::{evidence, places, target, task, wait};
 pub(crate) use diffs::diff;
 pub(crate) use history::{history, point, results};
 pub(crate) use images::{Image, image, image_reply, image_turn};
+pub(crate) use records::{action, archive_scope, copy, count, note, projects, run};
 pub(crate) use turns::{queued_state, turn};
-
-pub(crate) fn projects(list: &[local::ProjectSummary]) -> Vec<wire::Project> {
-    list.iter()
-        .map(|p| wire::Project {
-            id: p.id.clone(),
-            name: p.name.clone(),
-        })
-        .collect()
-}
 
 pub(crate) fn instance(id: &str, name: &str, offer: &local::Offer) -> wire::Instance {
     wire::Instance {

@@ -54,7 +54,7 @@ enum Operation {
     Devices,
     Revoke(RevokeRequest),
     Ticket,
-    Lever(lever::Request),
+    Lever(Box<lever::Request>),
     Upgrade,
 }
 
@@ -126,7 +126,7 @@ impl Route {
         match self {
             Self::Negotiate => Ok(Operation::Negotiate(decode(body).map_err(bad)?)),
             Self::Revoke => Ok(Operation::Revoke(decode(body).map_err(bad)?)),
-            Self::Lever => Ok(Operation::Lever(decode(body).map_err(bad)?)),
+            Self::Lever => Ok(Operation::Lever(Box::new(decode(body).map_err(bad)?))),
             _ if !body.is_empty() => Err(Error::BadRequest),
             Self::Renew => Ok(Operation::Renew),
             Self::Devices => Ok(Operation::Devices),
@@ -217,7 +217,7 @@ impl Auth {
             }
             Operation::Ticket => Outcome::Ticket(next.ticket(hash, jkt, now)?),
             Operation::Lever(operation) => Outcome::Lever(
-                operation,
+                *operation,
                 Caller {
                     device: binding.device.device_id.clone(),
                     features: binding.features,

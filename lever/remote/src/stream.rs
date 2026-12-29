@@ -186,6 +186,7 @@ pub(crate) fn live(turn: &Turn) -> bool {
 pub(crate) fn apply(snapshot: &mut Snapshot, event: &Event) -> io::Result<()> {
     match event {
         Event::Projects { projects } => snapshot.projects.clone_from(projects),
+        Event::NotesChanged { .. } | Event::ProjectRun { .. } => {}
         Event::Threads { threads, removed } => {
             snapshot.threads.retain(|t| !removed.contains(&t.id));
             snapshot.turns.retain(|t| !removed.contains(&t.thread));

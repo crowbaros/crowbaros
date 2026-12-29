@@ -70,6 +70,7 @@ Each feature has a file of examples in the form of `lever.json`:
 | [`delegation`](delegation.json) | `delegation` on a thread that another thread gave its work, `waits` in the snapshot, the `waits` and `task` events, and the requests under [Delegation and waits](#delegation-and-waits) |
 | [`diffs`](diffs.json) | The `read_diff` request and its `diff` reply. No v1 record changes |
 | [`attachments`](attachments.json) | `attachments` on a turn, a `steer` row and a queued message: the images and documents sent with it. The host also takes uploads and `quotes` on `send` |
+| [`projects`](projects.json) | `details` on a project (`icon`, `pinned`, `archived`), archived projects in the list, and the `notes_changed` and `project_run` events. See [Projects](#projects) |
 
 Key client state by `machine.id`, a generated 128-bit value written as
 32 lowercase hexadecimal digits. The bridge persists it across restarts.
@@ -83,8 +84,8 @@ or a thread target to reply or steer. Turn IDs are unsigned 64-bit decimal
 strings. Text offsets and row positions count UTF-8 bytes. Page back with
 `before` and continue reading text at `next_offset` until it is null.
 
-Each read reply except `search_results` includes the cursor through which
-that result is current. Buffer events during a read. For the records it
+Each read reply except `search_results` and `folders` includes the cursor
+through which that result is current. Buffer events during a read. For the records it
 covers, apply only events after its cursor. Keep newer cached records over
 a stale reply. A partial read never advances the whole stream's cursor or
 skips unrelated events. Resync on an epoch mismatch.
@@ -291,6 +292,55 @@ Markdown, and a passage can be up to 64 KiB. They arrive in the turn's
 
 Read a sent image with `read_image`. Its ID changes when a queued message
 becomes a turn. A document has a name, type and size, but cannot be read back.
+
+### Projects
+
+Projects come in Lever's order. Lever stores no other, so show pinned ones
+first and keep the rest as they come. An archived project has `archived` in
+its `details` and only `restore_project` acts on it. A removed project leaves
+the list. Its files and threads stay.
+
+Folder paths start at the person's home and use `/`: `Projects/demo`, or an
+empty string for the home itself. A path never starts with a slash or holds an
+empty part or one that starts with a dot. The host follows links and refuses a
+folder that ends up outside the home or below a hidden one. `list_folders`
+gives up to 64 folders and says in `more` when there may be others. Reach one
+that is not listed by its path. The home itself cannot be a project.
+
+`archive_project` takes the revision that `preview_project_archive` gave. When
+the project's work has changed, preview it again. While windows on the desktop
+have to close first, the answer is the error `Waiting on desktop`. The project
+moves to the archived ones when they are gone.
+
+A new thread without `place` starts where the project says. When
+`project_start` has `copy_by_default`, Lever refuses that and wants a `folder`
+or `copy` place. To start in a new copy:
+
+1. Send `prepare_copy` with a new key of 32 hexadecimal digits.
+2. On `preparing`, wait a second or more and send the same request again. It
+   answers `copy`, or says once why the copy failed. `cancel_copy` stops it.
+3. Send the first message, up to 16 KiB with its `quotes` and with no
+   `uploads`, with the place
+   `{"type":"copy","id":…,"key":…}` and a key of its own. This too can answer
+   `preparing`. The same message with the same key starts one thread, so it is
+   safe to send again after a lost reply.
+
+`project_copies` lists the copies a project has and why a thread cannot start
+in one. A copy is a separate folder that Lever manages. `setup` names actions
+the desktop offers to run in a new copy. A prepared copy does not run them.
+Offer the actions with `copy_setup` through `run_action` with the copy's ID.
+
+`run_action` takes the revision that `project_actions` gave, so a command that
+changed since then does not run. It answers with the run's ID once the action
+starts. A `project_run` event replaces the run with that ID and comes when its
+status changes. Output comes with the last one: up to 8 KiB from the end of
+each stream, with `cut` when there was more. A run
+names the `copy` it works in. The same action can run in several copies at once.
+`project_actions` lists runs at work and the last finished run of each action in
+each place, up to 64, since the host connected to Lever.
+
+`project_notes` gives up to 100 notes at a time. Pass `before` back for the
+next ones. Read them again on `notes_changed`.
 
 ## Reconnecting
 
