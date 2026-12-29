@@ -644,3 +644,43 @@ fn a_busy_project_rejects_choices_before_reading_offers_and_keeps_steering_and_q
     finish_checks(&mut svc, &mut log, idle);
     assert_continued(&handle);
 }
+
+#[test]
+fn a_private_message_can_queue_while_codex_confirms_the_configured_workspace_access() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new();
+    let runtime = TempDir::mounted();
+    std::fs::set_permissions(&runtime.0, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let config = HarnessConfig {
+        kind: HarnessKind::Codex,
+        ..fake_config()
+    };
+    let (mut svc, handle, mut log, _) = build_with_config(&dir, full_capabilities(), None, config);
+    svc.set_secret_runtime_dir_for_test(runtime.0.clone());
+    let idle = svc.wait_poll_fds().len();
+    let models = json!({"op":"models","cwd":dir.0});
+    assert!(svc.handle_request(1, true, false, &models, &mut log).reply.is_none());
+    finish_checks(&mut svc, &mut log, idle);
+    handle.push_event(HarnessEvent::Initialized);
+    assert!(svc.on_harness_readable(&mut log).replies.is_empty());
+    finish_checks(&mut svc, &mut log, idle);
+    handle.push_event(HarnessEvent::ModelsProbed {
+        cwd: dir.0.to_str().unwrap().into(),
+        result: Ok(ModelCatalog {
+            access_source: Some(crowbar_protocol::lever::AccessSource::User),
+            modes: vec!["workspace-write".into(), "read-only".into()],
+            ..one_model_catalog("writer")
+        }),
+    });
+    let offer = &project_replies(&mut svc, &mut log, 1)[0].message;
+    assert_eq!(offer["modes"][0]["id"], "workspace-write", "{offer}");
+    let private = json!({"Key":"sample-private"});
+    let first = json!({"op":"send","cwd":dir.0,"text":"Check","secrets":private});
+    let sent = send_reply(&mut svc, &mut log, &first);
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let thread = &sent["thread"];
+    let send = json!({"op":"send","thread":thread,"text":"Next","secrets":private});
+    let queued = send_reply(&mut svc, &mut log, &send);
+    assert_eq!(queued["reply"], "queued", "{queued}");
+}
