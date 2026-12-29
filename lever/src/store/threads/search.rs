@@ -1,10 +1,11 @@
 use super::Store;
 use crate::store::NoteReplay;
+use crate::store::connection::StoreConnection;
 use crowbar_protocol::lever::{
     ForkMessage, ForkPoint, HistoryCursor, HistoryLink, HistoryMatch, HistoryPage, HistoryPassage, HistoryPosition,
     HistoryQuery,
 };
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
 use unicase::UniCase;
 
@@ -183,7 +184,7 @@ impl Store {
         if needle.is_empty() {
             return Ok(());
         }
-        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let conn = StoreConnection::reader(path)?;
         let mut filter = match reader {
             Some((caller, excluded)) => Some((
                 caller,
@@ -197,8 +198,8 @@ impl Store {
         };
         let mut statements = conn.prepare(
             "SELECT r.id, r.thread_id, t.project_id, r.turn_number,
-                    CASE WHEN r.origin NOT IN ('wait','harness','task-result') OR r.origin IS NULL THEN r.message END, r.answer
-             FROM turns r JOIN threads t ON t.id=r.thread_id
+                    CASE WHEN r.origin NOT IN ('wait','harness','task-result') OR r.origin IS NULL THEN r.message END, r.reply
+             FROM live_turns r JOIN threads t ON t.id=r.thread_id
              WHERE r.id<=?1 AND NOT r.import_pending AND NOT t.archived
                AND (?2 IS NULL OR t.project_id=?2)
              ORDER BY r.id DESC",
@@ -288,10 +289,10 @@ impl Store {
             "WITH original(body) AS (
               SELECT CASE ?3
                 WHEN 0 THEN message
-                WHEN 1 THEN answer
+                WHEN 1 THEN reply
                 ELSE (SELECT text FROM steers WHERE thread_id=?1 AND turn_number=?2 ORDER BY id LIMIT 1 OFFSET max(?3-2,0))
               END
-              FROM turns WHERE thread_id=?1 AND turn_number=?2 AND NOT import_pending
+              FROM live_turns WHERE thread_id=?1 AND turn_number=?2 AND NOT import_pending
                 AND (?3!=0 OR origin IS NULL OR origin NOT IN ('wait','harness','task-result'))
             ) SELECT length(CAST(body AS BLOB)), substr(CAST(body AS BLOB),?4,?5) FROM original WHERE body IS NOT NULL"
         )?;

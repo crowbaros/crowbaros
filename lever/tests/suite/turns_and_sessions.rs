@@ -1,5 +1,7 @@
 //! Turn streaming, concurrent threads, session recovery, redaction, DB write-failure retry, and README contract.
 
+mod streaming;
+
 use crate::common;
 
 use common::*;

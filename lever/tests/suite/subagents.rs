@@ -1702,9 +1702,16 @@ fn what_a_new_harness_says_after_a_turn_opens_no_harness_turn_for_an_old_harness
     let rec = resume(&mut peer, &thread);
     assert_eq!(rec["turns"].as_array().unwrap().len(), 2, "{rec}");
     assert_eq!(rec["turns"][1]["turn"], again);
+    assert_eq!(rec["turns"][1]["answer"], "Again. Late.");
 
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
+    drop(lever);
+    let mut restarted = stub.start(&dir.0, uid);
+    let rec = resume(&mut handshake(&restarted.person), &thread);
+    assert_eq!(rec["turns"][1]["answer"], "Again. Late.");
+    restarted.signal(libc::SIGTERM);
+    assert_eq!(restarted.wait().code(), Some(0));
 }
 
 #[test]

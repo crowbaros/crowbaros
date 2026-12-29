@@ -2718,6 +2718,7 @@ impl Service {
         hold: bool,
         log: &mut Log,
     ) -> Vec<Broadcast> {
+        self.record().save_text(thread_id, log);
         let mut broadcasts = Vec::new();
         if let Some(harness) = self.thread_harness_mut(thread_id) {
             harness.revoke_background_request(requested_turn.filter(|_| !current));

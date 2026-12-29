@@ -16,6 +16,7 @@ pub(super) const UNSAVED_RETRY: Duration = Duration::from_millis(250);
 
 /// How a turn ended, kept until the database has it.
 struct Ending {
+    retried: bool,
     thread_id: String,
     turn: u64,
     state: TurnState,
@@ -308,6 +309,7 @@ impl WriteBehindJournal {
 
     pub(super) fn push_turn_ending(&mut self, thread_id: &str, turn: u64, state: TurnState, error: Option<&str>) {
         self.unsaved_endings.push(Ending {
+            retried: false,
             thread_id: thread_id.to_string(),
             turn,
             state,
@@ -386,7 +388,11 @@ impl WriteBehindJournal {
         if self.unsaved_endings.is_empty() {
             return;
         }
-        self.unsaved_endings.retain(|ending| {
+        self.unsaved_endings.retain_mut(|ending| {
+            if ending.retried && store.retrying_text(&ending.thread_id) {
+                return true;
+            }
+            ending.retried = true;
             store
                 .finish_turn(
                     &ending.thread_id,

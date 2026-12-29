@@ -111,6 +111,7 @@ impl Service {
             queue_drain,
             capture_expiry,
             departure,
+            self.recorded().text_wait(),
             self.next_held_start_wait(),
             self.next_project_check(),
             self.next_copy_deadline(),
@@ -153,6 +154,7 @@ impl Service {
     /// did not, stops harnesses whose environment changed once idle, and stops
     /// any harness that has been idle for its timeout.
     pub(super) fn wake(&mut self, log: &mut Log) -> wire::Effects {
+        self.record().save_due_text(log);
         let mut effects = wire::Effects {
             broadcasts: self.peers.take_broadcasts(),
             replies: self.drain_peer_replies(),

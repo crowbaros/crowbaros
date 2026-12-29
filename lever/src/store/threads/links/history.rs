@@ -1,7 +1,8 @@
 use super::{Store, VISIBLE};
 use crate::store::LinkedSearch;
+use crate::store::connection::StoreConnection;
 use crowbar_protocol::lever::{LinkedTurn, OwnedThread, ProjectPlace, TurnState};
-use rusqlite::{Connection, OpenFlags, Row, params};
+use rusqlite::{Row, params};
 use std::path::Path;
 use unicase::UniCase;
 
@@ -11,7 +12,7 @@ const PUBLIC_TURNS: &str = "r.from_person AND r.origin IS NULL AND NOT r.import_
     AND NOT EXISTS (SELECT 1 FROM requests q WHERE q.thread_id=r.thread_id AND q.turn_number=r.turn_number)
     AND NOT EXISTS (SELECT 1 FROM steers s WHERE s.thread_id=r.thread_id AND s.turn_number=r.turn_number)";
 
-const FIELDS: &str = "r.turn_number, substr(r.message,1,8193), substr(r.answer,1,8193), r.state";
+const FIELDS: &str = "r.turn_number, substr(r.message,1,8193), substr(r.reply,1,8193), r.state";
 
 pub(super) fn shared_title() -> String {
     format!(
@@ -42,7 +43,7 @@ impl Store {
         query: &str,
         offset: u32,
     ) -> rusqlite::Result<LinkedSearch> {
-        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let conn = StoreConnection::reader(path)?;
         let needle = UniCase::new(query.trim()).to_folded_case();
         let matches = |text: &str| UniCase::new(text).to_folded_case().contains(&needle);
         let sql = format!(
@@ -52,7 +53,7 @@ impl Store {
         let mut statement = conn.prepare(&sql)?;
         let mut rows = statement.query(params![place.project, place.folder])?;
         let mut turns = conn.prepare(&format!(
-            "SELECT {FIELDS} FROM turns r WHERE r.thread_id=?1 AND {PUBLIC_TURNS} ORDER BY r.turn_number DESC"
+            "SELECT {FIELDS} FROM live_turns r WHERE r.thread_id=?1 AND {PUBLIC_TURNS} ORDER BY r.turn_number DESC"
         ))?;
         let mut skipped = 0;
         let mut hits = Vec::new();
@@ -97,7 +98,7 @@ impl Store {
         before: Option<u64>,
     ) -> rusqlite::Result<(Vec<LinkedTurn>, Option<u64>)> {
         let mut statement = self.conn.prepare_cached(&format!(
-            "SELECT {FIELDS} FROM turns r JOIN threads t ON t.id=r.thread_id
+            "SELECT {FIELDS} FROM live_turns r JOIN threads t ON t.id=r.thread_id
              WHERE {VISIBLE} AND t.id=?3 AND r.turn_number<?4 AND {PUBLIC_TURNS}
              ORDER BY r.turn_number DESC LIMIT 9"
         ))?;

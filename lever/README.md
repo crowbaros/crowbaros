@@ -2159,6 +2159,10 @@ ACP today:
     restart it watches the same process and not one given its ID since. A
     process that ended while Lever was not running comes when Lever starts,
     with its status unknown. A wait on a process is for once.
+    The [GitHub guide](../base/desktop/skills/crowbaros/github.md#watch-a-pull-request)
+    uses this to watch a pull request. See [how each thread woke once](../docs/development/lever-github-waits-2026-12-29.md)
+    in Codex, Claude Code, OpenCode and Antigravity, and
+    [which changes wake it](../docs/development/lever-github-waits-follow-up-2026-12-29.md).
   - `service_started` or `service_failed`, optionally with a `service`;
     `notification_arrived`, optionally with an `app`; and `file_changed`,
     optionally with a `path` in the thread's project folder. Each is matched
@@ -2736,6 +2740,15 @@ directly. Lever sets `codemode: false` for OpenCode because Code Mode
 can omit every Crowbar action from the initial catalog. The
 [installed CLI checks](../docs/development/lever-action-discovery-2026-12-15.md)
 show which names and schema fields reached a scripted provider.
+
+The [request measurements](../docs/development/lever-tool-size-2026-12-29.md)
+separate the desktop actions from Lever's own tools for each harness.
+The `tool_budget` tests limit the compact MCP arrays to 96 KiB for
+desktop actions and 64 KiB for Lever's own tools, with 8 KiB per entry.
+To see the sizes and the five largest entries in each, run
+`cargo test --locked -p crowbar-actions -p crowbar-lever --lib tool_budget -- --show-output`.
+Shorten descriptions first. Keep the argument rules and the information
+the Agent needs to choose an action.
 
 Lever resolves `allow`, `ask` and `deny` from the instance environment
 or a [permission file](../docs/development/lever-action-policy-files-2026-12-15.md)
@@ -10717,7 +10730,7 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
 - `lever-v<version>-<fingerprint>.sqlite` (mode `0600`, SQLite WAL mode with `synchronous = NORMAL`,
   plus `0600` sidecar `-wal`/`-shm` files): [Lever's database](#which-databases-lever-opens), holding `threads`
   (each with its Model, effort, and mode), `turns`, `task_groups` and `tasks`
-  (linking parent and child turns and recording a requested Stop), `acts`, `thoughts`,
+  (linking parent and child turns and recording a requested Stop), `acts`, `thoughts`, `text_parts`,
   `compactions`, `requests`,
   `notes` (with `raw_json` keeping the JSON of each update shown as a note),
   `subagents`, `subagent_messages`, and `subagent_acts`, `generated_images`,
@@ -10759,6 +10772,26 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
 - `running` (mode `0600`): holds Lever's PID while running and is removed on a
   clean stop. If present at the next start, Lever logs a `restart` entry naming
   the previous PID and marks any still-working turns and subagents `interrupted`.
+
+### How much of a streamed reply survives a restart
+
+The drawer receives each piece of an answer or thought as it comes.
+Reopening the thread shows those words too. Lever saves the first piece
+right away, then gathers up to about 50 ms of text at a time. More words
+do not push that deadline back. A batch that reaches 8 KiB is saved early.
+Lever saves the words so far before an act, a question, a Stop or the end
+of a turn, including when the harness exits.
+
+The answer and each thought have separate batches. Lever saves pending
+thoughts before the answer starts. It saves each piece of a subagent's
+separate message as it comes. Words that arrive after a turn ends go
+straight into its saved answer or thought.
+
+If Lever itself is killed, each stream can lose its last unsaved batch.
+With the event loop running and the database accepting writes, that is
+about 50 ms of text per stream. Lever appends each saved batch to
+`text_parts` and joins the pieces once when the turn ends. On restart it
+does the same for an interrupted turn. See the [measurements for four harnesses](../docs/development/lever-streamed-text-2026-12-29.md).
 
 ### Which databases Lever opens
 
