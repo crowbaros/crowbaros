@@ -1,5 +1,6 @@
 import contextlib
 import io
+import itertools
 import json
 import os
 from pathlib import Path
@@ -713,6 +714,7 @@ class Deadlines(Room):
         self.assertIsNone(other.poll())
 
     def test_stopping_the_runner_ends_every_process(self):
+        self.addCleanup(signal.signal, signal.SIGHUP, signal.signal(signal.SIGHUP, signal.SIG_DFL))
         numbers = [signal.SIGHUP, signal.SIGINT, *[signal.SIGTERM] * (len(HANGS) - 2)]
         children = [(name, number, self.start('--deadline', '60', command=self.program(code)))
                     for number, (name, code) in zip(numbers, HANGS.items())]
@@ -746,7 +748,7 @@ class Deadlines(Room):
         self.assertIn('at most 604800, a week', child.communicate(timeout=30)[1])
         self.assertEqual(child.returncode, 2)
 
-    def test_a_timeout_keeps_its_status_through_a_late_signal_and_a_closed_pipe(self):
+    def test_a_result_survives_a_late_signal_and_a_closed_pipe(self):
         code = ('import capacity, os, owned, signal, sys\n'
                 'empty = owned.Group.empty\n'
                 'def stopped(group, say):\n'
@@ -760,16 +762,34 @@ class Deadlines(Room):
                 '    release(room)\n'
                 'if sys.argv[1] == "release":\n'
                 '    capacity.Reservation.release = interrupted\n'
-                'sys.exit(capacity.run(["sleep", "30"], "build", seconds=0.5))\n')
+                'sys.exit(capacity.run(["sh", "-c", sys.argv[2]], "build", seconds=float(sys.argv[3])))\n')
         self.folder.chmod(0o700)
         env = dict(os.environ, CROWBAR_CAPACITY_DIR=str(self.folder), PYTHONPATH=str(SCRIPT.parent))
-        for case in ('signal', 'release', 'pipe'):
-            with self.subTest(case):
-                child = subprocess.Popen([sys.executable, '-c', code, case], env=env, stderr=subprocess.PIPE)
+        ends = [('exec sleep 30', '0.5', capacity.TIMED_OUT), ('exit 101', '30', 101), ('exit 0', '30', 0)]
+        for case, (command, seconds, status) in itertools.product(('signal', 'release', 'pipe'), ends):
+            with self.subTest(case, status=status):
+                child = subprocess.Popen([sys.executable, '-c', code, case, command, seconds], env=env,
+                                         stderr=subprocess.PIPE)
                 self.addCleanup(child.stderr.close)
                 if case == 'pipe':
                     child.stderr.close()
-                self.assertEqual(child.wait(timeout=capacity.GRACE + 15), capacity.TIMED_OUT)
+                self.assertEqual(child.wait(timeout=capacity.GRACE + 15), status)
+
+    def test_a_process_killed_twice_counts_once(self):
+        code = ("import os, signal, sys, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                "for _ in range(3):\n    if not os.fork():\n        break\nprint('up', flush=True)\ntime.sleep(60)\n")
+        child = self.start('--deadline', '1', command=[sys.executable, '-c', code])
+        _, said = child.communicate(timeout=capacity.GRACE + 25)
+        self.assertEqual(child.returncode, capacity.TIMED_OUT)
+        self.assertIn('processes killed: 4, remaining: 0', said)
+
+    def test_a_command_that_cannot_join_its_group_is_not_left_behind(self):
+        group = mock.Mock()
+        group.add.side_effect = owned.NotOwned('refused')
+        with self.assertRaises(owned.NotOwned):
+            capacity._start(['true'], dict(os.environ), mock.Mock(), set(), group)
+        with self.assertRaises(ChildProcessError):
+            os.waitpid(-1, os.WNOHANG)
 
     def test_the_clock_starts_once_there_is_room(self):
         with self.reserve(jobs=10_000, limits=Limits(10_000, None, None)):
@@ -784,10 +804,9 @@ class Deadlines(Room):
                 'empty, populated, slow = owned.Group.empty, owned.Group.populated, [True] * 3\n'
                 'owned.Group.populated = lambda group: slow.pop() if slow else populated(group)\n'
                 'def watched(group, say):\n'
-                '    count = empty(group, say)\n'
+                '    empty(group, say)\n'
                 '    scratch = list(pathlib.Path(os.environ["CROWBAR_SCRATCH"]).glob("cb-*"))\n'
-                '    print(count, slow, group.populated(), len(list(folder.glob("*.request"))), len(scratch), flush=True)\n'
-                '    return count\n'
+                '    print(len(group.killed), slow, group.populated(), len(list(folder.glob("*.request"))), len(scratch), flush=True)\n'
                 'owned.Group.empty = watched\n'
                 'sys.exit(capacity.run(sys.argv[1:], "test", 1, 1, scratch_bytes=1, seconds=30))\n')
         self.folder.chmod(0o700)

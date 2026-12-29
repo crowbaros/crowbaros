@@ -22,6 +22,7 @@ class Group:
 
     def __init__(self, folder):
         self.folder = folder
+        self.killed = set()
 
     def add(self, pid):
         """Move `pid`, which has started nothing yet, into the group."""
@@ -31,12 +32,12 @@ class Group:
             raise NotOwned(f"a command cannot be moved into a control group: {error.strerror}") from None
 
     def running(self):
-        """How many processes are alive in the group and the groups below it."""
-        count = 0
+        """The processes alive in the group and the groups below it."""
+        found = set()
         for listing in self.folder.rglob("cgroup.procs"):
             with contextlib.suppress(OSError):
-                count += len(listing.read_text().split())
-        return count
+                found.update(listing.read_text().split())
+        return found
 
     def populated(self):
         return "populated 1" in (self.folder / "cgroup.events").read_text().splitlines()
@@ -47,23 +48,21 @@ class Group:
         return int(usage[usage.index("usage_usec") + 1]) / 1e6
 
     def kill(self):
-        """End everything in the group at once, and return how many processes that was.
+        """End everything in the group at once, and add it to `killed`.
 
         The kernel holds back forks while it does this, so none slips past."""
-        count = self.running()
+        self.killed |= self.running()
         (self.folder / "cgroup.kill").write_text("1")
-        return count
 
     def empty(self, say):
-        """Kill what is left, wait until it is gone, and return how many there were."""
-        count = self.kill()
+        """Kill what is left and wait until it is gone."""
+        self.kill()
         notice = time.monotonic() + NOTICE
         while self.populated():
             if time.monotonic() >= notice:
-                say(f"still waiting for {self.running()} killed processes to end")
+                say(f"still waiting for {len(self.running())} killed processes to end")
                 notice += NOTICE
             time.sleep(POLL)
-        return count
 
     def remove(self):
         """Remove the group and the empty groups its processes made."""

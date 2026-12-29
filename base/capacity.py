@@ -517,7 +517,6 @@ class Deadline:
         self.seconds, self.group = seconds, group
         self.ends = time.monotonic() + seconds
         self.stopped = self.ended = None
-        self.killed = 0
 
     def next_signal(self, signals):
         """The next of `signals`, or `None` once the time is up.
@@ -537,7 +536,7 @@ class Deadline:
             self.stop(TIMED_OUT)
             os.kill(pid, signal.SIGTERM)
         else:
-            self.killed += self.group.kill()
+            self.group.kill()
             self.ends = time.monotonic() + GRACE
 
     def result(self, status):
@@ -545,18 +544,18 @@ class Deadline:
         self.ended = status
         if self.stopped is None and time.monotonic() >= self.ends:
             self.stopped = TIMED_OUT
-        if self.stopped is None or (self.stopped != TIMED_OUT and status and not self.killed):
+        if self.stopped is None or (self.stopped != TIMED_OUT and status and not self.group.killed):
             return status
         return self.stopped
 
     def close(self):
         """End what the command left running, wait until it is gone and report it."""
-        self.killed += self.group.empty(_report)
+        self.group.empty(_report)
         if self.stopped == TIMED_OUT:
             _report(f"timed out after {self.seconds:g} s, so this run shows neither a pass nor a failure")
         if self.ended is not None:
-            _report(f"the command ended with status {self.ended}; processes killed: {self.killed}, "
-                    f"remaining: {self.group.running()}; processor time: {self.group.cpu_seconds():.2f} s")
+            _report(f"the command ended with status {self.ended}; processes killed: {len(self.group.killed)}, "
+                    f"remaining: {len(self.group.running())}; processor time: {self.group.cpu_seconds():.2f} s")
 
 
 def _start(words, env, space, mask, group=None):
@@ -583,8 +582,11 @@ def _start(words, env, space, mask, group=None):
             group.add(pid)
         space.follow(pid)
         os.write(go, b"1")
-    finally:
+    except BaseException:
         os.close(go)
+        os.waitpid(pid, 0)
+        raise
+    os.close(go)
     return pid
 
 
@@ -629,8 +631,8 @@ def run_all(commands, kind, *, jobs=None, memory=None, wait=None, scratch_bytes=
     group = deadline = mask = None
 
     def settle():
-        """Let signals in again once everything is given back. None that came late replaces a timeout."""
-        while deadline and deadline.stopped == TIMED_OUT and signal.sigtimedwait(signals, 0):
+        """Let signals in again once everything is given back. None that came late replaces the result."""
+        while deadline and deadline.ended is not None and signal.sigtimedwait(signals, 0):
             pass
         if mask is not None:
             signal.pthread_sigmask(signal.SIG_SETMASK, mask)
