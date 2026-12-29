@@ -388,13 +388,13 @@ mod tests {
             "/proc/net/tcp6" => Ok(b"sl local_address rem_address st\n".as_slice()),
             _ => panic!("unexpected file"),
         };
-        let delayed = Instant::now() - Duration::from_millis(20);
+        let delayed = Instant::now().checked_sub(Duration::from_millis(20)).unwrap();
         assert!(TableScan::BeforeSend.read(&files, delayed, open).is_none());
         assert_eq!(
             TableScan::Snapshot.read(&files, delayed, open).map(|s| s.len()),
             Some(1)
         );
-        let expired = Instant::now() - Duration::from_secs(1);
+        let expired = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
         assert!(TableScan::Snapshot.read(&files, expired, open).is_none());
     }
 
