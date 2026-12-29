@@ -52,13 +52,40 @@ fn usage_limit_reset_uses_only_a_rejected_claude_subscription_limit() {
         ("allowed_warning", json!(at), "rate-limited", Value::Null),
         ("allowed", json!(at), "rate-limited", Value::Null),
     ] {
-        let event = json!({"step":"emit","message":{"type":"rate_limit_event",
+        let event = json!({"step":"session_event","message":{"type":"rate_limit_event",
             "rate_limit_info":{"status":status,"rateLimitType":"five_hour","resetsAt":time}}});
         let (end, turn) = ended(&json!([event, said, result]));
         assert_eq!(end["failure"]["cause"], cause, "{end}");
         assert_eq!(end["failure"]["resets_at"], reset, "{end}");
         assert_eq!(turn["failure"], end["failure"]);
     }
+}
+
+#[test]
+fn usage_limit_reset_tracks_only_the_current_claude_session_and_its_latest_status() {
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 3600;
+    let [said, result] = api_error("Try later", &json!({"error":"rate_limit","api_error_status":429}));
+    let rejected = json!({"type":"rate_limit_event","rate_limit_info":{
+        "status":"rejected","rateLimitType":"overage","overageStatus":"rejected","overageResetsAt":at
+    }});
+    for field in ["agent_id", "session_id", "parent_tool_use_id"] {
+        let mut other = rejected.clone();
+        other[field] = json!("other");
+        let (end, _) = ended(&json!([{"step":"emit","message":other},said,result]));
+        assert_eq!(end["failure"]["cause"], "rate-limited", "{end}");
+        assert!(end["failure"]["resets_at"].is_null());
+    }
+    let event = json!({"step":"emit","message":rejected});
+    let (end, _) = ended(&json!([event, said, result]));
+    assert_eq!(end["failure"]["resets_at"], at, "{end}");
+    let allowed = json!({"step":"emit","message":{"type":"rate_limit_event","rate_limit_info":{"status":"allowed"}}});
+    let (end, _) = ended(&json!([event, allowed, said, result]));
+    assert_eq!(end["failure"]["cause"], "rate-limited", "{end}");
+    assert!(end["failure"]["resets_at"].is_null());
 }
 
 #[test]

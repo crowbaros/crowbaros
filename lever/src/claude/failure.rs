@@ -50,7 +50,11 @@ impl ApiFailure {
 
     pub(super) fn rate_limit(&mut self, info: &Value) {
         self.rejected = info["status"] == "rejected";
-        self.resets_at = info["resetsAt"].as_i64();
+        self.resets_at = info["resetsAt"].as_i64().or_else(|| {
+            (info["rateLimitType"] == "overage" && info["overageStatus"] == "rejected")
+                .then(|| info["overageResetsAt"].as_i64())
+                .flatten()
+        });
     }
 
     pub(super) fn reported(&mut self, message: &Value) {

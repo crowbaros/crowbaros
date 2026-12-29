@@ -202,7 +202,15 @@ impl ClaudeHarness {
             "control_request" => self.handle_control_request(&value, events),
             "control_cancel_request" => self.handle_control_cancel(&value, events),
             "stream_event" => self.handle_stream_event(&value, events),
-            "rate_limit_event" if value["parent_tool_use_id"].is_null() && self.main_session_works() => {
+            "rate_limit_event"
+                if self.main_session_works()
+                    && caller::main_event(&value)
+                    && value.get("session_id").is_none_or(|id| {
+                        self.active_thread_id()
+                            .and_then(|thread| self.thread_to_session.get(thread))
+                            .is_some_and(|session| id == session)
+                    }) =>
+            {
                 self.api_failure.rate_limit(&value["rate_limit_info"]);
             }
             "assistant" => {

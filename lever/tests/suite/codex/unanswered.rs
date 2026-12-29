@@ -597,6 +597,11 @@ fn what_codex_reports_about_a_failed_turn_becomes_its_cause_and_its_words_are_ke
             REFUSED,
             json!("not-signed-in"),
         ),
+        (
+            http("httpConnectionFailed", json!(429)),
+            "Too many requests",
+            json!("rate-limited"),
+        ),
         (json!("other"), LOST, json!("unreachable")),
         (json!("other"), "The network printer is out of paper.", Value::Null),
         (

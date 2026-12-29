@@ -123,6 +123,7 @@ fn cause(error: &Value) -> Option<FailureCause> {
     match http.get("httpStatusCode")? {
         Value::Null => Some(FailureCause::Unreachable),
         status if *status == 401 => Some(FailureCause::NotSignedIn),
+        status if *status == 429 => Some(FailureCause::RateLimited),
         _ => None,
     }
 }
