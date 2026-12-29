@@ -95,9 +95,11 @@ impl Saved {
 impl ToolCache {
     pub(crate) fn for_settings(settings: Option<&Path>) -> Self {
         Self {
-            path: settings
-                .and_then(|p| std::path::absolute(p).ok())
-                .map(|p| p.with_added_extension("mcp-tools")),
+            path: settings.and_then(|p| std::path::absolute(p).ok()).and_then(|p| {
+                let parent = p.parent()?;
+                let dir = parent.canonicalize().unwrap_or_else(|_| parent.to_path_buf());
+                Some(dir.join(p.file_name()?).with_added_extension("mcp-tools"))
+            }),
             ..Self::default()
         }
     }

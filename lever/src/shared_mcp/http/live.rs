@@ -14,12 +14,12 @@ use std::io::Write;
 use std::sync::{Arc, mpsc::SyncSender};
 use std::time::{Duration, Instant};
 
-type Event = session::Event<Response, Client>;
+type Event = session::Event<Response, (Client, bool)>;
 
 enum Response {
     Message(u64, Value),
     Done(u64, Result<Value>),
-    Refreshed(u64, Result<Tools>),
+    Refreshed(u64, Result<Tools>, bool),
 }
 
 struct Pending {
@@ -47,8 +47,9 @@ impl Calls {
         std::thread::Builder::new()
             .spawn(move || {
                 let deadline = Instant::now() + CHECK_TIME;
-                let result = tools::list(|request| endpoint.discovery(&request, deadline));
-                let _ = tx.send(Event::Server(Response::Refreshed(generation, result)));
+                let mut changed = false;
+                let result = tools::list(|request| endpoint.discovery(&request, deadline, &mut changed));
+                let _ = tx.send(Event::Server(Response::Refreshed(generation, result, changed)));
             })
             .map_err(|_| FAILED)?;
         Ok(())
@@ -226,23 +227,25 @@ impl Client {
         Ok(())
     }
 
-    fn discovery(&mut self, request: &Value, deadline: Instant) -> Result<Value> {
+    fn discovery(&mut self, request: &Value, deadline: Instant, changed: &mut bool) -> Result<Value> {
         let endpoint = self.clone();
         self.exchange(request, Some(deadline), |message| {
             if message.get("id").is_some() {
                 endpoint.post(&crate::shared_mcp::server_answer(&message), Some(deadline))?;
+            } else if message["method"] == tools::CHANGED {
+                *changed = true;
             }
             Ok(())
         })
     }
 
     pub(in crate::shared_mcp) fn serve(mut self, opening: Option<Opening>, cache: SessionCache) -> Result<()> {
-        let mut inbox = Inbox::<Response, Self>::new(cache)?;
+        let mut inbox = Inbox::<Response, (Self, bool)>::new(cache)?;
         let mut output = std::io::stdout().lock();
         let hello = opening.as_ref().map(|o| o.hello.clone());
         if let Some(opening) = opening {
             let workers = Arc::new(());
-            let Some((_, client)) = inbox.start(opening, &mut output, |_| {
+            let Some((_, (client, changed))) = inbox.start(opening, &mut output, |_| {
                 if Arc::strong_count(&workers) > session::STARTING_LIMIT {
                     return Err("Too many pending requests. Wait for one to finish.");
                 }
@@ -252,19 +255,23 @@ impl Client {
                 let mut client = self.clone();
                 Ok((active, move |hello, deadline| {
                     let _worker = worker;
+                    let mut changed = false;
                     let tools = start_exchange(hello, |request| {
                         if attempt.strong_count() == 0 {
                             return Err(FAILED);
                         }
-                        client.discovery(&request, deadline)
+                        client.discovery(&request, deadline, &mut changed)
                     })?;
-                    Ok((client, tools))
+                    Ok(((client, changed), tools))
                 }))
             })?
             else {
                 return Ok(());
             };
             self = client;
+            if changed {
+                inbox.list.schedule(true);
+            }
         }
         let mut calls = Calls {
             tx: inbox.tx.clone(),
@@ -337,8 +344,11 @@ impl Client {
                         inbox.list.expire(EXPIRED, &mut output)?;
                     }
                 }
-                Event::Server(Response::Refreshed(generation, result)) => {
+                Event::Server(Response::Refreshed(generation, result, changed)) => {
                     if !calls.expired && generation == calls.generation {
+                        if changed {
+                            inbox.list.schedule(true);
+                        }
                         if result == Err(EXPIRED) {
                             calls.expired = true;
                             calls.questions.clear();
