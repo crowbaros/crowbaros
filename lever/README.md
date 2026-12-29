@@ -3554,8 +3554,13 @@ immediately on `accept` with `SO_PEERCRED`:
 On the person socket, [`crowbar-remote`](remote/README.md) watches projects,
 threads and turns. Only the person may request `{"op":"remote-status"}`.
 The reply lists thread IDs under `roots` and `shares` for desktop-only
-decisions. Its `prompts` map groups pending harness and private requests
-by thread. An Agent thread cannot use this operation. The service also
+decisions. Its `prompts` map groups by thread the pending requests a phone
+can answer: a harness's, private ones, and those of Lever's own tools that
+their title, detail and answers show in full. `desktop` lists the threads
+with a request from Lever's own tools that only the drawer can answer.
+`answer_place` in `src/service/mcp_tools/decisions.rs` says which are which,
+and a tool it does not name stays on the desktop.
+An Agent thread cannot use this operation. The service also
 [searches saved messages](#search-history-and-open-history) for the
 person's phone.
 

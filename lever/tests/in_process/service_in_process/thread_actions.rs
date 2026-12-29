@@ -1864,7 +1864,7 @@ fn native_permission_for_a_thread_action_cannot_be_granted_forever_or_by_a_threa
         .handle_request(8, true, false, &status, &mut pair.log)
         .reply
         .unwrap();
-    assert_eq!(pending["prompts"], json!({}));
+    assert_eq!(pending["prompts"][&pair.caller][0]["request"], card["request"]);
     assert_eq!(pair.answer(&card, "no")["reply"], "ok");
     assert_eq!(pair.next()["ok"], false);
     pair.assert_no_delivery();

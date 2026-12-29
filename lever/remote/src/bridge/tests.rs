@@ -171,6 +171,63 @@ fn a_question_answered_elsewhere_disappears_before_a_late_answer_can_be_forwarde
 }
 
 #[test]
+fn a_question_only_the_desktop_can_answer_waits_there_and_goes_when_it_is_answered() {
+    let asked = |state: &str| {
+        json!({"event":"request","thread":"b","turn":1,"request":"note","kind":"keep_note",
+            "title":"Keep this note?","state":state})
+    };
+    let waiting = || {
+        let mut waiting = status(json!({}));
+        waiting["desktop"] = json!(["b"]);
+        waiting
+    };
+    scripted(
+        |peer| {
+            send(peer, asked("waiting"));
+            assert_eq!(request(peer), ClientRequest::RemoteStatus);
+            send(peer, waiting());
+            assert_eq!(request(peer), ClientRequest::RemoteStatus);
+            send(peer, waiting());
+            send(peer, asked("answered"));
+            assert_eq!(request(peer), ClientRequest::RemoteStatus);
+            send(peer, status(json!({})));
+        },
+        |session| {
+            let told = |session: &mut Session<'_>| {
+                session.next_status = Instant::now() + STATUS_INTERVAL;
+                session.receive().unwrap();
+                assert!(session.next_status <= Instant::now());
+                session.check_status().unwrap();
+            };
+            let shown = |session: &Session<'_>| {
+                let snapshot = session.stream.snapshot();
+                let thread = snapshot.threads.iter().find(|thread| thread.id == "b").unwrap();
+                assert!(thread.pending.is_empty());
+                thread.desktop_waiting.clone()
+            };
+            told(session);
+            assert_eq!(shown(session), [wire::DesktopWait::WindowShare]);
+            let answer = Request::Answer {
+                thread: "b".into(),
+                prompt: "note".into(),
+                answer: "once".into(),
+                responses: BTreeMap::new(),
+            };
+            let refused = session.dispatch(answer).unwrap();
+            assert_eq!(
+                refused,
+                wire::Reply::Error {
+                    message: "This question is unavailable.".into()
+                }
+            );
+            assert_eq!(shown(session), [wire::DesktopWait::WindowShare]);
+            told(session);
+            assert_eq!(shown(session), []);
+        },
+    );
+}
+
+#[test]
 fn a_remote_message_to_the_thread_does_not_choose_a_goal() {
     scripted(
         |peer| {

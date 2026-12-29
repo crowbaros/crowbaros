@@ -243,6 +243,9 @@ pub struct RemoteStatus {
     pub roots: Vec<String>,
     pub shares: Vec<String>,
     pub prompts: BTreeMap<String, Vec<RequestWire>>,
+    /// Threads with a question from one of Lever's own tools that only the desktop can answer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub desktop: Vec<String>,
     /// The harness instances that are on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub harnesses: Vec<super::HarnessInfo>,

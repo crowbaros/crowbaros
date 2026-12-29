@@ -1,6 +1,15 @@
 use super::{Confirmation, Service, mcp};
 use crowbar_protocol::lever::DecisionReason;
 
+/// Where the person can answer a question from one of Lever's own tools.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::service) enum AnswerPlace {
+    /// On a paired phone or in the drawer.
+    Phone,
+    /// In the drawer alone.
+    Desktop,
+}
+
 impl Service {
     pub(in crate::service) fn bridge_decision_reason(&self, peer: u64) -> DecisionReason {
         match self.mcp.confirmations.get(&peer) {
@@ -28,5 +37,33 @@ impl Service {
                 None => DecisionReason::Request,
             },
         }
+    }
+
+    /// Where the person can answer the question that the tool call from `peer` waits on.
+    /// Only a kind named here as [`AnswerPlace::Phone`] reaches a paired phone, which shows
+    /// a request's title, detail and answers and nothing that the drawer adds to them.
+    pub(in crate::service) fn answer_place(&self, peer: u64) -> Option<AnswerPlace> {
+        let Some(held) = self.mcp.confirmations.get(&peer) else {
+            let action = self.mcp.actions.get(&peer)?;
+            return action.confirming().then_some(AnswerPlace::Phone);
+        };
+        Some(match held {
+            Confirmation::Removal(_)
+            | Confirmation::Secret(_)
+            | Confirmation::Search(_)
+            | Confirmation::Image(_)
+            | Confirmation::Launch(_) => AnswerPlace::Phone,
+            Confirmation::Thread(_) | Confirmation::Note(_) => AnswerPlace::Desktop,
+            Confirmation::Project(action) => match action.decision_reason() {
+                DecisionReason::Script | DecisionReason::Project => AnswerPlace::Phone,
+                _ => AnswerPlace::Desktop,
+            },
+            Confirmation::Action(action) => match action.tool.as_str() {
+                mcp::TOOL_SET_WAIT | mcp::TOOL_END_WAIT | mcp::TOOL_CANCEL_TASK | mcp::TOOL_MAKE_PROJECT => {
+                    AnswerPlace::Phone
+                }
+                _ => AnswerPlace::Desktop,
+            },
+        })
     }
 }

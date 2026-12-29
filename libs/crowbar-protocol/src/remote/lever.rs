@@ -758,10 +758,11 @@ pub struct Thread {
 #[serde(rename_all = "snake_case")]
 pub enum DesktopWait {
     RootAsk,
+    /// A share, or a question from one of Lever's own tools that only the drawer can answer.
     WindowShare,
 }
 
-/// Only pending harness prompts have an ID that can be answered.
+/// A question the phone can answer by its ID.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Prompt {
