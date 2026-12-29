@@ -40,11 +40,24 @@ class NetworkTiming(unittest.TestCase):
                         with self.assertRaises(RuntimeError):
                             lab.check_delivery("claude", "idle", sequence, 1)
 
+    def test_a_tool_result_finishes_the_first_answer_without_hiding_a_later_send(self):
+        for field, result in [
+            ("input", {"type": "function_call_output", "call_id": lab.CALL}),
+            ("messages", {"role": "user", "content": [{"type": "tool_result", "tool_use_id": lab.CALL}]}),
+        ]:
+            messages = [{"role": "user", "content": lab.PROMPTS[0]}, result]
+            if field == "input":
+                messages.append({"role": "developer", "content": "Keep the command running."})
+            self.assertTrue(lab.reports_work({field: messages}))
+            for prompt in lab.PROMPTS:
+                messages.append({"role": "user", "content": prompt})
+                self.assertFalse(lab.reports_work({field: messages}))
+
     def test_connection_identity_source_transport_and_thread_starts_are_independent(self):
         first = lab.Delivery(0, object(), lab.LINKS[0][1], "websocket")
         second = first._replace(index=1)
         new = second._replace(connection=object(), source=lab.LINKS[1][1])
-        for case, expected, starts in [("partial", second, 1), ("survives", second, 1),
+        for case, expected, starts in [("partial", second, 1), ("survives", second, 1), ("command", second, 1),
                                        ("route", new, 2), ("address", new, 2)]:
             with self.subTest(case=case):
                 lab.check_delivery("codex", case, [first, expected], starts)

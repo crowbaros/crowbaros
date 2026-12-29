@@ -21,8 +21,12 @@ from typing import NamedTuple
 MODEL = "203.0.113.1"
 LINKS = (("192.0.2.1", "192.0.2.2"), ("198.51.100.1", "198.51.100.2"))
 CASES = ("idle", "survives", "address", "route")
+TRIALS = {"claude": (*CASES, "scheduled", "command"),
+          "codex": (*CASES, "partial", "command"),
+          "codex-http": CASES}
 PROMPTS = ("First question.", "Second question.")
 ANSWERS = ("First answer.", "Second answer.")
+CALL = "keep-running"
 
 
 class Delivery(NamedTuple):
@@ -43,25 +47,60 @@ def prompt_number(body):
     return None
 
 
-def events(body, index):
+def work_for(harness, case):
+    if case == "scheduled":
+        return "ScheduleWakeup", dict(delaySeconds=900, reason="Read the report.", prompt="Read the report.")
+    if case == "command":
+        command = """python3 -c 'import os, time; open("pid", "w").write(str(os.getpid())); time.sleep(60)'"""
+        if harness == "claude":
+            return "Bash", dict(command=command, description="Wait for the check", run_in_background=True)
+        return "exec_command", dict(cmd=command, yield_time_ms=500, login=False)
+    return None
+
+
+def reports_work(body):
+    for item in reversed(body.get("input", [])):
+        if item.get("role") == "user":
+            return False
+        if item.get("type") == "function_call_output":
+            return item.get("call_id") == CALL
+    if messages := body.get("messages"):
+        blocks = messages[-1]["content"]
+        return isinstance(blocks, list) and any(block.get("tool_use_id") == CALL for block in blocks)
+    return False
+
+
+def events(body, index, work=None):
     answer = "Network check" if index is None else ANSWERS[index]
+    ident = "call" if work else index
     usage = {"input_tokens": 1, "output_tokens": 1}
     if "messages" in body:
         yield {"type": "message_start", "message": {
-            "id": f"msg_{index}", "type": "message", "role": "assistant", "model": body["model"],
+            "id": f"msg_{ident}", "type": "message", "role": "assistant", "model": body["model"],
             "content": [], "stop_reason": None, "stop_sequence": None, "usage": usage}}
-        yield {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}
-        yield {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": answer}}
+        if work:
+            block = {"type": "tool_use", "id": CALL, "name": work[0], "input": {}}
+            delta = {"type": "input_json_delta", "partial_json": json.dumps(work[1])}
+        else:
+            block = {"type": "text", "text": ""}
+            delta = {"type": "text_delta", "text": answer}
+        yield {"type": "content_block_start", "index": 0, "content_block": block}
+        yield {"type": "content_block_delta", "index": 0, "delta": delta}
         yield {"type": "content_block_stop", "index": 0}
-        yield {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+        yield {"type": "message_delta", "delta": {"stop_reason": "tool_use" if work else "end_turn",
+                                                 "stop_sequence": None},
                "usage": {"output_tokens": 1}}
         yield {"type": "message_stop"}
     else:
-        response = {"id": f"resp_{index}"}
+        response = {"id": f"resp_{ident}"}
         yield {"type": "response.created", "response": response}
-        yield {"type": "response.output_item.done", "item": {
-            "id": f"answer_{index}", "type": "message", "role": "assistant",
-            "content": [{"type": "output_text", "text": answer}]}}
+        if work:
+            item = {"id": "work", "type": "function_call", "call_id": CALL,
+                    "name": work[0], "arguments": json.dumps(work[1])}
+        else:
+            item = {"id": f"answer_{index}", "type": "message", "role": "assistant",
+                    "content": [{"type": "output_text", "text": answer}]}
+        yield {"type": "response.output_item.done", "item": item}
         yield {"type": "response.completed", "response": {**response, "usage": {**usage, "total_tokens": 2}}}
 
 
@@ -76,10 +115,12 @@ class Model(BaseHTTPRequestHandler):
         self.end_headers()
 
     def respond(self, body, transport):
+        if self.server.work and reports_work(body):
+            return events(body, 0)
         index = prompt_number(body)
         if index is not None:
             self.server.calls.append(Delivery(index, self.connection, self.client_address[0], transport))
-        return events(body, index)
+        return events(body, index, self.server.work if index == 0 else None)
 
     def do_GET(self):
         if self.headers.get("Upgrade", "").lower() != "websocket":
@@ -276,11 +317,15 @@ def start(peer, child):
     return stream, chosen[0]
 
 
-def turn(stream, thread, index, model):
+def turn(stream, thread, index, model, *, mode=None, restore=None):
     options = {"thread": thread} if thread else {"instance": "real", "model": model, "cwd": "/home/check/project"}
+    if mode:
+        options["mode"] = mode
     sent = ask(stream, op="send", text=PROMPTS[index], **options)
     if sent["reply"] != "sent" or sent["turn"] != index + 1 or (thread and sent["thread"] != thread):
         raise RuntimeError(str(sent))
+    if restore:
+        restore()
     answer = ""
     while True:
         frame = receive(stream)
@@ -303,6 +348,30 @@ def expire(*_):
 def starts(thread):
     pattern = rf" harness: started Real(?: \(process \d+\))? for {re.escape(thread)}$"
     return len(re.findall(pattern, Path("state/lever.log").read_text(), re.MULTILINE))
+
+
+def active_work(stream, thread, case):
+    if case == "scheduled":
+        waits = ask(stream, op="waits", thread=thread)["waits"]
+        if len(waits) != 1 or waits[0]["on"] != "session":
+            raise RuntimeError("expected one job in the Claude Code session")
+        return waits[0]["wait"]
+    acts = ask(stream, op="resume", thread=thread)["turns"][0]["acts"]
+    running = [act["act"] for act in acts if act["state"] == "background"]
+    if len(running) != 1:
+        raise RuntimeError("expected one background command")
+    pid = int(Path("project/pid").read_text())
+    os.kill(pid, 0)
+    return running[0], pid
+
+
+def restore_route(server, thread):
+    time.sleep(.75)
+    if starts(thread) != 1 or len(server.calls) != 1:
+        raise RuntimeError("Lever replaced the harness or a send bypassed the outage")
+    ip("route", "replace", "default", "via", LINKS[0][0])
+    ip("rule", "del", "from", LINKS[0][1], "blackhole")
+    check_route(server.calls[0].connection, True)
 
 
 def verify_history(history):
@@ -334,6 +403,7 @@ def measure(harness, case, idle, limit):
     signal.signal(signal.SIGALRM, expire)
     signal.alarm(45)
     server = network()
+    server.work = work_for(harness, case)
     version = configure(harness, f"http://{MODEL}:{server.server_port}")
     uid = str(os.getuid())
     command = ["setpriv", "--inh-caps=-all", "--ambient-caps=-all", "--no-new-privs", "/tools/crowbar-lever",
@@ -344,14 +414,16 @@ def measure(harness, case, idle, limit):
     with subprocess.Popen(command) as child, socket.socket(socket.AF_UNIX) as peer:
         try:
             stream, model = start(peer, child)
+            mode = ("full-access" if harness == "claude" else "unrestricted") if server.work else None
             began = time.monotonic()
-            thread = turn(stream, None, 0, model)
+            thread = turn(stream, None, 0, model, mode=mode)
             startup = time.monotonic() - began
             signal.alarm(0)
             time.sleep(idle)
             if len(server.calls) != 1 or starts(thread) != 1:
                 raise RuntimeError("expected one first question and one thread harness")
-            change(case, server)
+            active = active_work(stream, thread, case) if server.work else None
+            change("route" if server.work else case, server)
             first = server.calls[0].connection
             held = established(first)
             if held != (harness != "codex-http"):
@@ -359,7 +431,8 @@ def measure(harness, case, idle, limit):
             signal.alarm(limit)
             began = time.monotonic()
             try:
-                turn(stream, thread, 1, model)
+                restore = (lambda: restore_route(server, thread)) if server.work else None
+                turn(stream, thread, 1, model, restore=restore)
                 answered = True
             except TimeoutError:
                 answered = False
@@ -369,6 +442,8 @@ def measure(harness, case, idle, limit):
             if answered:
                 signal.alarm(10)
                 verify_history(ask(stream, op="resume", thread=thread))
+                if server.work and active_work(stream, thread, case) != active:
+                    raise RuntimeError("the original job or command did not survive")
                 signal.alarm(0)
             launches = starts(thread)
             calls = server.calls.copy()
@@ -403,10 +478,9 @@ def run(args, harness, case):
 
 
 def main():
-    harnesses = ("claude", "codex", "codex-http")
     parser = argparse.ArgumentParser(description="Time Lever sends to an isolated scripted Model.")
-    parser.add_argument("--harness", choices=harnesses)
-    parser.add_argument("--case", choices=(*CASES, "partial"))
+    parser.add_argument("--harness", choices=TRIALS)
+    parser.add_argument("--case", choices=(*CASES, "partial", "scheduled", "command"), action="append")
     parser.add_argument("--idle", type=float, default=2, help="seconds to leave the thread idle")
     parser.add_argument("--limit", type=int, default=20, help="seconds to wait for the next answer")
     parser.add_argument("--runs", type=int, default=1)
@@ -414,10 +488,8 @@ def main():
     parser.add_argument("--claude", type=Path, default=Path("/usr/bin/claude"))
     parser.add_argument("--codex", type=Path, default=Path("/usr/bin/codex"))
     args = parser.parse_args()
-    if args.case == "partial":
-        if args.harness not in (None, "codex"):
-            parser.error("only Codex WebSocket keeps a spare connection")
-        args.harness = "codex"
+    if args.harness and args.case and not set(args.case).issubset(TRIALS[args.harness]):
+        parser.error("the selected harness does not support all requested cases")
     if not 0 < args.idle < float("inf") or args.limit < 1 or args.runs < 1:
         parser.error("idle, limit and runs must be positive and finite")
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "base"))
@@ -426,10 +498,10 @@ def main():
     failures = 0
     with capacity.reserve("test", jobs=1):
         for _ in range(args.runs):
-            for harness in [args.harness] if args.harness else harnesses:
-                cases = (*CASES, "partial") if harness == "codex" else CASES
-                for case in [args.case] if args.case else cases:
-                    failures += run(args, harness, case) != 0
+            for harness in [args.harness] if args.harness else TRIALS:
+                for case in TRIALS[harness]:
+                    if not args.case or case in args.case:
+                        failures += run(args, harness, case) != 0
     if failures:
         sys.exit(f"{failures} network timing checks failed")
 
