@@ -2735,6 +2735,15 @@ can omit every Crowbar action from the initial catalog. The
 [installed CLI checks](../docs/development/lever-action-discovery-2026-12-15.md)
 show which names and schema fields reached a scripted provider.
 
+The [request measurements](../docs/development/lever-tool-size-2026-12-29.md)
+separate the desktop actions from Lever's own tools for each harness.
+The `tool_budget` tests limit the compact MCP arrays to 96 KiB for
+desktop actions and 64 KiB for Lever's own tools, with 8 KiB per entry.
+To see the sizes and the five largest entries in each, run
+`cargo test --locked -p crowbar-actions -p crowbar-lever --lib tool_budget -- --show-output`.
+Shorten descriptions first. Keep the argument rules and the information
+the Agent needs to choose an action.
+
 Lever resolves `allow`, `ask` and `deny` from the instance environment
 or a [permission file](../docs/development/lever-action-policy-files-2026-12-15.md)
 when building Ask first rules. A [blanket allowance](../docs/development/lever-action-ask-first-2026-12-15.md)
