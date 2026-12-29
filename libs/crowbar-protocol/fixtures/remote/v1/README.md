@@ -287,9 +287,12 @@ do not match. A path never opens a file.
   of. The text can then stop anywhere, in the first line or before it, and
   the rest cannot be fetched.
 - `[PNG image omitted]` or `[JPEG image omitted]` in `text` stands for a
-  picture that the file holds as base64. It can also take in the text right
-  after the picture, line feeds and the start of the next lines included.
-  `truncated` does not count it, and `incomplete` in the summary is true.
+  picture that the file holds as base64, and for any base64 characters
+  directly after it on the line when it has no `=` padding. A picture wrapped
+  over several lines has it on each of them, except that a very short first
+  line and a shorter last line stay as written. Every line of the diff keeps its marker and its line
+  ending. `truncated` does not count a picture, and `incomplete` in the
+  summary is true.
 - `binary` means that a side is not text.
 - `unavailable` means that Lever could not compare the file or had no room
   for its diff.

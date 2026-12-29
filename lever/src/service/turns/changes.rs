@@ -274,7 +274,7 @@ impl History {
                         Some(kept) => (kept, TRUNCATED_DIFF),
                         None => (text.as_str(), ""),
                     };
-                    if let std::borrow::Cow::Owned(redacted) = crate::store::strip_base64_png_payloads(kept) {
+                    if let std::borrow::Cow::Owned(redacted) = crate::store::strip_base64_images_from_patch(kept) {
                         *text = redacted + end;
                         comparison.incomplete = true;
                     }

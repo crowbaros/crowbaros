@@ -235,6 +235,23 @@ fn a_cut_diff_that_ends_in_an_encoded_picture_still_says_it_was_cut() {
 }
 
 #[test]
+fn a_diff_keeps_every_line_after_an_encoded_picture() {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    let picture = format!("iVBORw0KGgo{}", "A".repeat(89));
+    let wrapped = format!("/9j/{}\n{}\n{}==", "B".repeat(72), "C".repeat(76), "D".repeat(74));
+    let chapter = format!("start\n{picture}\nfoo\n+end\n}}\n{wrapped}\nlast\n");
+    fs::write(h.root.0.join("chapter"), chapter).unwrap();
+    assert_eq!(h.finish(1, TurnOutcome::Done), json!({"files":1,"incomplete":true}));
+    let jpeg = "+[JPEG image omitted]\n".repeat(3);
+    assert_eq!(
+        h.patch(1, 0)["diff"],
+        format!("@@ -1 +1,9 @@\n-first draft\n+start\n+[PNG image omitted]\n+foo\n++end\n+}}\n{jpeg}+last\n")
+    );
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
 fn a_turn_with_no_recorded_changes_has_none_after_a_restart_and_the_next_one_is_compared() {
     let mut h = ProjectTurn::start();
     h.wait_for_prompt(1);

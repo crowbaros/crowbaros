@@ -10113,6 +10113,17 @@ paths and 256 KiB of diffs, up to 64 KiB per file. A cut diff ends with
 “Diff truncated”. The diffs stay with the turn. The files themselves are
 kept apart, as a [recovery point](#preview-recovery-point-and-restore-recovery-point).
 
+In a diff, Lever puts `[PNG image omitted]` or `[JPEG image omitted]` in place
+of a picture that a file holds as base64, and sets `incomplete`. Every line of
+the diff stays, and so does the text before and after the picture. Base64
+characters directly after a picture that has no `=` padding count as part of it.
+A picture wrapped over several lines gets the placeholder on each of them. Lever
+takes a line as more of the picture only when it comes next in the old or the
+new version of the file, is base64 up to its end or a closing quote, bracket or
+tag, and is at least as long as the picture's lines before it. A shorter last
+line therefore stays as written, because it looks the same as an ordinary short
+line. A first line shorter than the placeholder stays too.
+
 #### `preview-recovery-point` and `restore-recovery-point`
 
 Before a turn's prompt is sent, Lever keeps what the thread's project folders
