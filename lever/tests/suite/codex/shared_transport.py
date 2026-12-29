@@ -19,6 +19,7 @@ if case == "server":
 
 started = threading.Event()
 retrying = threading.Event()
+reconnect_failed = threading.Event()
 cancelled = threading.Event()
 answered = threading.Event()
 release = threading.Event()
@@ -53,6 +54,10 @@ class Handler(BaseHTTPRequestHandler):
             assert not session
             if case == "lazy-http" and not started.is_set():
                 started.set()
+                self.reply(503)
+                return
+            if case == "lazy-http" and len(list_requests) == 4 and not reconnect_failed.is_set():
+                reconnect_failed.set()
                 self.reply(503)
                 return
             initialized += 1
@@ -102,7 +107,11 @@ class Handler(BaseHTTPRequestHandler):
             if len(list_requests) == 3:
                 retrying.set()
                 assert release.wait(6)
-            result = {"tools": [tool("next" if seen else "check")]}
+            if len(list_requests) == 4:
+                self.reply(404)
+                return
+            name = "next" if seen else "check"
+            result = {"tools": [tool("renewed" if len(list_requests) == 5 else name)]}
             reply = {"jsonrpc": "2.0", "id": request["id"], "result": result}
             self.reply(200, json.dumps(reply).encode())
             return
@@ -416,6 +425,18 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
                 send(16, "tools/list")
                 assert receive()["result"]["tools"] == [tool("next")]
                 assert len(list_requests) == 3 and seen == [2] and initialized == 1
+                send(17, "tools/call", name="next")
+                replies = [receive(), receive()]
+                assert changed() in replies and any(r.get("id") == 17 and "result" in r for r in replies), replies
+                send(18, "tools/list")
+                failure = receive()
+                assert failure.get("id") == 18 and "error" in failure and reconnect_failed.is_set(), failure
+                send(19, "tools/call", name="next")
+                replies = [receive(), receive()]
+                assert changed() in replies and any(r.get("id") == 19 and "result" in r for r in replies), replies
+                send(20, "tools/list")
+                assert receive()["result"]["tools"] == [tool("renewed")]
+                assert len(list_requests) == 5 and seen == [2, 17, 19] and initialized == 2
             elif case == "invalid":
                 assert hello["id"] == 1 and "error" in hello and "MCP" in hello["error"]["message"]
                 assert child.wait(timeout=4) != 0

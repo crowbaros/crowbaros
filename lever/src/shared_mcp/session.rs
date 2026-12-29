@@ -455,6 +455,21 @@ mod tests {
     }
 
     #[test]
+    fn shared_mcp_expiry_preserves_a_change_queued_during_an_ordinary_refresh() {
+        let mut list = inbox().list;
+        let mut output = Vec::new();
+        list.update(Tools::default(), false, &mut output).unwrap();
+        assert!(list.schedule(false) && list.begin());
+        assert!(list.schedule(true));
+        list.expire(FAILED, &mut output).unwrap();
+        assert!(!list.begin());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output).unwrap(),
+            json!({"jsonrpc":"2.0","method":tools::CHANGED})
+        );
+    }
+
+    #[test]
     fn shared_mcp_refresh_announces_a_confirmed_change_after_an_unanswered_relist() {
         for cancel in [false, true] {
             unanswered_relist(cancel);
