@@ -11,18 +11,6 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 #[test]
-fn a_shared_mcp_server_starts_on_demand_unless_the_person_opts_in() {
-    let mut wire = json!({"name":"books","enabled":true,"target":{"transport":"command","program":"books"}});
-    let setup: McpSetup = serde_json::from_value(wire.clone()).unwrap();
-    assert!(!setup.start_with_session);
-    assert_eq!(serde_json::to_value(setup).unwrap(), wire);
-    wire["start_with_session"] = json!(true);
-    let setup: McpSetup = serde_json::from_value(wire.clone()).unwrap();
-    assert!(setup.start_with_session);
-    assert_eq!(serde_json::to_value(setup).unwrap(), wire);
-}
-
-#[test]
 fn an_open_project_request_can_omit_the_checkout_identity_but_cannot_silently_lose_it() {
     let mut wire = json!({"op":"open-project","path":"/work/Book"});
     let ordinary: ClientRequest = serde_json::from_value(wire.clone()).unwrap();
@@ -121,6 +109,18 @@ fn thread_updated_distinguishes_absent_null_and_set_effort() {
             titling: None,
         })
     );
+}
+
+#[test]
+fn a_shared_mcp_server_starts_on_demand_unless_the_person_opts_in() {
+    let mut wire = json!({"name":"books","enabled":true,"target":{"transport":"command","program":"books"}});
+    let setup: McpSetup = serde_json::from_value(wire.clone()).unwrap();
+    assert!(!setup.start_with_session);
+    assert_eq!(serde_json::to_value(setup).unwrap(), wire);
+    wire["start_with_session"] = json!(true);
+    let setup: McpSetup = serde_json::from_value(wire.clone()).unwrap();
+    assert!(setup.start_with_session);
+    assert_eq!(serde_json::to_value(setup).unwrap(), wire);
 }
 
 #[test]
