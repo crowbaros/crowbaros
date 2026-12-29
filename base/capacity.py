@@ -7,7 +7,8 @@ shows who holds room and who is waiting. Requests start in the order they came.
 A guest goes ahead of queued builds once its checkout is free, leaving
 the first build its place if none is running. A request is a locked file, so
 the kernel frees it when its owner dies. A command that outlives its owner
-keeps the reservation until the command ends.
+keeps the reservation until the command ends. `--deadline` also limits how long
+the command may run, and ends every process it started before the room comes back.
 """
 import argparse
 import contextlib
@@ -25,6 +26,7 @@ import time
 if (here := str(Path(__file__).resolve().parent)) not in sys.path:
     sys.path.insert(0, here)
 
+import owned
 import scratch
 
 HERE = Path(__file__).resolve().parent
@@ -38,6 +40,8 @@ OUTSIDE_GRACE = 60
 REPEAT_NOTICE = 60
 POLL = 0.5
 GAVE_UP = 75
+TIMED_OUT = 124
+GRACE = 5
 FROM_KERNEL = 0x80
 SAME_CHECKOUT = "this checkout already runs a guest"
 REQUEST = re.compile(r"[0-9]{12,}-[0-9]+\.request")
@@ -493,7 +497,53 @@ def explicit_jobs(command, environ):
     return int(found) if found.isdigit() and int(found) else None
 
 
-def _start(words, env, space, mask):
+class Deadline:
+    """Limits how long commands run, and ends every process of `group` with them.
+
+    At the deadline, or when this process is told to stop, the command is asked
+    first. `GRACE` seconds later the whole group is killed."""
+
+    def __init__(self, seconds, group):
+        self.seconds, self.group = seconds, group
+        self.ends = time.monotonic() + seconds
+        self.stopped = self.ended = None
+        self.killed = 0
+
+    def next_signal(self, signals):
+        """The next of `signals`, or `None` once the time is up."""
+        return signal.sigtimedwait(signals, max(0, self.ends - time.monotonic()))
+
+    def stop(self, status):
+        """Give the command `GRACE` seconds to end. The run then has `status`."""
+        if self.stopped is None:
+            self.stopped, self.ends = status, time.monotonic() + GRACE
+
+    def expire(self, pid):
+        if self.stopped is None:
+            self.stop(TIMED_OUT)
+            os.kill(pid, signal.SIGTERM)
+        else:
+            self.killed += self.group.kill()
+            self.ends = time.monotonic() + GRACE
+
+    def result(self, status):
+        """The run's exit code for a command that ended with `status`."""
+        self.ended = status
+        if self.stopped is None or (self.stopped != TIMED_OUT and status and not self.killed):
+            return status
+        return self.stopped
+
+    def close(self):
+        """End what the command left running, wait until it is gone and report it."""
+        self.killed += self.group.empty(_say)
+        if self.stopped == TIMED_OUT:
+            _say(f"timed out after {self.seconds:g} s, so this run shows neither a pass nor a failure")
+        if self.ended is not None:
+            _say(f"the command ended with status {self.ended}; processes killed: {self.killed}, "
+                 f"remaining: {self.group.running()}; processor time: {self.group.cpu_seconds():.2f} s")
+
+
+def _start(words, env, space, mask, group=None):
     """Start `words` once the reservation follows it, so it never runs unrecorded."""
     for number in signal.sigpending() - mask:
         if number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
@@ -512,33 +562,46 @@ def _start(words, env, space, mask):
         finally:
             os._exit(127)
     os.close(ready)
-    space.follow(pid)
-    os.write(go, b"1")
-    os.close(go)
+    try:
+        if group:
+            group.add(pid)
+        space.follow(pid)
+        os.write(go, b"1")
+    finally:
+        os.close(go)
     return pid
 
 
-def _finish(pid, signals):
+def _finish(pid, signals, deadline=None):
     """Pass signals on to `pid` until it ends. The terminal sends Ctrl+C to it directly."""
     while True:
         ended, status = os.waitpid(pid, os.WNOHANG)
         if ended:
             code = os.waitstatus_to_exitcode(status)
-            return 128 - code if code < 0 else code
-        sent = signal.sigwaitinfo(signals)
-        if sent.si_signo != signal.SIGCHLD and (sent.si_signo != signal.SIGINT or sent.si_code != FROM_KERNEL):
-            os.kill(pid, sent.si_signo)
+            code = 128 - code if code < 0 else code
+            return deadline.result(code) if deadline else code
+        sent = deadline.next_signal(signals) if deadline else signal.sigwaitinfo(signals)
+        if sent is None:
+            deadline.expire(pid)
+        elif sent.si_signo != signal.SIGCHLD:
+            if deadline:
+                deadline.stop(128 + sent.si_signo)
+            if sent.si_signo != signal.SIGINT or sent.si_code != FROM_KERNEL:
+                os.kill(pid, sent.si_signo)
 
 
-def run(words, kind, jobs=None, memory=None, wait=None, scratch_bytes=0):
+def run(words, kind, jobs=None, memory=None, wait=None, scratch_bytes=0, seconds=None):
     """Run `words` in a reservation and return its exit code."""
-    return run_all([words], kind, jobs=jobs, memory=memory, wait=wait, scratch_bytes=scratch_bytes)
+    return run_all([words], kind, jobs=jobs, memory=memory, wait=wait, scratch_bytes=scratch_bytes, seconds=seconds)
 
 
-def run_all(commands, kind, *, jobs=None, memory=None, wait=None, scratch_bytes=0):
+def run_all(commands, kind, *, jobs=None, memory=None, wait=None, scratch_bytes=0, seconds=None):
     """Run commands in order in one reservation and stop at the first failure.
 
-    Only the current command is signalled. Ignored signals stay ignored."""
+    Only the current command is signalled. Ignored signals stay ignored.
+    `seconds` limits how long they run in all once there is room, after which
+    the result is `TIMED_OUT`. It also ends every process they started before
+    the room comes back, and raises `owned.NotOwned` where that cannot be done."""
     def stop(number, _):
         raise SystemExit(128 + number)
 
@@ -549,6 +612,9 @@ def run_all(commands, kind, *, jobs=None, memory=None, wait=None, scratch_bytes=
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     with contextlib.ExitStack() as stack:
         extra = {}
+        group = deadline = None
+        if seconds:
+            group = stack.enter_context(owned.group(next(_cgroups(Path("/proc"), Path("/sys/fs/cgroup")), None)))
         if scratch_bytes:
             folder = stack.enter_context(scratch.scratch(scratch_bytes))
             extra["TMPDIR"] = str(folder)
@@ -559,12 +625,15 @@ def run_all(commands, kind, *, jobs=None, memory=None, wait=None, scratch_bytes=
         mask = signal.pthread_sigmask(signal.SIG_BLOCK, signals)
         try:
             env = {**space.environment(), **extra}
+            deadline = Deadline(seconds, group) if seconds else None
             for words in commands:
-                status = _finish(_start(words, env, space, mask), signals)
+                status = _finish(_start(words, env, space, mask, group), signals, deadline)
                 if status:
                     return status
             return 0
         finally:
+            if deadline:
+                deadline.close()
             signal.pthread_sigmask(signal.SIG_SETMASK, mask)
 
 
@@ -611,6 +680,9 @@ def main(argv=None):
     runner.add_argument("--jobs", type=_count, help="use exactly this many jobs")
     runner.add_argument("--memory", type=_positive, metavar="GIB", help="reserve this much memory")
     runner.add_argument("--wait", type=_positive, metavar="SECONDS", help=f"give up after this long, with exit {GAVE_UP}")
+    runner.add_argument("--deadline", type=_positive, metavar="SECONDS",
+                        help="once there is room, let the command run this long, then end every process it "
+                             f"started, with exit {TIMED_OUT}")
     runner.add_argument("--scratch", type=_positive, metavar="GIB",
                         help="temporary space to check for and use (default: 2 for tests, none otherwise)")
     runner.add_argument("command", nargs=argparse.REMAINDER, help="-- and the command")
@@ -625,7 +697,11 @@ def main(argv=None):
     space = args.scratch or (2 if kind == "test" else 0)
     try:
         return run(words, kind, args.jobs or explicit_jobs(words, os.environ),
-                   int(args.memory * GIB) if args.memory else None, args.wait, int(space * GIB))
+                   int(args.memory * GIB) if args.memory else None, args.wait, int(space * GIB),
+                   args.deadline)
+    except owned.NotOwned as error:
+        _say(f"not started, since --deadline could not end all of its processes: {error}")
+        return GAVE_UP
     except (GaveUp, scratch.ScratchError) as error:
         _say(str(error))
         return GAVE_UP

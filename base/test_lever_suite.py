@@ -38,7 +38,7 @@ class LeverSuite(unittest.TestCase):
         root = self.root / name
         for directory in ("lever", "base", "third_party/gpui/packaging", "src", "examples", "tests"):
             (root / directory).mkdir(parents=True)
-        for file in ("lever/suite.py", "base/capacity.py", "base/config.json", "base/scratch.py"):
+        for file in ("lever/suite.py", "base/capacity.py", "base/config.json", "base/owned.py", "base/scratch.py"):
             shutil.copyfile(ROOT / file, root / file)
         with (root / "base/capacity.py").open("a") as module:
             module.write("\nfrom functools import partial\n"

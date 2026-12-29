@@ -114,6 +114,10 @@ jobs:
       - name: Lab scripts compile and pass their tests
         run: |
           python3 .github/workflows/check_shell.py
+          group="/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)/lab-scripts"
+          sudo mkdir "$group"
+          sudo chown "$USER" "$group" "$group/cgroup.procs"
+          echo $$ | sudo tee "$group/cgroup.procs"
           python3 -m unittest discover -s base -p "test_*.py"
           python3 -m unittest discover -s lab/void -p "test_*.py"
           python3 -m unittest discover -s third_party/gpui/packaging -p "test_*.py"

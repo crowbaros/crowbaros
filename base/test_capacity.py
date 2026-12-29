@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import random
+import select
+import shutil
 import signal
 import subprocess
 import sys
@@ -15,6 +17,7 @@ from unittest import mock
 
 import capacity
 from capacity import GIB, GUEST_MEMORY, Limits, decide
+import owned
 
 SCRIPT = Path(capacity.__file__)
 ROOMY = Limits(8, 200 * GIB, 0.0)
@@ -237,7 +240,7 @@ class Readings(unittest.TestCase):
         self.assertEqual(self.read(), Limits(16, None, None))
 
 
-class Shared(unittest.TestCase):
+class Room(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(mock.patch.dict(os.environ))
@@ -262,6 +265,18 @@ class Shared(unittest.TestCase):
     def queued(self, count):
         self.until(lambda: len(self.live()) == count)
 
+    def start(self, *options, code='import time; time.sleep(60)', command=None):
+        env = dict(os.environ, CROWBAR_CAPACITY_DIR=str(self.folder), PYTHONUNBUFFERED='1')
+        self.folder.chmod(0o700)
+        child = subprocess.Popen([sys.executable, SCRIPT, 'run', '--jobs', '1', '--memory', '0.001', *options, '--',
+                                  *(command or [sys.executable, '-c', code])], env=env, stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(child.communicate)
+        self.addCleanup(child.kill)
+        return child
+
+
+class Shared(Room):
     def test_requests_start_in_order_and_room_comes_back(self):
         first = self.reserve(jobs=8)
         order = []
@@ -419,16 +434,6 @@ class Shared(unittest.TestCase):
         self.assertNotIn('guest', str(stopped.exception))
         self.assertIn('2.0 GiB is free', str(stopped.exception))
 
-    def start(self, *options, code='import time; time.sleep(60)'):
-        env = dict(os.environ, CROWBAR_CAPACITY_DIR=str(self.folder), PYTHONUNBUFFERED='1')
-        self.folder.chmod(0o700)
-        child = subprocess.Popen([sys.executable, SCRIPT, 'run', '--jobs', '1', '--memory', '0.001', *options, '--',
-                                  sys.executable, '-c', code], env=env, stdin=subprocess.PIPE,
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        self.addCleanup(child.communicate)
-        self.addCleanup(child.kill)
-        return child
-
     def test_a_guest_inside_a_reservation_does_not_wait_for_its_parent(self):
         tight = Limits(8, GUEST_MEMORY, 0.0)
         with self.reserve(memory=50 * GIB) as space:
@@ -580,6 +585,217 @@ class Shared(unittest.TestCase):
         (self.folder / '000000000002-1.request').write_text(json.dumps({'owner': os.getpid(), 'children': []}))
         self.assertEqual(self.live(), [])
         self.assertEqual(list(self.folder.glob('*.request')), [])
+
+
+PROGRAM = """
+import os, signal, sys, time
+
+def tell(name):
+    os.write(1, f"{name} {os.getpid()}\\n".encode())
+
+def work(name):
+    tell(name)
+    end = time.monotonic() + 60
+    while time.monotonic() < end:
+        pass
+    os._exit(0)
+
+"""
+HANGS = {
+    'waits': 'tell("command"); time.sleep(60)',
+    'spins in a child in another session': """
+if os.fork() == 0:
+    os.setsid()
+    work("child")
+work("command")
+""",
+    'forked twice and lost the first child': """
+if os.fork() == 0:
+    os.setsid()
+    if os.fork() == 0:
+        work("child")
+    os._exit(0)
+os.wait()
+tell("command")
+time.sleep(60)
+""",
+    'moved into a group it made below': """
+own = "/sys/fs/cgroup" + open("/proc/self/cgroup").read().split("::")[1].strip()
+os.mkdir(own + "/below")
+with open(own + "/below/cgroup.procs", "w") as members:
+    members.write("0")
+if os.fork() == 0:
+    work("child")
+tell("command")
+time.sleep(60)
+""",
+    'ignores being asked to stop': """
+for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    signal.signal(number, signal.SIG_IGN)
+if os.fork() == 0:
+    work("child")
+tell("command")
+time.sleep(60)
+""",
+}
+LEAVES = """
+if os.fork() == 0:
+    os.setsid()
+    work("child")
+time.sleep(0.5)
+os._exit(int(sys.argv[1]))
+"""
+CARGO_TESTS = """
+#[test]
+fn finds_the_defect() { panic!("the defect") }
+
+#[test]
+fn hangs() {
+    println!("\\nchild {}", std::process::id());
+    std::thread::sleep(std::time::Duration::from_secs(60));
+}
+"""
+
+
+def can_own():
+    try:
+        with owned.group(next(capacity._cgroups(Path('/proc'), Path('/sys/fs/cgroup')), None)):
+            return True
+    except owned.NotOwned:
+        return False
+
+
+@unittest.skipUnless(can_own() or os.environ.get('GITHUB_ACTIONS') == 'true', 'needs a control group of this user')
+class Deadlines(Room):
+    def program(self, code, *args):
+        return [sys.executable, '-c', PROGRAM + code, *args]
+
+    def follow(self, child, count):
+        """Hold on to the next `count` processes the command names, so that a reused PID cannot stand in for one."""
+        found = []
+        while len(found) < count:
+            line = child.stdout.readline()
+            self.assertTrue(line, 'the command ended early')
+            if line.split()[:1] in (['command'], ['child']):
+                found.append(os.pidfd_open(int(line.split()[1])))
+                self.addCleanup(os.close, found[-1])
+        return found
+
+    def finish(self, child, status, held):
+        """What the command and the runner said, once it ended in time with `status` and nothing in `held` runs."""
+        self.assertEqual(child.wait(timeout=capacity.GRACE + 15), status)
+        self.assertEqual(len(select.select(held, [], [], 0)[0]), len(held))
+        output, said = child.communicate(timeout=1)
+        self.assertRegex(said, r'remaining: 0; processor time: \d+\.\d\d s')
+        self.assertNotIn('Could not remove', said)
+        self.assertNotIn(child.pid, [entry['owner'] for entry in self.live()])
+        return output, said
+
+    def test_a_command_that_ends_keeps_its_status_and_leaves_nothing(self):
+        for status in (0, 7, 101):
+            with self.subTest(status=status):
+                child = self.start('--deadline', '30', command=self.program(LEAVES, str(status)))
+                _, said = self.finish(child, status, self.follow(child, 1))
+                self.assertIn(f'ended with status {status}; processes killed: 1,', said)
+                self.assertNotIn('timed out', said)
+                self.assertGreater(float(said.split('processor time: ')[1].split()[0]), 0.1)
+
+    def test_a_deadline_ends_every_process_and_no_other_of_the_same_name(self):
+        other = subprocess.Popen(self.program(HANGS['waits']), stdout=subprocess.PIPE)
+        self.addCleanup(other.communicate)
+        self.addCleanup(other.kill)
+        children = {name: self.start('--deadline', '3', command=self.program(code)) for name, code in HANGS.items()}
+        held = {name: self.follow(child, 1 if name == 'waits' else 2) for name, child in children.items()}
+        for name, child in children.items():
+            with self.subTest(name):
+                _, said = self.finish(child, capacity.TIMED_OUT, held[name])
+                self.assertIn('timed out after 3 s', said)
+        self.assertIsNone(other.poll())
+
+    def test_stopping_the_runner_ends_every_process(self):
+        numbers = [signal.SIGHUP, signal.SIGINT, *[signal.SIGTERM] * (len(HANGS) - 2)]
+        children = [(name, number, self.start('--deadline', '60', command=self.program(code)))
+                    for number, (name, code) in zip(numbers, HANGS.items())]
+        stopped = []
+        for name, number, child in children:
+            stopped.append((name, number, child, self.follow(child, 1 if name == 'waits' else 2)))
+            child.send_signal(number)
+        for name, number, child, held in stopped:
+            with self.subTest(name):
+                _, said = self.finish(child, 128 + number, held)
+                self.assertNotIn('timed out', said)
+
+    def test_the_clock_starts_once_there_is_room(self):
+        with self.reserve(jobs=10_000, limits=Limits(10_000, None, None)):
+            child = self.start('--deadline', '1', command=['true'])
+            self.queued(2)
+            time.sleep(1.5)
+        self.assertIn('ended with status 0', self.finish(child, 0, [])[1])
+
+    def test_the_room_and_the_scratch_folder_stay_until_every_process_is_gone(self):
+        code = ('import capacity, owned, os, pathlib, sys\n'
+                'folder = pathlib.Path(os.environ["CROWBAR_CAPACITY_DIR"])\n'
+                'empty, populated, slow = owned.Group.empty, owned.Group.populated, [True] * 3\n'
+                'owned.Group.populated = lambda group: slow.pop() if slow else populated(group)\n'
+                'def watched(group, say):\n'
+                '    count = empty(group, say)\n'
+                '    scratch = list(pathlib.Path(os.environ["CROWBAR_SCRATCH"]).glob("cb-*"))\n'
+                '    print(count, slow, group.populated(), len(list(folder.glob("*.request"))), len(scratch), flush=True)\n'
+                '    return count\n'
+                'owned.Group.empty = watched\n'
+                'sys.exit(capacity.run(sys.argv[1:], "test", 1, 1, scratch_bytes=1, seconds=30))\n')
+        self.folder.chmod(0o700)
+        space = Path(self.enterContext(tempfile.TemporaryDirectory(dir='/tmp')))
+        env = dict(os.environ, CROWBAR_CAPACITY_DIR=str(self.folder), CROWBAR_SCRATCH=str(space),
+                   PYTHONPATH=str(SCRIPT.parent))
+        done = subprocess.run([sys.executable, '-c', code, *self.program(LEAVES, '0')], env=env,
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.stdout.splitlines()[-1], '1 [] False 1 1', done.stderr)
+        self.assertEqual((self.live(), list(space.iterdir())), ([], []))
+
+    @unittest.skipUnless(shutil.which('cargo'), 'needs Cargo to build a local test package')
+    def test_cargo_tells_a_found_defect_from_a_hang_and_leaves_no_test_running(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(dir='/tmp')))
+        (root / 'src').mkdir()
+        (root / 'Cargo.toml').write_text('[package]\nname = "control"\nversion = "0.1.0"\nedition = "2021"\n')
+        (root / 'src/lib.rs').write_text(CARGO_TESTS)
+        os.environ.update(CARGO_NET_OFFLINE='true', CARGO_TARGET_DIR=str(root / 'target'),
+                          CARGO_BUILD_BUILD_DIR=str(root / 'target'))
+        test = ['cargo', 'test', '--manifest-path', str(root / 'Cargo.toml'), '--lib']
+        subprocess.run([*test, '--no-run'], check=True, capture_output=True, timeout=120)
+        failed = self.start('--deadline', '60', command=[*test, 'finds_the_defect'])
+        self.finish(failed, 101, [])
+        hung = self.start('--deadline', '5', command=[*test, 'hangs', '--', '--nocapture'])
+        self.finish(hung, capacity.TIMED_OUT, self.follow(hung, 1))
+        stopped = self.start('--deadline', '60', command=[*test, 'hangs', '--', '--nocapture'])
+        held = self.follow(stopped, 1)
+        stopped.terminate()
+        self.finish(stopped, 128 + signal.SIGTERM, held)
+
+
+class Refused(Room):
+    def test_a_command_never_starts_where_the_kernel_cannot_vouch_for_its_processes(self):
+        code = ('import capacity, pathlib, sys\n'
+                'capacity._cgroups = lambda *_: iter(map(pathlib.Path, sys.argv[1:2]))\n'
+                'sys.exit(capacity.main(["run", *sys.argv[3:], "--", "touch", sys.argv[2]]))\n')
+        plain, marker = self.folder / 'plain', self.folder / 'marker'
+        plain.mkdir()
+        self.folder.chmod(0o700)
+        env = dict(os.environ, CROWBAR_CAPACITY_DIR=str(self.folder), PYTHONPATH=str(SCRIPT.parent))
+
+        def run(parent, *options):
+            return subprocess.run([sys.executable, '-c', code, parent, marker, *options], env=env,
+                                  capture_output=True, text=True, timeout=60)
+        for parent in (plain, self.folder / 'missing'):
+            done = run(parent, '--deadline', '5')
+            self.assertEqual(done.returncode, capacity.GAVE_UP, done.stderr)
+            self.assertIn('not started, since --deadline', done.stderr)
+            self.assertFalse(marker.exists())
+            self.assertEqual(list(plain.iterdir()), [])
+        self.assertEqual(run(plain).returncode, 0)
+        self.assertTrue(marker.exists())
+        with self.assertRaises(owned.NotOwned), owned.group(None):
+            pass
 
 
 class Commands(unittest.TestCase):
