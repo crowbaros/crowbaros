@@ -3,11 +3,12 @@
 Both the compositor check and the desktop check use this module. Every run
 owns a directory with its own copy of Base's disk, firmware variables, SSH
 port, and Unix QMP and VNC sockets, and reaches the guest with Base's SSH key.
-A run that passes deletes its disk.
+A run that passes deletes its disk. `disks.py` lists and releases the others.
 The sockets are in a short directory of the run's own under the system's
 temporary directory, since a Unix socket's path is at most 107 bytes and a
 worktree's run directory can be longer than that.
 """
+import fcntl
 import hashlib
 import json
 import os
@@ -31,6 +32,12 @@ import vm as base_vm
 import void_base
 
 ROOT = void_base.ROOT
+
+DISK_NAME = "disk.raw"
+LOCK_NAME = "run.lock"
+RECORD_NAME = "run.json"
+BUILD_OPTIONS = ("--lab-account",)
+LOCK_SECONDS = 5
 
 SOCKETS_FOLDER_BYTES = scratch.SOCKET_BYTES - len("/ssh-crowbar-shell.sock.") - 16
 
@@ -238,7 +245,7 @@ def build_base(log_path, build=True):
     else:
         with Path(log_path).open("w") as log:
             result = subprocess.run(
-                [sys.executable, void_base.HERE / "void_base.py", "build", "--lab-account"],
+                [sys.executable, void_base.HERE / "void_base.py", "build", *BUILD_OPTIONS],
                 stdout=log, stderr=subprocess.STDOUT,
             )
         if result.returncode:
@@ -266,7 +273,7 @@ class Guest:
         self.ssh_port = ssh_port
         self.revision = revision
         self.dirty = dirty
-        self.disk = self.work / "disk.raw"
+        self.disk = self.work / DISK_NAME
         self.nvram = self.work / "nvram.fd"
         self.pidfile = self.work / "qemu.pid"
         run = hashlib.sha256(os.fsencode(self.work.resolve())).hexdigest()[:16]
@@ -277,6 +284,8 @@ class Guest:
         self.vnc = [self.sockets / f"vnc{n}.sock" for n in range(2)]
         self.key = void_base.KEY
         self.space = None
+        self.lock = None
+        self.recorded = {}
 
     @classmethod
     def create(cls, runs_dir, name):
@@ -291,14 +300,16 @@ class Guest:
         dirty = bool(subprocess.check_output(
             ["git", "status", "--porcelain"], cwd=void_base.ROOT))
         vm = cls(work, name, port, revision=revision, dirty=dirty)
-        (work / "run.json").write_text(json.dumps({
-            "workspace": str(work),
-            "ssh_port": port,
-            "image": str(void_base.BASE_DISK),
-            "revision": revision,
-            "dirty": dirty,
-        }, indent=2) + "\n")
+        vm.record(workspace=str(work), ssh_port=port, image=str(void_base.BASE_DISK),
+                  revision=revision, dirty=dirty)
         return vm
+
+    def record(self, **facts):
+        """Add `facts` to the run's record, which is always one whole JSON object."""
+        self.recorded.update(facts)
+        part = self.work / f"{RECORD_NAME}.part"
+        part.write_text(json.dumps(self.recorded, indent=2) + "\n")
+        part.replace(self.work / RECORD_NAME)
 
     def running(self):
         return base_vm.pid_running(self.pidfile)
@@ -306,10 +317,12 @@ class Guest:
     def start(self):
         """Boot this run's own grown copy of Base's image through UEFI."""
         self._make_sockets_folder()
-        for path in (self.qmp_sock, self.pidfile, self.known_hosts, *self.vnc):
-            path.unlink(missing_ok=True)
         try:
+            self._take_lock()
+            for path in (self.qmp_sock, self.pidfile, self.known_hosts, *self.vnc):
+                path.unlink(missing_ok=True)
             self.space = capacity.reserve("guest", place=void_base.ROOT)
+            self._make_disk()
             base_vm.prepare_disk(void_base.BASE_DISK, self.disk, self.nvram, void_base.CFG)
             self._boot()
             if self.pidfile.exists():
@@ -318,6 +331,34 @@ class Guest:
             self._give_back_space()
             shutil.rmtree(self.sockets, ignore_errors=True)
             raise
+
+    def _take_lock(self):
+        """Hold the run's lock until `close`. The guest inherits it, so the kernel
+        keeps it while either of them lives."""
+        if self.lock is None:
+            self.lock = os.open(self.work / LOCK_NAME, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        deadline = time.monotonic() + LOCK_SECONDS
+        while True:
+            try:
+                return fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                if time.monotonic() > deadline:
+                    raise RuntimeError(f"Another program holds {self.work / LOCK_NAME}") from None
+                time.sleep(0.05)
+
+    def _make_disk(self):
+        self.disk.unlink(missing_ok=True)
+        made = os.open(self.disk, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            self.record(disk={"name": DISK_NAME, "inode": os.fstat(made).st_ino})
+        finally:
+            os.close(made)
+
+    def close(self):
+        """Let go of the run's lock. A guest that is still running keeps it."""
+        if self.lock is not None:
+            os.close(self.lock)
+            self.lock = None
 
     def _make_sockets_folder(self):
         try:
@@ -339,6 +380,7 @@ class Guest:
             "-qmp", f"unix:{self.qmp_sock},server=on,wait=off",
             "-chardev", f"file,id=ser0,path={self.serial_log}", "-serial", "chardev:ser0",
             "-display", "none", "-daemonize", "-pidfile", self.pidfile,
+            pass_fds=[self.lock],
         )
 
     def ssh_args(self, user="root"):

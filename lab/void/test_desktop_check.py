@@ -1259,6 +1259,9 @@ class Runs(unittest.TestCase):
             self.discarded = True
             return True
 
+        def close(self):
+            pass
+
     def main(self, *arguments, passes=True, stopped=None):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
