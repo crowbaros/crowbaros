@@ -165,6 +165,38 @@ mod tests {
     use proptest::prelude::*;
 
     #[test]
+    fn a_complete_clipboard_key_never_extends_into_adjacent_words() {
+        for (prefix, min, max) in [
+            ("sk_test_", 24, 128),
+            ("sk_live_", 24, 128),
+            ("sk-proj-", 40, 256),
+            ("sk-ant-api03-", 40, 160),
+        ] {
+            for length in min..=max {
+                let key = format!("{prefix}{}", "a".repeat(length));
+                let preview = format!("{key}notes");
+                assert!(PrivatePaste::across_boundary(&preview, 0..key.len()).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn a_complete_clipboard_key_stays_intact_beside_a_partial_one() {
+        let prefix = "FIRST=ghp_";
+        let tail = "a".repeat(36);
+        let second = format!("sk_test_{}", "b".repeat(24));
+        let clipboard = format!("{tail}\nSECOND={second}");
+        let preview = format!("{prefix}{clipboard}notes");
+        let inserted = prefix.len()..prefix.len() + clipboard.len();
+        let offer = PrivatePaste::across_boundary(&preview, inserted).unwrap();
+        let (public, values) = offer.private(&[]).unwrap();
+        assert_eq!(public, "FIRST=[private]\nSECOND=[private]");
+        assert!(values["FIRST"].as_str() == format!("ghp_{tail}"));
+        assert!(values["SECOND"].as_str() == second);
+        assert_eq!(offer.edges(), Some((prefix, "")));
+    }
+
+    #[test]
     fn each_supported_shape_is_quarantined_and_never_used_as_a_name() {
         for (value, label) in [
             (format!("ghp_{}", "a".repeat(36)), "GitHub key"),

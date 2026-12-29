@@ -378,6 +378,41 @@ fn private_draft_attachment_names_cannot_repeat_a_staged_value_in_accessible_act
 }
 
 #[gpui::test]
+fn a_complete_clipboard_key_keeps_later_typing_out_of_the_attached_value(cx: &mut TestAppContext) {
+    let (view, win) = composer(cx, 0);
+    let key = format!("sk_test_{}", "a".repeat(24));
+    let clipboard = key.clone().into_bytes();
+    win.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let (owner, _) = v.model.update(cx, |m, _| m.agent.attachment_intake_context());
+            let delay = cx.background_executor().timer(std::time::Duration::from_secs(1));
+            let read = cx.background_executor().spawn(async move {
+                delay.await;
+                Ok(clipboard)
+            });
+            v.receive_pasted_text(owner, read, cx);
+        });
+    });
+    win.simulate_input("notes");
+    win.executor().advance_clock(std::time::Duration::from_secs(2));
+    frame(win);
+    hidden(&view, win, &key);
+    let exact = view.read_with(win, |v, _| {
+        matches!(&v.private_entry().unwrap().panel, crate::drawer::Panel::Paste(choice)
+            if choice.offer.single_value() == Some(key.as_str()))
+    });
+    click_drawer_control(&view, win, "keep-private");
+    frame(win);
+    hidden(&view, win, &key);
+    view.read_with(win, |v, cx| {
+        let agent = &v.model.read(cx).agent;
+        assert_eq!(agent.current_draft(), "Review notes");
+        assert!(exact && agent.check_public_text(&key).is_err());
+        assert_eq!(agent.staged_secrets()[0].name, "Stripe key");
+    });
+}
+
+#[gpui::test]
 fn private_draft_paste_checks_a_key_partly_typed_before_or_during_the_read(cx: &mut TestAppContext) {
     let tail = "a".repeat(36);
     let key = format!("ghp_{tail}");
