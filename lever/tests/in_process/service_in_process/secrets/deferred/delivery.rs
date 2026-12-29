@@ -31,21 +31,6 @@ impl Session {
         self.wake();
     }
 
-    fn establish_session(&mut self, id: &str) {
-        drive_harness_start(&mut self.service, &mut self.log, &self.thread);
-        self.handle.set_session_mode(id, "ask-first");
-        self.handle.push_event(HarnessEvent::Initialized);
-        self.service.on_harness_readable(&mut self.log);
-        self.handle.push_event(HarnessEvent::SessionReady {
-            thread_id: self.thread.clone(),
-            session_id: id.into(),
-            afresh: false,
-            catalog: None,
-            current_model: Some("example/first".into()),
-        });
-        self.service.on_harness_readable(&mut self.log);
-    }
-
     fn use_helper(&mut self) {
         self.handle.register_subagent("helper", None);
         self.handle.push_event(HarnessEvent::SubagentUpdated {
@@ -258,9 +243,34 @@ fn learning_the_model_when_a_session_opens_preserves_private_input() {
     let event = s.deferred();
     s.interrupt();
     s.fill(&event);
-    s.establish_session("main");
+    s.establish_session("main", Some("example/first".into()));
     assert!(s.only_file().exists());
     s.follow_up(&event, 2);
+}
+
+#[test]
+fn the_first_session_model_binds_an_open_card_and_a_later_change_closes_it() {
+    let mut s = Session::new("ask-first");
+    let event = s.deferred();
+    s.interrupt();
+    let sent = s.send(json!({"op":"send","thread":s.thread,"text":"Continue"}));
+    assert_eq!(sent["turn"], 2);
+    s.establish_session("main", Some("example/first".into()));
+    wait_for_project_prompt(&mut s.service, &s.handle, &mut s.log, &s.thread, 2);
+    assert_eq!(s.resume()["turns"][0]["requests"][0]["secret"], event["secret"]);
+    for model in ["example/second", "example/first"] {
+        s.handle.push_event(HarnessEvent::ModelSet {
+            thread_id: s.thread.clone(),
+            turn: None,
+            model: model.into(),
+            catalog: None,
+        });
+    }
+    s.service.on_harness_readable(&mut s.log);
+    assert_eq!(s.resume()["turns"][0]["requests"][0]["answer"], "model_changed");
+    assert_eq!(s.submit(&event, json!({"secret":SAMPLE}))["code"], "no-request");
+    assert!(!s.runtime.0.join("crowbar-lever/secrets").exists());
+    s.check_request_storage();
 }
 
 #[test]
@@ -271,7 +281,7 @@ fn a_new_session_cannot_receive_input_submitted_for_the_previous_one() {
     s.fill(&event);
     let path = s.only_file();
     let reader = File::open(&path).unwrap();
-    s.establish_session("replacement");
+    s.establish_session("replacement", Some("example/first".into()));
     s.wake();
     assert_erased(&path, reader);
     assert!(s.steers().is_empty());

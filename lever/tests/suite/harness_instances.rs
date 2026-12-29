@@ -2979,7 +2979,29 @@ fn opencode_gets_a_pending_result_then_one_private_follow_up_after_the_tool_exit
         }),
     );
     assert_eq!(answer["reply"], "ok");
-    let follow_up = turn_events(&mut peer, &thread, turn + 1);
+    let mut order = Vec::new();
+    let mut follow_up = Vec::new();
+    let mut done = false;
+    peer.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    read_until(&mut peer, |event| {
+        if event["thread"] != thread {
+            return false;
+        }
+        if event["event"] == "request" && event["request"] == card["request"] {
+            assert!(event.get("secret").is_none());
+            assert!(!event.to_string().contains(sample) && !event.to_string().contains("crowbar-lever/secrets/"));
+            order.push(event["answer"].as_str().unwrap().to_owned());
+        }
+        if event["turn"] == turn + 1 {
+            if event["event"] == "message" {
+                order.push(event["origin"].as_str().unwrap().to_owned());
+            }
+            done |= event["event"] == "done";
+            follow_up.push(event.clone());
+        }
+        done && order.iter().any(|state| state == "provided")
+    });
+    assert_eq!(order, ["submitted", "private-input", "provided"]);
     assert_eq!(text_of(&follow_up), "Paired.");
     let history = resume(&mut person, &thread);
     assert_eq!(history["turns"].as_array().unwrap().len(), 2);

@@ -76,15 +76,29 @@ impl Session {
         }
     }
 
+    fn establish_session(&mut self, id: &str, current_model: Option<String>) {
+        drive_harness_start(&mut self.service, &mut self.log, &self.thread);
+        self.handle.set_session_mode(id, "ask-first");
+        self.handle.push_event(HarnessEvent::Initialized);
+        self.service.on_harness_readable(&mut self.log);
+        self.handle.push_event(HarnessEvent::SessionReady {
+            thread_id: self.thread.clone(),
+            session_id: id.into(),
+            afresh: false,
+            catalog: None,
+            current_model,
+        });
+        self.service.on_harness_readable(&mut self.log);
+    }
+
     fn prompt(&mut self, turn: u64) -> String {
-        drive_init_and_session(
-            &mut self.service,
-            &self.handle,
-            &mut self.log,
-            &self.thread,
-            "main",
-            "ask-first",
-        );
+        if !self.handle.calls().iter().any(|call| {
+            matches!(call,
+            RecordedCall::SendPrompt {turn: sent, ..} if *sent == turn)
+        }) {
+            let model = self.resume()["model"].as_str().map(str::to_owned);
+            self.establish_session("main", model);
+        }
         wait_for_project_prompt(&mut self.service, &self.handle, &mut self.log, &self.thread, turn);
         let prompts: Vec<_> = self
             .handle
