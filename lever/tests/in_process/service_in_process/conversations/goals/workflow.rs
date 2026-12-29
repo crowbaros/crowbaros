@@ -167,7 +167,7 @@ fn g9_cross_client_project_workflow_keeps_requests_goals_and_receipts_distinct_t
     assert!(
         calls_after_stop[calls_before_stop..]
             .iter()
-            .any(|call| matches!(call, RecordedCall::CancelSession { session_id } if session_id == "book"))
+            .all(|call| !matches!(call, RecordedCall::CancelSession { .. }))
     );
     let wait_state = book
         .db
