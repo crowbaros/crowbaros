@@ -4103,6 +4103,7 @@ impl Service {
         self.end_turn_in_fulcrum(thread_id);
         let goes_on = self.queue_can_follow(thread_id, turn, &state);
         broadcasts.extend(self.record().turn_ended(thread_id, turn, state, error, log));
+        broadcasts.extend(self.finish_ended_command_wait(thread_id, turn, log));
         broadcasts.extend(self.record().file_events(thread_id, turn, compared, log));
         if goes_on
             && !self.turns.has_working_turn(thread_id)

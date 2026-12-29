@@ -107,6 +107,38 @@ impl Service {
         self.on_session_ready(&thread, &session, afresh, catalog, current_model, log)
     }
 
+    fn finish_opening(&mut self, thread: &str, open: Opening, log: &mut Log) -> Effects {
+        if self.thread_harness(thread).and_then(|h| h.session_for_thread(thread)) != Some(open.session.as_str()) {
+            return Effects::default();
+        }
+        self.on_session_ready(
+            thread,
+            &open.session,
+            open.afresh,
+            open.catalog,
+            open.current_model,
+            log,
+        )
+    }
+
+    pub(in crate::service) fn finish_ended_command_wait(
+        &mut self,
+        thread: &str,
+        turn: u64,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        let sessions = &mut self.catalog.command_waits.sessions;
+        if sessions.get(thread).is_some_and(|open| open.turn == turn)
+            && let Some(open) = sessions.remove(thread)
+            && !self.turns.has_working_turn(thread)
+        {
+            let effects = self.finish_opening(thread, open, log);
+            self.reply_later_all(effects.replies);
+            return effects.broadcasts;
+        }
+        Vec::new()
+    }
+
     pub(in crate::service) fn finish_command_waits(&mut self, log: &mut Log) -> Effects {
         let mut effects = Effects::default();
         let now = Instant::now();
@@ -136,18 +168,8 @@ impl Service {
             .extract_if(|thread, open| now >= open.deadline || self.catalog.thread_commands.contains_key(thread))
             .collect();
         for (thread, open) in sessions {
-            if self.turns.turn_waiting_for_session(&thread) == Some(open.turn)
-                && self.thread_harness(&thread).and_then(|h| h.session_for_thread(&thread))
-                    == Some(open.session.as_str())
-            {
-                effects.extend(self.on_session_ready(
-                    &thread,
-                    &open.session,
-                    open.afresh,
-                    open.catalog,
-                    open.current_model,
-                    log,
-                ));
+            if self.turns.turn_waiting_for_session(&thread) == Some(open.turn) {
+                effects.extend(self.finish_opening(&thread, open, log));
             }
         }
         effects

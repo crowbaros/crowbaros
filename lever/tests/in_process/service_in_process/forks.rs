@@ -580,3 +580,66 @@ fn a_fork_whose_history_cannot_be_read_says_that_and_blames_no_program() {
     );
     assert!(failed.get("failure").is_none(), "{failed}");
 }
+
+#[test]
+fn command_lookup_stopping_during_a_fork_open_keeps_the_session_for_restart() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);
+    let db = Connection::open(path).unwrap();
+    seed(&db, &dir.0);
+    let forked = call(&mut svc, &mut log, fork_request("read"));
+    let thread = forked["thread"].as_str().unwrap();
+    let sent = call(
+        &mut svc,
+        &mut log,
+        json!({"op":"send","thread":thread,"text":"Read /tmp first"}),
+    );
+    assert_eq!(sent["turn"], 3, "{sent}");
+    drive_init_and_session(&mut svc, &handle, &mut log, thread, "separate", "ask-first");
+    assert!(
+        !handle
+            .calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::SendPrompt { .. }))
+    );
+    let stopped = call(&mut svc, &mut log, json!({"op":"stop","thread":thread}));
+    assert_eq!(stopped["reply"], "ok", "{stopped}");
+    assert!(
+        !handle
+            .calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::SendPrompt { .. }))
+    );
+    let sent = call(
+        &mut svc,
+        &mut log,
+        json!({"op":"send","thread":thread,"text":"Continue"}),
+    );
+    assert_eq!(sent["turn"], 4, "{sent}");
+    assert!(
+        handle.calls().iter().any(|call| matches!(
+            call, RecordedCall::SendPrompt { context: Some(history), turn: 4, .. } if history.contains("an egret")
+        )),
+        "{:?}",
+        handle.calls()
+    );
+    finish_turn(&mut svc, &handle, &mut log, thread, 4);
+    drop(svc);
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let sent = call(
+        &mut svc,
+        &mut log,
+        json!({"op":"send","thread":thread,"text":"What next?"}),
+    );
+    assert_eq!(sent["turn"], 5, "{sent}");
+    drive_harness_start(&mut svc, &mut log, thread);
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    assert!(
+        handle.calls().iter().any(|call| matches!(
+            call, RecordedCall::EnsureSession { existing_session_id: Some(id), .. } if id == "separate"
+        )),
+        "{:?}",
+        handle.calls()
+    );
+}
