@@ -171,6 +171,20 @@ impl CatalogState {
 }
 
 impl Service {
+    pub(in super::super) fn catalog_needs_folder(&self, reserved: &[Folder]) -> bool {
+        !reserved.is_empty() || self.has_project_capabilities()
+    }
+
+    pub(in super::super) fn uses_unscoped_catalog(&self, instance: &str, dir: &str) -> bool {
+        self.catalog
+            .instance(instance)
+            .is_some_and(|slot| slot.matching_offers(dir, None).is_some())
+            && self
+                .recorded()
+                .reserved_project_folders()
+                .is_ok_and(|roots| !self.catalog_needs_folder(&roots))
+    }
+
     pub(in super::super) fn session_catalog_folder(&self, thread: &str) -> Option<FolderFingerprint> {
         self.catalog.session_folders.get(thread).copied()
     }
@@ -240,7 +254,7 @@ impl Service {
                 Some(_) => {}
             }
         }
-        if self.models_dir(instance, Some(dir)) != default_cwd() {
+        if self.models_dir(instance, Some(dir)) != default_cwd() && !self.uses_unscoped_catalog(instance, dir) {
             self.select_catalog_folder(instance, dir, folder);
         }
         Ok(())
@@ -286,7 +300,7 @@ impl Service {
                     && !self
                         .recorded()
                         .reserved_project_folders()
-                        .is_ok_and(|roots| roots.is_empty())
+                        .is_ok_and(|roots| !self.catalog_needs_folder(&roots))
                 {
                     return None;
                 }

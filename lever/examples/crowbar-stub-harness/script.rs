@@ -293,6 +293,7 @@ fn default_session_prefix() -> String {
 pub(super) struct ScriptError {
     pub(super) code: i32,
     pub(super) message: String,
+    pub(super) data: Option<Value>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use super::{AgentState, BriefPlace};
+use super::{AgentState, BriefPlace, PendingRetry, RetryChoice, RetryStage};
 use crate::agent::types::{AgentCommand, AgentEvent, TurnState};
 use crowbar_protocol::lever::{ChangeDetail, ChangeSummary, ChangedFile};
 use std::collections::{HashMap, HashSet};
@@ -112,7 +112,7 @@ pub(super) struct Unfolded {
     pub(super) collapsed_subagent_footers: HashSet<String>,
     pub(super) side_choices: Option<usize>,
     pub(super) waits_folded: bool,
-    pub(super) asking_retry: Option<u64>,
+    pub(super) retry: Option<PendingRetry>,
     /// The thread's header shows its menu of further actions.
     pub(super) header_menu: bool,
 }
@@ -136,14 +136,23 @@ impl Unfolded {
             collapsed_subagent_footers: HashSet::new(),
             side_choices: None,
             waits_folded: true,
-            asking_retry: None,
+            retry: None,
             header_menu: false,
         }
     }
 
-    pub(super) fn asking_retry(&self, state: &AgentState) -> Option<u64> {
-        self.asking_retry
-            .filter(|turn| state.retry_offer(*turn).is_some_and(|offer| offer.ask.is_some()))
+    pub(super) fn asking_retry(&self, state: &AgentState) -> Option<(u64, &RetryChoice)> {
+        let retry = self.retry.as_ref()?;
+        (retry.stage == RetryStage::Ask && state.retry_offer(retry.turn)?.ask.is_some())
+            .then_some((retry.turn, &retry.choice))
+    }
+
+    pub(super) fn confirming_move(&self, state: &AgentState) -> Option<&crowbar_protocol::lever::RetryMove> {
+        let retry = self.retry.as_ref()?;
+        let RetryChoice::Move(target) = &retry.choice else {
+            return None;
+        };
+        (retry.stage == RetryStage::Confirm && state.retry_offer(retry.turn).is_some()).then_some(target.as_ref())
     }
 
     pub(super) fn fold_all(&mut self) {
@@ -162,7 +171,7 @@ impl Unfolded {
         self.collapsed_live_footers.clear();
         self.collapsed_subagent_footers.clear();
         self.side_choices = None;
-        self.asking_retry = None;
+        self.retry = None;
         self.waits_folded = true;
         self.header_menu = false;
     }

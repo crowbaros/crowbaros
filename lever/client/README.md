@@ -120,6 +120,9 @@ crowbar-agent default-start [--harness ID] [--model M] [--effort E]
                                        # show or set how new threads start
 crowbar-agent login [--harness ID]       # sign in to a harness instance in the terminal
 crowbar-agent retry THREAD             # send an unanswered message again
+crowbar-agent retry THREAD --at-reset  # send once at the reported account reset
+crowbar-agent retry THREAD --harness ID [--model M]
+                                       # confirm a move and send there
 crowbar-agent status                   # Lever's status, what works, and what waits
 crowbar-agent capability-status [--json]
 crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
@@ -1011,6 +1014,30 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   are left out. A message that waits behind such a turn may
   [wait for you](../README.md#sending-a-message-again), and so may the result
   of an assignment. The client then says why, and what lets it go.
+- **At a usage limit.** The client shows the account's reset in local
+  time when the harness reports it. Choose `retry THREAD --at-reset`
+  to send once at that time. When a retry is pending the client shows
+  how to cancel it. `crowbar-agent waits` lists the retry and
+  `crowbar-agent end-wait W` cancels it. Stop holds the retry,
+  even across a restart. A new message cancels it. Another wait or a
+  job in the session also cancels it if it starts a turn first.
+  To choose the reset again, cancel the held retry. Each refusal
+  needs a fresh choice.
+  If you declined a request for the chosen goal, the client explains
+  why you cannot schedule a retry. Without a reset you can still
+  retry now. To move the thread, choose a signed-in harness the
+  client lists for this folder and access.
+  If this thread has Claude Code jobs, stop them or wait for them to finish.
+  Use `retry THREAD --harness ID`. Add `--model M` to choose its Model.
+  The client asks about repeated work first, then asks you to confirm
+  the destination. It uses its own plan and resumes the session if the
+  two instances share it. Otherwise it gets a shortened history.
+  In line-at-a-time mode, use `/retry --at-reset` or
+  `/retry --harness ID [--model M]`. A message that names a delegate
+  needs an ordinary retry to check its folder and access. A child or
+  side thread that depends on a parent stays on its harness. A read-only
+  child keeps its session even after you make it independent. These
+  messages offer only an ordinary retry.
 - **A thread starts with its first message**, in the terminal's current working
   directory. `crowbar-agent` with no argument asks for a line, sends it, writes
   the answer, and asks again. Press Enter to send a line. Ctrl-D on an

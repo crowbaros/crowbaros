@@ -37,7 +37,7 @@ impl Service {
         if budget.is_none()
             && !self
                 .recorded()
-                .projectless_assignment(thread, directory.folders.unwrap_or_default())
+                .projectless_assignment(thread, directory.projects().unwrap_or_default())
                 .map_err(storage)?
         {
             return Err(refused(

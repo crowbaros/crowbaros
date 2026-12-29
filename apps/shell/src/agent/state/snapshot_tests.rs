@@ -426,6 +426,7 @@ fn full_state() -> AgentState {
             opening: Vec::new(),
             unanswered: vec![super::UnansweredSend {
                 key: "not exposed".into(),
+                scheduling: None,
                 thread: None,
                 message: "not exposed".into(),
             }],

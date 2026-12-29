@@ -289,6 +289,7 @@ impl Service {
                     queued_id,
                     person_retry,
                     folders,
+                    ..
                 } => {
                     delegate_drains.push((thread, queued_id, person_retry, folders, result));
                     continue;
@@ -302,11 +303,16 @@ impl Service {
                     outcome
                 }
                 ProjectCheck::ReportFolder { report, .. } => {
-                    if let Some(folders) = result.launch_folders()
-                        && let Some(folder) = folders.first()
-                        && self.session_matches_folders(&report.thread, folders)
+                    if let Some(folders) = result.checked_folders()
+                        && let Some(folder) = folders.session.first()
+                        && self.session_matches_folders(&report.thread, &folders.session)
                         && self
-                            .checked_thread_folder(&report.thread, &report.cwd, folders, result.checked_copy.as_ref())
+                            .checked_thread_folder(
+                                &report.thread,
+                                &report.cwd,
+                                folders.projects(),
+                                result.checked_copy.as_ref(),
+                            )
                             .is_ok()
                         && let Err(error) =
                             self.record()
@@ -329,12 +335,12 @@ impl Service {
                 }
                 ProjectCheck::Catalog { .. } => {
                     if let Some(peer) = peer_id {
-                        self.checked_catalog_folder(peer, result.destination.and_then(Result::ok));
+                        self.checked_catalog_folder(peer, result.into_checked_folders());
                     }
                     continue;
                 }
                 ProjectCheck::Probe { instance, check, .. } => {
-                    let answer = self.finish_probe_check(&instance, check, result.destination.and_then(Result::ok));
+                    let answer = self.finish_probe_check(&instance, check, result.into_checked_folders());
                     effects.extend(self.apply_probe_answer(&HarnessKey::Probe(instance), answer, log));
                     continue;
                 }

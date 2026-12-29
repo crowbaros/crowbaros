@@ -6016,6 +6016,7 @@ fn answer_waits_and_projects(peer: &mut UnixStream) {
 
 fn a_wait(id: &str, thread: &str, held: Option<&str>) -> WaitWire {
     WaitWire {
+        retry_turn: None,
         calendar: None,
         jobs: Vec::new(),
         wait: id.into(),

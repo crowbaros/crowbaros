@@ -3,6 +3,7 @@
 
 pub(crate) mod project;
 
+pub(crate) mod retry;
 use crate::connection::{Connection, Happening, Typing, plain};
 use crate::ended::Ended;
 use crate::onboarding::{self, Selection};
@@ -12,10 +13,12 @@ use crate::render::{
 };
 use crate::thread_choice::{Picked, ThreadPicker};
 use crowbar_protocol::lever::{
-    CHOOSE_ACCESS, CONTINUE_MESSAGE, ClientRequest, ErrorCode, Event, PendingMoveWire, QueuedState, Reply,
-    RequestQuestion, RequestState, RequestWire, SendDelegate, SendRetry, ServerMessage, SubagentState, Switches,
-    THREAD_CHOICE, TOOL_KEEP_NOTE, TOOL_REQUEST_THREAD, ThreadMoveWire, TurnFailure, TurnOrigin, TurnState, TurnWire,
+    CHOOSE_ACCESS, ClientRequest, ErrorCode, Event, PendingMoveWire, QueuedState, Reply, RequestQuestion, RequestState,
+    RequestWire, SendDelegate, ServerMessage, SubagentState, Switches, THREAD_CHOICE, TOOL_KEEP_NOTE,
+    TOOL_REQUEST_THREAD, ThreadMoveWire, TurnFailure, TurnOrigin, TurnState, TurnWire,
 };
+pub(crate) use retry::retry;
+use retry::{nothing_to_retry, retry_choice, retry_in};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::io::{Error, ErrorKind, IsTerminal, Result, Write, stderr};
 
@@ -982,6 +985,7 @@ fn watch(
                     Some(&message),
                     retry.as_ref(),
                 );
+                retry::live_limit_choices(lever, activity, thread, ev_turn, failure.as_ref(), retry.as_ref())?;
                 (ev_turn, Ended::Failed)
             }
             Event::Interrupted {
@@ -996,6 +1000,7 @@ fn watch(
                     None => eprintln!("Interrupted."),
                 }
                 activity.unanswered(thread, &TurnState::Interrupted, failure.as_ref(), None, retry.as_ref());
+                retry::live_limit_choices(lever, activity, thread, ev_turn, failure.as_ref(), retry.as_ref())?;
                 (ev_turn, Ended::Failed)
             }
             _ => continue,
@@ -1302,6 +1307,7 @@ fn resume(
             turn.error.as_deref(),
             turn.retry.as_ref(),
         );
+        retry::limit_choices(lever, activity, &resumed)?;
     }
     let last = if matches!(
         newest.map(|turn| &turn.state),
@@ -1366,80 +1372,6 @@ pub(crate) fn once(
         &mut ThreadActivity::default(),
     )
     .map(|outcome| outcome.ended)
-}
-
-pub(crate) fn retry(lever: &mut Connection, thread: &str, activity: &mut ThreadActivity) -> Result<Ended> {
-    retry_in(lever, thread, activity, None)
-}
-
-fn retry_in(
-    lever: &mut Connection,
-    thread: &str,
-    activity: &mut ThreadActivity,
-    mut project: Option<&mut project::Destination>,
-) -> Result<Ended> {
-    let reply = lever.request(&ClientRequest::Resume {
-        thread: thread.to_string(),
-        conversation: project.as_ref().map(|p| p.id().to_owned()),
-    })?;
-    let Reply::Resumed(record) = reply else {
-        refused(&reply);
-        return Ok(Ended::Failed);
-    };
-    let Some((turn, offer)) = record.current().and_then(|turn| Some((turn.turn, turn.retry.clone()?))) else {
-        return Ok(nothing_to_retry());
-    };
-    if let Some(destination) = project.as_mut()
-        && !destination.check_retry(record.mode.as_deref())
-    {
-        return Ok(Ended::Refused);
-    }
-    if let Some(says) = offer.leaves_out() {
-        eprintln!("{says}");
-    }
-    let mut ask = offer.ask;
-    loop {
-        let repeat = ask.is_some();
-        if let Some(ask) = ask.take() {
-            eprintln!("{}", plain(&ask));
-            eprintln!("To go on instead, send a message such as: {CONTINUE_MESSAGE}");
-            if let Some(ended) = crate::commands::confirm(lever, "Send the message again?", None)? {
-                return Ok(ended);
-            }
-        }
-        let mut request = build_send_request(Some(thread), None, &Selection::default(), None, "");
-        if let ClientRequest::Send {
-            retry,
-            conversation,
-            expected_mode,
-            workspace,
-            ..
-        } = &mut request
-        {
-            if let Some(destination) = project.as_ref() {
-                *conversation = Some(destination.id().to_owned());
-                expected_mode.clone_from(&record.mode);
-                *workspace = destination.expected_workspace();
-            }
-            *retry = Some(SendRetry { turn, repeat });
-        }
-        match deliver(lever, &request)? {
-            Reply::Error {
-                code: ErrorCode::MayRepeat,
-                message,
-                ..
-            } if !repeat => ask = Some(message),
-            reply => {
-                return after_delivery(lever, &mut Some(thread.to_string()), reply, activity)
-                    .map(|outcome| outcome.ended);
-            }
-        }
-    }
-}
-
-fn nothing_to_retry() -> Ended {
-    eprintln!("There is no unanswered message to send again in this thread.");
-    Ended::Refused
 }
 
 fn left(last: Ended) -> Ended {
@@ -1723,10 +1655,15 @@ fn lines(
         if line.trim().is_empty() {
             continue;
         }
-        last = if line.trim() == "/retry" {
-            match &thread {
-                Some(thread) => retry_in(lever, thread, &mut activity, project.as_mut())?,
-                None => nothing_to_retry(),
+        let mut words = line.split_whitespace();
+        last = if words.next() == Some("/retry") {
+            match (&thread, retry_choice(&words.collect::<Vec<_>>())) {
+                (Some(thread), Some(choice)) => retry_in(lever, thread, &choice, &mut activity, project.as_mut())?,
+                (None, _) => nothing_to_retry(),
+                (_, None) => {
+                    eprintln!("Use /retry, /retry --at-reset or /retry --harness ID [--model M].");
+                    Ended::Refused
+                }
             }
         } else if let Some(destination) = project.as_mut() {
             destination.send(lever, &mut thread, line, &mut activity)?

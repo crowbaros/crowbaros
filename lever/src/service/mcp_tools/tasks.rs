@@ -1,6 +1,7 @@
 use super::super::decode::MainCaller;
 use super::super::delegation::{CHECKING_SIGN_IN, NO_ELIGIBLE_HARNESS, Proposal, TargetsQuery, takes_work};
 use super::super::instances::ProjectCheck;
+use super::super::turns::WorkingTurn;
 use super::super::wire::ReplyFrame;
 use super::{Approval, McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp, mcp_result};
 use crate::log::Log;
@@ -265,7 +266,10 @@ impl Service {
                     .transpose()?;
                 let inherited = goal.is_none();
                 if goal.is_some()
-                    || (self.turns.working_turn(thread).is_some_and(|active| active.from_person)
+                    || (self
+                        .turns
+                        .working_turn(thread)
+                        .is_some_and(WorkingTurn::carries_persons_goals)
                         && matches!(
                             self.recorded().goal_turn(thread, turn),
                             Ok(crate::store::GoalTurn::Open)

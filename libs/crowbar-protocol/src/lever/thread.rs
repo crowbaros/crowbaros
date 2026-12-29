@@ -68,6 +68,23 @@ pub struct TaskParent {
     pub task: String,
 }
 
+/// Why only an ordinary Retry is available for a message at a usage limit.
+pub fn retry_restriction(
+    parent: Option<&TaskParent>,
+    side: Option<&SideOrigin>,
+    delegate: Option<&TurnDelegate>,
+) -> Option<&'static str> {
+    if parent.is_some_and(|parent| !parent.independent) || side.is_some_and(|side| !side.independent) {
+        Some("This thread stays on its harness so the parent can track its work and access.")
+    } else if parent.is_some_and(|parent| parent.access.limited()) {
+        Some("This child can only read. Choose Retry to check its original session and access.")
+    } else if delegate.is_some() {
+        Some("This message names a delegate. Choose Retry to check its folder and access again.")
+    } else {
+        None
+    }
+}
+
 impl TaskParent {
     /// What to tell the person before the child becomes independent.
     /// `gave_work` says whether delegates of its own are attached to it.
@@ -2250,6 +2267,9 @@ pub struct WaitJob {
 /// or a `wait` event.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WaitWire {
+    /// The unanswered turn the person chose to retry when the account resets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_turn: Option<u64>,
     /// Lever's ID for it, `w-...`.
     pub wait: String,
     pub thread: String,
@@ -2290,6 +2310,22 @@ pub struct WaitWire {
 impl WaitWire {
     /// What Stop affects when a group of session jobs is visible.
     pub const JOB_NOTICE: &str = "Stop or restart ends all Claude Code jobs in this thread.";
+
+    /// Why a thread with session jobs must stay on its harness.
+    pub const SESSION_MOVE: &str =
+        "Stop the Claude Code jobs in this thread or wait for them to finish before changing harnesses.";
+
+    /// What to do with a scheduled retry held by Stop.
+    pub const STOPPED_RETRY: &str =
+        "Stop is holding this retry. A new message cancels it. Cancel it to choose the reset time again.";
+
+    /// Why the waits in this thread rule out a move to another harness.
+    pub fn move_restriction(waits: &[Self], thread: &str) -> Option<&'static str> {
+        waits
+            .iter()
+            .any(|wait| wait.thread == thread && wait.on == "session")
+            .then_some(Self::SESSION_MOVE)
+    }
 
     /// The saved note or the group's jobs with times in the person's clock format.
     pub fn display_note(&self, when: impl Fn(i64) -> String) -> Option<String> {

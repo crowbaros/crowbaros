@@ -410,10 +410,22 @@ struct SubagentAnswer {
     body: String,
 }
 
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(i64::MAX, |now| now.as_secs() as i64)
+}
+
+pub(crate) fn future_reset(failure: Option<&TurnFailure>) -> Option<i64> {
+    failure?.reset_after(unix_now())
+}
+
 pub(crate) fn no_answer(failure: Option<&TurnFailure>, message: Option<&str>) -> String {
     let message = message.map(str::trim).filter(|text| !text.is_empty());
     let reason = failure
-        .and_then(TurnFailure::reason)
+        .and_then(|failure| {
+            failure.reason_with_reset(failure.resets_at.map(crate::sys::local_stamp).as_deref(), unix_now())
+        })
         .filter(|_| !message.is_some_and(is_instance_sign_in_hint));
     match (reason, message) {
         (Some(reason), Some(message)) => format!("{} ({})", plain(&reason), plain(message)),
@@ -439,6 +451,14 @@ impl ThreadActivity {
         show_queued(answer, queued, thread)
     }
 
+    pub(crate) fn retry_command(&self, thread: &str, options: &str) -> String {
+        if self.prompted {
+            format!("/retry{options}")
+        } else {
+            format!("`crowbar-agent retry {}{options}`", plain(thread))
+        }
+    }
+
     pub(crate) fn unanswered(
         &self,
         thread: &str,
@@ -453,11 +473,7 @@ impl ThreadActivity {
             eprintln!("Sign in with `crowbar-agent login --harness {}`.", plain(instance));
         }
         let Some(offer) = offer else { return };
-        if self.prompted {
-            eprintln!("Send it again with /retry.");
-        } else {
-            eprintln!("Send it again with `crowbar-agent retry {}`.", plain(thread));
-        }
+        eprintln!("Send it again with {}.", self.retry_command(thread, ""));
         if let Some(says) = offer.leaves_out() {
             eprintln!("{says}");
         }
@@ -1206,11 +1222,27 @@ mod tests {
     #[test]
     fn an_unanswered_turn_gives_the_cause_and_the_harness_words_and_a_sign_in_once() {
         let failure = |cause| TurnFailure {
+            resets_at: None,
             cause,
             instance: Some("work".into()),
             harness: "Codex".into(),
             offers_sign_in: false,
         };
+        let now = super::unix_now();
+        for (at, when) in [(now + 3600, "It resets at"), (now - 3600, "Its reset was due at")] {
+            let limit = TurnFailure {
+                resets_at: Some(at),
+                ..failure(FailureCause::UsageLimit)
+            };
+            assert_eq!(
+                no_answer(Some(&limit), None),
+                format!(
+                    "Codex has reached a usage limit. {when} {}.",
+                    crate::sys::local_stamp(at)
+                )
+            );
+            assert_eq!(super::future_reset(Some(&limit)), (at > now).then_some(at));
+        }
         let signed_out = failure(FailureCause::NotSignedIn);
         assert_eq!(
             no_answer(Some(&signed_out), Some("401 Unauthorized")),

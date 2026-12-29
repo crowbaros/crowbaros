@@ -506,6 +506,7 @@ pub(crate) const LIMITED_TASK_TOOLS: &[&str] = &[
 ];
 pub(crate) const MAX_TASK_MESSAGE_BYTES: usize = 1024;
 pub(crate) const MAX_WAIT_NOTE_BYTES: usize = 1024;
+pub(crate) const MAX_WAIT_AHEAD_SECS: i64 = 366 * 24 * 60 * 60;
 pub(crate) const MAX_WAIT_DETAIL_BYTES: usize = 16 * 1024;
 const WAIT_TRIGGERS: [&str; 8] = [
     "window_opened",

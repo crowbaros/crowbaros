@@ -2,10 +2,13 @@ use super::*;
 
 impl Book {
     fn in_copy(&mut self) -> (String, Value) {
+        self.start_in_copy(self.first(1, "Read the index"))
+    }
+
+    pub(super) fn start_in_copy(&mut self, mut send: Value) -> (String, Value) {
         let prepared = self.call(json!({"op":"create-project-copy","project":self.project,"key":"index"}));
         assert_eq!(prepared["reply"], "project-copy", "{prepared}");
         let copy = &prepared["copy"];
-        let mut send = self.first(1, "Read the index");
         send["workspace"] = json!({"type":"existing_copy","id":copy["id"]});
         let id = self.finish_first(send);
         let row = &self.rows()[0];

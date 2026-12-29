@@ -5,6 +5,7 @@ use super::{
     PeerReply, RequestOutcome, Service, default_cwd, error_outcome, error_reply,
 };
 use crate::keyring::Keyring;
+use crate::project::StartFolders;
 use crowbar_protocol::lever::SecretValue;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
@@ -271,7 +272,7 @@ impl Service {
             self.refuse_folder_probe(instance, &probe, FOLDER_BUSY);
             return;
         };
-        if reserved.is_empty()
+        if !self.catalog_needs_folder(&reserved)
             && self
                 .catalog
                 .instance(instance)
@@ -376,14 +377,15 @@ impl Service {
         {
             self.check_probe_folder(instance, probe, reserved, Some(Box::new(answer)));
             None
-        } else if reserved.is_empty() {
+        } else if !self.catalog_needs_folder(&reserved) {
             Some(answer)
         } else {
-            self.refuse_folder_probe(
-                instance,
-                &probe,
-                "Lever needs to check the working folder for a newly registered project. Try again.",
-            );
+            let reason = if reserved.is_empty() {
+                FOLDER_BUSY
+            } else {
+                "Lever needs to check the working folder for a newly registered project. Try again."
+            };
+            self.refuse_folder_probe(instance, &probe, reason);
             None
         }
     }
@@ -392,7 +394,7 @@ impl Service {
         &mut self,
         instance: &str,
         check: u64,
-        folders: Option<Vec<Folder>>,
+        folders: Option<StartFolders>,
     ) -> Option<ProbeAnswer> {
         let pending = &self.catalog.instance(instance)?.probes;
         let index = pending
@@ -401,12 +403,12 @@ impl Service {
         let work = &pending[index];
         let probe = work.target.clone();
         let Some(folders) = folders.filter(|f| {
-            work.expected.as_ref().is_none_or(|expected| expected == f)
+            work.expected.as_ref().is_none_or(|expected| *expected == f.session)
                 && work
                     .readers
                     .iter()
                     .filter_map(Reader::thread)
-                    .all(|thread| self.recorded().catalog_folder_matches(thread, f))
+                    .all(|thread| self.recorded().catalog_folder_matches(thread, f.projects()))
         }) else {
             self.refuse_folder_probe(instance, &probe, FOLDER_CHANGED);
             return None;
@@ -418,7 +420,7 @@ impl Service {
         if let Some(answer) = answer.take() {
             Some(*answer)
         } else {
-            work.expected = Some(folders);
+            work.expected = Some(folders.session);
             self.send_probe(instance, &probe);
             None
         }

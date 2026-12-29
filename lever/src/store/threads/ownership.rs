@@ -91,6 +91,13 @@ impl Store {
             .map_err(failed)
     }
 
+    pub(crate) fn goal_request_declined(&self, thread: &str, turn: u64) -> Result<bool, String> {
+        self.conn
+            .prepare_cached("SELECT 1 FROM goal_denials WHERE thread_id=?1 AND turn_number=?2")
+            .and_then(|mut query| query.exists(params![thread, turn as i64]))
+            .map_err(failed)
+    }
+
     pub(in crate::store) fn check_goal_turn(&self, thread: &str, turn: u64) -> Result<(), String> {
         if self.goal_turn(thread, turn)? == GoalTurn::Closed {
             Err("This work belongs to a closed goal revision. Check the goal before starting new work.".into())

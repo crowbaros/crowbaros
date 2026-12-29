@@ -470,6 +470,21 @@ impl CatalogFetches {
     pub(super) fn ask_for_open_picker(&mut self, state: &mut AgentState, effects: &mut Vec<AgentEffect>) {
         if self.picker_open {
             self.ask_for_picker(state, effects);
+        } else if state.connected() && state.configured() && !state.list_view() && state.limited_turn().is_some() {
+            self.ask_for_instances(state, effects);
+            for instance in state.enabled_instances() {
+                let id = &instance.config.id;
+                if state.can_offer_retry_in(instance)
+                    && !state.has_instance_offer(id)
+                    && self.asked_instance_offers.insert(id.clone())
+                {
+                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchModes {
+                        scope: state.catalog_scope(),
+                        instance: Some(id.clone()),
+                        refresh: false,
+                    }));
+                }
+            }
         }
     }
 

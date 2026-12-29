@@ -45,9 +45,9 @@ use crowbar_protocol::lever::{
 };
 use crowbar_protocol::lever::{
     ChangeGoal, ChooseForkCopy, CopyFolder, CopyUser, CreateProjectCopy, DelegateOutcome, DelegateReceipt,
-    EarlierLaunch, ForkOrigin, ForkThread, GoalActor, GoalChanged, GoalPage, GoalWork, IntegrationGoal, LaunchThread,
-    LaunchWorkspace, ProjectCopies, ProjectCopy, ProjectGoals, ProjectStart, ProjectSummary, ReviewCopies,
-    SetProjectStart,
+    EarlierLaunch, ForkOrigin, ForkThread, GoalActor, GoalChanged, GoalHold, GoalPage, GoalWork, IntegrationGoal,
+    LaunchThread, LaunchWorkspace, ProjectCopies, ProjectCopy, ProjectGoals, ProjectStart, ProjectSummary,
+    ReviewCopies, SetProjectStart,
 };
 use crowbar_protocol::lever::{
     CompactionState, Event as WireEvent, HistoryLink, HistoryPage, HistoryPassage, ParentActivity, PendingRequest,
@@ -595,6 +595,14 @@ impl<'a> Recorded<'a> {
                  If exit status is unknown, read the current result again before deciding. \
                  Honor any request for review before publication. Leave the specific blocker and remaining work if you cannot safely continue.\n{current}"
         )))
+    }
+
+    pub(super) fn goal_reset_hold(&self, thread: &str, turn: u64) -> Option<GoalHold> {
+        match self.store.goal_request_declined(thread, turn) {
+            Ok(false) => None,
+            Ok(true) => Some(GoalHold::Declined),
+            Err(_) => Some(GoalHold::Other),
+        }
     }
 
     pub(super) fn goal_turn(&self, thread: &str, turn: u64) -> Result<crate::store::GoalTurn, String> {
@@ -2272,6 +2280,10 @@ impl<'a> Recorded<'a> {
         self.store.queued_goal_access_changed(thread, id)
     }
 
+    pub(super) fn has_checked_queue(&self, thread_id: &str) -> Result<bool, String> {
+        self.store.has_checked_queue(thread_id)
+    }
+
     pub(super) fn queued_threads(&self) -> Result<Vec<String>, String> {
         self.store.queued_threads()
     }
@@ -3486,7 +3498,7 @@ impl<'a> Recorder<'a> {
         mode: Option<&str>,
         attachments: crate::store::TurnAttachments<'_>,
         now: i64,
-    ) -> Result<u64, String> {
+    ) -> Result<u64, crate::store::BeginTurnError> {
         if new_thread.is_none() {
             self.turns
                 .remember_parent(thread_id, self.store.task_for_child(thread_id)?.as_ref());
@@ -3690,9 +3702,9 @@ impl<'a> Recorder<'a> {
     }
 
     /// Keeps a wait that outlasts its turn.
-    pub(super) fn wait_kept(&mut self, wait: &WaitRecord, turn: u64) -> Result<(), String> {
+    pub(super) fn wait_kept(&mut self, wait: &WaitRecord, turn: u64, retry: bool) -> Result<(), String> {
         self.store
-            .insert_wait_on(wait, Some(turn), &self.turns.unavailable_history())
+            .insert_planned_wait(wait, Some(turn), &self.turns.unavailable_history(), retry)
     }
 
     pub(super) fn receive_waits(&self, thread: &str, turn: u64) -> Result<Vec<WaitRecord>, String> {

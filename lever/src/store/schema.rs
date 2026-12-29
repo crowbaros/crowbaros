@@ -5,7 +5,7 @@ use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-pub(super) const SCHEMA_VERSION: u32 = 73;
+pub(super) const SCHEMA_VERSION: u32 = 74;
 
 pub(super) fn file_name(version: u32, schema: &str) -> String {
     let digest = format!("{:x}", Sha256::digest(schema));
@@ -561,8 +561,14 @@ pub(super) fn recover_tasks(conn: &Connection, now: i64) -> Result<(), String> {
     let failed = |e| format!("could not recover tasks: {e}");
     let tx = conn.unchecked_transaction().map_err(failed)?;
     tx.execute(
-        "UPDATE waits SET held='stop',held_at=?1,pending=NULL WHERE held IS NULL AND thread_id IN
-            (SELECT id FROM threads WHERE waits_stopped=1)",
+        "DELETE FROM waits WHERE retry_after_stop IS NOT NULL AND EXISTS (
+            SELECT 1 FROM turns WHERE thread_id=waits.thread_id AND turn_number>json_extract(waits.spec,'$.retry.retry.turn'))",
+        [],
+    )
+    .map_err(failed)?;
+    tx.execute(
+        "UPDATE waits SET held='stop',held_at=?1,pending=NULL WHERE held IS NULL AND retry_after_stop IS NOT 1
+            AND thread_id IN (SELECT id FROM threads WHERE waits_stopped=1)",
         [now],
     )
     .map_err(failed)?;
@@ -989,8 +995,15 @@ CREATE TABLE waits (
     turns INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     goal_source INTEGER REFERENCES goal_turns(id) ON DELETE SET NULL,
-    note_input INTEGER REFERENCES goal_note_inputs(id) ON DELETE CASCADE
+    note_input INTEGER REFERENCES goal_note_inputs(id) ON DELETE CASCADE,
+    retry_after_stop INTEGER CHECK(retry_after_stop IS NULL OR (kind='time' AND repeat=0 AND retry_after_stop IN (0,1)))
 );
+CREATE UNIQUE INDEX wait_retry ON waits(thread_id) WHERE retry_after_stop IS NOT NULL;
+CREATE TRIGGER stop_retry AFTER UPDATE OF waits_stopped ON threads
+WHEN NEW.waits_stopped=1
+BEGIN
+    UPDATE waits SET retry_after_stop=0 WHERE thread_id=NEW.id AND retry_after_stop=1;
+END;
 CREATE INDEX wait_goal ON waits(goal_source) WHERE goal_source IS NOT NULL;
 CREATE INDEX wait_note_input ON waits(note_input) WHERE note_input IS NOT NULL;
 CREATE TABLE task_groups (

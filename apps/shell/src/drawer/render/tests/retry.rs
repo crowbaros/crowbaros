@@ -23,6 +23,10 @@ impl<'a> Drawer<'a> {
         cx.update(crate::ui::bind_keys);
         cx.update(crate::composer::bind);
         let model = child_drawer(cx);
+        Self::with_model(cx, width, model)
+    }
+
+    fn with_model(cx: &'a mut TestAppContext, width: f32, model: Entity<Model>) -> Self {
         let (tx, commands) = crate::agent::CommandSender::capture_commands();
         model.update(cx, |m, _| m.agent_tx = Some(tx));
         let surface = model.clone();
@@ -135,7 +139,11 @@ fn an_unanswered_message_says_why_and_retry_sends_it_once_leaving_the_draft_alon
     assert!(drawer.shows(says), "{:?}", drawer.labels());
     drawer.type_draft("Something else");
     drawer.click("retry:1");
-    let retry = SendRetry { turn: 1, repeat: false };
+    let retry = SendRetry {
+        turn: 1,
+        repeat: false,
+        ..Default::default()
+    };
     assert_eq!(drawer.retries(), [("parent".to_owned(), retry)]);
     assert_eq!(drawer.draft(), "Something else");
     assert!(!drawer.offers("Retry"), "a second press has nothing to press");
@@ -178,7 +186,11 @@ fn work_that_ran_is_named_and_a_second_press_never_repeats_it(cx: &mut TestAppCo
         drawer.click("retry:1");
         focus_button(drawer.win, "Retry anyway");
         press_and_hold(drawer.win, "enter");
-        let retry = SendRetry { turn: 1, repeat: true };
+        let retry = SendRetry {
+            turn: 1,
+            repeat: true,
+            ..Default::default()
+        };
         assert_eq!(drawer.retries(), [("parent".to_owned(), retry)]);
     }
 }
@@ -240,7 +252,11 @@ fn retry_on_a_wait_turn_asks_before_repeating_work(cx: &mut TestAppContext) {
         assert!(drawer.shows(RAN));
         assert!(drawer.retries().is_empty());
         drawer.click("confirm-retry:2");
-        let retry = SendRetry { turn: 2, repeat: true };
+        let retry = SendRetry {
+            turn: 2,
+            repeat: true,
+            ..Default::default()
+        };
         assert_eq!(drawer.retries(), [("parent".to_owned(), retry)]);
         drawer.hear(&json!({"reply":"sent","thread":"parent","turn":3}));
         let latest = |m: &Model| {
@@ -408,7 +424,11 @@ fn work_heard_of_only_when_retry_is_pressed_still_asks_first(cx: &mut TestAppCon
     drawer.hear(&json!({"reply":"error","code":"may-repeat","message":RAN,"request":"send-1"}));
     assert!(drawer.shows(RAN), "{:?}", drawer.labels());
     drawer.click("confirm-retry:1");
-    let retry = SendRetry { turn: 1, repeat: true };
+    let retry = SendRetry {
+        turn: 1,
+        repeat: true,
+        ..Default::default()
+    };
     assert_eq!(drawer.retries(), [("parent".to_owned(), retry)]);
 }
 
@@ -512,4 +532,453 @@ fn a_long_harness_name_never_pushes_sign_in_out_of_a_narrow_drawer(cx: &mut Test
     });
     assert!(bounds.right() <= px(344.), "{bounds:?}");
     assert!(bounds.size.width >= px(60.), "{bounds:?}");
+}
+
+fn limited(drawer: &mut Drawer<'_>, reset: Option<i64>, ask: bool) {
+    drawer.hear(&instances(&[
+        ("work", "codex", "Codex", "signed-in"),
+        ("claude", "claude-code", "Claude Code", "signed-in"),
+        ("other", "claude-code", "Other account", "signed-in"),
+        ("guest", "claude-code", "Guest", "not-signed-in"),
+        ("unverified", "acp", "Unverified", "ready"),
+        ("oc", "opencode", "OpenCode", "signed-in"),
+    ]));
+    let mut limit = cause("usage-limit");
+    limit["resets_at"] = json!(reset);
+    let retry = if ask { json!({"ask":RAN}) } else { json!({}) };
+    drawer.hear(
+        &json!({"reply":"resumed","thread":"parent","instance":"work","cwd":"/books",
+        "mode":"workspace-write+automatic","turns":[failed(1, limit, retry)]}),
+    );
+    for instance in ["oc", "guest", "unverified"] {
+        available(drawer, instance, "Hidden Model");
+    }
+}
+
+fn available(drawer: &mut Drawer<'_>, instance: &str, label: &str) {
+    drawer.hear(
+        &json!({"reply":"models","instance":instance,"supported":true,"default":"available",
+        "models":[{"id":"manual","name":"Manual Model","auto_unavailable":true},{"id":"available","name":label}],
+        "modes":[{"id":"auto","name":"Auto"},{"id":"full-access","name":"Full access"}]}),
+    );
+}
+
+#[test]
+fn usage_limit_choices_fit_and_take_the_keyboard_with_large_text_in_a_narrow_drawer() {
+    let (mut cx, model) = large_text_drawer(child_drawer);
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let mut drawer = Drawer::with_model(&mut cx, 320., model);
+    let now = crate::agent::types::unix_now();
+    let at = now + 3600;
+    limited(&mut drawer, Some(at), false);
+    available(&mut drawer, "claude", "Example");
+    let format = drawer.win.update(|_, cx| crowbar_ui::time_format::current(cx));
+    let clock = crate::agent::types::format_local_time(at, now, format).unwrap();
+    let timed = format!("Continue at {clock}");
+    let says = format!("Not answered. Codex has reached a usage limit. It resets at {clock}.");
+    assert!(drawer.shows(&says), "{:?}", drawer.labels());
+    for (id, label) in [
+        ("retry:1", "Retry"),
+        ("retry-in:1", "Continue in Claude Code"),
+        ("choose-model:1", "Choose model"),
+        ("retry-at:1", timed.as_str()),
+    ] {
+        assert!(drawer.offers(label), "{label} {:?}", drawer.labels());
+        focus_button(drawer.win, label);
+        let bounds = drawer.view.read_with(drawer.win, |view, _| {
+            view.frame
+                .borrow()
+                .controls
+                .iter()
+                .find(|(key, ..)| key == id)
+                .unwrap()
+                .1
+        });
+        assert!(
+            bounds.left() >= px(0.) && bounds.right() <= px(320.) && bounds.size.width > px(30.),
+            "{id} {bounds:?}"
+        );
+    }
+    press_and_hold(drawer.win, "enter");
+    let expected = SendRetry {
+        turn: 1,
+        at: Some(at),
+        ..Default::default()
+    };
+    assert_eq!(drawer.retries(), [("parent".to_owned(), expected)]);
+    assert!(!drawer.offers(&timed));
+    let mut wait =
+        json!({"wait":"w-000000000001","thread":"parent","on":"time","what":"At the reset","next":at,"retry_turn":1});
+    let mut unrelated = wait.clone();
+    unrelated["thread"] = json!("other");
+    unrelated["wait"] = json!("w-000000000002");
+    drawer.hear(&json!({"event":"wait","state":"waiting","wait":unrelated}));
+    assert!(!drawer.offers(&timed));
+    drawer.hear(&json!({"event":"wait","state":"waiting","wait":wait}));
+    assert!(drawer.shows(&format!("Retry scheduled for {clock}.")));
+    assert!(!drawer.offers(&timed));
+    wait["held"] = json!("stop");
+    drawer.hear(&json!({"event":"wait","state":"held","wait":wait}));
+    assert!(
+        drawer.shows("Stop is holding this retry. A new message cancels it. Cancel it to choose the reset time again.")
+    );
+    focus_button(drawer.win, "Cancel retry");
+    press_and_hold(drawer.win, "space");
+    assert!(
+        drawer
+            .commands
+            .try_iter()
+            .any(|cmd| matches!(cmd, AgentCommand::EndWait { wait } if wait == "w-000000000001"))
+    );
+    drawer.hear(&json!({"event":"wait","state":"ended","why":"ended","wait":wait}));
+    assert!(drawer.offers(&timed));
+}
+
+#[gpui::test]
+fn usage_limit_a_declined_goal_omits_only_the_timed_choice(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 320.);
+    let at = crate::agent::types::unix_now() + 3600;
+    limited(&mut drawer, Some(at), false);
+    let mut limit = cause("usage-limit");
+    limit["resets_at"] = json!(at);
+    drawer.hear(
+        &json!({"reply":"resumed","thread":"parent","instance":"work","cwd":"/books",
+        "mode":"workspace-write+automatic","turns":[failed(1, limit, json!({"reset_hold":"declined"}))]}),
+    );
+    available(&mut drawer, "claude", "Example");
+    assert!(
+        drawer.offers("Retry") && drawer.offers("Continue in Claude Code"),
+        "{:?}",
+        drawer.labels()
+    );
+    assert!(
+        !drawer.labels().iter().any(|label| label.starts_with("Continue at ")),
+        "{:?}",
+        drawer.labels()
+    );
+    assert!(
+        drawer.shows("You declined a request. Review the remaining work before sending a new message."),
+        "{:?}",
+        drawer.labels()
+    );
+    assert!(drawer.retries().is_empty());
+}
+
+#[gpui::test]
+fn usage_limit_a_running_session_job_hides_only_the_switch_until_it_ends(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 320.);
+    let at = crate::agent::types::unix_now() + 3600;
+    drawer.hear(&instances(&[
+        ("work", "claude-code", "Work account", "signed-in"),
+        ("claude", "claude-code", "Claude Code", "signed-in"),
+    ]));
+    let limit = json!({"cause":"usage-limit","instance":"work","harness":"Work account","resets_at":at});
+    drawer.hear(
+        &json!({"reply":"resumed","thread":"parent","instance":"work","cwd":"/books",
+        "mode":"auto","turns":[failed(1, limit, json!({}))]}),
+    );
+    available(&mut drawer, "claude", "Example");
+    let mut job = json!({"on":"session","thread":"other","wait":"w-job","what":"Check the proof",
+        "jobs":[{"label":"Every five minutes"}],"repeat":true});
+    drawer.hear(&json!({"event":"wait","state":"waiting","wait":job}));
+    assert!(drawer.offers("Continue in Claude Code"));
+    job["thread"] = json!("parent");
+    job["wait"] = json!("w-current");
+    drawer.hear(&json!({"event":"wait","state":"waiting","wait":job}));
+    assert!(!drawer.offers("Continue in Claude Code"), "{:?}", drawer.labels());
+    assert!(drawer.offers("Retry") && drawer.labels().iter().any(|label| label.starts_with("Continue at ")));
+    assert!(
+        drawer.shows("Stop the Claude Code jobs in this thread or wait for them to finish before changing harnesses."),
+        "{:?}",
+        drawer.labels()
+    );
+    drawer.hear(&json!({"event":"wait","state":"ended","why":"ended","wait":job}));
+    assert!(drawer.offers("Continue in Claude Code"));
+    assert!(drawer.retries().is_empty());
+}
+
+#[test]
+fn usage_limit_stopped_retry_details_explain_supersession_and_a_new_choice() {
+    let wait: crate::agent::types::WaitWire = serde_json::from_value(json!({"wait":"w-time","thread":"parent",
+        "on":"time","what":"Retry","retry_turn":3,"held":"stop"}))
+    .unwrap();
+    let (line, tone) = super::wait_line(
+        &wait,
+        chrono::NaiveDate::default(),
+        crowbar_actions::time_format::TimeFormat::TwentyFourHour,
+    );
+    assert_eq!(tone, super::WaitTone::Held);
+    assert!(
+        line.contains("A new message cancels it.") && line.contains("choose the reset time again."),
+        "{line}"
+    );
+}
+
+#[gpui::test]
+fn usage_limit_missing_reset_or_eligible_destination_keeps_retry_without_guessing(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 320.);
+    limited(&mut drawer, None, false);
+    assert!(drawer.offers("Retry"));
+    assert!(
+        !drawer.labels().iter().any(|label| label.starts_with("Continue ")),
+        "{:?}",
+        drawer.labels()
+    );
+    drawer.hear(&json!({"reply":"models","instance":"claude","supported":true,
+        "models":[{"id":"manual","name":"Manual Model","auto_unavailable":true}],
+        "modes":[{"id":"auto","name":"Auto"}]}));
+    drawer.hear(&json!({"reply":"models","instance":"other","supported":true,
+        "models":[{"id":"available","name":"Other Model"}],"modes":[{"id":"full-access"}]}));
+    assert!(!drawer.labels().iter().any(|label| label.starts_with("Continue ")));
+    available(&mut drawer, "claude", "Example");
+    assert!(drawer.offers("Continue in Claude Code"), "{:?}", drawer.labels());
+    assert!(!drawer.labels().iter().any(|label| label.starts_with("Continue at ")));
+    drawer.hear(&json!({"event":"thread-updated","thread":"parent","mode":"read-only"}));
+    assert!(!drawer.labels().iter().any(|label| label.starts_with("Continue in")));
+    assert!(drawer.retries().is_empty());
+}
+
+#[gpui::test]
+fn usage_limit_repeated_work_confirmation_keeps_the_chosen_time_even_when_it_arrives_late(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 320.);
+    let now = crate::agent::types::unix_now();
+    let at = now + 86400;
+    limited(&mut drawer, Some(at), false);
+    drawer.click("retry-at:1");
+    let mut retry = SendRetry {
+        turn: 1,
+        at: Some(at),
+        ..Default::default()
+    };
+    let request = drawer
+        .commands
+        .try_iter()
+        .find_map(|command| match command {
+            AgentCommand::Retry {
+                thread,
+                retry: sent,
+                request,
+                ..
+            } => {
+                assert_eq!(thread, "parent");
+                assert_eq!(sent, retry);
+                request
+            }
+            _ => None,
+        })
+        .expect("the scheduled retry needs a request ID");
+    drawer.hear(&json!({"reply":"error","code":"may-repeat","message":RAN,"request":request}));
+    assert!(drawer.shows(RAN), "{:?}", drawer.labels());
+    let format = drawer.win.update(|_, cx| crowbar_ui::time_format::current(cx));
+    let when = crate::agent::types::format_local_time(at, now, format).unwrap();
+    focus_button(drawer.win, &format!("Retry at {when}"));
+    press_and_hold(drawer.win, "enter");
+    retry.repeat = true;
+    assert_eq!(drawer.retries(), [("parent".to_owned(), retry)]);
+}
+
+#[gpui::test]
+fn usage_limit_keeps_an_attached_assignment_on_its_harness_and_explains_why(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 320.);
+    limited(&mut drawer, None, false);
+    drawer.open_child();
+    let mut limit = cause("usage-limit");
+    limit["resets_at"] = json!(crate::agent::types::unix_now() + 900);
+    drawer.hear(
+        &json!({"reply":"resumed","thread":"child","instance":"work","mode":"workspace-write+automatic",
+        "cwd":"/books","parent":{"thread":"parent","turn":1,"group":"g","task":"job","access":"parent"},
+        "turns":[failed(1,limit.clone(),Value::Null), failed(2,limit,json!({}))]}),
+    );
+    available(&mut drawer, "claude", "Example");
+    let shown = drawer.labels();
+    assert_eq!(
+        shown
+            .iter()
+            .filter(|label| *label == "This thread stays on its harness so the parent can track its work and access.")
+            .count(),
+        1,
+        "{shown:?}"
+    );
+    assert!(
+        !drawer
+            .labels()
+            .iter()
+            .any(|label| label.starts_with("Continue in") || label.starts_with("Continue at"))
+    );
+    assert!(drawer.retries().is_empty());
+}
+
+#[gpui::test]
+fn usage_limit_move_asks_about_repeating_work_before_disclosure_then_sends_once(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 320.);
+    limited(&mut drawer, None, true);
+    available(&mut drawer, "claude", "Example");
+    drawer.type_draft("Save for later");
+    focus_button(drawer.win, "Continue in Claude Code");
+    press_and_hold(drawer.win, "enter");
+    assert!(drawer.shows(RAN));
+    assert!(!drawer.offers("Move and retry"));
+    assert!(drawer.retries().is_empty());
+    press_and_hold(drawer.win, "enter");
+    assert!(drawer.shows(RAN));
+    assert!(drawer.retries().is_empty());
+    drawer.win.simulate_keystrokes("tab");
+    drawer.win.run_until_parked();
+    press_and_hold(drawer.win, "enter");
+    let question = "Move this thread to Claude Code and retry with Example? Claude Code uses its own plan. It resumes a shared session or gets a shortened history.";
+    assert!(drawer.shows(question), "{:?}", drawer.labels());
+    assert!(drawer.retries().is_empty());
+    drawer.win.simulate_keystrokes("escape");
+    drawer.win.run_until_parked();
+    assert!(!drawer.shows(question));
+    assert!(drawer.composer_focused());
+    drawer.click("retry-in:1");
+    drawer.click("confirm-retry:1");
+    press_and_hold(drawer.win, "enter");
+    assert!(drawer.retries().is_empty());
+    drawer.win.simulate_keystrokes("tab");
+    drawer.win.run_until_parked();
+    press_and_hold(drawer.win, "enter");
+    let sent = drawer.retries();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, "parent");
+    let retry = &sent[0].1;
+    assert!(retry.repeat && retry.turn == 1 && retry.at.is_none());
+    let dest = retry.move_to.as_ref().unwrap();
+    assert_eq!(
+        (&*dest.instance, &*dest.model, &*dest.cwd, &*dest.mode),
+        ("claude", "available", "/books", "workspace-write+automatic")
+    );
+    assert_eq!(drawer.draft(), "Save for later");
+}
+
+#[gpui::test]
+fn usage_limit_filtered_model_picker_never_moves_on_browse_or_search(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 320.);
+    limited(&mut drawer, None, false);
+    available(&mut drawer, "claude", "First Model");
+    available(&mut drawer, "other", "Second Model");
+    focus_button(drawer.win, "Continue in…");
+    press_and_hold(drawer.win, "enter");
+    assert!(drawer.view.read_with(drawer.win, |v, _| v.picker_open));
+    assert!(drawer.offers("First Model"), "{:?}", drawer.labels());
+    assert!(!drawer.offers("Manual Model"));
+    drawer.win.simulate_input("Model");
+    drawer.win.run_until_parked();
+    let labels = drawer.labels();
+    for unwanted in ["Manual Model", "Hidden Model", "Current mode", "Lever Settings"] {
+        assert!(!labels.iter().any(|label| label.contains(unwanted)), "{labels:?}");
+    }
+    assert!(drawer.retries().is_empty());
+    focus_button_matching(drawer.win, "Second Model", |label| label.starts_with("Second Model"));
+    press_and_hold(drawer.win, "enter");
+    assert!(!drawer.view.read_with(drawer.win, |v, _| v.picker_open));
+    assert!(drawer.labels().iter().any(|label| {
+        label.contains("Other account uses its own plan. It resumes a shared session or gets a shortened history.")
+    }));
+    assert!(drawer.retries().is_empty());
+    drawer.hear(&instances(&[
+        ("work", "codex", "Codex", "signed-in"),
+        ("other", "claude-code", "Other account", "not-signed-in"),
+    ]));
+    assert!(!drawer.offers("Move and retry"));
+    drawer.click("cancel-retry");
+    assert!(drawer.retries().is_empty());
+    assert!(drawer.offers("Retry"));
+}
+
+#[gpui::test]
+fn usage_limit_named_delegate_explains_why_only_an_ordinary_retry_is_available(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 320.);
+    limited(&mut drawer, None, false);
+    let mut limit = cause("usage-limit");
+    limit["resets_at"] = json!(crate::agent::types::unix_now() + 900);
+    let mut turn = failed(1, limit, json!({}));
+    turn["delegate"] = json!({"instance":"claude","model":"example","effort":"high","access":"commands"});
+    drawer.hear(&json!({"reply":"resumed","thread":"parent","instance":"work","mode":"workspace-write+automatic","cwd":"/books","turns":[turn]}));
+    available(&mut drawer, "claude", "Example");
+    let shown = drawer.labels();
+    assert!(
+        !shown
+            .iter()
+            .any(|label| label.starts_with("Continue in") || label.starts_with("Continue at")),
+        "{shown:?}"
+    );
+    assert!(
+        drawer.shows("This message names a delegate. Choose Retry to check its folder and access again."),
+        "{shown:?}"
+    );
+    focus_button(drawer.win, "Retry");
+    press_and_hold(drawer.win, "enter");
+    assert_eq!(
+        drawer.retries(),
+        [(
+            "parent".to_owned(),
+            SendRetry {
+                turn: 1,
+                ..Default::default()
+            }
+        )]
+    );
+}
+
+#[gpui::test]
+fn usage_limit_choose_model_opens_the_ordinary_picker_without_sending(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 320.);
+    limited(&mut drawer, None, false);
+    available(&mut drawer, "work", "Current harness");
+    focus_button(drawer.win, "Choose model");
+    press_and_hold(drawer.win, "space");
+    assert!(drawer.view.read_with(drawer.win, |v, _| v.picker_open));
+    assert!(
+        drawer
+            .model
+            .read_with(drawer.win, |model, _| model.agent.picking_retry().is_none())
+    );
+    assert!(drawer.retries().is_empty());
+}
+
+#[gpui::test]
+fn usage_limit_only_an_independent_child_with_ordinary_access_can_choose_a_new_harness(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 320.);
+    limited(&mut drawer, None, false);
+    drawer.open_child();
+    let mut limit = cause("usage-limit");
+    limit["resets_at"] = json!(crate::agent::types::unix_now() + 900);
+    for access in ["files-only", "parent"] {
+        drawer.hear(&json!({"reply":"resumed","thread":"child","instance":"work","mode":"workspace-write+automatic",
+            "cwd":"/books","parent":{"thread":"parent","turn":1,"group":"g","task":"job","access":access,"independent":true},
+            "turns":[failed(1,limit.clone(),Value::Null), failed(2,limit.clone(),json!({}))]}));
+        available(&mut drawer, "claude", "First Model");
+        available(&mut drawer, "other", "Second Model");
+        let labels = drawer.labels();
+        assert!(drawer.offers("Retry"), "{labels:?}");
+        assert_eq!(
+            labels.iter().any(|label| label.starts_with("Continue at")),
+            access == "parent",
+            "{labels:?}"
+        );
+        assert_eq!(drawer.offers("Continue in…"), access == "parent", "{labels:?}");
+        assert_eq!(
+            drawer.shows("This child can only read. Choose Retry to check its original session and access."),
+            access == "files-only",
+            "{labels:?}"
+        );
+    }
+    focus_button(drawer.win, "Continue in…");
+    press_and_hold(drawer.win, "enter");
+    assert!(drawer.offers("First Model"), "{:?}", drawer.labels());
+    assert!(drawer.offers("Other account"), "{:?}", drawer.labels());
+    drawer.win.simulate_input("Second");
+    drawer.win.run_until_parked();
+    let labels = drawer.labels();
+    assert!(
+        labels.iter().any(|label| label.starts_with("Second Model")),
+        "{labels:?}"
+    );
+    focus_button_matching(drawer.win, "Second Model", |label| label.starts_with("Second Model"));
+    press_and_hold(drawer.win, "enter");
+    assert!(drawer.offers("Move and retry"), "{:?}", drawer.labels());
+    assert!(drawer.retries().is_empty());
 }

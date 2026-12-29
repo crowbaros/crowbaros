@@ -3,7 +3,7 @@ mod matches;
 use super::super::instances::ProjectCheck;
 use super::probes::{FOLDER_BUSY, FOLDER_CHANGED};
 use super::{CatalogChoice, DirectoryOffers, HarnessKey, Log, Service};
-use crate::project::Folder;
+use crate::project::{Folder, StartFolders};
 use crowbar_protocol::lever::{HarnessKind, InstanceModelsConfig, InstanceState, is_valid_instance_id};
 use serde::Deserialize;
 use serde_json::Value;
@@ -108,7 +108,7 @@ enum Phase {
 enum FolderCheck {
     Needed,
     Waiting,
-    Checked(Option<Vec<Folder>>),
+    Checked(Option<StartFolders>),
 }
 
 pub(in super::super) struct Search {
@@ -168,7 +168,7 @@ impl Search {
         self.deadline.saturating_duration_since(Instant::now())
     }
 
-    pub(in super::super) fn checked_folder(&mut self, folders: Option<Vec<Folder>>) {
+    pub(in super::super) fn checked_folder(&mut self, folders: Option<StartFolders>) {
         if matches!(self.check, FolderCheck::Waiting) {
             self.check = FolderCheck::Checked(folders);
         }
@@ -185,18 +185,21 @@ impl Search {
             FolderCheck::Waiting => Poll::Pending,
             FolderCheck::Checked(result) => {
                 let folders = result.take().ok_or(FOLDER_CHANGED)?;
-                if self.folder.as_ref().is_some_and(|expected| *expected != folders)
-                    || !service.recorded().catalog_folder_matches(thread, &folders)
+                if self
+                    .folder
+                    .as_ref()
+                    .is_some_and(|expected| *expected != folders.session)
+                    || !service.recorded().catalog_folder_matches(thread, folders.projects())
                 {
                     return Poll::Ready(Err(FOLDER_CHANGED));
                 }
-                self.folder = Some(folders);
+                self.folder = Some(folders.session);
                 self.check = FolderCheck::Needed;
                 Poll::Ready(Ok(()))
             }
             FolderCheck::Needed => {
                 let reserved = service.recorded().reserved_project_folders().map_err(|_| FAILED)?;
-                if reserved.is_empty() && self.folder.is_none() {
+                if self.folder.is_none() && !service.catalog_needs_folder(&reserved) {
                     return Poll::Ready(Ok(()));
                 }
                 let check = ProjectCheck::Catalog {

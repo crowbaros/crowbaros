@@ -14260,6 +14260,19 @@ fn an_idle_lever_with_no_harness_wakes_for_nothing() {
     assert_eq!(svc.poll_timeout_ms(), -1);
 }
 
+fn assignment_catalog(model: &str, modes: &[&str]) -> ModelCatalog {
+    let mut catalog = one_model_catalog(model);
+    catalog.modes = modes.iter().map(|id| (*id).into()).collect();
+    catalog.efforts.insert(
+        model.into(),
+        vec![EffortOption {
+            id: "high".into(),
+            name: "High".into(),
+        }],
+    );
+    catalog
+}
+
 fn one_model_catalog(id: &str) -> ModelCatalog {
     ModelCatalog {
         efforts: Default::default(),

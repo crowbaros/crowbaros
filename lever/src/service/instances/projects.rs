@@ -18,7 +18,7 @@ use crate::observation::Observation;
 use crate::project::copies::{CopyLimits, version};
 use crate::project::{
     CheckedFolders, Folder, FolderFingerprint, FolderJob, PreparedProject, ProjectError, ProjectMaker, ProjectTarget,
-    open_unfollowed,
+    StartFolders, open_unfollowed,
 };
 use crate::store::{CheckedFolder, DelegateGroup, TaskResultPage};
 use crowbar_protocol::lever::{
@@ -69,7 +69,7 @@ impl ProjectScope {
         let paths: Vec<_> = self.rules.iter().map(|rule| PathBuf::from(&rule.folder)).collect();
         let mut inspect = |cwd: &str, process, copy: Option<&ProjectCopy>| {
             let mut resolved = resolve(Some(PathBuf::from(cwd)), &paths, true, process)?;
-            let folders = resolved.launch_folders(home, roots, copy, &paths)?;
+            let folders = resolved.launch_folders(home, roots, copy, &paths)?.session;
             restrictions.extend(
                 self.rules
                     .iter()
@@ -295,6 +295,7 @@ pub(in super::super) enum ProjectCheck {
         thread: String,
         queued_id: String,
         person_retry: bool,
+        needs_checked_folder: bool,
         folders: FolderRules,
     },
     ReportFolder {
@@ -573,13 +574,13 @@ struct FolderCheck {
 }
 
 impl FolderCheck {
-    fn verified_folders(&self, home: &Path, reserved: &[Folder]) -> Option<Vec<Folder>> {
+    fn verified_folders(&self, home: &Path, reserved: &[Folder]) -> Option<StartFolders> {
         let folder = self.folder.as_ref()?;
-        let mut folders = Folder::for_start(&folder.cwd, home, reserved).ok()?;
-        if folders.is_empty() && Path::new(&folder.cwd) == home {
-            folders = Folder::ancestors(&folder.cwd);
+        let folders = StartFolders::check(&folder.cwd, home, reserved).ok()?;
+        if folders.projects().is_empty() && Path::new(&folder.cwd) != home {
+            return None;
         }
-        let current = folders.first()?;
+        let current = folders.session.first()?;
         current.is(&folder.cwd, &folder.identity).then_some(folders)
     }
 
@@ -589,10 +590,19 @@ impl FolderCheck {
         reserved: &[Folder],
         copy: Option<&ProjectCopy>,
         rules: &[PathBuf],
-    ) -> Option<Vec<Folder>> {
+    ) -> Option<StartFolders> {
         let folders = self.verified_folders(home, reserved)?;
         if let Some(copy) = copy {
-            verify_copy_destination(&folders, home, reserved, copy, true, rules, Some(&mut self.matches)).ok()?;
+            verify_copy_destination(
+                folders.projects(),
+                home,
+                reserved,
+                copy,
+                true,
+                rules,
+                Some(&mut self.matches),
+            )
+            .ok()?;
         }
         Some(folders)
     }
@@ -605,11 +615,11 @@ fn destination_folders(
     copy: Option<&CheckedCopy>,
     rules: &[PathBuf],
     resolved: Option<&mut FolderCheck>,
-) -> Result<Vec<Folder>, ProjectError> {
-    let checked = Folder::for_start(path, home, reserved)?;
+) -> Result<StartFolders, ProjectError> {
+    let checked = StartFolders::check(path, home, reserved)?;
     if let Some((copy, exact_root)) = copy {
         verify_copy_destination(
-            &checked,
+            checked.projects(),
             home,
             reserved,
             copy,
@@ -644,7 +654,7 @@ fn verify_copy_destination(
     let source = resolve(Some(copy.source.path.clone().into()), rules, true, None).ok_or_else(invalid)?;
     let root = source
         .verified_folders(home, reserved)
-        .and_then(|items| items.into_iter().next())
+        .and_then(|items| items.into_projects().into_iter().next())
         .ok_or_else(invalid)?;
     if !copy.source.is(&root.path, &root.identity) {
         return Err(invalid());
@@ -666,7 +676,10 @@ fn check_task_copy(
     compare_by: Option<Instant>,
 ) -> Result<CheckedTaskCopy, &'static str> {
     let mut check = resolve(Some(copy.working.path.clone().into()), rules, true, None).ok_or(COPY_CHANGED)?;
-    let folders = check.verified_folders(home, reserved).ok_or(COPY_CHANGED)?;
+    let folders = check
+        .verified_folders(home, reserved)
+        .ok_or(COPY_CHANGED)?
+        .into_projects();
     verify_copy_destination(&folders, home, reserved, copy, true, rules, Some(&mut check.matches)).map_err(
         |error| match error.message() {
             crate::project::copies::INTERRUPTED_UPDATE => crate::project::copies::INTERRUPTED_UPDATE,
@@ -767,8 +780,9 @@ pub(in super::super) struct ProjectResult {
     pub(in super::super) actions: Option<CheckedActions>,
     pub(in super::super) launch_settings_current: bool,
     image_matches: Option<Vec<bool>>,
-    pub(in super::super) destination: Option<Result<Vec<Folder>, ProjectError>>,
+    pub(in super::super) destination: Option<Result<StartFolders, ProjectError>>,
     pub(in super::super) checked_copy: Option<CheckedCopy>,
+    pub(in super::super) verified_job: Option<String>,
     limits: Option<FolderRules>,
     pub(in super::super) prepared: Option<Result<PreparedProject, ProjectError>>,
     pub(in super::super) scope: Option<VerifiedScope>,
@@ -836,8 +850,16 @@ impl ProjectResult {
         }
     }
 
+    pub(in super::super) fn checked_folders(&self) -> Option<&StartFolders> {
+        self.destination.as_ref()?.as_ref().ok()
+    }
+
     pub(in super::super) fn launch_folders(&self) -> Option<&[Folder]> {
-        self.destination.as_ref()?.as_deref().ok()
+        Some(&self.checked_folders()?.session)
+    }
+
+    pub(in super::super) fn into_checked_folders(self) -> Option<StartFolders> {
+        self.destination?.ok()
     }
 
     pub(in super::super) fn matches(&self) -> Option<&[bool]> {
@@ -1507,11 +1529,29 @@ impl Service {
         Some(arrived + crate::mcp::BRIDGE_LONG_CALL_TIMEOUT.saturating_sub(after))
     }
 
+    fn retry_job(&self, check: &ProjectCheck) -> Option<(String, PathBuf, PathBuf)> {
+        let ProjectCheck::Destination { request, cwd, .. } = check else {
+            return None;
+        };
+        let DirectoryRequest::Send(request) = request.as_ref() else {
+            return None;
+        };
+        request.retry.as_ref()?.at?;
+        let thread = request.thread.as_deref()?;
+        if self.session_catalog_folder(thread).is_some() {
+            return None;
+        }
+        let job = self.session_wait(thread)?;
+        let process = self.thread_harness(thread)?.session_process_cwd()?;
+        Some((job.wait.clone(), PathBuf::from(cwd), process))
+    }
+
     pub(in super::super) fn start_project_check(
         &mut self,
         peer: Option<u64>,
         mut check: ProjectCheck,
     ) -> RequestOutcome {
+        let retry_job = self.retry_job(&check);
         let process_cwd = match &check {
             ProjectCheck::LaunchPrompt { thread: child, .. }
             | ProjectCheck::Prompt { child, .. }
@@ -1612,21 +1652,13 @@ impl Service {
             | ProjectCheck::Catalog { cwd, reserved }
             | ProjectCheck::Probe { cwd, reserved, .. } => Some((cwd.clone(), std::mem::take(reserved))),
             ProjectCheck::DrainDelegate {
-                queued_id,
+                needs_checked_folder,
                 folders: FolderRules { cwd, .. },
                 ..
-            } => {
-                let checked = matches!(
-                    self.recorded().queued_folder(queued_id),
-                    Ok(Some(crate::store::QueuedFolder::Checked(_)))
-                );
-                match self.recorded().reserved_project_folders() {
-                    Ok(roots) => {
-                        (!roots.is_empty() || checked || self.has_project_capabilities()).then(|| (cwd.clone(), roots))
-                    }
-                    Err(_) => return failed(),
-                }
-            }
+            } => match self.recorded().reserved_project_folders() {
+                Ok(roots) => (*needs_checked_folder || self.catalog_needs_folder(&roots)).then(|| (cwd.clone(), roots)),
+                Err(_) => return failed(),
+            },
             ProjectCheck::Capability(check)
             | ProjectCheck::ThreadImage { folders: check, .. }
             | ProjectCheck::Image(check)
@@ -1675,7 +1707,7 @@ impl Service {
                 folders: FolderRules { cwd, .. },
                 ..
             } => match self.recorded().reserved_project_folders() {
-                Ok(roots) => (!roots.is_empty() || self.has_project_capabilities()).then(|| (cwd.clone(), roots)),
+                Ok(roots) => self.catalog_needs_folder(&roots).then(|| (cwd.clone(), roots)),
                 Err(_) => return failed(),
             },
             _ => None,
@@ -1859,6 +1891,15 @@ impl Service {
                         )
                     }),
                 };
+                let verified_job = retry_job.and_then(|(job, path, process)| {
+                    let folders = destination.as_ref()?.as_ref().ok()?;
+                    let running = resolve(Some(path), &[], false, Some(process))?.folder?;
+                    folders
+                        .session
+                        .first()?
+                        .is(&running.cwd, &running.identity)
+                        .then_some(job)
+                });
                 let scope = scope
                     .zip(launch_roots.as_ref())
                     .and_then(|((scope, processes), roots)| scope.resolve(processes, &home, roots));
@@ -1867,7 +1908,7 @@ impl Service {
                     .and_then(|(source, roots)| {
                         let mut caller = resolve(Some(source.cwd), &folders, true, source.process)?;
                         let checked = caller.launch_folders(&home, &roots, source.copy.as_deref(), &folders)?;
-                        Some((checked, caller.matches))
+                        Some((checked.session, caller.matches))
                     })
                     .unwrap_or_default();
                 let copies = task_copies.map_or_else(BTreeMap::new, |(copies, roots)| {
@@ -1886,6 +1927,7 @@ impl Service {
                     image_matches,
                     destination,
                     checked_copy,
+                    verified_job,
                     limits,
                     prepared,
                     source,

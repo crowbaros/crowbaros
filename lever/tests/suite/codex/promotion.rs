@@ -5,6 +5,46 @@ fn promote(receipt: &Value) -> Value {
     json!({"op":"promote","thread":receipt["tasks"][0]["child"],"task":receipt["tasks"][0]["task"]})
 }
 
+#[test]
+fn usage_limit_home_child_can_schedule_a_retry_while_the_promoted_session_is_open() {
+    let dir = TempDir::new();
+    let home = dir.0.join("lever-home");
+    let project = dir.0.join("Book");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::create_dir(&project).unwrap();
+    let (lever, mut peer, parent) = delegate_parent_in(&dir.0, Vec::new(), &home);
+    let opened = call(&mut peer, json!({"op":"open-project","path":project}));
+    assert_eq!(opened["reply"], "project-saved", "{opened}");
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, &parent);
+    let mut task = limited_task(&parent, "count", "Count the entries.");
+    task["assignments"][0]["access"] = json!("parent");
+    let receipt = call(&mut peer, task);
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
+    assert_eq!(task_ended(&mut watcher, &receipt)["state"], "done");
+    assert_eq!(call(&mut peer, promote(&receipt))["reply"], "ok");
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 3600;
+    let error = json!({"message":"Try later","codexErrorInfo":"usageLimitExceeded"});
+    let limits = json!({"primary":{"usedPercent":100,"resetsAt":at}});
+    std::fs::write(dir.0.join("turn-error"), error.to_string()).unwrap();
+    std::fs::write(dir.0.join("turn-limits"), limits.to_string()).unwrap();
+    let turn = follow_up(&mut peer, child, "refused by the Model");
+    turn_events(&mut peer, child, turn);
+    let record = resume(&mut peer, child);
+    assert_eq!(record["cwd"], json!(home));
+    assert_eq!(record["turns"][1]["failure"]["resets_at"], at, "{record}");
+    let retry = json!({"op":"send","thread":child,"retry":{"turn":turn,"at":at,"repeat":true}});
+    let scheduled = call(&mut peer, retry);
+    assert_eq!(scheduled["reply"], "ok", "{scheduled}");
+    let waits = call(&mut peer, json!({"op":"waits","thread":child}));
+    assert_eq!(waits["waits"][0]["retry_turn"], turn, "{waits}");
+}
+
 fn release(dir: &Path, index: u64) {
     std::fs::write(dir.join(format!("release-{index}")), "").unwrap();
 }
@@ -435,4 +475,42 @@ fn promotion_before_a_prompt_keeps_project_checks_and_removes_the_parent_from_it
         assert_eq!(task["state"], if restrict { "failed" } else { "done" }, "{task}");
         assert_eq!(dir.0.join("reviews").exists(), !restrict);
     }
+}
+
+#[test]
+fn usage_limit_plain_retry_precedes_an_unchecked_message_on_a_read_only_child() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = delegate_parent_in(&dir.0, Vec::new(), Path::new("/"));
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, &parent);
+    let receipt = call(&mut peer, limited_task(&parent, "count", "Private review"));
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
+    assert_eq!(task_ended(&mut watcher, &receipt)["state"], "done");
+    assert_eq!(call(&mut peer, promote(&receipt))["reply"], "ok");
+    let error = json!({"message":"Try later","codexErrorInfo":"usageLimitExceeded"});
+    std::fs::write(dir.0.join("turn-error"), error.to_string()).unwrap();
+    std::fs::write(dir.0.join("hold-error"), "").unwrap();
+    let turn = follow_up(&mut peer, child, "refused by the Model");
+    wait_until("the read-only prompt", || dir.0.join("turn-started").exists());
+    let queued = call(&mut peer, json!({"op":"send","thread":child,"text":"Next question"}));
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    std::fs::write(dir.0.join("release"), "").unwrap();
+    let failed = turn_events(&mut peer, child, turn).pop().unwrap();
+    assert_eq!(failed["failure"]["cause"], "usage-limit", "{failed}");
+    std::fs::write(dir.0.join("finding"), "Independent answer").unwrap();
+    let retry = call(
+        &mut peer,
+        json!({"op":"send","thread":child,"retry":{"turn":turn,"repeat":true}}),
+    );
+    assert_eq!(retry["turn"], 3, "{retry}");
+    let events = turn_events(&mut peer, child, 3);
+    assert_eq!(text_of(&events), "Independent answer", "{events:?}");
+    wait_until("the waiting question after Retry", || {
+        resume(&mut peer, child)["turns"][3]["state"] == "done"
+    });
+    let record = resume(&mut peer, child);
+    assert_eq!(record["turns"][2]["message"], "refused by the Model");
+    assert_eq!(record["turns"][3]["message"], "Next question");
+    assert_eq!(record["mode"], "read-only+never");
 }

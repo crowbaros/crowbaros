@@ -116,13 +116,13 @@ impl Service {
             if self.session_change_pending(thread) {
                 continue;
             }
-            if !self.ready_for_machine_turn(thread) {
+            if !self.ready_for_machine_turn(thread, false) {
                 if input.can_steer {
                     self.steer_private_input(&input, log);
                 }
                 continue;
             }
-            let folder = match self.automatic_folder(thread, None, None, checked) {
+            let folder = match self.automatic_folder(thread, super::AutomaticWork::PrivateInput, checked) {
                 StartFolder::Checking | StartFolder::Retry => continue,
                 StartFolder::Changed => {
                     events.extend(self.undelivered_input(&input, log));

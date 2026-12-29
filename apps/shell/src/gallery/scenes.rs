@@ -2103,6 +2103,64 @@ pub(super) fn scene(name: &str) -> Scene {
             events: with(subagents_thread()),
             then: vec![action(ThreadAction::Subagent("sub-1".into()))],
         },
+        "failed-limit" | "failed-limit-held" | "failed-limit-jobs" => {
+            let reset = unix_now() + 7200;
+            let mut thread = trouble_thread();
+            thread.turns.truncate(1);
+            thread.working = false;
+            thread.instance = Some("claude-code".into());
+            thread.session_instance.clone_from(&thread.instance);
+            thread.harness_name = Some("Claude Code".into());
+            let turn = &mut thread.turns[0];
+            turn.state = TurnState::Failed("You’ve reached your session limit.".into());
+            turn.failure = Some(crowbar_protocol::lever::TurnFailure {
+                cause: crowbar_protocol::lever::FailureCause::UsageLimit,
+                resets_at: Some(reset),
+                instance: thread.instance.clone(),
+                harness: "Claude Code".into(),
+                offers_sign_in: false,
+            });
+            let mut events = with(thread);
+            for event in &mut events {
+                if let AgentEvent::Threads { threads, .. } = event
+                    && let Some(row) = threads.iter_mut().find(|row| row.thread == "t-backup")
+                {
+                    *row = on(row.clone(), "claude-code", "Claude Code", "anthropic/claude-sonnet-5-5");
+                }
+            }
+            if let AgentEvent::Offer(mut models) = offer() {
+                models.instance = Some("opencode".into());
+                events.push(AgentEvent::Offer(models));
+            }
+            if name == "failed-limit-held" {
+                let mut held = wait("w-held", "time", "Retry", false, Some("stop"), Some(reset), 0);
+                held.thread = "t-backup".into();
+                held.retry_turn = Some(1);
+                held.note = Some("Send the unanswered message from turn 1 again once.".into());
+                events.push(AgentEvent::Waits(vec![held]));
+            } else if name == "failed-limit-jobs" {
+                let mut jobs = wait(
+                    "w-jobs",
+                    "session",
+                    "Check the backup",
+                    true,
+                    None,
+                    Some(unix_now() + 300),
+                    0,
+                );
+                jobs.thread = "t-backup".into();
+                jobs.jobs.push(crowbar_protocol::lever::WaitJob {
+                    label: "Every five minutes".into(),
+                    next: jobs.next,
+                    ends: None,
+                });
+                events.push(AgentEvent::Waits(vec![jobs]));
+            }
+            Scene {
+                events,
+                then: Vec::new(),
+            }
+        }
         "failed" | "failed-ask" | "failed-queued" | "failed-sign-in" => Scene {
             events: {
                 let mut thread = trouble_thread();

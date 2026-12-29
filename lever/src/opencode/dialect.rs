@@ -15,6 +15,7 @@ use agent_client_protocol_schema::v1::{
 };
 use crowbar_protocol::lever::FailureCause;
 use serde_json::{Map, Value, json};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// OpenCode's own request that steers a message into a session's running prompt.
 const OPENCODE_STEERING: &str = "_session/steering";
@@ -406,9 +407,30 @@ impl AcpDialect for OpenCodeAcpDialect {
     fn failure_cause(&self, error: &Value) -> Option<FailureCause> {
         match error["data"]["errorName"].as_str() {
             Some("provider.transport") => Some(FailureCause::Unreachable),
-            Some("provider.quota") => Some(FailureCause::UsageLimit),
+            Some(
+                "provider.quota"
+                | "provider.free-limit"
+                | "provider.go-limit"
+                | "provider.budget-limit"
+                | "provider.model-budget-limit"
+                | "provider.chatgpt-limit"
+                | "provider.chatgpt-workspace-limit",
+            ) => Some(FailureCause::UsageLimit),
+            Some("provider.rate-limit" | "provider.rate_limit") => Some(FailureCause::RateLimited),
             _ => GenericAcpDialect.failure_cause(error),
         }
+    }
+
+    fn usage_reset_at(&self, error: &Value, now: SystemTime) -> Option<i64> {
+        if self.failure_cause(error) != Some(FailureCause::UsageLimit) {
+            return None;
+        }
+        let ms = error["data"]["retryAfterMs"].as_u64().filter(|ms| *ms > 0)?;
+        let due = now
+            .checked_add(Duration::from_millis(ms))?
+            .duration_since(UNIX_EPOCH)
+            .ok()?;
+        i64::try_from(due.as_nanos().div_ceil(1_000_000_000)).ok()
     }
 
     fn is_no_models_error(&self, err_val: &Value, message: &str) -> bool {

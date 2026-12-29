@@ -666,3 +666,368 @@ fn g9_restart_holds_an_assignment_result_until_the_parent_reconnects_and_recover
     );
     restarted.shutdown(&mut parent_log).unwrap();
 }
+
+fn reopen_for_goal_retry(mut book: Book) -> Book {
+    drop(book.svc);
+    let (svc, harness, log, _) = build_with_config(
+        &book.state,
+        full_capabilities(),
+        None,
+        HarnessConfig {
+            kind: HarnessKind::ClaudeCode,
+            ..fake_config()
+        },
+    );
+    book.svc = svc;
+    book.harness = harness;
+    book.log = log;
+    book
+}
+
+enum GoalRetry {
+    Prompt,
+    Session,
+    AfterStop,
+    InCopy,
+    Denied,
+    Fresh,
+    Handoff,
+    Confirm,
+    ReadNote,
+}
+
+fn goal_session(book: &mut Book, thread: &str, session: &str, afresh: bool, offer: bool) {
+    drive_harness_start(&mut book.svc, &mut book.log, thread);
+    book.harness.set_session_mode(session, "ask-first");
+    book.harness.push_event(HarnessEvent::Initialized);
+    book.svc.on_harness_readable(&mut book.log);
+    let catalog = offer.then(|| assignment_catalog("writer", &["ask-first"]));
+    book.harness.push_event(HarnessEvent::SessionReady {
+        thread_id: thread.into(),
+        session_id: session.into(),
+        afresh,
+        catalog,
+        current_model: None,
+    });
+    book.svc.on_harness_readable(&mut book.log);
+}
+
+fn confirm_retry_goal(book: &mut Book, thread: &str, goal: &str) {
+    let peer = thread_process(&mut book.svc, &mut book.log, &book.state, thread);
+    book.harness.set_process(thread, peer);
+    let (auth, session) = mcp_credentials(&book.harness, thread);
+    let call = json!({"op":"mcp-call","auth":auth,"session":session,"meta_session":"book",
+        "tool":"delegate","arguments":{"key":"review",
+            "assignments":[{"instance":"fake","model":"writer","effort":"high","brief":"Check the index."}]}});
+    let asked = book
+        .svc
+        .handle_request_from(40, false, true, Some(peer), &call, &mut book.log);
+    assert!(asked.reply.is_none(), "{:?}", asked.reply);
+    let request = &asked
+        .broadcasts
+        .iter()
+        .find(|event| event.message["event"] == "request")
+        .unwrap()
+        .message;
+    assert!(
+        request.to_string().contains(&format!("Goal {goal} · Revision 1")),
+        "{request}"
+    );
+    let page = book.call(book.goals(thread));
+    assert_eq!(
+        page["status"][goal]["requests"][0]["request"], request["request"],
+        "{page}"
+    );
+    let correct = book.change(
+        thread,
+        3,
+        json!({"kind":"correct","goal":goal,"expected_revision":1,"text":"Leave the index alone."}),
+    );
+    let changed = book.svc.handle_request(DRAWER, false, false, &correct, &mut book.log);
+    let saved = changed.reply.unwrap();
+    assert_eq!(saved["reply"], "goal-changed", "{saved}");
+    assert!(
+        changed
+            .broadcasts
+            .iter()
+            .any(|event| event.message["request"] == request["request"] && event.message["state"] == "withdrawn"),
+        "{:?}",
+        changed
+            .broadcasts
+            .iter()
+            .map(|event| &event.message)
+            .collect::<Vec<_>>()
+    );
+    let late = book.call(json!({"op":"answer","thread":thread,"request":request["request"],"answer":"once"}));
+    assert_eq!(late["reply"], "error", "{late}");
+    assert_eq!(book.harness.spawns(), 1);
+}
+
+fn retry_read_note(book: &mut Book, thread: &str) -> Value {
+    let text = "Use the short index.";
+    let kept = book.call(json!({"op":"keep-note","project":book.project,"draft":{"kind":"fact","text":text}}));
+    assert_eq!(kept["reply"], "note-kept", "{kept}");
+    let (auth, session) = mcp_credentials(&book.harness, thread);
+    let request = json!({"op":"mcp-call","auth":auth,"session":session,"tool":"find_notes","arguments":{}});
+    let found = book
+        .svc
+        .handle_request(33, false, true, &request, &mut book.log)
+        .reply
+        .unwrap();
+    assert_eq!(found["ok"], true, "{found}");
+    let notes: Value = serde_json::from_str(found["text"].as_str().unwrap()).unwrap();
+    assert_eq!(notes["notes"][0]["text"], text);
+    kept["note"]["note"].clone()
+}
+
+fn check_goal_retry(case: GoalRetry) {
+    use crate::service_in_process::retry::{account_limit, at_reset, reset_passed};
+    let mut book = reopen_for_goal_retry(Book::open());
+    let mut first = book.first(1, "Read the index");
+    first["mode"] = json!("ask-first");
+    let (thread, workspace) = match case {
+        GoalRetry::InCopy => book.start_in_copy(first),
+        _ => (book.finish_first(first), json!({"type":"root","folder":book.folder})),
+    };
+    let [goal, other] = book.two_goals(&thread);
+    let mut book = reopen_for_goal_retry(book);
+    let message = "Look for the backup";
+    let mut work = book.goal_work(&thread, &goal, "read-index", message);
+    work["workspace"] = workspace;
+    let sent = book.call_as(TERMINAL, &work);
+    assert_eq!(sent["turn"], 2, "{sent}");
+    let at = unix_now() + 3600;
+    let failure = account_limit(Some(at));
+    let prompted = !matches!(case, GoalRetry::Session);
+    let mut read_note = None;
+    let pending = matches!(case, GoalRetry::Handoff);
+    if prompted {
+        goal_session(&mut book, &thread, if pending { "new" } else { "book" }, pending, false);
+        wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+        if matches!(case, GoalRetry::ReadNote) {
+            read_note = Some(retry_read_note(&mut book, &thread));
+        }
+        if matches!(case, GoalRetry::Denied) {
+            book.harness.push_event(command_request(&thread, 17));
+            let asked = book
+                .svc
+                .on_harness_readable(&mut book.log)
+                .broadcasts
+                .into_iter()
+                .find(|event| event.message["event"] == "request")
+                .unwrap();
+            let no = book.call(json!({"op":"answer","thread":thread,"request":asked.message["request"],"answer":"no"}));
+            assert_eq!(no["reply"], "ok", "{no}");
+        }
+        book.harness.push_event(HarnessEvent::PromptFinished {
+            thread_id: thread.clone(),
+            turn: 2,
+            outcome: TurnOutcome::Failed(failure),
+        });
+    } else {
+        drive_harness_start(&mut book.svc, &mut book.log, &thread);
+        book.harness.push_event(HarnessEvent::Initialized);
+        book.svc.on_harness_readable(&mut book.log);
+        book.harness.push_event(HarnessEvent::SessionFailed {
+            thread_id: thread.clone(),
+            turn: 2,
+            failure,
+            no_models: false,
+        });
+    }
+    book.svc.on_harness_readable(&mut book.log);
+    let was_prompted = book
+        .db
+        .query_row(
+            "SELECT prompted FROM turns WHERE thread_id=?1 AND turn_number=2 AND state='failed'",
+            [&thread],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap();
+    assert_eq!(was_prompted, prompted);
+    let needs_handoff = |book: &Book| {
+        book.db
+            .query_row("SELECT needs_handoff FROM threads WHERE id=?1", [&thread], |row| {
+                row.get::<_, bool>(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(needs_handoff(&book), pending);
+    let mut request = at_reset(&thread, 2, at);
+    request["retry"]["repeat"] = json!(true);
+    let scheduled = book.call_as(TERMINAL, &request);
+    let waits = json!({"op":"waits","thread":thread});
+    if matches!(case, GoalRetry::Denied) {
+        assert_eq!(scheduled["code"], "refused", "{scheduled}");
+        assert!(
+            scheduled["message"]
+                .as_str()
+                .unwrap()
+                .contains("You declined a request."),
+            "{scheduled}"
+        );
+        assert_eq!(book.call(waits)["waits"], json!([]));
+        let history = book.call_as(TERMINAL, &json!({"op":"resume","thread":thread}));
+        assert_eq!(history["turns"][1]["retry"]["reset_hold"], "declined", "{history}");
+        assert_eq!(history["turns"][1]["failure"]["resets_at"], at);
+        return;
+    }
+    assert_eq!(scheduled["reply"], "ok", "{scheduled}");
+    if let Some(note) = read_note {
+        let forgotten = book.call(json!({"op":"forget-note","project":book.project,"note":note,"expected_revision":1}));
+        assert_eq!(forgotten["reply"], "note-forgotten", "{forgotten}");
+    }
+    if matches!(case, GoalRetry::AfterStop) {
+        assert_eq!(book.call(json!({"op":"stop","thread":thread}))["reply"], "ok");
+        let held = book.call(waits.clone())["waits"][0].clone();
+        assert_eq!(held["held"], "stop", "{held}");
+        assert_eq!(book.call(json!({"op":"end-wait","wait":held["wait"]}))["reply"], "ok");
+        let again = book.call_as(TERMINAL, &request);
+        assert_eq!(again["reply"], "ok", "{again}");
+    }
+    drop(reset_passed(&book.state));
+    let mut book = reopen_for_goal_retry(book);
+    book.svc.on_wake(&mut book.log);
+    let waiting = book.call(waits.clone());
+    assert!(waiting["waits"][0]["held"].is_null(), "{waiting}");
+    let fresh = matches!(case, GoalRetry::Fresh);
+    goal_session(
+        &mut book,
+        &thread,
+        if fresh || pending { "new" } else { "book" },
+        fresh,
+        matches!(case, GoalRetry::Confirm),
+    );
+    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
+    book.svc.on_wake(&mut book.log);
+    assert_eq!(book.call(waits)["waits"], json!([]));
+    assert_eq!(send_prompts(&book, &thread), [(3, message.to_owned())]);
+    let instruction = format!(
+        "The person chose project goal {} at revision 1",
+        goal["goal"].as_str().unwrap()
+    );
+    let calls = book.harness.calls();
+    assert!(
+        calls.iter().any(|call| matches!(call,
+            RecordedCall::SendPrompt { turn: 3, context: Some(context), .. } if context.contains(&instruction)
+        )),
+        "{calls:?}"
+    );
+    assert!(
+        book.db
+            .query_row(
+                "SELECT dispatch_attempted AND revision=1 AND goal=?2 AND wake_hold IS NULL
+                 FROM goal_turns WHERE thread=?1 AND turn=3",
+                [thread.as_str(), goal["goal"].as_str().unwrap()],
+                |row| row.get::<_, bool>(0)
+            )
+            .unwrap()
+    );
+    if fresh || pending {
+        let sibling = other["goal"].as_str().unwrap();
+        assert!(
+            calls.iter().any(|call| matches!(call,
+                RecordedCall::SendPrompt { turn:3, context:Some(context),.. } if context.contains(sibling)
+            )),
+            "{calls:?}"
+        );
+        finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
+        assert!(!needs_handoff(&book));
+    }
+    if matches!(case, GoalRetry::Confirm) {
+        confirm_retry_goal(&mut book, &thread, goal["goal"].as_str().unwrap());
+    }
+}
+
+#[test]
+fn usage_limit_reset_preserves_chosen_goal_on_delegation_and_withdraws_it_after_a_correction() {
+    check_goal_retry(GoalRetry::Confirm);
+}
+
+#[test]
+fn usage_limit_reset_delivers_all_open_goals_to_a_fresh_session() {
+    check_goal_retry(GoalRetry::Fresh);
+}
+
+#[test]
+fn usage_limit_reset_delivers_a_pending_goal_handoff_when_the_session_resumes() {
+    check_goal_retry(GoalRetry::Handoff);
+}
+
+#[test]
+fn usage_limit_reset_never_treats_the_retry_label_as_a_plan_using_a_forgotten_note() {
+    check_goal_retry(GoalRetry::ReadNote);
+}
+
+#[test]
+fn usage_limit_reset_resends_a_prompted_goal_message_once_after_restart() {
+    check_goal_retry(GoalRetry::Prompt);
+}
+
+#[test]
+fn usage_limit_reset_resends_a_prompted_goal_message_in_the_project_copy() {
+    check_goal_retry(GoalRetry::InCopy);
+}
+
+#[test]
+fn usage_limit_reset_after_stop_and_cancel_retries_the_chosen_goal_after_restart() {
+    check_goal_retry(GoalRetry::AfterStop);
+}
+
+#[test]
+fn usage_limit_reset_delivers_goal_instructions_after_session_start_failed() {
+    check_goal_retry(GoalRetry::Session);
+}
+
+#[test]
+fn usage_limit_reset_refuses_to_schedule_a_goal_after_the_person_denied_a_request() {
+    check_goal_retry(GoalRetry::Denied);
+}
+
+#[test]
+fn usage_limit_a_new_message_supersedes_a_goal_held_retry_even_after_restart() {
+    use crate::service_in_process::retry::{account_limit, at_reset};
+    for restart in [false, true] {
+        let mut book = Book::open();
+        let thread = book.idle();
+        let [first, second] = book.two_goals(&thread);
+        let work = book.goal_work(&thread, &first, "read-index", "Look for the backup");
+        let sent = book.call_as(TERMINAL, &work);
+        assert_eq!(sent["turn"], 2, "{sent}");
+        wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+        let at = unix_now() + 3600;
+        book.harness.push_event(HarnessEvent::PromptFinished {
+            thread_id: thread.clone(),
+            turn: 2,
+            outcome: TurnOutcome::Failed(account_limit(Some(at))),
+        });
+        book.svc.on_harness_readable(&mut book.log);
+        let mut request = at_reset(&thread, 2, at);
+        request["retry"]["repeat"] = json!(true);
+        let scheduled = book.call_as(TERMINAL, &request);
+        assert_eq!(scheduled["reply"], "ok", "{scheduled}");
+        let stop = book.change(
+            &thread,
+            3,
+            json!({"kind":"stop","goal":first["goal"],"expected_revision":1}),
+        );
+        let stopped = book.call(stop);
+        assert_eq!(stopped["goal"]["state"], "stopped", "{stopped}");
+        let waits = json!({"op":"waits","thread":thread});
+        let held = book.call(waits.clone());
+        assert_eq!(held["waits"][0]["held"], "goal", "{held}");
+        assert_eq!(held["waits"][0]["retry_turn"], 2);
+        if restart {
+            drop(book.svc);
+            let (svc, harness, log, _) = build_service(&book.state, full_capabilities(), None);
+            book.svc = svc;
+            book.harness = harness;
+            book.log = log;
+            book.svc.on_wake(&mut book.log);
+        }
+        let next = book.goal_work(&thread, &second, "compare", "Compare the copies");
+        let reply = book.call_as(TERMINAL, &next);
+        assert_eq!(reply["reply"], "sent", "{reply}");
+        assert_eq!(book.call(waits)["waits"], json!([]));
+    }
+}

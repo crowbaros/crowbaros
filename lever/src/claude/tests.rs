@@ -3240,3 +3240,38 @@ fn auto_support_distinguishes_unlisted_models_from_an_older_harness() {
     let legacy = parse_initialize_catalog(&json!({"models":[{"value":"default"}]}));
     assert!(!legacy.models[0].auto_unavailable);
 }
+
+proptest! {
+    #[test]
+    fn usage_limit_repeated_claude_429_needs_the_same_known_account_session_and_model_before_reset(
+        delta in prop_oneof![1..=crate::mcp::MAX_WAIT_AHEAD_SECS, -2000i64..=0, any::<i64>()],
+        elapsed in 0..=1200i64,
+        changes in prop_oneof![Just(0u8), 1u8..=7],
+        unknown in prop_oneof![Just(0u8), 1u8..=7],
+    ) {
+        use crowbar_protocol::lever::FailureCause;
+        let now = 1_800_000_000i64;
+        let at = now.saturating_add(delta);
+        let error = json!({"api_error_status":429});
+        let mut api = super::failure::ApiFailure::default();
+        api.rate_limit(
+            &json!({"status":"rejected","resetsAt":at}),
+            (unknown & 1 == 0).then_some("session"),
+            (unknown & 2 == 0).then_some("account"),
+            (unknown & 4 == 0).then_some("model"),
+        );
+        let first = api.end(&error, String::new(), now);
+        prop_assert_eq!(first.cause, Some(FailureCause::UsageLimit));
+        api.begin_prompt(
+            if changes & 1 == 0 { "session" } else { "other" },
+            Some(if changes & 2 == 0 { "account" } else { "other" }),
+            Some(if changes & 4 == 0 { "model" } else { "other" }),
+            now,
+        );
+        let next = api.end(&error, String::new(), now + elapsed);
+        let applies = changes == 0 && unknown == 0 && delta > elapsed && delta <= crate::mcp::MAX_WAIT_AHEAD_SECS;
+        prop_assert_eq!(next.resets_at, applies.then_some(at));
+        let expected = if applies { FailureCause::UsageLimit } else { FailureCause::RateLimited };
+        prop_assert_eq!(next.cause, Some(expected));
+    }
+}

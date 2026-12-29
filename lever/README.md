@@ -1396,13 +1396,30 @@ ACP today:
   failure with a reason. A person’s Stop takes precedence.
 - **Why a turn was not answered.** A failed or interrupted turn carries a
   `failure` when Lever knows the cause. Its `cause` is `unreachable`,
-  `not-signed-in`, `usage-limit`, `model-unavailable`, `harness-missing` (the
+  `not-signed-in`, `usage-limit`, `rate-limited`, `model-unavailable`, `harness-missing` (the
   program is not there or cannot be executed) or `harness-stopped` (it exited
   with the message). `instance` and `harness` name what the turn ran on, even
   after the thread moves. `offers_sign_in` is there when Lever has a way to
   sign in to that instance. Each adapter reads the cause from the harness's own error codes, or
   from an exact message the harness is known to write. Anything else has no
   `failure`. The harness's words stay in `error` either way.
+- **When the account resets.** A `usage-limit` failure can carry `resets_at`
+  in Unix seconds. The drawer and terminal show it in local time. For
+  `usageLimitExceeded`, Codex supplies the account windows it has used up.
+  Partial updates keep the windows they omit. If several are exhausted,
+  all must have reset times and the last one applies. A gateway spend
+  limit uses the exhausted individual cap's own reset. Claude Code
+  reports a rejected account limit in `rate_limit_event`. Lever keeps
+  its `resetsAt` when present, or `overageResetsAt` for rejected overage.
+  Claude Code can report a change just once. Until that reset, another
+  429 can use the same rejection only for the same known session,
+  account and Model. An answer or a new limit status clears it.
+  OpenCode can give a wait in milliseconds with a quota, budget or
+  plan limit. Lever rounds the end of that wait up to the next whole
+  second. A `retryAfterMs` on a short rate limit gives no such choice,
+  nor does a 429 alone.
+  Antigravity and other ACP harnesses have no standard account reset
+  field. Lever takes no time from prose.
 - **A Model out of reach.** Harnesses try again by themselves, some without
   end and most without a word to the person. Lever ends the turn as
   `unreachable` at OpenCode's third try, Claude Code's fifth, or Codex's second
@@ -2538,9 +2555,10 @@ ACP today:
   Lever refuses a send if the process that connected is gone or its
   identity cannot be checked. See [who can read a thread](#who-can-read-a-thread)
   for the limits of this check. After a thread Stop, Lever allows no new waits
-  until the person's next message. Both the hold and the bar on new waits
-  survive a restart. An event a wait's record could not take is kept and
-  offered again every 5 s.
+  until the person's next message or until a retry they scheduled after Stop
+  starts. That retry leaves earlier waits on hold. Both the hold and the bar
+  on new waits survive a restart. An event a wait's record could not take
+  is kept and offered again every 5 s.
 - **Stopping a goal leaves other work in the same harness running.**
   Lever asks the goal's turns, helpers and background commands to stop,
   including work the harness reports late. If a turn or helper takes too
@@ -5847,8 +5865,10 @@ another provider or increases access for you.
 A fresh session on the original instance can also pick up open goals
 when it confirms access. The first ordinary message you send carries the current
 goals, links to work and later instructions, and outstanding decisions.
-Slash commands and automatic turns leave that account for your next
-message. It stays pending if the turn stops or fails before delivery.
+When you schedule a retry of that message, Lever checks access and
+the Model again before handing over the goals. Slash commands and other
+automatic turns leave that account for your next message. It stays
+pending if the turn stops or fails before delivery.
 Lever sends no transcript or note text with the account. With no open
 goals or with the project removed from the list, the ordinary history
 handoff applies. It leaves out answers and automatic messages that
@@ -9535,6 +9555,58 @@ still compares the files of the turn.
 `"retry":{"leaves_out_shares":true}` says that the message had Shares, which
 the person must share again.
 
+At the current harness's usage limit the person has two more ways to
+send the message again. Either may need the same `repeat` confirmation.
+Only one can go in a request. Neither applies to a message that names
+a delegate or a thread that still depends on its parent. Use Retry to
+check a named delegate's folder and access again. An attached child
+or Side stays on its harness so the parent can track its work and access.
+A read-only child still needs an ordinary retry to check its session
+and access after you make it independent.
+
+- **Continue at the reset time.** Include the exact future `resets_at` in
+  `retry.at`. Lever replies `ok` and keeps a single clock wait with
+  `retry_turn` set to the unanswered turn. It survives a restart, appears
+  in `waits` and ends with `end-wait`. Stop holds it. You can cancel it
+  and choose the reset again. Earlier waits stay on hold. Reports
+  that Stop canceled stay canceled. Once the new retry starts, the
+  Agent can set waits and receive reports from new assignments.
+  A new message cancels the retry, even on hold. If another wait
+  or a job in the session starts a newer turn first, that turn also
+  cancels the retry.
+  A retry keeps the chosen project goal and revision, including on
+  requests to delegate. If you declined a request for that goal during
+  the turn, Lever refuses to schedule the retry. The failure keeps
+  its reset time. The offer gives the reason in `retry.reset_hold`
+  as `declined`. Lever checks the goal again at the reset. A correction,
+  a closed goal or a declined request holds the retry. The harness
+  can ask for approval as usual. The turn starts automatically, so the
+  Agent cannot ask to read another thread or suggest a project note.
+  Lever checks the working folder's identity when you set the time and
+  again at the reset, even outside a project. It also checks the original
+  turn, harness, Model and access. If they still match, it takes the wait and
+  starts the turn together. If the harness refuses again, only the
+  person can choose another time. There is no schedule without a reset.
+
+  ```json
+  {"op":"send","thread":"t-01a2b3c4d5e6","retry":{"turn":1,"at":1893456000}}
+  ```
+
+- **Continue in another harness.** Choose a signed-in instance and a
+  Model it offers for this working folder with the same access. Auto
+  needs Auto on both the harness and the Model. Claude Code jobs in
+  this thread must end before you move it. Ask about repeated work
+  first, then explain that the destination uses its own plan. It resumes
+  the same session when the two instances share it. Otherwise it gets a
+  shortened history. After confirmation, send `retry.move_to`
+  with the chosen `instance` and `model` and the source thread's `cwd` and
+  `mode`. Lever checks the choices again and uses the usual
+  [thread move](#moving-a-parent) to send the message once.
+
+  ```json
+  {"op":"send","thread":"t-01a2b3c4d5e6","retry":{"turn":1,"move_to":{"instance":"work","model":"reader","cwd":"/work/Book","mode":"auto"}}}
+  ```
+
 Lever checks the turn again as it begins the new one, so a second request, from
 the same surface or another, is `refused`. It gets `working` while a turn, a
 subagent or a moved command of the thread works. Also refused are a turn the person stopped, an
@@ -9543,7 +9615,7 @@ assignment's own turn, a turn the harness began, and one a fork copied.
 
 Messages that wait behind the turn keep their order. They wait for the person
 after an interruption. They also wait after a turn that can be sent again and
-failed as `unreachable`, `not-signed-in`, `usage-limit` or `harness-missing`,
+failed as `unreachable`, `not-signed-in`, `usage-limit`, `rate-limited` or `harness-missing`,
 since the next message would meet the same trouble. The message sent again goes
 before them, and they follow as its turn and theirs end. The person can instead
 send another message, which goes last and lets them all go, or take them back.

@@ -26,7 +26,14 @@ impl Rig {
             .unwrap();
         assert_eq!(sent["reply"], "sent", "{sent}");
         let thread = sent["thread"].as_str().unwrap().to_owned();
-        drive_init_and_session(&mut svc, &handle, &mut log, &thread, "s-1", "full-access");
+        drive_init_and_session(
+            &mut svc,
+            &handle,
+            &mut log,
+            &thread,
+            "s-1",
+            message["mode"].as_str().unwrap(),
+        );
         handle.take_calls();
         Self {
             svc,
@@ -50,7 +57,23 @@ impl Rig {
         let outcome = self
             .svc
             .handle_request(peer, peer == PERSON, false, request, &mut self.log);
-        outcome.reply.unwrap()
+        outcome
+            .reply
+            .unwrap_or_else(|| project_reply(&mut self.svc, &mut self.log, peer))
+    }
+
+    fn wake(&mut self) -> crowbar_lever::service::Effects {
+        let idle = self.svc.wait_poll_fds().len();
+        let deadline = std::time::Instant::now() + LIMIT;
+        let mut effects = self.svc.on_wake(&mut self.log);
+        while self.svc.wait_poll_fds().len() > idle {
+            let more = self.svc.on_wake(&mut self.log);
+            effects.broadcasts.extend(more.broadcasts);
+            effects.replies.extend(more.replies);
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        effects
     }
 
     fn retry(&mut self, peer: u64, turn: u64, repeat: bool) -> Value {
@@ -938,6 +961,28 @@ fn retry_sends_the_waits_note_and_event_only_on_request_and_leaves_the_schedule_
     }
 }
 
+fn saved_wait(dir: &TempDir, thread: &str, due: i64) {
+    crowbar_lever::store::Store::open(&dir.0.join("lever.db"), unix_now())
+        .unwrap()
+        .insert_wait(&crowbar_lever::store::WaitRecord {
+            id: "w-0123456789ac".into(),
+            thread_id: thread.to_owned(),
+            kind: "time".into(),
+            spec: r#"{"every":null,"note":"Check the backup."}"#.into(),
+            what: "The hour".into(),
+            repeat: false,
+            held: None,
+            held_at: None,
+            lifted_at: None,
+            next_at: Some(due),
+            pending: None,
+            fired: Vec::new(),
+            turns: 0,
+            created_at: unix_now(),
+        })
+        .unwrap();
+}
+
 #[test]
 fn a_wait_that_comes_due_goes_after_what_waits_for_retry_and_at_once_when_nothing_does() {
     for queued in [false, true] {
@@ -950,25 +995,7 @@ fn a_wait_that_comes_due_goes_after_what_waits_for_retry_and_at_once_when_nothin
         let thread = rig.thread.clone();
         drop(rig);
         let due = unix_now() - 1;
-        crowbar_lever::store::Store::open(&dir.0.join("lever.db"), unix_now())
-            .unwrap()
-            .insert_wait(&crowbar_lever::store::WaitRecord {
-                id: "w-0123456789ac".into(),
-                thread_id: thread.clone(),
-                kind: "time".into(),
-                spec: r#"{"every":null,"note":"Check the backup."}"#.into(),
-                what: "The hour".into(),
-                repeat: false,
-                held: None,
-                held_at: None,
-                lifted_at: None,
-                next_at: Some(due),
-                pending: None,
-                fired: Vec::new(),
-                turns: 0,
-                created_at: unix_now(),
-            })
-            .unwrap();
+        saved_wait(&dir, &thread, due);
         let mut rig = Rig::reopen(&dir, &thread);
         rig.svc.on_wake(&mut rig.log);
         if !queued {
@@ -1027,4 +1054,568 @@ fn retry_does_not_tell_the_person_they_sent_another_threads_steer() {
         "This turn had taken later messages. Only its first message is sent again."
     );
     assert_eq!(rig.turns()[0]["retry"], failed["retry"]);
+}
+
+pub(super) fn account_limit(reset: Option<i64>) -> Failure {
+    Failure {
+        resets_at: reset,
+        ..Failure::new("Out of requests on this plan", Some(FailureCause::UsageLimit))
+    }
+}
+
+pub(super) fn at_reset(thread: &str, turn: u64, at: i64) -> Value {
+    json!({"op":"send","thread":thread,"retry":{"turn":turn,"at":at}})
+}
+
+pub(super) fn reset_passed(dir: &TempDir) -> rusqlite::Connection {
+    let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
+    make_retry_due(&db);
+    db
+}
+
+pub(super) fn make_retry_due(db: &rusqlite::Connection) {
+    let due = unix_now() - 1;
+    assert_eq!(
+        db.execute(
+            "UPDATE waits SET next_at=?1,spec=json_set(spec,'$.retry.retry.at',?1)
+             WHERE json_type(spec,'$.retry')='object'",
+            [due]
+        )
+        .unwrap(),
+        1
+    );
+    assert_eq!(
+        db.execute(
+            "UPDATE turns SET failure=json_set(failure,'$.resets_at',?1)
+             WHERE (thread_id,turn_number) IN (
+               SELECT thread_id,json_extract(spec,'$.retry.retry.turn') FROM waits WHERE retry_after_stop IS NOT NULL
+             )",
+            [due]
+        )
+        .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn usage_limit_recovery_discards_a_retry_superseded_just_before_shutdown() {
+    let dir = TempDir::new();
+    let mut rig = Rig::new(&dir);
+    let thread = rig.thread.clone();
+    let at = unix_now() + 3600;
+    rig.fail(1, account_limit(Some(at)));
+    assert_eq!(rig.ask(PERSON, &at_reset(&thread, 1, at))["reply"], "ok");
+    drop(rig);
+    let store = crowbar_lever::store::Store::open(&dir.0.join("lever.db"), unix_now()).unwrap();
+    assert_eq!(
+        store
+            .begin_harness_turn(&thread, "Scheduled review", unix_now())
+            .unwrap(),
+        2
+    );
+    drop(store);
+    let mut rig = Rig::reopen(&dir, &thread);
+    rig.wake();
+    assert_eq!(
+        rig.ask(PERSON, &json!({"op":"waits","thread":thread}))["waits"],
+        json!([])
+    );
+    assert_eq!(rig.handle.spawns(), 0);
+}
+
+#[test]
+fn usage_limit_an_ordinary_wait_supersedes_the_reset_and_can_choose_its_own() {
+    let dir = TempDir::new();
+    let mut rig = Rig::new(&dir);
+    let thread = rig.thread.clone();
+    let at = unix_now() + 3600;
+    rig.fail(1, account_limit(Some(at)));
+    assert_eq!(rig.ask(DRAWER, &at_reset(&thread, 1, at))["reply"], "ok");
+    let waits = json!({"op":"waits","thread":thread});
+    let first = rig.ask(PERSON, &waits)["waits"][0].clone();
+    drop(rig);
+    saved_wait(&dir, &thread, unix_now() - 1);
+    let mut rig = Rig::reopen(&dir, &thread);
+    let wake = rig.wake();
+    assert_eq!(rig.turns()[1]["origin"], "wait");
+    drive_init_and_session(&mut rig.svc, &rig.handle, &mut rig.log, &thread, "watch", "full-access");
+    let message = rig.prompts().pop().unwrap().1;
+    assert!(message.starts_with("Check the backup."));
+    let next = at + 3600;
+    let end = rig.fail(2, account_limit(Some(next)));
+    assert!(end["retry"].is_object(), "{end}");
+    let reply = rig.ask(PERSON, &at_reset(&thread, 2, next));
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    assert!(wake.broadcasts.iter().any(|event| {
+        event.message["event"] == "wait"
+            && event.message["state"] == "ended"
+            && event.message["why"] == "superseded"
+            && event.message["wait"]["wait"] == first["wait"]
+    }));
+    let listed = rig.ask(PERSON, &waits);
+    assert_eq!(listed["waits"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["waits"][0]["retry_turn"], 2);
+    drop(rig);
+    drop(reset_passed(&dir));
+    let mut rig = Rig::reopen(&dir, &thread);
+    rig.wake();
+    drive_init_and_session(&mut rig.svc, &rig.handle, &mut rig.log, &thread, "again", "full-access");
+    assert_eq!(rig.prompts(), [(3, message)]);
+    assert_eq!(rig.ask(PERSON, &waits)["waits"], json!([]));
+}
+
+#[test]
+fn usage_limit_reset_resends_the_same_message_once_after_restart_before_queued_work() {
+    let dir = TempDir::new();
+    let mut rig = Rig::sending(
+        &dir,
+        json!({
+            "op":"send", "text":"> Find the backup\n\nPlease /review", "has_quotes":true, "mode":"full-access",
+            "images":[{"mime_type":"image/png","data_base64":diagram_png(),"label":"diagram.png"}],
+        }),
+    );
+    let thread = rig.thread.clone();
+    queue_two(&mut rig);
+    let at = unix_now() + 3600;
+    let failed = rig.fail(1, account_limit(Some(at)));
+    assert_eq!(failed["failure"]["resets_at"], at);
+    let send = at_reset(&thread, 1, at);
+    let waits = json!({"op":"waits","thread":thread});
+    assert_eq!(rig.ask(DRAWER, &send)["reply"], "ok");
+    assert_eq!(rig.ask(PERSON, &send)["code"], "refused");
+    let wait = rig.ask(PERSON, &waits)["waits"][0].clone();
+    assert_eq!(wait["retry_turn"], 1);
+    assert_eq!(wait["next"], at);
+    assert_ne!(wait["repeat"], true);
+    drop(rig);
+
+    let mut rig = Rig::reopen(&dir, &thread);
+    rig.wake();
+    assert_eq!(rig.ask(PERSON, &waits)["waits"], json!([wait]));
+    assert_eq!(rig.handle.spawns(), 0);
+    drop(rig);
+    let db = reset_passed(&dir);
+    let mut rig = Rig::reopen(&dir, &thread);
+    let woke = rig.wake();
+    assert!(
+        woke.broadcasts
+            .iter()
+            .any(|b| b.message["event"] == "wait" && b.message["state"] == "ended" && b.message["why"] == "came"),
+        "{:?}",
+        woke.broadcasts.iter().map(|b| &b.message).collect::<Vec<_>>()
+    );
+    drive_init_and_session(&mut rig.svc, &rig.handle, &mut rig.log, &thread, "again", "full-access");
+    assert_eq!(rig.prompts(), [(2, "> Find the backup\n\nPlease /review".to_owned())]);
+    let marked: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM turns t JOIN meta m ON m.key='turn_quotes:'||t.id
+             WHERE t.thread_id=?1 AND t.turn_number IN (1,2)",
+            [&thread],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(marked, 2);
+    let turns = rig.turns();
+    assert_eq!(turns[1]["images"], turns[0]["images"]);
+    assert_eq!(turns[1]["origin"], turns[0]["origin"]);
+    assert_eq!(latest_author(&db, &thread), (2, true));
+    assert_eq!(rig.ask(PERSON, &waits)["waits"], json!([]));
+    let (auth, session) = mcp_credentials(&rig.handle, &thread);
+    let call = json!({"op":"mcp-call","auth":auth,"session":session,"meta_session":"again",
+        "tool":"list_threads","arguments":{"search":"backup"}});
+    let out = rig.svc.handle_request(15, false, true, &call, &mut rig.log);
+    let reply = out.reply.unwrap();
+    assert_eq!(reply["ok"], false);
+    assert!(reply["text"].as_str().unwrap().contains("person started"));
+    assert!(out.broadcasts.is_empty());
+    let next = unix_now() + 7200;
+    let refused = rig.fail(2, account_limit(Some(next)));
+    assert_eq!(refused["failure"]["resets_at"], next);
+    assert_eq!(refused["retry"], json!({}));
+    drop(rig);
+    let mut rig = Rig::reopen(&dir, &thread);
+    rig.wake();
+    assert_eq!(rig.handle.spawns(), 0);
+    assert_eq!(waiting(&rig.turns()), ["then list it", "then check it"]);
+    assert_eq!(rig.ask(PERSON, &waits)["waits"], json!([]));
+    assert_eq!(rig.ask(PERSON, &send)["code"], "refused");
+    assert_eq!(rig.ask(PERSON, &at_reset(&thread, 2, next))["reply"], "ok");
+}
+
+#[test]
+fn a_new_reset_choice_after_stop_all_with_no_wait_runs_once_across_restart() {
+    let dir = TempDir::new();
+    let mut rig = Rig::new(&dir);
+    let thread = rig.thread.clone();
+    let at = unix_now() + 3600;
+    rig.fail(1, account_limit(Some(at)));
+    let stopped = rig.ask(PERSON, &json!({"op":"stop-all"}));
+    assert!(stopped["stopped"].is_array(), "{stopped}");
+    let reply = rig.ask(PERSON, &at_reset(&thread, 1, at));
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    drop(rig);
+    drop(reset_passed(&dir));
+    let mut rig = Rig::reopen(&dir, &thread);
+    rig.wake();
+    assert_eq!(
+        rig.ask(PERSON, &json!({"op":"waits","thread":thread}))["waits"],
+        json!([])
+    );
+    drive_init_and_session(&mut rig.svc, &rig.handle, &mut rig.log, &thread, "again", "full-access");
+    assert_eq!(rig.prompts(), [(2, "Find the backup".to_owned())]);
+}
+
+#[test]
+fn a_person_can_choose_the_reset_again_after_canceling_a_stopped_retry() {
+    let dir = TempDir::new();
+    let mut rig = Rig::new(&dir);
+    let thread = rig.thread.clone();
+    let at = unix_now() + 3600;
+    rig.fail(1, account_limit(Some(at)));
+    let send = at_reset(&thread, 1, at);
+    assert_eq!(rig.ask(PERSON, &send)["reply"], "ok");
+    assert_eq!(rig.ask(DRAWER, &json!({"op":"stop","thread":thread}))["reply"], "ok");
+    let waits = json!({"op":"waits","thread":thread});
+    let wait = rig.ask(PERSON, &waits)["waits"][0].clone();
+    assert_eq!(wait["held"], "stop");
+    assert_eq!(
+        rig.ask(PERSON, &json!({"op":"end-wait","wait":wait["wait"]}))["reply"],
+        "ok"
+    );
+    let reply = rig.ask(DRAWER, &send);
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    let pending = rig.ask(PERSON, &waits)["waits"].as_array().unwrap().clone();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0]["next"], at);
+    assert!(pending[0]["held"].is_null());
+    assert!(rig.prompts().is_empty());
+    assert_eq!(rig.ask(DRAWER, &json!({"op":"stop","thread":thread}))["reply"], "ok");
+    drop(rig);
+    let db = reset_passed(&dir);
+    db.execute("UPDATE waits SET held=NULL,held_at=NULL", []).unwrap();
+    let mut rig = Rig::reopen(&dir, &thread);
+    rig.wake();
+    assert_eq!(rig.ask(PERSON, &waits)["waits"][0]["held"], "stop");
+    assert_eq!(rig.handle.spawns(), 0);
+    assert_eq!(rig.turns().len(), 1);
+}
+
+#[test]
+fn usage_limit_rescheduled_after_idle_stop_allows_approval_without_granting_person_started_tools() {
+    let dir = TempDir::new();
+    let mut rig = Rig::sending(&dir, json!({"op":"send","text":"Check the index","mode":"ask-first"}));
+    let thread = rig.thread.clone();
+    let at = unix_now() + 3600;
+    rig.fail(1, account_limit(Some(at)));
+    rig.handle.mark_exited(&thread);
+    rig.svc.on_wake(&mut rig.log);
+    let request = at_reset(&thread, 1, at);
+    assert_eq!(rig.ask(PERSON, &request)["reply"], "ok");
+    assert!(
+        !rig.svc
+            .harness_poll_fds()
+            .iter()
+            .any(|fd| fd.key.thread_id() == Some(&thread))
+    );
+    assert_eq!(rig.ask(PERSON, &json!({"op":"stop","thread":thread}))["reply"], "ok");
+    let wait = rig.ask(PERSON, &json!({"op":"waits","thread":thread}))["waits"][0].clone();
+    assert_eq!(wait["held"], "stop", "{wait}");
+    assert_eq!(
+        rig.ask(PERSON, &json!({"op":"end-wait","wait":wait["wait"]}))["reply"],
+        "ok"
+    );
+    assert_eq!(rig.ask(PERSON, &request)["reply"], "ok");
+    drop(reset_passed(&dir));
+    rig.wake();
+    drive_init_and_session(&mut rig.svc, &rig.handle, &mut rig.log, &thread, "s-1", "ask-first");
+    assert_eq!(rig.prompts(), [(2, "Check the index".to_owned())]);
+    let (auth, session) = mcp_credentials(&rig.handle, &thread);
+    for (tool, arguments) in [
+        ("request_thread", json!({"reason":"Check an earlier draft"})),
+        (
+            "keep_note",
+            json!({"kind":"fact","text":"The index is on the last page."}),
+        ),
+    ] {
+        let call = json!({"op":"mcp-call","auth":auth,"session":session,"tool":tool,"arguments":arguments});
+        let refused = rig
+            .svc
+            .handle_request(3, false, true, &call, &mut rig.log)
+            .reply
+            .unwrap();
+        assert_eq!(refused["ok"], false, "{tool} {refused}");
+        assert!(
+            refused["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("Only the main session of a turn the person started"),
+            "{tool} {refused}"
+        );
+    }
+    let events = rig.events([command_request(&thread, 13)]);
+    let asked = events
+        .iter()
+        .find(|event| event["event"] == "request")
+        .unwrap_or_else(|| panic!("{events:?} {:?}", rig.handle.calls()));
+    assert_eq!(asked["state"], "waiting", "{asked}");
+    let answer = json!({"op":"answer","thread":thread,"request":asked["request"],"answer":"once"});
+    assert_eq!(rig.ask(PERSON, &answer)["reply"], "ok");
+    assert_eq!(permission_answers(&rig.handle), [(13, Some("once".into()))]);
+    let wait = json!({"op":"mcp-call","auth":auth,"session":session,"tool":"set_wait",
+        "arguments":{"on":"time","at":unix_now()+7200,"note":"Check for updates."}});
+    let kept = rig
+        .svc
+        .handle_request(4, false, true, &wait, &mut rig.log)
+        .reply
+        .unwrap();
+    assert_eq!(kept["ok"], true, "{kept}");
+    let listed = rig.ask(PERSON, &json!({"op":"waits","thread":thread}));
+    assert_eq!(listed["waits"][0]["note"], "Check for updates.", "{listed}");
+    assert!(listed["waits"][0]["held"].is_null(), "{listed}");
+}
+
+#[test]
+fn usage_limit_reset_wait_and_turn_commit_together_even_after_a_storage_failure() {
+    let dir = TempDir::new();
+    let mut rig = Rig::new(&dir);
+    let thread = rig.thread.clone();
+    let at = unix_now() + 3600;
+    rig.fail(1, account_limit(Some(at)));
+    assert_eq!(rig.ask(PERSON, &json!({"op":"stop","thread":thread}))["reply"], "ok");
+    assert_eq!(rig.ask(DRAWER, &at_reset(&thread, 1, at))["reply"], "ok");
+    drop(rig);
+    let db = reset_passed(&dir);
+    let stopped = || {
+        db.query_row("SELECT waits_stopped FROM threads WHERE id=?1", [&thread], |row| {
+            row.get::<_, bool>(0)
+        })
+        .unwrap()
+    };
+    refuse_turn_commit(&db);
+    let waits = json!({"op":"waits","thread":thread});
+    let mut rig = Rig::reopen(&dir, &thread);
+    let effects = rig.wake();
+    assert!(!effects.broadcasts.iter().any(|b| b.message["event"] == "message"));
+    assert_eq!(rig.handle.spawns(), 0);
+    assert_eq!(rig.turns().len(), 1);
+    assert_eq!(rig.ask(PERSON, &waits)["waits"][0]["retry_turn"], 1);
+    assert!(stopped());
+    drop(rig);
+    db.execute_batch("DROP TRIGGER refuse_turn").unwrap();
+    let mut rig = Rig::reopen(&dir, &thread);
+    rig.wake();
+    assert!(!stopped());
+    drive_init_and_session(&mut rig.svc, &rig.handle, &mut rig.log, &thread, "again", "full-access");
+    assert_eq!(rig.prompts(), [(2, "Find the backup".to_owned())]);
+    assert_eq!(rig.ask(PERSON, &waits)["waits"], json!([]));
+    drop(rig);
+    let mut rig = Rig::reopen(&dir, &thread);
+    rig.wake();
+    assert_eq!(rig.handle.spawns(), 0);
+    assert_eq!(rig.turns().len(), 2);
+}
+
+#[test]
+fn usage_limit_reset_is_the_persons_choice_and_stop_holds_it_until_canceled() {
+    let dir = TempDir::new();
+    let mut rig = Rig::new(&dir);
+    let thread = rig.thread.clone();
+    let at = unix_now() + 3600;
+    rig.events([rig.act("Make a backup")]);
+    rig.fail(1, account_limit(Some(at)));
+    let mut send = at_reset(&thread, 1, at);
+    assert_eq!(rig.ask(DRAWER, &send)["code"], "may-repeat");
+    send["retry"]["repeat"] = json!(true);
+    let waits = json!({"op":"waits","thread":thread});
+    assert_eq!(rig.ask(PERSON, &waits)["waits"], json!([]));
+    assert_eq!(rig.ask(PERSON, &send)["reply"], "ok");
+    assert_eq!(rig.ask(DRAWER, &json!({"op":"stop","thread":thread}))["reply"], "ok");
+    drop(rig);
+    let _db = reset_passed(&dir);
+    let mut rig = Rig::reopen(&dir, &thread);
+    rig.wake();
+    let wait = rig.ask(PERSON, &waits)["waits"][0].clone();
+    assert_eq!(wait["held"], "stop");
+    assert_eq!(rig.handle.spawns(), 0);
+    assert_eq!(
+        rig.ask(DRAWER, &json!({"op":"end-wait","wait":wait["wait"]}))["reply"],
+        "ok"
+    );
+    assert_eq!(rig.ask(PERSON, &waits)["waits"], json!([]));
+    assert_eq!(rig.turns().len(), 1);
+}
+
+#[test]
+fn usage_limit_reset_requires_the_exact_future_account_reset_and_yields_to_retry_now() {
+    for (cause, offset) in [
+        (FailureCause::RateLimited, Some(3600)),
+        (FailureCause::UsageLimit, None),
+        (FailureCause::UsageLimit, Some(-1)),
+        (FailureCause::UsageLimit, Some(400 * 86400)),
+        (FailureCause::UsageLimit, Some(3600)),
+    ] {
+        let dir = TempDir::new();
+        let mut rig = Rig::new(&dir);
+        let thread = rig.thread.clone();
+        let now = unix_now();
+        let at = offset.map(|offset| now + offset);
+        let valid = cause == FailureCause::UsageLimit && offset == Some(3600);
+        let failed = rig.fail(
+            1,
+            Failure {
+                cause: Some(cause),
+                ..account_limit(at)
+            },
+        );
+        assert_eq!(failed["failure"]["resets_at"], json!(at.filter(|_| valid)));
+        assert_eq!(rig.ask(PERSON, &at_reset(&thread, 1, now + 7200))["code"], "refused");
+        let send = at_reset(&thread, 1, now + 3600);
+        let reply = rig.ask(PERSON, &send);
+        assert_eq!(reply["reply"] == "ok", valid, "{reply}");
+        assert_eq!(rig.retry(DRAWER, 1, false)["turn"], 2);
+        if valid {
+            drive_init_and_session(&mut rig.svc, &rig.handle, &mut rig.log, &thread, "again", "full-access");
+        }
+        assert_eq!(
+            rig.ask(PERSON, &json!({"op":"waits","thread":thread}))["waits"],
+            json!([])
+        );
+        assert_eq!(rig.prompts(), [(2, "Find the backup".to_owned())]);
+    }
+}
+
+#[test]
+fn usage_limit_reset_never_changes_access_when_the_thread_has_moved_on() {
+    let dir = TempDir::new();
+    let mut rig = Rig::new(&dir);
+    let thread = rig.thread.clone();
+    let at = unix_now() + 3600;
+    rig.fail(1, account_limit(Some(at)));
+    assert_eq!(rig.ask(DRAWER, &at_reset(&thread, 1, at))["reply"], "ok");
+    drop(rig);
+    let db = reset_passed(&dir);
+    db.execute("UPDATE threads SET mode='ask-first'", []).unwrap();
+    let mut rig = Rig::reopen(&dir, &thread);
+    rig.wake();
+    assert_eq!(rig.handle.spawns(), 0);
+    assert_eq!(
+        rig.ask(PERSON, &json!({"op":"waits","thread":thread}))["waits"],
+        json!([])
+    );
+    assert_eq!(rig.turns().len(), 1);
+    let notes = &rig.turns()[0]["notes"];
+    assert!(notes.to_string().contains("settings changed"), "{notes}");
+}
+
+#[test]
+fn usage_limit_a_fresh_reset_choice_leaves_the_threads_other_work_stopped() {
+    let dir = TempDir::new();
+    let mut rig = Rig::new(&dir);
+    let thread = rig.thread.clone();
+    let at = unix_now() + 3600;
+    rig.fail(1, account_limit(Some(at)));
+    drop(rig);
+    saved_wait(&dir, &thread, at);
+    let mut rig = Rig::reopen(&dir, &thread);
+    let waits = json!({"op":"waits","thread":thread});
+    let stop = rig.ask(PERSON, &json!({"op":"stop-all"}));
+    assert!(stop["stopped"].is_array(), "{stop}");
+    let held = rig.ask(PERSON, &waits)["waits"].clone();
+    assert_eq!(held[0]["held"], "stop", "{held}");
+    let schedule = at_reset(&thread, 1, at);
+    let reply = rig.ask(PERSON, &schedule);
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    assert_eq!(rig.ask(PERSON, &schedule)["code"], "refused");
+    drop(rig);
+    let db = reset_passed(&dir);
+    let mut rig = Rig::reopen(&dir, &thread);
+    rig.wake();
+    drive_init_and_session(&mut rig.svc, &rig.handle, &mut rig.log, &thread, "again", "full-access");
+    assert_eq!(rig.prompts(), [(2, "Find the backup".to_owned())]);
+    finish_turn(&mut rig.svc, &rig.handle, &mut rig.log, &thread, 2);
+    rig.wake();
+    assert_eq!(rig.ask(PERSON, &waits)["waits"], held);
+    let retained: bool = db
+        .query_row(
+            "SELECT held='stop' AND pending IS NULL FROM waits WHERE thread_id=?1",
+            [&thread],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(retained);
+    drop(rig);
+    let mut rig = Rig::reopen(&dir, &thread);
+    rig.wake();
+    assert_eq!(rig.ask(PERSON, &waits)["waits"], held);
+    assert_eq!(rig.handle.spawns(), 0);
+    assert_eq!(rig.turns().len(), 2);
+}
+
+#[test]
+fn usage_limit_a_stale_retry_claim_returns_the_choice_without_a_storage_retry() {
+    let dir = TempDir::new();
+    let mut rig = Rig::new(&dir);
+    let thread = rig.thread.clone();
+    let at = unix_now() + 3600;
+    rig.fail(1, account_limit(Some(at)));
+    assert_eq!(rig.ask(PERSON, &at_reset(&thread, 1, at))["reply"], "ok");
+    drop(rig);
+    let db = reset_passed(&dir);
+    let mut rig = Rig::reopen(&dir, &thread);
+    assert_eq!(
+        db.execute("UPDATE threads SET waits_stopped=1 WHERE id=?1", [&thread])
+            .unwrap(),
+        1
+    );
+    let effects = rig.wake();
+    assert!(
+        effects
+            .broadcasts
+            .iter()
+            .any(|event| event.message["event"] == "wait" && event.message["why"] == "refused")
+    );
+    assert_eq!(
+        rig.ask(PERSON, &json!({"op":"waits","thread":thread}))["waits"],
+        json!([])
+    );
+    assert!(rig.turns()[0]["notes"].to_string().contains("no longer ready"));
+    rig.wake();
+    assert_eq!(rig.turns().len(), 1);
+    assert_eq!(rig.handle.spawns(), 0);
+}
+
+#[test]
+fn usage_limit_a_side_can_choose_a_reset_after_becoming_independent() {
+    let dir = TempDir::new();
+    let mut rig = Rig::new(&dir);
+    let thread = rig.thread.clone();
+    let at = unix_now() + 3600;
+    rig.fail(1, account_limit(Some(at)));
+    let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
+    assert_eq!(
+        db.execute(
+            "INSERT INTO thread_sides(child,parent,parent_turn,instance,cwd,context)
+             SELECT id,'parent',1,harness_instance,cwd,'handoff' FROM threads WHERE id=?1",
+            [&thread],
+        )
+        .unwrap(),
+        1
+    );
+    let request = at_reset(&thread, 1, at);
+    let reply = rig.ask(PERSON, &request);
+    assert_eq!(reply["code"], "refused", "{reply}");
+    assert_eq!(
+        reply["message"],
+        "This thread stays on its harness so the parent can track its work and access."
+    );
+    assert_eq!(
+        db.execute("UPDATE thread_sides SET independent=1 WHERE child=?1", [&thread])
+            .unwrap(),
+        1
+    );
+    let reply = rig.ask(PERSON, &request);
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    let pending = rig.ask(PERSON, &json!({"op":"waits","thread":thread}));
+    assert_eq!(pending["waits"][0]["retry_turn"], 1, "{pending}");
+    assert!(rig.prompts().is_empty());
 }

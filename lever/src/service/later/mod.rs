@@ -21,6 +21,7 @@
 
 mod clock;
 mod goals;
+mod retry;
 mod schedule;
 #[cfg(test)]
 mod tests;
@@ -50,6 +51,7 @@ use std::time::{Duration, Instant};
 pub(super) struct LaterTurn {
     pub(super) record: WaitRecord,
     pub(super) text: String,
+    pub(super) retry_folder: Option<crate::project::FolderFingerprint>,
 }
 
 fn repeating_wait_tail(id: &str) -> String {
@@ -272,6 +274,7 @@ impl Service {
         self.later.live.insert(
             record.id.clone(),
             Live {
+                retry: retry::plan(record).is_some(),
                 thread_id: record.thread_id.clone(),
                 on,
                 repeat: record.repeat,
@@ -390,7 +393,7 @@ impl Service {
                 return Some(Duration::ZERO);
             }
             if let On::Time = live.on
-                && !self.later.stopped.contains(&live.thread_id)
+                && (live.retry || !self.later.stopped.contains(&live.thread_id))
                 && !self.later.pending.contains(id)
                 && let Ok(Some(record)) = self.store.wait(id)
                 && record.held.is_none()
@@ -434,7 +437,7 @@ impl Service {
                 && *at > Instant::now()
             {
                 take(at.saturating_duration_since(Instant::now()));
-            } else if self.ready_for_machine_turn(&live.thread_id) {
+            } else if self.ready_for_machine_turn(&live.thread_id, live.retry) {
                 take(live.event_ready_at.saturating_duration_since(Instant::now()));
             }
         }
@@ -701,7 +704,7 @@ impl Service {
                 return Vec::new();
             }
         };
-        if record.held.is_some() || self.later.stopped.contains(&record.thread_id) {
+        if self.later.held(&record) {
             // Held/stopped waits drop events, except repeating schedules still advance next_at.
             if let Err(err) = self.skip_held_time(&mut record, unix_now()) {
                 store_failed(log, &err);
@@ -743,14 +746,21 @@ impl Service {
 
     fn retry_wait_after_error(&mut self, id: &str, err: &str, log: &mut Log) {
         store_failed(log, err);
+        self.delay_wait_start(id);
+    }
+
+    fn delay_wait_start(&mut self, id: &str) {
         self.later
             .start_retry
             .insert(id.to_owned(), Instant::now() + START_RETRY);
     }
 
-    pub(super) fn ready_for_machine_turn(&self, thread_id: &str) -> bool {
-        self.free_for_machine_turn(thread_id)
-            && matches!(self.recorded().meta(thread_id), Ok(Some(meta)) if self.instance_ready_for_return(&meta))
+    pub(super) fn ready_for_machine_turn(&self, thread_id: &str, retry: bool) -> bool {
+        (if retry {
+            self.free_for_retry(thread_id)
+        } else {
+            self.free_for_machine_turn(thread_id)
+        }) && matches!(self.recorded().meta(thread_id), Ok(Some(meta)) if self.instance_ready_for_return(&meta))
             && self.recorded().pending_task_move(thread_id) == Ok(false)
     }
 
@@ -857,7 +867,7 @@ impl Service {
             self.later.pending.remove(id);
             return None;
         };
-        if record.held.is_some() || self.later.stopped.contains(&record.thread_id) {
+        if self.later.held(&record) {
             self.later.pending.remove(id);
             return None;
         }
@@ -883,7 +893,10 @@ impl Service {
         if !self.goal_wait_ready(&record, broadcasts, log) {
             return None;
         }
-        if started_threads.contains(&record.thread_id) || !self.ready_for_machine_turn(&record.thread_id) {
+        let retry = retry::plan(&record);
+        if started_threads.contains(&record.thread_id)
+            || !self.ready_for_machine_turn(&record.thread_id, retry.is_some())
+        {
             self.later.start_retry.remove(id);
             return None;
         }
@@ -900,6 +913,13 @@ impl Service {
                 &format!("held wait {id} of {}: it came too often", record.thread_id),
             );
             return None;
+        }
+        if let Some(plan) = retry {
+            return Some(LaterTurn {
+                record,
+                retry_folder: plan.folder,
+                text: String::new(),
+            });
         }
         let ends = !record.repeat;
         let note = match wait_note(&record) {
@@ -946,7 +966,11 @@ impl Service {
                 .insert(id.to_string(), Instant::now() + START_RETRY);
             return None;
         }
-        Some(LaterTurn { record, text })
+        Some(LaterTurn {
+            record,
+            text,
+            retry_folder: None,
+        })
     }
 
     pub(super) fn retried_wait(&mut self, thread: &str, turn: u64, message: &str, log: &mut Log) -> Vec<Broadcast> {
@@ -979,7 +1003,7 @@ impl Service {
     ) -> Option<String> {
         broadcasts.extend(outcome.broadcasts);
         let Some(turn) = outcome.reply.as_ref().and_then(ReplyFrame::sent_turn) else {
-            self.later.start_retry.insert(record.id, Instant::now() + START_RETRY);
+            self.delay_wait_start(&record.id);
             return None;
         };
         self.later.pending.remove(&record.id);
@@ -995,7 +1019,9 @@ impl Service {
             }
             broadcasts.push(wait_event(&record, "waiting", None, &self.later.clock));
         } else {
-            self.later.live.remove(&record.id);
+            if self.later.live.remove(&record.id).is_some_and(|live| live.retry) {
+                self.later.stopped.remove(&record.thread_id);
+            }
             broadcasts.push(wait_event(&record, "ended", Some("came"), &self.later.clock));
         }
         Some(record.thread_id)
@@ -1009,13 +1035,28 @@ impl Service {
         arguments: &Value,
         log: &mut Log,
     ) -> RequestOutcome {
+        self.keep_wait(thread_id, turn, arguments, None, log)
+    }
+
+    fn keep_wait(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        arguments: &Value,
+        retry: Option<retry::RetryPlan>,
+        log: &mut Log,
+    ) -> RequestOutcome {
         self.load_later_waits(log);
-        let fail = |text: String| RequestOutcome {
-            reply: Some(mcp_result(false, text, None)),
-            subscribe: None,
-            broadcasts: Vec::new(),
+        let fail = |text: String| {
+            if retry.is_some() {
+                return error_outcome(ErrorCode::Refused, &text);
+            }
+            RequestOutcome {
+                reply: Some(mcp_result(false, text, None)),
+                ..Default::default()
+            }
         };
-        if self.machine_turns_stopped(thread_id) {
+        if retry.is_none() && self.machine_turns_stopped(thread_id) {
             return fail("The person stopped this thread. No wait is set until their next message.".to_string());
         }
         let now = unix_now();
@@ -1030,6 +1071,9 @@ impl Service {
             Ok(all) => all,
             Err(err) => return fail(format!("Lever could not read the waits: {err}")),
         };
+        if retry.is_some() && all.iter().any(|w| w.thread_id == thread_id && retry::plan(w).is_some()) {
+            return fail("This thread is already waiting to try again.".into());
+        }
         if all.iter().filter(|w| w.thread_id == thread_id).count() >= MAX_WAITS_PER_THREAD {
             return fail(format!(
                 "This thread has {MAX_WAITS_PER_THREAD} waits, the most it may have. End one with end_wait first."
@@ -1041,6 +1085,9 @@ impl Service {
             return fail(format!("The machine has {MAX_WAITS} waits, the most it may have."));
         }
         let mut spec = new.spec;
+        if let Some(plan) = &retry {
+            spec["retry"] = json!(plan);
+        }
         let linked = match self.recorded().goal_turn(thread_id, turn) {
             Ok(crate::store::GoalTurn::Open) => true,
             Ok(crate::store::GoalTurn::Unscoped) => false,
@@ -1127,7 +1174,7 @@ impl Service {
             turns: 0,
             created_at: now,
         };
-        if let Err(err) = self.record().wait_kept(&record, turn) {
+        if let Err(err) = self.record().wait_kept(&record, turn, retry.is_some()) {
             if matches!(on, On::Event(EventMatcher::FileChanged { .. })) {
                 self.sync_machine_sources();
             }
@@ -1135,6 +1182,13 @@ impl Service {
             return fail(format!("Lever could not keep the wait: {err}"));
         }
         self.watch_later_wait(&record);
+        if retry.is_some() {
+            return RequestOutcome {
+                reply: Some(ok_reply()),
+                broadcasts: vec![wait_event(&record, "waiting", None, &self.later.clock)],
+                subscribe: None,
+            };
+        }
         if let On::Process { .. } = on
             && self.later.live.get(&record.id).is_some_and(|l| l.pidfd.is_none())
         {

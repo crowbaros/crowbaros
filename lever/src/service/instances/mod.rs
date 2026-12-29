@@ -15,10 +15,10 @@ pub(super) mod test_stores;
 use providers::{Capabilities, ProviderKeys};
 
 pub(super) use projects::{
-    ActionFolders, AssignmentCheck, AutomaticStart, COPY_CHANGED, CancelledCopy, CheckedActions, CheckedCopy,
-    CheckedTaskCopy, CopyCompletion, CopyOrder, CopyOrders, DirectoryRequest, FolderRules, ImageScope,
-    LaunchCallerFolder, LaunchCopyJoin, Preparing, ProjectCaller, ProjectCheck, ProjectMove, ProjectResult,
-    ProjectScope, RecoveryCheck, RequestKey, ScopeCheck, ScopeStart, Slot, StartCheck, StartCopy, VerifiedScope,
+    ActionFolders, AssignmentCheck, AutomaticStart, COPY_CHANGED, CancelledCopy, CheckedActions, CheckedTaskCopy,
+    CopyCompletion, CopyOrder, CopyOrders, DirectoryRequest, FolderRules, ImageScope, LaunchCallerFolder,
+    LaunchCopyJoin, Preparing, ProjectCaller, ProjectCheck, ProjectMove, ProjectResult, ProjectScope, RecoveryCheck,
+    RequestKey, ScopeCheck, ScopeStart, Slot, StartCheck, StartCopy, VerifiedScope,
 };
 pub(super) use providers::ResolvedImageTarget;
 

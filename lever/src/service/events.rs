@@ -1160,7 +1160,7 @@ impl Service {
             if afresh {
                 if fresh_goals
                     && let Some(active) = self.turns.working_turn_mut(thread_id)
-                    && active.from_person
+                    && active.carries_persons_goals()
                     && active.task_context.is_none()
                     && !active.harness_command
                 {
@@ -1203,7 +1203,7 @@ impl Service {
         let waiting_turn = self.turns.turn_waiting_for_session(thread_id);
         if let Some(turn) = waiting_turn
             && self.turns.working_turn(thread_id).is_some_and(|active| {
-                active.from_person && active.task_context == Some(super::turns::TaskContext::Handoff)
+                active.carries_persons_goals() && active.task_context == Some(super::turns::TaskContext::Handoff)
             })
             && self.missing_goal_mode(thread_id, session_id)
             && self.recorded().needs_task_handoff(thread_id).unwrap_or(true)
@@ -2487,7 +2487,7 @@ impl Service {
                         Err(err) => store_failed(log, &err),
                     }
                 }
-                self.note_failure(thread_id, turn, failure.cause, failure.ours, log);
+                self.note_failure(thread_id, turn, failure.cause, failure.resets_at, failure.ours, log);
                 broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Failed, Some(&msg), log));
                 broadcasts.push(self.recorded().turn_unanswered(thread_id, turn, Some(&msg)));
             }

@@ -8,9 +8,32 @@ use serde_json::Value;
 const TRIES_BEFORE_GIVING_UP: u64 = 5;
 const RESUMED_TOO_LATE: &str = "Lever ended this turn after Claude Code tried too many times to reach its Model.";
 
+struct Rejection {
+    at: Option<i64>,
+    source: Option<Subscription>,
+    carried: bool,
+}
+
+impl Rejection {
+    fn applies(&self, cause: Option<&FailureCause>, now: i64) -> bool {
+        if self.carried {
+            cause == Some(&FailureCause::RateLimited) && self.at.is_some_and(|at| at > now)
+        } else {
+            matches!(cause, None | Some(FailureCause::RateLimited | FailureCause::UsageLimit))
+        }
+    }
+}
+
+struct Subscription {
+    session: String,
+    account: String,
+    model: String,
+}
+
 #[derive(Default)]
 pub(super) struct ApiFailure {
     cause: Option<FailureCause>,
+    rejection: Option<Rejection>,
     gave_up: Option<Failure>,
     ended_turn: bool,
 }
@@ -41,21 +64,85 @@ impl ApiFailure {
 
     pub(super) fn heard_from_model(&mut self) {
         self.cause = None;
+        self.rejection = None;
         self.gave_up = None;
+    }
+
+    pub(super) fn rate_limit(
+        &mut self,
+        info: &Value,
+        session: Option<&str>,
+        account: Option<&str>,
+        model: Option<&str>,
+    ) {
+        self.rejection = (info["status"] == "rejected").then(|| {
+            let at = info["resetsAt"].as_i64().or_else(|| {
+                (info["rateLimitType"] == "overage" && info["overageStatus"] == "rejected")
+                    .then(|| info["overageResetsAt"].as_i64())
+                    .flatten()
+            });
+            let source = match (session, account, model) {
+                (Some(session), Some(account), Some(model))
+                    if !session.is_empty() && !account.is_empty() && !model.is_empty() =>
+                {
+                    Some(Subscription {
+                        session: session.into(),
+                        account: account.into(),
+                        model: model.into(),
+                    })
+                }
+                _ => None,
+            };
+            Rejection {
+                at,
+                source,
+                carried: false,
+            }
+        });
+    }
+
+    pub(super) fn begin_prompt(&mut self, session: &str, account: Option<&str>, model: Option<&str>, now: i64) {
+        let previous = self.rejection.take();
+        *self = Self::default();
+        if let Some(mut limit) = previous
+            && let Some(source) = &limit.source
+            && source.session == session
+            && Some(source.account.as_str()) == account
+            && Some(source.model.as_str()) == model
+            && limit
+                .at
+                .is_some_and(|at| (1..=crate::mcp::MAX_WAIT_AHEAD_SECS).contains(&at.saturating_sub(now)))
+        {
+            limit.carried = true;
+            self.rejection = Some(limit);
+        }
     }
 
     pub(super) fn reported(&mut self, message: &Value) {
         self.cause = cause(message);
     }
 
-    pub(super) fn end(&mut self, result: &Value, message: String) -> Failure {
+    pub(super) fn end(&mut self, result: &Value, message: String, now: i64) -> Failure {
         let known = self.cause.take().or_else(|| cause(result));
         if let Some(failure) = self.gave_up.take() {
+            self.rejection = None;
             return failure;
         }
         if self.ended_turn && known.is_none() && result["subtype"] == "error_during_execution" {
+            self.rejection = None;
             return RESUMED_TOO_LATE.into();
         }
+        if let Some(limit) = self
+            .rejection
+            .as_ref()
+            .filter(|limit| limit.applies(known.as_ref(), now))
+        {
+            return Failure {
+                resets_at: limit.at,
+                ..Failure::new(message, Some(FailureCause::UsageLimit))
+            };
+        }
+        self.rejection = None;
         Failure::new(message, known)
     }
 }
@@ -71,7 +158,7 @@ fn cause(message: &Value) -> Option<FailureCause> {
     }
     match message["api_error_status"].as_u64()? {
         401 => Some(FailureCause::NotSignedIn),
-        429 => Some(FailureCause::UsageLimit),
+        429 => Some(FailureCause::RateLimited),
         529 => Some(FailureCause::ModelUnavailable),
         404 if message["api_error_type"] == "not_found_error" => Some(FailureCause::ModelUnavailable),
         _ => None,

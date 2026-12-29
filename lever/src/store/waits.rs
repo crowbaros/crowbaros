@@ -119,16 +119,30 @@ impl Store {
         turn: Option<u64>,
         unavailable: &[&str],
     ) -> Result<(), String> {
+        self.insert_planned_wait(wait, turn, unavailable, false)
+    }
+
+    pub(crate) fn insert_planned_wait(
+        &self,
+        wait: &WaitRecord,
+        turn: Option<u64>,
+        unavailable: &[&str],
+        retry: bool,
+    ) -> Result<(), String> {
         self.all_or_none("save the wait and its origin", || {
             if let Some(turn) = turn {
                 self.check_goal_turn(&wait.thread_id, turn)?;
             }
             let turn = turn.map(|turn| turn as i64);
-            let note_input = self.conn.prepare_cached(
-                "SELECT last_input FROM goal_note_readers WHERE thread_id=?1 AND turn_number=?2
-                   AND CASE WHEN json_valid(?3) THEN json_type(?3,'$.note')='text' END",
-            ).and_then(|mut q| q.query_row(params![wait.thread_id, turn, wait.spec], |r| r.get(0)).optional())
-                .map_err(|e| format!("Could not check the wait's plan. {e}"))?;
+            let note_input = if retry {
+                None
+            } else {
+                self.conn.prepare_cached(
+                    "SELECT last_input FROM goal_note_readers WHERE thread_id=?1 AND turn_number=?2
+                       AND CASE WHEN json_valid(?3) THEN json_type(?3,'$.note')='text' END",
+                ).and_then(|mut q| q.query_row(params![wait.thread_id, turn, wait.spec], |r| r.get(0)).optional())
+                    .map_err(|e| format!("Could not check the wait's plan. {e}"))?
+            };
             if let Some(source) = note_input
                 && !Self::goal_notes_visible(&self.conn, source, &wait.thread_id, unavailable)
                     .map_err(|e| format!("Could not check the wait's notes. {e}"))?
@@ -139,8 +153,9 @@ impl Store {
             self.conn
                 .execute(
                     &format!(
-                        "INSERT INTO waits ({COLUMNS},goal_source,note_input) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                          (SELECT id FROM goal_turns WHERE thread=?2 AND turn=?15),?16)"
+                        "INSERT INTO waits ({COLUMNS},goal_source,note_input,retry_after_stop) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+                          (SELECT id FROM goal_turns WHERE thread=?2 AND turn=?15),?16,
+                          CASE WHEN ?17 THEN (SELECT waits_stopped FROM threads WHERE id=?2) END)"
                     ),
                     params![
                         wait.id,
@@ -159,9 +174,13 @@ impl Store {
                         wait.created_at,
                         turn,
                         note_input,
+                        retry,
                     ],
                 )
                 .map_err(|e| format!("could not keep the wait: {e}"))?;
+            if retry {
+                self.check_goal_wake(&wait.thread_id, GoalWake::Wait(&wait.id))?;
+            }
             Ok(())
         })
     }
@@ -196,6 +215,16 @@ impl Store {
             .map_err(|e| format!("could not read waits: {e}"))?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("could not read a wait: {e}"))
+    }
+
+    pub(crate) fn scheduled_retry(&self, thread: &str) -> Result<Option<WaitRecord>, String> {
+        self.conn
+            .prepare_cached(&format!(
+                "SELECT {COLUMNS},note_input FROM waits WHERE thread_id=?1 AND retry_after_stop IS NOT NULL"
+            ))
+            .and_then(|mut query| query.query_row([thread], |row| wait_from_row(&self.conn, row, &[])))
+            .optional()
+            .map_err(|error| format!("Could not read the scheduled retry. {error}"))
     }
 
     pub fn wait(&self, id: &str) -> Result<Option<WaitRecord>, String> {

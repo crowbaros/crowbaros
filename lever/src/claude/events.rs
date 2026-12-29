@@ -202,6 +202,29 @@ impl ClaudeHarness {
             "control_request" => self.handle_control_request(&value, events),
             "control_cancel_request" => self.handle_control_cancel(&value, events),
             "stream_event" => self.handle_stream_event(&value, events),
+            "rate_limit_event"
+                if caller::main_event(&value)
+                    && value.get("session_id").is_none_or(|id| {
+                        self.active_thread_id()
+                            .and_then(|thread| self.thread_to_session.get(thread))
+                            .is_some_and(|session| id == session)
+                    }) =>
+            {
+                let session = self
+                    .active_thread_id()
+                    .and_then(|thread| self.thread_to_session.get(thread));
+                if self.main_session_works() {
+                    let model = session.and_then(|id| self.session_models.get(id));
+                    self.api_failure.rate_limit(
+                        &value["rate_limit_info"],
+                        session.map(String::as_str),
+                        self.signed_in_as.as_deref(),
+                        model.map(String::as_str),
+                    );
+                } else {
+                    self.api_failure = failure::ApiFailure::default();
+                }
+            }
             "assistant" => {
                 if let Some(thread) = &self.options.thread_id {
                     self.caller
@@ -509,6 +532,9 @@ impl ClaudeHarness {
                 self.switches.read_ultracode(read, settings);
                 self.learn_switches(&model, settings);
                 self.sync_session_effort(&session_id, &model);
+                if self.session_models.get(&session_id) != Some(&model) {
+                    self.api_failure = failure::ApiFailure::default();
+                }
                 self.session_models.insert(session_id, model.clone());
                 events.push(HarnessEvent::ModelSet {
                     thread_id,
@@ -821,6 +847,7 @@ impl ClaudeHarness {
             mode,
         } = start;
         self.pending_session = None;
+        self.api_failure = failure::ApiFailure::default();
         self.session_initialized = true;
         self.cached_catalog = Some(catalog.clone());
         self.thread_to_session.insert(thread_id.clone(), session_id.clone());
@@ -2259,10 +2286,13 @@ impl ClaudeHarness {
                 &detail
             };
             let message = self.redact_for_thread(Some(&thread_id), raw_msg);
-            TurnOutcome::Failed(self.api_failure.end(value, message))
+            TurnOutcome::Failed(self.api_failure.end(value, message, jiff::Timestamp::now().as_second()))
         } else {
             TurnOutcome::Done
         };
+        if !matches!(outcome, TurnOutcome::Failed(_)) {
+            self.api_failure = failure::ApiFailure::default();
+        }
         if matches!(outcome, TurnOutcome::Done) {
             if let Some(turn) = turn
                 && self.options.prompt_suggestions
@@ -2323,11 +2353,16 @@ impl ClaudeHarness {
             self.own_turn = OwnTurn::Starting;
         }
         let outcome = if self.stop_requested {
+            self.api_failure = failure::ApiFailure::default();
             TurnOutcome::Stopped
         } else {
             let reason = reason.unwrap_or("Claude Code did not take the message.");
             let message = self.redact_for_thread(Some(&thread_id), reason);
-            TurnOutcome::Failed(self.api_failure.end(&Value::Null, message).refused_prompt())
+            TurnOutcome::Failed(
+                self.api_failure
+                    .end(&Value::Null, message, jiff::Timestamp::now().as_second())
+                    .refused_prompt(),
+            )
         };
         self.finish_prompt(turn, thread_id, outcome, events);
     }
@@ -2392,6 +2427,7 @@ impl ClaudeHarness {
     }
 
     pub(super) fn reset_thread_ephemeral(&mut self) {
+        self.api_failure = failure::ApiFailure::default();
         self.suggestion_source = None;
         self.caller.close();
         self.active_turn = None;

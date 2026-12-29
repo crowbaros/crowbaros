@@ -21,6 +21,7 @@ impl Service {
         thread: &str,
         turn: u64,
         cause: Option<FailureCause>,
+        resets_at: Option<i64>,
         ours: bool,
         log: &mut Log,
     ) {
@@ -35,7 +36,11 @@ impl Service {
                 .as_deref()
                 .and_then(|id| self.instance_config(id))
                 .is_some_and(|instance| instance.kind.offers_signin());
+        let now = super::wire::unix_now();
         let failure = TurnFailure {
+            resets_at: resets_at.filter(|&at| {
+                cause == FailureCause::UsageLimit && at > now && at - now <= crate::mcp::MAX_WAIT_AHEAD_SECS
+            }),
             cause,
             offers_sign_in,
             harness: meta.map_or_else(
@@ -120,14 +125,24 @@ impl Recorded<'_> {
         {
             return None;
         }
-        retry_offer(thread, turn, self.comparing_turn(&thread.id, turn.turn))
+        let mut offer = retry_offer(thread, turn, self.comparing_turn(&thread.id, turn.turn))?;
+        if goal == crate::store::GoalTurn::Open
+            && turn
+                .failure
+                .as_ref()
+                .and_then(|failure| failure.reset_after(super::wire::unix_now()))
+                .is_some()
+        {
+            offer.reset_hold = self.goal_reset_hold(&thread.id, turn.turn);
+        }
+        Some(offer)
     }
 
     fn newest_turn(&self, thread: &str, turn: u64) -> bool {
         matches!(self.latest_turn(thread), Ok(Some((latest, ..))) if latest == turn)
     }
 
-    pub(super) fn retried_turn(&self, thread: Option<&str>, retry: SendRetry) -> Result<TurnRecord, RequestOutcome> {
+    pub(super) fn retried_turn(&self, thread: Option<&str>, retry: &SendRetry) -> Result<TurnRecord, RequestOutcome> {
         let refused = |message: &str| Err(error_outcome(ErrorCode::Refused, message));
         let Some(thread) = thread else {
             return refused("Choose the thread whose message to send again.");
@@ -154,6 +169,20 @@ impl Recorded<'_> {
         if super::secrets::attached_file(thread, &turn.message) {
             return refused("Add the secret again and send a new message.");
         }
+        if (retry.at.is_some() || retry.move_to.is_some())
+            && let Some(reason) = crowbar_protocol::lever::retry_restriction(
+                record.parent.as_ref(),
+                record.side.as_ref(),
+                turn.delegate.as_ref(),
+            )
+        {
+            return refused(reason);
+        }
+        if retry.at.is_some()
+            && let Some(hold) = offer.reset_hold
+        {
+            return refused(hold.reason());
+        }
         let checking = self.comparing_turn(thread, retry.turn).then(|| STILL_CHECKING.into());
         match offer.ask.or(checking) {
             Some(ask) if !retry.repeat => Err(error_outcome(ErrorCode::MayRepeat, &ask)),
@@ -174,6 +203,7 @@ fn retry_offer(thread: &ThreadRecord, turn: &TurnRecord, comparing: bool) -> Opt
     (ended && retryable && sent && !assigned && !inherited).then(|| RetryOffer {
         ask: ask_first(turn, comparing),
         leaves_out_shares: !turn.shares.is_empty(),
+        reset_hold: None,
     })
 }
 

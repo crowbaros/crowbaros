@@ -1,6 +1,7 @@
 //! What Codex's own errors say about why a turn was not answered. The names
 //! and texts are those of the app-server's `TurnError`.
 
+use super::extras::AccountLimits;
 use crate::harness::{Failure, TurnOutcome};
 use crowbar_protocol::lever::FailureCause;
 use serde_json::Value;
@@ -37,11 +38,11 @@ impl Offline {
         }
     }
 
-    pub(super) fn outcome(&self, turn: &Value, stopping: bool) -> TurnOutcome {
+    pub(super) fn outcome(&self, turn: &Value, stopping: bool, limits: &AccountLimits) -> TurnOutcome {
         match turn["status"].as_str() {
             Some("completed") => TurnOutcome::Done,
             Some("interrupted") => self.interrupted(stopping),
-            _ => failed(&turn["error"]),
+            _ => failed(&turn["error"], limits),
         }
     }
 
@@ -86,10 +87,18 @@ fn from_model(method: &str, params: &Value) -> bool {
     }
 }
 
-pub(super) fn failed(error: &Value) -> TurnOutcome {
+fn failed(error: &Value, limits: &AccountLimits) -> TurnOutcome {
     let message = error["message"].as_str().map(str::trim).filter(|text| !text.is_empty());
     let said = message.map_or_else(|| UNEXPLAINED.into(), |text| Failure::from(text.to_owned()));
-    TurnOutcome::Failed(Failure::new(said, cause(error)))
+    let resets_at = match error["codexErrorInfo"].as_str() {
+        Some("usageLimitExceeded") => limits.usage_reset(),
+        Some("gatewaySpendLimitExceeded") => limits.spend_reset(),
+        _ => None,
+    };
+    TurnOutcome::Failed(Failure {
+        resets_at,
+        ..Failure::new(said, cause(error))
+    })
 }
 
 fn cause(error: &Value) -> Option<FailureCause> {
@@ -97,8 +106,9 @@ fn cause(error: &Value) -> Option<FailureCause> {
     if let Some(kind) = info.as_str() {
         return match kind {
             "unauthorized" => Some(FailureCause::NotSignedIn),
+            "rateLimitExceeded" => Some(FailureCause::RateLimited),
             "usageLimitExceeded"
-            | "rateLimitExceeded"
+            | "gatewaySpendLimitExceeded"
             | "apiKeySpendLimitExceeded"
             | "projectSpendLimitExceeded"
             | "organizationSpendLimitExceeded" => Some(FailureCause::UsageLimit),
@@ -119,6 +129,7 @@ fn cause(error: &Value) -> Option<FailureCause> {
     match http.get("httpStatusCode")? {
         Value::Null => Some(FailureCause::Unreachable),
         status if *status == 401 => Some(FailureCause::NotSignedIn),
+        status if *status == 429 => Some(FailureCause::RateLimited),
         _ => None,
     }
 }

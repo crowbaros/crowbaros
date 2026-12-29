@@ -163,6 +163,7 @@ pub(super) struct WorkingTurn {
     pub(super) harness_command: bool,
     pub(super) has_quotes: bool,
     pub(super) from_person: bool,
+    pub(super) scheduled_retry: bool,
     pub(super) given_by_person: bool,
     /// Bounded prior thread history handed to a fresh session when the thread
     /// moved to a new project folder. Kept apart from `context_prompt` so it
@@ -232,6 +233,10 @@ pub(super) struct ThreadRead {
 }
 
 impl WorkingTurn {
+    pub(super) fn carries_persons_goals(&self) -> bool {
+        self.from_person || self.scheduled_retry
+    }
+
     fn needs_folder_check(&self) -> bool {
         self.task_context.is_some()
             || self.launch.is_some()
@@ -265,6 +270,7 @@ impl WorkingTurn {
             private_outcomes: None,
             delivery: None,
             from_person: false,
+            scheduled_retry: false,
             given_by_person: false,
             handoff_prompt: None,
             handoff_pending: false,
@@ -956,7 +962,7 @@ impl TurnTracker {
                 }
             }
         } else if !matches!(turn.dispatch, TurnDispatch::HarnessStarted { .. })
-            && self.stop_held_for_assignment(&thread_id)
+            && (self.stop_held_for_assignment(&thread_id) || turn.scheduled_retry && self.stop_held(&thread_id))
         {
             self.lift_held_stop(&thread_id);
         }
@@ -2525,7 +2531,7 @@ impl Service {
             let state = if active.stop_asked.is_some() {
                 TurnState::Stopped
             } else {
-                self.note_failure(tid, active.turn, Some(FailureCause::HarnessStopped), false, log);
+                self.note_failure(tid, active.turn, Some(FailureCause::HarnessStopped), None, false, log);
                 TurnState::Interrupted
             };
             if active.stop_asked.is_none()
@@ -3855,6 +3861,7 @@ impl Service {
             message,
             harness_command,
             from_person,
+            carries_goals,
             handoff_prompt,
             share_prompt,
             share_images,
@@ -3878,6 +3885,7 @@ impl Service {
                 active.message.clone(),
                 active.harness_command,
                 active.from_person,
+                active.carries_persons_goals(),
                 active.handoff_prompt.clone(),
                 active.share_prompt.clone(),
                 active.share_images.clone(),
@@ -3887,7 +3895,8 @@ impl Service {
                 active.delegate.clone(),
             )
         };
-        let handoff_prompt = if from_person
+        let chosen_goal = scoped && carries_goals;
+        let handoff_prompt = if carries_goals
             && self
                 .turns
                 .working_turn(thread_id)
@@ -3953,7 +3962,7 @@ impl Service {
             }
         }
         let delegate_prompt = delegate.as_ref().and_then(delegation_target_prompt);
-        let continuation = if scoped && !from_person {
+        let continuation = if scoped && !chosen_goal {
             match self.recorded().goal_return_prompt(thread_id, turn, false) {
                 Ok(prompt) => prompt,
                 Err(reason) => return self.fail_turn(thread_id, turn, reason, log),
@@ -3961,7 +3970,7 @@ impl Service {
         } else {
             None
         };
-        let goal_prompt = (scoped && from_person && self.offers_main_tools(thread_id))
+        let goal_prompt = (chosen_goal && self.offers_main_tools(thread_id))
             .then(|| self.recorded().routing_source(thread_id, turn).ok()?.1)
             .flatten()
             .map(|target| format!(
@@ -4034,10 +4043,9 @@ impl Service {
         if !from_person && let Err(error) = self.check_goal_inputs(thread_id, turn) {
             return self.fail_turn(thread_id, turn, error, log);
         }
-        if scoped
-            && (from_person || continuation.is_some())
+        if (chosen_goal || continuation.is_some())
             && self.thread_harness(thread_id).is_some()
-            && let Err(error) = self.begin_goal_prompt(thread_id, turn, continuation.is_some())
+            && let Err(error) = self.begin_goal_prompt(thread_id, turn, !from_person)
         {
             return self.fail_turn(thread_id, turn, error, log);
         }
@@ -4126,6 +4134,7 @@ impl Service {
         let Failure {
             message,
             cause,
+            resets_at,
             passing,
             ours,
             ..
@@ -4136,7 +4145,7 @@ impl Service {
             let sender = self.unprompted_sender(&waiting);
             self.forget_changes(thread_id, turn, log);
             self.turns.shares_mut().turn_ended(thread_id, turn);
-            self.note_failure(thread_id, turn, cause, ours, log);
+            self.note_failure(thread_id, turn, cause, resets_at, ours, log);
             let mut events = self
                 .record()
                 .turn_ended(thread_id, turn, TurnState::Failed, Some(message), log);
@@ -4219,7 +4228,7 @@ impl Service {
                 }
             }
         }
-        self.note_failure(thread_id, turn, cause, ours, log);
+        self.note_failure(thread_id, turn, cause, resets_at, ours, log);
         broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Failed, Some(message), log));
         broadcasts.extend(self.tell_side(sender, log));
         self.refresh_idle_timers();
@@ -4513,6 +4522,7 @@ impl Service {
             }
             return self.turn_for_update(thread_id);
         };
+        broadcasts.extend(self.end_scheduled_retries(thread_id, log));
         self.clear_idle_since(&HarnessKey::Thread(thread_id.to_string()));
         if let Some(slot) = self.turns.session_reset_mut(thread_id) {
             *slot = Some(turn);

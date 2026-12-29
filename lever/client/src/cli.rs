@@ -1,4 +1,5 @@
 use crate::commands::{AddHarnessArgs, GenerateImageArgs, SetHarnessArgs};
+use crate::talk::retry::{RetryChoice, retry_choice};
 use crowbar_protocol::lever::{
     Assignment, CheckWorkFolder, CopyStart, DelegateAccess, DelegateRequest, HarnessKind, LaunchCopy, LaunchThread,
     LaunchWorkspace, MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, NewThreadStart, PreviewRecoveryPoint, RecoveryAction,
@@ -106,6 +107,8 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent models [--harness ID]    list the Models a harness offers
        crowbar-agent tasks THREAD             show delegated work for a thread
        crowbar-agent retry THREAD             send an unanswered message again
+                     [--at-reset]             send once when the account resets
+                     [--harness ID [--model M]] confirm a move and send there
        crowbar-agent stop-command THREAD ACT  stop one background command or server
        crowbar-agent withdraw-task THREAD TASK  stop one task before it starts
        crowbar-agent stop-group THREAD GROUP  stop one task group and its pending return
@@ -271,6 +274,7 @@ pub(crate) enum Command {
     },
     Retry {
         thread: String,
+        choice: RetryChoice,
     },
     Tasks {
         thread: String,
@@ -1154,8 +1158,14 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
         }
         if first == "retry" {
             return match &args[1..] {
-                [thread] if !thread.trim().is_empty() && !thread.starts_with('-') => {
-                    Ok(Command::Retry { thread: thread.clone() })
+                [thread, rest @ ..] if !thread.trim().is_empty() && !thread.starts_with('-') => {
+                    let args = rest.iter().map(String::as_str).collect::<Vec<_>>();
+                    let choice =
+                        retry_choice(&args).ok_or("Use retry THREAD [--at-reset | --harness ID [--model M]].")?;
+                    Ok(Command::Retry {
+                        thread: thread.clone(),
+                        choice,
+                    })
                 }
                 _ => Err("retry needs exactly one thread ID".into()),
             };
@@ -1699,6 +1709,46 @@ mod tests {
 
     fn read(line: &[&str]) -> Result<Command, String> {
         command(&line.iter().map(ToString::to_string).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn usage_limit_retry_selects_one_action_and_never_bypasses_confirmation() {
+        for (args, choice) in [
+            (&["retry", "t-1"][..], RetryChoice::Now),
+            (&["retry", "t-1", "--at-reset"], RetryChoice::AtReset),
+            (
+                &["retry", "t-1", "--harness", "work"],
+                RetryChoice::Harness {
+                    instance: "work".into(),
+                    model: None,
+                },
+            ),
+            (
+                &["retry", "t-1", "--harness", "work", "--model", "reader"],
+                RetryChoice::Harness {
+                    instance: "work".into(),
+                    model: Some("reader".into()),
+                },
+            ),
+        ] {
+            assert_eq!(
+                read(args),
+                Ok(Command::Retry {
+                    thread: "t-1".into(),
+                    choice
+                })
+            );
+        }
+        for args in [
+            &["retry", "--at-reset"][..],
+            &["retry", "t-1", "--harness", "--yes"],
+            &["retry", "t-1", "--harness", "work", "--yes"],
+            &["retry", "t-1", "--harness", "work", "--model", ""],
+            &["retry", "t-1", "--at-reset", "--harness", "work"],
+            &["retry", "t-1", "--at-reset", "--always"],
+        ] {
+            assert!(read(args).is_err(), "{args:?}");
+        }
     }
 
     #[test]

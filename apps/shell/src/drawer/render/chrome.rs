@@ -304,6 +304,9 @@ pub(super) fn wait_line(
     format: TimeFormat,
 ) -> (String, WaitTone) {
     match wait.held.as_deref() {
+        Some("stop") if wait.retry_turn.is_some() => {
+            return (agent::types::WaitWire::STOPPED_RETRY.into(), WaitTone::Held);
+        }
         Some("too-often") => {
             return (
                 "Held: it came too often. Your next message lifts it.".into(),
@@ -2276,7 +2279,7 @@ impl AgentSurface {
                                                 .text_size(p.interface.px(style::META))
                                                 .line_height(p.interface.line(16.))
                                                 .text_color(rgb(color))
-                                                .text_ellipsis()
+                                                .when(wait.retry_turn.is_none(), Styled::text_ellipsis)
                                                 .child(line),
                                         )
                                         .children(note_label(wait, "agent", today, format)),

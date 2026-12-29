@@ -11,7 +11,7 @@ pub(crate) use overlap::{full_path, meeting};
 pub(crate) use shared_pictures::{MAX_SHARED_PICTURES, PictureDigest};
 
 use super::records::*;
-use super::{NoteInput, Store};
+use super::{GoalWake, NoteInput, Store, WaitRecord};
 use crate::project::FolderFingerprint;
 use crate::sys;
 use crowbar_protocol::lever::{
@@ -48,9 +48,21 @@ pub(crate) struct InterruptedThreadWork {
     pub(crate) compactions: Vec<(u64, CompactionRecord)>,
 }
 
+#[derive(Debug)]
+pub(crate) enum BeginTurnError {
+    RetryChanged,
+    Storage(String),
+}
+
+impl From<String> for BeginTurnError {
+    fn from(message: String) -> Self {
+        Self::Storage(message)
+    }
+}
+
 /// Serialized JSON metadata for image and document attachments persisted with a turn.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct TurnAttachments<'a> {
+pub(crate) struct TurnAttachments<'a> {
     pub queued_id: Option<&'a str>,
     pub(crate) sent_by: Option<MessageSource>,
     pub(crate) has_quotes: bool,
@@ -65,6 +77,7 @@ pub struct TurnAttachments<'a> {
     pub from_person: bool,
     /// The turn whose message this one sends again.
     pub retried_turn: Option<u64>,
+    pub(crate) retry_wait: Option<&'a WaitRecord>,
     pub(crate) copy: Option<(
         &'a crowbar_protocol::lever::ThreadLaunch,
         crate::project::FolderFingerprint,
@@ -223,9 +236,47 @@ impl Store {
         Ok(turn)
     }
 
+    fn take_retry_wait(
+        &self,
+        thread: &str,
+        wait: &WaitRecord,
+        turn: Option<u64>,
+        now: i64,
+    ) -> Result<(), BeginTurnError> {
+        self.check_goal_wake(thread, GoalWake::Wait(&wait.id))?;
+        let after_stop = self
+            .conn
+            .query_row(
+                "DELETE FROM waits WHERE id=?1 AND thread_id=?2 AND pending=?3 AND spec=?4 AND held IS NULL
+                AND kind='time' AND repeat=0 AND next_at<=?5 AND retry_after_stop IS NOT NULL
+                AND EXISTS (SELECT 1 FROM threads WHERE id=?2 AND archived=0 AND (waits_stopped=0 OR waits.retry_after_stop=1))
+                AND (SELECT max(turn_number) FROM turns WHERE thread_id=?2)=?6
+                AND NOT EXISTS (SELECT 1 FROM turns WHERE thread_id=?2 AND state='working')
+                RETURNING retry_after_stop",
+                params![
+                    wait.id,
+                    thread,
+                    wait.pending,
+                    wait.spec,
+                    now,
+                    turn.map(|value| value as i64)
+                ],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()
+            .map_err(|error| format!("Could not take the scheduled retry. {error}"))?
+            .ok_or(BeginTurnError::RetryChanged)?;
+        if after_stop {
+            self.conn
+                .execute("UPDATE threads SET waits_stopped=0 WHERE id=?1", [thread])
+                .map_err(|error| format!("Could not resume the thread for the scheduled retry. {error}"))?;
+        }
+        Ok(())
+    }
+
     /// Atomically begins a turn together with its serialized image and document
     /// attachment metadata in a single SQLite transaction.
-    pub fn begin_turn_with_attachments(
+    pub(crate) fn begin_turn_with_attachments(
         &self,
         thread_id: &str,
         new_thread: Option<NewThread<'_>>,
@@ -233,15 +284,20 @@ impl Store {
         mode: Option<&str>,
         attachments: TurnAttachments<'_>,
         now: i64,
-    ) -> Result<u64, String> {
+    ) -> Result<u64, BeginTurnError> {
         let all = self
             .conn
             .unchecked_transaction()
             .map_err(|e| format!("could not begin a turn: {e}"))?;
+        if let Some(wait) = attachments.retry_wait {
+            self.take_retry_wait(thread_id, wait, attachments.retried_turn, now)?;
+        }
         if let Some(id) = attachments.queued_id
             && !self.move_queued(thread_id, id, &QueuedState::Queued, &QueuedState::Going)?
         {
-            return Err("The queued message is no longer waiting.".into());
+            return Err(BeginTurnError::Storage(
+                "The queued message is no longer waiting.".into(),
+            ));
         }
         if let Some(ref thread) = new_thread {
             self.create_thread(thread_id, thread, now)?;
@@ -1736,6 +1792,17 @@ impl Store {
             .map_err(|e| format!("could not read the queued folder: {e}"))?
             .map(|value| serde_json::from_str(&value).map_err(|_| "could not decode the queued folder".to_owned()))
             .transpose()
+    }
+
+    pub(crate) fn has_checked_queue(&self, thread_id: &str) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM queued q JOIN meta m ON m.key='queued_folder:' || q.id
+                 WHERE q.thread_id=?1 AND q.state='queued' AND m.value!='null')",
+                [thread_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("could not check the queued folders: {e}"))
     }
 
     pub(crate) fn queued_threads(&self) -> Result<Vec<String>, String> {

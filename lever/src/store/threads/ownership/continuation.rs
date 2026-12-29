@@ -139,16 +139,16 @@ impl Store {
             GoalWake::Turn(turn) => (None, None, Some(turn as i64), None),
         };
         let reason = db.prepare_cached(
-            "WITH origin(goal,revision,source,instance,mode,model,cwd,copy_id) AS (
-             SELECT w.goal,w.revision,w.turn,d.instance,d.mode,d.model,d.cwd,d.copy_id
+            "WITH origin(goal,revision,source,instance,mode,model,cwd,copy_id,retry_after_stop) AS (
+             SELECT w.goal,w.revision,w.turn,d.instance,d.mode,d.model,d.cwd,d.copy_id,a.retry_after_stop
              FROM waits a JOIN goal_turns w ON w.id=a.goal_source LEFT JOIN goal_recipients d ON d.wait_id=a.id
              WHERE a.id=?2 AND w.thread=?1
              UNION ALL
-             SELECT w.goal,w.revision,g.parent_turn,d.instance,d.mode,d.model,d.cwd,d.copy_id
+             SELECT w.goal,w.revision,g.parent_turn,d.instance,d.mode,d.model,d.cwd,d.copy_id,NULL
              FROM task_groups g JOIN goal_group_origins w ON w.group_id=g.id LEFT JOIN goal_recipients d ON d.group_id=g.id
              WHERE g.id=?3 AND g.parent_thread=?1
              UNION ALL
-             SELECT w.goal,w.revision,w.wake_turn,w.instance,w.wake_mode,w.wake_model,w.cwd,w.copy_id
+             SELECT w.goal,w.revision,w.wake_turn,w.instance,w.wake_mode,w.wake_model,w.cwd,w.copy_id,NULL
              FROM goal_turns w
              WHERE w.thread=?1 AND w.turn=?4 AND w.wake_turn IS NOT NULL)
              SELECT
@@ -156,7 +156,8 @@ impl Store {
                   OR t.archived OR t.cwd IS NOT s.cwd OR t.copy_id IS NOT s.copy_id
                   OR (?5 IS NULL AND EXISTS (SELECT 1 FROM goal_wakes d JOIN task_groups h ON h.id=d.group_id
                        WHERE d.group_id=?3 AND h.delivery='held' AND d.held='goal-folder')),
-                t.waits_stopped OR t.harness_instance IS NOT s.instance OR t.mode IS NOT s.mode
+                (t.waits_stopped AND s.retry_after_stop IS NOT 1)
+                  OR t.harness_instance IS NOT s.instance OR t.mode IS NOT s.mode
                   OR t.model IS NOT s.model OR t.pending_task_move OR t.needs_history
                   OR ((?4 IS NOT NULL OR (?5 IS NULL AND EXISTS (
                         SELECT 1 FROM task_groups h WHERE h.id=?3 AND h.delivery='held')))
@@ -181,7 +182,8 @@ impl Store {
                 EXISTS(SELECT 1 FROM turns b WHERE b.thread_id=?1
                     AND (b.turn_number=s.source OR b.turn_number>s.source AND EXISTS (
                         SELECT 1 FROM goal_turns x WHERE x.thread=?1 AND x.turn=b.turn_number AND x.goal=s.goal))
-                    AND (b.state IN ('interrupted','stopped') OR b.state='failed' AND b.prompted)),
+                    AND (b.state IN ('interrupted','stopped') OR b.state='failed' AND b.prompted
+                        AND (b.turn_number<>s.source OR s.retry_after_stop IS NULL))),
                 EXISTS(SELECT 1 FROM goal_revisions r WHERE r.goal=s.goal AND r.revision>s.revision
                     AND (r.state IN ('stopped','finished') OR r.action='correct')),
                 (SELECT count(*) FROM goal_turns w WHERE w.goal=s.goal AND w.thread=?1 AND w.wake_turn IS NOT NULL

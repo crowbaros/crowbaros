@@ -840,22 +840,27 @@ impl AgentState {
         !self.mode_locked() && !self.in_side()
     }
 
-    pub(crate) fn thread_options_available(&self) -> bool {
-        !self.loading
-            && !self.thread_instance.awaiting_history
-            && self.thread_instance.parent.is_none()
-            && self.thread_instance.side_draft.is_none()
+    fn options_ready(&self) -> bool {
+        !self.loading && !self.thread_instance.awaiting_history && self.thread_instance.side_draft.is_none()
     }
 
-    /// The thread's mode, Model, and effort cannot change now.
-    pub(crate) fn mode_locked(&self) -> bool {
+    pub(crate) fn thread_options_available(&self) -> bool {
+        self.options_ready() && self.thread_instance.parent.is_none()
+    }
+
+    pub(crate) fn selection_busy(&self) -> bool {
         let turn_works =
             Turn::working_in(&self.turns).is_some() || self.turns.is_empty() && self.thread_mark == Mark::Working;
         !self.connected
             || self.no_harness
             || self.sending.waits_from(self.thread.as_deref())
             || turn_works
-            || !self.thread_options_available()
+            || !self.options_ready()
+    }
+
+    /// The thread's mode, Model, and effort cannot change now.
+    pub(crate) fn mode_locked(&self) -> bool {
+        self.selection_busy() || self.thread_instance.parent.is_some()
     }
 
     /// A list needs what the harness offers: ask Lever for its Models and modes.
@@ -909,7 +914,11 @@ impl AgentState {
 
     /// Whether Lever's Model/mode offer for `instance` is cached.
     pub(crate) fn has_instance_offer(&self, instance: &str) -> bool {
-        self.instance_offers.contains_key(instance)
+        self.instance_offer(instance).is_some()
+    }
+
+    pub(super) fn instance_offer(&self, instance: &str) -> Option<&Offer> {
+        self.instance_offers.get(instance)
     }
 
     pub(crate) fn active_offer_loaded_before(&self) -> bool {

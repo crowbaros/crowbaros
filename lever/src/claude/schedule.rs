@@ -194,6 +194,7 @@ impl Schedule {
             .filter(|_| !changed)
             .unwrap_or_else(|| format!("w-{}", crate::sys::random_hex(12)));
         self.wait = Some(Arc::new(WaitWire {
+            retry_turn: None,
             wait,
             thread: thread.into(),
             on: "session".into(),

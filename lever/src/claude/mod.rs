@@ -1120,7 +1120,12 @@ impl Harness for ClaudeHarness {
         text: &str,
     ) {
         self.stop_requested = false;
-        self.api_failure = failure::ApiFailure::default();
+        self.api_failure.begin_prompt(
+            session_id,
+            self.signed_in_as.as_deref(),
+            self.session_models.get(session_id).map(String::as_str),
+            jiff::Timestamp::now().as_second(),
+        );
         if !self.runs_own_turn() {
             self.reset_main_stream();
         }

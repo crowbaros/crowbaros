@@ -1647,8 +1647,17 @@ impl AgentState {
                 self.thread_instance.switches = switches;
                 true
             }
-            AgentEvent::Waits(waits) => self.waits.replace(waits),
-            AgentEvent::WaitChanged { ended, wait } => self.waits.update(ended, wait),
+            AgentEvent::Waits(waits) => {
+                let mut scheduled = false;
+                for wait in &waits {
+                    scheduled |= self.sending.retry_scheduled(wait);
+                }
+                self.waits.replace(waits) || scheduled
+            }
+            AgentEvent::WaitChanged { ended, wait } => {
+                let scheduled = !ended && self.sending.retry_scheduled(&wait);
+                self.waits.update(ended, wait) || scheduled
+            }
             AgentEvent::Activity { working, waiting } => {
                 let was_busy = self.watching && (!self.working_threads.is_empty() || !self.waiting_threads.is_empty());
                 let busy = !working.is_empty() || !waiting.is_empty();

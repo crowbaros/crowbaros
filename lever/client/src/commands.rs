@@ -585,6 +585,9 @@ pub(crate) fn waits(lever: &mut Connection) -> Result<Ended> {
     for wait in &waits {
         let mut how = Vec::new();
         match wait.held.as_deref() {
+            Some("stop") if wait.retry_turn.is_some() => {
+                how.push(crowbar_protocol::lever::WaitWire::STOPPED_RETRY.to_string());
+            }
             Some("too-often") => how.push("held: it came too often".to_string()),
             Some("passed") => how.push("passed while it was held: it will not come".to_string()),
             Some(held) => how.push(

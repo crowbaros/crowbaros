@@ -167,27 +167,58 @@ fn folder_access_error(path: &Path, error: &std::io::Error) -> ProjectError {
     }
 }
 
-impl Folder {
-    fn in_place(&self) -> std::io::Result<bool> {
-        let path = Path::new(&self.path);
-        Ok(self.identity == DirectoryIdentity::at(path)?.0 && path.canonicalize()? == path)
-    }
+#[derive(Clone)]
+pub(crate) struct StartFolders {
+    pub(crate) session: Vec<Folder>,
+    can_match_project: bool,
+}
 
-    pub(crate) fn for_start(cwd: &str, home: &Path, reserved: &[Folder]) -> Result<Vec<Self>, ProjectError> {
+impl StartFolders {
+    pub(crate) fn check(cwd: &str, home: &Path, reserved: &[Folder]) -> Result<Self, ProjectError> {
         check_location(Path::new(cwd), reserved)?;
-        let folders = Self::ancestors(cwd);
+        let folders = Folder::ancestors(cwd);
         let Some(folder) = folders.first() else {
             return Err(ProjectError::Filesystem(
                 "The working folder is unavailable. Check its location and try again.".into(),
             ));
         };
         let path = Path::new(&folder.path);
-        if check_root(path, home).is_err() {
-            return Ok(Vec::new());
+        let can_match_project = check_root(path, home).is_ok();
+        if can_match_project {
+            fs::read_dir(path)
+                .map_err(|err| ProjectError::Filesystem(format!("Could not read the folder {cwd}. {err}")))?;
         }
-        fs::read_dir(path)
-            .map_err(|err| ProjectError::Filesystem(format!("Could not read the folder {cwd}. {err}")))?;
-        Ok(folders)
+        Ok(Self {
+            session: folders,
+            can_match_project,
+        })
+    }
+
+    pub(crate) fn fingerprint(&self) -> FolderFingerprint {
+        FolderFingerprint::checked(&self.session)
+    }
+
+    pub(crate) fn projects(&self) -> &[Folder] {
+        if self.can_match_project { &self.session } else { &[] }
+    }
+
+    pub(crate) fn into_projects(self) -> Vec<Folder> {
+        if self.can_match_project {
+            self.session
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+impl Folder {
+    fn in_place(&self) -> std::io::Result<bool> {
+        let path = Path::new(&self.path);
+        Ok(self.identity == DirectoryIdentity::at(path)?.0 && path.canonicalize()? == path)
+    }
+
+    fn for_start(cwd: &str, home: &Path, reserved: &[Folder]) -> Result<Vec<Self>, ProjectError> {
+        StartFolders::check(cwd, home, reserved).map(StartFolders::into_projects)
     }
 
     fn inspect(path: &Path) -> Result<Self, ProjectError> {

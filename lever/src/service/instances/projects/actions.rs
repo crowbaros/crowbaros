@@ -32,7 +32,7 @@ impl ActionFolders {
         });
         let mut check = |path: PathBuf, process, copy: Option<&ProjectCopy>| {
             let mut resolved = resolve(Some(path), &rules, true, process)?;
-            let folders = resolved.launch_folders(home, &self.reserved, copy, &rules)?;
+            let folders = resolved.launch_folders(home, &self.reserved, copy, &rules)?.session;
             for (applies, here) in matches.iter_mut().zip(resolved.matches) {
                 *applies |= here;
             }

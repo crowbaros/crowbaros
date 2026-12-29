@@ -9,7 +9,7 @@ pub(crate) mod recovery;
 
 pub(crate) use folders::{
     CheckedFolders, CheckedMove, CopyReturn, FolderJob, FolderVisit, ForkChoice, PreparedProject, ProjectPaths,
-    ProjectTarget, RecoveredFolder, ThreadAtWork,
+    ProjectTarget, RecoveredFolder, StartFolders, ThreadAtWork,
 };
 pub(crate) use identity::{Folder, FolderFingerprint, open_unfollowed};
 

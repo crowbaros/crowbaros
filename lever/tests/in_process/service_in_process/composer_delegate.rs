@@ -1926,6 +1926,60 @@ fn delegate_refusal(retry: bool) {
 }
 
 #[test]
+fn usage_limit_named_delegate_needs_a_person_to_check_access_before_retrying() {
+    use super::retry::{account_limit, at_reset};
+
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _, thread, _) = setup_delegate_environment(&dir);
+    let call = |svc: &mut Service, log: &mut Log, request: Value| {
+        svc.handle_request(1, true, false, &request, log)
+            .reply
+            .unwrap_or_else(|| project_reply(svc, log, 1))
+    };
+    let sent = call(
+        &mut svc,
+        &mut log,
+        json!({
+            "op":"send","thread":thread,"text":"Review the report",
+            "delegate":{"kind":"exact","access":"commands","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+        }),
+    );
+    assert_eq!(sent["turn"], 2, "{sent}");
+    drive_turn_prompt(&mut svc, &handle, &mut log, &thread, 2);
+    let at = unix_now() + 3600;
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: thread.clone(),
+        turn: 2,
+        outcome: TurnOutcome::Failed(account_limit(Some(at))),
+    });
+    svc.on_harness_readable(&mut log);
+    let record = call(&mut svc, &mut log, json!({"op":"resume","thread":thread}));
+    assert_eq!(record["turns"][1]["delegate"]["instance"], "review-codex", "{record}");
+    let mut timed = at_reset(&thread, 2, at);
+    timed["retry"]["repeat"] = json!(true);
+    let moved = json!({"op":"send","thread":thread,"retry":{"turn":2,"repeat":true,
+        "move_to":{"instance":"review-codex","model":"gpt-5.4","cwd":dir.0,"mode":"full-access"}}});
+    for request in [timed, moved] {
+        let response = call(&mut svc, &mut log, request);
+        assert_eq!(response["code"], "refused", "{response}");
+        assert_eq!(
+            response["message"],
+            "This message names a delegate. Choose Retry to check its folder and access again."
+        );
+    }
+    let waits = call(&mut svc, &mut log, json!({"op":"waits","thread":thread}));
+    assert_eq!(waits["waits"], json!([]));
+    let retry = json!({"op":"send","thread":thread,"retry":{"turn":2,"repeat":true}});
+    let response = call(&mut svc, &mut log, retry);
+    assert_eq!(response["turn"], 3, "{response}");
+    drive_turn_prompt(&mut svc, &handle, &mut log, &thread, 3);
+    let retried = call(&mut svc, &mut log, json!({"op":"resume","thread":thread}));
+    assert_eq!(retried["turns"].as_array().unwrap().len(), 3);
+    assert_eq!(retried["turns"][2]["delegate"], record["turns"][1]["delegate"]);
+    assert_eq!(retried["turns"][2]["message"], "Review the report");
+}
+
+#[test]
 fn private_attachment_cannot_be_given_to_a_limited_delegate() {
     let dir = TempDir::new();
     let (mut svc, _, mut log, _, thread, _) = setup_delegate_environment(&dir);

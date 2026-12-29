@@ -521,3 +521,45 @@ fn a_private_message_at_a_usage_limit_holds_the_queue_without_offering_to_repeat
     assert!(failed.message["retry"].is_null(), "{}", failed.message);
     assert!(record["turns"][0]["retry"].is_null());
 }
+
+#[test]
+fn a_private_message_at_the_account_limit_cannot_be_rescheduled_or_sent_elsewhere() {
+    let mut s = Session::start("ask-first", attachment());
+    let at = unix_now() + 3600;
+    let failure = super::super::super::retry::account_limit(Some(at));
+    s.handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: s.thread.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Failed(failure),
+    });
+    let events = s.service.on_harness_readable(&mut s.log);
+    let failed = events
+        .broadcasts
+        .iter()
+        .find(|v| v.message["event"] == "failed")
+        .unwrap();
+    assert_eq!(failed.message["failure"]["resets_at"], at);
+    s.handle.take_calls();
+    for plan in [
+        json!({"turn":1,"at":at}),
+        json!({"turn":1,"move_to":{"instance":"other","model":"example","cwd":s.dir.0,"mode":"ask-first"}}),
+        json!({"turn":1,"repeat":true}),
+    ] {
+        let result = s.send(json!({"op":"send","thread":s.thread,"retry":plan}));
+        assert_eq!(result["code"], "refused", "{result}");
+        assert!(result["message"].as_str().unwrap().contains("secret"), "{result}");
+    }
+    let waits = s.send(json!({"op":"waits","thread":s.thread}));
+    assert_eq!(waits["waits"], json!([]));
+    assert!(
+        !s.handle
+            .calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::SendPrompt { .. }))
+    );
+    assert!(
+        failed.message["retry"].is_null(),
+        "cannot offer a retry that always refuses"
+    );
+    assert!(s.resume()["turns"][0]["retry"].is_null());
+}

@@ -42,7 +42,7 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
 ```
 
 Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-missing`, `viewed-reply`, `viewed-image`, `viewed-images`, `viewed-image-removed`, `viewed-image-full`, `viewed-images-subagent`, `video`, `video-no-still`, `video-long-name`, `video-failed`, `follow-up`, `follow-up-taken`, `follow-up-runs-on`, `follow-up-list`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quote-comment`, `quote-structure`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-warning`, `request-question`, `request-question-multi`, `request-question-answered`, `request-question-long`, `request-question-several`, `request-question-skipped`, `request-plan`, `request-thread`, `request-thread-chosen`, `request-thread-read`, `request-note`, `request-note-long`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `project-activity`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `list-guidance`, `list-guidance-all`, `list-guidance-off`, `empty`, `first-run`, `first-run-signed-out`, `first-run-no-harness`, `commands`,
-`models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `subagent-work`, `subagent-work-open`, `subagent-work-folded`, `subagent-prompt`, `subagent-prompt-whole`, `failed`, `failed-ask`, `failed-queued`, `failed-sign-in`, `signed-out`, `offline`, `project`, `project-name`, `project-folder`, `project-clone`, `project-clone-parent`, `notes`, `notes-empty`, `note-changed`, `draft-folder`, `draft-writers`, `draft-unchecked`, `draft-copying`, `draft-copy-failed`, `draft-copy`, `folder-picker`, `folder-picker-plain`, `project-actions`, `action-review`, `action-running`, `action-failed`, `action-notice`, `delete`, `long`,
+`models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `subagent-work`, `subagent-work-open`, `subagent-work-folded`, `subagent-prompt`, `subagent-prompt-whole`, `failed`, `failed-ask`, `failed-queued`, `failed-sign-in`, `failed-limit`, `failed-limit-held`, `failed-limit-jobs`, `signed-out`, `offline`, `project`, `project-name`, `project-folder`, `project-clone`, `project-clone-parent`, `notes`, `notes-empty`, `note-changed`, `draft-folder`, `draft-writers`, `draft-unchecked`, `draft-copying`, `draft-copy-failed`, `draft-copy`, `folder-picker`, `folder-picker-plain`, `project-actions`, `action-review`, `action-running`, `action-failed`, `action-notice`, `delete`, `long`,
 `delegates`, `delegates-done`, `delegates-failed`, `delegates-retrying`, `delegates-retry-spent`, `delegates-waiting`, `delegates-project-queue`, the [assignment recovery scenes](#assignment-recovery-scenes),
 `delegate-child`, `delegate-brief`, `delegate-brief-whole`, `delegate-child-retrying`, `delegate-question`,
 `delegate-finding`, `delegate-stale`, `delegate-proof`, `delegate-recheck`,
@@ -1971,7 +1971,8 @@ exercise the choices and verify which prompts reach the harness.
   `tail-live:<key>`, `waits`, `end-wait:<id>`, `stop-wait-child:<thread>`, `stop-wait-turn`, `thread-more`,
   `context:<turn>`, `newest`, `send`, `stop`,
   `close`, `minimize`, `maximize`, `pop-out` or `dock`, `resize`, the drawer's edge, `back` out of a form, and
-  `retry:<turn>`, `confirm-retry:<turn>`, `continue-turn:<turn>`, `cancel-retry`, `sign-in`, `sign-in:<turn>:<instance>`,
+  `retry:<turn>`, `retry-at:<turn>`, `cancel-retry-at:<turn>`, `retry-in:<turn>`,
+  `confirm-retry-move:<turn>`, `confirm-retry:<turn>`, `continue-turn:<turn>`, `cancel-retry`, `sign-in`, `sign-in:<turn>:<instance>`,
   `filter`, the list's filter field, `copy:<block>` and
   `wrap:<block>` of a block of code, `picker` and `mode`, which bring up the
   picker, and in it `picker-harness:<instance>`, `picker-provider:<id>`,
@@ -2589,8 +2590,35 @@ exercise the choices and verify which prompts reach the harness.
   question. A message that waits for
   [Retry or another message](../../lever/README.md#sending-a-message-again)
   says so in place of **Queued for a later turn**. The failed turn also says
-  when the result of an assignment waits behind it. **Choose model** opens the picker when the choice is available and
-  applies to the retry.
+  when the result of an assignment waits behind it. **Choose model**
+  opens the ordinary picker when the choice is available and applies
+  to the retry, including at a usage limit.
+- At a usage limit the drawer shows the account's reset in local time
+  when the harness reports it. **Continue at** that time sends once.
+  The pending retry has **Cancel retry**, survives a restart and stays
+  on hold after Stop. A new message cancels it. Another wait or a
+  job in the session also cancels it if it starts a turn first.
+  To choose the time again, cancel the held retry. Each refusal
+  needs a fresh choice.
+  If you declined a request for the chosen goal, the drawer shows
+  the reset time and explains why you cannot schedule the retry.
+  **Retry** still works without a reset. **Continue in** names the one
+  other signed-in harness that accepts this folder and access. With
+  several, **Continue in…** opens the Model picker with just those
+  choices. If none qualify, the button stays out. The drawer explains
+  when Claude Code jobs in this thread prevent a move. After any question
+  about repeating work, **Review move** or **Choose a harness** lets
+  you check the destination and Model. The destination uses its own
+  plan and resumes the session if the two instances share it. Otherwise
+  it gets a shortened history. **Move and retry** sends the unanswered
+  message there once.
+  A message that names a delegate needs **Retry** to check its folder
+  and access again. A child or side thread that depends on its parent
+  stays on its harness so the parent can follow its work. A read-only
+  child keeps its session even after you make it independent. These
+  messages offer only **Retry**.
+  Tab reaches these choices. Enter or Space selects one. A question
+  takes focus first. Tab reaches its answer and Escape backs out.
   While Lever cannot be reached, work pauses on screen and a waiting
   request's answers cannot be picked.
 - **Add project** or `Ctrl+P` opens the list of saved projects even

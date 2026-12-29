@@ -3,7 +3,7 @@
 use super::super::waits::EventMatcher;
 use super::super::wire::{Broadcast, WAITS_SUBSCRIPTION, unix_now};
 use super::clock::{Calendar, Clock};
-use crate::mcp::MAX_WAIT_NOTE_BYTES;
+use crate::mcp::{MAX_WAIT_AHEAD_SECS as MAX_AHEAD_SECS, MAX_WAIT_NOTE_BYTES};
 use crate::store::{Store, WaitRecord};
 use crate::sys::{self, PidFd};
 use crowbar_protocol::lever::{Event as WireEvent, WaitWire};
@@ -22,8 +22,6 @@ pub(super) const MIN_TURN_GAP: Duration = Duration::from_secs(60);
 pub(super) const MAX_TURNS_PER_HOUR: usize = 12;
 /// Least time between two times of a schedule.
 pub(super) const MIN_EVERY_SECS: i64 = 5 * 60;
-/// Furthest ahead a wait on the clock may be set.
-const MAX_AHEAD_SECS: i64 = 366 * 24 * 60 * 60;
 /// Most bytes of a filter (`app_id`, `title`).
 const MAX_FILTER_BYTES: usize = 256;
 /// How often Lever tries again to watch a thread's windows when it could not.
@@ -64,6 +62,7 @@ pub(super) enum Unsaved {
 
 /// What Lever holds in memory for one wait.
 pub(super) struct Live {
+    pub(super) retry: bool,
     pub(super) thread_id: String,
     pub(super) on: On,
     pub(super) repeat: bool,
@@ -110,6 +109,11 @@ pub(in super::super) struct LaterWaits {
 }
 
 impl LaterWaits {
+    pub(super) fn held(&self, record: &WaitRecord) -> bool {
+        record.held.is_some()
+            || self.stopped.contains(&record.thread_id) && !self.live.get(&record.id).is_some_and(|live| live.retry)
+    }
+
     pub(super) fn refresh_zone(&mut self, log: &mut crate::log::Log) {
         if self.clock.refresh() {
             self.schedules_current = false;
@@ -157,6 +161,7 @@ impl LaterWaits {
             None => {
                 let threads: Vec<String> = self.live.values().map(|l| l.thread_id.clone()).collect();
                 self.stopped.extend(threads);
+                self.stopped.extend(store.waits_stopped_threads()?);
             }
         }
         let held = store.hold_waits(thread_id, HELD_FOR_STOP, unix_now())?;
@@ -227,6 +232,9 @@ pub(super) fn parse_on(record: &WaitRecord) -> Option<On> {
             command: text("command"),
         }),
         "time" => {
+            if spec.get("retry").is_some() && super::retry::plan(record).is_none() {
+                return None;
+            }
             checked_note(spec.get("note")?).ok()?;
             record.next_at?;
             match timing(&spec)? {
@@ -296,6 +304,7 @@ pub(super) fn advance_time(record: &mut WaitRecord, now: i64, clock: &Clock) -> 
 pub(super) fn wait_wire(record: &WaitRecord, clock: &Clock) -> WaitWire {
     let calendar = calendar(record);
     WaitWire {
+        retry_turn: super::retry::plan(record).map(|plan| plan.retry.turn),
         wait: record.id.clone(),
         thread: record.thread_id.clone(),
         on: record.kind.clone(),

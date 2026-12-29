@@ -549,7 +549,7 @@ impl Service {
             harness_name: self
                 .instance_config(&source.instance)
                 .map_or_default(|instance| instance.name.clone()),
-            catalog_folder: directory.folders.map(FolderFingerprint::checked),
+            catalog_folder: directory.fingerprint(),
             mode,
         })
     }
@@ -799,10 +799,11 @@ impl Service {
         };
         let copy_folder_ok = match &result.destination {
             Some(Ok(folders)) => {
-                match self
-                    .recorded()
-                    .checked_copy_folder_matches(cwd, folders, result.checked_copy.is_some())
-                {
+                match self.recorded().checked_copy_folder_matches(
+                    cwd,
+                    folders.projects(),
+                    result.checked_copy.is_some(),
+                ) {
                     Ok(matches) => matches,
                     Err(error @ ProjectError::Storage(_)) => {
                         return Err(error_outcome(error.code(), error.message()));
@@ -816,21 +817,21 @@ impl Service {
             Some(Ok(folders))
                 if copy_matches
                     && copy_folder_ok
-                    && thread.is_none_or(|id| self.recorded().catalog_folder_matches(id, folders))
+                    && thread.is_none_or(|id| self.recorded().catalog_folder_matches(id, folders.projects()))
                     && result.folder().is_none_or(|folder| {
-                        folders.first().is_none_or(|checked| {
+                        folders.session.first().is_some_and(|checked| {
                             std::path::Path::new(&checked.path) == std::path::Path::new(&folder.cwd)
                                 && checked.identity == folder.identity
                         })
                     }) =>
             {
-                Some(folders.as_slice())
+                Some(folders)
             }
             None if copy_matches
                 && self
                     .recorded()
                     .reserved_project_folders()
-                    .is_ok_and(|roots| roots.is_empty()) =>
+                    .is_ok_and(|roots| !self.catalog_needs_folder(&roots)) =>
             {
                 None
             }
@@ -902,9 +903,8 @@ impl Service {
             None
         };
         let directory = self.delegate_directory(owner, &session.cwd, result)?;
-        if session.cwd != default_cwd()
-            && self.session_catalog_folder(child) != directory.folders.map(FolderFingerprint::checked)
-        {
+        let saved = self.session_catalog_folder(child);
+        if (saved.is_some() || session.cwd != default_cwd()) && saved != directory.fingerprint() {
             return Err(refused("The read-only session is no longer in the checked folder."));
         }
         self.limited_choice(
@@ -967,7 +967,7 @@ impl Service {
         }
         let pending = active.move_commit.as_ref().filter(|mc| !mc.committed);
         if active.task_context == Some(super::turns::TaskContext::Handoff)
-            && (pending.is_some() || active.from_person && active.handoff_pending)
+            && (pending.is_some() || active.carries_persons_goals() && active.handoff_pending)
             && record.has_open_goals(thread)?
         {
             let same_access = pending.is_none_or(|pending| {
@@ -983,7 +983,7 @@ impl Service {
             if !same_access && pending.and_then(|p| p.from_kind).is_some_and(|old| old != kind) {
                 return Err("Lever can match only Auto or Full access across these harnesses. Select the original harness to keep your access.".into());
             }
-            if !active.from_person
+            if !active.carries_persons_goals()
                 || !same_access
                 || !record.is_goal_conversation(thread)
                 || self.access_now(thread, &parent.mode) != active.mode
@@ -1252,12 +1252,11 @@ impl Service {
             None => (cwd.map_or_else(default_cwd, str::to_owned), false),
         };
         let needs_check = has_copy
-            || self.has_project_capabilities()
             || !self.project_delegation().is_empty()
             || !self
                 .recorded()
                 .reserved_project_folders()
-                .is_ok_and(|roots| roots.is_empty());
+                .is_ok_and(|roots| !self.catalog_needs_folder(&roots));
         Ok((query_cwd, needs_check))
     }
 

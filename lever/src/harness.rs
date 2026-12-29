@@ -535,6 +535,7 @@ pub struct Failure {
     pub message: String,
     pub prompt_refused: bool,
     pub cause: Option<FailureCause>,
+    pub resets_at: Option<i64>,
     /// Set where a start failed for a reason that can pass by itself.
     pub passing: Option<StartFailure>,
     /// Whether the message is Lever's own, with nothing in it that came from
@@ -580,6 +581,7 @@ impl From<String> for Failure {
             message,
             prompt_refused: false,
             cause: None,
+            resets_at: None,
             passing: None,
             ours: false,
         }

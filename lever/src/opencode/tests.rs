@@ -2694,6 +2694,17 @@ fn a_failed_prompt_has_a_cause_only_where_opencode_names_one() {
     for (error, cause) in [
         (named("provider.transport"), Some(FailureCause::Unreachable)),
         (named("provider.quota"), Some(FailureCause::UsageLimit)),
+        (named("provider.free-limit"), Some(FailureCause::UsageLimit)),
+        (named("provider.go-limit"), Some(FailureCause::UsageLimit)),
+        (named("provider.model-budget-limit"), Some(FailureCause::UsageLimit)),
+        (named("provider.budget-limit"), Some(FailureCause::UsageLimit)),
+        (named("provider.chatgpt-limit"), Some(FailureCause::UsageLimit)),
+        (
+            named("provider.chatgpt-workspace-limit"),
+            Some(FailureCause::UsageLimit),
+        ),
+        (named("provider.rate-limit"), Some(FailureCause::RateLimited)),
+        (named("provider.rate_limit"), Some(FailureCause::RateLimited)),
         (named("provider.internal"), None),
         (named("provider.invalid-request"), None),
         (
@@ -2703,6 +2714,41 @@ fn a_failed_prompt_has_a_cause_only_where_opencode_names_one() {
         (json!({"code":-32603,"message":"ECONNREFUSED 401 Unauthorized"}), None),
     ] {
         assert_eq!(oc.failure_cause(&error), cause, "{error}");
+    }
+}
+
+proptest! {
+    #[test]
+    fn usage_limit_reset_uses_the_first_whole_second_at_or_after_opencodes_quota_delay(
+        seconds in 1_u64..4_102_444_800, nanos in 0_u32..1_000_000_000, ms in 1_u64..=31_622_400_000,
+    ) {
+        let started = Duration::new(seconds, nanos);
+        let now = std::time::UNIX_EPOCH + started;
+        let error = json!({"data":{"errorName":"provider.quota","retryAfterMs":ms}});
+        let oc = OpenCodeAcpDialect::default();
+        let at = oc.usage_reset_at(&error, now).unwrap();
+        let reset = Duration::from_secs(at.try_into().unwrap());
+        let due = started + Duration::from_millis(ms);
+        prop_assert!((due..due + Duration::from_secs(1)).contains(&reset));
+        prop_assert_eq!(GenericAcpDialect.usage_reset_at(&error, now), None);
+        for name in ["provider.rate-limit", "provider.rate_limit", "provider.internal", "provider.transport"] {
+            let other = json!({"data":{"errorName":name,"retryAfterMs":ms}});
+            prop_assert_eq!(oc.usage_reset_at(&other, now), None);
+        }
+    }
+}
+
+#[test]
+fn usage_limit_reset_needs_a_positive_opencode_delay_in_milliseconds() {
+    let oc = OpenCodeAcpDialect::default();
+    let now = std::time::UNIX_EPOCH + Duration::from_secs(17);
+    for delay in [Value::Null, json!(-1), json!(0), json!("1000"), json!(false)] {
+        let error = json!({"data":{"errorName":"provider.free-limit","retryAfterMs":delay}});
+        assert_eq!(oc.usage_reset_at(&error, now), None);
+    }
+    for (ms, at) in [(1, 18), (999, 18), (1000, 18), (1001, 19)] {
+        let error = json!({"data":{"errorName":"provider.go-limit","retryAfterMs":ms}});
+        assert_eq!(oc.usage_reset_at(&error, now), Some(at));
     }
 }
 

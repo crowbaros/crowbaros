@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crate::agent::controller::{BriefPlace, DraftRecovery, NoteAction};
+use crate::agent::controller::{BriefPlace, DraftRecovery, NoteAction, RetryChoice};
 use crate::drawer::focus::reveal_on_focus;
 use crowbar_protocol::lever::NoteKind;
 
@@ -300,6 +300,9 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::SignIn(Some(id)) => format!("sign-in:{id}"),
         ThreadAction::AskRetry(turn) | ThreadAction::RetryTurn { turn, repeat: false } => format!("retry:{turn}"),
         ThreadAction::RetryTurn { turn, repeat: true } => format!("confirm-retry:{turn}"),
+        ThreadAction::RetryChoice(turn, RetryChoice::At(_)) => format!("retry-at:{turn}"),
+        ThreadAction::RetryChoice(turn, _) => format!("retry-in:{turn}"),
+        ThreadAction::ConfirmRetryMove(turn) => format!("confirm-retry-move:{turn}"),
         ThreadAction::CancelRetry => "cancel-retry".into(),
         ThreadAction::ContinueTurn(turn) => format!("continue-turn:{turn}"),
         ThreadAction::OpenSettings { .. } => "open-lever-settings".into(),

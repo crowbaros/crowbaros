@@ -38,6 +38,114 @@ fn ended(steps: &Value) -> (Value, Value) {
 }
 
 #[test]
+fn usage_limit_reset_uses_only_a_rejected_claude_subscription_limit() {
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 3600;
+    let [said, result] = api_error("Try later", &json!({"error":"rate_limit","api_error_status":429}));
+    for (status, time, cause, reset) in [
+        ("rejected", json!(at), "usage-limit", json!(at)),
+        ("rejected", Value::Null, "usage-limit", Value::Null),
+        ("rejected", json!(at * 1000), "usage-limit", Value::Null),
+        ("allowed_warning", json!(at), "rate-limited", Value::Null),
+        ("allowed", json!(at), "rate-limited", Value::Null),
+    ] {
+        let event = json!({"step":"session_event","message":{"type":"rate_limit_event",
+            "rate_limit_info":{"status":status,"rateLimitType":"five_hour","resetsAt":time}}});
+        let (end, turn) = ended(&json!([event, said, result]));
+        assert_eq!(end["failure"]["cause"], cause, "{end}");
+        assert_eq!(end["failure"]["resets_at"], reset, "{end}");
+        assert_eq!(turn["failure"], end["failure"]);
+    }
+}
+
+#[test]
+fn usage_limit_claude_keeps_a_recurring_job_in_the_session_that_reached_its_limit() {
+    let dir = TempDir::new();
+    let at = scheduled::later() + 3600;
+    let [said, result] = api_error("Try later", &json!({"error":"rate_limit","api_error_status":429}));
+    let rejected = json!({"step":"session_event","message":{"type":"rate_limit_event",
+        "rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":at}}});
+    let fixture = dir.0.join("fixture");
+    std::fs::create_dir_all(&fixture).unwrap();
+    let (_lever, mut peer) = configured_parent_in(
+        &dir.0,
+        json!({"version":"2.1.354","rules":[
+            {"contains":"Schedule a review","steps":[scheduled::cron("a1b2c3d4",scheduled::later())]},
+            {"contains":"Find the index","steps":[rejected,said,result]}
+        ]}),
+        &fixture,
+        &[],
+        &[],
+    );
+    let project = dir.0.join("book");
+    std::fs::create_dir(&project).unwrap();
+    let (thread, turn) = send_to(&mut peer, None, Some("claude-code"), "Schedule a review", &project);
+    assert_eq!(turn_events(&mut peer, &thread, turn).last().unwrap()["event"], "done");
+    let waits = json!({"op":"waits","thread":thread});
+    let scheduled = call(&mut peer, waits.clone())["waits"].clone();
+    assert_eq!(scheduled[0]["on"], "session", "{scheduled}");
+    let (_, turn) = send_to(
+        &mut peer,
+        Some(&thread),
+        Some("claude-code"),
+        "Find the index",
+        &project,
+    );
+    let events = turn_events(&mut peer, &thread, turn);
+    let end = events.last().unwrap();
+    assert_eq!(end["failure"]["cause"], "usage-limit", "{end}");
+    assert_eq!(end["failure"]["resets_at"], at);
+    assert!(end["retry"].is_object(), "{end}");
+    assert_eq!(call(&mut peer, waits.clone())["waits"], scheduled);
+    let request = json!({"op":"send","thread":thread,"retry":{"turn":turn,"at":at}});
+    let original = dir.0.join("original");
+    std::fs::rename(&project, &original).unwrap();
+    std::fs::create_dir(&project).unwrap();
+    let refused = call(&mut peer, request.clone());
+    assert_eq!(refused["reply"], "error", "{refused}");
+    assert_eq!(call(&mut peer, waits.clone())["waits"], scheduled);
+    std::fs::remove_dir(&project).unwrap();
+    std::fs::rename(&original, &project).unwrap();
+    let reply = call(&mut peer, request);
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    let listed = call(&mut peer, waits);
+    let jobs = listed["waits"].as_array().unwrap();
+    assert_eq!(jobs.len(), 2, "{listed}");
+    assert!(jobs.contains(&scheduled[0]), "{listed}");
+    assert!(jobs.iter().any(|wait| wait["retry_turn"] == turn && wait["next"] == at));
+}
+
+#[test]
+fn usage_limit_reset_tracks_only_the_current_claude_session_and_its_latest_status() {
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 3600;
+    let [said, result] = api_error("Try later", &json!({"error":"rate_limit","api_error_status":429}));
+    let rejected = json!({"type":"rate_limit_event","rate_limit_info":{
+        "status":"rejected","rateLimitType":"overage","overageStatus":"rejected","overageResetsAt":at
+    }});
+    for field in ["agent_id", "session_id", "parent_tool_use_id"] {
+        let mut other = rejected.clone();
+        other[field] = json!("other");
+        let (end, _) = ended(&json!([{"step":"emit","message":other},said,result]));
+        assert_eq!(end["failure"]["cause"], "rate-limited", "{end}");
+        assert!(end["failure"]["resets_at"].is_null());
+    }
+    let event = json!({"step":"emit","message":rejected});
+    let (end, _) = ended(&json!([event, said, result]));
+    assert_eq!(end["failure"]["resets_at"], at, "{end}");
+    let allowed = json!({"step":"emit","message":{"type":"rate_limit_event","rate_limit_info":{"status":"allowed"}}});
+    let (end, _) = ended(&json!([event, allowed, said, result]));
+    assert_eq!(end["failure"]["cause"], "rate-limited", "{end}");
+    assert!(end["failure"]["resets_at"].is_null());
+}
+
+#[test]
 fn claude_stops_trying_after_a_few_seconds_without_a_network() {
     let mut steps: Vec<Value> = (1..=5).map(|n| api_retry(n, Value::Null, "unknown")).collect();
     steps.push(json!({"step":"sleep_ms","ms":60_000}));
@@ -73,19 +181,19 @@ fn an_answer_after_claude_gave_up_forgets_the_network_as_the_cause() {
     let [said, result] = api_error("API Error: Request rejected (429)", &limit);
     let (end, turn) = answered_late(Some(said["message"].clone()), result["result"].clone());
     assert_eq!(turn["answer"], "Back again", "{turn}");
-    assert_eq!(end["failure"]["cause"], "usage-limit", "{end}");
+    assert_eq!(end["failure"]["cause"], "rate-limited", "{end}");
     assert_eq!(end["message"], "API Error: Request rejected (429)");
 
     let cut = json!({"subtype":"error_during_execution","is_error":true,"errors":["[ede_diagnostic] aborted"]});
     let (end, _) = answered_late(Some(said["message"].clone()), cut.clone());
     assert_eq!(
-        end["failure"]["cause"], "usage-limit",
+        end["failure"]["cause"], "rate-limited",
         "the newest trouble is the cause: {end}"
     );
     let mut named = cut.clone();
     named["api_error_status"] = json!(429);
     let (end, _) = answered_late(None, named);
-    assert_eq!(end["failure"]["cause"], "usage-limit", "{end}");
+    assert_eq!(end["failure"]["cause"], "rate-limited", "{end}");
     let (end, _) = answered_late(None, cut);
     assert_eq!(end["event"], "failed", "{end}");
     assert!(end.get("failure").is_none(), "{end}");
@@ -147,7 +255,7 @@ fn what_claude_code_reports_becomes_the_cause_and_is_never_taken_for_the_reply()
         (
             "API Error: Request rejected (429)",
             json!({"error":"rate_limit","api_error_status":429,"api_error_type":"rate_limit_error"}),
-            json!("usage-limit"),
+            json!("rate-limited"),
         ),
         (
             "Credit balance is too low",
@@ -396,4 +504,92 @@ fn the_parent_hears_why_a_delegate_could_not_start_after_its_own_task_ended() {
     );
     assert_eq!(task["error"], error.lines().next().unwrap());
     assert!(!task.to_string().contains("Private startup detail"));
+}
+
+#[test]
+fn usage_limit_repeated_claude_refusals_keep_only_the_same_sessions_unexpired_rejection() {
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 3600;
+    let [said, result] = api_error("Try later", &json!({"error":"rate_limit","api_error_status":429}));
+    let rejected = json!({"step":"session_event","message":{"type":"rate_limit_event",
+        "rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":at}}});
+    let allowed = json!({"step":"session_event","message":{"type":"rate_limit_event",
+        "rate_limit_info":{"status":"allowed"}}});
+    let rules = json!([
+        {"contains":"start","steps":[rejected,said,result]},
+        {"contains":"released","steps":[allowed,said,result]},
+        {"contains":"answered","steps":[{"step":"text","text":"Ready"}]},
+        {"contains":"refused","steps":[said,result]}
+    ]);
+    for change in ["none", "answered", "released", "model"] {
+        let dir = TempDir::new();
+        let (_lever, mut person, thread, turn) = own_turns::configured(&dir.0, &json!({"rules":rules}), &[]);
+        let initial = turn_events(&mut person, &thread, turn);
+        assert_eq!(initial.last().unwrap()["failure"]["resets_at"], at, "{initial:?}");
+        let send = |person: &mut UnixStream, text: &str| {
+            let (_, turn) = send_to(person, Some(&thread), None, text, &dir.0);
+            turn_events(person, &thread, turn).pop().unwrap()
+        };
+        match change {
+            "released" => assert_eq!(send(&mut person, change)["failure"]["cause"], "rate-limited"),
+            "answered" => assert_eq!(send(&mut person, change)["event"], "done"),
+            "model" => {
+                write_frame(&mut person, &json!({"op":"set-model","thread":thread,"model":"haiku"})).unwrap();
+                let chosen = read_until(&mut person, |f| f.get("reply").is_some());
+                assert_eq!(chosen["reply"], "model-set", "{chosen}");
+            }
+            _ => {}
+        }
+        let next = send(&mut person, "refused");
+        let (cause, reset) = if change == "none" {
+            ("usage-limit", json!(at))
+        } else {
+            ("rate-limited", Value::Null)
+        };
+        assert_eq!(next["failure"]["cause"], cause, "{change}: {next}");
+        assert_eq!(next["failure"]["resets_at"], reset, "{change}: {next}");
+    }
+}
+
+#[test]
+fn usage_limit_plain_retry_keeps_an_unchecked_queue_and_a_recurring_job() {
+    let dir = TempDir::new();
+    let at = scheduled::later() + 3600;
+    let [said, result] = api_error("Try later", &json!({"error":"rate_limit","api_error_status":429}));
+    let rejected = json!({"step":"session_event","message":{"type":"rate_limit_event",
+        "rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":at}}});
+    let (_lever, mut peer, parent) = parent_with_script(
+        &dir.0,
+        json!({"version":"2.1.354","rules":[
+            {"contains":"Parent only","steps":[scheduled::cron("a1b2c3d4",scheduled::later())]},
+            {"contains":"Find the index","steps":[{"step":"sleep_ms","ms":900},rejected,said,result]}
+        ]}),
+    );
+    let waits = json!({"op":"waits","thread":parent});
+    let scheduled = call(&mut peer, waits.clone())["waits"].clone();
+    assert_eq!(scheduled[0]["on"], "session", "{scheduled}");
+    let sent = call(&mut peer, json!({"op":"send","thread":parent,"text":"Find the index"}));
+    assert_eq!(sent["turn"], 2, "{sent}");
+    let queued = call(
+        &mut peer,
+        json!({"op":"send","thread":parent,"text":"Read the reports",
+        "delegate":{"kind":"exact","instance":"claude-code","model":"sonnet","effort":"high","access":"files-only"}}),
+    );
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    let end = turn_events(&mut peer, &parent, 2).pop().unwrap();
+    assert_eq!(end["failure"]["cause"], "usage-limit", "{end}");
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","thread":parent,"retry":{"turn":2,"repeat":true}}),
+    );
+    assert_eq!(sent["turn"], 3, "{sent}");
+    let end = turn_events(&mut peer, &parent, 3).pop().unwrap();
+    assert_eq!(end["failure"]["cause"], "usage-limit", "{end}");
+    assert_eq!(call(&mut peer, waits)["waits"], scheduled);
+    let record = resume(&mut peer, &parent);
+    assert_eq!(record["turns"][2]["message"], "Find the index");
+    assert_eq!(record["turns"][1]["queued"][0]["state"], "queued", "{record}");
 }
