@@ -84,8 +84,8 @@ builds to put in the archive.
 | `Desktop` | 659 | 13 | 321 to 406 s | 157 s |
 
 Pushes grouped by what they did to the protocol, for the three cases of #1915.
-None of them is a pure case. Of the 24 pushes in the period that edited Lever's
-messages, 23 also edited an app, nearly always the shell, and most pushes with
+None of them is a pure case. Of the 23 pushes in the sample that edited Lever's
+messages, 22 also edited an app, nearly always the shell, and most pushes with
 other protocol edits changed a manifest or the dependencies too:
 
 | Change on `main` | Pushes | Units built again on Lint, Apps, Shell, Viewer and Desktop | Five legs combined |
@@ -141,15 +141,18 @@ The archive stays as it is.
 - **An archive of dependencies alone: not yet.** Most runs in this sample
   rebuilt every app, so they restored about 3 GB of test programs for nothing.
   On the 20 `main` runs whose dependencies had not changed, preparing and saving
-  the archive took 4,613 s that such an archive would not need. The jobs that
-  did reuse the programs would have compiled for about 2,949 s more, taking each
-  leg's median after a protocol edit as the cost. That leaves about 1,660 s, or
-  2% of the GitHub runner time in the sample. If unpacking also halved, as in
-  the container, 247 restores would save about 4,440 s more. Both are estimates.
-  Against that, a pull request that changes one app would wait 15 to 78 s longer
-  on each leg that reuses the archive's programs. Shell and Viewer do not when
-  they run on Depot. Lint would wait up to about 37 s more for the four apps it
-  also builds without GPUI.
+  the archive took 4,613 s that such an archive would not need. But 52
+  jobs found an archive with their exact key and reused its programs: 12 of
+  Lint, 10 of Apps, 9 of Shell, 9 of Viewer and 12 of Desktop. Had each compiled
+  for its leg's median after a Lever message edit, that would be about 3,200 s
+  more. It leaves about 1,400 s, or 1% of the GitHub runner time in the sample.
+  If unpacking also halved, 247 restores would save about 4,440 s more. That is
+  the container's ratio, and an upper bound here: CI's archive also holds the
+  crates' sources, GPUI and Clippy's files. All of these are estimates.
+  Against that, a job that reuses the programs today would wait longer: by the
+  difference of the medians 16 s on Viewer, 30 s on Shell, 37 s on Apps, 78 s on
+  Desktop and 114 s on Lint. Shell and Viewer reuse nothing when they run on
+  Depot.
 - **A crate boundary for Lever's messages: not from this.** No push in the
   sample shows the edit alone. Apps outside Lever read those messages too, and
   these logs do not say which apps could have been left alone.

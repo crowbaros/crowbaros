@@ -1196,7 +1196,7 @@ class Changes(unittest.TestCase):
         runs = {'Lint': headless, 'Apps': packages - {'crowbaros-shell', 'crowbaros-viewer'},
                 'Shell': {'crowbaros-shell'}, 'Viewer': {'crowbaros-viewer'}, 'Desktop': desktop - {'crowbaros-viewer'}}
         tools = '|'.join(re.escape(tool) for tool in sorted(set().union(*MEDIA_TOOLS.values())))
-        name = re.compile(rf'"(?:/usr/bin/)?({tools})"|\b(ffmpeg)::')
+        name = re.compile(rf'"(?:/[\w./-]*/)?({tools})"|\b(ffmpeg)::')
         named = {package: set() for package in packages}
         for package in packages:
             for code in [*(path.read_text() for path in (REPO_ROOT / folders[package]).rglob('*.rs')),
@@ -1218,6 +1218,7 @@ class Changes(unittest.TestCase):
     def test_a_media_tool_is_seen_on_every_leg_that_would_run_it_however_it_is_started(self):
         for package, code, tool, legs in [
             ('crowbaros-monitor', 'command("/usr/bin/ffprobe", &[])', 'ffprobe', {'Lint', 'Apps'}),
+            ('crowbaros-monitor', 'command("/bin/ffprobe", &["-version"])', 'ffprobe', {'Lint', 'Apps'}),
             ('crowbaros-theme-studio', 'Command::new("qpdf")', 'qpdf', {'Lint', 'Apps', 'Desktop'}),
             ('crowbaros-shell', 'spawn(\n    "pdfinfo",\n)', 'pdfinfo', {'Shell', 'Desktop'}),
             ('crowbaros-files', 'const THUMBNAILER: &str = "vips";', 'vips', {'Apps'}),
