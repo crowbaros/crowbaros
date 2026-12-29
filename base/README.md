@@ -309,6 +309,9 @@ Python 3.11 or later, and on Arch or Omarchy:
 sudo pacman -S --needed qemu-desktop edk2-ovmf btrfs-progs dosfstools socat
 ```
 
+On hosts that also run the [project gallery](../lab/void/README.md#prepare-a-gallery-host),
+install its Wayland tools separately with `sudo pacman -S --needed sway wtype grim`.
+
 `util-linux`, `shadow`, `curl`, and `openssh` are already there. `qemu-base`
 also works with `qemu-hw-display-virtio-gpu-pci`, but `boot --window` needs the
 GTK display that `qemu-desktop` has. Where QEMU's virtio-gpu device is not
@@ -1392,7 +1395,8 @@ reuses `base/host/install-desktop.sh`—the same script `base/host/image.sh`
 calls—so live syncs and fresh disk images stay in lockstep.
 
 ```sh
-base/crowbar_dev.py setup                  # install Void build + VM packages, pinned Rust, subuid/subgid, kvm group
+base/crowbar_dev.py setup                  # install Void build, gallery and VM packages, pinned Rust, subuid/subgid, kvm group
+base/crowbar_dev.py setup gallery          # install only the project gallery tools
 base/crowbar_dev.py setup kani             # install the pinned verifier and its private Rust nightly
 base/crowbar_dev.py apply shell            # build crowbaros-shell natively (release) and restart crowbar-shell
 base/crowbar_dev.py apply --changed        # build and sync everything changed in git since the last sync
@@ -1411,6 +1415,9 @@ base/crowbar_dev.py list                   # list programs, projects, and syncab
   restart elevate through Base's root helper
   (`/run/crowbar-root-helper/socket`), raising one Fulcrum Ask on the desktop
   (or falling back to `sudo` off-desktop).
+- **Gallery hosts.** Both `setup` and `setup --no-vm` install the
+  [gallery tools](../lab/void/README.md#prepare-a-gallery-host). On an existing
+  development host, `setup gallery` leaves Rust, boot files and VM settings alone.
 - **Optional proofs.** For [formal verification](../docs/development/formal-verification.md#tooling-and-setup),
   `setup kani` prepares the checkout and installs Kani beside the pinned Rust.
   It skips VM tooling and asks for the Void build packages only if `gcc` or

@@ -17,6 +17,7 @@ import guest
 
 LAYOUTS = (('drawer', 360, 'default'), ('drawer', 760, 'large'), ('window', 1024, 'large'))
 THEMES = ('dark', 'light')
+TOOLS = ('sway', 'swaymsg', 'wtype', 'grim')
 SWAY = """swaybg_command -
 xwayland disable
 output * mode 1280x960
@@ -344,9 +345,11 @@ def delegates(*args):
         capture(18, 'project-queue')
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser()
     group = parser.add_mutually_exclusive_group()
+    group.add_argument('--check-tools', action='store_true',
+                       help='Check the host tools on PATH and exit without building or starting a display')
     group.add_argument('--delegates', action='store_true',
                        help='Check what delegates did, their access, keyboard focus and evidence')
     group.add_argument('--paired-tasks', action='store_true',
@@ -358,7 +361,16 @@ def main():
                        help='Check Quote in the full-size view, its limit and the reasons it is off')
     group.add_argument('--videos', action='store_true',
                        help='Check the videos a reply embeds, with and without a still, and keyboard focus')
-    options = parser.parse_args()
+    options = parser.parse_args(argv)
+    missing = [tool for tool in TOOLS if not shutil.which(tool)]
+    if missing:
+        raise SystemExit(f"Missing on PATH: {', '.join(missing)}\n"
+                         "On CrowbarOS run\n  base/crowbar_dev.py setup gallery\n"
+                         "On Arch or Omarchy run\n  sudo pacman -S --needed sway wtype grim")
+    if options.check_tools:
+        print(f"Found on PATH: {', '.join(TOOLS)}")
+        return
+
     layouts = LAYOUTS
     if options.delegates:
         prefix, check, steps = 'delegates', delegates, 19
@@ -377,9 +389,6 @@ def main():
     else:
         prefix, check, steps = 'project', exercise, 10
 
-    for program in ('sway', 'swaymsg', 'wtype', 'grim'):
-        if not shutil.which(program):
-            raise SystemExit(f'The project gallery needs {program} on PATH')
     binary = build()
     directory = Path('.lab') / time.strftime(f'{prefix}-gallery-%Y%m%d-%H%M%S')
     directory.mkdir(parents=True)

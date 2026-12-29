@@ -1,4 +1,8 @@
+from contextlib import redirect_stdout
+import io
+from itertools import combinations
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -15,6 +19,34 @@ from scenarios import agent_threads, drawer
 
 
 class ProjectGallery(unittest.TestCase):
+    def test_missing_tools_stop_the_gallery_before_build_and_give_the_setup_commands(self):
+        tools = ('sway', 'swaymsg', 'wtype', 'grim')
+        with patch.object(project_gallery, 'build') as build:
+            for count in range(1, len(tools) + 1):
+                for missing in combinations(tools, count):
+                    with self.subTest(missing=missing), tempfile.TemporaryDirectory() as folder:
+                        for program in tools:
+                            if program not in missing:
+                                (Path(folder) / program).symlink_to(sys.executable)
+                        for flags in ([], ['--check-tools']):
+                            with patch.dict(os.environ, PATH=folder), self.assertRaises(SystemExit) as stopped:
+                                project_gallery.main(flags)
+                            message = str(stopped.exception)
+                            self.assertEqual(message.splitlines()[0], f"Missing on PATH: {', '.join(missing)}")
+                            self.assertIn('base/crowbar_dev.py setup gallery', message)
+                            self.assertIn('pacman -S --needed sway wtype grim', message)
+            build.assert_not_called()
+
+    def test_check_tools_reports_success_without_building_or_starting_a_display(self):
+        with (patch.object(project_gallery.shutil, 'which', side_effect=lambda name: '/bin/' + name),
+              patch.object(project_gallery, 'build') as build,
+              patch.object(project_gallery, 'display') as display,
+              redirect_stdout(io.StringIO()) as output):
+            project_gallery.main(['--check-tools'])
+        build.assert_not_called()
+        display.assert_not_called()
+        self.assertIn('sway, swaymsg, wtype, grim', output.getvalue())
+
     def test_delegate_captures_follow_focus_selection_and_typing_back_in_the_draft(self):
         steps = []
         keys = []
