@@ -239,8 +239,14 @@ impl SettingsPage for McpPage {
             let _ = this.update(cx, |this, cx| {
                 let page = &mut this.pages.mcp_servers;
                 match result {
-                    Ok(snapshot) => page.state.finish_ready(snapshot),
-                    Err(error) => page.state.finish_load_failed(error),
+                    Ok(snapshot) => {
+                        log::info!("STUDIO event=mcp-servers-loaded count={}", snapshot.servers.len());
+                        page.state.finish_ready(snapshot);
+                    }
+                    Err(error) => {
+                        log::info!("STUDIO event=mcp-servers-loaded unavailable");
+                        page.state.finish_load_failed(error);
+                    }
                 }
                 cx.notify();
             });
