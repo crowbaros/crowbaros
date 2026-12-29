@@ -156,12 +156,8 @@ impl Service {
             let instance = id.as_deref().and_then(|id| self.instance_config(id));
             let mode = parent_mode.map_or_else(
                 || {
-                    let start = self.new_thread_start();
-                    if start.mode.is_some() {
-                        start.start_mode(instance).to_owned()
-                    } else {
-                        self.default_mode()
-                    }
+                    id.as_deref()
+                        .map_or_else(|| self.default_mode(), |id| self.instance_start_mode(id))
                 },
                 str::to_owned,
             );

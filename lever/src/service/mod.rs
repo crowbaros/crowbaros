@@ -802,7 +802,7 @@ impl Service {
         discovery_waits: impl Into<DiscoveryWaits>,
     ) -> Self {
         settings_mgr.restore_free_models_if_no_file(store.free_hosted_models().unwrap_or(false));
-        if let Ok(mode) = store.default_mode() {
+        if let Ok(Some(mode)) = store.default_mode() {
             settings_mgr.restore_default_mode_if_no_file(&mode);
         }
         let last_pick = store.last_pick().unwrap_or_default();

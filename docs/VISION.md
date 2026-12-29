@@ -281,10 +281,12 @@ asked. Suggestions start on. With them off no lookup is made.
    person asks the Agent to look with a share, of the clipboard or a capture,
    for once or as an allowance for one thread.
 6. **The person stays in charge.** The Agent acts with the person's
-   permissions. Each thread works in a mode of its harness's own, as the
-   person set it, from one that asks before every act to full access, which
-   asks nothing for what the person's account can do. A harness's request is
-   answered in the Agent's surface.
+   permissions. The drawer shows the mode before the first message.
+   With no choice made, Claude Code, Codex and Antigravity start in Auto,
+   OpenCode in Full access and other ACP programs in Ask first. The person
+   can choose a different starting mode or set one for a single thread.
+   A project can narrow the starting access. Existing threads keep their
+   mode. A harness's request is answered in the Agent's surface.
    When a thread needs a password or code for another service, the person
    can provide it privately or decline. The thread gets a temporary file.
    The value stays out of the conversation. The person's CrowbarOS

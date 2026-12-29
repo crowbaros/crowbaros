@@ -568,8 +568,26 @@ impl AgentController {
             }
             return;
         }
+        if self.state.awaiting_instance_access()
+            && self.state.configured()
+            && self.state.can_send()
+            && !self.state.no_models_available()
+        {
+            self.fetches
+                .ask_for_thread_instances(&self.state, self.composer.in_conversation_draft(), effects);
+            return self.refuse(
+                "Checking access for this harness. Review it and send again.".into(),
+                effects,
+            );
+        }
         if let Some(problem) = self.state.draft_problem() {
             self.refuse(problem, effects);
+            return;
+        }
+        if self.state.no_models_available() {
+            self.state.report_no_models_available();
+            effects.push(AgentEffect::SyncAgentView);
+            effects.push(AgentEffect::NotifyDrawer);
             return;
         }
         if let Some(place) = self.composer.work_place(&self.state) {
@@ -582,12 +600,6 @@ impl AgentController {
                 effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
                 return;
             }
-        }
-        if self.state.no_models_available() {
-            self.state.report_no_models_available();
-            effects.push(AgentEffect::SyncAgentView);
-            effects.push(AgentEffect::NotifyDrawer);
-            return;
         }
         if !self.state.can_send() || !self.state.configured() {
             return;

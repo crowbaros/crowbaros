@@ -234,6 +234,7 @@ fn claude_probe_reports_signed_in_as_five_modes_models_efforts_commands_and_stre
         "{usage}"
     );
     assert!(!usage.to_string().contains("private breakdown"));
+    assert_eq!(common::resume(&mut person, &thread)["mode"], "auto");
     assert!(
         events
             .iter()
@@ -340,6 +341,11 @@ fn claude_requests_support_once_always_with_session_scope_and_no_settings_writes
     let mut person = handshake(&lever.person);
     wait_for_instance_state(&mut person, "claude-code", "signed-in");
 
+    write_frame(&mut person, &json!({"op":"set-default-mode","mode":"ask-first"})).unwrap();
+    assert_eq!(
+        read_until(&mut person, |f| f.get("reply").is_some())["reply"],
+        "default-mode"
+    );
     let (thread, turn1) = send_to(&mut person, None, Some("claude-code"), "bash_once", &workdir);
     let req1 = read_until(&mut person, |f| f["event"] == "request" && f["state"] == "waiting");
     let answers1: Vec<&str> = req1["answers"]
@@ -1119,7 +1125,7 @@ fn claude_resumes_same_uuid_after_lever_restart_and_falls_back_afresh_when_missi
         wait_for_instance_state(&mut person, "claude-code", "signed-in");
         let (thread, t1) = send_to(&mut person, None, Some("claude-code"), "first turn", &workdir);
         let ev1 = turn_events(&mut person, &thread, t1);
-        assert_eq!(text_of(&ev1), "S: model=default mode=default effort= prior_turns=0");
+        assert_eq!(text_of(&ev1), "S: model=default mode=auto effort= prior_turns=0");
         thread
     };
 
@@ -1135,7 +1141,7 @@ fn claude_resumes_same_uuid_after_lever_restart_and_falls_back_afresh_when_missi
         wait_for_instance_state(&mut person, "claude-code", "signed-in");
         let (_, t2) = send_to(&mut person, Some(&thread), None, "second turn", &workdir);
         let ev2 = turn_events(&mut person, &thread, t2);
-        assert_eq!(text_of(&ev2), "S: model=default mode=default effort= prior_turns=1");
+        assert_eq!(text_of(&ev2), "S: model=default mode=auto effort= prior_turns=1");
 
         let logs = live_log_entries(&log_path);
         let spawns: Vec<&Value> = logs
@@ -1165,7 +1171,7 @@ fn claude_resumes_same_uuid_after_lever_restart_and_falls_back_afresh_when_missi
                 .any(|e| { e["event"] == "note" && e["text"].as_str().is_some_and(|t| t.contains("began a new one")) }),
             "expected afresh note on missing session fallback: {ev3:?}"
         );
-        assert_eq!(text_of(&ev3), "S: model=default mode=default effort= prior_turns=0");
+        assert_eq!(text_of(&ev3), "S: model=default mode=auto effort= prior_turns=0");
     }
 }
 
@@ -1525,10 +1531,14 @@ fn claude_two_instances_keep_separate_config_dir_and_sign_in() {
     let (t2, turn2) = send_to(&mut person, None, Some("claude-work"), "hi two", &workdir);
     assert_eq!(turn_events(&mut person, &t2, turn2).last().unwrap()["event"], "done");
 
-    let logs1 = live_log_entries(&log_one);
-    let logs2 = live_log_entries(&log_two);
-    assert_eq!(logs1.last().unwrap()["claude_config_dir"], cfg_one.to_str().unwrap());
-    assert_eq!(logs2.last().unwrap()["claude_config_dir"], cfg_two.to_str().unwrap());
+    for (log, expected) in [(&log_one, &cfg_one), (&log_two, &cfg_two)] {
+        let spawns = live_log_entries(log);
+        let session = spawns
+            .iter()
+            .find(|e| e["event"] == "spawn" && e["no_session_persistence"] == false)
+            .unwrap();
+        assert_eq!(session["claude_config_dir"], expected.to_str().unwrap());
+    }
 }
 
 #[test]

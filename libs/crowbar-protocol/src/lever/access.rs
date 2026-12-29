@@ -121,6 +121,8 @@ pub fn is_auto_mode(mode: &str) -> bool {
 }
 
 impl AccessMode {
+    pub const AUTO_ID: &str = "workspace-write+automatic";
+
     pub const AUTO: Self = Self {
         writes: WriteScope::Workspace,
         review: Review::OnRequest,

@@ -619,7 +619,10 @@ impl Service {
         }
         let mut next = prev.clone();
         if let Some(instance) = nt.instance.as_deref().and_then(|id| next.instance(id))
-            && nt.mode.as_deref().is_some_and(|mode| !instance.kind.permits_mode(mode))
+            && nt
+                .mode
+                .as_deref()
+                .is_some_and(|mode| !instance.kind.permits_mode(instance.kind.starting_mode(mode)))
         {
             return error_outcome(
                 ErrorCode::InvalidMode,
@@ -645,8 +648,7 @@ impl Service {
         if let Err(err) = self.instances.settings.save(next) {
             return error_outcome(ErrorCode::StorageError, &err);
         }
-        let effective_mode = nt.mode.as_deref().unwrap_or(crate::harness::STARTING_MODE);
-        if let Err(err) = self.store.set_default_mode(effective_mode) {
+        if let Err(err) = self.store.set_default_mode(nt.mode.as_deref()) {
             store_failed(log, &err);
         }
         let _ = log.write(Event::Harness, "updated new-thread start settings");

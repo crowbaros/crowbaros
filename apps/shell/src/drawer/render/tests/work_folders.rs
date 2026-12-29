@@ -34,7 +34,7 @@ fn desk(cx: &mut TestAppContext, large: bool) -> (Entity<crate::model::Model>, R
                 harness_ids: vec!["opencode".into()],
                 free_hosted_models: true,
                 models_chosen: true,
-                default_mode: None,
+                default_mode: Some("full-access".into()),
                 new_thread: Default::default(),
                 last_pick: Default::default(),
                 settings_error: None,

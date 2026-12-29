@@ -33,7 +33,13 @@ fn turn(dir: &TempDir, kind: HarnessKind, case: &str) -> (Service, FakeHarnessHa
         "work"
     };
     let reply = svc
-        .handle_request(1, true, false, &json!({"op":"send","text":text}), &mut log)
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({"op":"send","text":text,"mode":"ask-first"}),
+            &mut log,
+        )
         .reply
         .unwrap();
     assert_eq!(reply["reply"], "sent", "{reply}");

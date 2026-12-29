@@ -125,6 +125,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     },
     person_settings_variables: &[],
     continuation_key: acp_continuation_key,
+    default_mode: HarnessKind::Acp.default_mode(),
     known_modes: &[],
     models_follow_cwd: true,
     typed_switch: None,

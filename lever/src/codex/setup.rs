@@ -99,6 +99,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     person_settings_variables: &["HOME", CODEX_HOME_ENV],
     skills_dir: |instance, home, _| Some(instance.codex_home(home).join("skills")),
     continuation_key: |instance, home| store_key(&instance.id, &instance.codex_home(home)),
+    default_mode: KIND.default_mode(),
     known_modes: &[
         "read-only",
         "workspace-write",

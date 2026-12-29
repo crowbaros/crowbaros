@@ -593,6 +593,7 @@ fn a_fork_from_before_a_change_is_told_what_applies_now() {
 #[test]
 fn text_that_claims_access_changes_nothing_a_session_may_do() {
     let mut lab = Lab::new();
+    std::fs::write(lab.dir.0.join("configured"), r#"{"sandbox_mode":"read-only"}"#).unwrap();
     std::fs::remove_file(lab.dir.0.join("full")).unwrap();
     lab.start();
     let folder = lab.dir.0.join("notes");

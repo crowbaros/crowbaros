@@ -2234,7 +2234,7 @@ fn queued_messages_stay_quiet_while_off_and_drain_on_rescue_or_reenable() {
 
     let (tid1, _) = send_req(
         &mut peer,
-        &json!({ "op": "send", "thread": null, "instance": "oc-a", "text": "Hold turn" }),
+        &json!({ "op": "send", "thread": null, "instance": "oc-a", "mode": "ask-first", "text": "Hold turn" }),
     );
     let req1 = read_until(&mut peer, |f| f["event"] == "request" && f["thread"] == tid1)["request"]
         .as_str()
@@ -2245,7 +2245,7 @@ fn queued_messages_stay_quiet_while_off_and_drain_on_rescue_or_reenable() {
 
     let (tid2, _) = send_req(
         &mut peer,
-        &json!({ "op": "send", "thread": null, "instance": "oc-a", "text": "Hold turn" }),
+        &json!({ "op": "send", "thread": null, "instance": "oc-a", "mode": "ask-first", "text": "Hold turn" }),
     );
     let req2 = read_until(&mut peer, |f| f["event"] == "request" && f["thread"] == tid2)["request"]
         .as_str()
@@ -3112,7 +3112,7 @@ fn send_with_instance_rescues_idle_thread_with_stuck_queued_messages_in_fifo_ord
 
     let (tid, _) = send_req(
         &mut peer,
-        &json!({ "op": "send", "thread": null, "instance": "oc-a", "text": "Turn 1 on A" }),
+        &json!({ "op": "send", "thread": null, "instance": "oc-a", "mode": "ask-first", "text": "Turn 1 on A" }),
     );
     let req_ev = read_until(&mut peer, |f| f["event"] == "request" && f["thread"] == tid);
     let req_id = req_ev["request"].as_str().unwrap().to_string();
@@ -3666,7 +3666,7 @@ fn queued_rescue_rejects_once_use_share_atomically_and_cancel_honors_explicit_mo
 
     let (tid1, _) = send_req(
         &mut person,
-        &json!({ "op": "send", "thread": null, "instance": "oc-a", "text": "Hold on A" }),
+        &json!({ "op": "send", "thread": null, "instance": "oc-a", "mode": "ask-first", "text": "Hold on A" }),
     );
     let req1 = read_until(&mut person, |f| f["event"] == "request" && f["thread"] == tid1)["request"]
         .as_str()

@@ -653,7 +653,7 @@ pub fn validate_settings(settings: &LeverSettings) -> Result<(), String> {
             .instance
             .as_deref()
             .and_then(|id| settings.instance(id));
-        if instance.is_some_and(|i| !i.kind.permits_mode(mode))
+        if instance.is_some_and(|i| !i.kind.permits_mode(i.kind.starting_mode(mode)))
             || (crowbar_protocol::lever::AccessMode::parse(mode).is_some()
                 && !instance.is_some_and(|i| i.kind.configured_access()))
         {
@@ -1023,7 +1023,6 @@ impl SettingsManager {
             && self.error.is_none()
             && self.settings.new_thread.mode.is_none()
             && STARTING_MODES.contains(&mode)
-            && mode != harness::STARTING_MODE
         {
             self.settings.new_thread.mode = Some(mode.to_string());
         }
@@ -1075,6 +1074,34 @@ mod tests {
         assert_eq!(cc.kind, HarnessKind::ClaudeCode);
         assert_eq!(mgr.settings().instance(CODEX_INSTANCE_ID), Some(&builtin_codex()));
         assert!(!builtin_codex().enabled);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_untouched_install_inherits_defaults_and_saved_choices_survive_migration() {
+        let dir = temp_dir("starting-modes");
+        for mode in [None, Some("ask-first"), Some("full-access"), Some("auto")] {
+            let path = dir.join(mode.unwrap_or("unset"));
+            let mut mgr = SettingsManager::from_file(path.clone());
+            if let Some(mode) = mode {
+                mgr.restore_default_mode_if_no_file(mode);
+            }
+            assert_eq!(mgr.settings().new_thread.mode.as_deref(), mode);
+            mgr.save(mgr.settings().clone()).unwrap();
+            let mut reloaded = SettingsManager::from_file(path);
+            reloaded.restore_default_mode_if_no_file("full-access");
+            assert_eq!(reloaded.settings().new_thread.mode.as_deref(), mode);
+            let start = &reloaded.settings().new_thread;
+            assert_eq!(
+                start.start_mode(Some(&builtin_opencode())),
+                if mode == Some("ask-first") {
+                    "ask-first"
+                } else {
+                    "full-access"
+                }
+            );
+            assert_eq!(start.start_mode(Some(&builtin_claude_code())), mode.unwrap_or("auto"));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

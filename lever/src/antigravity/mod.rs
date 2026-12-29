@@ -107,6 +107,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     probe_account: Some(sign_in::probe),
     spawn: spawn_antigravity,
     continuation_key,
+    default_mode: KIND.default_mode(),
     known_modes: crowbar_protocol::lever::ANTIGRAVITY_MODES,
     typed_switch: None,
     native_image_generator: Some(image_gen::SPEC),

@@ -16154,7 +16154,13 @@ fn assigned_turn_with(
     caps.supports_steering = false;
     let (mut svc, handle, mut log, db_path) = build(caps);
     let thread = svc
-        .handle_request(1, true, false, &json!({"op":"send","text":"Private brief"}), &mut log)
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({"op":"send","text":"Private brief","mode":"ask-first"}),
+            &mut log,
+        )
         .reply
         .unwrap()["thread"]
         .as_str()

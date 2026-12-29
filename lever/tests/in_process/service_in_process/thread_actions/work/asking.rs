@@ -1392,6 +1392,24 @@ fn auto_moves_wait_for_a_choice_only_when_the_live_catalog_explicitly_omits_auto
 }
 
 #[test]
+fn a_send_to_an_acp_thread_keeps_the_auto_its_harness_already_offers() {
+    let mut work = parent_on(HarnessKind::ClaudeCode, FULL);
+    let send = json!({"op":"send","instance":"acp","cwd":work.pair.project,
+        "model":"sample","mode":"auto","effort":"high","text":"Check the dates."});
+    let first = by_person(&mut work.pair, &send);
+    assert_eq!(first["reply"], "sent", "{first}");
+    let thread = first["thread"].as_str().unwrap();
+    open_on(&mut work, thread, "other", "auto", "sample");
+    assert!(work.prompt_in(thread, 1).is_some());
+    let call = work
+        .pair
+        .call(json!({"thread_id":thread,"message":"Check the totals.","delivery":"queue"}));
+    let reply = work.pair.response(&call);
+    assert_eq!(result(&reply)["delivered"], "queued", "{reply}");
+    assert_eq!(work.text("SELECT mode FROM threads WHERE id=?1", thread), "auto");
+}
+
+#[test]
 fn auto_refuses_an_agent_move_without_retiring_the_source_if_the_destination_loses_auto() {
     let mut work = parent_on(HarnessKind::ClaudeCode, "auto");
     let target = work.pair.target.clone();

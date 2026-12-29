@@ -437,7 +437,8 @@ pub(crate) fn permits_mode(
     offer: Option<&Offer>,
     mode: &str,
 ) -> bool {
-    let baseline = offer.and_then(|o| o.initial_mode()).map(|m| m.id.as_str());
+    let baseline = offer.and_then(Offer::starting_access);
+    let mode = instance.config.kind.starting_mode(mode);
     snapshot
         .new_thread
         .permits_project_mode(Some(&instance.config), baseline, mode)
@@ -495,9 +496,10 @@ pub(crate) fn resolved<'a>(
                     .and_then(|c| c.efforts.as_ref())
                     .is_none_or(|levels| levels.iter().any(|level| level.id == *id))
         }),
-        Field::Mode => start.mode(
-            snapshot.instances.iter().find(|i| i.config.id == instance)?,
-            offer.and_then(|o| o.initial_mode()).map(|m| m.id.as_str()),
-        ),
+        Field::Mode => Some(start.mode(
+            &snapshot.instances.iter().find(|i| i.config.id == instance)?.config,
+            None,
+            offer.and_then(Offer::configured_mode),
+        )),
     }
 }

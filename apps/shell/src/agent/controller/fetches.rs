@@ -327,6 +327,7 @@ impl CatalogFetches {
             && !self.asked_instances
             && state.instances().is_empty()
             && (conversation_draft
+                || state.awaiting_instance_access()
                 || state.in_side()
                 || state.task_parent().is_some()
                 || !state.earlier_tasks().is_empty()

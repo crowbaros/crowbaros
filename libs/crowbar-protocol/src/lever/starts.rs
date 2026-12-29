@@ -90,8 +90,11 @@ pub struct SetProjectStart {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StartSource {
+    Thread,
     Project,
+    Remembered,
     Settings,
+    BuiltIn,
     LastPick,
     Harness,
 }
@@ -99,7 +102,10 @@ pub enum StartSource {
 impl StartSource {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Thread => "This draft",
             Self::Project => "This project",
+            Self::Remembered => "Remembered for this harness",
+            Self::BuiltIn => "Built-in default",
             Self::Settings => "Lever Settings",
             Self::LastPick => "Lever Settings · Last picked",
             Self::Harness => "Harness default in this folder",
@@ -123,19 +129,54 @@ impl<'a> StartDefaults<'a> {
         default_instance(self.settings, self.last, instances)
     }
 
-    pub fn mode(self, instance: &'a HarnessInstanceStatus, first: Option<&'a str>) -> Option<(&'a str, StartSource)> {
-        let id = &instance.config.id;
-        if let Some(mode) = self.project.mode_for(id, self.default_instance) {
-            return Some((mode, StartSource::Project));
+    pub fn mode(
+        self,
+        instance: &HarnessInstanceConfig,
+        picked: Option<&'a str>,
+        configured: Option<&'a str>,
+    ) -> (&'a str, StartSource) {
+        if let Some(mode) = picked {
+            return (mode, StartSource::Thread);
         }
-        if instance.config.kind.configured_access() {
-            return self
-                .settings
-                .access_for(id)
-                .map(|mode| (mode, StartSource::Settings))
-                .or_else(|| first.map(|mode| (mode, StartSource::Harness)));
+        if let Some(mode) = self.project.mode_for(&instance.id, self.default_instance) {
+            return (instance.kind.starting_mode(mode), StartSource::Project);
         }
-        Some((self.settings.start_mode(Some(&instance.config)), StartSource::Settings))
+        self.settings.mode_in(instance, configured)
+    }
+
+    pub fn setup_modes(
+        self,
+        instances: &[HarnessInstanceStatus],
+        picked: Option<(&str, &'a str)>,
+        offer_for: impl Fn(&str) -> Option<&'a Offer>,
+    ) -> String {
+        instances
+            .iter()
+            .filter(|status| status.config.enabled)
+            .map(|status| {
+                let instance = &status.config;
+                let offer = offer_for(&instance.id);
+                let pick = picked.filter(|(id, _)| *id == instance.id).map(|(_, mode)| mode);
+                let (mode, source) = self.mode(instance, pick, offer.and_then(Offer::configured_mode));
+                let name = &instance.name;
+                if mode == super::CHOOSE_ACCESS
+                    || !instance.kind.permits_mode(mode)
+                    || source == StartSource::Project
+                        && !self.settings.permits_project_mode(
+                            Some(instance),
+                            offer.and_then(Offer::starting_access),
+                            mode,
+                        )
+                {
+                    return format!("Choose access for {name} before starting a thread.");
+                }
+                if source == StartSource::BuiltIn && instance.kind.configured_access() && offer.is_none() {
+                    return format!("{name} uses config.toml when set and otherwise starts in Auto.");
+                }
+                format!("{name} starts in {}.", super::full_mode_name(mode))
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     pub fn model_in(self, instance: &str, offer: Option<&'a Offer>) -> Option<(&'a str, StartSource)> {
@@ -254,19 +295,53 @@ fn default_instance<'a>(
 }
 
 impl NewThreadStart {
-    pub fn start_mode(&self, instance: Option<&HarnessInstanceConfig>) -> &str {
-        if let Some(config) = instance
-            && let Some(mode) = self.remembered_modes.get(&config.id)
+    pub fn chosen_mode(&self, instance: &HarnessInstanceConfig) -> Option<(&str, StartSource)> {
+        if let Some(mode) = self.remembered_modes.get(&instance.id) {
+            return Some((mode, StartSource::Remembered));
+        }
+        let mode = self.mode.as_deref()?;
+        if STARTING_MODES.contains(&mode) {
+            return Some((instance.kind.starting_mode(mode), StartSource::Settings));
+        }
+        self.access_for(&instance.id).map(|mode| (mode, StartSource::Settings))
+    }
+
+    pub fn mode_in<'a>(
+        &'a self,
+        instance: &HarnessInstanceConfig,
+        configured: Option<&'a str>,
+    ) -> (&'a str, StartSource) {
+        if let Some(choice) = self.chosen_mode(instance) {
+            return choice;
+        }
+        if instance.kind.configured_access()
+            && let Some(mode) = configured
         {
-            return mode;
+            return (mode, StartSource::Harness);
         }
-        if let Some(config) = instance.filter(|config| config.kind.configured_access()) {
-            return self.access_for(&config.id).unwrap_or(CONFIGURED_ACCESS);
-        }
-        self.mode
-            .as_deref()
-            .filter(|mode| STARTING_MODES.contains(mode) && instance.is_none_or(|i| i.kind.permits_mode(mode)))
-            .unwrap_or("ask-first")
+        (instance.kind.default_mode(), StartSource::BuiltIn)
+    }
+
+    pub fn start_mode(&self, instance: Option<&HarnessInstanceConfig>) -> &str {
+        let Some(instance) = instance else {
+            return self
+                .mode
+                .as_deref()
+                .filter(|id| STARTING_MODES.contains(id))
+                .unwrap_or("auto");
+        };
+        self.mode_in(instance, Some(CONFIGURED_ACCESS)).0
+    }
+
+    pub fn project_checks_folder(&self, instance: &HarnessInstanceConfig) -> bool {
+        instance.kind.configured_access()
+            && match self.chosen_mode(instance) {
+                None => true,
+                Some((_, StartSource::Settings)) => {
+                    self.mode.as_deref().is_some_and(|id| AccessMode::parse(id).is_some())
+                }
+                _ => false,
+            }
     }
 
     pub fn permits_project_mode(
@@ -275,23 +350,53 @@ impl NewThreadStart {
         baseline: Option<&str>,
         mode: &str,
     ) -> bool {
-        let limit = self.start_mode(instance);
-        instance.is_none_or(|i| i.kind.permits_mode(mode))
-            && (limit == CONFIGURED_ACCESS || project_mode_fits(mode, limit))
-            && (instance.is_none_or(|i| !i.kind.configured_access())
-                || baseline.is_some_and(|base| project_mode_fits(mode, base)))
+        let Some(instance) = instance else {
+            return false;
+        };
+        let mode = instance.kind.starting_mode(mode);
+        if !instance.kind.permits_mode(mode) {
+            return false;
+        }
+        let limit = self.start_mode(Some(instance));
+        if !self.project_checks_folder(instance) {
+            return project_mode_fits(mode, limit);
+        }
+        let Some(baseline) = baseline else {
+            return false;
+        };
+        if limit == CONFIGURED_ACCESS {
+            return project_mode_fits(mode, baseline);
+        }
+        project_mode_fits(mode, limit) && project_mode_fits(mode, baseline)
     }
 }
 
 fn project_mode_fits(mode: &str, limit: &str) -> bool {
-    match (mode, limit) {
-        ("ask-first", "ask-first" | "accept-edits" | "full-access")
-        | ("accept-edits", "accept-edits")
-        | ("plan", "plan")
-        | ("full-access", "full-access") => true,
-        _ => AccessMode::parse(mode)
+    let rank = |id: &str| STARTING_MODES.iter().position(|m| *m == id);
+    if let Some((mode, limit)) = rank(mode).zip(rank(limit)) {
+        return mode <= limit;
+    }
+    matches!(
+        (mode, limit),
+        ("ask-first" | "accept-edits", "accept-edits") | ("plan", "plan")
+    ) || (mode == AccessMode::AUTO_ID && limit == "unrestricted")
+        || AccessMode::parse(mode)
             .zip(AccessMode::parse(limit))
-            .is_some_and(|(mode, limit)| mode.within(limit)),
+            .is_some_and(|(mode, limit)| mode.within(limit))
+}
+
+impl Offer {
+    pub fn configured_mode(&self) -> Option<&str> {
+        if self.requires_mode {
+            return Some(super::CHOOSE_ACCESS);
+        }
+        self.access_source?;
+        Some(&self.initial_mode()?.id)
+    }
+
+    pub fn starting_access(&self) -> Option<&str> {
+        self.initial_mode()?;
+        Some(self.configured_mode().unwrap_or(AccessMode::AUTO_ID))
     }
 }
 
@@ -320,10 +425,10 @@ mod tests {
         settings.remembered_modes.insert("work".into(), "plan".into());
         assert_eq!(settings.start_mode(Some(&instance)), "plan");
         instance.id = "personal".into();
-        assert_eq!(settings.start_mode(Some(&instance)), "ask-first");
+        assert_eq!(settings.start_mode(Some(&instance)), "auto");
         instance.id = "work".into();
         settings.remembered_modes.clear();
-        assert_eq!(settings.start_mode(Some(&instance)), "ask-first");
+        assert_eq!(settings.start_mode(Some(&instance)), "auto");
         assert!(settings.is_empty());
     }
 
@@ -529,6 +634,145 @@ mod tests {
     }
 
     #[test]
+    fn setup_never_advertises_a_project_mode_above_the_current_ceiling() {
+        let instances: Vec<HarnessInstanceStatus> = serde_json::from_value(serde_json::json!([
+            {"id":"work","kind":"opencode","name":"Work","program":"opencode","state":"ready"},
+            {"id":"off","kind":"codex","name":"Off","program":"codex","state":"off","enabled":false}
+        ]))
+        .unwrap();
+        let project = ProjectStart {
+            mode: Some("auto".into()),
+            ..Default::default()
+        };
+        let last = LastPick::default();
+        for (saved, expected) in [
+            ("ask-first", "Choose access for Work before starting a thread."),
+            ("full-access", "Work starts in Full access."),
+        ] {
+            let settings = NewThreadStart {
+                mode: Some(saved.into()),
+                ..Default::default()
+            };
+            let start = StartDefaults {
+                project: &project,
+                settings: &settings,
+                last: &last,
+                default_instance: Some("work"),
+            };
+            assert_eq!(start.setup_modes(&instances, None, |_| None), expected);
+            assert_eq!(
+                start.setup_modes(&instances, Some(("work", "ask-first")), |_| None),
+                "Work starts in Ask first."
+            );
+            for picked in ["auto", AccessMode::AUTO_ID] {
+                assert_eq!(
+                    start.setup_modes(&instances, Some(("work", picked)), |_| None),
+                    "Choose access for Work before starting a thread."
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn each_harness_uses_the_first_applicable_choice_for_every_combination_of_sources() {
+        use super::super::harness::HarnessKind;
+        assert_eq!(AccessMode::AUTO.id(), AccessMode::AUTO_ID);
+        for (kind, built_in, ask, auto, full) in [
+            (
+                HarnessKind::OpenCode,
+                "full-access",
+                "ask-first",
+                "full-access",
+                "full-access",
+            ),
+            (HarnessKind::ClaudeCode, "auto", "ask-first", "auto", "full-access"),
+            (
+                HarnessKind::Codex,
+                "workspace-write+automatic",
+                "read-only",
+                "workspace-write+automatic",
+                "unrestricted",
+            ),
+            (HarnessKind::Antigravity, "auto", "ask-first", "auto", "full-access"),
+            (HarnessKind::Acp, "ask-first", "ask-first", "auto", "full-access"),
+        ] {
+            let instance: HarnessInstanceConfig = serde_json::from_value(serde_json::json!({
+                "id":"work", "kind":kind, "program":"example", "name":"Work"
+            }))
+            .unwrap();
+            let last = LastPick::default();
+            for (saved, effective) in [("ask-first", ask), ("auto", auto), ("full-access", full)] {
+                for mask in 0..32 {
+                    let present = |bit| mask & (1 << bit) != 0;
+                    let project = ProjectStart {
+                        mode: present(1).then(|| ask.to_owned()),
+                        ..Default::default()
+                    };
+                    let mut settings = NewThreadStart {
+                        mode: present(3).then(|| saved.to_owned()),
+                        ..Default::default()
+                    };
+                    settings.remembered_modes.insert("other".into(), full.to_owned());
+                    if present(2) {
+                        settings.remembered_modes.insert("work".into(), full.to_owned());
+                    }
+                    let defaults = StartDefaults {
+                        project: &project,
+                        settings: &settings,
+                        last: &last,
+                        default_instance: Some("work"),
+                    };
+                    let expected = if present(0) {
+                        (auto, StartSource::Thread)
+                    } else if present(1) {
+                        (ask, StartSource::Project)
+                    } else if present(2) {
+                        (full, StartSource::Remembered)
+                    } else if present(3) {
+                        (effective, StartSource::Settings)
+                    } else if present(4) && kind == HarnessKind::Codex {
+                        ("workspace-write", StartSource::Harness)
+                    } else {
+                        (built_in, StartSource::BuiltIn)
+                    };
+                    assert_eq!(
+                        defaults.mode(
+                            &instance,
+                            present(0).then_some(auto),
+                            present(4).then_some("workspace-write")
+                        ),
+                        expected,
+                        "{kind:?} {saved} {mask:05b}"
+                    );
+                }
+            }
+            let order = [ask, auto, full];
+            for (i, saved) in ["ask-first", "auto", "full-access"].into_iter().enumerate() {
+                let settings = NewThreadStart {
+                    mode: Some(saved.to_owned()),
+                    ..Default::default()
+                };
+                for (j, mode) in order.into_iter().enumerate() {
+                    let allowed = j <= i || order[i] == mode;
+                    let remembered = NewThreadStart {
+                        remembered_modes: [(instance.id.clone(), order[i].to_owned())].into(),
+                        ..Default::default()
+                    };
+                    for inherited in [&settings, &remembered] {
+                        for baseline in [None, Some(ask)] {
+                            assert_eq!(
+                                inherited.permits_project_mode(Some(&instance), baseline, mode),
+                                allowed,
+                                "{kind:?} {saved} {mode} {baseline:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn inherited_modes_can_only_tighten_comparable_access() {
         use super::super::access::{CHOOSE_ACCESS, tests::canonical_modes};
         use super::super::harness::HarnessKind;
@@ -539,7 +783,11 @@ mod tests {
 
         for (a, id_a) in &canonical {
             for (b, id_b) in &canonical {
-                assert_eq!(project_mode_fits(id_a, id_b), a.within(*b), "{id_a} <= {id_b}");
+                assert_eq!(
+                    project_mode_fits(id_a, id_b),
+                    a.within(*b) || *a == AccessMode::AUTO && id_b == "unrestricted",
+                    "{id_a} <= {id_b}"
+                );
             }
             for other in [
                 "ask-first",
@@ -571,7 +819,10 @@ mod tests {
             ("ask-first", "accept-edits"),
             ("accept-edits", "accept-edits"),
             ("plan", "plan"),
+            ("ask-first", "auto"),
             ("ask-first", "full-access"),
+            ("auto", "auto"),
+            ("auto", "full-access"),
             ("full-access", "full-access"),
         ];
         for choice in non_structured {
@@ -646,7 +897,7 @@ mod tests {
                 "baseline alone must gate configured-access defaults for {id}"
             );
         }
-        for invalid in ["ask-first", "full-access", CONFIGURED_ACCESS] {
+        for invalid in ["plan", "full-access", CONFIGURED_ACCESS] {
             assert!(!configured_defaults.permits_project_mode(Some(&codex), Some("workspace-write"), invalid));
         }
 
@@ -660,7 +911,10 @@ mod tests {
             }
             let inst = HarnessInstanceConfig { kind, ..codex.clone() };
             let defaults = NewThreadStart::default();
-            assert!(!defaults.permits_project_mode(Some(&inst), None, "full-access"));
+            assert_eq!(
+                defaults.permits_project_mode(Some(&inst), None, "full-access"),
+                kind == HarnessKind::OpenCode
+            );
             assert!(defaults.permits_project_mode(Some(&inst), None, "ask-first"));
             assert!(full_access_settings.permits_project_mode(Some(&inst), None, "full-access"));
             assert!(full_access_settings.permits_project_mode(Some(&inst), None, "ask-first"));

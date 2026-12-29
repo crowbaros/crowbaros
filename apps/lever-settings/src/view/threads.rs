@@ -3,14 +3,16 @@
 //! menus. New threads: harness, Model, effort, and starting mode. Titles: the
 //! harness and Model that write a thread's title.
 
-use crate::state::{DelegateLimit, LeverSettingsState, PendingConfirm, STARTING_MODES};
+use crate::state::{DelegateLimit, LeverSettingsState, PendingConfirm};
 use crate::view::browse::{PathField, path_field, path_problem};
 use crate::view::widgets::{
     Choice, WidgetCtx, dropdown_box, dropdown_wrap, named_action, page, page_title, section_title, select_option,
     select_trigger, settings_group, settings_row, subtle_button, switch,
 };
 use crate::view::{Dropdown, LeverSettingsView};
-use crowbar_protocol::lever::{DelegationWhen, HarnessInstanceStatus, InstanceState};
+use crowbar_protocol::lever::{
+    AUTO_START_HINT, DelegationWhen, HarnessInstanceStatus, InstanceState, STARTING_MODES, canonical_mode_name,
+};
 use crowbar_ui::{TEXT_SUPPORTING, UiPalette};
 use gpui::{Context, FontWeight, IntoElement, Window, div, prelude::*, px, rgb};
 
@@ -681,12 +683,7 @@ pub(crate) fn render_threads(
     let open = view.open_dropdown;
     let kind = pinned.map(|i| i.config.kind);
     let configured_access = kind.is_some_and(crowbar_protocol::lever::HarnessKind::configured_access);
-    let permits_mode = |mode: &str| kind.is_none_or(|k| k.permits_mode(mode));
-    let effective_mode = chosen_mode
-        .as_deref()
-        .filter(|id| crowbar_protocol::lever::AccessMode::parse(id).is_some() == configured_access)
-        .filter(|id| permits_mode(id))
-        .unwrap_or(if configured_access { "" } else { "ask-first" });
+    let effective_mode = chosen_mode.as_deref().unwrap_or_default();
 
     let harness_focus = view.focus_for(Dropdown::ThreadsHarness.trigger(), cx);
     let harness_focused = harness_focus.is_focused(window);
@@ -932,34 +929,41 @@ pub(crate) fn render_threads(
         ));
     }
 
-    let mut options = Vec::new();
-    let description = if configured_access {
-        options.push(("", "Use harness settings"));
-        if let Some(offer) = chosen_instance.as_ref().and_then(|id| state.model_offer(id)) {
-            options.extend(offer.modes.iter().map(|mode| (mode.id.as_str(), mode.name.as_str())));
+    let mut options = vec![("", "Auto (default)".to_owned())];
+    options.extend(STARTING_MODES.map(|id| (id, canonical_mode_name(id).unwrap_or(id).to_owned())));
+    if configured_access && let Some(instance) = pinned {
+        let scoped = |name: &str| format!("{name} ({} only)", instance.config.name);
+        if let Some(mode) = crowbar_protocol::lever::AccessMode::parse(effective_mode) {
+            options.push((effective_mode, scoped(&mode.display_name())));
         }
-        if effective_mode.is_empty() {
-            chosen_instance
-                .as_deref()
-                .and_then(|id| state.access_from_harness(id))
-                .unwrap_or_else(|| {
-                    "Uses the harness settings for the working folder, including Full access when configured.".into()
-                })
-        } else {
-            crowbar_protocol::lever::mode_description(effective_mode)
+        if let Some(offer) = state.model_offer(&instance.config.id) {
+            options.extend(
+                offer
+                    .modes
+                    .iter()
+                    .filter(|mode| {
+                        mode.id != effective_mode
+                            && !STARTING_MODES
+                                .iter()
+                                .any(|id| instance.config.kind.starting_mode(id) == mode.id)
+                    })
+                    .map(|mode| (mode.id.as_str(), scoped(&mode.name))),
+            );
         }
-    } else {
-        options.extend(STARTING_MODES.iter().copied().filter(|(id, _)| permits_mode(id)));
-        if kind.is_none() && enabled_instances.iter().any(|i| i.config.kind.configured_access()) {
-            "Applies where supported. Codex follows its own settings, which can include Full access.".into()
-        } else {
-            "How much the Agent asks before it acts.".to_string()
-        }
+    }
+    let description = match effective_mode {
+        "" => chosen_instance
+            .as_deref()
+            .and_then(|id| state.access_from_harness(id))
+            .unwrap_or_else(|| format!("Codex uses its own access settings when set. {AUTO_START_HINT} Other ACP programs start in Ask first.")),
+        "auto" => format!("Overrides Codex access settings. {AUTO_START_HINT}"),
+        "ask-first" => "Asks before commands and edits unless already allowed. Codex starts in Read only.".into(),
+        other => crowbar_protocol::lever::mode_description(other),
     };
     let mode_label = options
         .iter()
         .find(|(id, _)| *id == effective_mode)
-        .map_or("Choose mode", |(_, label)| *label)
+        .map_or("Choose mode", |(_, label)| label.as_str())
         .to_owned();
 
     let mode_focus = view.focus_for(Dropdown::ThreadsMode.trigger(), cx);
@@ -973,7 +977,7 @@ pub(crate) fn render_threads(
             let opt_focused = opt_focus.is_focused(window);
             opts = opts.child(select_option(
                 opt_id,
-                label.to_owned(),
+                label,
                 effective_mode == mode_id,
                 WidgetCtx::new(&opt_focus, opt_focused, palette),
                 view.action_cb(cx, move |this, window, cx| {

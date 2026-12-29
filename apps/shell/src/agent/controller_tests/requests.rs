@@ -855,6 +855,12 @@ fn refreshed_permission_choices_keep_their_identity_until_the_query_changes() {
             ctrl.handle_event(offer(order));
             let menu = ctrl.menu().unwrap();
             assert_eq!(menu.items[0].id, "choice:ask-first");
+            if draft == "/default-mode " {
+                assert_eq!(menu.items[1].id, "choice:auto");
+                assert_eq!(menu.items[2].id, "choice:full-access");
+                assert!(menu.items.iter().all(|item| item.refusal.is_none()));
+                continue;
+            }
             assert_eq!(menu.items[1].id, "choice:full-access");
             for item in menu.items {
                 let id = item.id.strip_prefix("choice:").unwrap();

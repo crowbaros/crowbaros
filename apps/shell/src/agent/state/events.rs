@@ -1329,9 +1329,12 @@ impl AgentState {
                 true
             }
             AgentEvent::DefaultMode(mode) => {
-                if self.default_mode.as_deref() == Some(mode.as_str()) {
+                if self.new_thread.settings.mode.as_deref() == Some(mode.as_str())
+                    && self.default_mode.as_deref() == Some(mode.as_str())
+                {
                     return false;
                 }
+                self.new_thread.settings.mode = Some(mode.clone());
                 self.default_mode = Some(mode);
                 true
             }
@@ -1784,7 +1787,7 @@ impl AgentState {
                     changed = true;
                 }
                 self.settings_error = snapshot.settings_error;
-                changed |= self.apply_new_thread_defaults(&snapshot.new_thread, &snapshot.last_pick);
+                changed |= self.apply_new_thread_defaults(&snapshot.new_thread, &snapshot.last_pick, None);
                 if let Some(inst) = self.active_free_models_instance()
                     && self.free_hosted_models != inst.config.free_hosted_models
                 {
@@ -1808,6 +1811,7 @@ impl AgentState {
                     self.offer_known = false;
                     self.offer_unsupported = false;
                     self.models.clear();
+                    self.modes.clear();
                     self.default_model = None;
                     self.modes_loading = false;
                     self.modes_error = None;

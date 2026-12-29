@@ -59,7 +59,7 @@ impl Rig {
     }
 
     fn send(&mut self) {
-        let sent = self.ask(&json!({"op":"send","text":"run the tests"}));
+        let sent = self.ask(&json!({"op":"send","text":"run the tests","mode":"ask-first"}));
         sent["thread"].as_str().unwrap().clone_into(&mut self.thread);
     }
 

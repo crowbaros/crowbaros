@@ -231,9 +231,7 @@ impl Service {
             instances: settings_list,
             ..LeverSettings::default()
         };
-        if let Ok(legacy_mode) = store.default_mode()
-            && legacy_mode != crate::harness::STARTING_MODE
-        {
+        if let Ok(Some(legacy_mode)) = store.default_mode() {
             lever_settings.new_thread.mode = Some(legacy_mode);
         }
         let last_pick = store.last_pick().unwrap_or_default();

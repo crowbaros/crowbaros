@@ -1850,7 +1850,11 @@ struct Watched {
 
 impl Watched {
     fn new() -> Self {
-        let mut beside = Beside::from_pair(Pair::with_instances("full-access", true), "full-access", true);
+        let mut beside = Beside::from_pair(
+            Pair::on_harness(HarnessKind::ClaudeCode, "full-access", true, None),
+            "full-access",
+            true,
+        );
         let side = beside.pair.caller.clone();
         beside.end(&side, 1);
         let mut watched = Self {
@@ -2023,6 +2027,7 @@ proptest! {
 fn a_send_keeps_the_promoted_sides_existing_auto_mode_on_its_own_instance() {
     let mut watched = Watched::new();
     watched.change(&Change::ParentMode("auto"));
+    assert_eq!(watched.beside.mode(), "auto");
     watched.beside.promote();
     watched.change(&Change::ParentMode("full-access"));
     assert_eq!(watched.beside.mode(), "auto");

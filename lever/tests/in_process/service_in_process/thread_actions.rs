@@ -33,13 +33,19 @@ impl Pair {
     }
 
     fn in_project(mode: &str, other: bool, before_registration: Option<&str>) -> Self {
+        let kind = if mode == "auto" {
+            HarnessKind::ClaudeCode
+        } else {
+            HarnessKind::OpenCode
+        };
+        Self::on_harness(kind, mode, other, before_registration)
+    }
+
+    fn on_harness(kind: HarnessKind, mode: &str, other: bool, before_registration: Option<&str>) -> Self {
         Self::build(mode, before_registration, |store, harness, fulcrum, dir, log| {
             let mut service = Service::new(
                 store,
-                Some(HarnessConfig {
-                    kind: HarnessKind::OpenCode,
-                    ..fake_config()
-                }),
+                Some(HarnessConfig { kind, ..fake_config() }),
                 Box::new(harness.factory()),
                 None,
                 Some(fulcrum.sock.clone()),
@@ -1330,11 +1336,24 @@ fn granting_the_same_allowances_is_required_for_every_destination_resource() {
 fn only_the_person_can_approve_a_single_send_or_stop_outside_full_access() {
     for mode in ["ask-first", "accept-edits", "auto"] {
         let mut pair = Pair::new(mode);
+        let destination = if mode == "auto" {
+            pair.harness.set_session_mode("chapter", "full-access");
+            pair.selected(HarnessEvent::CatalogUpdated {
+                thread_id: pair.target.clone(),
+                catalog: None,
+                current_model: None,
+                current_mode: Some("full-access".into()),
+                effort_changed: false,
+            });
+            "full-access"
+        } else {
+            "ask-first"
+        };
         for call in [pair.send("queue"), pair.stop()] {
             let card = pair.request(&call);
             assert_eq!(card["thread"], pair.caller);
             let detail = card["detail"].as_str().unwrap();
-            for field in [&pair.target, "Chapter", "Book", "Fake", "Model", "Effort", "ask-first"] {
+            for field in [&pair.target, "Chapter", "Book", "Fake", "Model", "Effort", destination] {
                 assert!(detail.contains(field), "missing {field} in {detail}");
             }
             if call["tool"] == "stop_thread" {

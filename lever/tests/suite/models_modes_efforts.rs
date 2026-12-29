@@ -704,6 +704,7 @@ fn stop_and_the_ends_of_lever_and_its_harness_withdraw_a_waiting_request() {
 #[test]
 fn a_thread_keeps_its_mode_and_new_threads_start_in_the_mode_the_person_chose() {
     let dir = TempDir::new();
+    crowbar_lever::settings::write_settings_file(&dir.0.join("lever-settings.json"), &Default::default()).unwrap();
     let uid = my_uid();
     let script = ask_script(&dir.0);
     let stub_log = dir.0.join("stub.log");
@@ -714,8 +715,10 @@ fn a_thread_keeps_its_mode_and_new_threads_start_in_the_mode_the_person_chose() 
 
     assert_eq!(
         ask_lever(&mut peer, json!({ "op": "status" }))["default_mode"],
-        "ask-first"
+        "full-access"
     );
+    let saved = ask_lever(&mut peer, json!({"op":"set-default-mode","mode":"ask-first"}));
+    assert_eq!(saved["reply"], "default-mode");
     let models = ask_lever(&mut peer, json!({ "op": "models" }));
     assert_eq!(
         models["modes"],
@@ -1333,7 +1336,7 @@ fn a_harness_that_says_only_what_changed_still_offers_its_modes() {
 }
 
 #[test]
-fn a_harness_whose_modes_are_not_levers_runs_turns_and_new_threads_start_only_in_one_it_offers() {
+fn a_global_starting_choice_is_independent_of_the_modes_offered_for_a_thread() {
     let dir = TempDir::new();
     let uid = my_uid();
     let script = write_script(
@@ -1371,7 +1374,12 @@ fn a_harness_whose_modes_are_not_levers_runs_turns_and_new_threads_start_only_in
     let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     ask_lever(&mut peer, json!({ "op": "models" }));
-    let refused = ask_lever(&mut peer, json!({ "op": "set-default-mode", "mode": "full-access" }));
+    for mode in ["auto", "full-access"] {
+        let saved = ask_lever(&mut peer, json!({"op":"set-default-mode","mode":mode}));
+        assert_eq!(saved["reply"], "default-mode", "{saved}");
+        assert_eq!(saved["mode"], mode);
+    }
+    let refused = ask_lever(&mut peer, json!({"op":"send","mode":"full-access","text":"hello"}));
     assert_eq!(refused["code"], "invalid-mode", "{refused}");
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));

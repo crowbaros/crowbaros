@@ -378,6 +378,38 @@ fn a_copy_without_a_message_is_a_draft_to_return_to() {
 }
 
 #[test]
+fn enter_cannot_create_a_copy_without_an_available_model_while_access_is_pending() {
+    let mut ctrl = restored();
+    let mut project = super::saved("one", "/work/Books");
+    project.start.model = Some("acme/small".into());
+    project.start.mode = Some("ask-first".into());
+    ctrl.handle_event(AgentEvent::Projects(vec![], vec![project], None));
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    tell(
+        &mut ctrl,
+        WorkFolder {
+            copy_by_default: true,
+            ..found("one", "/work/Books")
+        },
+    );
+    let mut empty = sample_offer();
+    empty.models.clear();
+    empty.default_model = None;
+    ctrl.handle_event(catalog(ctrl.state().catalog_scope(), AgentEvent::Offer(empty)));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Check the ending".into()));
+    assert!(ctrl.state().awaiting_instance_access());
+    assert!(ctrl.render_snapshot().work_place.unwrap().asks_for_copy());
+    assert_eq!(ctrl.render_snapshot().send_blocker(), Some("Choose an available Model"));
+    let effects = ctrl.handle_intent(AgentIntent::Enter);
+    no_start(&effects);
+    assert!(!has_command(&effects, |cmd| matches!(
+        cmd,
+        AgentCommand::CreateProjectCopy(_)
+    )));
+    assert_eq!(ctrl.current_draft(), "Check the ending");
+}
+
+#[test]
 fn a_project_that_starts_in_copies_makes_one_and_waits_for_a_second_send() {
     let mut ctrl = draft("Check the ending");
     tell(

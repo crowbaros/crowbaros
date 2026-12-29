@@ -1553,6 +1553,13 @@ fn move_divider_helpers_format_tips_aria_labels_and_removed_instance_marks() {
 }
 
 fn new_thread_before_inventory(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::model::Model> {
+    new_thread_with_status_mode(cx, Some("full-access".into()))
+}
+
+fn new_thread_with_status_mode(
+    cx: &mut gpui::TestAppContext,
+    default_mode: Option<String>,
+) -> gpui::Entity<crate::model::Model> {
     use crate::agent::{AgentEvent, AgentIntent, ThreadAction, types::StatusInfo, wire::parse_agent_event};
     use serde_json::json;
 
@@ -1566,7 +1573,7 @@ fn new_thread_before_inventory(cx: &mut gpui::TestAppContext) -> gpui::Entity<cr
             harness_ids: vec!["custom".into(), "opencode".into()],
             free_hosted_models: true,
             models_chosen: true,
-            default_mode: None,
+            default_mode,
             new_thread: Default::default(),
             last_pick: Default::default(),
             settings_error: None,
@@ -1901,7 +1908,7 @@ fn the_commands_shortcut_opens_a_reversible_prefix_and_respects_written_text(cx:
 fn a_new_thread_with_no_mode_focuses_ask_first_without_selecting_it(cx: &mut gpui::TestAppContext) {
     use gpui::{Toggled, px, size};
     cx.update(crate::ui::bind_keys);
-    let model = new_thread_before_inventory(cx);
+    let model = new_thread_with_status_mode(cx, None);
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
     win.simulate_resize(size(px(360.), px(480.)));
@@ -2618,7 +2625,7 @@ fn a_catalog_refresh_cannot_substitute_full_access_for_a_visible_mode(cx: &mut g
         .unwrap()
     };
     for input in ["enter", "tab", "click", "release", "repaint"] {
-        let model = new_thread_before_inventory(cx);
+        let model = new_thread_with_status_mode(cx, Some("ask-first".into()));
         model.update(cx, |m, _| {
             m.agent.handle_event(offer(&["ask-first", "plan", "full-access"]));
         });

@@ -1043,8 +1043,9 @@ fn replacing_the_copy_source_or_git_branch_at_session_open_withholds_the_prompt(
         let mut peer = handshake(&lever.person);
         open(&mut peer, &shelf);
         let project = open(&mut peer, &root);
-        let work =
-            request(json!({"project":project,"request_id":"once","message":"Do not send","workspace":{"type":"copy"}}));
+        let work = request(
+            json!({"project":project,"request_id":"once","mode":"read-only","message":"Do not send","workspace":{"type":"copy"}}),
+        );
         let receipt = call(&mut peer, work.clone());
         assert_eq!(receipt["reply"], "thread-launched", "{receipt}");
         let path = Path::new(receipt["copy_path"].as_str().unwrap());

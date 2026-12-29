@@ -963,7 +963,7 @@ impl Service {
         let default_mode = if self.configured_access(instance_id) {
             crowbar_protocol::lever::CHOOSE_ACCESS.to_string()
         } else {
-            self.start_access(instance_id)
+            crate::harness::STARTING_MODE.to_string()
         };
         let now = unix_now();
         let mut broadcasts = Vec::new();

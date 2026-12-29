@@ -242,7 +242,7 @@ fn person_launches_an_idle_project_and_a_fresh_plain_turn_once_across_restart() 
     assert_eq!(receipt["cwd"], json!(book));
     assert_eq!(receipt["state"], "idle");
     assert_eq!(receipt["model"], "fixture");
-    assert_eq!(receipt["mode"], "read-only");
+    assert_eq!(receipt["mode"], "workspace-write+automatic");
     assert_eq!(receipt["link"], format!(r"[Book \[draft\]](crowbar-thread://{id})"));
     assert!(receipt.get("turn").is_none());
     assert!(!dir.0.join("opened").exists());
@@ -407,6 +407,7 @@ fn a_plain_launch_repeats_the_agents_acceptance_receipt_even_when_the_harness_ca
     let desk = dir.0.join("desk");
     let program = dir.0.join("interpreter");
     fs::create_dir(&desk).unwrap();
+    instances::replace(&desk, "configured", &json!({"sandbox_mode":"read-only"}));
     fs::create_dir(dir.0.join("lever-home")).unwrap();
     std::os::unix::fs::symlink("/usr/bin/python3", &program).unwrap();
     let mut instance = codex_instance("desk", "Desk", &desk);
@@ -1217,7 +1218,9 @@ fn a_folder_replaced_during_session_start_keeps_one_failed_receipt_and_sends_no_
         let lever = start(&dir.0);
         let mut peer = handshake(&lever.person);
         let project = open(&mut peer, &book);
-        let work = request(json!({"project":project,"instance":"fixture","message":"Do not send","request_id":"once"}));
+        let work = request(
+            json!({"project":project,"instance":"fixture","mode":"read-only","message":"Do not send","request_id":"once"}),
+        );
         let receipt = call(&mut peer, work.clone());
         assert_eq!(receipt["reply"], "thread-launched", "{receipt}");
         let id = receipt["thread_id"].as_str().unwrap();
@@ -1554,11 +1557,22 @@ fn a_cached_default_never_becomes_an_explicit_override_of_tighter_live_access() 
         "project-idle",
         "project-prompt",
         "project-explicit",
+        "auto-open",
+        "auto-idle",
+        "auto-prompt",
+        "project-auto-open",
+        "project-auto-idle",
+        "project-auto-prompt",
     ] {
         let dir = TempDir::new();
         let book = dir.0.join("Book");
         fs::create_dir(&book).unwrap();
-        fs::write(dir.0.join("full"), "").unwrap();
+        let mode = if action.contains("auto") {
+            "workspace-write+automatic"
+        } else {
+            fs::write(dir.0.join("full"), "").unwrap();
+            "unrestricted"
+        };
         fs::write(dir.0.join("record-parent"), "").unwrap();
         let change = if action.ends_with("prompt") {
             "tighten-before-prompt"
@@ -1571,8 +1585,11 @@ fn a_cached_default_never_becomes_an_explicit_override_of_tighter_live_access() 
         let project = open(&mut peer, &book);
         if action.starts_with("project-") {
             let catalog = call(&mut peer, json!({"op":"models","instance":"fixture","cwd":book}));
-            assert_eq!(catalog["modes"][0]["id"], "unrestricted", "{catalog}");
-            let start = json!({"instance":"fixture","mode":"unrestricted"});
+            assert!(
+                catalog["modes"].as_array().unwrap().iter().any(|m| m["id"] == mode),
+                "{catalog}"
+            );
+            let start = json!({"instance":"fixture","mode":mode});
             let saved = call(
                 &mut peer,
                 json!({"op":"set-project-start","project":project,"expected":{},"start":start}),
@@ -1587,7 +1604,19 @@ fn a_cached_default_never_becomes_an_explicit_override_of_tighter_live_access() 
             work["mode"] = json!("unrestricted");
         }
         let receipt = call(&mut peer, work.clone());
-        assert_eq!(receipt["mode"], "unrestricted", "{action}: {receipt}");
+        if action.contains("auto") && !action.ends_with("idle") {
+            assert_eq!(receipt["code"], "refused", "{action}: {receipt}");
+            assert!(receipt["message"].as_str().unwrap().contains("Auto"), "{receipt}");
+            let rows = list(&mut peer);
+            assert_eq!(rows.len(), 1, "{action}: {rows:?}");
+            let id = rows[0]["thread"].as_str().unwrap();
+            let record = resume(&mut peer, id);
+            assert_eq!(record["turns"][0]["state"], "failed", "{action}: {record}");
+            assert_eq!(record["mode"], mode, "{action}: {record}");
+            assert!(!dir.0.join("parent-prompts").exists());
+            continue;
+        }
+        assert_eq!(receipt["mode"], mode, "{action}: {receipt}");
         let id = receipt["thread_id"].as_str().unwrap();
         if action.ends_with("idle") {
             lever.kill_and_wait();
@@ -1596,14 +1625,25 @@ fn a_cached_default_never_becomes_an_explicit_override_of_tighter_live_access() 
             let sent = call(&mut peer, json!({"op":"send","thread":id,"text":"Check first"}));
             assert_eq!(sent["reply"], "sent", "{sent}");
         }
+        let held = action.ends_with("auto-idle");
+        if held {
+            let choice = read_until(&mut peer, |v| {
+                matches!(v["event"].as_str(), Some("request" | "failed" | "done"))
+            });
+            assert_eq!(choice["kind"], "choose-access", "{action}: {choice}");
+            assert!(!dir.0.join("parent-prompts").exists());
+            let answer = json!({"op":"answer","thread":id,"request":choice["request"],"answer":"read-only"});
+            assert_eq!(call(&mut peer, answer)["reply"], "ok");
+        }
         wait_until("the launch access check", || {
             resume(&mut peer, id)["turns"][0]["state"] != "working"
         });
         let turn = &resume(&mut peer, id)["turns"][0];
-        if action.ends_with("explicit") {
+        if held || action.ends_with("explicit") {
             assert_eq!(turn["state"], "done", "{turn}");
-            assert_eq!(turn["mode"], "unrestricted");
-            assert!(dir.0.join("parent-prompts").exists());
+            assert_eq!(turn["mode"], if held { "read-only" } else { "unrestricted" });
+            let prompts = fs::read_to_string(dir.0.join("parent-prompts")).unwrap();
+            assert_eq!(prompts.lines().count(), 1, "{action}: {prompts}");
         } else {
             assert_eq!(turn["state"], "failed", "{action}: {turn}");
             assert!(!dir.0.join("parent-prompts").exists());
@@ -1692,7 +1732,7 @@ fn check_launch_session(workspace: &str) {
         let mut person = handshake(&restarted.person);
         let work = request(
             json!({"project":project,"instance":"fixture","model":"fixture","effort":"high",
-            "message":"Withhold this question","request_id":"one","workspace":{"type":workspace}}),
+            "mode":"read-only","message":"Withhold this question","request_id":"one","workspace":{"type":workspace}}),
         );
         let receipt = call(&mut person, work.clone());
         assert_eq!(receipt["reply"], "thread-launched", "{receipt}");

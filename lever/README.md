@@ -468,9 +468,9 @@ Harness instances are never passed on Lever's command line.
   the CrowbarOS bridge. A request from a working subagent appears on that
   subagent's row. A missing, unknown or finished caller cannot raise a
   request in the parent's name.
-- **Access in Codex.** New threads use the instance and folder configuration,
-  including configured Full access, unless the person sets a Codex default
-  or picks a mode for that thread. The drawer and Lever Settings name
+- **Access in Codex.** Explicit access in `config.toml` takes precedence
+  over the built-in Auto default. A choice saved in Lever takes precedence
+  over the file. The drawer and Lever Settings name
   `config.toml` when it supplies the mode. Pick **Auto** to let Codex write
   in the workspace and temporary folders with restricted network access.
   [Codex reviews requests for more access](../docs/development/lever-codex-auto-2026-12-28.md).
@@ -1553,8 +1553,8 @@ ACP today:
   - **Plan** (`plan`) is OpenCode's own `plan` agent, as it is.
 
   A harness whose mode selector offers none of these has no modes Lever sets.
-  A thread keeps its mode. A new thread starts in the starting mode, Ask first
-  unless the person chose Full access, and only in one the harness offers.
+  A thread keeps its mode. OpenCode has no Auto. It starts in Full access
+  by default and when the person chooses Auto for new threads.
   Before each turn, Lever sets the session's mode to the thread's, and a turn
   whose mode the harness refuses fails. A turn stopped while its mode is set
   leaves the thread working until the harness answers, so the next turn knows
@@ -3330,7 +3330,7 @@ Request:
 Reply:
 
 ```json
-{"reply":"status","version":"0.1.0","harness_started":false,"harnesses":[{"id":"opencode","name":"OpenCode","kind":"opencode","accent":"#49D7E8","state":"not-signed-in"}],"free_hosted_models":false,"models_chosen":false,"default_mode":"ask-first"}
+{"reply":"status","version":"0.1.0","harness_started":false,"harnesses":[{"id":"opencode","name":"OpenCode","kind":"opencode","accent":"#49D7E8","state":"not-signed-in"}],"free_hosted_models":false,"models_chosen":false,"default_mode":"full-access"}
 ```
 
 - `version`: Lever's version string.
@@ -3341,7 +3341,10 @@ Reply:
 - `models_chosen`: `true` when free hosted Models are enabled or Lever has
   observed Models from a provider, `false` when no Model source has been chosen
   yet (or the harness offers no Models).
-- `default_mode`: the mode new threads start in, `ask-first` or `full-access`.
+- `default_mode` gives the effective starting mode of the default harness.
+  For Codex, `configured` means Lever has yet to check the home folder.
+  `choose-access` means the person must pick a mode.
+  The saved choice, if any, is in `new_thread.mode`.
 - `new_thread`: configured starting `{instance, model, effort, switches, mode}` for new
   threads (from `lever.json`).
 - `last_pick`: person's last picked `{instance, model, effort}` persisted by
@@ -7112,8 +7115,11 @@ they apply only to the default instance. An effort or a switch saved with a
 Model applies only on that Model. A default for a switch the Model does not
 offer stays unused. While Lever has not read what the Model offers, the
 first turn asks the harness for it, so a client shows the default as on.
-A project mode must fit the starting access
-and, for configured access, the folder's own policy. Saving these choices
+A project mode must fit the starting access. A remembered choice or a
+shared Ask first, Auto or Full access setting sets that limit directly.
+A Codex mode pinned to one instance also keeps the folder’s access as
+a limit. With neither choice, the folder’s setting or the built-in
+default is the limit. Harness policy always applies. Saving these choices
 cannot enable a disabled harness or grant an allowance. Delegation still
 requires the instance and every enclosing folder to allow it. Starting
 with project preferences leaves the person's global last pick alone.
@@ -10048,7 +10054,24 @@ that does not take that back is stopped).
 
 #### `set-default-mode`
 
-Sets the mode new threads start in. Either socket may set it.
+Either socket can save `ask-first`, `auto` or `full-access` for new threads.
+Existing threads keep their mode. Lever uses the first applicable choice
+in this order.
+
+1. The mode picked for the thread.
+2. The project's mode, which may only narrow the person's starting access.
+3. The choice remembered for this harness instance.
+4. The mode saved in Lever Settings, including an explicit **Auto**.
+5. Access set in the instance's or folder's Codex `config.toml`.
+6. The built-in mode. Claude Code, Codex and Antigravity start in Auto,
+   OpenCode in Full access and other ACP programs in Ask first.
+
+**Auto (default)** in Lever Settings clears the saved choice. A saved
+Ask first or Full access survives an upgrade. Project choices increase in
+access from Ask first through Auto to Full access. OpenCode has no Auto
+and uses Full access for that choice. In Codex the three choices mean
+`read-only` with the person reviewing requests, `workspace-write+automatic`
+and `unrestricted`. Harness policy still applies.
 
 Request:
 
@@ -10062,8 +10085,7 @@ Reply:
 {"reply":"default-mode","mode":"full-access"}
 ```
 
-Errors: `invalid-mode` (not `ask-first` or `full-access`, or one the harness
-does not offer), `invalid-request`, `storage-error`.
+Errors: `invalid-mode` (an unknown or unavailable starting mode), `invalid-request`, `storage-error`.
 
 #### `watch`
 

@@ -127,7 +127,12 @@ impl LeverSettingsState {
     }
 
     pub(crate) fn access_from_harness(&self, id: &str) -> Option<String> {
-        if self.snapshot().new_thread.access_for(id).is_some() {
+        if self
+            .snapshot()
+            .new_thread
+            .chosen_mode(&self.instance(id)?.config)
+            .is_some()
+        {
             return None;
         }
         let offer = self.model_offer(id)?;

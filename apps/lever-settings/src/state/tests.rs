@@ -3267,6 +3267,8 @@ fn project_limits_use_every_enclosing_folder_and_compare_access_in_the_selected_
         "{note}"
     );
     assert!(!note.contains("/work/draft/Book/inside"));
+    assert!(permits_mode(&snapshot, &snapshot.instances[0], None, "full-access"));
+    snapshot.new_thread.mode = Some("ask-first".into());
     assert!(!permits_mode(&snapshot, &snapshot.instances[0], None, "full-access"));
     snapshot.instances[0].config.kind = HarnessKind::Codex;
     snapshot.new_thread.instance = Some("opencode".into());

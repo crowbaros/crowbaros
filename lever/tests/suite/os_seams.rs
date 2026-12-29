@@ -29,7 +29,7 @@ fn both_sockets_speak_version_one_and_answer_status() {
                 "harnesses": [],
                 "free_hosted_models": false,
                 "models_chosen": false,
-                "default_mode": "ask-first"
+                "default_mode": "auto"
             })
         );
     }

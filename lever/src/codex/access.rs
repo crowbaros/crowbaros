@@ -277,8 +277,10 @@ impl Access {
                     self.configured.exclude_tmpdir = ws.exclude_tmpdir_env_var;
                 }
             }
-            if trust == Some("untrusted") && self.config.approval_policy.is_none() {
+            if trust == Some("untrusted") && (self.config.approval_policy.is_none() || self.source.is_none()) {
                 self.configured.review = Review::Untrusted;
+                self.source.get_or_insert(AccessSource::User);
+                self.workspace_source.get_or_insert(AccessSource::User);
             }
         }
         self.selected = self.configured;
@@ -296,13 +298,17 @@ impl Access {
         Ok(())
     }
 
-    pub(super) fn source(&self) -> Option<AccessSource> {
-        let source = if self.configured.writes == WriteScope::Workspace {
+    fn configured_source(&self) -> Option<AccessSource> {
+        if self.configured.writes == WriteScope::Workspace {
             self.workspace_source
         } else {
             self.source
-        };
-        source.filter(|_| self.requirements.permits(self.configured))
+        }
+    }
+
+    pub(super) fn source(&self) -> Option<AccessSource> {
+        self.configured_source()
+            .filter(|_| self.requirements.permits(self.configured))
     }
 
     pub(super) fn selected_source(&self, requested: &str) -> Option<AccessSource> {
@@ -312,8 +318,10 @@ impl Access {
     }
 
     pub(super) fn requires_mode(&self) -> bool {
+        if self.configured_source().is_some() {
+            return !self.requirements.permits(self.configured);
+        }
         !self.requirements.permits(self.configured)
-            && self.requirements.permits(AccessMode::AUTO)
             && !["read-only", "workspace-write", "unrestricted"]
                 .iter()
                 .filter_map(|id| AccessMode::parse(id))
@@ -346,7 +354,7 @@ impl Access {
 
     pub(super) fn requests_auto(&self, requested: &str) -> bool {
         if requested == CONFIGURED_ACCESS {
-            return self.configured == AccessMode::AUTO;
+            return self.configured == AccessMode::AUTO || self.configured_source().is_none() && !self.requires_mode();
         }
         let mode = requested
             .strip_prefix("choose:")
@@ -362,6 +370,15 @@ impl Access {
         }
         let mut next = self.clone().for_cwd(cwd);
         let invalid = "Choose access for this thread before continuing.";
+        let inherited_auto = requested.split('/').next() == Some(AccessMode::AUTO_ID);
+        if requested == CONFIGURED_ACCESS || inherited_auto {
+            if next.requires_mode() {
+                return Err(invalid.into());
+            }
+            if next.configured_source().is_none() {
+                next.configured = AccessMode::AUTO;
+            }
+        }
         let selected = if requested == CONFIGURED_ACCESS {
             next.configured
         } else if let Some(id) = requested.strip_prefix("choose:") {
@@ -539,10 +556,32 @@ mod tests {
         assert_eq!(access.id(), "read-only");
         let mut here = access.for_cwd("/work");
         assert_eq!(here.modes()[0], "workspace-write+untrusted");
+        assert_eq!(here.source(), Some(AccessSource::User));
+        assert_eq!(
+            here.select(CONFIGURED_ACCESS, "/work").unwrap().id(),
+            "workspace-write+untrusted"
+        );
         here.limit(&json!({"requirements":{"allowedSandboxModes":["read-only"]}}))
             .unwrap();
+        assert!(here.requires_mode());
         assert_eq!(here.modes(), ["read-only"]);
         assert!(here.select("choose:unrestricted", "/work").is_err());
+    }
+
+    #[test]
+    fn a_cached_auto_choice_remains_auto_after_the_file_setting_is_removed() {
+        for trust in [None, Some("trusted")] {
+            let access = Access::read(&json!({"config":{"projects":{"/work":{"trust_level":trust}}}})).unwrap();
+            for requested in [
+                AccessMode::AUTO_ID,
+                "workspace-write+automatic/workspace-write+automatic",
+            ] {
+                let opened = access.select(requested, "/work").unwrap();
+                assert_eq!(opened.id(), AccessMode::AUTO_ID);
+                assert_eq!(opened.selected_source(requested), None);
+            }
+            assert_eq!(access.select("read-only", "/work").unwrap().id(), "read-only");
+        }
     }
 
     #[test]
@@ -591,7 +630,7 @@ mod tests {
     #[test]
     fn automatic_reviewer_aliases_match_both_policy_and_effective_settings() {
         for reviewer in ["auto_review", "guardian_subagent"] {
-            let mut access = Access::read(&json!({"config":{"approvals_reviewer":reviewer}}))
+            let mut access = Access::read(&json!({"config":{"approvals_reviewer":reviewer}, "origins":{"approvals_reviewer":{"name":{"type":"user"}}}}))
                 .unwrap()
                 .for_cwd("/work");
             access
@@ -613,7 +652,7 @@ mod tests {
     #[test]
     fn continuation_applies_tighter_config_but_never_widens() {
         let full =
-            Access::read(&json!({"config":{"sandbox_mode":"danger-full-access","approval_policy":"never"}})).unwrap();
+            Access::read(&json!({"config":{"sandbox_mode":"danger-full-access","approval_policy":"never"}, "origins":{"sandbox_mode":{"name":{"type":"user"}}}})).unwrap();
         let read = Access::read(&json!({"config":{"sandbox_mode":"read-only"}})).unwrap();
         assert!(full.select("configured", "/").unwrap().full_access());
         assert_eq!(full.select("read-only", "/").unwrap().id(), "read-only");
@@ -626,7 +665,8 @@ mod tests {
     #[test]
     fn a_choice_stands_unless_it_is_more_than_a_default_that_became_stricter() {
         let modes = every_mode();
-        let mut access = Access::read(&json!({"config":{}})).unwrap();
+        let mut access =
+            Access::read(&json!({"config":{}, "origins":{"sandbox_mode":{"name":{"type":"user"}}}})).unwrap();
         for now in &modes {
             access.config.sandbox_mode = Some(sandbox(*now).into());
             access.configured = *now;
@@ -689,6 +729,7 @@ mod tests {
                         .into_iter()
                         .filter(|id| offered.contains(id))
                         .collect();
+                        assert_eq!(access.requires_mode(), prior.is_empty());
                         assert_eq!(offered.first().filter(|_| !access.requires_mode()), prior.first());
                         assert_eq!(
                             offered.iter().filter(|id| *id == "workspace-write+automatic").count(),

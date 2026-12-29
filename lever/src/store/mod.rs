@@ -55,7 +55,6 @@ pub use waits::WaitRecord;
 pub(crate) use waits::{GoalWake, ReportFolder, WaitPlanCheck};
 
 use crate::attachments::previews::{self, Kept};
-use crate::harness::STARTING_MODE;
 use crate::sys;
 use crowbar_protocol::lever::{DirectoryIdentity, LastPick};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -687,19 +686,23 @@ impl Store {
         Ok(())
     }
 
-    /// The mode new threads start in: `ask-first` until the person chooses
-    /// another.
-    pub fn default_mode(&self) -> Result<String, String> {
-        let value: Option<String> = self
-            .conn
+    /// A saved starting choice, if the person made one.
+    pub fn default_mode(&self) -> Result<Option<String>, String> {
+        self.conn
             .query_row("SELECT value FROM meta WHERE key = 'default_mode'", [], |r| r.get(0))
             .optional()
-            .map_err(|e| format!("could not read default_mode setting: {e}"))?;
-        Ok(value.unwrap_or_else(|| STARTING_MODE.to_string()))
+            .map_err(|e| format!("could not read default_mode setting: {e}"))
     }
 
     /// Saves the mode new threads start in.
-    pub fn set_default_mode(&self, mode: &str) -> Result<(), String> {
+    pub fn set_default_mode(&self, mode: Option<&str>) -> Result<(), String> {
+        let Some(mode) = mode else {
+            return self
+                .conn
+                .execute("DELETE FROM meta WHERE key = 'default_mode'", [])
+                .map(|_| ())
+                .map_err(|e| format!("could not clear default_mode setting: {e}"));
+        };
         self.conn
             .execute(
                 "INSERT OR REPLACE INTO meta (key, value) VALUES ('default_mode', ?1)",

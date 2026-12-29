@@ -293,9 +293,29 @@ impl HarnessKind {
         }
     }
 
+    pub const fn default_mode(self) -> &'static str {
+        match self {
+            Self::OpenCode => "full-access",
+            Self::ClaudeCode | Self::Antigravity => "auto",
+            Self::Codex => super::AccessMode::AUTO_ID,
+            Self::Acp => "ask-first",
+        }
+    }
+
+    pub fn starting_mode(self, choice: &str) -> &str {
+        match (self, choice) {
+            (Self::OpenCode, "auto") => "full-access",
+            (Self::Codex, "ask-first") => "read-only",
+            (Self::Codex, "auto") => super::AccessMode::AUTO_ID,
+            (Self::Codex, "full-access") => "unrestricted",
+            _ => choice,
+        }
+    }
+
     pub fn permits_mode(self, mode: &str) -> bool {
         match self {
             Self::Antigravity => ANTIGRAVITY_MODES.contains(&mode),
+            Self::OpenCode => !super::is_auto_mode(mode),
             _ => true,
         }
     }
@@ -764,9 +784,10 @@ pub struct HarnessInstanceStatus {
     pub keyring_locked: bool,
 }
 
-/// The mode IDs a new thread can start in: the values [`NewThreadStart::mode`]
-/// may hold.
-pub const STARTING_MODES: [&str; 2] = ["ask-first", "full-access"];
+/// Choices for all harnesses, in increasing order of access.
+pub const STARTING_MODES: [&str; 3] = ["ask-first", "auto", "full-access"];
+
+pub const AUTO_START_HINT: &str = "OpenCode has no Auto and starts in Full access.";
 
 /// Configured starting harness instance, Model, effort, mode, and switches for new threads.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

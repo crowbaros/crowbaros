@@ -1,6 +1,6 @@
 use super::super::turns::Wanted;
 use super::{ErrorCode, RequestOutcome, Service, Switches, error_outcome};
-use crowbar_protocol::lever::{LaunchThread, ProjectStart, StartDefaults, StartSource};
+use crowbar_protocol::lever::{AccessMode, CONFIGURED_ACCESS, LaunchThread, ProjectStart, StartDefaults, StartSource};
 
 pub(in super::super) enum StartRequest<'a> {
     Preference,
@@ -104,35 +104,48 @@ impl Service {
         if let Some(offers) = self.switch_offers(instance, cwd, selected) {
             switches.retain(|id, _| offers.iter().any(|offer| offer.id == *id));
         }
-        let project_mode = project
-            .mode_for(instance, implicit.as_deref())
-            .filter(|_| requested_mode.is_none());
-        let selected_mode = requested_mode.or(project_mode);
-        if !probing && let Some(id) = selected_mode {
-            self.check_mode(Some(instance), Some(cwd), id)?;
+        let config = self
+            .instance_config(instance)
+            .ok_or_else(|| error_outcome(ErrorCode::NoInstance, "Choose an available harness for this thread."))?;
+        let configured = catalog
+            .is_none_or(|c| c.access_source.is_some())
+            .then_some(CONFIGURED_ACCESS);
+        let (mode, source) = defaults.mode(config, requested_mode, configured);
+        if !probing && matches!(source, StartSource::Thread | StartSource::Project) {
+            self.check_mode(Some(instance), Some(cwd), mode)?;
         }
-        let baseline = catalog.and_then(|c| c.initial_mode());
-        if let Some(mode) = project_mode
-            && !defaults.settings.permits_project_mode(
-                self.instance_config(instance),
-                baseline.map(String::as_str),
-                mode,
-            )
-        {
+        if source == StartSource::BuiltIn && catalog.is_some_and(|c| c.requires_mode) {
+            return Err(error_outcome(
+                ErrorCode::InvalidMode,
+                "Choose access for this thread before continuing.",
+            ));
+        }
+        let baseline = catalog.and_then(|c| {
+            let first = c.initial_mode()?;
+            Some(if c.access_source.is_some() {
+                first.as_str()
+            } else {
+                AccessMode::AUTO_ID
+            })
+        });
+        if source == StartSource::Project && !defaults.settings.permits_project_mode(Some(config), baseline, mode) {
             return Err(error_outcome(
                 ErrorCode::InvalidMode,
                 "This project’s mode would widen access. Choose a more restricted mode or reset it in Projects.",
             ));
         }
+        let checks_folder = match source {
+            StartSource::BuiltIn => config.kind.configured_access(),
+            StartSource::Project => defaults.settings.project_checks_folder(config),
+            _ => false,
+        };
         Ok(FirstChoices {
             model,
             effort,
             effort_required,
             switches,
-            mode: selected_mode.map_or_else(|| self.start_access(instance), str::to_string),
-            project_baseline: baseline
-                .filter(|_| project_mode.is_some() && self.configured_access(instance))
-                .cloned(),
+            mode: mode.to_owned(),
+            project_baseline: baseline.filter(|_| checks_folder).map(str::to_owned),
             model_gave_way,
         })
     }

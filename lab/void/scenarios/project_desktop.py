@@ -1054,4 +1054,8 @@ def run(session):
         session.wait('only the scripted local Model is available',
                      lambda: (v := session.agent_view()) and stub.control(v, 'send')
                      and [m['id'] for m in v['state']['models']] == ['stub/stub-1'])
+        session.type('/default-mode ask-first')
+        session.key('ret')
+        session.wait('new threads ask before setting the proof wait',
+                     lambda: session.agent_view()['state'].get('default_mode') == 'ask-first')
         exercise(stub, projects)

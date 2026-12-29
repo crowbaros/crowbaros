@@ -1416,7 +1416,10 @@ impl AgentState {
     /// enabled harness instances, the free hosted Models, whether Models were
     /// chosen, the new-thread defaults, the default mode, and any settings
     /// error. Returns whether what the drawer shows changed.
-    fn apply_status(&mut self, status: StatusInfo) -> bool {
+    fn apply_status(&mut self, mut status: StatusInfo) -> bool {
+        if status.default_mode.is_none() && status.new_thread.mode.is_none() {
+            status.new_thread.mode.clone_from(&self.new_thread.settings.mode);
+        }
         let prev_active = self.active_instance().map(str::to_string);
         let no_harness = status.harnesses.is_empty();
         let lever_version = Some(status.lever_version);
@@ -1431,9 +1434,6 @@ impl AgentState {
             || self.settings_error != status.settings_error
             || (status.default_mode.is_some() && self.default_mode != status.default_mode);
         let harness_came_up = !self.harness_started && status.harness_started && self.models.is_empty();
-        if status.default_mode.is_some() {
-            self.default_mode = status.default_mode;
-        }
         self.lever_version = lever_version;
         self.harness_started = status.harness_started;
         self.harnesses = status.harnesses;
@@ -1441,13 +1441,7 @@ impl AgentState {
         self.models_chosen = status.models_chosen;
         self.no_harness = no_harness;
         self.settings_error = status.settings_error;
-        changed |= self.apply_new_thread_defaults(&status.new_thread, &status.last_pick);
-        if self
-            .inherited_instance(None)
-            .is_some_and(|id| status.new_thread.remembered_modes.contains_key(id))
-        {
-            self.default_mode = Some(status.new_thread.start_mode(None).to_owned());
-        }
+        changed |= self.apply_new_thread_defaults(&status.new_thread, &status.last_pick, status.default_mode);
         self.reset_catalog_for_instance_switch(prev_active);
         if free_changed || harness_came_up {
             self.offer_known = false;
@@ -1733,7 +1727,7 @@ impl AgentState {
                 reason.chip_label()
             ));
         }
-        if !self.offer_known {
+        if !self.offer_known || self.awaiting_instance_access() {
             return None;
         }
         if let Some(model) = self.new_thread_model()
@@ -1747,7 +1741,7 @@ impl AgentState {
         if let Some(reason) = self.access_problem() {
             return Some(reason.to_owned());
         }
-        if let Some(mode) = self.pending_mode.as_deref().or_else(|| self.project_mode()) {
+        if let Some(mode) = self.draft_mode_pick().or_else(|| self.project_mode()) {
             if !self.picker_modes().contains(&mode) {
                 return Some(format!(
                     "Mode {mode} is unavailable in this folder. Choose another mode or change the destination."
@@ -2073,10 +2067,6 @@ impl AgentState {
 
     pub(crate) fn missing_model(&self) -> Option<&str> {
         self.missing_model.as_deref()
-    }
-
-    pub(crate) fn default_mode(&self) -> Option<&str> {
-        self.default_mode.as_deref()
     }
 
     pub(crate) fn modes_error(&self) -> Option<&str> {
