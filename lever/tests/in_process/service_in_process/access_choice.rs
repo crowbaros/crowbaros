@@ -462,3 +462,47 @@ fn the_drawer_and_terminal_can_remember_one_offered_mode_before_sending() {
     let agent = svc.handle_thread_request(3, true, "t-agent", &plan, &mut log);
     assert_eq!(agent.reply.unwrap()["code"], "invalid-mode");
 }
+
+#[test]
+fn a_subagent_callback_can_go_quiet_while_access_still_waits() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_with_timeouts(
+        &dir,
+        full_capabilities(),
+        None,
+        fake_config(),
+        DEFAULT_STOP_TIMEOUT,
+        Duration::ZERO,
+    );
+    let sent = request(&mut svc, &mut log, json!({"op":"send","text":"Check references"}));
+    let thread = sent["thread"].as_str().unwrap();
+    drive_init_and_session(&mut svc, &handle, &mut log, thread, "book", "ask-first");
+    wait_for_project_prompt(&mut svc, &handle, &mut log, thread, 1);
+    handle.push_events([task_helper(thread, "working"), task_helper(thread, "done")]);
+    svc.on_harness_readable(&mut log);
+    finish_turn(&mut svc, &handle, &mut log, thread, 1);
+    let sent = request(
+        &mut svc,
+        &mut log,
+        json!({"op":"send","thread":thread,"text":"Compare endings","mode":"auto"}),
+    );
+    assert_eq!(sent["turn"], 2, "{sent}");
+    handle.push_events([
+        HarnessEvent::ModeSetFailed {
+            thread_id: thread.into(),
+            turn: Some(2),
+            message: "Auto disabled by settings".into(),
+        },
+        HarnessEvent::TextChunk {
+            thread_id: thread.into(),
+            text: "Report.".into(),
+        },
+    ]);
+    svc.on_harness_readable(&mut log);
+    svc.on_wake(&mut log);
+    let record = request(&mut svc, &mut log, json!({"op":"resume","thread":thread}));
+    assert_eq!(record["turns"][1]["answer"], "", "{record}");
+    assert_eq!(record["turns"][1]["requests"][0]["state"], "waiting", "{record}");
+    assert_eq!(record["turns"][2]["answer"], "Report.", "{record}");
+    assert_eq!(record["turns"][2]["state"], "done", "{record}");
+}

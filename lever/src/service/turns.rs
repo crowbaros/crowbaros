@@ -2063,7 +2063,11 @@ impl TurnTracker {
         };
         if active.stop_asked.is_some()
             || !open_acts.is_empty()
-            || self.has_waiting_request(thread_id)
+            || self
+                .waiting
+                .values()
+                .any(|request| request.thread_id == thread_id && request.target != RequestTarget::Access)
+            || self.shares.waiting_shares().any(|share| share.thread_id == thread_id)
             || self.has_work_beside_a_turn(thread_id)
         {
             return None;
@@ -3387,6 +3391,7 @@ impl Service {
                 harness.set_session_mode(thread_id, Some(turn), &session_id, &mode);
             }
             if let Some(active) = self.turns.working_turn_mut(thread_id) {
+                active.auto_verified = false;
                 active.dispatch = TurnDispatch::WaitingForMode;
             }
             return Vec::new();
@@ -4161,8 +4166,9 @@ impl Service {
         {
             return false;
         }
-        let awaiting_access =
-            matches!(active.dispatch, TurnDispatch::ChoosingAccess) || active.mode == "auto" && !active.auto_verified;
+        let awaiting_access = !in_flight
+            && (matches!(active.dispatch, TurnDispatch::ChoosingAccess)
+                || active.mode == "auto" && !active.auto_verified);
         let scoped = |turn| {
             !matches!(
                 self.recorded().goal_turn(thread, turn),
@@ -4171,10 +4177,11 @@ impl Service {
         };
         match source {
             OwnTurnSource::Scheduled => in_flight || awaiting_access || scoped(active.turn),
+            OwnTurnSource::Report { turn, reference } if awaiting_access => {
+                !reference.is_empty() && *turn != active.turn
+            }
             OwnTurnSource::Report { turn, reference } => {
-                !reference.is_empty()
-                    && *turn < active.turn
-                    && (in_flight || awaiting_access || scoped(*turn) || scoped(active.turn))
+                !reference.is_empty() && *turn < active.turn && (in_flight || scoped(*turn) || scoped(active.turn))
             }
             OwnTurnSource::Callback if awaiting_access => {
                 self.turns.had_subagent(thread) || self.harness_ends_its_own_turns(thread)
