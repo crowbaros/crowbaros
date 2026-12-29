@@ -2202,12 +2202,24 @@ impl ClaudeHarness {
         }
     }
 
+    fn matches_pending_prompt(&self, value: &Value) -> bool {
+        let Some(command) = self.prompt_uuid.as_deref() else {
+            return true;
+        };
+        let id = value.get("user_message_uuid");
+        let ids = value.get("user_message_uuids");
+        if id.is_none() && ids.is_none() {
+            return self.own_turn != OwnTurn::Starting;
+        }
+        id.is_none_or(|id| id == command) && ids.is_none_or(|ids| caller::one_command(ids, command))
+    }
+
     fn handle_result_message(&mut self, value: &Value, events: &mut Vec<HarnessEvent>) {
         self.step_work.step_ended();
         self.reset_main_stream();
         let ends_own_turn = value["origin"]["kind"] == "task-notification"
             || matches!(self.own_turn, OwnTurn::Working | OwnTurn::Abandoned(_));
-        if self.active_turn.is_some() && !self.prompt_taken && ends_own_turn {
+        if self.active_turn.is_some() && !self.prompt_taken && (ends_own_turn || !self.matches_pending_prompt(value)) {
             self.own_turn = OwnTurn::None;
             return;
         }
