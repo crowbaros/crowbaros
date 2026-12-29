@@ -195,7 +195,10 @@ fn a_late_answer_does_not_give_the_follow_up_permission_to_search_other_projects
     let reply = out.reply.unwrap();
     assert_eq!(reply["ok"], false);
     assert!(reply["text"].as_str().unwrap().contains("person started"));
-    let mut requests = out.broadcasts.iter().filter(|frame| frame.message["event"] == "request");
+    let mut requests = out
+        .broadcasts
+        .iter()
+        .filter(|frame| frame.message["event"] == "request");
     let receipt = &requests.next().unwrap().message;
     assert_eq!(receipt["request"], event["request"]);
     assert_eq!(receipt["answer"], "provided");
