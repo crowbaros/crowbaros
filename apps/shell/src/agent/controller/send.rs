@@ -710,10 +710,14 @@ impl AgentController {
             self.composer.save_unsent_text(&self.state, &query);
         }
         let text = compose_message_with_quotes(&staged_quotes, trimmed);
-        if secrets.values().any(|value| text.contains(value.as_str())) {
-            return self.refuse("Keep the secret value out of the message.".into(), effects);
-        }
         let key = self.composer.active_key(&self.state);
+        if !secrets.is_empty()
+            && std::iter::once(text.as_str())
+                .chain(self.composer.attachment_text(&key))
+                .any(|part| secrets.values().any(|value| part.contains(value.as_str())))
+        {
+            return self.refuse("Keep the secret out of the message and file names.".into(), effects);
+        }
         let conversation = match &thread {
             None => self.composer.conversation_project(&key).map(str::to_owned),
             Some(id) => {

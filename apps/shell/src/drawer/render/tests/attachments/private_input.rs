@@ -343,3 +343,106 @@ fn private_draft_edits_and_overlapping_pastes_never_repeat_a_staged_value(cx: &m
         });
     }
 }
+
+#[gpui::test]
+fn private_draft_attachment_names_cannot_repeat_a_staged_value_in_accessible_actions(cx: &mut TestAppContext) {
+    let (view, win) = composer(cx, 0);
+    let sample = "dummy-example";
+    win.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            v.dispatch_intent(
+                AgentIntent::StageSecrets(
+                    [("Service".into(), crowbar_protocol::lever::SecretValue::new(sample))].into(),
+                ),
+                w,
+                cx,
+            );
+            let (owner, _) = v.model.update(cx, |m, _| m.agent.attachment_intake_context());
+            let mut staged = files(owner, 1);
+            let AgentIntent::StageAttachments { images, documents, .. } = &mut staged else {
+                unreachable!()
+            };
+            images[0].label = Some(format!("{sample}.png"));
+            documents[0].name = format!("{sample}.txt");
+            v.dispatch_intent(staged, w, cx);
+        });
+    });
+    frame(win);
+    hidden(&view, win, sample);
+    view.read_with(win, |v, cx| {
+        let snap = v.model.read(cx).agent.render_snapshot();
+        assert!(snap.staged_documents.is_empty() && snap.staged_images.is_empty());
+        assert!(snap.attachment_notice.is_some());
+        assert_eq!(snap.staged_secrets.len(), 1);
+    });
+}
+
+#[gpui::test]
+fn private_draft_paste_checks_a_key_partly_typed_before_or_during_the_read(cx: &mut TestAppContext) {
+    let tail = "a".repeat(36);
+    let key = format!("ghp_{tail}");
+    for how in ["prefix", "delayed", "explicit", "cancel"] {
+        let (view, win) = composer(cx, 0);
+        paste(win, "\nTOKEN=");
+        if how == "delayed" {
+            win.update(|_, cx| {
+                view.update(cx, |v, cx| {
+                    let (owner, _) = v.model.update(cx, |m, _| m.agent.attachment_intake_context());
+                    let delay = cx.background_executor().timer(std::time::Duration::from_secs(1));
+                    let read = cx.background_executor().spawn(async move {
+                        delay.await;
+                        Ok(b"ghp_".to_vec())
+                    });
+                    v.receive_pasted_text(owner, read, cx);
+                });
+            });
+            win.simulate_input(&tail);
+            win.executor().advance_clock(std::time::Duration::from_secs(2));
+            frame(win);
+        } else {
+            win.simulate_input("ghp_");
+            paste(win, &tail);
+        }
+        hidden(&view, win, &key);
+        assert!(view.read_with(win, |v, _| v.private_entry().is_some()));
+        win.simulate_input(" notes");
+        frame(win);
+        match how {
+            "explicit" => click_drawer_control(&view, win, "paste-as-text"),
+            "cancel" => win.simulate_keystrokes("escape"),
+            _ => click_drawer_control(&view, win, "keep-private"),
+        }
+        frame(win);
+        if how != "explicit" {
+            hidden(&view, win, &key);
+        }
+        view.read_with(win, |v, cx| {
+            let snap = v.model.read(cx).agent.render_snapshot();
+            assert!(v.private_entry().is_none());
+            match how {
+                "explicit" => assert_eq!(snap.draft, format!("Review \nTOKEN={key} notes")),
+                "cancel" => assert_eq!(snap.draft, "Review \nTOKEN=ghp_ notes"),
+                _ => {
+                    assert_eq!(snap.draft, "Review \nTOKEN=[private] notes", "{how}");
+                    assert_eq!(snap.staged_secrets[0].name, "TOKEN");
+                }
+            }
+        });
+    }
+}
+
+#[gpui::test]
+fn private_draft_a_paste_elsewhere_does_not_reoffer_a_key_already_pasted_as_text(cx: &mut TestAppContext) {
+    let (view, win) = composer(cx, 0);
+    let key = format!("ghp_{}", "a".repeat(36));
+    paste(win, &key);
+    click_drawer_control(&view, win, "paste-as-text");
+    paste(win, "\nMore notes");
+    view.read_with(win, |v, cx| {
+        assert!(v.private_entry().is_none());
+        assert_eq!(
+            v.model.read(cx).agent.current_draft(),
+            format!("Review {key}\nMore notes")
+        );
+    });
+}

@@ -299,8 +299,7 @@ impl QuoteCard {
     /// Starts writing the comment, with `text` already in it.
     pub(crate) fn begin(&self, text: String, model: &Entity<crate::model::Model>, cx: &mut App) {
         self.comment.update(cx, |input, cx| {
-            input.guard_comment(model);
-            input.begin_comment(text, cx);
+            input.begin_quote_comment(text, model, cx);
         });
     }
 

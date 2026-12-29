@@ -1386,13 +1386,19 @@ impl AgentSurface {
         &self,
         point: &PastePoint,
         text: &str,
-        mut private: impl Iterator<Item = &'a str>,
+        private: impl Iterator<Item = &'a str>,
         cx: &App,
     ) -> Result<(), &'static str> {
-        let Some(result) = self.input.read(cx).preview_paste(point, text) else {
+        let Some((result, inserted)) = self.input.read(cx).preview_paste(point, text) else {
             return Err("Couldn’t paste here. Try again.");
         };
         self.model.read(cx).agent.check_public_text(result.as_str())?;
+        let mut private = private.peekable();
+        if private.peek().is_some()
+            && agent::private_paste::PrivatePaste::across_boundary(result.as_str(), inserted).is_some()
+        {
+            return Err("Paste each key separately.");
+        }
         if private.any(|value| result.as_str().contains(value)) {
             return Err("Keep the secret value out of the message.");
         }
@@ -1442,7 +1448,11 @@ impl AgentSurface {
                 Cow::Owned(public)
             }
         };
-        if !text.is_empty() {
+        let edges = choice.offer.edges().filter(|_| action != PasteAs::Text);
+        if let Some((before, after)) = edges {
+            choice.point.include_edges(before, after);
+        }
+        if !text.is_empty() || edges.is_some() {
             let private = attached
                 .iter()
                 .flat_map(|values| values.values().map(SecretValue::as_str))
@@ -3867,11 +3877,24 @@ impl AgentSurface {
     fn apply_pasted_text(&mut self, point: PastePoint, result: Result<SecretValue, String>, cx: &mut Context<Self>) {
         let notice = match result {
             Ok(text) if !text.as_str().is_empty() => {
+                let preview = self.input.read(cx).preview_paste(&point, text.as_str());
+                if let Some((result, inserted)) = &preview
+                    && let Some(offer) =
+                        agent::private_paste::PrivatePaste::across_boundary(result.as_str(), inserted.clone())
+                {
+                    if inserted.len() != text.as_str().len() - text.as_str().matches("\r\n").count() {
+                        return self.input_failed("The whole key didn’t fit. Paste it separately.".into(), cx);
+                    }
+                    return self.offer_private_paste(point, offer, cx);
+                }
                 let text = match agent::private_paste::PrivatePaste::check(text) {
                     Ok(offer) => return self.offer_private_paste(point, offer, cx),
                     Err(text) => text,
                 };
-                if let Err(message) = self.check_pasted_text(&point, text.as_str(), std::iter::empty(), cx) {
+                let Some((result, _)) = preview else {
+                    return self.input_failed("Couldn’t paste here. Try again.".into(), cx);
+                };
+                if let Err(message) = self.model.read(cx).agent.check_public_text(result.as_str()) {
                     return self.input_failed(message.into(), cx);
                 }
                 if self

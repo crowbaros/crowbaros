@@ -6,6 +6,7 @@ use std::{collections::BTreeMap, fmt::Write as _, ops::Range};
 
 pub(crate) struct PrivatePaste {
     original: SecretValue,
+    clipboard: Range<usize>,
     keys: Vec<(Range<usize>, &'static str)>,
 }
 
@@ -15,23 +16,55 @@ impl PrivatePaste {
         if keys.is_empty() {
             Err(text)
         } else {
-            Ok(Self { original: text, keys })
+            Ok(Self {
+                clipboard: 0..text.as_str().len(),
+                original: text,
+                keys,
+            })
         }
     }
 
+    pub(crate) fn across_boundary(preview: &str, inserted: Range<usize>) -> Option<Self> {
+        if inserted.is_empty() {
+            return None;
+        }
+        let mut covered = inserted.clone();
+        for (key, _) in matches(preview) {
+            if key.start < inserted.end && inserted.start < key.end {
+                covered.start = covered.start.min(key.start);
+                covered.end = covered.end.max(key.end);
+            }
+        }
+        if covered == inserted {
+            return None;
+        }
+        let before = &preview[..covered.start];
+        if let Some(name) = assignment(before) {
+            covered.start = before.rfind(name)?;
+        }
+        let mut offer = Self::check(SecretValue::new(&preview[covered.clone()])).ok()?;
+        offer.clipboard = inserted.start - covered.start..inserted.end - covered.start;
+        Some(offer)
+    }
+
+    pub(crate) fn edges(&self) -> Option<(&str, &str)> {
+        let text = self.original.as_str();
+        (self.clipboard.len() != text.len()).then(|| (&text[..self.clipboard.start], &text[self.clipboard.end..]))
+    }
+
     pub(crate) fn original(&self) -> &str {
-        self.original.as_str()
+        &self.original.as_str()[self.clipboard.clone()]
     }
 
     pub(crate) fn single_value(&self) -> Option<&str> {
-        (self.keys.len() == 1).then(|| &self.original()[self.keys[0].0.clone()])
+        (self.keys.len() == 1).then(|| &self.original.as_str()[self.keys[0].0.clone()])
     }
 
     pub(crate) fn private(&self, taken: &[&str]) -> Result<(String, BTreeMap<String, SecretValue>), &'static str> {
         if self.keys.len() > MAX_SECRET_FIELDS {
             return Err("Paste up to eight keys at a time.");
         }
-        let text = self.original();
+        let text = self.original.as_str();
         let mut message = String::new();
         let mut values = BTreeMap::new();
         let mut start = 0;

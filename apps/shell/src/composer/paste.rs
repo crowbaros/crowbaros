@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+use crowbar_protocol::lever::SecretValue;
 use crowbar_ui::TextBuffer;
 use std::cell::RefCell;
 use std::ops::Range;
@@ -7,16 +8,20 @@ use std::rc::{Rc, Weak};
 pub(crate) struct PastePoint(Rc<RefCell<Position>>);
 
 impl PastePoint {
-    pub(super) fn preview(&self, state: &TextBuffer, words: &str) -> Option<crowbar_protocol::lever::SecretValue> {
-        let (range, _) = self
-            .0
-            .borrow()
-            .insertion(state.text(), state.selected_range(), state.marked_range())?;
+    pub(crate) fn include_edges(&self, before: &str, after: &str) {
+        self.0.borrow_mut().edges = Some((before.to_owned(), after.to_owned()));
+    }
+
+    pub(super) fn preview(&self, state: &TextBuffer, words: &str) -> Option<(SecretValue, Range<usize>)> {
+        let point = self.0.borrow();
+        let (range, _) = point.insertion(state.text(), state.selected_range(), state.marked_range())?;
+        let start = range.start;
         let mut result = TextBuffer::new_multiline("", state.max_len());
         result.set_text_selected(state.text(), range);
-        result
-            .paste_text(words)
-            .then(|| crowbar_protocol::lever::SecretValue::new(result.take_text()))
+        point.replace(&mut result, words).then(|| {
+            let inserted = start..result.cursor_offset();
+            (SecretValue::new(result.take_text()), inserted)
+        })
     }
 
     pub(super) fn exceeds_limit(&self, state: &TextBuffer, words: &str) -> bool {
@@ -42,6 +47,7 @@ impl Pastes {
             text: state.text().to_owned(),
             selection: state.selected_range(),
             marked: state.marked_range(),
+            edges: None,
         }));
         self.pending.push(Rc::downgrade(&point));
         PastePoint(point)
@@ -57,10 +63,14 @@ impl Pastes {
         let Some((range, typed)) = point.insertion(state.text(), state.selected_range(), state.marked_range()) else {
             return false;
         };
-        if typed > 0 {
+        if point.edges.is_some() {
+            state.unmark_text();
+            state.move_to(range.start);
+            state.select_to(range.end);
+        } else if typed > 0 {
             state.move_to(range.start);
         }
-        let inserted = state.paste_text(words);
+        let inserted = point.replace(state, words);
         let end = state.cursor_offset();
         if typed > 0 {
             state.move_to(end + typed);
@@ -79,10 +89,38 @@ struct Position {
     text: String,
     selection: Range<usize>,
     marked: Option<Range<usize>>,
+    edges: Option<(String, String)>,
 }
 
 impl Position {
+    fn replace(&self, state: &mut TextBuffer, words: &str) -> bool {
+        if self.edges.is_some() && words.is_empty() {
+            state.replace_text_in_range(None, "")
+        } else {
+            state.paste_text(words)
+        }
+    }
+
     fn insertion(
+        &self,
+        text: &str,
+        selection: Range<usize>,
+        marked: Option<Range<usize>>,
+    ) -> Option<(Range<usize>, usize)> {
+        let (range, typed) = self.original_insertion(text, selection, marked)?;
+        let Some((before, after)) = &self.edges else {
+            return Some((range, typed));
+        };
+        if !text[..range.start].ends_with(before) || !text[range.end..].starts_with(after) {
+            return None;
+        }
+        Some((
+            range.start - before.len()..range.end + after.len(),
+            typed.saturating_sub(after.len()),
+        ))
+    }
+
+    fn original_insertion(
         &self,
         text: &str,
         selection: Range<usize>,
@@ -119,6 +157,38 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
+    #[test]
+    fn a_paste_can_complete_every_missing_part_of_a_key_without_replacing_the_rest_of_the_line() {
+        use crate::agent::private_paste::PrivatePaste;
+        let key = format!("ghp_{}", "a".repeat(36));
+        for start in 0..key.len() {
+            for end in start + 1..=key.len() {
+                let left = format!("Café\nTOKEN={}", &key[..start]);
+                let right = format!("{}\nKeep", &key[end..]);
+                let mut field = TextBuffer::new_multiline("", 512);
+                field.set_text_selected(format!("{left}?{right}"), left.len()..left.len() + 1);
+                let mut pastes = Pastes::default();
+                let point = pastes.begin(&field);
+                let clipboard = &key[start..end];
+                let (preview, inserted) = point.preview(&field, clipboard).unwrap();
+                let edge = PrivatePaste::across_boundary(preview.as_str(), inserted);
+                if clipboard == key {
+                    assert!(edge.is_none());
+                    continue;
+                }
+                let offer = edge.unwrap();
+                assert!(offer.original() == clipboard && offer.single_value() == Some(key.as_str()));
+                let (before, after) = offer.edges().unwrap();
+                point.include_edges(before, after);
+                let (public, values) = offer.private(&[]).unwrap();
+                assert!(values["TOKEN"].as_str() == key);
+                assert!(pastes.insert(point, &mut field, &public));
+                assert_eq!(field.text(), "Café\nTOKEN=[private]\nKeep");
+                assert_eq!(field.cursor_offset(), "Café\nTOKEN=[private]".len());
+            }
+        }
+    }
+
     proptest! {
         #[test]
         fn three_overlapping_pastes_match_typing_in_every_completion_order(
@@ -141,7 +211,7 @@ mod tests {
                 });
                 for index in order {
                     let point = points[index].take().unwrap();
-                    let public = point.preview(&field, &words[index]).unwrap();
+                    let (public, _) = point.preview(&field, &words[index]).unwrap();
                     prop_assert!(pastes.insert(point, &mut field, &words[index]));
                     prop_assert_eq!(field.text(), public.as_str());
                 }
@@ -201,7 +271,7 @@ mod tests {
             assert!(field.paste_text(" here"));
             let preview = paste.preview(&field, "éé");
             assert_eq!(
-                preview.as_ref().map(crowbar_protocol::lever::SecretValue::as_str),
+                preview.as_ref().map(|(text, _)| text.as_str()),
                 changed.then_some(expected)
             );
             assert_eq!(pastes.insert(paste, &mut field, "éé"), changed);

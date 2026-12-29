@@ -15,15 +15,25 @@ impl AttachedSecrets {
         self.labels.get(key).map_or(&[], Vec::as_slice)
     }
 
-    pub(in crate::agent::controller) fn contains_value(&self, text: &str) -> bool {
-        self.values.values().any(|value| text.contains(value.as_str()))
+    fn values_for(&self, key: &str) -> impl Iterator<Item = &str> {
+        self.labels(key)
+            .iter()
+            .filter_map(|label| self.values.get(&label.id))
+            .map(SecretValue::as_str)
     }
 
-    pub(in crate::agent::controller) fn undo_private_edit(&self, previous: &str, edit: &str) -> Option<String> {
+    pub(in crate::agent::controller) fn contains_value(&self, key: &str, text: &str) -> bool {
+        self.values_for(key).any(|value| text.contains(value))
+    }
+
+    pub(in crate::agent::controller) fn undo_private_edit(
+        &self,
+        key: &str,
+        previous: &str,
+        edit: &str,
+    ) -> Option<String> {
         let value = self
-            .values
-            .values()
-            .map(SecretValue::as_str)
+            .values_for(key)
             .filter(|value| edit.contains(value))
             .max_by_key(|value| value.len())?;
         let (before, after) = edit.split_once(value)?;
@@ -33,7 +43,7 @@ impl AttachedSecrets {
             .is_some_and(|prefix| value.starts_with(prefix))
         {
             let restored = [before, after].concat();
-            if !self.contains_value(&restored) {
+            if !self.contains_value(key, &restored) {
                 return Some(restored);
             }
         }
@@ -73,7 +83,7 @@ impl AttachedSecrets {
             if text.contains(value.as_str())
                 || values.keys().any(|label| label.contains(value.as_str()))
                 || existing.iter().any(|s| s.name.contains(value.as_str()))
-                || self.contains_value(name)
+                || self.values.values().any(|staged| name.contains(staged.as_str()))
             {
                 return Err("Keep the value out of public names and the message.");
             }
@@ -190,8 +200,9 @@ mod tests {
             let public = format!("{before}{after}");
             for (i, _) in value.char_indices() {
                 let previous = format!("{before}{}{after}", &value[..i]);
-                prop_assert!(state.undo_private_edit(&public, &previous).is_none());
-                let restored = state.undo_private_edit(&previous, &edit);
+                prop_assert!(state.undo_private_edit("draft:1", &public, &previous).is_none());
+                prop_assert!(state.undo_private_edit("draft:2", &previous, &edit).is_none());
+                let restored = state.undo_private_edit("draft:1", &previous, &edit);
                 prop_assert_eq!(restored.as_ref(), Some(&public));
             }
         }

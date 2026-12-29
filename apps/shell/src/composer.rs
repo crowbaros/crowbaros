@@ -304,15 +304,22 @@ impl Composer {
         );
     }
 
-    pub(crate) fn guard_comment(&mut self, model: &Entity<crate::model::Model>) {
+    pub(crate) fn begin_quote_comment(
+        &mut self,
+        text: String,
+        model: &Entity<crate::model::Model>,
+        cx: &mut Context<Self>,
+    ) {
+        self.begin_comment(text, cx);
         self.comment_guard = Some(CommentGuard {
             model: model.downgrade(),
-            public: String::new(),
+            public: self.state.text().to_owned(),
             notice: None,
         });
     }
 
     pub(crate) fn begin_comment(&mut self, text: String, cx: &mut Context<Self>) {
+        self.comment_guard = None;
         self.comment_session = Rc::default();
         self.writing = Writing::default();
         self.state.set_text(text);
@@ -413,7 +420,11 @@ impl Composer {
         self.pastes.begin(&self.state)
     }
 
-    pub(crate) fn preview_paste(&self, point: &PastePoint, text: &str) -> Option<crowbar_protocol::lever::SecretValue> {
+    pub(crate) fn preview_paste(
+        &self,
+        point: &PastePoint,
+        text: &str,
+    ) -> Option<(crowbar_protocol::lever::SecretValue, Range<usize>)> {
         point.preview(&self.state, text)
     }
 
@@ -423,7 +434,7 @@ impl Composer {
 
     pub(crate) fn paste_at(&mut self, point: PastePoint, text: &str, cx: &mut Context<Self>) -> bool {
         if let Some(guard) = &mut self.comment_guard {
-            let Some(result) = point.preview(&self.state, text) else {
+            let Some((result, _)) = point.preview(&self.state, text) else {
                 return false;
             };
             if crate::agent::private_paste::contains_key(text)

@@ -241,7 +241,7 @@ impl Composer {
         self.attached_documents.get(&key).cloned().unwrap_or_default()
     }
 
-    pub(super) fn quoted_text(&self, key: &str) -> impl Iterator<Item = &str> {
+    pub(super) fn attachment_text(&self, key: &str) -> impl Iterator<Item = &str> {
         let removed = self
             .removed_quotes
             .as_ref()
@@ -253,7 +253,21 @@ impl Composer {
             .into_iter()
             .flatten()
             .chain(removed)
-            .flat_map(|quote| quote_text(&quote.preview, &quote.markdown, &quote.comment, quote.source.as_ref()))
+            .flat_map(quote_text)
+            .chain(self.attached_images.get(key).into_iter().flatten().flat_map(image_text))
+            .chain(
+                self.attached_documents
+                    .get(key)
+                    .into_iter()
+                    .flatten()
+                    .flat_map(document_text),
+            )
+            .chain(
+                self.unsent_threads
+                    .iter()
+                    .find(|draft| draft.id == key)
+                    .and_then(|draft| draft.fallback_title.as_deref()),
+            )
     }
 
     pub(super) fn stage_secrets(
@@ -501,7 +515,13 @@ impl Composer {
         let mut skipped_doc_cap = SkippedAtLimit::default();
         let mut skipped_dup = 0usize;
 
+        let private = |text: &str| self.secrets.contains_value(&key, text);
+        let mut withheld = false;
         for mut img in images {
+            if image_text(&img).any(private) {
+                withheld = true;
+                continue;
+            }
             if let Some(src) = img.source_path.as_deref()
                 && staged_images.iter().any(|e| e.source_path.as_deref() == Some(src))
             {
@@ -518,6 +538,10 @@ impl Composer {
                 })
             {
                 let renamed = next_auto_clipboard_image_label(&live_image_labels);
+                if private(&renamed) {
+                    withheld = true;
+                    continue;
+                }
                 img.label = Some(renamed);
             }
             if let Some(label) = img.label.clone() {
@@ -530,6 +554,10 @@ impl Composer {
         }
 
         for mut doc in documents {
+            if document_text(&doc).into_iter().any(private) {
+                withheld = true;
+                continue;
+            }
             if staged_docs.iter().any(|e| e.canonical_path == doc.canonical_path) {
                 skipped_dup += 1;
                 continue;
@@ -562,6 +590,9 @@ impl Composer {
             };
         }
 
+        if withheld || notice.as_deref().is_some_and(private) {
+            notice = Some("Skipped a file. Keep the secret out of file names and paths.".into());
+        }
         let fallback_title = staged_images
             .first()
             .and_then(|img| img.label.clone())
@@ -663,7 +694,11 @@ impl Composer {
         QuoteTarget::Draft(id)
     }
 
-    pub(super) fn add_quote_to_target(&mut self, state: &AgentState, input: NewStagedQuote) -> (u64, String) {
+    pub(super) fn add_quote_to_target(
+        &mut self,
+        state: &AgentState,
+        input: NewStagedQuote,
+    ) -> Result<String, &'static str> {
         let NewStagedQuote {
             target,
             preview,
@@ -712,8 +747,7 @@ impl Composer {
                 thread.unwrap_or_else(|| self.conversation_draft(&project).id)
             }
         };
-        let fallback_title = quote_fallback_title(&comment, source.as_ref(), &preview, !images.is_empty());
-        self.quotes.entry(key.clone()).or_default().push(StagedQuote {
+        let quote = StagedQuote {
             conversation,
             id,
             preview,
@@ -723,14 +757,24 @@ impl Composer {
             comment,
             source,
             images,
-        });
+        };
+        if quote_text(&quote).any(|text| self.secrets.contains_value(&key, text)) {
+            return Err("Keep the secret out of quotes, comments and file names.");
+        }
+        let fallback_title = quote_fallback_title(
+            &quote.comment,
+            quote.source.as_ref(),
+            &quote.preview,
+            !quote.images.is_empty(),
+        );
+        self.quotes.entry(key.clone()).or_default().push(quote);
         if key.starts_with(UNSENT_DRAFT_PREFIX) {
             self.ensure_unsent_row(state, &key, fallback_title);
         }
         if set_sticky {
             self.sticky_quote_target = Some(key.clone());
         }
-        (id, key)
+        Ok(key)
     }
 }
 
@@ -1264,16 +1308,24 @@ pub(super) fn has_meaningful_draft_text(text: &str) -> bool {
     }
 }
 
-pub(super) fn quote_text<'a>(
-    preview: &'a str,
-    markdown: &'a str,
-    comment: &'a str,
-    source: Option<&'a QuoteSource>,
-) -> impl Iterator<Item = &'a str> {
-    [preview, markdown, comment]
+fn image_text(image: &StagedImage) -> impl Iterator<Item = &str> {
+    [image.label.as_deref(), image.source_path.as_deref()]
         .into_iter()
-        .chain(source.into_iter().flat_map(|source| {
+        .flatten()
+}
+
+fn document_text(document: &StagedDocument) -> [&str; 3] {
+    [&document.name, &document.path, &document.canonical_path]
+}
+
+fn quote_text(quote: &StagedQuote) -> impl Iterator<Item = &str> {
+    [quote.preview.as_str(), quote.markdown.as_str(), quote.comment.as_str()]
+        .into_iter()
+        .chain(quote.images.iter().flat_map(image_text))
+        .chain(quote.code_language.as_deref())
+        .chain(quote.source.iter().flat_map(|source| {
             [
+                source.app_id.as_deref(),
                 source.title.as_deref(),
                 source.url.as_deref(),
                 source.file_path.as_deref(),

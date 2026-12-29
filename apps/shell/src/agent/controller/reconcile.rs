@@ -4,14 +4,16 @@ use crate::agent::slash::MenuKind;
 
 impl AgentController {
     pub(crate) fn check_public_text(&self, text: &str) -> Result<(), &'static str> {
-        if self.composer.secrets.contains_value(text) {
+        if self.composer.secrets.contains_value(&self.current_draft_key(), text) {
             return Err("Keep the secret value out of the message.");
         }
         Ok(())
     }
 
     pub(crate) fn undo_private_edit(&self, previous: &str, edit: &str) -> Option<String> {
-        self.composer.secrets.undo_private_edit(previous, edit)
+        self.composer
+            .secrets
+            .undo_private_edit(&self.current_draft_key(), previous, edit)
     }
 
     pub(super) fn filter_draft_text(&mut self, text: &mut String, effects: &mut Vec<AgentEffect>) -> bool {
@@ -27,7 +29,15 @@ impl AgentController {
 
     pub(super) fn set_composer_text(&mut self, text: impl Into<String>, effects: &mut Vec<AgentEffect>) {
         let mut text = text.into();
-        self.filter_draft_text(&mut text, effects);
+        if let Err(message) = self.check_public_text(&text) {
+            self.composer.notices.text = Some(message.into());
+            text = self
+                .composer
+                .drafts
+                .get(&self.current_draft_key())
+                .cloned()
+                .unwrap_or_default();
+        }
         self.composer.current_draft.clone_from(&text);
         self.slash_menu.forget_dismissal_unless_for(&text);
         self.composer.sync_current_text(&self.state, &text);

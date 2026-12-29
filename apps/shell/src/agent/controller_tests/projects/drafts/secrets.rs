@@ -388,3 +388,166 @@ fn private_draft_refuses_a_value_already_public_in_a_quote() {
         );
     }
 }
+
+fn attach_example_word(ctrl: &mut AgentController) {
+    ctrl.handle_intent(AgentIntent::StageSecrets(
+        [("Service".into(), SecretValue::new("staging"))].into(),
+    ));
+    let labels = ctrl.staged_secrets();
+    assert_eq!(labels.len(), 1);
+    assert!(!labels[0].missing);
+}
+
+#[test]
+fn private_draft_switch_preserves_each_threads_own_followup_in_the_archive() {
+    let open = |ctrl: &mut AgentController, id: &str| {
+        no_replay(&act(ctrl, ThreadAction::Open(id.into())));
+        let AgentEvent::Resumed(mut row) = resumed() else {
+            unreachable!()
+        };
+        row.thread = id.into();
+        no_replay(&ctrl.handle_event(AgentEvent::Resumed(row)));
+    };
+    let original = "Compare staging with production";
+    for previous in ["", "Use the attached password"] {
+        let mut ctrl = restored();
+        open(&mut ctrl, "t-2");
+        ctrl.handle_intent(AgentIntent::DraftChanged(original.into()));
+        open(&mut ctrl, "t-1");
+        ctrl.handle_intent(AgentIntent::DraftChanged(previous.into()));
+        attach_example_word(&mut ctrl);
+        open(&mut ctrl, "t-2");
+        assert_eq!(ctrl.current_draft(), original);
+        assert_eq!(ctrl.draft_for("t-2"), Some(original));
+        assert!(ctrl.staged_secrets().is_empty());
+        let saved = add(&mut ctrl);
+        assert_eq!(saved.followups["t-2"], original);
+        assert_eq!(saved.followups["t-1"], previous);
+        open(&mut ctrl, "t-1");
+        assert_eq!(ctrl.current_draft(), previous);
+        assert_eq!(ctrl.staged_secrets()[0].name, "Service");
+        assert!(!ctrl.staged_secrets()[0].missing);
+    }
+}
+
+#[test]
+fn private_draft_switch_to_an_unsent_message_preserves_the_words_and_owner() {
+    let mut ctrl = new_draft();
+    let original = "Check the staging site";
+    ctrl.handle_intent(AgentIntent::DraftChanged(original.into()));
+    let other = active(&ctrl);
+    act(&mut ctrl, ThreadAction::New);
+    ctrl.handle_intent(AgentIntent::DraftChanged("My separate draft".into()));
+    attach_example_word(&mut ctrl);
+    let owner = active(&ctrl);
+    let opened = act(&mut ctrl, ThreadAction::OpenDraft(other.clone()));
+    no_replay(&opened);
+    assert_eq!(active(&ctrl), other);
+    assert_eq!(ctrl.current_draft(), original);
+    assert!(ctrl.staged_secrets().is_empty());
+    let saved = archive(&opened);
+    assert!(
+        saved
+            .drafts
+            .iter()
+            .any(|draft| draft.id == other && draft.text == original)
+    );
+    assert!(
+        saved
+            .drafts
+            .iter()
+            .any(|draft| draft.id == owner && draft.text == "My separate draft")
+    );
+    assert!(saved.secrets.contains_key(&owner));
+    assert!(!saved.secrets.contains_key(&other));
+}
+
+#[test]
+fn private_draft_launcher_uses_only_the_chosen_prompt_even_when_one_word_matches() {
+    for send in [false, true] {
+        let mut ctrl = new_draft();
+        ctrl.handle_intent(AgentIntent::DraftChanged("Keep these notes here".into()));
+        attach_example_word(&mut ctrl);
+        let owner = active(&ctrl);
+        let prompt = "Explain staging";
+        let effects = act(
+            &mut ctrl,
+            ThreadAction::LauncherPrompt {
+                text: prompt.into(),
+                send,
+            },
+        );
+        assert_ne!(active(&ctrl), owner);
+        assert_eq!(ctrl.current_draft(), prompt);
+        assert!(ctrl.staged_secrets().is_empty());
+        assert_eq!(ctrl.draft_for(&owner), Some("Keep these notes here"));
+        let saved = archive(&effects);
+        let next = ctrl.handle_event(saved_event(&saved, true));
+        if send {
+            assert!(has_command(&next, |cmd| matches!(cmd,
+                AgentCommand::Send { text, secrets, .. } if text == prompt && secrets.is_empty()
+            )));
+        } else {
+            no_replay(&next);
+        }
+    }
+}
+
+fn conflicting_metadata(owner: String, field: &str) -> AgentIntent {
+    if field == "quote" {
+        let mut intent = quote(owner, "See figure");
+        let AgentIntent::AddQuote(input) = &mut intent else {
+            unreachable!()
+        };
+        input.images[0].label = Some(format!("{SAMPLE}.png"));
+        return intent;
+    }
+    let mut intent = attachment(owner, "notes.txt");
+    let AgentIntent::StageAttachments { images, documents, .. } = &mut intent else {
+        unreachable!()
+    };
+    match field {
+        "image" => images[0].label = Some(format!("{SAMPLE}.png")),
+        "source" => images[0].source_path = Some(format!("/work/{SAMPLE}/figure.png")),
+        "document" => documents[0].name = format!("{SAMPLE}.txt"),
+        "path" => documents[0].path = format!("/work/{SAMPLE}/notes.txt"),
+        "canonical" => documents[0].canonical_path = format!("/work/{SAMPLE}/notes.txt"),
+        _ => unreachable!(),
+    }
+    intent
+}
+
+const METADATA_FIELDS: [&str; 6] = ["document", "image", "path", "canonical", "source", "quote"];
+
+#[test]
+fn private_draft_checks_file_names_and_paths_before_staging_a_secret() {
+    for field in METADATA_FIELDS {
+        let mut ctrl = new_draft();
+        ctrl.handle_intent(AgentIntent::DraftChanged("Review".into()));
+        ctrl.handle_intent(conflicting_metadata(active(&ctrl), field));
+        assert!(format!("{:?}", ctrl.render_snapshot()).contains(SAMPLE), "{field}");
+        let effects = ctrl.handle_intent(AgentIntent::StageSecrets(
+            [(NAME.into(), SecretValue::new(SAMPLE))].into(),
+        ));
+        no_replay(&effects);
+        assert!(ctrl.staged_secrets().is_empty(), "{field}");
+        assert!(ctrl.state().error().is_some_and(|message| message.contains("secret")));
+    }
+}
+
+#[test]
+fn private_draft_rejects_file_metadata_that_repeats_an_attached_value_before_saving() {
+    for field in METADATA_FIELDS {
+        let mut ctrl = new_draft();
+        add(&mut ctrl);
+        let effects = ctrl.handle_intent(conflicting_metadata(active(&ctrl), field));
+        no_replay(&effects);
+        assert!(
+            !format!("{ctrl:?} {effects:?} {:?}", ctrl.render_snapshot()).contains(SAMPLE),
+            "{field}"
+        );
+        assert_eq!(ctrl.staged_secrets().len(), 1);
+        let saved = archive(&ctrl.handle_intent(AgentIntent::DraftChanged("Review".into())));
+        assert!(!serde_json::to_string(&saved).unwrap().contains(SAMPLE), "{field}");
+    }
+}

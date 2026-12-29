@@ -385,10 +385,10 @@ impl AgentController {
         self.composer.secrets.check(&key, self.current_draft(), values)?;
         if self
             .composer
-            .quoted_text(&key)
+            .attachment_text(&key)
             .any(|text| values.values().any(|value| text.contains(value.as_str())))
         {
-            return Err("Keep the secret value out of quotes and comments.");
+            return Err("Keep the secret out of quotes, comments, file names and paths.");
         }
         Ok(())
     }
@@ -2274,7 +2274,7 @@ impl AgentController {
             | AgentIntent::RemoveQuote {
                 comment: Some(ref comment),
                 ..
-            } if self.composer.secrets.contains_value(comment) => {
+            } if self.check_public_text(comment).is_err() => {
                 self.refuse("Keep the secret value out of the comment.".into(), &mut effects);
             }
             AgentIntent::UpdateQuote { id, comment } => {
@@ -2508,12 +2508,6 @@ impl AgentController {
             source,
             images,
         } = input;
-        if super::composer::quote_text(&preview, &markdown, &comment, source.as_ref())
-            .any(|text| self.composer.secrets.contains_value(text))
-        {
-            self.refuse("Keep the secret value out of quotes and comments.".into(), effects);
-            return false;
-        }
         let (target, chosen) = match at {
             super::types::QuoteAt::Current => (self.composer.quote_target_in_view(&self.state), false),
             super::types::QuoteAt::Chosen(mut target) => {
@@ -2539,7 +2533,7 @@ impl AgentController {
             return false;
         }
         let target = target.unwrap_or_else(|| self.composer.new_draft_in_view());
-        let (_, key) = self.composer.add_quote_to_target(
+        let key = match self.composer.add_quote_to_target(
             &self.state,
             super::types::NewStagedQuote {
                 target,
@@ -2552,7 +2546,13 @@ impl AgentController {
                 images,
                 set_sticky: chosen,
             },
-        );
+        ) {
+            Ok(key) => key,
+            Err(message) => {
+                self.refuse(message.into(), effects);
+                return false;
+            }
+        };
         if !chosen {
             self.state.clear_error();
         }

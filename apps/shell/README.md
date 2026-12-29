@@ -1014,13 +1014,16 @@ exercise the choices and verify which prompts reach the harness.
   shows the name. Tab to its remove button to discard the value.
   Names, including names in messages and thread titles, are public.
   Keep credentials out of names, commands and message text. The drawer
-  refuses an edit or paste that repeats a staged value in the message
-  or a quote comment. If a paste mixes a staged value with other lines,
-  the whole paste stays out of the draft.
+  refuses an edit or paste that repeats a staged value in the same
+  draft or a quote comment. Keep the value out of image labels, file
+  names and paths too. If a paste mixes a staged value with other lines,
+  the whole paste stays out of the draft. Words already in other drafts
+  stay in place when you switch threads.
 - The drawer keeps unsent values in memory. Restarting the shell leaves
   an **Add again** chip for each missing value. Add it again or remove it
   before sending. Discarding the draft clears the values, even if you
-  undo the discard. Stop, archive and delete clear them too.
+  undo the discard. Stop, archive and delete clear them too. Stopping a
+  parent also clears the values in each working Side it stops.
 - On send, even in a new thread or a queued or steered message, Lever
   gives the Agent the name and a temporary file path. The thread needs
   access that allows edits. Apps on your account can read the file.
@@ -1033,6 +1036,7 @@ exercise the choices and verify which prompts reach the harness.
   personal access tokens (`ghp_` and `github_pat_`), Google API keys
   (`AIza`), OpenAI project keys (`sk-proj-`), Anthropic API keys
   (`sk-ant-api03-`) and Stripe keys (`sk_live_` and `sk_test_`).
+  The check includes keys that the paste completes at the cursor.
   It sends nothing to check the text. This short list **cannot find
   every key**. Use **Add a secret** when you know you have one.
 - The drawer holds a match outside the draft while you keep typing.
