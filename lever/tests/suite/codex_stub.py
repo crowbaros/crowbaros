@@ -933,7 +933,7 @@ for line in sys.stdin:
                 brief = json.loads(text.split("\n", 2)[1])["brief"]
         if text == "restart the harness":
             sys.exit()
-        if text == "delayed":
+        if text == "delayed" or (text == "refused by the Model" and (home / "hold-error").exists()):
             (home / "turn-started").touch()
             while not (home / "release").exists():
                 time.sleep(.01)
