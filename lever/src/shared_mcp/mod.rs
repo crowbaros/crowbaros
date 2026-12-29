@@ -18,7 +18,7 @@ use std::io::{BufRead, Read, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-pub(crate) use secrets::{Change, key_status};
+pub(crate) use secrets::{Change, key_status, keyring_entry};
 pub(crate) use validation::validate_servers;
 
 pub(crate) const ENV_SETUP: &str = "CROWBAR_MCP_SERVER";

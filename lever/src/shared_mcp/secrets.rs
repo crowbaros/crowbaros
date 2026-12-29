@@ -7,9 +7,13 @@ use crowbar_protocol::lever::{McpChange, McpKeyStatus, McpSetup, SecretValue, Sh
 use sha2::{Digest, Sha256};
 
 const ENTRY: &str = "variables";
-const LOCKED: &str = "Keyring locked or unavailable. Unlock the desktop and try again.";
+pub(super) const LOCKED: &str = "Keyring locked or unavailable. Unlock the desktop and try again.";
 const MISSING: &str = "The saved values are missing. Edit this server and enter its variables again.";
 const CHANGED: &str = "This MCP server changed. Refresh the list before editing it again.";
+
+pub(crate) fn keyring_entry(server: &SharedMcpServer) -> Option<String> {
+    (!server.setup.variables.is_empty()).then(|| key(server))
+}
 
 fn key(server: &SharedMcpServer) -> String {
     let mut hash = Sha256::new();

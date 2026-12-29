@@ -85,6 +85,7 @@ pub(super) struct InstanceCoordinator {
     continuation_keys: HashMap<String, String>,
     access: Option<access::Pending>,
     mcp: Option<mcp::Pending>,
+    mcp_cleanup: mcp::Cleanup,
     mcp_preview: Option<crate::shared_mcp::import::Lease>,
     provider_keys: ProviderKeys,
     last_capabilities: Option<CapabilityStatus>,
@@ -216,6 +217,7 @@ impl InstanceCoordinator {
             continuation_keys,
             access: None,
             mcp: None,
+            mcp_cleanup: mcp::Cleanup::default(),
             mcp_preview: None,
             provider_keys,
             last_capabilities: None,
@@ -528,6 +530,7 @@ impl Service {
             sig.drain();
         }
         self.instances.refresh_provider_keys();
+        self.instances.retry_mcp_cleanup();
         let mut effects = self.refresh_keyring_instances(log);
         effects.broadcasts.extend(self.capability_broadcast_if_changed());
         effects
@@ -539,6 +542,9 @@ impl Service {
         let desktop_unlocked = self.instances.last_desktop_locked && !desktop_locked;
         if self.instances.last_desktop_locked != desktop_locked {
             self.instances.refresh_provider_keys();
+        }
+        if desktop_unlocked {
+            self.instances.retry_mcp_cleanup();
         }
         self.instances.last_desktop_locked = desktop_locked;
         desktop_unlocked
@@ -872,6 +878,9 @@ impl Service {
         let mut replies: Vec<PeerReply> = Vec::new();
 
         if clean_removed_secrets {
+            if prev.mcp_servers != next.mcp_servers {
+                self.instances.retire_mcp_keys(&prev.mcp_servers);
+            }
             for old in prev.providers.iter().filter(|old| old.needs_secret()) {
                 let kept = next.provider(&old.id).is_some_and(|new| {
                     new.api_key_secret == old.api_key_secret

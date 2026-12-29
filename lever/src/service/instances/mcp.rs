@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 
+mod cleanup;
+pub(super) use cleanup::Cleanup;
+
 use super::super::wire::{Effects, PeerReply, ReplyFrame, RequestOutcome, error_outcome, error_reply};
 use super::{InstanceCoordinator, start_worker};
 use crate::keyring::Keyring;
@@ -175,6 +178,7 @@ impl InstanceCoordinator {
     }
 
     pub(super) fn collect_mcp(&mut self) -> Effects {
+        self.collect_mcp_cleanup();
         let mut effects = Effects::default();
         let Some(mut pending) = self.mcp.take() else {
             return effects;
