@@ -5,6 +5,8 @@ import sys
 
 assert not any(key.startswith("CROWBAR_MCP_") for key in os.environ)
 marker = Path(sys.argv[1])
+with marker.with_suffix(".starts").open("a") as output:
+    print("started", file=output)
 if marker.name == "keyring":
     assert os.environ.get("KEY") == "fixture-keyring-value"
     assert os.environ["KEY"] not in sys.argv
@@ -22,7 +24,7 @@ for line in sys.stdin:
         }
     elif message["method"] == "tools/list":
         marker.write_text("listed\n")
-        name = "original_book" if marker.name == "original" else "shared_book"
+        name = {"original": "original_book", "unused": "show_map", "eager": "read_clock"}.get(marker.name, "shared_book")
         reply["result"] = {"tools": [{"name": name, "description": "Read a book", "inputSchema": {"type": "object", "properties": {}}}]}
     elif message["method"] == "tools/call":
         assert marker.name in ("shared", "keyring")

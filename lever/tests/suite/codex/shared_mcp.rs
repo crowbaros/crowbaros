@@ -11,9 +11,13 @@ fn fixture() -> PathBuf {
 }
 
 fn configure(person: &mut UnixStream, marker: &Path) -> SharedMcpServer {
+    save_server(person, marker, "books", false)
+}
+
+fn save_server(person: &mut UnixStream, marker: &Path, name: &str, eager: bool) -> SharedMcpServer {
     let request = json!({
         "op":"change-mcp-servers","action":"save",
-        "setup":{"name":"books","target":{
+        "setup":{"name":name,"start_with_session":eager,"target":{
             "transport":"command","program":"/usr/bin/python3","args":[fixture(),marker]
         },"enabled":true}
     });
@@ -24,7 +28,7 @@ fn configure(person: &mut UnixStream, marker: &Path) -> SharedMcpServer {
         .as_array()
         .unwrap()
         .iter()
-        .find(|item| item["server"]["setup"]["name"] == "books")
+        .find(|item| item["server"]["setup"]["name"] == name)
         .unwrap();
     serde_json::from_value(item["server"].clone()).unwrap()
 }
@@ -46,10 +50,12 @@ fn shared_mcp_check_runs_the_configured_server_and_explains_a_missing_program() 
     let lever = start(&dir.0);
     let mut person = handshake(&lever.person);
     let server = configure(&mut person, &marker);
+    assert_eq!(starts(&marker), 1);
     let check = json!({"op":"check-mcp-server","server":server});
     let reply = call(&mut person, check.clone());
     assert_eq!(reply["tools"], 1, "{reply}");
     assert_eq!(fs::read_to_string(&marker).unwrap(), "listed\n");
+    assert_eq!(starts(&marker), 2);
     let mut setup = json!(server.setup);
     setup["target"] = json!({"transport":"command","program":dir.0.join("missing")});
     let edit = json!({"op":"change-mcp-servers","action":"save","expected":server,"setup":setup});
@@ -84,14 +90,31 @@ fn ready(dir: &Path, instance: Value, state: &str) -> (RunningLever, UnixStream,
     (lever, person, models)
 }
 
+fn starts(marker: &Path) -> usize {
+    fs::read_to_string(marker.with_extension("starts"))
+        .unwrap()
+        .lines()
+        .count()
+}
+
 fn discovery(dir: &Path, instance: Value, state: &str, model: Option<&str>) -> String {
     let (_lever, mut person, models) = ready(dir, instance, state);
     let model = model.map_or_else(|| real_claude::large_model(&models), str::to_owned);
     let marker = dir.join("shared");
     let server = configure(&mut person, &marker);
-    assert!(!marker.exists());
+    let unused = dir.join("unused");
+    let eager = dir.join("eager");
+    save_server(&mut person, &unused, "maps", false);
+    save_server(&mut person, &eager, "clock", true);
+    for saved in [&marker, &unused, &eager] {
+        assert_eq!(starts(saved), 1);
+    }
     let events = make_calls(&mut person, dir, &model);
-    wait_within(PATIENCE, "the harness to list the shared tools", || marker.exists());
+    wait_within(PATIENCE, "the opted-in server to start with the session", || {
+        starts(&eager) >= 2
+    });
+    assert_eq!(starts(&marker), 2);
+    assert_eq!(starts(&unused), 1);
     let answer = text_of(&events);
     assert!(answer.contains("shared_book"), "{answer}");
     assert!(answer.contains("The illustrated fixture"), "{answer}");
@@ -156,10 +179,14 @@ fn real_secret_service_keeps_values_out_of_a_codex_thread() {
     );
     let mut person = handshake(&lever.person);
     instance_ready(&mut person, &dir.0, "real", "signed-in");
-    let saved = configure(&mut person, &dir.0.join("keyring"));
+    let saved = configure(&mut person, &dir.0.join("shared"));
     let private = "fixture-keyring-value";
     let mut setup = saved.setup.clone();
     setup.variables.push("KEY".into());
+    let crowbar_protocol::lever::McpTarget::Command { args, .. } = &mut setup.target else {
+        unreachable!()
+    };
+    args[1] = dir.0.join("keyring").display().to_string();
     let edit =
         json!({"op":"change-mcp-servers","action":"save","expected":saved,"setup":setup,"values":{"KEY":private}});
     let reply = call(&mut person, edit);
@@ -292,6 +319,7 @@ fn real_antigravity_denies_the_registered_tool_even_in_full_access() {
     assert!(answer.contains("Permission denied"), "{answer}");
     assert!(answer.contains(&server.registered_name()), "{answer}");
     assert!(!dir.0.join("called").exists());
+    assert_eq!(starts(&dir.0.join("shared")), 1);
 }
 
 fn transport(case: &str) {
@@ -340,4 +368,19 @@ fn shared_mcp_transport_answers_server_questions_during_an_event_stream() {
 #[test]
 fn shared_mcp_transport_rejects_invalid_stdout_and_answers_the_waiting_client() {
     transport("invalid");
+}
+
+#[test]
+fn shared_mcp_lazy_command_starts_on_call_and_refreshes_its_tools() {
+    transport("lazy");
+}
+
+#[test]
+fn shared_mcp_lazy_start_honors_cancellation() {
+    transport("lazy-cancel");
+}
+
+#[test]
+fn shared_mcp_lazy_http_connects_when_a_tool_is_called() {
+    transport("lazy-http");
 }
