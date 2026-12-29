@@ -406,11 +406,11 @@ without publishing another choice.
 
 Foot reads `foot/theme.ini`. GTK 3 and GTK 4 import `colors.css` in their
 respective settings directories. GTK 4's palette sits in a
-`prefers-color-scheme` rule for the theme's own tone. An app that draws in the
-other tone, because it always does or cannot ask the portal, keeps GTK's own
-colors for that tone in place of a mix of both. The store creates a missing
-entry file without replacing one that appeared during the save. Existing entry
-files stay in the person's control. In GTK 3's `settings.ini`, CrowbarOS manages
+`prefers-color-scheme` rule for the theme's own tone. A libadwaita app that
+draws in the other tone, because it always does or cannot ask the portal, keeps
+its own colors for that tone in place of a mix of both. The store creates a
+missing entry file without replacing one that appeared during the save. Existing
+entry files stay in the person's control. In GTK 3's `settings.ini`, CrowbarOS manages
 only `gtk-application-prefer-dark-theme` under `[Settings]`. The writer
 syncs a temporary file, then rechecks the original contents and
 permissions immediately before replacement. An intervening edit stops

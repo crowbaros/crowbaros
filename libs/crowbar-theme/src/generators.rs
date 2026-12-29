@@ -117,7 +117,7 @@ pub fn render_gtk3_css(active: &ActiveTheme) -> String {
 }
 
 /// Render `<xdg_config>/gtk-4.0/colors.css`. The palette holds only while the app draws in the
-/// theme's own tone, so an app in the other tone keeps GTK's colors for it and never mixes the two.
+/// theme's own tone, so a libadwaita app in the other tone keeps its own colors and never mixes the two.
 pub fn render_gtk4_css(active: &ActiveTheme) -> String {
     let tone = if active.appearance.is_dark() { "dark" } else { "light" };
     format!(
