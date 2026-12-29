@@ -9255,6 +9255,10 @@ and access after you make it independent.
   in `waits` and ends with `end-wait`. Stop holds it. You can cancel it
   and choose the reset again. That choice leaves other waits on hold.
   A new message replaces the scheduled retry even when a goal holds it.
+  A retry keeps the chosen project goal and revision. A correction, a
+  closed goal or a declined request still holds the retry. The harness
+  can ask for approval as usual. The turn starts automatically, so the
+  Agent cannot ask to read another thread or suggest a project note.
   Lever checks the working folder's identity when you set the time and
   again at the reset, even outside a project. It also checks the original
   turn, harness, Model and access. If they still match, it takes the wait and

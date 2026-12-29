@@ -17,6 +17,8 @@ struct HeldAccess {
     pending_move: Option<crate::service::turns::PendingMoveCommit>,
     had_share: bool,
     from_person: bool,
+    #[serde(default)]
+    scheduled_retry: bool,
     model: Option<String>,
     effort: Option<String>,
     effort_required: Option<bool>,
@@ -49,6 +51,7 @@ impl WorkingTurn {
             pending_move: self.move_commit.clone().filter(|pending| !pending.committed),
             had_share: self.share_prompt.is_some() || !self.share_images.is_empty() || !self.share_audits.is_empty(),
             from_person: self.from_person,
+            scheduled_retry: self.scheduled_retry,
             model: self.desired_model.clone(),
             effort: self.desired_effort.clone(),
             effort_required: Some(self.effort_required),
@@ -130,6 +133,7 @@ impl Service {
             let mut active = WorkingTurn::harness(turn, meta.clone(), TurnDispatch::ChoosingAccess);
             active.message = message.message;
             active.from_person = held.from_person;
+            active.scheduled_retry = held.scheduled_retry;
             active.folder = held.folder;
             active.wait_spec = held.wait_spec;
             active.desired_model = held.model.or_else(|| meta.model.clone());

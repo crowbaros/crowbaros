@@ -157,6 +157,7 @@ pub(super) struct WorkingTurn {
     pub(super) turn: u64,
     pub(super) message: String,
     pub(super) from_person: bool,
+    pub(super) scheduled_retry: bool,
     pub(super) given_by_person: bool,
     /// Bounded prior thread history handed to a fresh session when the thread
     /// moved to a new project folder. Kept apart from `context_prompt` so it
@@ -250,6 +251,7 @@ impl WorkingTurn {
             wait_spec: None,
             delivery: None,
             from_person: false,
+            scheduled_retry: false,
             given_by_person: false,
             handoff_prompt: None,
             handoff_pending: false,
@@ -871,7 +873,7 @@ impl TurnTracker {
                 }
             }
         } else if !matches!(turn.dispatch, TurnDispatch::HarnessStarted { .. })
-            && self.stop_held_for_assignment(&thread_id)
+            && (self.stop_held_for_assignment(&thread_id) || turn.scheduled_retry && self.stop_held(&thread_id))
         {
             self.lift_held_stop(&thread_id);
         }
@@ -3740,6 +3742,7 @@ impl Service {
             turn,
             message,
             from_person,
+            chosen_goal,
             handoff_prompt,
             share_prompt,
             share_images,
@@ -3755,6 +3758,7 @@ impl Service {
                 active.turn,
                 active.message.clone(),
                 active.from_person,
+                scoped && (active.from_person || active.scheduled_retry),
                 active.handoff_prompt.clone(),
                 active.share_prompt.clone(),
                 active.share_images.clone(),
@@ -3830,7 +3834,7 @@ impl Service {
             }
         }
         let delegate_prompt = delegate.as_ref().and_then(delegation_target_prompt);
-        let continuation = if scoped && !from_person {
+        let continuation = if scoped && !chosen_goal {
             match self.recorded().goal_return_prompt(thread_id, turn, false) {
                 Ok(prompt) => prompt,
                 Err(reason) => return self.fail_turn(thread_id, turn, reason, log),
@@ -3838,7 +3842,7 @@ impl Service {
         } else {
             None
         };
-        let goal_prompt = (scoped && from_person && self.offers_main_tools(thread_id))
+        let goal_prompt = (chosen_goal && self.offers_main_tools(thread_id))
             .then(|| self.recorded().routing_source(thread_id, turn).ok()?.1)
             .flatten()
             .map(|target| format!(
@@ -3879,10 +3883,9 @@ impl Service {
         if !from_person && let Err(error) = self.check_goal_inputs(thread_id, turn) {
             return self.fail_turn(thread_id, turn, error, log);
         }
-        if scoped
-            && (from_person || continuation.is_some())
+        if (chosen_goal || continuation.is_some())
             && self.thread_harness(thread_id).is_some()
-            && let Err(error) = self.begin_goal_prompt(thread_id, turn, continuation.is_some())
+            && let Err(error) = self.begin_goal_prompt(thread_id, turn, !from_person)
         {
             return self.fail_turn(thread_id, turn, error, log);
         }

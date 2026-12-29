@@ -5263,6 +5263,7 @@ impl Service {
                 turn,
                 message: request.text.clone(),
                 from_person: origin.is_person_message(),
+                scheduled_retry: matches!(origin, SendOrigin::Wait(_)) && request.retry.is_some(),
                 given_by_person,
                 wait_spec: match origin {
                     SendOrigin::Wait(wait)
