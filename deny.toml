@@ -12,7 +12,7 @@ ignore = [
     { id = "RUSTSEC-2026-0545", reason = "zip 3.0.0 AES HMAC truncation; apps/files disables aes-crypto via default-features = false" },
     { id = "RUSTSEC-2026-0548", reason = "zip 3.0.0 ZipStreamReader header mismatch; apps/files never uses ZipStreamReader" },
     { id = "RUSTSEC-2026-0459", reason = "libsqlite3-sys 0.38.2 WAL page-size mismatch CVE-2026-119375; lever opens only its private user-owned SQLite store until rusqlite 0.41 upgrade" },
-    { id = "RUSTSEC-2026-0370", reason = "zvariant 5.15.1 is unmaintained and still used directly by the workspace, accesskit_atspi_common and zbus 5" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant 5.15.2 is unmaintained and still used directly by the workspace, accesskit_atspi_common and zbus 5" },
     { id = "RUSTSEC-2026-0543", reason = "chrono 0.4.45 unmaintained notice; pulled transitively by gpui-pre and gpui-component" },
 ]
 
@@ -119,8 +119,8 @@ skip = [
     { crate = "toml_datetime@0.6.11", reason = "pulled by toml 0.8 alongside toml 1" },
     { crate = "toml_edit@0.22.27", reason = "pulled by rust-i18n alongside proc-macro-crate 0.25" },
     { crate = "winnow@0.7.15", reason = "pulled by toml_edit 0.22 alongside toml 1/zbus" },
-    { crate = "zbus@5.19.1", reason = "pulled by the workspace and accesskit_unix while ashpd, oo7 and notify-rust use zbus 6" },
-    { crate = "zbus_macros@5.19.1", reason = "pulled by zbus 5 alongside zbus 6" },
+    { crate = "zbus@5.19.2", reason = "pulled by the workspace and accesskit_unix while ashpd, oo7 and notify-rust use zbus 6" },
+    { crate = "zbus_macros@5.19.2", reason = "pulled by zbus 5 alongside zbus 6" },
 ]
 
 [sources]
