@@ -9259,7 +9259,9 @@ and access after you make it independent.
   and choose the reset again. Earlier waits stay on hold. Reports
   that Stop canceled stay canceled. Once the new retry starts, the
   Agent can set waits and receive reports from new assignments.
-  A new message cancels the retry, even on hold.
+  A new message cancels the retry, even on hold. If another wait
+  or a job in the session starts a newer turn first, that turn also
+  cancels the retry.
   A retry keeps the chosen project goal and revision, including on
   requests to delegate. If you declined a request for that goal during
   the turn, Lever refuses to schedule the retry. The failure keeps

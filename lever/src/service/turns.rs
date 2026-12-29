@@ -4347,6 +4347,7 @@ impl Service {
             }
             return self.turn_for_update(thread_id);
         };
+        broadcasts.extend(self.end_scheduled_retries(thread_id, log));
         self.clear_idle_since(&HarnessKey::Thread(thread_id.to_string()));
         if let Some(slot) = self.turns.session_reset_mut(thread_id) {
             *slot = Some(turn);

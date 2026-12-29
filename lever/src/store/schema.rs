@@ -518,6 +518,12 @@ pub(super) fn recover_tasks(conn: &Connection, now: i64) -> Result<(), String> {
     let failed = |e| format!("could not recover tasks: {e}");
     let tx = conn.unchecked_transaction().map_err(failed)?;
     tx.execute(
+        "DELETE FROM waits WHERE retry_after_stop IS NOT NULL AND EXISTS (
+            SELECT 1 FROM turns WHERE thread_id=waits.thread_id AND turn_number>json_extract(waits.spec,'$.retry.retry.turn'))",
+        [],
+    )
+    .map_err(failed)?;
+    tx.execute(
         "UPDATE waits SET held='stop',held_at=?1,pending=NULL WHERE held IS NULL AND retry_after_stop IS NOT 1
             AND thread_id IN (SELECT id FROM threads WHERE waits_stopped=1)",
         [now],

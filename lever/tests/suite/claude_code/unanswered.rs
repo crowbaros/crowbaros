@@ -80,12 +80,20 @@ fn usage_limit_claude_keeps_a_recurring_job_in_the_session_that_reached_its_limi
         &[],
         &[],
     );
-    let (thread, turn) = send_to(&mut peer, None, Some("claude-code"), "Schedule a review", &dir.0);
+    let project = dir.0.join("book");
+    std::fs::create_dir(&project).unwrap();
+    let (thread, turn) = send_to(&mut peer, None, Some("claude-code"), "Schedule a review", &project);
     assert_eq!(turn_events(&mut peer, &thread, turn).last().unwrap()["event"], "done");
     let waits = json!({"op":"waits","thread":thread});
     let scheduled = call(&mut peer, waits.clone())["waits"].clone();
     assert_eq!(scheduled[0]["on"], "session", "{scheduled}");
-    let (_, turn) = send_to(&mut peer, Some(&thread), Some("claude-code"), "Find the index", &dir.0);
+    let (_, turn) = send_to(
+        &mut peer,
+        Some(&thread),
+        Some("claude-code"),
+        "Find the index",
+        &project,
+    );
     let events = turn_events(&mut peer, &thread, turn);
     let end = events.last().unwrap();
     assert_eq!(end["failure"]["cause"], "usage-limit", "{end}");
@@ -93,6 +101,14 @@ fn usage_limit_claude_keeps_a_recurring_job_in_the_session_that_reached_its_limi
     assert!(end["retry"].is_object(), "{end}");
     assert_eq!(call(&mut peer, waits.clone())["waits"], scheduled);
     let request = json!({"op":"send","thread":thread,"retry":{"turn":turn,"at":at}});
+    let original = dir.0.join("original");
+    std::fs::rename(&project, &original).unwrap();
+    std::fs::create_dir(&project).unwrap();
+    let refused = call(&mut peer, request.clone());
+    assert_eq!(refused["reply"], "error", "{refused}");
+    assert_eq!(call(&mut peer, waits.clone())["waits"], scheduled);
+    std::fs::remove_dir(&project).unwrap();
+    std::fs::rename(&original, &project).unwrap();
     let reply = call(&mut peer, request);
     assert_eq!(reply["reply"], "ok", "{reply}");
     let listed = call(&mut peer, waits);

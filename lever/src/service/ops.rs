@@ -1915,6 +1915,11 @@ impl Service {
                         Ok(meta) => meta,
                         Err(outcome) => return outcome,
                     };
+                    if let Some(job) = result.verified_job
+                        && self.session_wait(thread).is_some_and(|current| current.wait == job)
+                    {
+                        self.confirm_session_folder(thread, FolderFingerprint::checked(&folders));
+                    }
                     if let Some((_, instance, _)) = selected
                         && let Err((code, message)) = self.select_session_folder(
                             thread,
@@ -5094,6 +5099,9 @@ impl Service {
         } = prepared;
         let mut broadcasts = std::mem::take(&mut target.pre_turn_broadcasts);
         let thread_key = HarnessKey::Thread(target.thread_id.clone());
+        if !target.new_thread && !matches!(origin, SendOrigin::Client(client) if client.caller == SendCaller::Person) {
+            broadcasts.extend(self.end_scheduled_retries(&target.thread_id, log));
+        }
         if request.retry.is_some() && request.origin == Some(TurnOrigin::Wait) {
             broadcasts.extend(self.retried_wait(&target.thread_id, turn, &request.text, log));
         }

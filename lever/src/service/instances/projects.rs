@@ -769,6 +769,7 @@ pub(in super::super) struct ProjectResult {
     image_matches: Option<Vec<bool>>,
     pub(in super::super) destination: Option<Result<Vec<Folder>, ProjectError>>,
     pub(in super::super) checked_copy: Option<CheckedCopy>,
+    pub(in super::super) verified_job: Option<String>,
     limits: Option<FolderRules>,
     pub(in super::super) prepared: Option<Result<PreparedProject, ProjectError>>,
     pub(in super::super) scope: Option<VerifiedScope>,
@@ -1507,11 +1508,29 @@ impl Service {
         Some(arrived + crate::mcp::BRIDGE_LONG_CALL_TIMEOUT.saturating_sub(after))
     }
 
+    fn retry_job(&self, check: &ProjectCheck) -> Option<(String, PathBuf, PathBuf)> {
+        let ProjectCheck::Destination { request, cwd, .. } = check else {
+            return None;
+        };
+        let DirectoryRequest::Send(request) = request.as_ref() else {
+            return None;
+        };
+        request.retry.as_ref()?.at?;
+        let thread = request.thread.as_deref()?;
+        if self.session_catalog_folder(thread).is_some() {
+            return None;
+        }
+        let job = self.session_wait(thread)?;
+        let process = self.thread_harness(thread)?.session_process_cwd()?;
+        Some((job.wait.clone(), PathBuf::from(cwd), process))
+    }
+
     pub(in super::super) fn start_project_check(
         &mut self,
         peer: Option<u64>,
         mut check: ProjectCheck,
     ) -> RequestOutcome {
+        let retry_job = self.retry_job(&check);
         let process_cwd = match &check {
             ProjectCheck::LaunchPrompt { thread: child, .. }
             | ProjectCheck::Prompt { child, .. }
@@ -1859,6 +1878,15 @@ impl Service {
                         )
                     }),
                 };
+                let verified_job = retry_job.and_then(|(job, path, process)| {
+                    let folders = destination.as_ref()?.as_ref().ok()?;
+                    let running = resolve(Some(path), &[], false, Some(process))?.folder?;
+                    let matches = folders.first().map_or_else(
+                        || Path::new(&running.cwd) == home,
+                        |folder| folder.is(&running.cwd, &running.identity),
+                    );
+                    matches.then_some(job)
+                });
                 let scope = scope
                     .zip(launch_roots.as_ref())
                     .and_then(|((scope, processes), roots)| scope.resolve(processes, &home, roots));
@@ -1886,6 +1914,7 @@ impl Service {
                     image_matches,
                     destination,
                     checked_copy,
+                    verified_job,
                     limits,
                     prepared,
                     source,

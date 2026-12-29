@@ -1098,6 +1098,32 @@ pub(super) fn make_retry_due(db: &rusqlite::Connection) {
 }
 
 #[test]
+fn usage_limit_recovery_discards_a_retry_superseded_just_before_shutdown() {
+    let dir = TempDir::new();
+    let mut rig = Rig::new(&dir);
+    let thread = rig.thread.clone();
+    let at = unix_now() + 3600;
+    rig.fail(1, account_limit(Some(at)));
+    assert_eq!(rig.ask(PERSON, &at_reset(&thread, 1, at))["reply"], "ok");
+    drop(rig);
+    let store = crowbar_lever::store::Store::open(&dir.0.join("lever.db"), unix_now()).unwrap();
+    assert_eq!(
+        store
+            .begin_harness_turn(&thread, "Scheduled review", unix_now())
+            .unwrap(),
+        2
+    );
+    drop(store);
+    let mut rig = Rig::reopen(&dir, &thread);
+    rig.wake();
+    assert_eq!(
+        rig.ask(PERSON, &json!({"op":"waits","thread":thread}))["waits"],
+        json!([])
+    );
+    assert_eq!(rig.handle.spawns(), 0);
+}
+
+#[test]
 fn usage_limit_an_ordinary_wait_supersedes_the_reset_and_can_choose_its_own() {
     let dir = TempDir::new();
     let mut rig = Rig::new(&dir);
