@@ -1279,11 +1279,13 @@ fn learning_the_opencode_version_marks_an_early_turn_for_refresh_after_it_finish
 fn shared_mcp_keys_are_private_and_a_locked_keyring_does_not_prevent_starting_a_thread() {
     let dir = TempDir::new();
     let keys = MemoryKeyring::unlocked();
-    let mut settings = LeverSettings::default();
-    settings.instances = serde_json::from_value(json!([{
-        "id":"sample", "kind":"acp","name":"Sample","program":"fake-harness"
-    }]))
-    .unwrap();
+    let settings = LeverSettings {
+        instances: serde_json::from_value(json!([{
+            "id":"sample", "kind":"acp","name":"Sample","program":"fake-harness"
+        }]))
+        .unwrap(),
+        ..Default::default()
+    };
     let (mut service, mut log, factory, path, db, log_path) = make_service(&dir, Some(settings), Arc::clone(&keys));
     wait_for_probe(&mut service, &mut log);
     let sentinel = "private-example-variable-892873";
