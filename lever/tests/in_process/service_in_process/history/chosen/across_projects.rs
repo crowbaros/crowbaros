@@ -114,7 +114,9 @@ fn refusal_says_nothing_about_matches_and_prevents_repeated_questions() {
         let request = h.search_ask(json!({"search":"draft"}));
         let again = h.search_call(json!({"search":"other"}));
         let duplicate = h.svc.handle_request(4, false, true, &again, &mut h.log);
-        assert_eq!(duplicate.reply.unwrap()["ok"], false);
+        let busy = duplicate.reply.unwrap();
+        assert_eq!(busy["ok"], false);
+        assert_eq!(busy["text"], "A search is already waiting. Try again when it finishes.");
         assert!(duplicate.broadcasts.is_empty());
         let forged = json!({"op":"answer","thread":h.caller,"request":request,"answer":"once"});
         let out = h.svc.handle_thread_request(4, true, &h.caller, &forged, &mut h.log);
@@ -417,6 +419,40 @@ fn a_search_does_not_change_reads_that_already_belong_to_this_project() {
     assert_eq!(h.answer(&receipt["request"], "take-back", None).0["code"], "no-request");
     assert!(h.reads(&target));
     h.end();
+}
+
+#[test]
+fn matching_the_callers_folder_to_a_project_preserves_its_search_question_and_reads() {
+    for waiting in [false, true] {
+        let mut h = History::with_caller_in("Work");
+        h.db.execute(
+            "INSERT INTO projects (id, name) VALUES ('p-work','Work'),('p-book','Book')",
+            [],
+        )
+        .unwrap();
+        h.set(&h.target, "project_state='chosen',project_id='p-book'");
+        let target = h.target.clone();
+        let request = h.search_ask(json!({"search":"draft"}));
+        let allow = |h: &mut History| {
+            assert_eq!(h.answer(&request, "once", None).0["reply"], "ok");
+            assert_eq!(h.search_page()["threads"][0]["thread_id"], target);
+            assert_eq!(h.read_found(&target)["ok"], true);
+        };
+        if !waiting {
+            allow(&mut h);
+        }
+        h.set(&h.caller, "project_state='matched',project_id='p-work'");
+        h.svc.on_wake(&mut h.log);
+        if waiting {
+            allow(&mut h);
+        }
+        assert_eq!(h.read_found(&target)["ok"], true);
+        h.set(&h.caller, "project_state='chosen'");
+        h.svc.on_wake(&mut h.log);
+        assert_eq!(h.read_found(&target)["ok"], true);
+        assert_eq!(h.shown(0)[1]["choice"]["readable"], true);
+        h.end();
+    }
 }
 
 #[test]

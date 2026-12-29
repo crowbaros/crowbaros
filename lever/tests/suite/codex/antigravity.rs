@@ -883,6 +883,16 @@ fn a_held_antigravity_delegate_expires_when_its_turn_session_harness_or_caller_n
 }
 
 #[test]
+fn antigravity_a_helper_can_still_read_its_own_thread_by_id() {
+    let mut caller = Caller::start("1.6.3", "full-access");
+    let own = json!({"thread_id": caller.thread});
+    let implicit = caller.call("read_thread", None, &own);
+    assert_eq!(implicit["ok"], true, "{implicit}");
+    let explicit = caller.call("read_thread", Some("other-agent"), &own);
+    assert_eq!(explicit["ok"], true, "{explicit}");
+}
+
+#[test]
 fn antigravity_search_across_projects_requires_the_main_conversation_on_both_calls() {
     for mode in ["full-access", "ask-first", "auto"] {
         let mut caller = Caller::start("1.6.3", mode);
