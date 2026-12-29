@@ -1271,6 +1271,118 @@ fn work_lever_hears_of_only_once_asked_to_send_again_still_needs_a_yes() {
     }
 }
 
+fn resume_limit(lab: &Lab, at: Option<i64>, offer: Value, command: &str) -> (Running, UnixStream) {
+    let turns = json!([{
+        "turn":1,"message":"Find the backup","state":"failed","error":"Limit reached","retry":offer,
+        "failure":{"cause":"usage-limit","instance":"source","harness":"Codex","resets_at":at}
+    }]);
+    let (mut client, mut lever) = resume_for_links(lab, turns.clone());
+    client.wait_for_err("Codex has reached a usage limit.");
+    client.wait_for_err("Send it again with");
+    writeln!(client.child.stdin.as_mut().unwrap(), "{command}").unwrap();
+    assert_eq!(read_framed(&mut lever), json!({"op":"resume","thread":"t-1"}));
+    write_framed(
+        &mut lever,
+        &json!({"reply":"resumed","thread":"t-1","mode":"workspace-write+automatic",
+        "cwd":"/work/Book","instance":"source","turns":turns}),
+    );
+    (client, lever)
+}
+
+#[test]
+fn usage_limit_in_the_terminal_schedules_only_the_time_the_harness_reported() {
+    let future = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+        + 3600;
+    for at in [Some(future), None, Some(1)] {
+        let lab = Lab::empty();
+        let (mut client, mut lever) = resume_limit(&lab, at, json!({}), "/retry --at-reset");
+        if at == Some(future) {
+            client.wait_for_err("It resets at ");
+            client.wait_for_err("crowbar-agent retry t-1 --at-reset");
+            let send = read_framed(&mut lever);
+            assert_eq!(send["op"], "send");
+            assert_eq!(send["retry"], json!({"turn":1,"at":future}));
+            write_framed(&mut lever, &json!({"reply":"ok"}));
+            client.wait_for_err("Retry scheduled for ");
+            client.wait_for_err("crowbar-agent end-wait ID");
+        } else {
+            client.wait_for_err("There is no upcoming reset time");
+            assert!(!client.err.lock().unwrap().contains("Continue once at"));
+        }
+        drop(client.child.stdin.take());
+        assert_eq!(client.ended(), 0);
+        let mut rest = Vec::new();
+        lever.read_to_end(&mut rest).unwrap();
+        assert!(rest.is_empty(), "{}", String::from_utf8_lossy(&rest));
+    }
+}
+
+#[test]
+fn usage_limit_in_the_terminal_asks_about_work_before_a_move_and_only_sends_after_both_answers() {
+    for (repeat, confirm) in [(false, false), (true, false), (true, true)] {
+        let lab = Lab::empty();
+        let (mut client, mut lever) = resume_limit(
+            &lab,
+            None,
+            json!({"ask":"Retry may repeat that work."}),
+            "/retry --harness target",
+        );
+        assert_eq!(read_framed(&mut lever)["op"], "instances");
+        write_framed(
+            &mut lever,
+            &json!({"reply":"instances","instances":[
+                {"kind":"claude-code","id":"target","name":"Claude Code","program":"claude","enabled":true,"state":"signed-in"}
+            ]}),
+        );
+        let models = read_framed(&mut lever);
+        assert_eq!(models["op"], "models");
+        assert_eq!(models["cwd"], "/work/Book");
+        assert_eq!(models["instance"], "target");
+        write_framed(
+            &mut lever,
+            &json!({"reply":"models","instance":"target","supported":true,"default":"manual",
+            "models":[{"id":"manual","auto_unavailable":true},{"id":"reader"}],"modes":[{"id":"auto","name":"Auto"}]}),
+        );
+        let mut input = client.child.stdin.take().unwrap();
+        client.wait_for_err("Retry may repeat that work.");
+        client.wait_for_err("Send the message again? Type yes to confirm: ");
+        assert!(!client.err.lock().unwrap().contains("shortened history"));
+        writeln!(input, "{}", if repeat { "yes" } else { "no" }).unwrap();
+        if repeat {
+            client.wait_for_err("gets a shortened history and uses its own plan.");
+            client.wait_for_err("and retry with reader? Type yes to confirm: ");
+            writeln!(input, "{}", if confirm { "yes" } else { "no" }).unwrap();
+        }
+        if confirm {
+            let send = read_framed(&mut lever);
+            assert_eq!(send["op"], "send");
+            assert_eq!(
+                send["retry"],
+                json!({"turn":1,"repeat":true,"move_to":{
+                    "instance":"target","model":"reader","cwd":"/work/Book","mode":"workspace-write+automatic"
+                }})
+            );
+            write_framed(&mut lever, &json!({"reply":"sent","thread":"t-1","turn":2}));
+            write_framed(
+                &mut lever,
+                &json!({"event":"text","thread":"t-1","turn":2,"text":"Found it."}),
+            );
+            write_framed(&mut lever, &json!({"event":"done","thread":"t-1","turn":2}));
+            client.wait_for_out("Found it.");
+        } else {
+            client.wait_for_err("Cancelled.");
+        }
+        drop(input);
+        assert_eq!(client.ended(), 0);
+        let mut rest = Vec::new();
+        lever.read_to_end(&mut rest).unwrap();
+        assert!(rest.is_empty(), "{}", String::from_utf8_lossy(&rest));
+    }
+}
+
 #[test]
 fn a_result_that_waits_behind_an_unanswered_turn_is_told_once_it_is_there() {
     let says = "The result of an assignment waits. It follows once you retry or send another message.";

@@ -3,6 +3,7 @@
 
 pub(crate) mod project;
 
+use crate::cli::RetryChoice;
 use crate::connection::{Connection, Happening, Typing, plain};
 use crate::ended::Ended;
 use crate::onboarding::{self, Selection};
@@ -1361,13 +1362,59 @@ pub(crate) fn once(
     .map(|outcome| outcome.ended)
 }
 
-pub(crate) fn retry(lever: &mut Connection, thread: &str, activity: &mut ThreadActivity) -> Result<Ended> {
-    retry_in(lever, thread, activity, None)
+pub(crate) fn retry(lever: &mut Connection, thread: &str, choice: &RetryChoice) -> Result<Ended> {
+    retry_in(lever, thread, choice, &mut ThreadActivity::default(), None)
+}
+
+fn retry_move(
+    lever: &mut Connection,
+    record: &crowbar_protocol::lever::ResumedWire,
+    instance: &str,
+    model: Option<&str>,
+) -> Result<Option<Box<crowbar_protocol::lever::RetryMove>>> {
+    let Some(mode) = record.mode.as_deref() else {
+        return Ok(None);
+    };
+    if record.instance.as_deref() == Some(instance) || record.current().is_some_and(|turn| turn.delegate.is_some()) {
+        return Ok(None);
+    }
+    let Reply::Instances(snapshot) = lever.request(&ClientRequest::Instances)? else {
+        return Ok(None);
+    };
+    let Some(target) = snapshot
+        .instances
+        .iter()
+        .find(|i| i.config.id == instance && i.retry_mode(mode).is_some())
+    else {
+        return Ok(None);
+    };
+    let reply = lever.request(&ClientRequest::Models {
+        instance: Some(instance.to_owned()),
+        cwd: Some(record.cwd.clone()),
+        refresh: false,
+        include_hidden: false,
+    })?;
+    let Reply::Models { offer, .. } = reply else {
+        return Ok(None);
+    };
+    let found = target
+        .retry_models(mode, &offer)
+        .filter(|m| model.is_none_or(|id| m.id == id))
+        .min_by_key(|m| Some(&m.id) != offer.default_model.as_ref());
+    Ok(found.map(|chosen| {
+        Box::new(crowbar_protocol::lever::RetryMove {
+            instance: instance.to_owned(),
+            model: chosen.id.clone(),
+            cwd: record.cwd.clone(),
+            mode: mode.to_owned(),
+        })
+    }))
 }
 
 fn retry_in(
     lever: &mut Connection,
     thread: &str,
+    choice: &RetryChoice,
     activity: &mut ThreadActivity,
     mut project: Option<&mut project::Destination>,
 ) -> Result<Ended> {
@@ -1390,6 +1437,45 @@ fn retry_in(
     if let Some(says) = offer.leaves_out() {
         eprintln!("{says}");
     }
+    let mut next = SendRetry {
+        turn,
+        ..Default::default()
+    };
+    if *choice != RetryChoice::Now {
+        let failure = record.current().and_then(|turn| turn.failure.as_ref());
+        if record.parent.as_ref().is_some_and(|parent| !parent.independent)
+            || record.side.as_ref().is_some_and(|side| !side.independent)
+        {
+            eprintln!("This assignment stays on its harness so the parent can track its work and access.");
+            return Ok(Ended::Refused);
+        }
+        if record.pending_move.is_some()
+            || !failure.is_some_and(|failure| {
+                failure.cause == crowbar_protocol::lever::FailureCause::UsageLimit
+                    && failure.instance == record.instance
+            })
+        {
+            eprintln!("Choose an unanswered message at the current harness’s usage limit.");
+            return Ok(Ended::Refused);
+        }
+        match choice {
+            RetryChoice::AtReset => {
+                let Some(at) = crate::render::future_reset(failure) else {
+                    eprintln!("There is no upcoming reset time for this message. You can retry now.");
+                    return Ok(Ended::Refused);
+                };
+                next.at = Some(at);
+            }
+            RetryChoice::Harness { instance, model } => {
+                let Some(target) = retry_move(lever, &record, instance, model.as_deref())? else {
+                    eprintln!("Choose another signed-in harness with a Model that supports this folder and access.");
+                    return Ok(Ended::Refused);
+                };
+                next.move_to = Some(target);
+            }
+            RetryChoice::Now => {}
+        }
+    }
     let mut ask = offer.ask;
     loop {
         let repeat = ask.is_some();
@@ -1397,6 +1483,14 @@ fn retry_in(
             eprintln!("{}", plain(&ask));
             eprintln!("To go on instead, send a message such as: {CONTINUE_MESSAGE}");
             if let Some(ended) = crate::commands::confirm(lever, "Send the message again?", None)? {
+                return Ok(ended);
+            }
+        }
+        if let Some(target) = next.move_to.as_deref() {
+            let name = plain(&target.instance);
+            eprintln!("{name} gets a shortened history and uses its own plan.");
+            let question = format!("Move to {name} and retry with {}?", plain(&target.model));
+            if let Some(ended) = crate::commands::confirm(lever, &question, None)? {
                 return Ok(ended);
             }
         }
@@ -1414,13 +1508,17 @@ fn retry_in(
                 expected_mode.clone_from(&record.mode);
                 *workspace = destination.expected_workspace();
             }
-            *retry = Some(SendRetry {
-                turn,
-                repeat,
-                ..Default::default()
-            });
+            next.repeat = repeat;
+            *retry = Some(next.clone());
         }
         match deliver(lever, &request)? {
+            Reply::Ok if let Some(at) = next.at => {
+                eprintln!(
+                    "Retry scheduled for {}. Find it with `crowbar-agent waits` and cancel with `crowbar-agent end-wait ID`.",
+                    crate::sys::local_stamp(at)
+                );
+                return Ok(Ended::Done);
+            }
             Reply::Error {
                 code: ErrorCode::MayRepeat,
                 message,
@@ -1720,10 +1818,15 @@ fn lines(
         if line.trim().is_empty() {
             continue;
         }
-        last = if line.trim() == "/retry" {
-            match &thread {
-                Some(thread) => retry_in(lever, thread, &mut activity, project.as_mut())?,
-                None => nothing_to_retry(),
+        let mut words = line.split_whitespace();
+        last = if words.next() == Some("/retry") {
+            match (&thread, crate::cli::retry_choice(&words.collect::<Vec<_>>())) {
+                (Some(thread), Some(choice)) => retry_in(lever, thread, &choice, &mut activity, project.as_mut())?,
+                (None, _) => nothing_to_retry(),
+                (_, None) => {
+                    eprintln!("Use /retry, /retry --at-reset or /retry --harness ID [--model M].");
+                    Ended::Refused
+                }
             }
         } else if let Some(destination) = project.as_mut() {
             destination.send(lever, &mut thread, line, &mut activity)?

@@ -409,6 +409,13 @@ struct SubagentAnswer {
     body: String,
 }
 
+pub(crate) fn future_reset(failure: Option<&TurnFailure>) -> Option<i64> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    failure?.reset_after(now.as_secs() as i64)
+}
+
 pub(crate) fn no_answer(failure: Option<&TurnFailure>, message: Option<&str>) -> String {
     let message = message.map(str::trim).filter(|text| !text.is_empty());
     let reason = failure
@@ -456,6 +463,17 @@ impl ThreadActivity {
             eprintln!("Send it again with /retry.");
         } else {
             eprintln!("Send it again with `crowbar-agent retry {}`.", plain(thread));
+        }
+        if let Some(at) = future_reset(failure) {
+            let when = crate::sys::local_stamp(at);
+            if self.prompted {
+                eprintln!("Continue once at {when} with /retry --at-reset.");
+            } else {
+                eprintln!(
+                    "Continue once at {when} with `crowbar-agent retry {} --at-reset`.",
+                    plain(thread)
+                );
+            }
         }
         if let Some(says) = offer.leaves_out() {
             eprintln!("{says}");
