@@ -814,13 +814,18 @@ class Changes(unittest.TestCase):
         flag = re.search(r'\n      SANDBOX_ONLY: \$\{\{ (.*) \}\}\n', job)[1]
         values['env.SANDBOX_ONLY'] = 'true' if holds(flag) else 'false'
         steps = [step.partition('\n') for step in job.split('\n      - name: ')[1:]]
-        conditions = {name: re.search(r'^        if: (.*)$', body, re.M) for name, _, body in steps}
-        return [name for name, condition in conditions.items() if condition is None or holds(condition[1])]
+        conditions = [(name, re.search(r'^        if: (.*)$', body, re.M)) for name, _, body in steps]
+        return [name for name, condition in conditions if condition is None or holds(condition[1])]
 
     def test_crates_sets_up_rust_unless_a_pull_request_leaves_it_only_the_sandbox_check(self):
         setup = ['Install Rust', 'Restore Cargo cache', 'Prepare GPUI', 'Align file times with cached build',
                  'Install nextest']
         alone = 'Test that a downloaded harness runs alone'
+        workflow = WORKFLOW.read_text()
+        self.assertIn('\n      sandbox_only: ${{ steps.classify.outputs.sandbox_only }}\n', workflow)
+        self.assertEqual(workflow.count('test_harnesses.py Alone'), 1)
+        self.assertIn(f"- name: {alone}\n        if: matrix.suite == 'Crates'\n"
+                      '        run: python3 .github/workflows/test_harnesses.py Alone\n', workflow)
         sandbox = ['Checkout', 'Select Rust packages', 'Prepare tests of system copies and app links', alone, 'Test']
         lever, xtask = ({f'{crate}/src/main.rs': 'fn main() { loop {} }\n'} for crate in ('lever', 'xtask'))
         for name, files, light in [
@@ -856,6 +861,10 @@ class Changes(unittest.TestCase):
     def test_a_job_that_fails_or_is_cancelled_fails_the_gate(self):
         job = WORKFLOW.read_text().split('  rust:\n', 1)[1].split('  shell:\n', 1)[0]
         self.assertNotIn('continue-on-error', job)
+        gate = WORKFLOW.read_text().split('    name: CI passed\n', 1)[1]
+        self.assertRegex(gate, r'\n    needs: \[[^]]*\brust\b[^]]*\]\n')
+        self.assertTrue(gate.startswith('    if: always()\n'))
+        self.assertIn("RESULTS: ${{ join(needs.*.result, ' ') }}\n", gate)
         script = step_script('Every job the change needed passed')
         for results, passes in [('success success skipped', True), ('success failure skipped', False),
                                 ('failure success', False), ('success cancelled', False)]:
