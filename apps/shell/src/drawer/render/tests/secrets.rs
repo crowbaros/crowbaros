@@ -272,10 +272,27 @@ fn private_fields_describe_the_reason_and_temporary_scope_to_screen_readers(cx: 
         node.role() == Role::Group
             && node.description().is_some_and(|description| {
                 description.contains("Connect to the service")
+                    && description.contains("This request closes ")
                     && description.contains("Lever sends the Agent paths to temporary files.")
                     && description.contains("Other apps on your account can read the files for up to 24 hours.")
             })
     }));
+}
+
+#[gpui::test]
+fn a_private_field_stays_focused_and_ready_to_submit_when_the_requesting_turn_finishes(cx: &mut TestAppContext) {
+    let (view, win) = single(cx);
+    let fields = inputs(&view, win);
+    click_drawer_control(&view, win, "secret-field:ask:0");
+    win.simulate_input("unfinished-fixture");
+    super::projects::deliver(&view, win, json!({"event":"done","thread":"parent","turn":1}));
+    assert_focus(win, "Passphrase");
+    win.update(|_, cx| assert!(fields[0].read(cx).text() == "unfinished-fixture"));
+    assert_disabled(win, false);
+    win.simulate_keystrokes("enter");
+    frame(win);
+    assert_sending(&view, win, Some("provided"));
+    assert_cleared(win, &fields);
 }
 
 #[gpui::test]
@@ -374,6 +391,12 @@ fn private_answers_from_other_clients_and_timeouts_leave_only_the_label_and_outc
         ("answered", "provided", "Provided"),
         ("answered", "declined", "Declined"),
         ("withdrawn", "timed_out", "Timed out"),
+        ("withdrawn", "stopped", "Stopped"),
+        ("withdrawn", "archived", "Archived"),
+        ("withdrawn", "deleted", "Deleted"),
+        ("withdrawn", "restarted", "Lever restarted"),
+        ("withdrawn", "access_changed", "Access changed"),
+        ("withdrawn", "unavailable", "Couldn’t save input"),
     ] {
         let (view, win) = single(cx);
         let fields = inputs(&view, win);

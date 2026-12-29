@@ -107,6 +107,7 @@ impl Service {
             );
         }
         let handle = match waiting.target {
+            super::turns::RequestTarget::DeferredSecret => return no_request(),
             super::turns::RequestTarget::Access => {
                 if self.request_from_thread() {
                     return error_outcome(ErrorCode::Unauthorized, "Only the person can choose access.");

@@ -288,8 +288,10 @@ asked. Suggestions start on. With them off no lookup is made.
    A project can narrow the starting access. Existing threads keep their
    mode. A harness's request is answered in the Agent's surface.
    When a thread needs a password or code for another service, the person
-   can provide it privately or decline. The thread gets a temporary file.
-   The value stays out of the conversation. The person's CrowbarOS
+   can provide it privately or decline. The request stays open for up to
+   an hour, even if the Agent finishes its turn. When the person answers,
+   the thread gets a temporary file and can continue. The value stays out
+   of the conversation. The person's CrowbarOS
    password belongs only on the compositor's own cards, an ask as root or an
    identity check, which tells an app that it is the person and allows
    nothing on the machine.

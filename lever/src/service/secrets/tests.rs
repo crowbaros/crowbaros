@@ -45,6 +45,7 @@ fn provide(secrets: &mut Secrets, thread: &str, text: &str) -> PathBuf {
             &origin(thread),
             &prompt(),
             BTreeMap::from([("item".into(), SecretValue::new(text))]),
+            None,
         )
         .unwrap();
     let reply: serde_json::Value = serde_json::from_str(&path).unwrap();
@@ -129,11 +130,11 @@ fn visible_fields_leave_ordinary_output_intact_and_a_skipped_single_field_has_no
     prompt.fields[0].optional = true;
     let original = origin("t-1");
     let values = BTreeMap::from([("item".into(), SecretValue::new("example-user"))]);
-    let reply = secrets.provide(&original, &prompt, values).unwrap();
+    let reply = secrets.provide(&original, &prompt, values, None).unwrap();
     let path: serde_json::Value = serde_json::from_str(&reply).unwrap();
     assert!(path["file"].is_string());
     assert_eq!(secrets.redact("t-1", "/home/example-user"), "/home/example-user");
-    let skipped = secrets.provide(&origin("t-2"), &prompt, BTreeMap::new()).unwrap();
+    let skipped = secrets.provide(&origin("t-2"), &prompt, BTreeMap::new(), None).unwrap();
     assert_eq!(skipped, "{}");
 }
 

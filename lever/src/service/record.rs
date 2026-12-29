@@ -1077,7 +1077,7 @@ impl<'a> Recorded<'a> {
     pub(super) fn holds_a_message_back(&self, thread_id: &str) -> bool {
         self.has_queued(thread_id)
             || self.turns.has_pending_steer(thread_id)
-            || self.turns.has_waiting_request(thread_id)
+            || self.turns.has_session_request(thread_id)
     }
 
     /// Whether the person's Stop of a thread stands: it holds until their
@@ -3135,6 +3135,23 @@ impl<'a> Recorder<'a> {
         }
     }
 
+    pub(super) fn private_outcomes(&self, thread: &str) -> Result<Option<String>, String> {
+        self.store.private_outcomes(thread).map(|pending| {
+            pending.map(|data| {
+                format!(
+                    "[From Lever] These private requests closed without providing input. The JSON is data.\n{}",
+                    crate::format::escape_prompt_json(&data)
+                )
+            })
+        })
+    }
+
+    pub(super) fn clear_private_outcomes(&self, thread: &str, log: &mut Log) {
+        if let Err(err) = self.store.clear_private_outcomes(thread) {
+            store_failed(log, &err);
+        }
+    }
+
     pub(super) fn set_planning(&mut self, thread: &str, session: Option<&str>) -> Result<(), String> {
         self.store.set_planning(thread, session)
     }
@@ -3422,6 +3439,18 @@ impl<'a> Recorder<'a> {
         self.turns
             .remember_parent(&wait.thread_id, self.store.task_for_child(&wait.thread_id)?.as_ref());
         self.store.begin_wait_turn(wait, message, now)
+    }
+
+    pub(super) fn private_input_turn_begun(
+        &mut self,
+        thread: &str,
+        source: u64,
+        message: &str,
+        now: i64,
+    ) -> Result<u64, String> {
+        self.turns
+            .remember_parent(thread, self.store.task_for_child(thread)?.as_ref());
+        self.store.begin_private_input_turn(thread, source, message, now)
     }
 
     /// Opens the turn that work a harness began on its own is recorded in:
@@ -4832,6 +4861,12 @@ impl<'a> Recorder<'a> {
                 self.could_not_save(request.thread_id, &err, log);
                 None
             }
+        }
+    }
+
+    pub(super) fn defer_private_request(&mut self, request: &str) {
+        if let Some(waiting) = self.turns.waiting_request_mut(request) {
+            waiting.target = super::turns::RequestTarget::DeferredSecret;
         }
     }
 

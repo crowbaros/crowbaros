@@ -1402,12 +1402,27 @@ The tool asks for external credentials only. Local acts as root still use
 `run_as_root` or `run_as_root_in_order` and Fulcrum's protected ask.
 
 Lever keeps the reason, link and field descriptions in memory while the
-turn waits. The person answers through `answer-secret` on the surface or
+card is open. The person answers through `answer-secret` on the surface or
 person socket. The first submission or decline settles the request for
-every attached client. The bridge waits 180 seconds by default and at
-most 200 seconds, within the turn. History keeps the request label,
-attribution and outcome. The answer values stay out of the thread record,
-broadcasts and logs. The bridge gets only paths.
+every attached client. Repeating a request in the same thread returns the
+open card's ID and deadline. The bridge waits 180 seconds by default and
+at most 200 seconds. It returns paths for a submission in that time.
+Otherwise it returns `pending` and the card can stay open until one hour
+after it opened. Both deadlines count time asleep.
+
+After the call returns, the request belongs to the thread. A late answer
+goes to a working turn of the same goal if the harness can take it. If
+the harness declines or cannot take it, Lever starts one turn when the
+thread is free. An uncertain delivery is never sent again. Lever checks
+the session, Model, folder and write access before delivery. Only the
+harness gets the file paths, in context held in memory. The follow-up
+message names the requesting turn. The answer values stay out of the
+thread record, broadcasts and logs.
+
+Decline, Stop, archive, deletion, expiry and a restart close the card.
+History keeps the request label, attribution and outcome. Lever tells
+the thread why a request closed on its next prompt. Deleting the thread
+also deletes its pending outcomes.
 
 Lever writes one file per supplied field, mode `0600`, under
 `$XDG_RUNTIME_DIR/crowbar-lever/secrets/<thread-id>/` on tmpfs in a

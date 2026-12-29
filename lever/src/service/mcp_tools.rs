@@ -88,11 +88,18 @@ impl Service {
     /// Makes every call that waits for the person's answer older.
     pub fn age_confirmations_for_test(&mut self, by: Duration) {
         for confirmation in self.mcp.confirmations.values_mut() {
+            if let Confirmation::Secret(held) = confirmation {
+                held.deadline = held.deadline.saturating_sub(by);
+                held.expires = held.expires.saturating_sub(by);
+            }
             if let Confirmation::Action(held) = confirmation
                 && let Some(earlier) = held.approval.arrived.checked_sub(by)
             {
                 held.approval.arrived = earlier;
             }
+        }
+        for held in self.mcp.deferred_secrets.values_mut() {
+            held.expires = held.expires.saturating_sub(by);
         }
     }
 }
@@ -116,6 +123,7 @@ pub(super) struct McpTools {
     project_actions: HashMap<u64, project_actions::PendingProjectAction>,
     project_runs: HashMap<u64, project_actions::ActiveRun>,
     confirmations: HashMap<u64, Confirmation>,
+    deferred_secrets: BTreeMap<String, Box<secrets::PendingSecret>>,
     integrations: project_actions::Integrations,
     removals: removal::Removals,
     disconnected: Vec<u64>,
@@ -146,6 +154,7 @@ impl McpTools {
             project_actions: HashMap::new(),
             project_runs: HashMap::new(),
             confirmations: HashMap::new(),
+            deferred_secrets: BTreeMap::new(),
             integrations: project_actions::Integrations::default(),
             removals: removal::Removals::default(),
             disconnected: Vec::new(),
@@ -318,23 +327,27 @@ impl Service {
 
     pub(super) fn next_confirmation_expiry(&self) -> Option<Duration> {
         let deadlines = self.mcp.confirmations.values().filter_map(Confirmation::deadline);
-        deadlines.min().map(|at| at.saturating_sub(boottime()))
+        deadlines
+            .chain(self.mcp.deferred_secrets.values().map(|held| held.expires))
+            .min()
+            .map(|at| at.saturating_sub(boottime()).min(Duration::from_secs(60)))
     }
 
     pub(super) fn expire_confirmations(&mut self, log: &mut Log) -> Vec<Broadcast> {
         let now = boottime();
+        let mut events = self.expire_private_requests(now, log);
         let due = |held: &Confirmation| held.deadline().is_some_and(|at| at <= now);
         let held = self.mcp.confirmations.iter();
         let expired: Vec<_> = held.filter_map(|(&peer, held)| due(held).then_some(peer)).collect();
-        expired
-            .into_iter()
-            .flat_map(|peer| match self.mcp.confirmations.get(&peer) {
-                Some(Confirmation::Secret(_)) => self.expire_secret(peer, log),
-                Some(Confirmation::Thread(_)) => self.expire_thread_request(peer, log),
-                Some(Confirmation::Note(_)) => self.expire_note(peer, log),
-                _ => Vec::new(),
-            })
-            .collect()
+        for peer in expired {
+            match self.mcp.confirmations.get(&peer) {
+                Some(Confirmation::Secret(_)) => self.defer_secret(peer),
+                Some(Confirmation::Thread(_)) => events.extend(self.expire_thread_request(peer, log)),
+                Some(Confirmation::Note(_)) => events.extend(self.expire_note(peer, log)),
+                _ => {}
+            }
+        }
+        events
     }
 
     pub(super) fn restricted_bridge(&self, thread: &str) -> bool {

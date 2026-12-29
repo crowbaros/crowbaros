@@ -4728,6 +4728,7 @@ fn private_terminal_answers_do_not_echo_or_enter_the_next_message() {
         );
         let mut shown = Vec::new();
         screen_until(&mut keys, &mut shown, "Login: ");
+        assert!(String::from_utf8_lossy(&shown).contains("This request closes in "));
         keys.write_all(b"visible-\x1b[3~login\n").unwrap();
         screen_until(&mut keys, &mut shown, "Password (hidden): ");
         assert!(String::from_utf8_lossy(&shown).contains("visible-login"));

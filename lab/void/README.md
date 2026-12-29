@@ -307,7 +307,8 @@ Open `drawer-*.png` in order in the printed run directory.
 | Click the page, Ctrl+W, click Login, type the sample login, Tab, type the sample passphrase | 30 | Only the login is visible. Submit becomes available. |
 | Tab, Space twice, Tab, Enter | 31 → 32 | The eye reveals only the sample passphrase. Skipping the optional code leaves a compact **Provided** receipt. |
 | Open a pairing request, type a sample code, press Escape | 33 → 34 | The single field is masked. Only the label and **Declined** remain. |
-| Have another client decline during entry, then let the next request expire and close | 35 → 37 | Unfinished input disappears. Further typing stays out of the draft. Check the **Declined** and **Timed out** receipts and the return to the terminal. |
+| Have another client decline during entry | 35 | Unfinished input disappears. Further typing stays out of the draft. Check the **Declined** receipt. |
+| Leave the next request open until the turn ends, press Enter and close | 36 → 37 | The card shows its closing time and keeps the masked input. Check the **Provided** receipt, one follow-up turn and the return to the terminal. |
 
 Pair the frames with `results.json`. The check reads the shell’s controls,
 compares pixels on the right, checks that all five project IDs survive

@@ -186,15 +186,30 @@ impl Service {
             }
             HarnessEvent::SessionDeleted { thread_id, result } => self.finish_delete(&thread_id, result, log),
             HarnessEvent::SteerAnswered { steer, taken } => {
+                if self
+                    .secret_files()
+                    .input_steer_answered(steer, taken.is_err())
+                    .is_some()
+                {
+                    return Effects::default();
+                }
                 if let Some(notice) = self.turns.take_notice(steer) {
                     return self.notice_answered(&notice, taken.is_ok(), log);
                 }
                 self.steer_answered(steer, taken, std::time::Instant::now(), log)
             }
-            HarnessEvent::SteerUncertain { steer } => match self.turns.take_notice(steer) {
-                Some(notice) => self.notice_answered(&notice, false, log),
-                None => self.steer_uncertain(steer, log),
-            },
+            HarnessEvent::SteerUncertain { steer } => {
+                if let Some(origin) = self.secret_files().input_steer_answered(steer, false) {
+                    return Effects {
+                        broadcasts: self.uncertain_input(&origin, log),
+                        ..Effects::default()
+                    };
+                }
+                match self.turns.take_notice(steer) {
+                    Some(notice) => self.notice_answered(&notice, false, log),
+                    None => self.steer_uncertain(steer, log),
+                }
+            }
             HarnessEvent::Initialized => self.on_initialized(key, log),
             HarnessEvent::InitializeFailed { failure } => self.on_initialize_failed(key, &failure, log),
             HarnessEvent::ModelsProbed { cwd, result } => {

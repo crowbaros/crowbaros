@@ -205,6 +205,9 @@ impl Service {
         }
         for thread in review.scope.threads {
             let id = &thread.id;
+            if thread.member {
+                events.extend(self.close_private_requests(id, None, "archived", log));
+            }
             self.cancel_saved_starts(Some(id), None);
             self.cancel_launches(Some(id), None);
             self.stop_project_actions(Some(id), None);

@@ -13,7 +13,7 @@ pub(super) fn definition() -> Value {
     let hint = json!({"type": "string", "maxLength": 256});
     json!({
         "name": TOOL_REQUEST_SECRET,
-        "description": "Ask the person privately for an external credential, passphrase, pairing code or token. Never ask in chat or include a value in these arguments. For local CrowbarOS root use run_as_root or run_as_root_in_order, never request the local password. Returns {file} for one input or {files: {name: path}} for multiple fields. Read files via stdin without printing them. Other programs on this account can read them. They expire within 24 hours. A decline or timeout ends this request.",
+        "description": "Ask privately for an external credential, passphrase, pairing code or token. Keep values out of chat and arguments. For local CrowbarOS root use run_as_root or run_as_root_in_order, never request the local password. Returns {file} or {files: {name: path}}. Read via stdin without printing. Other programs on this account can read the files for up to 24 hours. If status is pending, the card stays open for up to an hour. Finish this turn and do not ask again while it is open. Lever will tell this thread when the input arrives.",
         "inputSchema": {
             "type": "object",
             "required": ["label", "reason"],
@@ -37,7 +37,7 @@ pub(super) fn definition() -> Value {
                     }
                 },
                 "delivery": {"type": "string", "enum": ["file"], "default": "file"},
-                "timeoutMs": {"type": "integer", "default": DEFAULT_TIMEOUT_MS, "description": "Time to wait in this turn, capped at 200 seconds."},
+                "timeoutMs": {"type": "integer", "default": DEFAULT_TIMEOUT_MS, "description": "Time to wait in this turn, capped at 200 seconds. The card expires one hour after it opens."},
                 "clientRequestId": {"type": "string", "minLength": 1, "maxLength": 128, "description": "Reuse this key only for the same request in this turn."}
             }
         },

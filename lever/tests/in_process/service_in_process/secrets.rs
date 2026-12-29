@@ -1,3 +1,5 @@
+mod deferred;
+
 use super::*;
 use serde_json::Value;
 use std::fs::{self, File};
@@ -127,6 +129,7 @@ impl Session {
                     LOGIN,
                     "Authenticate with the service",
                     "https://example.org/login",
+                    "crowbar-lever/secrets/",
                 ] {
                     assert!(!bytes.windows(sample.len()).any(|window| window == sample.as_bytes()));
                 }
@@ -214,7 +217,7 @@ fn private_fields_reach_only_the_requesting_bridge_and_only_the_first_answer_win
     let pending = s.send(json!({"op":"remote-status"}));
     assert_eq!(pending["prompts"][&s.thread][0]["secret"], event["secret"]);
     let again = s.service.handle_request(4, false, true, &s.call, &mut s.log);
-    assert_eq!(again.reply.unwrap()["ok"], false);
+    deferred::assert_pending(&again.reply.unwrap(), &event);
     assert!(again.broadcasts.is_empty());
     let ordinary = s.send(json!({"op":"answer","thread":s.thread,"request":request,"answer":"yes"}));
     assert_eq!(ordinary["code"], "invalid-answer");
@@ -318,7 +321,8 @@ fn storage_failure_withdraws_the_prompt_instead_of_asking_for_the_same_input_aga
     assert!(reply["text"].as_str().unwrap().contains("temporary files"));
     let receipt = &s.resume()["turns"][0]["requests"][0];
     assert_eq!(receipt["state"], "withdrawn");
-    assert!(receipt.get("secret").is_none() && receipt.get("answer").is_none());
+    assert!(receipt.get("secret").is_none());
+    assert_eq!(receipt["answer"], "unavailable");
     s.check_storage();
 }
 
@@ -523,12 +527,9 @@ fn private_answers_are_redacted_before_broadcast_and_storage_across_stream_chunk
 }
 
 #[test]
-fn a_decline_or_a_timeout_ends_the_ask_without_a_file_or_another_prompt() {
-    for end in ["decline", "timeout", "late", "disconnect", "end-turn", "stop"] {
+fn closing_a_live_bridge_ends_the_ask_without_a_file_or_another_prompt() {
+    for end in ["decline", "disconnect", "end-turn", "stop"] {
         let mut s = Session::new("ask-first");
-        if matches!(end, "timeout" | "late") {
-            s.call["arguments"]["timeoutMs"] = json!(1);
-        }
         let ask = s.ask();
         let later = json!({"op":"answer-secret","thread":s.thread,"request":ask["request"],"values":{"secret":SAMPLE}});
         match end {
@@ -542,22 +543,6 @@ fn a_decline_or_a_timeout_ends_the_ask_without_a_file_or_another_prompt() {
                         .unwrap(),
                     reply
                 );
-            }
-            "timeout" | "late" => {
-                std::thread::sleep(Duration::from_millis(4));
-                let (events, replies) = if end == "late" {
-                    let response = s.service.handle_request(1, true, false, &later, &mut s.log);
-                    (response.broadcasts, s.service.take_peer_replies())
-                } else {
-                    let effects = s.service.on_wake(&mut s.log);
-                    (effects.broadcasts, effects.replies)
-                };
-                assert!(
-                    events
-                        .iter()
-                        .any(|b| b.message["answer"] == "timed_out" && b.message.get("secret").is_none())
-                );
-                assert_eq!(replies[0].message["ok"], false);
             }
             "disconnect" => {
                 s.service.on_peer_gone(2);

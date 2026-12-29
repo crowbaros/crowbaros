@@ -9566,6 +9566,8 @@ began), and the messages that wait behind it or for its harness, that a Stop
 dropped, or whose delivery is uncertain (`"queued":[...]`, each with Lever's
 `queued` ID, its `text`, and a `state`
 of `queued`, `steering`, `confirming`, `dropped`, or `uncertain`).
+A turn begun for private input carries `"origin":"private-input"` and a
+message naming the turn that asked for it.
 A turn the harness began itself carries `"origin":"harness"`. Its `message`
 is `Claude Code started a scheduled turn` for a scheduled job, `/compact`
 for an idle compaction and empty for a background report.
@@ -10275,6 +10277,9 @@ in a resumed thread. The person's messages omit it.
   A turn returning [results](#what-a-report-holds) carries `"origin":"task-result"`
   and the message Lever prepared from the assigned turn.
 
+  A turn begun for a late answer to `request_secret` carries
+  `"origin":"private-input"`. Its `text` names the turn that asked for it.
+
   A turn the harness began itself carries `"origin":"harness"`. Its `text`
   is `Claude Code started a scheduled turn` for a scheduled job, `/compact`
   for an idle compaction and empty for a background report, including one
@@ -10448,9 +10453,21 @@ in a resumed thread. The person's messages omit it.
   `title`, `project`) and `readable` while the Agent can read it. Another
   event follows when that ends. A `keep_note` request has the suggested
   `note` (`kind`, `text`, `source`) while it waits. `state` is `waiting`,
-  `answered` (with `answer`), or `withdrawn`. A `request_secret`,
-  `request_thread` or `keep_note` request that waited too long is `withdrawn` with the
-  `answer` `timed_out`:
+  `answered` (with `answer`), or `withdrawn`. A `request_thread` or `keep_note`
+  request that waited too long is `withdrawn` with the `answer` `timed_out`.
+
+  A [private request](../docs/architecture.md#external-credentials)
+  (`request_secret`) carries `secret.expires_at` in Unix seconds while
+  waiting. The card lasts up to one hour. The tool waits 180 seconds by
+  default, at most 200 seconds, then returns `status` `pending`, `request`
+  and `expires_at`. The same request ID or the same form in that thread
+  returns the open card without extending it. A late answer goes to the
+  working turn when possible, otherwise to one follow-up turn. The harness
+  gets the paths in `input.file` or `input.files`. The receipt carries only
+  `provided` or `declined` when answered, or the reason when withdrawn
+  (`timed_out`, `stopped`, `archived`, `deleted`, `restarted`, `access_changed`
+  or `unavailable`). Lever includes outstanding closure reasons in the
+  thread's next prompt.
 
   ```json
   {"event":"request","thread":"t-01a2b3c4d5e6","turn":1,"request":"r-01a2b3c4d5e6","act":"act-01a2b3c4d5e6","kind":"command","title":"echo hi","detail":"echo hi","answers":[{"answer":"once","name":"Allow once"},{"answer":"always","name":"Always allow"},{"answer":"no","name":"Reject"}],"state":"waiting"}

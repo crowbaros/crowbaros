@@ -1651,10 +1651,22 @@ pub struct RequestWire {
 
 impl RequestWire {
     pub fn secret_receipt(&self) -> &'static str {
-        match self.answer.as_deref() {
+        SecretRequest::receipt(self.answer.as_deref())
+    }
+}
+
+impl SecretRequest {
+    pub fn receipt(answer: Option<&str>) -> &'static str {
+        match answer {
             Some("provided") => "Provided",
             Some("timed_out") => "Timed out",
             Some("declined") => "Declined",
+            Some("stopped") => "Stopped",
+            Some("archived") => "Archived",
+            Some("deleted") => "Deleted",
+            Some("restarted") => "Lever restarted",
+            Some("access_changed") => "Access changed",
+            Some("unavailable") => "Couldn’t save input",
             _ => "Withdrawn",
         }
     }

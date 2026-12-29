@@ -1752,7 +1752,7 @@ fn starts_unasked(origin: &TurnOrigin) -> bool {
     origin.is_assignment()
         || matches!(
             origin,
-            TurnOrigin::Harness | TurnOrigin::TaskResult | TurnOrigin::Launch
+            TurnOrigin::Harness | TurnOrigin::TaskResult | TurnOrigin::Launch | TurnOrigin::PrivateInput
         )
 }
 

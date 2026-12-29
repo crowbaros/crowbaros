@@ -1170,6 +1170,10 @@ class Desktop(BuildFixture):
         github = topics['GitHub'].read_text()
         for guide_text in (entry, topics['System'].read_text(), github):
             self.assertIn('request_secret', guide_text)
+        for guide_text in (entry, topics['System'].read_text()):
+            wording = ' '.join(guide_text.lower().split())
+            self.assertIn('`pending`', wording)
+            self.assertIn('finish your turn and do not ask again while the card is open', wording)
         for term in ('gh auth status', 'CROWBAR_THREAD_ID', 'gh auth login --with-token < "$file"'):
             self.assertIn(term, github)
         software = topics['Software'].read_text()
