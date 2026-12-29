@@ -71,8 +71,8 @@ fn watch(kind: &str, update: Value, expected: &str, restart: bool) {
     let work = real_opencode::project(&dir.0);
     let _github = github(&work);
     let gate = child_gate(&work);
-    let mut pr = json!({"state":"OPEN","headRefOid":"draft-a","mergeable":"MERGEABLE","reviews":[],"comments":[],
-        "statusCheckRollup":[{"__typename":"CheckRun","name":"Tests","status":"IN_PROGRESS","conclusion":""}]});
+    let mut pr = json!({"state":"OPEN","headRefOid":"draft-a","mergeable":"UNKNOWN","reviews":[],"comments":[],
+        "statusCheckRollup":[{"__typename":"CheckRun","name":"Tests","status":"QUEUED","conclusion":""}]});
     let before = format!("{pr}\n");
     fs::write(work.join("snapshot"), &before).unwrap();
     let (_model, instance) = if kind == "antigravity" {
@@ -87,9 +87,12 @@ fn watch(kind: &str, update: Value, expected: &str, restart: bool) {
     let (pid, id) = saved_watcher(&mut peer, &thread, &work);
     let reads = || fs::read_to_string(work.join("reads")).unwrap();
     assert_eq!(reads(), before);
+    pr["mergeable"] = json!("MERGEABLE");
+    pr["statusCheckRollup"][0]["status"] = json!("IN_PROGRESS");
+    fs::write(work.join("snapshot"), format!("{pr}\n")).unwrap();
     release_child(&gate);
-    let unchanged = before.repeat(2);
-    wait_until("the watcher to read the same state", || reads() == unchanged);
+    let unchanged = format!("{before}{pr}\n");
+    wait_until("the watcher to see a pending check start", || reads() == unchanged);
     if restart {
         lever.kill_and_wait();
     }

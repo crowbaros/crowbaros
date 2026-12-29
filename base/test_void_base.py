@@ -1291,6 +1291,29 @@ class Desktop(BuildFixture):
         for phrase in ('end the turn', 'restart', 'unknown'):
             self.assertIn(phrase, ' '.join(recipe.split()))
 
+    @unittest.skipUnless(shutil.which('jq'), 'needs jq to check the GitHub filter')
+    def test_github_watcher_ignores_transient_states_and_detects_a_change_to_report(self):
+        self.install_skills()
+        recipe = (self.work / 'staging/usr/share/crowbaros/skills/crowbaros/github.md').read_text()
+        query = recipe.split("--jq '", 1)[1].split("'", 1)[0]
+
+        def snapshot(mergeable='MERGEABLE', status='IN_PROGRESS', result='', legacy='PENDING',
+                     review='APPROVED', reverse=False):
+            checks = [{'name': 'Tests', 'status': status, 'conclusion': result},
+                      {'context': 'Lint', 'state': legacy}]
+            reviews = [{'id': 'first', 'state': review}, {'id': 'last', 'state': 'COMMENTED'}]
+            return json.dumps({'mergeable': mergeable, 'statusCheckRollup': checks[::-1] if reverse else checks,
+                               'reviews': reviews, 'comments': []})
+
+        same = [snapshot(), snapshot(mergeable='UNKNOWN'), snapshot(status='QUEUED'), snapshot(reverse=True)]
+        changed = [snapshot(mergeable='CONFLICTING'), snapshot(status='COMPLETED', result='SUCCESS'),
+                   snapshot(status='COMPLETED', result='FAILURE'), snapshot(legacy='FAILURE'),
+                   snapshot(review='DISMISSED'), snapshot(review='PENDING')]
+        output = subprocess.check_output(['jq', '-c', query], text=True, input='\n'.join(same + changed)).splitlines()
+        self.assertEqual(len(output), len(same + changed))
+        self.assertEqual(output[:len(same)], [output[0]] * len(same))
+        self.assertEqual(len(set(output)), 1 + len(changed))
+
     def test_github_watcher_ends_on_the_first_change_read_error_or_limit(self):
         self.install_skills()
         recipe = (self.work / 'staging/usr/share/crowbaros/skills/crowbaros/github.md').read_text()

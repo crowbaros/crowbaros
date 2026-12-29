@@ -53,7 +53,7 @@ def step(style, body, said, tools):
             return None, "Missing shell recipe"
         return shell("watcher", recipe.replace("https://github.com/OWNER/REPO/pull/123", url))
     pid = re.search(r"pid=(\d+)", said[1])
-    if not pid or "draft-a" not in said[1] or "IN_PROGRESS" not in said[1]:
+    if not pid or "draft-a" not in said[1] or "PENDING" not in said[1]:
         return None, said[1]
     key = {"claude": "mcp__crowbar__set_wait", "opencode": "crowbar_set_wait"}.get(style, "set_wait")
     if style == "claude" and key not in tools and len(said) == 2:

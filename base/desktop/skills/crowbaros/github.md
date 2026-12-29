@@ -37,8 +37,10 @@ return as soon as the watcher prints the first result and its own PID.
 ```sh
 setsid -f sh -s -- https://github.com/OWNER/REPO/pull/123 \
   --json headRefOid,state,mergeable,statusCheckRollup,reviews,comments \
-  --jq '{headRefOid,state,mergeable,review:.reviews[-1].id,comment:.comments[-1].id,
-         checks:([.statusCheckRollup[]? | [.name // .context,.status,.conclusion // .state]] | sort)}' <<'WATCH' | cat
+  --jq '{headRefOid,state,conflict:(.mergeable=="CONFLICTING"),comment:.comments[-1].id,
+         reviews:([.reviews[]? | [.id,.state]] | sort),
+         checks:([.statusCheckRollup[]? | [.name // .context,
+           if .status=="COMPLETED" then .conclusion else .state // "PENDING" end]] | sort)}' <<'WATCH' | cat
 before=$(gh pr view "$@" </dev/null) || exit 1
 printf "%s\npid=%s\n" "$before" "$$"
 exec >/dev/null 2>&1
@@ -51,7 +53,9 @@ exit 8
 WATCH
 ```
 
-The watcher checks once a minute. If there's no PID, check the error.
+The watcher checks once a minute. A queued check starting or GitHub
+finishing a conflict check with no conflict leaves the watcher running.
+If there's no PID, check the error.
 If the first read already answers the request, stop the watcher.
 Otherwise call `set_wait` with `on="process_exited"`, the printed numeric
 `pid` and a `note` giving the URL, the starting state and when to stop.
