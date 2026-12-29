@@ -15,13 +15,33 @@ pub(super) enum Setting {
     Choice,
 }
 
+fn private_label(key: &str) -> bool {
+    private_field(key) || key.split('_').any(|part| part.eq_ignore_ascii_case("private"))
+}
+
+pub(in crate::shared_mcp) fn ordinary_scalar(key: &str, value: &str, headers: bool) -> bool {
+    let key = key.to_ascii_uppercase().replace('-', "_");
+    if (headers && !key.starts_with("X_MCP_")) || private_label(&key) {
+        return false;
+    }
+    let words = || key.split('_');
+    let switch = key.ends_with("LESS")
+        || key.ends_with("ONLY")
+        || words().any(|word| {
+            matches!(
+                word,
+                "NO" | "USE" | "ALLOW" | "ENABLE" | "DISABLE" | "ENABLED" | "DISABLED" | "SKIP"
+            )
+        });
+    (switch && matches!(value, "true" | "false" | "1" | "0"))
+        || ((1..=5).contains(&value.len())
+            && value.bytes().all(|b| b.is_ascii_digit())
+            && words().any(|word| matches!(word, "MIN" | "MAX" | "LIMIT" | "SIZE" | "COUNT" | "LENGTH" | "TIMEOUT")))
+}
+
 impl Setting {
     pub(super) fn classify(key: &str, value: &str) -> Option<Self> {
-        if key.contains('-')
-            || private_field(key)
-            || key.split('_').any(|part| part.eq_ignore_ascii_case("private"))
-            || super::private(value)
-        {
+        if key.contains('-') || private_label(key) || super::private(value) {
             return None;
         }
         match key.rsplit('_').next()? {

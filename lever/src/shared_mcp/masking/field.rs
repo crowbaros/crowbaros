@@ -10,6 +10,7 @@ pub(super) enum Field {
     Text,
     Binary,
     Schema,
+    Dialect,
     Properties,
     Capabilities,
     Content,
@@ -62,9 +63,8 @@ impl Field {
                 | "model" | "stopReason",
             ) => Data,
             (Schema, "properties" | "$defs" | "definitions" | "patternProperties" | "dependentSchemas") => Properties,
-            (Schema, "required" | "enum" | "const" | "default" | "$ref" | "$id" | "$schema" | "format" | "pattern") => {
-                Identifier
-            }
+            (Schema, "$schema") => Dialect,
+            (Schema, "required" | "enum" | "const" | "default" | "$ref" | "$id" | "format" | "pattern") => Identifier,
             (
                 Schema,
                 "items"
@@ -93,4 +93,23 @@ impl Field {
             _ => return None,
         })
     }
+}
+
+pub(super) fn standard_dialect(text: &str) -> bool {
+    let url = text.strip_suffix('#').unwrap_or(text);
+    let Some(name) = url
+        .strip_prefix("https://json-schema.org/")
+        .or_else(|| url.strip_prefix("http://json-schema.org/"))
+    else {
+        return false;
+    };
+    matches!(
+        name,
+        "schema"
+            | "draft-04/schema"
+            | "draft-06/schema"
+            | "draft-07/schema"
+            | "draft/2019-09/schema"
+            | "draft/2020-12/schema"
+    )
 }

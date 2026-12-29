@@ -8,23 +8,34 @@ fn credential(word: &str) -> bool {
         .find_map(|postfix| word.strip_suffix(postfix))
         .unwrap_or(word);
     let label = stem.strip_suffix('s').filter(|_| !stem.ends_with("ss")).unwrap_or(stem);
-    matches!(label, "pass" | "pwd" | "pat" | "jwt" | "cred" | "auth")
-        || [
-            "authorization",
-            "header",
-            "cookie",
-            "password",
-            "passwd",
-            "passcode",
-            "passphrase",
-            "secret",
-            "token",
-            "credential",
-            "bearer",
-            "key",
-        ]
-        .iter()
-        .any(|suffix| label.ends_with(suffix))
+    if matches!(
+        label,
+        "compat" | "bypass" | "compass" | "hotkey" | "monkey" | "hockey" | "donkey" | "turkey"
+    ) {
+        return false;
+    }
+    [
+        "pass",
+        "pwd",
+        "pat",
+        "jwt",
+        "cred",
+        "auth",
+        "authorization",
+        "header",
+        "cookie",
+        "password",
+        "passwd",
+        "passcode",
+        "passphrase",
+        "secret",
+        "token",
+        "credential",
+        "bearer",
+        "key",
+    ]
+    .iter()
+    .any(|suffix| label.ends_with(suffix))
 }
 
 pub(super) fn private_field(field: &str) -> bool {
@@ -86,7 +97,7 @@ fn private_argument(arg: &str, next: Option<&str>) -> bool {
     }
     let mut words = arg.split(['=', ':', ' ']).peekable();
     while let Some(word) = words.next() {
-        if (word.starts_with('-') || words.peek().is_some()) && private_field(word) {
+        if !word.contains('/') && (word.starts_with('-') || words.peek().is_some()) && private_field(word) {
             return true;
         }
     }

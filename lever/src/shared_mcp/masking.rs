@@ -6,13 +6,15 @@ use super::{PROTOCOL, Result, Values, credential_parts, exposes, matches_at, val
 use aho_corasick::{AhoCorasick, AhoCorasickKind};
 use base64::{
     Engine,
-    engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
+    engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
 };
 use field::Field;
-use serde_json::Value;
+use serde::de::IgnoredAny;
+use serde_json::{Deserializer, Value};
 use std::cell::OnceCell;
 use zeroize::Zeroizing;
 
+const JSON_DATA: &str = "The result contains private data Lever cannot safely hide in JSON. Check the server’s output.";
 const BINARY: &str = "The server sent binary data Lever could not safely forward. Check the resource.";
 const CONFLICT: &str = "The server used a private value in an MCP identifier. Check its tool names and schemas.";
 
@@ -20,7 +22,8 @@ const CONFLICT: &str = "The server used a private value in an MCP identifier. Ch
 enum Protection {
     Private,
     Setting,
-    ToolsetHeader,
+    ToolComponent,
+    Scalar,
 }
 
 impl Protection {
@@ -28,13 +31,17 @@ impl Protection {
         !matches!(self, Self::Setting)
     }
 
+    fn protect_data(self) -> bool {
+        matches!(self, Self::Private | Self::ToolComponent)
+    }
+
     fn conflicts(self, value: &str, text: &str, tool_name: bool) -> bool {
-        if tool_name
-            && matches!(self, Self::ToolsetHeader)
-            && text != value
-            && text.split(['_', '-', '.']).any(|word| word == value)
-        {
-            return text.match_indices(value).any(|(at, _)| !whole_word(text, value, at));
+        if tool_name && matches!(self, Self::ToolComponent) && text != value {
+            let separator = |ch| matches!(ch, '-' | '_' | '.');
+            return text.match_indices(value).any(|(at, _)| {
+                !text[..at].chars().next_back().is_none_or(separator)
+                    || !text[at + value.len()..].chars().next().is_none_or(separator)
+            });
         }
         self.private() && exposes(text, value)
     }
@@ -46,24 +53,40 @@ struct Mask<'a> {
 }
 
 impl Mask<'_> {
+    fn private_data(&self, text: &str) -> bool {
+        self.values
+            .iter()
+            .any(|(value, kind)| kind.protect_data() && exposes(text, value))
+    }
+
     fn binary(&self, encoded: &str) -> Result<()> {
-        if self.values.iter().all(|(_, kind)| !kind.private()) {
+        if self.values.iter().all(|(_, kind)| !kind.protect_data()) {
             return Ok(());
         }
-        self.identifier(encoded).map_err(|_| BINARY)?;
-        let engine = if encoded.ends_with('=') {
-            STANDARD
+        let compact;
+        let body = if encoded.bytes().any(|b| b.is_ascii_whitespace()) {
+            compact = Zeroizing::new(encoded.chars().filter(|c| !c.is_ascii_whitespace()).collect::<String>());
+            compact.as_str()
         } else {
-            STANDARD_NO_PAD
+            encoded
         };
-        let decoded = Zeroizing::new(engine.decode(encoded).map_err(|_| BINARY)?);
+        if self.private_data(encoded) || (body.len() != encoded.len() && self.private_data(body)) {
+            return Err(BINARY);
+        }
+        let engine = match (body.contains(['-', '_']), body.ends_with('=')) {
+            (true, true) => URL_SAFE,
+            (true, false) => URL_SAFE_NO_PAD,
+            (false, true) => STANDARD,
+            (false, false) => STANDARD_NO_PAD,
+        };
+        let decoded = Zeroizing::new(engine.decode(body).map_err(|_| BINARY)?);
         let patterns = self.binary_patterns.get_or_init(|| {
             AhoCorasick::builder()
                 .kind(Some(AhoCorasickKind::ContiguousNFA))
                 .build(
                     self.values
                         .iter()
-                        .filter_map(|(value, kind)| kind.private().then_some(value.as_bytes())),
+                        .filter_map(|(value, kind)| kind.protect_data().then_some(value.as_bytes())),
                 )
                 .map_err(|_| BINARY)
         });
@@ -74,15 +97,56 @@ impl Mask<'_> {
     }
 
     fn content_text(&self, text: &mut String) -> Result<()> {
-        if let Ok(mut document) = serde_json::from_str::<Value>(text) {
-            if self.identifier(text).is_err() || text.contains('\\') {
-                self.apply(&mut document, Field::Structured)?;
-                let output = serde_json::to_string(&document).map_err(|_| PROTOCOL)?;
-                self.identifier(&output)?;
-                *text = output;
-            }
-        } else {
+        if serde_json::from_str::<IgnoredAny>(text).is_err() {
             self.text(text, false);
+            return Ok(());
+        }
+        if !text.trim_start().starts_with(['{', '[', '"']) {
+            if self.private_data(text) {
+                self.text(text, true);
+            }
+            return Ok(());
+        }
+        if self
+            .values
+            .iter()
+            .any(|(secret, kind)| kind.private() && secret.contains('"') && exposes(text, secret))
+        {
+            return Err(JSON_DATA);
+        }
+        if self.identifier(text).is_ok() && !text.contains('\\') {
+            return Ok(());
+        }
+        let mut output = String::new();
+        let mut kept = 0;
+        let mut cursor = 0;
+        while let Some(offset) = text[cursor..].find('"') {
+            let start = cursor + offset;
+            if self.private_data(&text[cursor..start]) {
+                return Err(JSON_DATA);
+            }
+            let mut tokens = Deserializer::from_str(&text[start..]).into_iter::<String>();
+            let mut decoded = Zeroizing::new(tokens.next().ok_or(JSON_DATA)?.map_err(|_| JSON_DATA)?);
+            cursor = start + tokens.byte_offset();
+            if self.identifier(&decoded).is_ok() {
+                self.identifier(&text[start + 1..cursor - 1]).map_err(|_| JSON_DATA)?;
+                continue;
+            }
+            if text[cursor..].trim_start().starts_with(':') {
+                return Err(JSON_DATA);
+            }
+            self.text(&mut decoded, true);
+            self.identifier(&decoded).map_err(|_| JSON_DATA)?;
+            output.push_str(&text[kept..start]);
+            output.push_str(&serde_json::to_string(decoded.as_str()).map_err(|_| JSON_DATA)?);
+            kept = cursor;
+        }
+        if self.private_data(&text[cursor..]) {
+            return Err(JSON_DATA);
+        }
+        if kept != 0 {
+            output.push_str(&text[kept..]);
+            *text = output;
         }
         Ok(())
     }
@@ -193,7 +257,8 @@ impl Mask<'_> {
                             | "alert"
                             | "emergency"
                     ) => {}
-                Field::Kind | Field::Identifier => self.identifier(text)?,
+                Field::Dialect if field::standard_dialect(text) => {}
+                Field::Kind | Field::Identifier | Field::Dialect => self.identifier(text)?,
                 Field::Address => self.identifier(text).map_err(
                     |_| "The resource address contains a private value. Check the server’s resource settings.",
                 )?,
@@ -204,6 +269,15 @@ impl Mask<'_> {
                 Field::Literal => {}
                 _ => self.text(text, false),
             },
+            Value::Number(_) | Value::Bool(_) | Value::Null
+                if matches!(field, Field::Structured | Field::Identifier) && self.private_data(&value.to_string()) =>
+            {
+                return Err(if matches!(field, Field::Identifier) {
+                    CONFLICT
+                } else {
+                    JSON_DATA
+                });
+            }
             _ => {}
         }
         Ok(())
@@ -263,12 +337,14 @@ fn protect(message: &mut Value, values: &Values, headers: bool) -> Result<()> {
         binary_patterns: OnceCell::new(),
     };
     for (key, value) in values {
-        let kind = if headers && validation::toolset_header(key, value.as_str()) {
-            Protection::ToolsetHeader
-        } else if headers || validation::sensitive_variable(key, value.as_str()) {
-            Protection::Private
-        } else {
+        let kind = if !headers && !validation::sensitive_variable(key, value.as_str()) {
             Protection::Setting
+        } else if validation::tool_component(key, value.as_str(), headers) {
+            Protection::ToolComponent
+        } else if validation::ordinary_scalar(key, value.as_str(), headers) {
+            Protection::Scalar
+        } else {
+            Protection::Private
         };
         for part in credential_parts(key, value.as_str()) {
             mask.values.push((part, kind));

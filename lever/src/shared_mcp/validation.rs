@@ -13,6 +13,7 @@ use crowbar_protocol::lever::{
 };
 pub(super) use launcher::summary;
 use setting::Setting;
+pub(super) use setting::ordinary_scalar;
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -31,8 +32,13 @@ pub(super) fn private(text: &str) -> bool {
         })
 }
 
-pub(super) fn toolset_header(key: &str, value: &str) -> bool {
-    key.eq_ignore_ascii_case("X-MCP-Toolsets") && !private(value) && credentials::label(value)
+pub(super) fn tool_component(key: &str, value: &str, headers: bool) -> bool {
+    let known = if headers {
+        key.eq_ignore_ascii_case("X-MCP-Toolsets")
+    } else {
+        key.ends_with("_USER") && !private_field(key) && key.split('_').any(|word| word.eq_ignore_ascii_case(value))
+    };
+    known && !private(value) && credentials::label(value)
 }
 
 pub(super) fn sensitive_variable(key: &str, value: &str) -> bool {
