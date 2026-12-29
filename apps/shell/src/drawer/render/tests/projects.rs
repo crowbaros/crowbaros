@@ -340,6 +340,7 @@ fn connected_before_first_model() -> AgentEvent {
             harness_started: false,
             harnesses: Vec::new(),
             harness_ids: Vec::new(),
+            pending_sign_in: Vec::new(),
             free_hosted_models: false,
             models_chosen: false,
             default_mode: None,
@@ -413,6 +414,30 @@ fn the_first_status_and_refresh_show_sign_in_without_an_instances_reply(cx: &mut
     assert!(!has(win, Role::Button, "Sign in"));
     deliver(&view, win, settled);
     assert!(has(win, Role::Button, "Sign in"));
+}
+
+#[gpui::test]
+fn a_matching_instance_update_keeps_the_model_source_known_at_startup(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = before_first_model(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 320., false, cx));
+    win.simulate_resize(size(px(320.), px(720.)));
+    let status = json!({"reply":"status","version":"test","models_chosen":true,"harnesses":[{
+        "id":"work","kind":"codex","name":"Work","state":"checking-sign-in"
+    }]});
+    let checking = |id: &str| {
+        json!({"event":"instances","instances":[{
+            "id":id,"kind":"codex","name":"Work","program":"codex","enabled":true,"state":"checking-sign-in"
+        }]})
+    };
+    deliver(&view, win, status);
+    for id in ["work", "work", "other"] {
+        deliver(&view, win, checking(id));
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.state().needs_first_run_card(), id != "work");
+        });
+    }
 }
 
 #[gpui::test]

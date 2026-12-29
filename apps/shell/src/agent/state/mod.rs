@@ -451,6 +451,8 @@ pub(crate) struct AgentState {
     /// Enabled harness instance IDs in Lever's configured order.
     #[serde(skip)]
     enabled_instance_ids: Vec<String>,
+    #[serde(skip)]
+    pending_sign_in: Vec<String>,
     /// Full harness instances from Lever's last `instances` snapshot/event.
     #[serde(skip)]
     instances: InstanceCatalog,
@@ -883,9 +885,7 @@ impl AgentState {
     }
 
     fn checking_sign_in(&self) -> bool {
-        self.instances
-            .iter()
-            .any(|instance| instance.config.enabled && instance.state == InstanceState::CheckingSignIn)
+        !self.pending_sign_in.is_empty()
     }
 
     pub(crate) fn setup_progress(&self) -> Option<&'static str> {
@@ -894,10 +894,19 @@ impl AgentState {
 
     pub(crate) fn new_thread_instance_unusable(&self) -> Option<InstanceUnusable> {
         let target = self.inherited_instance(None)?;
-        let inst = self.instances.iter().find(|i| i.config.id == target)?;
-        InstanceUnusable::for_harness(inst, || {
+        self.target_problem(target, || {
             self.cwd().is_none() && self.offer_models(target).is_some_and(|models| !models.is_empty())
         })
+    }
+
+    fn target_problem(&self, target: &str, has_models: impl FnOnce() -> bool) -> Option<InstanceUnusable> {
+        if self.pending_sign_in.iter().any(|id| id == target) {
+            return (!has_models()).then(|| InstanceUnusable::CheckingSignIn {
+                name: self.enabled_harness_name(target).unwrap_or(target).to_owned(),
+            });
+        }
+        let instance = self.instances.iter().find(|i| i.config.id == target)?;
+        InstanceUnusable::for_harness(instance, has_models)
     }
 
     /// Enabled harness instances in Lever's configured order.
@@ -1015,8 +1024,10 @@ impl AgentState {
             return Some(InstanceUnusable::NoInstanceOn);
         }
         let target_id = self.active_instance()?;
-        if let Some(inst) = self.instances.iter().find(|i| i.config.id == target_id) {
-            return InstanceUnusable::for_harness(inst, || {
+        if self.pending_sign_in.iter().any(|id| id == target_id)
+            || self.instances.iter().any(|i| i.config.id == target_id)
+        {
+            return self.target_problem(target_id, || {
                 self.confirmed_hidden_model().is_some()
                     || self.offer_models(target_id).is_some_and(|models| !models.is_empty())
                     || self.new_thread.project.is_some() && !self.offer_known
@@ -1443,6 +1454,7 @@ impl AgentState {
         let mut changed = self.lever_version != lever_version
             || self.harness_started != status.harness_started
             || self.harnesses != status.harnesses
+            || self.pending_sign_in != status.pending_sign_in
             || free_changed
             || self.models_chosen != status.models_chosen
             || self.no_harness != no_harness
@@ -1454,6 +1466,7 @@ impl AgentState {
         self.harness_started = status.harness_started;
         self.harnesses = status.harnesses;
         self.enabled_instance_ids = status.harness_ids;
+        self.pending_sign_in = status.pending_sign_in;
         self.models_chosen = status.models_chosen;
         self.no_harness = no_harness;
         self.settings_error = status.settings_error;

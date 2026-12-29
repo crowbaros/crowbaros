@@ -87,6 +87,7 @@ fn sample_status(harnesses: Vec<&str>) -> StatusInfo {
         harness_started: false,
         harnesses: harnesses.into_iter().map(str::to_string).collect(),
         harness_ids: Vec::new(),
+        pending_sign_in: Vec::new(),
         free_hosted_models: false,
         models_chosen: true,
         default_mode: Some("ask-first".into()),
@@ -113,6 +114,7 @@ fn parses_every_lever_surface_message() {
             harness_started: true,
             harnesses: vec!["OpenCode".into()],
             harness_ids: vec!["harness-1".into()],
+            pending_sign_in: Vec::new(),
             free_hosted_models: true,
             models_chosen: true,
             default_mode: Some("full-access".into()),
@@ -5044,6 +5046,7 @@ fn threads_snapshot_keeps_optimistic_model_and_status_or_error_bumps_catalog_epo
             harness_started: true,
             harnesses: vec!["OpenCode".into()],
             harness_ids: vec!["opencode".into()],
+            pending_sign_in: Vec::new(),
             free_hosted_models: true,
             models_chosen: true,
             default_mode: Some("ask-first".into()),
@@ -5321,6 +5324,7 @@ fn first_summon_choice_blocks_sending_until_free_models_or_sign_in_catalog_arriv
                 harness_started: false,
                 harnesses: vec!["OpenCode".into()],
                 harness_ids: vec!["opencode".into()],
+                pending_sign_in: Vec::new(),
                 free_hosted_models: false,
                 models_chosen: false,
                 default_mode: Some("ask-first".into()),
@@ -8206,6 +8210,7 @@ fn a_free_models_change_invalidates_only_its_own_offer_and_efforts() {
             let status = StatusInfo {
                 free_hosted_models: true,
                 harness_ids: vec!["work".into(), "other".into()],
+                pending_sign_in: Vec::new(),
                 new_thread: snapshot.new_thread.clone(),
                 ..sample_status(vec!["Work", "Other"])
             };
