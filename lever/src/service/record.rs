@@ -4086,7 +4086,7 @@ impl<'a> Recorder<'a> {
         peer_instances: &[&str],
         continuation_key: Option<&str>,
         native_fork: bool,
-        fresh_goals: bool,
+        needs_handoff: bool,
     ) -> Result<(), String> {
         self.store.register_session(
             thread_id,
@@ -4094,7 +4094,7 @@ impl<'a> Recorder<'a> {
             peer_instances,
             continuation_key,
             native_fork,
-            fresh_goals,
+            needs_handoff,
         )
     }
 

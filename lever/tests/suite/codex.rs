@@ -835,6 +835,52 @@ fn explicit_recovery_keeps_previous_answers_and_withdraws_pre_restart_requests()
 }
 
 #[test]
+fn inline_commands_defer_history_after_explicit_recovery() {
+    let dir = TempDir::new();
+    let mut lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (tid, turn) = send(&mut peer, None, "hello");
+    assert_eq!(text_of(&turn_events(&mut peer, &tid, turn)), "answered");
+    let offered = call(&mut peer, json!({"op":"commands","thread":tid}));
+    assert!(
+        offered["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|cmd| cmd["name"] == "compact"),
+        "{offered}"
+    );
+    lever.kill_and_wait();
+    std::fs::write(dir.0.join("missing"), "").unwrap();
+    std::fs::write(dir.0.join("record-parent"), "").unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let command = "Please /compact before lunch";
+    let (_, turn) = send(&mut peer, Some(&tid), command);
+    let req = read_until(&mut peer, |v| v["event"] == "request" || v["event"] == "failed");
+    assert_eq!(req["state"], "waiting", "{req}");
+    assert_eq!(
+        call(
+            &mut peer,
+            json!({"op":"answer","thread":tid,"request":req["request"],"answer":"once"})
+        )["reply"],
+        "ok"
+    );
+    assert_eq!(text_of(&turn_events(&mut peer, &tid, turn)), "answered");
+    assert_eq!(side::prompts(&dir.0)[0], [command]);
+    for (text, answer) in [("with history", "recovered"), ("finish", "answered")] {
+        let (_, turn) = send(&mut peer, Some(&tid), text);
+        let events = turn_events(&mut peer, &tid, turn);
+        assert_eq!(text_of(&events), answer, "{events:?}");
+    }
+    let prompts = side::prompts(&dir.0);
+    assert_eq!(prompts.len(), 3);
+    assert!(prompts[1][0].contains("<thread-history>"));
+    assert!(prompts[1][0].contains("hello"));
+    assert_eq!(prompts[2], ["finish"]);
+}
+
+#[test]
 fn read_only_targets_need_only_access_lever_can_confirm_in_the_parents_folder() {
     let dir = TempDir::new();
     std::fs::write(dir.0.join("full"), "").unwrap();

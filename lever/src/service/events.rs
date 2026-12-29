@@ -890,13 +890,15 @@ impl Service {
             return effects;
         }
 
-        if afresh
-            && self
-                .thread_harness(thread_id)
-                .is_some_and(|h| !h.allows_fresh_fallback())
-            && let Some(active) = self.turns.working_turn(thread_id)
-            && active.move_commit.is_none()
-        {
+        let recovery = self.turns.working_turn(thread_id).filter(|active| {
+            afresh
+                && active.move_commit.is_none()
+                && self
+                    .thread_harness(thread_id)
+                    .is_some_and(|h| !h.allows_fresh_fallback())
+        });
+        let defer_history = recovery.is_some_and(|active| active.harness_command);
+        if let Some(active) = recovery.filter(|active| !active.harness_command) {
             let handoff = self.render_handoff_for_turn(
                 thread_id,
                 active.turn,
@@ -1041,7 +1043,7 @@ impl Service {
                 &peer_refs,
                 ck_opt,
                 native_fork,
-                fresh_goals,
+                fresh_goals || defer_history,
             ) {
                 store_failed(log, &err);
                 self.dispute_session(thread_id, scope_instance, session_id);

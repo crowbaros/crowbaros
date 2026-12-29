@@ -3254,7 +3254,7 @@ impl Store {
         peer_instances: &[&str],
         continuation_key: Option<&str>,
         native_fork: bool,
-        fresh_goals: bool,
+        needs_handoff: bool,
     ) -> Result<(), String> {
         let both = self
             .conn
@@ -3279,7 +3279,7 @@ impl Store {
             }
             self.clear_needs_handoff(thread_id)?;
         }
-        if fresh_goals {
+        if needs_handoff {
             self.mark_handoff_in_transaction(thread_id, HandoffKind::Harness, None)?;
         }
         let (instance_id, stored_ck) = self.thread_session_scope(thread_id)?;
