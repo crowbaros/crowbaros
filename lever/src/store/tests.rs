@@ -1492,16 +1492,17 @@ fn private_delivery_records_only_one_final_outcome_even_if_recovery_runs_again()
         assert!(store.private_delivery(&id, "delivering").unwrap().is_none());
         let outcome = store.private_outcomes(thread).unwrap();
         if let Some(reason) = reason {
-            let record: serde_json::Value = serde_json::from_str(&outcome.unwrap()).unwrap();
+            let (outcomes, ids) = outcome.unwrap();
+            let record: serde_json::Value = serde_json::from_str(&outcomes).unwrap();
             assert_eq!(
                 record,
                 serde_json::json!([{"request":id, "turn":turn,
                 "label":"Device code", "outcome":reason}])
             );
+            store.clear_private_outcomes(thread, &ids).unwrap();
         } else {
             assert!(outcome.is_none());
         }
-        store.clear_private_outcomes(thread).unwrap();
         assert!(store.private_outcomes(thread).unwrap().is_none());
     }
 }

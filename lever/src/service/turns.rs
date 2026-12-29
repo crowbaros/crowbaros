@@ -153,6 +153,7 @@ pub(super) struct WorkingTurn {
     pub(super) recovery: Option<Box<RecoveryBinding>>,
     pub(super) wait_spec: Option<String>,
     pub(super) private_input: Option<String>,
+    pub(super) private_outcomes: Option<String>,
     pub(super) delivery: Option<Box<ThreadDelivery>>,
     pub(super) launch: Option<Box<LaunchStart>>,
     pub(super) turn: u64,
@@ -253,6 +254,7 @@ impl WorkingTurn {
             recovery: None,
             wait_spec: None,
             private_input: None,
+            private_outcomes: None,
             delivery: None,
             from_person: false,
             given_by_person: false,
@@ -848,7 +850,7 @@ impl TurnTracker {
         self.child_thought_bytes.remove(thread_id);
         let mut active = self.working_turns.remove(thread_id);
         if let Some(request) = active.as_ref().and_then(|turn| turn.private_input.as_deref()) {
-            self.secrets.finish_input(request, "undelivered");
+            self.secrets.abandon_input(request);
         }
         if let Some(waiting) = active.as_mut().and_then(|turn| turn.take_waiting_prompt(None)) {
             if matches!(waiting.dispatch, TurnDispatch::PromptInFlight { .. }) {
@@ -2020,6 +2022,9 @@ impl TurnTracker {
 
     fn withdraw_waiting_prompt(&mut self, thread: &str, turn: Option<u64>) -> Option<Box<WorkingTurn>> {
         let mut prompt = self.working_turn_mut(thread)?.take_waiting_prompt(turn)?;
+        if let Some(request) = prompt.private_input.as_deref() {
+            self.secrets.abandon_input(request);
+        }
         if let Some(delivery) = prompt.delivery.as_mut() {
             self.retire_delivery(delivery);
         }
@@ -3927,7 +3932,7 @@ impl Service {
         for block in &image_fallback_blocks {
             context_parts.push(block.as_str());
         }
-        context_parts.extend(private_outcomes.as_deref());
+        context_parts.extend(private_outcomes.as_ref().map(|(context, _)| context.as_str()));
         context_parts.extend(private_context.as_deref());
         let combined_context = (!context_parts.is_empty()).then(|| context_parts.join("\n\n"));
         if !from_person && let Err(error) = self.check_goal_inputs(thread_id, turn) {
@@ -3941,7 +3946,7 @@ impl Service {
             return self.fail_turn(thread_id, turn, error, log);
         }
         if let Some(request) = private_input.as_deref()
-            && !self.begin_private_delivery(request, log)
+            && (self.thread_harness(thread_id).is_none() || !self.begin_private_delivery(request, log))
         {
             return self.fail_turn(
                 thread_id,
@@ -3972,8 +3977,11 @@ impl Service {
             if let Some(request) = background {
                 harness.begin_background_request(request);
             }
-            if private_outcomes.is_some() {
-                self.record().clear_private_outcomes(thread_id, log);
+            if let Some(request) = private_input.as_deref() {
+                self.secret_files().dispatch_input(request, turn);
+            }
+            if let Some(active) = self.turns.working_turn_mut(thread_id) {
+                active.private_outcomes = private_outcomes.map(|(_, ids)| ids);
             }
             self.turns.session_ran(thread_id, turn);
             self.record().prompt_sent(thread_id, turn, log);
@@ -4023,6 +4031,7 @@ impl Service {
             cause,
             passing,
             ours,
+            ..
         } = failure.into();
         let message = message.as_str();
         if let Some(waiting) = self.turns.withdraw_waiting_prompt(thread_id, Some(turn)) {

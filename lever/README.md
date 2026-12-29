@@ -10463,11 +10463,13 @@ in a resumed thread. The person's messages omit it.
   `label` and `expires_at`. The same form in that thread and goal returns
   the open card without extending it. A `clientRequestId` identifies one
   form per caller and turn, even when that caller joined an existing
-  request. A late answer goes to the working turn when
-  possible, otherwise to one follow-up turn. The harness gets the paths
+  request. Joining ends a live wait early and both callers get `pending`.
+  A late answer goes to the working turn when possible, otherwise
+  to one follow-up turn. The harness gets the paths
   in `input.file` or `input.files`. A retry gets `status` `submitted`
   until delivery. After delivery the same key gets `provided` without
-  paths. A new request for a correction needs a new key or no key.
+  paths. The Agent can ask for a correction with a new key or no key
+  as soon as the harness takes the follow-up prompt.
 
   An answered card can show `submitted` or `delivering` until the handoff.
   Keep watching for the follow-up or a final receipt. `provided` confirms
@@ -10475,10 +10477,13 @@ in a resumed thread. The person's messages omit it.
   reason in `answer` (`timed_out`, `stopped`, `archived`, `deleted`,
   `restarted`, `interrupted`, `access_changed`, `model_changed`,
   `session_changed`, `folder_changed`, `goal_changed`, `unavailable`,
-  `undelivered` or `uncertain`). Lever includes outstanding closure reasons
-  once in the thread's next prompt. An interrupted turn can still have
-  an open card with a `secret` descriptor. After reconnecting, offer
-  the form only when Lever confirms it is still open.
+  `undelivered` or `uncertain`). A follow-up that cannot start or is
+  explicitly refused is `undelivered`. If the harness may have taken
+  the input, Lever reports `uncertain` and never sends the files again.
+  Lever clears only the closure reasons included in a prompt the harness
+  accepts. A separate report leaves them pending. An interrupted turn
+  can still have an open card with a `secret` descriptor. After
+  reconnecting, offer the form only when Lever confirms it is still open.
 
   ```json
   {"event":"request","thread":"t-01a2b3c4d5e6","turn":1,"request":"r-01a2b3c4d5e6","act":"act-01a2b3c4d5e6","kind":"command","title":"echo hi","detail":"echo hi","answers":[{"answer":"once","name":"Allow once"},{"answer":"always","name":"Always allow"},{"answer":"no","name":"Reject"}],"state":"waiting"}

@@ -532,6 +532,7 @@ pub enum TurnOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure {
     pub message: String,
+    pub prompt_refused: bool,
     pub cause: Option<FailureCause>,
     /// Set where a start failed for a reason that can pass by itself.
     pub passing: Option<StartFailure>,
@@ -541,6 +542,11 @@ pub struct Failure {
 }
 
 impl Failure {
+    pub fn refused_prompt(mut self) -> Self {
+        self.prompt_refused = true;
+        self
+    }
+
     pub fn new(message: impl Into<Self>, cause: Option<FailureCause>) -> Self {
         Self {
             cause,
@@ -571,6 +577,7 @@ impl From<String> for Failure {
     fn from(message: String) -> Self {
         Self {
             message,
+            prompt_refused: false,
             cause: None,
             passing: None,
             ours: false,
@@ -801,6 +808,10 @@ pub enum HarnessEvent {
     ContextUsage {
         session_id: String,
         usage: Option<ContextUsage>,
+    },
+    PromptAccepted {
+        thread_id: String,
+        turn: u64,
     },
     TurnBound {
         thread_id: String,

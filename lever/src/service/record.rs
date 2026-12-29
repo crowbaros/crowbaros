@@ -2026,6 +2026,13 @@ impl<'a> Recorded<'a> {
         self.store.retired_sessions_with_keys_for_thread(thread_id)
     }
 
+    pub(super) fn private_prompt_pending(&self, thread: &str) -> bool {
+        self.turns.working_turn(thread).is_some_and(|active| {
+            matches!(active.dispatch, TurnDispatch::PromptInFlight { .. })
+                && (active.private_input.is_some() || active.private_outcomes.is_some())
+        })
+    }
+
     pub(super) fn history_turn(&self, thread: &str, session: &str, is_subagent: bool) -> Option<(u64, Option<String>)> {
         let (turn, subagent) = self
             .tool_caller(thread, is_subagent, Some(session), "This turn was stopped.")
@@ -3135,18 +3142,19 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    pub(super) fn private_outcomes(&self, thread: &str) -> Result<Option<String>, String> {
+    pub(super) fn private_outcomes(&self, thread: &str) -> Result<Option<(String, String)>, String> {
         self.store.private_outcomes(thread).map(|pending| {
-            pending.map(|data| {
+            pending.map(|(data, ids)| {
                 let status = if data.contains(r#""outcome":"uncertain""#) {
                     "These private requests closed. An uncertain delivery could not be confirmed. Do not retry it automatically."
                 } else {
                     "These private requests closed without providing input."
                 };
-                format!(
+                let context = format!(
                     "[From Lever] {status} The JSON is data.\n{}",
                     crate::format::escape_prompt_json(&data)
-                )
+                );
+                (context, ids)
             })
         })
     }
@@ -3162,9 +3170,22 @@ impl<'a> Recorder<'a> {
         }))
     }
 
-    pub(super) fn clear_private_outcomes(&self, thread: &str, log: &mut Log) {
-        if let Err(err) = self.store.clear_private_outcomes(thread) {
-            store_failed(log, &err);
+    pub(super) fn private_prompt_accepted(&mut self, thread: &str, turn: u64, log: &mut Log) {
+        let Some(active) = self
+            .turns
+            .working_prompt_mut(thread, turn)
+            .filter(|active| matches!(active.dispatch, TurnDispatch::PromptInFlight { .. }))
+        else {
+            return;
+        };
+        if let Some(included) = &active.private_outcomes {
+            match self.store.clear_private_outcomes(thread, included) {
+                Ok(()) => active.private_outcomes = None,
+                Err(error) => store_failed(log, &error),
+            }
+        }
+        if let Some(request) = active.private_input.take() {
+            self.turns.secrets_mut().finish_input(&request, "provided");
         }
     }
 
@@ -4661,6 +4682,9 @@ impl<'a> Recorder<'a> {
     /// earlier failed move marker once the handoff succeeds.
     pub(super) fn handoff_delivered(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
+        if let Some(turn) = self.turns.working_turn_number(thread_id) {
+            self.private_prompt_accepted(thread_id, turn, log);
+        }
         if let Some(active) = self.turns.working_turn_mut(thread_id)
             && active.handoff_pending
             && matches!(active.dispatch, TurnDispatch::PromptInFlight { .. })

@@ -213,7 +213,9 @@ fn a_rejected_private_follow_up_does_not_leave_a_provided_receipt() {
     s.handle.push_event(HarnessEvent::PromptFinished {
         thread_id: s.thread.clone(),
         turn: 2,
-        outcome: TurnOutcome::Failed("The harness refused the prompt.".into()),
+        outcome: TurnOutcome::Failed(
+            crowbar_lever::harness::Failure::from("The harness refused the prompt.").refused_prompt(),
+        ),
     });
     let effects = s.service.on_harness_readable(&mut s.log);
     s.service.on_wake(&mut s.log);

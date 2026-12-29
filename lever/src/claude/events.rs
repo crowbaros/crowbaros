@@ -1966,6 +1966,14 @@ impl ClaudeHarness {
                     if self.own_turn != OwnTurn::None {
                         self.reset_main_stream();
                     }
+                    if !self.prompt_taken
+                        && let Some((turn, thread_id)) = &self.active_turn
+                    {
+                        events.push(HarnessEvent::PromptAccepted {
+                            thread_id: thread_id.clone(),
+                            turn: *turn,
+                        });
+                    }
                     self.prompt_taken = true;
                     self.own_turn = OwnTurn::None;
                     if let Some(request) = self.pending_prompt.request.take() {
@@ -2274,7 +2282,9 @@ impl ClaudeHarness {
                 TurnOutcome::Stopped
             } else {
                 let reason = reason.unwrap_or("Claude Code did not take the message.");
-                TurnOutcome::Failed(self.redact_for_thread(Some(&thread_id), reason).into())
+                TurnOutcome::Failed(
+                    crate::harness::Failure::from(self.redact_for_thread(Some(&thread_id), reason)).refused_prompt(),
+                )
             };
             self.pending_prompt = PendingPrompt::default();
             self.prompt_uuid = None;
@@ -2303,7 +2313,7 @@ impl ClaudeHarness {
         } else {
             let reason = reason.unwrap_or("Claude Code did not take the message.");
             let message = self.redact_for_thread(Some(&thread_id), reason);
-            TurnOutcome::Failed(self.api_failure.end(&Value::Null, message))
+            TurnOutcome::Failed(self.api_failure.end(&Value::Null, message).refused_prompt())
         };
         self.finish_prompt(turn, thread_id, outcome, events);
     }

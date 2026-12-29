@@ -5206,6 +5206,7 @@ impl Service {
                 message: request.text.clone(),
                 from_person: origin.is_person_message(),
                 given_by_person,
+                private_outcomes: None,
                 private_input: match origin {
                     SendOrigin::PrivateInput { request, .. } => Some(request.to_owned()),
                     _ => None,

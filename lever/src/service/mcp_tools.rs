@@ -645,6 +645,11 @@ impl Service {
             return mcp_error(&reason);
         }
 
+        if self.recorded().private_prompt_pending(&owner_tid)
+            && let Ok((_, turn, _)) = self.request_caller(&owner_tid, &call)
+        {
+            self.record().private_prompt_accepted(&owner_tid, turn, log);
+        }
         if mcp::DISCUSSION_TOOLS.contains(&tool) {
             return self.start_discussion(peer_id, &owner_tid, &call);
         }

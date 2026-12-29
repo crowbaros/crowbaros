@@ -1420,10 +1420,17 @@ goes to a working turn of the same goal if the harness can take it. If
 the harness declines or cannot take it, Lever starts one turn when the
 thread is free. Lever records submission, then marks delivery in progress
 before sending paths. A retry returns `submitted` while delivery is
-pending. After delivery, the same key returns `provided` without paths.
-The Agent can ask for a correction with a fresh key. If a steer ends
-without an acknowledgement, Lever reports an uncertain delivery and
-blocks another request for that form in the receiving turn. Lever checks
+pending. The harness can confirm a follow-up by accepting the prompt,
+answering, taking an action, calling a tool or finishing successfully.
+Work on a separate report does not count. Once the harness takes the
+prompt, the same key returns `provided` without paths. The Agent can
+ask for a correction with a fresh key in that turn. A later failure
+does not reverse the delivery.
+
+A follow-up that cannot start or that the harness explicitly refuses
+is undelivered. If a steer or a sent prompt ends without confirmation,
+Lever reports an uncertain delivery, erases the files and blocks
+another request for that form in the receiving turn. Lever checks
 the session, Model, folder, goal and write access before delivery. Only the
 harness gets the file paths, in context held in memory. The follow-up
 message names the requesting turn. The answer values stay out of the
@@ -1434,10 +1441,12 @@ restart close the card. Stopping current work closes every card in the
 thread. A Stop scoped to an older turn affects only that turn. History
 keeps the request label, attribution and outcome. Lever tells the thread
 on its next prompt why input was unavailable or delivery was uncertain.
-Restart settles submissions still awaiting delivery. Deleting the thread
-also deletes its pending outcomes. A delivery that can start or is in
-progress holds off deletion. If the harness is off, deletion erases the
-queued input.
+Only when the harness takes that prompt does Lever clear the outcomes
+it included. A refusal leaves them for the next prompt. Restart closes
+unsent submissions as `restarted` and unconfirmed deliveries as `uncertain`.
+Deleting the thread also deletes its pending outcomes. A delivery that
+can start or is in progress holds off deletion. If the harness is off,
+deletion erases the queued input.
 
 Lever writes one file per supplied field, mode `0600`, under
 `$XDG_RUNTIME_DIR/crowbar-lever/secrets/<thread-id>/` on tmpfs in a

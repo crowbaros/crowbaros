@@ -1,3 +1,4 @@
+mod follow_up;
 mod receipts;
 
 use super::*;
@@ -730,10 +731,12 @@ fn only_the_requesting_live_call_can_replay_private_paths() {
         .map(|broadcast| broadcast.message.clone())
         .expect("helper gets a new card after the original was answered");
     assert_ne!(helper_event["request"], event["request"]);
-    let declined = json!({"op":"answer-secret","thread":s.thread,"request":helper_event["request"],"values":null});
-    let _ = s
-        .service
-        .handle_thread_request(3, true, &s.thread, &declined, &mut s.log);
+    assert_eq!(s.submit(&helper_event, Value::Null)["reply"], "ok");
+    let replies = s.service.take_peer_replies();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].peer_id, 4);
+    assert_eq!(replies[0].message["ok"], false);
+    assert!(replies[0].message["text"].as_str().unwrap().contains("declined"));
     s.call = original.clone();
     let mut echo = s.call.clone();
     echo["arguments"]["clientRequestId"] = json!("echo");

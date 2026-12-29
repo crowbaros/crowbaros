@@ -2205,22 +2205,38 @@ impl Store {
         Ok(Some((thread, turn, receipt)))
     }
 
-    pub(crate) fn private_outcomes(&self, thread: &str) -> Result<Option<String>, String> {
+    pub(crate) fn private_outcomes(&self, thread: &str) -> Result<Option<(String, String)>, String> {
         self.conn
             .prepare_cached(
-                "SELECT json_group_array(json_object('request',r.id,'turn',r.turn_number,'label',r.title,'outcome',r.answer))
+                "SELECT json_group_array(json_object('request',r.id,'turn',r.turn_number,'label',r.title,'outcome',r.answer)),json_group_array(r.id)
                  FROM meta m CROSS JOIN json_each(m.value) pending CROSS JOIN requests r ON r.id=pending.value
                  WHERE m.key='private_outcomes:'||?1 AND r.thread_id=?1 HAVING count(*)>0",
             )
-            .and_then(|mut query| query.query_row([thread], |row| row.get(0)).optional())
+            .and_then(|mut query| query.query_row([thread], |row| Ok((row.get(0)?, row.get(1)?))).optional())
             .map_err(|e| format!("could not read private request outcomes: {e}"))
     }
 
-    pub(crate) fn clear_private_outcomes(&self, thread: &str) -> Result<(), String> {
-        self.conn
-            .execute("DELETE FROM meta WHERE key='private_outcomes:'||?1", [thread])
-            .map(drop)
-            .map_err(|e| format!("could not clear private request outcomes: {e}"))
+    pub(crate) fn clear_private_outcomes(&self, thread: &str, included: &str) -> Result<(), String> {
+        let failed = |e| format!("could not clear private request outcomes: {e}");
+        if self
+            .conn
+            .execute(
+                "DELETE FROM meta WHERE key='private_outcomes:'||?1 AND value=?2",
+                [thread, included],
+            )
+            .map_err(failed)?
+            == 0
+        {
+            self.conn
+                .execute(
+                    "UPDATE meta SET value=(SELECT json_group_array(pending.value) FROM json_each(meta.value) pending
+                   WHERE pending.value NOT IN (SELECT value FROM json_each(?2)))
+                 WHERE key='private_outcomes:'||?1",
+                    [thread, included],
+                )
+                .map_err(failed)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn begin_private_input_turn(

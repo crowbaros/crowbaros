@@ -585,6 +585,7 @@ impl FakeHarness {
             | HarnessEvent::AutoUnavailableBeforePrompt { thread_id, .. }
             | HarnessEvent::PromptAccessReady { thread_id, .. }
             | HarnessEvent::CheckForkDiscard { thread_id, .. }
+            | HarnessEvent::PromptAccepted { thread_id, .. }
             | HarnessEvent::TurnBound { thread_id, .. }
             | HarnessEvent::SessionFailed { thread_id, .. }
             | HarnessEvent::ModelSet { thread_id, .. }

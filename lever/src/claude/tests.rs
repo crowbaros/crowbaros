@@ -2745,7 +2745,7 @@ fn a_message_claude_code_lets_go_ends_its_turn_once_and_the_run_goes_on_in_its_o
             matches!(events.as_slice(), [
                 HarnessEvent::PromptFinished { turn: 2, outcome: TurnOutcome::Failed(failure), .. },
                 HarnessEvent::OwnTurnBegan { .. },
-            ] if failure.message == "Full."),
+            ] if failure.message == "Full." && failure.prompt_refused),
             "{events:?}"
         );
         assert!(heard(&mut harness, lifecycle(&uuid, state)).is_empty());

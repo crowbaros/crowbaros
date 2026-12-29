@@ -89,6 +89,16 @@ enum Route {
     Steering { steer: u64, turn: u64 },
     AfterTurn,
     Starting,
+    Dispatched { turn: u64 },
+}
+
+impl Route {
+    fn receiving_turn(self) -> Option<u64> {
+        match self {
+            Self::Steering { turn, .. } | Self::Dispatched { turn } => Some(turn),
+            Self::Ready | Self::AfterTurn | Self::Starting => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -289,7 +299,10 @@ impl Secrets {
     pub(super) fn retire(&mut self, thread: Option<&str>, turn: Option<u64>, reason: &'static str) {
         let matches = |entry: &Delivery| {
             thread.is_none_or(|thread| entry.origin.thread == thread)
-                && turn.is_none_or(|turn| entry.origin.turn == turn)
+                && turn.is_none_or(|turn| {
+                    entry.origin.turn == turn
+                        || entry.follow_up.as_ref().and_then(|input| input.route.receiving_turn()) == Some(turn)
+                })
         };
         self.close_inputs(matches, reason);
         let erased: Vec<_> = self
@@ -334,8 +347,7 @@ impl Secrets {
         let requests: Vec<_> = self
             .active
             .iter()
-            .filter(|entry| which(entry))
-            .filter(|entry| entry.follow_up.is_some())
+            .filter(|entry| entry.follow_up.is_some() && which(entry))
             .map(|entry| entry.request.clone())
             .collect();
         for request in requests {
@@ -553,10 +565,12 @@ impl Secrets {
     pub(super) fn input_in_progress(&self, thread: &str) -> bool {
         self.active.iter().any(|entry| {
             entry.origin.thread == thread
-                && entry
-                    .follow_up
-                    .as_ref()
-                    .is_some_and(|input| matches!(input.route, Route::Starting | Route::Steering { .. }))
+                && entry.follow_up.as_ref().is_some_and(|input| {
+                    matches!(
+                        input.route,
+                        Route::Starting | Route::Steering { .. } | Route::Dispatched { .. }
+                    )
+                })
         })
     }
 
@@ -584,15 +598,31 @@ impl Secrets {
     }
 
     pub(super) fn start_input(&mut self, request: &str) {
-        if let Some(input) = self.delivery(request).and_then(|entry| entry.follow_up.as_mut()) {
+        if let Some(input) = self.delivery(request).and_then(|entry| entry.follow_up.as_mut())
+            && matches!(input.route, Route::Ready | Route::AfterTurn)
+        {
             input.route = Route::Starting;
         }
+    }
+
+    pub(super) fn dispatch_input(&mut self, request: &str, turn: u64) {
+        if let Some(input) = self.delivery(request).and_then(|entry| entry.follow_up.as_mut()) {
+            input.route = Route::Dispatched { turn };
+        }
+    }
+
+    pub(super) fn abandon_input(&mut self, request: &str) {
+        let dispatched = self
+            .delivery(request)
+            .and_then(|entry| entry.follow_up.as_ref())
+            .is_some_and(|input| matches!(input.route, Route::Dispatched { .. }));
+        self.finish_input(request, if dispatched { "interrupted" } else { "undelivered" });
     }
 
     pub(super) fn input_context(&mut self, request: &str) -> Option<(Origin, Recipient, String)> {
         let entry = self.delivery(request)?;
         let input = entry.follow_up.as_ref()?;
-        (entry.expires > boottime() && !matches!(input.route, Route::Steering { .. }))
+        (entry.expires > boottime() && input.route.receiving_turn().is_none())
             .then(|| (entry.origin.clone(), input.recipient.clone(), input.context.clone()))
     }
 
@@ -608,7 +638,9 @@ impl Secrets {
             CallReply::Provided
         } else {
             entry.files.clear();
-            if let Route::Steering { turn, .. } = input.route {
+            if let Some(turn) = input.route.receiving_turn()
+                && reason != "undelivered"
+            {
                 let origin = entry.origin.clone();
                 self.unconfirmed.push(Unconfirmed {
                     thread: origin.thread.clone(),

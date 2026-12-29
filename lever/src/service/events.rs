@@ -109,11 +109,16 @@ impl Service {
                 }
                 self.on_context(key, &session_id, usage)
             }
+            HarnessEvent::PromptAccepted { thread_id, turn } => {
+                self.record().private_prompt_accepted(&thread_id, turn, log);
+                Effects::default()
+            }
             HarnessEvent::TurnBound {
                 thread_id,
                 turn,
                 reference,
             } => {
+                self.record().private_prompt_accepted(&thread_id, turn, log);
                 if let Err(err) = self.record().bind_turn_reference(&thread_id, turn, &reference) {
                     store_failed(log, &err);
                     self.request_kill_for_thread(&thread_id, "could not save the turn reference");
@@ -2323,6 +2328,19 @@ impl Service {
     }
 
     fn on_prompt_finished(&mut self, thread_id: &str, turn: u64, mut outcome: TurnOutcome, log: &mut Log) -> Effects {
+        match &outcome {
+            TurnOutcome::Done => self.record().private_prompt_accepted(thread_id, turn, log),
+            TurnOutcome::Failed(failure) if failure.prompt_refused => {
+                if let Some(request) = self
+                    .turns
+                    .working_prompt_mut(thread_id, turn)
+                    .and_then(|active| active.private_input.take())
+                {
+                    self.secret_files().finish_input(&request, "undelivered");
+                }
+            }
+            _ => {}
+        }
         if self
             .turns
             .working_turn(thread_id)
@@ -2374,16 +2392,6 @@ impl Service {
         }
         if !matches!(outcome, TurnOutcome::Done) || self.recorded().stop_stands(thread_id) {
             self.cancel_compaction(&key);
-        }
-        if let Some(request) = self
-            .turns
-            .working_turn(thread_id)
-            .and_then(|active| active.private_input.clone())
-        {
-            let reason = matches!(&outcome, TurnOutcome::Done)
-                .then_some("provided")
-                .unwrap_or("undelivered");
-            self.secret_files().finish_input(&request, reason);
         }
         let taken = self.turns.take_working_turn(thread_id);
         let unsaved = taken.as_ref().is_some_and(|active| active.unsaved);
