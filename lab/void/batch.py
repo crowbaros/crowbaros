@@ -58,8 +58,10 @@ class SharedBuild:
         self.options = list(guest.BUILD_OPTIONS)
         self.programs = guest.build_base(log)
         self.image = image_state()
+        if void_base.image.image_file(void_base.BASE_DISK) not in Path(log).read_text(errors='replace').splitlines():
+            raise StaleBuild('The image is not the one this batch built. Another build replaced it')
         self.image_sha256 = void_base.sha256(void_base.BASE_DISK)
-        self.run = None
+        self.guest = None
 
     def check(self):
         """Raise StaleBuild unless the checkout and the image are the pinned ones."""
@@ -82,7 +84,7 @@ class SharedBuild:
 
     def attach(self, vm):
         """Name this build in the record of a run that boots it."""
-        self.run = str(vm.work)
+        self.guest = vm
         vm.record(build=self.record())
 
 
@@ -104,13 +106,15 @@ def run(names, run_scenario):
         summary['build'] = shared.record()
         for row in rows:
             shared.check()
-            shared.run = None
+            shared.guest = None
             row['result'] = 'interrupted'
             save()
             try:
                 row['result'] = 'failed' if run_scenario(row['scenario'], shared) else 'passed'
             finally:
-                row['run'] = shared.run
+                row['run'] = str(shared.guest.work) if shared.guest else None
+            if shared.guest.running():
+                raise RuntimeError(f'The guest of {row["scenario"]} did not stop')
     except BaseException as error:
         summary['stopped'] = str(error) if isinstance(error, Exception) else repr(error)
         if not isinstance(error, Exception):

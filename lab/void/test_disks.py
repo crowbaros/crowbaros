@@ -12,7 +12,7 @@ import disks
 import guest
 import test_guest
 
-HOLD_OPEN = "import sys, time; held = open(sys.argv[1], 'r+b') if len(sys.argv) > 1 else None; print('up', flush=True); time.sleep(60)"
+HOLD_OPEN = "import sys, time; held = open(*sys.argv[1:]) if len(sys.argv) > 1 else None; print('up', flush=True); time.sleep(60)"
 
 
 class DiskFixture(test_guest.GuestFixture):
@@ -125,10 +125,12 @@ class Release(DiskFixture):
                 vm.pidfile.write_text(text)
                 self.assert_kept(vm, reason)
 
-    def test_a_disk_another_program_can_write_is_kept(self):
-        vm = self.finished()
-        self.process(vm.disk)
-        self.assert_kept(vm, 'another program has its disk open')
+    def test_a_disk_another_program_has_open_is_kept(self):
+        for mode in ('r+b', 'rb'):
+            with self.subTest(mode=mode):
+                vm = self.finished()
+                self.process(vm.disk, mode)
+                self.assert_kept(vm, 'another program has its disk open')
 
     def test_a_held_disk_is_kept_until_the_hold_ends(self):
         vm = self.finished()
@@ -152,6 +154,71 @@ class Release(DiskFixture):
             said = self.cli('release', '--delete', self.name(vm))[1]
         self.assertIn('1.00 GiB apparent, 0.00 GiB allocated', said)
         self.assertIn('Free space changed by +0.25 GiB', said)
+
+
+class ReplacedDuringRelease(DiskFixture):
+    def place(self, vm, content=b'the person put this here'):
+        spare = vm.disk.with_name('spare')
+        spare.write_bytes(content)
+        spare.replace(vm.disk)
+
+    def test_a_file_put_there_after_the_last_look_survives(self):
+        vm, samestat = self.finished(), os.path.samestat
+
+        def look(*pair):
+            same = samestat(*pair)
+            self.place(vm)
+            return same
+
+        with patch.object(disks.os.path, 'samestat', look):
+            self.cli('release', '--delete', self.name(vm))
+        self.assertEqual(vm.disk.read_bytes(), b'the person put this here')
+
+    def test_what_took_the_disks_place_after_the_claim_is_put_back(self):
+        def file(vm):
+            self.place(vm)
+
+        def link(vm):
+            vm.disk.unlink()
+            vm.disk.symlink_to(self.base.BASE_DISK)
+
+        def folder(vm):
+            vm.disk.unlink()
+            vm.disk.mkdir()
+            (vm.disk / 'kept').write_text('kept')
+
+        def nothing(vm):
+            vm.disk.unlink()
+
+        for swap in (file, link, folder, nothing):
+            with self.subTest(swap=swap.__name__):
+                vm, after = self.finished(), []
+
+                def free_space(_):
+                    swap(vm)
+                    after.append(self.files())
+                    return 0
+
+                with patch.object(disks, 'free_space', free_space):
+                    code, said = self.cli('release', '--delete', self.name(vm))
+                self.assertEqual((code, self.files()), (1, after[0]))
+                self.assertIn('its disk was replaced', said)
+
+    def test_two_files_put_there_in_turn_both_survive(self):
+        vm, samestat = self.finished(), os.path.samestat
+
+        def look(*pair):
+            same = samestat(*pair)
+            self.place(vm, b'second')
+            return same
+
+        with patch.object(disks, 'free_space', side_effect=lambda _: self.place(vm, b'first')), \
+                patch.object(disks.os.path, 'samestat', look):
+            code, said = self.cli('release', '--delete', self.name(vm))
+        self.assertEqual((code, vm.disk.read_bytes()), (1, b'second'))
+        aside, = vm.work.glob('disk.raw.*')
+        self.assertEqual(aside.read_bytes(), b'first')
+        self.assertIn(aside.name, said)
 
 
 class Ownership(DiskFixture):

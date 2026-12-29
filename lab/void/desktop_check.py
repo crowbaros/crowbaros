@@ -13,6 +13,7 @@ place. `--only` takes several scenarios, separated by commas, and boots each
 in a run of its own from one fresh build.
 """
 import argparse
+from contextlib import closing, contextmanager
 import json
 from pathlib import Path
 import signal
@@ -453,32 +454,72 @@ def run_check(build, scenario, shared=None):
         scenario(session, built)
     except BaseException as error:
         # Catch BaseException (including Ctrl-C) so an aborted run records failure and keeps its disk.
-        terminated = isinstance(error, SystemExit) and error.code == 128 + signal.SIGTERM
-        error_text = 'SIGTERM' if terminated else repr(error)
-        if all(row['passed'] for row in session.results):
-            session.results.append({'name': 'smoke run completed', 'passed': False, 'detail': error_text})
-        session.log(f'FAIL: {error_text}')
+        terminated = incomplete(session, error)
         if not isinstance(error, Exception):
             raise
     finally:
-        if vm.running():
-            try:
-                if not terminated:
-                    session.diagnostics()
-            finally:
+        try:
+            if vm.running() and not terminated:
+                session.diagnostics()
+        except BaseException as error:
+            incomplete(session, error)
+            raise
+        finally:
+            with interruptions_held() as came:
+                failed = finish(vm, session, build, came)
+    return int(failed != 0)
+
+
+def incomplete(session, error):
+    """Record that `error` ended the run, and return whether it was SIGTERM."""
+    terminated = isinstance(error, SystemExit) and error.code == 128 + signal.SIGTERM
+    fail(session, 'SIGTERM' if terminated else repr(error))
+    return terminated
+
+
+def fail(session, reason):
+    if all(row['passed'] for row in session.results):
+        session.results.append({'name': 'smoke run completed', 'passed': False, 'detail': reason})
+    session.log(f'FAIL: {reason}')
+
+
+@contextmanager
+def interruptions_held():
+    """Hold SIGINT and SIGTERM back until the block ends, then act on the first
+    that came. Yields the list of those that came."""
+    came = []
+    previous = {number: signal.signal(number, lambda number, _frame: came.append(number))
+                for number in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        yield came
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+        if came:
+            signal.raise_signal(came[0])
+
+
+def finish(vm, session, build, came):
+    """Stop the guest, write the results, let go of the run and return how many
+    checks failed. Every wait in it has a limit."""
+    with closing(vm), closing(session):
+        try:
+            if vm.running():
                 vm.stop()
-        results_name = 'results.json' if build else 'results-not-evidence.json'
-        session.write_results(vm.work / results_name)
+        finally:
+            if came:
+                fail(session, signal.Signals(came[0]).name)
+            if vm.running():
+                fail(session, 'The guest did not stop, so its disk is kept.')
+            session.write_results(vm.work / ('results.json' if build else 'results-not-evidence.json'))
         failed = len(session.failed())
         if not build:
             session.log(guest.NOT_EVIDENCE)
-        if not failed and not vm.discard_disk():
-            session.log('The guest did not stop, so its disk is kept.')
+        if not failed:
+            vm.discard_disk()
         session.log(session.summary(not_evidence=not build))
         session.log(f'{"Evidence" if build else "Not evidence"}: {vm.work}')
-        session.close()
-        vm.close()
-    return int(failed != 0)
+    return failed
 
 
 if __name__ == '__main__':

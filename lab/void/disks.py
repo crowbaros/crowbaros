@@ -21,6 +21,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import signal
 import stat
 import subprocess
@@ -165,12 +166,12 @@ def check_ownership(disk, folder, record):
 
 
 def check_unused(disk):
-    """Refuse a disk another program can write. The kernel grants a read lease
-    only on a file nobody has open for writing, and the lease lasts until the
-    disk is closed."""
+    """Refuse a disk another program has open. The kernel grants a write lease
+    only on a file nobody else has open, and the lease lasts until the disk is
+    closed."""
     try:
         fcntl.fcntl(disk, fcntl.F_SETSIG, signal.SIGURG)
-        fcntl.fcntl(disk, fcntl.F_SETLEASE, fcntl.F_RDLCK)
+        fcntl.fcntl(disk, fcntl.F_SETLEASE, fcntl.F_WRLCK)
     except BlockingIOError:
         raise Kept('another program has its disk open') from None
     except OSError as error:
@@ -192,6 +193,38 @@ def sizes(claimed):
     return f'{gib(claimed.size)} apparent, {gib(claimed.allocated)} allocated'
 
 
+def delete(claimed):
+    """Delete the claimed disk and no other file. It first gets a name nobody
+    else knows, so a file put in its place since the claim is found and put back."""
+    folder, aside = claimed.folder, f'{guest.DISK_NAME}.{secrets.token_hex(8)}'
+    try:
+        os.rename(guest.DISK_NAME, aside, src_dir_fd=folder, dst_dir_fd=folder)
+    except FileNotFoundError:
+        raise Kept('its disk was replaced') from None
+    try:
+        if not os.path.samestat(os.fstat(claimed.disk), _entry(folder, aside)):
+            raise Kept('its disk was replaced')
+        os.unlink(aside, dir_fd=folder)
+    except BaseException:
+        put_back(folder, aside)
+        raise
+
+
+def put_back(folder, aside):
+    """Give `aside` the disk's name again, unless another file has taken it."""
+    moved = _entry(folder, aside)
+    if moved is None:
+        return
+    try:
+        if stat.S_ISDIR(moved.st_mode):
+            os.rename(aside, guest.DISK_NAME, src_dir_fd=folder, dst_dir_fd=folder)
+        else:
+            os.link(aside, guest.DISK_NAME, src_dir_fd=folder, dst_dir_fd=folder, follow_symlinks=False)
+            os.unlink(aside, dir_fd=folder)
+    except OSError as error:
+        raise Kept(f'its disk was replaced, and the file found there is now {aside}: {error.strerror}') from None
+
+
 def release(name, really=False):
     """Say what deleting the disk of the run `name` would do, or delete it."""
     folder = guest.ROOT / '.lab' / name
@@ -201,10 +234,7 @@ def release(name, really=False):
             print(f'{name}: would delete its disk, {about}')
             return
         before = free_space(folder)
-        named = _entry(claimed.folder, guest.DISK_NAME)
-        if named is None or not os.path.samestat(os.fstat(claimed.disk), named):
-            raise Kept('its disk was replaced')
-        os.unlink(guest.DISK_NAME, dir_fd=claimed.folder)
+        delete(claimed)
     change = free_space(folder) - before
     print(f'{name}: deleted its disk, {about}. Free space changed by {change / (1 << 30):+.2f} GiB')
 

@@ -56,8 +56,8 @@ class Batches(test_guest.GuestFixture):
     def build(self, log, build=True):
         self.assertTrue(build)
         self.builds += 1
-        Path(log).write_text('built\n')
         self.replace_image()
+        Path(log).write_text(f'built\n{self.base.image.image_file(self.base.BASE_DISK)}\n')
         self.on_build()
         return {'crowbaros-shell': 'deadbeef'}
 
@@ -218,6 +218,60 @@ class Batches(test_guest.GuestFixture):
         code = self.main('--only', 'editor,portal', editor=self.scenario('editor'), portal=self.scenario('portal'))
         self.assertEqual((code, self.results(), self.guests), (1, ['not run', 'not run'], []))
         self.assertIn('Changed since it began', self.summary()['stopped'])
+
+    def test_an_image_another_build_put_there_before_it_was_pinned_boots_nothing(self):
+        self.on_build = lambda: self.replace_image(b'another image')
+        code = self.main('--only', 'editor,portal', editor=self.scenario('editor'), portal=self.scenario('portal'))
+        self.assertEqual((code, self.results(), self.guests), (1, ['not run', 'not run'], []))
+        self.assertIn('Another build replaced it', self.summary()['stopped'])
+
+    def test_a_guest_that_does_not_stop_fails_its_scenario_and_ends_the_batch(self):
+        with patch.object(guest.Guest, '_stop'):
+            code = self.main('--only', 'editor,portal', editor=self.scenario('editor'), portal=self.scenario('portal'))
+        self.assertEqual((code, self.results(), len(self.guests)), (1, ['failed', 'not run'], 1))
+        self.assertIn('The guest of editor did not stop', self.summary()['stopped'])
+        run = Path(self.summary()['scenarios'][0]['run'])
+        self.assertTrue((run / 'disk.raw').exists())
+        self.assertEqual([row['passed'] for row in json.loads((run / 'results.json').read_text())], [True, False])
+
+    def test_interruptions_during_cleanup_still_stop_the_guest_and_finish_the_record(self):
+        stop_guest = guest.base_vm.stop_guest
+
+        def stopping(number):
+            def stop(*arguments, **options):
+                signal.raise_signal(number)
+                signal.raise_signal(number)
+                return stop_guest(*arguments, **options)
+            return patch.object(guest.base_vm, 'stop_guest', stop)
+
+        def diagnosing(number):
+            return patch.object(desktop_session.DesktopSession, 'diagnostics', lambda _: signal.raise_signal(number))
+
+        for during in (stopping, diagnosing):
+            for number, error in ((signal.SIGINT, KeyboardInterrupt), (signal.SIGTERM, SystemExit)):
+                with self.subTest(during=during.__name__, signal=number.name):
+                    with during(number):
+                        code = self.main('--only', 'editor,portal', editor=self.scenario('editor'),
+                                         portal=self.scenario('portal'))
+                    self.assertIsInstance(code, error)
+                    self.assertEqual(self.results(), ['interrupted', 'not run'])
+                    self.assert_guests_stopped(1)
+                    self.guests.clear()
+                    run = Path(self.summary()['scenarios'][0]['run'])
+                    rows = json.loads((run / 'results.json').read_text())
+                    self.assertEqual([row['passed'] for row in rows], [True, False])
+                    with disks.claim(str(run.relative_to(self.root / '.lab'))):
+                        pass
+                    subprocess.run(['rm', '-r', self.root / '.lab/void-desktop-batches'], check=True)
+
+    def test_results_that_cannot_be_written_still_let_go_of_the_run(self):
+        with patch.object(desktop_session.DesktopSession, 'write_results', side_effect=OSError('no space')):
+            code = self.main('--only', 'editor', editor=self.scenario('editor'))
+        self.assertIsInstance(code, OSError)
+        self.assert_guests_stopped(1)
+        run, = (self.root / '.lab/void-desktop-checks').iterdir()
+        with disks.claim(f'void-desktop-checks/{run.name}'):
+            pass
 
     def test_a_failed_build_boots_nothing_and_names_its_log(self):
         with patch.object(guest, 'build_base', side_effect=RuntimeError("Base's build failed; see build.log")):

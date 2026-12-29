@@ -1,5 +1,6 @@
 """Base's build, rootfs trust, VM helpers, and boot checks."""
 import ast
+from contextlib import redirect_stdout
 import hashlib
 import importlib.util
 import io
@@ -1686,6 +1687,14 @@ class Account(BuildFixture):
         env, stderr = self.build(lab_account=True)
         self.assertEqual(env['PERSON'], 'crowbar')
         self.assertIn('WARNING', stderr)
+
+    def test_the_output_names_the_image_file_that_was_put_in_place(self):
+        with redirect_stdout(io.StringIO()) as out:
+            self.build()
+        self.assertIn(image.image_file(image.BASE_DISK), out.getvalue().splitlines())
+        image.BASE_DISK.with_suffix('.other').write_bytes(image.BASE_DISK.read_bytes())
+        image.BASE_DISK.with_suffix('.other').replace(image.BASE_DISK)
+        self.assertNotIn(image.image_file(image.BASE_DISK), out.getvalue().splitlines())
 
     def test_the_account_has_the_uid_the_unlock_helper_looks_for(self):
         env, _ = self.build()

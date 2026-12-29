@@ -1553,7 +1553,9 @@ lab/void/desktop_check.py --only time-format,portal
 This builds Base's image once and runs the scenarios in order. Each gets its
 own run directory, with its own copy of the image, firmware variables, log,
 captures and `results.json`, as if it ran alone. A scenario that fails keeps
-its disk, and the next one still runs. Ctrl+C stops the guest and the batch.
+its disk, and the next one still runs. When its guest does not stop, the batch
+ends there. Ctrl+C stops the guest and the batch. During the shutdown it waits
+until the guest has been stopped and the results are written.
 
 The build is pinned to the revision, every uncommitted change, the build
 options and the image file. The batch checks them before each scenario and
@@ -1597,7 +1599,7 @@ guest takes:
 - The check has ended and its guest is gone. The guest inherits the run's
   lock, so the lock outlives a check that was killed. A guest that has just
   powered off can hold it for a few seconds.
-- The disk is not on hold, and no program has it open for writing.
+- The disk is not on hold, and no other program has it open.
 - No part of the path under the checkout is a link, and the disk has no second
   name.
 
