@@ -963,7 +963,7 @@ impl Service {
         }
         let pending = active.move_commit.as_ref().filter(|mc| !mc.committed);
         if active.task_context == Some(super::turns::TaskContext::Handoff)
-            && (pending.is_some() || active.from_person && active.handoff_pending)
+            && (pending.is_some() || active.carries_persons_goals() && active.handoff_pending)
             && record.has_open_goals(thread)?
         {
             let same_access = pending.is_none_or(|pending| {
@@ -979,7 +979,7 @@ impl Service {
             if !same_access && pending.and_then(|p| p.from_kind).is_some_and(|old| old != kind) {
                 return Err("Lever can match only Auto or Full access across these harnesses. Select the original harness to keep your access.".into());
             }
-            if !active.from_person
+            if !active.carries_persons_goals()
                 || !same_access
                 || !record.is_goal_conversation(thread)
                 || self.access_now(thread, &parent.mode) != active.mode

@@ -4385,7 +4385,7 @@ impl Service {
             if let Some(meta) = checked
                 && self.recorded().is_goal_conversation(thread)
             {
-                if active.from_person
+                if active.carries_persons_goals()
                     && !active.unsaved
                     && active.move_commit.is_none()
                     && meta.working_turn == Some(turn)
@@ -5164,8 +5164,10 @@ impl Service {
         }
 
         let is_slash = handoff::is_harness_slash_command(&request.text);
+        let scheduled_retry = matches!(origin, SendOrigin::Wait(_)) && request.retry.is_some();
         let defer_goals = target.needs_handoff
             && !origin.is_person_message()
+            && !scheduled_retry
             && self.recorded().has_open_goals(&target.thread_id).unwrap_or(true);
         let handoff_prompt = if target.new_thread || is_slash || defer_goals {
             None
@@ -5263,7 +5265,7 @@ impl Service {
                 turn,
                 message: request.text.clone(),
                 from_person: origin.is_person_message(),
-                scheduled_retry: matches!(origin, SendOrigin::Wait(_)) && request.retry.is_some(),
+                scheduled_retry,
                 given_by_person,
                 wait_spec: match origin {
                     SendOrigin::Wait(wait)

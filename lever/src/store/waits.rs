@@ -134,11 +134,15 @@ impl Store {
                 self.check_goal_turn(&wait.thread_id, turn)?;
             }
             let turn = turn.map(|turn| turn as i64);
-            let note_input = self.conn.prepare_cached(
-                "SELECT last_input FROM goal_note_readers WHERE thread_id=?1 AND turn_number=?2
-                   AND CASE WHEN json_valid(?3) THEN json_type(?3,'$.note')='text' END",
-            ).and_then(|mut q| q.query_row(params![wait.thread_id, turn, wait.spec], |r| r.get(0)).optional())
-                .map_err(|e| format!("Could not check the wait's plan. {e}"))?;
+            let note_input = if retry {
+                None
+            } else {
+                self.conn.prepare_cached(
+                    "SELECT last_input FROM goal_note_readers WHERE thread_id=?1 AND turn_number=?2
+                       AND CASE WHEN json_valid(?3) THEN json_type(?3,'$.note')='text' END",
+                ).and_then(|mut q| q.query_row(params![wait.thread_id, turn, wait.spec], |r| r.get(0)).optional())
+                    .map_err(|e| format!("Could not check the wait's plan. {e}"))?
+            };
             if let Some(source) = note_input
                 && !Self::goal_notes_visible(&self.conn, source, &wait.thread_id, unavailable)
                     .map_err(|e| format!("Could not check the wait's notes. {e}"))?
@@ -174,6 +178,9 @@ impl Store {
                     ],
                 )
                 .map_err(|e| format!("could not keep the wait: {e}"))?;
+            if retry {
+                self.check_goal_wake(&wait.thread_id, GoalWake::Wait(&wait.id))?;
+            }
             Ok(())
         })
     }

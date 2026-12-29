@@ -225,6 +225,10 @@ pub(super) struct ThreadRead {
 }
 
 impl WorkingTurn {
+    pub(super) fn carries_persons_goals(&self) -> bool {
+        self.from_person || self.scheduled_retry
+    }
+
     fn needs_folder_check(&self) -> bool {
         self.task_context.is_some() || self.launch.is_some() || self.wait_spec.is_some()
     }
@@ -3742,7 +3746,7 @@ impl Service {
             turn,
             message,
             from_person,
-            chosen_goal,
+            carries_goals,
             handoff_prompt,
             share_prompt,
             share_images,
@@ -3758,7 +3762,7 @@ impl Service {
                 active.turn,
                 active.message.clone(),
                 active.from_person,
-                scoped && (active.from_person || active.scheduled_retry),
+                active.carries_persons_goals(),
                 active.handoff_prompt.clone(),
                 active.share_prompt.clone(),
                 active.share_images.clone(),
@@ -3768,7 +3772,8 @@ impl Service {
                 active.delegate.clone(),
             )
         };
-        let handoff_prompt = if from_person
+        let chosen_goal = scoped && carries_goals;
+        let handoff_prompt = if carries_goals
             && self
                 .turns
                 .working_turn(thread_id)
