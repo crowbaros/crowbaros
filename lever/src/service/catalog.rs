@@ -831,7 +831,11 @@ impl Service {
             let st = self.instance_status(inst);
             match st.state.for_work(inst.kind) {
                 InstanceState::Ready | InstanceState::SignedIn => return true,
-                InstanceState::NotSignedIn if self.instance_provider_models_seen(&inst.id) => return true,
+                InstanceState::CheckingSignIn | InstanceState::NotSignedIn
+                    if self.instance_provider_models_seen(&inst.id) =>
+                {
+                    return true;
+                }
                 _ => {}
             }
         }

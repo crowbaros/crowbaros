@@ -409,7 +409,12 @@ impl AgentController {
         } else if self.state.no_harness() {
             not_ready("No harness is on", Some("Open the Agent’s surface for setup"))
         } else if self.state.new_thread_needs_setup() {
-            not_ready("Finish Model setup in Lever Settings to send", None)
+            not_ready(
+                self.state
+                    .setup_progress()
+                    .unwrap_or("Finish Model setup in Lever Settings to send"),
+                None,
+            )
         } else {
             let unusable = self.state.new_thread_instance_unusable()?;
             not_ready(&unusable.chip_label(), Some(DRAFT))

@@ -4514,6 +4514,7 @@ mod tests {
             harness_started: true,
             harnesses: vec!["opencode".into()],
             harness_ids: vec!["opencode".into()],
+            pending_sign_in: Vec::new(),
             free_hosted_models,
             models_chosen: true,
             default_mode: Some("ask-first".into()),

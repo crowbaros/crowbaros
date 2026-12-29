@@ -22,6 +22,7 @@ pub(crate) struct StatusInfo {
     pub(crate) harnesses: Vec<String>,
     /// Enabled harness instance IDs, matching `harnesses` order when supplied.
     pub(crate) harness_ids: Vec<String>,
+    pub(crate) pending_sign_in: Vec<String>,
     pub(crate) free_hosted_models: bool,
     /// Whether the person has chosen a Model source (free hosted Models or a
     /// signed-in/configured provider).

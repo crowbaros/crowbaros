@@ -530,8 +530,13 @@ Harness instances are never passed on Lever's command line.
   file is unreadable or invalid, Lever keeps its last good settings in place
   and reports why in `settings_error` on `status` and `instances`.
 - **Instance states.** Lever probes instances at startup, after file changes,
-  and on `check-instances`, reporting `off`, `not-installed`, `not-signed-in`,
-  `signed-in`, `ready` (for generic ACP commands, and Antigravity while its
+  and on `check-instances`. When Lever has no local sign-in for Codex
+  or Claude Code, `status` and updates to subscribers say
+  `checking-sign-in` during the first account check. This can also
+  happen after unlocking the keyring. A routine refresh keeps the last
+  answer until the new one arrives. The settled states are `off`,
+  `not-installed`, `not-signed-in`, `signed-in`, `ready` (for generic ACP
+  commands, and Antigravity while its
   sign-in is not known), `locked`, or `unsupported-version` (with the
   observed version). It probes the instances side by side and sends each
   result to subscribers as it arrives, so a slow one does not put off the
@@ -555,8 +560,9 @@ Harness instances are never passed on Lever's command line.
   with `locked`. Lever watches the session bus for `org.freedesktop.secrets`
   ownership and collection lock changes (and Fulcrum desktop unlocks) so a
   locked instance recovers automatically at unlock without restarting Lever.
-  At that unlock Lever also asks Antigravity for its sign-in, which it had
-  left alone while the keyring was locked.
+  Lever then asks Antigravity for its sign-in. It also checks Codex
+  and Claude Code instances whose private variables became available
+  when it still has no sign-in for them.
   Removing a sensitive variable, removing an instance, or resetting a built-in
   instance removes its values from the keyring.
 - **Per-thread instance, moves, and refusals.** Each thread records its target
@@ -6150,6 +6156,11 @@ When a harness is unavailable for its version or its settings, `status` is
 change. `unverified` means Lever has no read-only check for that harness.
 `incompatible-access` means Lever can't confirm the parent's access in this
 folder. It never widens access to make an assignment fit.
+
+`checking-sign-in` means Lever is still waiting for the first account check.
+Ask for targets again shortly. Other targets stay available. If no target can
+take work yet, the Agent gets an empty list with the same advice. Tasks already
+waiting to start keep waiting for the check.
 
 `catalog-unknown` means that no thread or list has read the harness's Models in
 this folder yet. Asking who can take work starts no harness, so it stays that

@@ -330,6 +330,19 @@ fn a_turn_refused_for_want_of_a_sign_in_offers_that_instance_even_after_a_move(c
 }
 
 #[gpui::test]
+fn an_open_thread_shows_the_sign_in_check_on_send_without_suggesting_setup(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 320.);
+    drawer.hear(&instances(&[("work", "codex", "Codex", "checking-sign-in")]));
+    drawer.hear(&json!({"reply":"resumed","thread":"parent","instance":"work","turns":[]}));
+    drawer.type_draft("Write this down");
+    drawer.model.read_with(drawer.win, |m, _| {
+        assert_eq!(m.agent.render_snapshot().send_blocker(), Some("Checking sign-in…"));
+    });
+    assert!(!drawer.offers("Sign in"));
+    assert_eq!(drawer.draft(), "Write this down");
+}
+
+#[gpui::test]
 fn with_no_harness_signed_in_the_drawer_says_so_offers_it_and_keeps_the_draft(cx: &mut TestAppContext) {
     let mut drawer = Drawer::open(cx, 320.);
     let (signed_out, signed_in) = (

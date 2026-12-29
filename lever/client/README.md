@@ -509,8 +509,9 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   select another or reset it in **Lever Settings → Projects**. If multiple
   projects match, none supplies starting choices.
 - **Harness instances.** `crowbar-agent harnesses` lists every configured
-  harness instance with its kind, state (`off`, `not-installed`, `not-signed-in`,
-  `signed-in`, `ready`, `locked`, or `unsupported-version`), and version.
+  harness instance with its kind, state (`off`, `not-installed`, `checking-sign-in`,
+  `not-signed-in`, `signed-in`, `ready`, `locked`, or `unsupported-version`), and
+  version. While Lever checks sign-in, wait a moment and ask again.
   `--harness ID` starts a new thread on that named instance, moves an idle
   existing thread when paired with `--resume ID` (with `--model M` or a
   request), or queries `models`, `modes`, `efforts`, `commands`, or `free-models` for

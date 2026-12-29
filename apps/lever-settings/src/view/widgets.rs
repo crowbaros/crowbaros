@@ -304,7 +304,7 @@ pub(crate) fn state_tone(state: InstanceState, palette: UiPalette) -> u32 {
         InstanceState::SignedIn | InstanceState::Ready => palette.success,
         InstanceState::NotSignedIn | InstanceState::Locked | InstanceState::NotInstalled => palette.warning,
         InstanceState::UnsupportedVersion => palette.danger,
-        InstanceState::Off => palette.muted,
+        InstanceState::CheckingSignIn | InstanceState::Off => palette.muted,
     }
 }
 

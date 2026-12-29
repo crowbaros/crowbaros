@@ -450,6 +450,10 @@ pub(super) fn menu_for_draft(
 fn target_status_refusal(name: &str, target: &DelegateTarget) -> (&'static str, String) {
     let status = target.status;
     match status {
+        DelegateStatus::CheckingSignIn => (
+            "Checking sign-in…",
+            format!("Lever is checking sign-in for {name}. Try again shortly."),
+        ),
         DelegateStatus::Off => ("Switched off", format!("{name} is turned off in Lever Settings.")),
         DelegateStatus::DelegationOff => (
             "Delegation disabled",

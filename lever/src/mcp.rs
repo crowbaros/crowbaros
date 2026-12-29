@@ -793,7 +793,7 @@ fn task_tools(unread_target: &str) -> Vec<Value> {
     vec![
         json!({
             "name": TOOL_DELEGATE_TARGETS,
-            "description":format!("List who can take a task from this thread, in this folder. {TASK_TURNS} The access, mode and allows of a target describe its default. Omit access to keep a limit the person chose for that target. why says when that differs from your access. read_only is what the target offers when you ask for less, with its own Models. messages says whether it can exchange messages. copies says whether a delegate that can change files can have its own copy of the project. When this thread works in a copy, copies.source is the original project folder, where Git finds a commit for compare_with. Use the exact instance, Model and effort. {unread_target} If targets is empty, give the person only the message. capacity.available counts what this thread can give within its own places and those of the originating thread. capacity.project gives the shared start limit, active tasks and queued tasks. Checking reserves nothing. Ask before replacing a target the person chose. For a project goal, report a failed choice and wait before changing harnesses. For other tasks you chose yourself, another available target can take the work within the same access, privacy and cost limits."),
+            "description":format!("List who can take a task from this thread, in this folder. {TASK_TURNS} access, mode and allows give each target’s default. Omit access to keep the person’s limit. why explains differences from your access. read_only lists reduced access and its Models. messages indicates support for exchanging messages. copies says whether writers can have a project copy. In a copy, copies.source names the original folder where Git looks up compare_with. Use the exact instance, Model and effort. For checking-sign-in or a message that Lever is checking sign-in, wait briefly and ask again once. {unread_target} If targets is still empty, give the person only the message. capacity.available counts what this thread can give within its own places and those of the originating thread. capacity.project gives the shared start limit, active tasks and queued tasks. Checking reserves nothing. Ask before replacing a target the person chose. For a project goal, report a failed choice and wait before changing harnesses. For other tasks you chose yourself, another available target can take the work within the same access, privacy and cost limits."),
             "inputSchema":{"type":"object","properties":{"instance":name},"additionalProperties":false},
             "annotations":read
         }),
@@ -2460,6 +2460,10 @@ mod tests {
                 "ask the person to continue",
             ] {
                 assert!(description.contains(phrase), "{tool}");
+            }
+            if tool["name"] == TOOL_DELEGATE_TARGETS {
+                assert!(description.contains("checking-sign-in"));
+                assert!(description.contains("ask again once"));
             }
             if tool["name"] == TOOL_DELEGATE {
                 assert!(description.contains("without a new message"));

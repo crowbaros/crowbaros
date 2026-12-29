@@ -649,3 +649,99 @@ fn a_send_right_after_an_unlock_leaves_antigravity_to_be_asked_who_is_signed_in(
         assert_eq!(rig.settled()["state"], "signed-in", "checked: {checked}");
     }
 }
+
+fn codex_with_account(keyring: Arc<MemoryKeyring>, sensitive: bool) -> Rig {
+    let dir = TempDir::new();
+    let program = dir.0.join("codex");
+    std::fs::write(
+        &program,
+        r#"#!/bin/sh
+if [ "$1" = --version ]; then echo 'codex-cli 0.180.0'; exit 0; fi
+read -r line
+echo '{"id":0,"result":{}}'
+read -r line
+read -r line
+case "$line" in *account/read*) ;; *) exit 1;; esac
+echo asked >> "$0.calls"
+while [ -e "$0.wait" ]; do sleep 0.01; done
+echo '{"id":1,"result":{"requiresOpenaiAuth":false,"account":null}}'
+cat >/dev/null
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut instance: HarnessInstanceConfig = serde_json::from_value(json!({
+        "id":"work","name":"Work","kind":"codex","program":program,"config_dir":dir.0
+    }))
+    .unwrap();
+    if sensitive {
+        instance.sensitive_env = vec!["API_KEY".into()];
+    }
+    let settings = LeverSettings {
+        instances: vec![instance],
+        ..Default::default()
+    };
+    Rig::start(dir, settings, keyring, None)
+}
+
+#[test]
+fn rotating_a_secret_just_after_unlock_checks_the_account_once() {
+    let keyring = MemoryKeyring::locked();
+    keyring.seed("work", "API_KEY", "example");
+    let mut rig = codex_with_account(keyring, true);
+    assert_eq!(rig.settled()["state"], "locked");
+    let calls = rig.dir.0.join("codex.calls");
+    let count = || std::fs::read_to_string(&calls).unwrap_or_default().lines().count();
+    let before = count();
+    rig.keyring.set_locked(false);
+    let rotate = json!({"op":"set-instance-secret","instance":"work","name":"API_KEY","value":"replacement"});
+    let saved = rig.ask(&rotate);
+    assert_eq!(saved["instance"]["state"], "checking-sign-in", "{saved}");
+    assert_eq!(rig.settled()["state"], "signed-in");
+    assert_eq!(count() - before, 1);
+}
+
+#[test]
+fn unlocking_an_account_not_yet_checked_asks_the_harness_before_reporting_a_sign_in() {
+    let keyring = MemoryKeyring::locked();
+    keyring.seed("work", "API_KEY", "example");
+    let mut rig = codex_with_account(keyring, true);
+    assert_eq!(rig.settled()["state"], "locked");
+    let wait = rig.dir.0.join("codex.wait");
+    std::fs::write(&wait, "").unwrap();
+    rig.keyring.set_locked(false);
+    rig.svc.on_keyring_changed(&mut rig.log);
+    let choice = json!({"op":"delegate-targets","instance":"work"});
+    rig.wait_until("the keyring stayed locked", |rig| {
+        rig.ask(&choice)["targets"][0]["status"] != "locked"
+    });
+    let pending = rig.ask(&choice);
+    std::fs::remove_file(wait).unwrap();
+    assert_eq!(pending["targets"][0]["status"], "checking-sign-in", "{pending}");
+    assert_eq!(rig.settled()["state"], "signed-in");
+    assert_eq!(rig.ask(&choice)["targets"][0]["status"], "catalog-unknown");
+}
+
+#[test]
+fn a_known_model_source_survives_the_first_account_check_after_restart() {
+    let mut rig = codex_with_account(MemoryKeyring::unlocked(), false);
+    assert_eq!(rig.settled()["state"], "signed-in");
+    read_catalog(
+        &mut rig.svc,
+        &rig.handle,
+        &mut rig.log,
+        &common::home_dir(),
+        "alpha",
+        "high",
+    );
+    let status = json!({"op":"status"});
+    assert_eq!(rig.ask(&status)["models_chosen"], true);
+    let wait = rig.dir.0.join("codex.wait");
+    std::fs::write(&wait, "").unwrap();
+    let mut rig = rig.restarted();
+    let pending = rig.ask(&status);
+    std::fs::remove_file(wait).unwrap();
+    assert_eq!(pending["harnesses"][0]["state"], "checking-sign-in");
+    assert_eq!(pending["models_chosen"], true);
+    assert_eq!(rig.settled()["state"], "signed-in");
+}

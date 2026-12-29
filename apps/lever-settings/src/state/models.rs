@@ -91,6 +91,8 @@ impl LeverSettingsState {
         let kind = inst.config.kind;
         if !self.connected {
             hint("Models are unavailable until Lever reconnects.")
+        } else if inst.state == InstanceState::CheckingSignIn {
+            hint("Checking sign-in…")
         } else if inst.state == InstanceState::Locked {
             hint("Unlock the desktop keyring, then choose Refresh.")
         } else if can_install(inst) {

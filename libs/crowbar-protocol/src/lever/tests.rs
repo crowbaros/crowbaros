@@ -1037,6 +1037,7 @@ fn only_a_harness_whose_sign_in_is_tracked_can_be_refused_work_for_not_being_sig
         for state in [
             InstanceState::Off,
             InstanceState::NotInstalled,
+            InstanceState::CheckingSignIn,
             InstanceState::NotSignedIn,
             InstanceState::SignedIn,
             InstanceState::Ready,

@@ -198,6 +198,13 @@ impl AgentRenderSnapshot {
             Some(unusable.fixed_harness_hint())
         } else if state.no_harness() {
             Some("Turn on a harness in Lever Settings")
+        } else if state.needs_first_run_card()
+            && let Some(progress) = state.setup_progress()
+        {
+            Some(progress)
+        } else if let Some(pending @ crate::agent::InstanceUnusable::CheckingSignIn { .. }) = state.instance_unusable()
+        {
+            Some(pending.fixed_harness_hint())
         } else if state.needs_model_choice() || state.no_models_available() {
             Some("Choose an available Model")
         } else if !state.can_send() {

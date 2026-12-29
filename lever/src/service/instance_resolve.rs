@@ -101,6 +101,9 @@ impl Service {
         {
             state = InstanceState::SignedIn;
         }
+        if state == InstanceState::NotSignedIn && self.instances.checking_sign_in(&inst.id) {
+            state = InstanceState::CheckingSignIn;
+        }
         let sensitive_env_set = if keyring_locked {
             Vec::new()
         } else {
@@ -472,7 +475,10 @@ impl Service {
                     &format!("Harness instance '{}' is switched off.", inst.name),
                 ));
             }
-            InstanceState::NotSignedIn | InstanceState::SignedIn | InstanceState::Ready => {}
+            InstanceState::CheckingSignIn
+            | InstanceState::NotSignedIn
+            | InstanceState::SignedIn
+            | InstanceState::Ready => {}
         }
         Ok(inst.clone())
     }
