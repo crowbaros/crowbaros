@@ -59,6 +59,12 @@ pub(super) struct CheckedStart {
 
 type CheckedStarts = [CheckedStart];
 
+enum AutomaticWork<'a> {
+    Queued(&'a str),
+    Results(Option<&'a str>),
+    Wait(Option<FolderFingerprint>),
+}
+
 enum StartFolder {
     Ready(Option<FolderFingerprint>),
     Checking,
@@ -744,23 +750,23 @@ impl Service {
         }
     }
 
-    fn automatic_folder(
-        &mut self,
-        thread: &str,
-        queued: Option<&str>,
-        recovery_group: Option<&str>,
-        checked: &CheckedStarts,
-    ) -> StartFolder {
+    fn automatic_folder(&mut self, thread: &str, work: AutomaticWork<'_>, checked: &CheckedStarts) -> StartFolder {
         if self.checking_automatic_start(thread) {
             return StartFolder::Checking;
         }
         let Ok(Some(meta)) = self.recorded().meta(thread) else {
             return StartFolder::Retry;
         };
-        let Ok(expected) = queued.map(|id| self.recorded().queued_folder(id)).transpose() else {
-            return StartFolder::Retry;
+        let (queued, recovery_group, expected) = match work {
+            AutomaticWork::Queued(id) => {
+                let Ok(folder) = self.recorded().queued_folder(id) else {
+                    return StartFolder::Retry;
+                };
+                (Some(id), None, folder)
+            }
+            AutomaticWork::Results(group) => (None, group, None),
+            AutomaticWork::Wait(folder) => (None, None, folder.map(QueuedFolder::Checked)),
         };
-        let expected = expected.flatten();
         let home = expected.is_none() && meta.cwd == default_cwd() && !self.has_project_capabilities();
         if home && recovery_group.is_none() {
             return StartFolder::Ready(None);
@@ -1102,7 +1108,7 @@ impl Service {
                     folders.map(FolderFingerprint::checked)
                 }
                 (None, Drain::Automatic(checked)) => {
-                    match self.automatic_folder(thread_id, Some(&queued.id), None, checked) {
+                    match self.automatic_folder(thread_id, AutomaticWork::Queued(&queued.id), checked) {
                         StartFolder::Ready(folder) => folder,
                         StartFolder::Checking => return,
                         StartFolder::Retry => {
@@ -1247,7 +1253,11 @@ impl Service {
                 self.task_delivery(&target)
             } {
                 Ok(TaskDelivery::Send { text, tasks, inputs }) => {
-                    match self.automatic_folder(parent, None, target.recovered.then_some(&target.group), checked) {
+                    match self.automatic_folder(
+                        parent,
+                        AutomaticWork::Results(target.recovered.then_some(&target.group)),
+                        checked,
+                    ) {
                         StartFolder::Ready(folder) => Some((text, tasks, inputs, folder)),
                         StartFolder::Changed => {
                             hold = Some("goal-folder");
@@ -1331,7 +1341,11 @@ impl Service {
                 continue;
             };
             let mut hold = None;
-            let folder = match self.automatic_folder(&start.record.thread_id, None, None, checked) {
+            let folder = match self.automatic_folder(
+                &start.record.thread_id,
+                AutomaticWork::Wait(start.retry_folder),
+                checked,
+            ) {
                 StartFolder::Ready(folder)
                     if !self.matches_wait_target(&start.record.thread_id, &start.record.spec, folder) =>
                 {
@@ -4110,13 +4124,14 @@ impl Service {
             }
         };
         let written = match prepared.origin {
-            SendOrigin::Wait(wait) if request.retry.is_none() => {
-                self.record().wait_turn_begun(wait, &request.text, prepared.started_at)
-            }
-            SendOrigin::TaskResult(group, inputs) => {
-                self.record()
-                    .result_turn_begun(group, &request.text, prepared.started_at, inputs)
-            }
+            SendOrigin::Wait(wait) if request.retry.is_none() => self
+                .record()
+                .wait_turn_begun(wait, &request.text, prepared.started_at)
+                .map_err(crate::store::BeginTurnError::Storage),
+            SendOrigin::TaskResult(group, inputs) => self
+                .record()
+                .result_turn_begun(group, &request.text, prepared.started_at, inputs)
+                .map_err(crate::store::BeginTurnError::Storage),
             _ => self.record().turn_begun(
                 &target.thread_id,
                 thread,
@@ -4160,7 +4175,18 @@ impl Service {
                 if let Some(dir) = dir {
                     files.remove_fresh(&dir, &prepared);
                 }
-                Err(turn_write_failed(prepared.target.pre_turn_broadcasts, &err, log))
+                let events = prepared.target.pre_turn_broadcasts;
+                Err(match err {
+                    crate::store::BeginTurnError::Storage(message) => turn_write_failed(events, &message, log),
+                    crate::store::BeginTurnError::RetryChanged => {
+                        let mut outcome = error_outcome(
+                            ErrorCode::Refused,
+                            "The scheduled retry is no longer ready. Check the thread and choose Retry.",
+                        );
+                        outcome.broadcasts = events;
+                        outcome
+                    }
+                })
             }
         }
     }

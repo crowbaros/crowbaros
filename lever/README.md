@@ -9244,9 +9244,12 @@ Only one can go in a request.
 - **Continue at the reset time.** Include the exact future `resets_at` in
   `retry.at`. Lever replies `ok` and keeps a single clock wait with
   `retry_turn` set to the unanswered turn. It survives a restart, appears
-  in `waits` and ends with `end-wait`. Stop holds it. A new turn takes its
-  place. At the reset Lever checks the original turn, folder, harness,
-  Model and access again. If they still match, it takes the wait and
+  in `waits` and ends with `end-wait`. Stop holds it. You can cancel it
+  and choose the reset again. That choice leaves other waits on hold.
+  A new message replaces the scheduled retry even when a goal holds it.
+  Lever checks the working folder's identity when you set the time and
+  again at the reset, even outside a project. It also checks the original
+  turn, harness, Model and access. If they still match, it takes the wait and
   starts the turn together. If the harness refuses again, only the
   person can choose another time. There is no schedule without a reset
   or while a child still depends on its parent.

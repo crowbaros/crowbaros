@@ -3394,7 +3394,7 @@ impl<'a> Recorder<'a> {
         mode: Option<&str>,
         attachments: crate::store::TurnAttachments<'_>,
         now: i64,
-    ) -> Result<u64, String> {
+    ) -> Result<u64, crate::store::BeginTurnError> {
         if new_thread.is_none() {
             self.turns
                 .remember_parent(thread_id, self.store.task_for_child(thread_id)?.as_ref());
@@ -3586,9 +3586,9 @@ impl<'a> Recorder<'a> {
     }
 
     /// Keeps a wait that outlasts its turn.
-    pub(super) fn wait_kept(&mut self, wait: &WaitRecord, turn: u64) -> Result<(), String> {
+    pub(super) fn wait_kept(&mut self, wait: &WaitRecord, turn: u64, retry: bool) -> Result<(), String> {
         self.store
-            .insert_wait_on(wait, Some(turn), &self.turns.unavailable_history())
+            .insert_planned_wait(wait, Some(turn), &self.turns.unavailable_history(), retry)
     }
 
     pub(super) fn receive_waits(&self, thread: &str, turn: u64) -> Result<Vec<WaitRecord>, String> {

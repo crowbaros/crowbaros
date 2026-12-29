@@ -3,7 +3,6 @@ use crate::project::FolderFingerprint;
 use crate::service::SendClient;
 use crate::service::decode::SendRequest;
 use crate::service::instances::{DirectoryRequest, ProjectCheck};
-use crate::service::wire::default_cwd;
 use crate::store::{ThreadMeta, TurnRecord};
 use crowbar_protocol::lever::{ErrorCode, FailureCause, SendRetry, Switches};
 use serde::{Deserialize, Serialize};
@@ -17,7 +16,7 @@ pub(super) struct RetryPlan {
     model: Option<String>,
     mode: String,
     cwd: String,
-    folder: Option<FolderFingerprint>,
+    pub(super) folder: Option<FolderFingerprint>,
     effort: Option<String>,
     switches: Switches,
 }
@@ -79,7 +78,6 @@ impl Service {
         if record.archived(thread).map_err(storage)?
             || record.being_deleted(thread)
             || record.stop_pending(Some(thread))
-            || self.machine_turns_stopped(thread)
         {
             return Err(refused("This thread is stopped or unavailable. Nothing was scheduled."));
         }
@@ -119,22 +117,20 @@ impl Service {
             if let Err((code, message)) = self.select_session_folder(thread, &plan.instance, &plan.cwd, folder, log) {
                 return error_outcome(code, &message);
             }
-        } else if plan.cwd != default_cwd() || self.has_project_capabilities() {
+        } else {
             let reserved = match self.recorded().reserved_project_folders() {
                 Ok(folders) => folders,
                 Err(error) => return error_outcome(error.code(), error.message()),
             };
-            if !reserved.is_empty() || self.has_project_capabilities() {
-                return self.check_project_folders(
-                    client.peer_id,
-                    ProjectCheck::Destination {
-                        client,
-                        request: Box::new(DirectoryRequest::Send(Box::new(request.clone()))),
-                        cwd: plan.cwd,
-                        reserved,
-                    },
-                );
-            }
+            return self.check_project_folders(
+                client.peer_id,
+                ProjectCheck::Destination {
+                    client,
+                    request: Box::new(DirectoryRequest::Send(Box::new(request.clone()))),
+                    cwd: plan.cwd,
+                    reserved,
+                },
+            );
         }
         let note = format!("Send the unanswered message from turn {} again once.", turn.turn);
         let arguments = json!({"on":"time", "at":retry.at, "note":note});
@@ -143,7 +139,7 @@ impl Service {
 
     pub(super) fn free_for_retry(&self, thread: &str) -> bool {
         !self.updating_review(thread)
-            && !self.machine_turns_stopped(thread)
+            && !self.recorded().stop_pending(Some(thread))
             && !self.thread_busy(thread)
             && !self.loading_history(thread)
             && !self.captures.has_work_for_thread(thread)
@@ -167,7 +163,7 @@ impl Service {
         }
         let thread = &wait.thread_id;
         let turn = self.recorded().retried_turn(Some(thread), &saved.retry)?;
-        if saved.folder != folder {
+        if saved.folder.is_none() || saved.folder != folder {
             return Err(refused("The working folder changed. Check it and choose Retry."));
         }
         if self.retry_plan(thread, &turn, &saved.retry, folder)? != saved {
@@ -205,27 +201,14 @@ impl Service {
     }
 
     pub(in crate::service) fn end_scheduled_retries(&mut self, thread: &str, log: &mut Log) -> Vec<Broadcast> {
-        self.load_later_waits(log);
-        if !self
-            .later
-            .live
-            .values()
-            .any(|wait| wait.retry && wait.thread_id == thread)
-        {
-            return Vec::new();
-        }
-        let mut events = Vec::new();
-        match self.store.waits(Some(thread)) {
-            Ok(waits) => {
-                for wait in waits.into_iter().filter(|wait| plan(wait).is_some()) {
-                    if let Ok(ended) = self.end_later_wait(wait, "superseded", log) {
-                        events.extend(ended);
-                    }
-                }
+        match self.store.scheduled_retry(thread) {
+            Ok(Some(wait)) => self.end_later_wait(wait, "superseded", log).unwrap_or_default(),
+            Ok(None) => Vec::new(),
+            Err(error) => {
+                store_failed(log, &error);
+                Vec::new()
             }
-            Err(error) => store_failed(log, &error),
         }
-        events
     }
 
     pub(in crate::service) fn retry_not_sent(

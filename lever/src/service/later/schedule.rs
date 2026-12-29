@@ -111,6 +111,11 @@ pub(in super::super) struct LaterWaits {
 }
 
 impl LaterWaits {
+    pub(super) fn held(&self, record: &WaitRecord) -> bool {
+        record.held.is_some()
+            || self.stopped.contains(&record.thread_id) && !self.live.get(&record.id).is_some_and(|live| live.retry)
+    }
+
     pub(super) fn refresh_zone(&mut self, log: &mut crate::log::Log) {
         if self.clock.refresh() {
             self.schedules_current = false;
@@ -158,6 +163,7 @@ impl LaterWaits {
             None => {
                 let threads: Vec<String> = self.live.values().map(|l| l.thread_id.clone()).collect();
                 self.stopped.extend(threads);
+                self.stopped.extend(store.waits_stopped_threads()?);
             }
         }
         let held = store.hold_waits(thread_id, HELD_FOR_STOP, unix_now())?;

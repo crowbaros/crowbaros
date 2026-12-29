@@ -38,7 +38,7 @@ fn message(goal: &str, revision: u64, key: &str) -> ConversationSend {
     }
 }
 
-fn start(tree: &Tree, send: &ConversationSend) -> Result<u64, String> {
+fn start(tree: &Tree, send: &ConversationSend) -> Result<u64, crate::store::BeginTurnError> {
     tree.store.begin_turn_with_attachments(
         "book",
         None,
@@ -136,7 +136,7 @@ fn enqueue(
     })
 }
 
-fn take(tree: &Tree, queued: &QueuedRecord) -> Result<u64, String> {
+fn take(tree: &Tree, queued: &QueuedRecord) -> Result<u64, crate::store::BeginTurnError> {
     tree.store.begin_turn_with_attachments(
         "book",
         None,

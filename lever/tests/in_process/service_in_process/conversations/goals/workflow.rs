@@ -666,3 +666,51 @@ fn g9_restart_holds_an_assignment_result_until_the_parent_reconnects_and_recover
     );
     restarted.shutdown(&mut parent_log).unwrap();
 }
+
+#[test]
+fn usage_limit_a_new_message_supersedes_a_goal_held_retry_even_after_restart() {
+    use crate::service_in_process::retry::{account_limit, at_reset};
+    for restart in [false, true] {
+        let mut book = Book::open();
+        let thread = book.idle();
+        let [first, second] = book.two_goals(&thread);
+        let work = book.goal_work(&thread, &first, "read-index", "Look for the backup");
+        let sent = book.call_as(TERMINAL, &work);
+        assert_eq!(sent["turn"], 2, "{sent}");
+        wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+        let at = unix_now() + 3600;
+        book.harness.push_event(HarnessEvent::PromptFinished {
+            thread_id: thread.clone(),
+            turn: 2,
+            outcome: TurnOutcome::Failed(account_limit(Some(at))),
+        });
+        book.svc.on_harness_readable(&mut book.log);
+        let mut request = at_reset(&thread, 2, at);
+        request["retry"]["repeat"] = json!(true);
+        let scheduled = book.call_as(TERMINAL, &request);
+        assert_eq!(scheduled["reply"], "ok", "{scheduled}");
+        let stop = book.change(
+            &thread,
+            3,
+            json!({"kind":"stop","goal":first["goal"],"expected_revision":1}),
+        );
+        let stopped = book.call(stop);
+        assert_eq!(stopped["goal"]["state"], "stopped", "{stopped}");
+        let waits = json!({"op":"waits","thread":thread});
+        let held = book.call(waits.clone());
+        assert_eq!(held["waits"][0]["held"], "goal", "{held}");
+        assert_eq!(held["waits"][0]["retry_turn"], 2);
+        if restart {
+            drop(book.svc);
+            let (svc, harness, log, _) = build_service(&book.state, full_capabilities(), None);
+            book.svc = svc;
+            book.harness = harness;
+            book.log = log;
+            book.svc.on_wake(&mut book.log);
+        }
+        let next = book.goal_work(&thread, &second, "compare", "Compare the copies");
+        let reply = book.call_as(TERMINAL, &next);
+        assert_eq!(reply["reply"], "sent", "{reply}");
+        assert_eq!(book.call(waits)["waits"], json!([]));
+    }
+}

@@ -51,6 +51,7 @@ use std::time::{Duration, Instant};
 pub(super) struct LaterTurn {
     pub(super) record: WaitRecord,
     pub(super) text: String,
+    pub(super) retry_folder: Option<crate::project::FolderFingerprint>,
 }
 
 fn repeating_wait_tail(id: &str) -> String {
@@ -392,7 +393,7 @@ impl Service {
                 return Some(Duration::ZERO);
             }
             if let On::Time = live.on
-                && !self.later.stopped.contains(&live.thread_id)
+                && (live.retry || !self.later.stopped.contains(&live.thread_id))
                 && !self.later.pending.contains(id)
                 && let Ok(Some(record)) = self.store.wait(id)
                 && record.held.is_none()
@@ -703,7 +704,7 @@ impl Service {
                 return Vec::new();
             }
         };
-        if record.held.is_some() || self.later.stopped.contains(&record.thread_id) {
+        if self.later.held(&record) {
             // Held/stopped waits drop events, except repeating schedules still advance next_at.
             if let Err(err) = self.skip_held_time(&mut record, unix_now()) {
                 store_failed(log, &err);
@@ -866,7 +867,7 @@ impl Service {
             self.later.pending.remove(id);
             return None;
         };
-        if record.held.is_some() || self.later.stopped.contains(&record.thread_id) {
+        if self.later.held(&record) {
             self.later.pending.remove(id);
             return None;
         }
@@ -892,8 +893,10 @@ impl Service {
         if !self.goal_wait_ready(&record, broadcasts, log) {
             return None;
         }
-        let retry = retry::plan(&record).is_some();
-        if started_threads.contains(&record.thread_id) || !self.ready_for_machine_turn(&record.thread_id, retry) {
+        let retry = retry::plan(&record);
+        if started_threads.contains(&record.thread_id)
+            || !self.ready_for_machine_turn(&record.thread_id, retry.is_some())
+        {
             self.later.start_retry.remove(id);
             return None;
         }
@@ -911,9 +914,10 @@ impl Service {
             );
             return None;
         }
-        if retry {
+        if let Some(plan) = retry {
             return Some(LaterTurn {
                 record,
+                retry_folder: plan.folder,
                 text: String::new(),
             });
         }
@@ -962,7 +966,11 @@ impl Service {
                 .insert(id.to_string(), Instant::now() + START_RETRY);
             return None;
         }
-        Some(LaterTurn { record, text })
+        Some(LaterTurn {
+            record,
+            text,
+            retry_folder: None,
+        })
     }
 
     pub(super) fn retried_wait(&mut self, thread: &str, turn: u64, message: &str, log: &mut Log) -> Vec<Broadcast> {
@@ -1046,7 +1054,7 @@ impl Service {
                 ..Default::default()
             }
         };
-        if self.machine_turns_stopped(thread_id) {
+        if retry.is_none() && self.machine_turns_stopped(thread_id) {
             return fail("The person stopped this thread. No wait is set until their next message.".to_string());
         }
         let now = unix_now();
@@ -1164,7 +1172,7 @@ impl Service {
             turns: 0,
             created_at: now,
         };
-        if let Err(err) = self.record().wait_kept(&record, turn) {
+        if let Err(err) = self.record().wait_kept(&record, turn, retry.is_some()) {
             if matches!(on, On::Event(EventMatcher::FileChanged { .. })) {
                 self.sync_machine_sources();
             }

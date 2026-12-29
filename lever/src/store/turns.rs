@@ -48,9 +48,21 @@ pub(crate) struct InterruptedThreadWork {
     pub(crate) compactions: Vec<(u64, CompactionRecord)>,
 }
 
+#[derive(Debug)]
+pub(crate) enum BeginTurnError {
+    RetryChanged,
+    Storage(String),
+}
+
+impl From<String> for BeginTurnError {
+    fn from(message: String) -> Self {
+        Self::Storage(message)
+    }
+}
+
 /// Serialized JSON metadata for image and document attachments persisted with a turn.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct TurnAttachments<'a> {
+pub(crate) struct TurnAttachments<'a> {
     pub queued_id: Option<&'a str>,
     pub(crate) sent_by: Option<MessageSource>,
     pub draft_key: Option<&'a str>,
@@ -222,14 +234,20 @@ impl Store {
         Ok(turn)
     }
 
-    fn take_retry_wait(&self, thread: &str, wait: &WaitRecord, turn: Option<u64>, now: i64) -> Result<(), String> {
+    fn take_retry_wait(
+        &self,
+        thread: &str,
+        wait: &WaitRecord,
+        turn: Option<u64>,
+        now: i64,
+    ) -> Result<(), BeginTurnError> {
         self.check_goal_wake(thread, GoalWake::Wait(&wait.id))?;
         let taken = self
             .conn
             .execute(
                 "DELETE FROM waits WHERE id=?1 AND thread_id=?2 AND pending=?3 AND spec=?4 AND held IS NULL
-                AND kind='time' AND repeat=0 AND next_at<=?5
-                AND EXISTS (SELECT 1 FROM threads WHERE id=?2 AND waits_stopped=0 AND archived=0)
+                AND kind='time' AND repeat=0 AND next_at<=?5 AND retry_after_stop IS NOT NULL
+                AND EXISTS (SELECT 1 FROM threads WHERE id=?2 AND archived=0 AND (waits_stopped=0 OR waits.retry_after_stop=1))
                 AND (SELECT max(turn_number) FROM turns WHERE thread_id=?2)=?6
                 AND NOT EXISTS (SELECT 1 FROM turns WHERE thread_id=?2 AND state='working')",
                 params![
@@ -243,14 +261,14 @@ impl Store {
             )
             .map_err(|error| format!("Could not take the scheduled retry. {error}"))?;
         if taken != 1 {
-            return Err("The scheduled retry is no longer ready.".into());
+            return Err(BeginTurnError::RetryChanged);
         }
         Ok(())
     }
 
     /// Atomically begins a turn together with its serialized image and document
     /// attachment metadata in a single SQLite transaction.
-    pub fn begin_turn_with_attachments(
+    pub(crate) fn begin_turn_with_attachments(
         &self,
         thread_id: &str,
         new_thread: Option<NewThread<'_>>,
@@ -258,7 +276,7 @@ impl Store {
         mode: Option<&str>,
         attachments: TurnAttachments<'_>,
         now: i64,
-    ) -> Result<u64, String> {
+    ) -> Result<u64, BeginTurnError> {
         let all = self
             .conn
             .unchecked_transaction()
@@ -269,7 +287,9 @@ impl Store {
         if let Some(id) = attachments.queued_id
             && !self.move_queued(thread_id, id, &QueuedState::Queued, &QueuedState::Going)?
         {
-            return Err("The queued message is no longer waiting.".into());
+            return Err(BeginTurnError::Storage(
+                "The queued message is no longer waiting.".into(),
+            ));
         }
         if let Some(ref thread) = new_thread {
             self.create_thread(thread_id, thread, now)?;
