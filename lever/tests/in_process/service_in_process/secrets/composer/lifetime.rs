@@ -400,8 +400,9 @@ fn an_access_change_before_the_prompt_prevents_private_dispatch() {
     let reader = File::open(&path).unwrap();
     drive_harness_start(&mut service, &mut log, thread);
     handle.set_session_mode("main", "read-only");
+    handle.push_event(HarnessEvent::Initialized);
+    service.on_harness_readable(&mut log);
     handle.push_events([
-        HarnessEvent::Initialized,
         HarnessEvent::AccessChanged {
             thread_id: thread.into(),
             session_id: None,
