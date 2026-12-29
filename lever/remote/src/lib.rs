@@ -15,7 +15,7 @@ pub use http::{Outcome, Request};
 use async_channel::{Receiver, Sender};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use crowbar_protocol::remote::{
-    Machine, MachineId, Resume, Scope, Scopes, Secret,
+    Features, Machine, MachineId, Resume, Scope, Scopes, Secret,
     auth::{Confirmation, Device, DeviceList, ExchangeRequest, PairingGrant, Session, Ticket, TokenType},
     decode,
 };
@@ -59,6 +59,8 @@ struct Grant {
 struct Binding {
     device: Device,
     jkt: String,
+    #[serde(default, skip_serializing_if = "Features::is_empty")]
+    features: Features,
     #[serde(skip)]
     sockets: Option<(Sender<()>, Receiver<()>)>,
 }
@@ -161,6 +163,7 @@ impl State {
                 last_used_at: now,
             },
             jkt,
+            features: Features::default(),
             sockets: None,
         };
         let token = random()?;
@@ -201,6 +204,7 @@ impl State {
 pub struct Connection {
     session: String,
     close: Receiver<()>,
+    features: Features,
 }
 
 impl Connection {

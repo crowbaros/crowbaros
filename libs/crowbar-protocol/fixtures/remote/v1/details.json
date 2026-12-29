@@ -1,0 +1,17 @@
+{
+  "requests": {},
+  "replies": [
+    {"type":"threads","cursor":{"epoch":"1123456789abcdef0123456789abcdef","sequence":"7"},"threads":[
+      {"id":"t1","title":"Library","updated":"1800000000","order":null,"project":"p1","instance":"h1","model":"m1","effort":"high","mode":"ask",
+       "archived":false,"unread":false,"working":false,"pending":[],"desktop_waiting":[],
+       "details":{"finished":true,"titling":false}}
+    ]}
+  ],
+  "events": [
+    {"type":"threads","threads":[
+      {"id":"t1","title":"Library","updated":"1800000000","order":null,"project":"p1","instance":"h1","model":"m1","effort":"high","mode":"ask",
+       "archived":false,"unread":false,"working":true,"pending":[],"desktop_waiting":[],
+       "details":{"finished":false,"titling":true}}
+    ],"removed":[]}
+  ]
+}

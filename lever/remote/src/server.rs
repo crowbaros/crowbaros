@@ -195,10 +195,13 @@ impl Host {
                 Response::empty("503 Service Unavailable")
             }
             Ok((Outcome::Upgrade(_), None)) => Response::empty("400 Bad Request"),
-            Ok((Outcome::Lever(request), _)) => {
+            Ok((Outcome::Lever(request, features), _)) => {
                 let bridge = self.bridge.clone();
                 smol::unblock(move || match bridge.request(request) {
-                    Ok(reply) => Response::json(reply),
+                    Ok(mut reply) => {
+                        reply.keep(features);
+                        Response::json(reply)
+                    }
                     Err(_) => Response::empty("503 Service Unavailable"),
                 })
                 .await

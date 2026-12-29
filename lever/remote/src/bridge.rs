@@ -3,6 +3,7 @@
 mod choices;
 mod events;
 mod requests;
+mod side;
 #[cfg(test)]
 mod tests;
 
@@ -73,10 +74,10 @@ impl Bridge {
 pub(crate) fn start(path: PathBuf, mut stream: Stream) -> io::Result<Bridge> {
     let bridge = Bridge(Arc::new(Mutex::new(None)));
     let inbox = Arc::downgrade(&bridge.0);
-    let models = choices::Pool::new(&path);
+    let pools = Pools::new(&path);
     thread::Builder::new().name("remote-lever".into()).spawn(move || {
         while inbox.strong_count() != 0 {
-            let _ = Session::connect(&path, &mut stream).and_then(|mut session| session.run(&inbox, &models));
+            let _ = Session::connect(&path, &mut stream).and_then(|mut session| session.run(&inbox, &pools));
             stream.offline();
             let Some(current) = inbox.upgrade() else { break };
             let Ok(mut slot) = current.lock() else { break };
@@ -87,6 +88,18 @@ pub(crate) fn start(path: PathBuf, mut stream: Stream) -> io::Result<Bridge> {
         }
     })?;
     Ok(bridge)
+}
+
+struct Pools {
+    models: side::Pool,
+}
+
+impl Pools {
+    fn new(path: &Path) -> Self {
+        Self {
+            models: side::Pool::new(path, 2, "The model list is busy. Try again."),
+        }
+    }
 }
 
 struct Session<'a> {
@@ -150,7 +163,7 @@ impl<'a> Session<'a> {
         self.stream.reset(self.initial.take().ok_or_else(disconnected)?)
     }
 
-    fn run(&mut self, inbox: &Weak<Mutex<Option<Inbox>>>, models: &choices::Pool) -> io::Result<()> {
+    fn run(&mut self, inbox: &Weak<Mutex<Option<Inbox>>>, pools: &Pools) -> io::Result<()> {
         let (mut signal, wake) = UnixStream::pair()?;
         let (sender, calls) = mpsc::sync_channel(32);
         {
@@ -187,22 +200,35 @@ impl<'a> Session<'a> {
                 signal.read_exact(&mut [0])?;
                 let call = calls.recv().map_err(|_| disconnected())?;
                 self.deadline = call.deadline;
-                if Instant::now() < self.deadline {
-                    if let wire::Request::Choices { project, thread } = &call.request
-                        && let Some(guard) = models.reserve()
-                    {
-                        let cwd = match (thread, project) {
-                            (Some(id), _) => self.threads.get(id).map(|t| t.cwd.clone()),
-                            (_, Some(id)) => self.primary(id),
-                            _ => Some(String::new()),
-                        };
-                        models.start(guard, cwd, self.stream.cursor(), call);
-                        continue;
-                    }
+                if Instant::now() < self.deadline
+                    && let Some(call) = self.aside(call, pools)
+                {
                     let reply = self.dispatch(call.request)?;
                     let _ = call.result.send(reply);
                 }
             }
+        }
+    }
+}
+
+impl Session<'_> {
+    /// Hand a slow request to a side connection. Any other comes back to be answered here.
+    fn aside(&self, call: Call, pools: &Pools) -> Option<Call> {
+        match &call.request {
+            wire::Request::Choices { project, thread } => {
+                let cwd = match (thread, project) {
+                    (Some(id), _) => self.threads.get(id).map(|t| t.cwd.clone()),
+                    (_, Some(id)) => self.primary(id),
+                    _ => Some(String::new()),
+                };
+                let cursor = self.stream.cursor();
+                pools.models.start(call, move |side| match cwd {
+                    Some(cwd) => choices::choices(&side, cwd, cursor),
+                    None => Ok(side::error("This working folder is unavailable.")),
+                });
+                None
+            }
+            _ => Some(call),
         }
     }
 }

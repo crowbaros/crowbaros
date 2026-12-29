@@ -51,7 +51,7 @@ async fn session(host: &Host, stream: TcpStream, connection: &Arc<Connection>, a
                 (&mut deadline).await;
                 return None;
             }
-            if let Some((cursor, json)) = host.feed.next(after.as_ref()) {
+            if let Some((cursor, json)) = host.feed.next(after.as_ref(), connection.features) {
                 return Some(Step::Deliver(cursor, json));
             }
             wakeups.recv().await.ok()?;

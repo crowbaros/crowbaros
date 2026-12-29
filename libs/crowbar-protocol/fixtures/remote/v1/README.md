@@ -41,6 +41,31 @@ granted and active scopes. An empty set grants nothing. A client receiving
 `lever:read`, `lever:operate`, `lever:secrets`, `remote:manage`, `os:read`,
 `os:operate` in that order, omitting absent scopes.
 
+### Features
+
+A feature adds fields or events to v1 records. List the ones your decoder
+reads in `features` when you negotiate, as in [features.json](features.json).
+The host ignores names it does not know and answers with the ones both ends
+know. They stay with the session until it negotiates again, also after the
+host restarts. A live stream keeps the features it had at its upgrade, so
+negotiate before you ask for the ticket.
+
+Keep the agreed features beside a saved view. When the answer names other
+features than the view was built with, drop its cursor and `subscribe` for a
+fresh snapshot. A resume sends only what changed since, so records you already
+hold would stay without the new fields.
+
+Without `features` a session receives v1 records alone and the answer has no
+`features`. A host from before features answers the field with 400. Negotiate
+again without it. An event that a session cannot read arrives as a `threads`
+event with nothing in it, so the sequence has no gap.
+
+Each feature has a file of examples in the form of `lever.json`:
+
+| Feature | Adds |
+| --- | --- |
+| [`details`](details.json) | `details` on a thread: whether it is `finished`, and whether a Model is writing its title (`titling`) |
+
 Key client state by `machine.id`, a generated 128-bit value written as
 32 lowercase hexadecimal digits. The bridge persists it across restarts.
 The display name defaults to the hostname and may change independently.

@@ -84,7 +84,9 @@ Send `{}` for a snapshot or `{"after":<cursor>}` to resume. The service
 retains up to 512 events or 8 MiB, whichever fills first. Each reader has
 its own cursor. A slow reader that falls behind gets a fresh snapshot.
 The snapshot carries projects and threads, including archived ones, and
-recent turns for watched threads. Fetch history with `turns`. Group threads
+recent turns for watched threads. Fields and events of a
+[feature](../../libs/crowbar-protocol/fixtures/remote/v1/README.md#features)
+go only to a session that negotiated it. Fetch history with `turns`. Group threads
 by their project IDs and use the [wire ordering rules](../../libs/crowbar-protocol/fixtures/remote/v1/README.md#lever).
 
 One worker owns the persistent person connection, checks the peer UID,

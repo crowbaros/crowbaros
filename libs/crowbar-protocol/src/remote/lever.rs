@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: MIT
 
+mod details;
+mod keep;
+
+pub use details::ThreadDetails;
+
 use super::{Cursor, Scope, Secret};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -306,6 +311,12 @@ pub struct Thread {
     #[serde(deserialize_with = "super::records")]
     pub pending: Vec<Prompt>,
     pub desktop_waiting: Vec<DesktopWait>,
+    #[serde(
+        default,
+        deserialize_with = "super::optional_record",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub details: Option<ThreadDetails>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

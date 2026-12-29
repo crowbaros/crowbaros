@@ -2,6 +2,7 @@
 
 use super::*;
 use crowbar_ipc::frames::{read_frame, state_version, write_frame};
+use crowbar_protocol::remote::Features;
 use serde_json::{Value, json};
 use std::os::unix::net::UnixListener;
 use wire::Request;
@@ -240,7 +241,7 @@ fn a_subagent_from_an_earlier_turn_stays_live_until_its_final_update() {
                     .iter()
                     .all(|t| t.thread != "a" || t.turn.0 == 2)
             );
-            let (cursor, json) = session.stream.feed().next(Some(&before)).unwrap();
+            let (cursor, json) = session.stream.feed().next(Some(&before), Features::ALL).unwrap();
             assert_eq!(cursor, session.stream.cursor());
             let frame: Value = serde_json::from_str(&json).unwrap();
             assert_eq!(frame["event"]["turn"]["rows"][0]["state"], "done");
@@ -264,11 +265,11 @@ fn a_delivered_message_leaves_its_queue_before_the_next_turn_is_shown() {
             session.resume("a").unwrap();
             let before = session.stream.cursor();
             session.resume("a").unwrap();
-            let (cursor, json) = session.stream.feed().next(Some(&before)).unwrap();
+            let (cursor, json) = session.stream.feed().next(Some(&before), Features::ALL).unwrap();
             let frame: Value = serde_json::from_str(&json).unwrap();
             assert_eq!(frame["event"]["turn"]["turn"], "1");
             assert_eq!(frame["event"]["turn"]["queued"], json!([]));
-            let (_, json) = session.stream.feed().next(Some(&cursor)).unwrap();
+            let (_, json) = session.stream.feed().next(Some(&cursor), Features::ALL).unwrap();
             let frame: Value = serde_json::from_str(&json).unwrap();
             assert_eq!(frame["event"]["turn"]["turn"], "2");
         },
@@ -320,14 +321,14 @@ fn a_finished_subagent_outside_the_latest_page_gets_its_final_update() {
             let snapshot = session.stream.snapshot();
             assert!(snapshot.turns.iter().all(|t| t.thread != "a" || t.turn.0 == 66));
             let feed = session.stream.feed();
-            let (delta, json) = feed.next(Some(&cursor)).unwrap();
+            let (delta, json) = feed.next(Some(&cursor), Features::ALL).unwrap();
             let frame: Value = serde_json::from_str(&json).unwrap();
             assert_eq!(
                 frame["event"],
                 json!({"type":"answer_delta","thread":"b","turn":"1","text":"Still working"})
             );
-            let (last, json) = feed.next(Some(&delta)).unwrap();
-            assert!(feed.next(Some(&last)).is_none());
+            let (last, json) = feed.next(Some(&delta), Features::ALL).unwrap();
+            assert!(feed.next(Some(&last), Features::ALL).is_none());
             let frame: Value = serde_json::from_str(&json).unwrap();
             assert_eq!(frame["event"]["turn"]["turn"], "1");
             assert_eq!(frame["event"]["turn"]["rows"][0]["state"], "done");
@@ -357,7 +358,7 @@ fn an_unchanged_act_outside_the_latest_page_uses_no_replay_space() {
             let before = session.stream.cursor();
             session.resume("a").unwrap();
             assert_eq!(session.stream.cursor(), before);
-            assert!(session.stream.feed().next(Some(&before)).is_none());
+            assert!(session.stream.feed().next(Some(&before), Features::ALL).is_none());
         },
     );
 }
@@ -408,8 +409,8 @@ fn a_thread_deleted_during_an_older_read_leaves_the_other_threads_connected() {
             assert!(snapshot.threads.iter().all(|t| t.id != "a"));
             assert!(snapshot.turns.iter().all(|t| t.thread != "a"));
             let feed = session.stream.feed();
-            let (first, _) = feed.next(Some(&before)).unwrap();
-            let (last, json) = feed.next(Some(&first)).unwrap();
+            let (first, _) = feed.next(Some(&before), Features::ALL).unwrap();
+            let (last, json) = feed.next(Some(&first), Features::ALL).unwrap();
             assert!(first.follows(&before) && last.follows(&first));
             let frame: Value = serde_json::from_str(&json).unwrap();
             assert_eq!(frame["event"]["removed"], json!(["a"]));

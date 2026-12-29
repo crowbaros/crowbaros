@@ -1,0 +1,9 @@
+{
+  "negotiate": {"versions":["v1"],"scopes":["lever:read","lever:operate"],"features":["details","a-later-feature"]},
+  "capabilities": {
+    "version":"v1",
+    "machine":{"id":"0123456789abcdef0123456789abcdef","name":"Desktop"},
+    "scopes":["lever:read","lever:operate"],
+    "features":["details"]
+  }
+}
