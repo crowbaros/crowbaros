@@ -60,7 +60,7 @@ CrowbarOS already enforces strict boundaries that remote access must preserve:
   strictly inside Lever's person-account authority. Fulcrum root asks and
   desktop window shares remain desktop-only and display read-only as
   *"Waiting on desktop"* on the phone. So does a question from one of Lever's
-  own tools that the phone cannot show in full
+  own tools that the phone cannot show in full or may not decide
   ([which ones](../../lever/remote/README.md)). The phone answers the others.
   The person's CrowbarOS login/root
   password never travels through Lever or `crowbar-remote`.

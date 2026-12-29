@@ -130,7 +130,7 @@ It shows more than the phone can, or a phone may not decide the matter:
 
 - give work to another thread, where the drawer warns what a Model receives
 - start a thread whose new copy runs setup, which trusts its commands
-- change a project's saved actions
+- change a project's saved actions, or run one to check an integration
 - choose a thread the Agent may read
 - keep a note, which the person can edit first
 - visit a child's window, bring it over, or return from it
