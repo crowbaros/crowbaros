@@ -290,6 +290,10 @@ pub(crate) trait AcpDialect: Send + Sync {
         (error["code"] == i32::from(ErrorCode::AuthRequired)).then_some(FailureCause::NotSignedIn)
     }
 
+    fn usage_reset_at(&self, _error: &Value, _now: std::time::SystemTime) -> Option<i64> {
+        None
+    }
+
     fn failure_notice(&self, _text: &str) -> Option<FailureCause> {
         None
     }

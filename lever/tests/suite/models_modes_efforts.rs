@@ -2878,6 +2878,41 @@ fn a_run_of_empty_shell_calls_fails_only_that_prompt_and_leaves_the_next_command
 }
 
 #[test]
+fn usage_limit_reset_opencode_delays_belong_only_to_a_named_account_limit() {
+    for (name, delay, cause, timed) in [
+        ("provider.go-limit", Some(120_000), "usage-limit", true),
+        ("provider.free-limit", None, "usage-limit", false),
+        ("provider.rate-limit", Some(120_000), "rate-limited", false),
+    ] {
+        let dir = TempDir::new();
+        let script = write_script(
+            &dir.0,
+            &json!({"turns":[{"error":{
+                "code":-32603,"message":"Try later.",
+                "data":{"service":"session","errorName":name,"status":429,"retryAfterMs":delay}
+            }}]}),
+        );
+        let mut lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, None, None);
+        let mut peer = handshake(&lever.person);
+        let now = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let start = now();
+        let (thread, turn) = send(&mut peer, None, "Find the backup");
+        let failed = turn_events(&mut peer, &thread, turn).pop().unwrap();
+        let failure = &failed["failure"];
+        assert_eq!(failure["cause"], cause, "{failed}");
+        if timed {
+            let at = failure["resets_at"].as_u64().unwrap();
+            assert!((start + 120..=now() + 121).contains(&at), "{failed}");
+        } else {
+            assert!(failure["resets_at"].is_null(), "{failed}");
+        }
+        assert_eq!(resume(&mut peer, &thread)["turns"][0]["failure"], *failure);
+        lever.signal(libc::SIGTERM);
+        assert_eq!(lever.wait().code(), Some(0));
+    }
+}
+
+#[test]
 fn unreachable_model_transport_retry_loop_fails_the_turn_with_reason() {
     let dir = TempDir::new();
     let uid = my_uid();

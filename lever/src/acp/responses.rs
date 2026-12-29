@@ -198,7 +198,10 @@ impl AcpHarness {
             None => "The harness reported an error.".to_string(),
         };
         let no_models = self.dialect.is_no_models_error(err_val, &raw_msg);
-        let cause = self.dialect.failure_cause(err_val);
+        let failure = |message: String| Failure {
+            resets_at: self.dialect.usage_reset_at(err_val, std::time::SystemTime::now()),
+            ..Failure::new(message, self.dialect.failure_cause(err_val))
+        };
 
         match pending {
             PendingRpc::DeleteSession { thread_id, .. } => {
@@ -209,7 +212,11 @@ impl AcpHarness {
                 });
             }
             PendingRpc::CheckLimited { thread_id, turn, .. } | PendingRpc::ResumeLimited { thread_id, turn, .. } => {
-                events.push(super::review::rejected(&thread_id, turn, cause));
+                events.push(super::review::rejected(
+                    &thread_id,
+                    turn,
+                    self.dialect.failure_cause(err_val),
+                ));
             }
             PendingRpc::Initialize => events.push(HarnessEvent::InitializeFailed {
                 failure: self.redact_for_thread(None, &raw_msg).into(),
@@ -242,7 +249,7 @@ impl AcpHarness {
                     events.push(HarnessEvent::SessionFailed {
                         thread_id,
                         turn,
-                        failure: Failure::new(message, cause),
+                        failure: failure(message),
                         no_models,
                     });
                 }
@@ -332,7 +339,7 @@ impl AcpHarness {
                 events.push(HarnessEvent::PromptFinished {
                     thread_id,
                     turn,
-                    outcome: TurnOutcome::Failed(Failure::new(message, cause)),
+                    outcome: TurnOutcome::Failed(failure(message)),
                 });
             }
             PendingRpc::Steer { thread_id, steer } => {

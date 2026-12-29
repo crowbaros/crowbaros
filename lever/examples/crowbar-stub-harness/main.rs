@@ -1371,7 +1371,11 @@ fn run(options: Options) -> Result<(), String> {
                 } else if was_cancelled && turn_script.error.is_none() {
                     writer.send_result(id, PromptResponse::new(StopReason::Cancelled));
                 } else if let Some(err) = &turn_script.error {
-                    writer.send_error(id, AcpError::new(err.code, err.message.clone()));
+                    let mut error = AcpError::new(err.code, err.message.clone());
+                    if let Some(data) = &err.data {
+                        error = error.data(data.clone());
+                    }
+                    writer.send_error(id, error);
                 } else {
                     writer.send_result(id, PromptResponse::new(parse_stop_reason(&turn_script.stop_reason)));
                 }

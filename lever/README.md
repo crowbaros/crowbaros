@@ -1216,11 +1216,13 @@ ACP today:
   `usageLimitExceeded`, Codex supplies the account windows it has used up.
   If several are exhausted, all must have reset times and the last one
   applies. Claude Code reports a rejected account limit in
-  `rate_limit_event`. Lever keeps its `resetsAt` when present. OpenCode
-  reports a quota error without a reset time. The ACP errors Lever receives
-  from Antigravity and other ACP harnesses have no standard account reset
-  field. Lever takes no time from prose. A short rate limit, including a
-  429 alone, gives no [choice to wait for the account](#sending-a-message-again).
+  `rate_limit_event`. Lever keeps its `resetsAt` when present, or
+  `overageResetsAt` for rejected overage. OpenCode can give a wait in
+  milliseconds with a quota, budget or plan limit. Lever rounds the
+  end of that wait up to the next whole second. A `retryAfterMs` on a
+  short rate limit gives no such choice, nor does a 429 alone.
+  Antigravity and other ACP harnesses have no standard account reset
+  field. Lever takes no time from prose.
 - **A Model out of reach.** Harnesses try again by themselves, some without
   end and most without a word to the person. Lever ends the turn as
   `unreachable` at OpenCode's third try, Claude Code's fifth, or Codex's second
