@@ -479,6 +479,7 @@ fn goal_handoff_recovery_side_and_fork_handoffs_keep_instructions_without_replay
             effort: "high".into(),
         },
         text: "A separate question".into(),
+        has_quotes: false,
         draft_key: "e".repeat(32),
     };
     let side = SideStart {

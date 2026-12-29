@@ -48,6 +48,7 @@ enum ForkDiscardCheck {
 }
 
 struct ManagedHarness {
+    shared_mcp_servers: Vec<crate::mcp::McpServerSpec>,
     processes: processes::Processes,
     limited: Option<LimitedSession>,
     limited_store: Option<String>,
@@ -55,6 +56,7 @@ struct ManagedHarness {
     harness: Box<dyn Harness>,
     generation: u64,
     idle_since: Option<Instant>,
+    attachment_quiet_since: Option<Instant>,
     context: LiveContext,
     given: Option<super::turns::Given>,
     goals_omitted_for: Option<String>,
@@ -152,6 +154,8 @@ fn advance(departures: &mut Vec<Departure>, now: Instant) -> Vec<Departed> {
 #[derive(Default)]
 pub(super) struct HarnessSlots {
     slots: BTreeMap<HarnessKey, ManagedHarness>,
+    #[cfg(any(test, feature = "test-support"))]
+    lost_connection_for_test: Option<HarnessKey>,
     session_clock: super::later::SessionClock,
     departures: Vec<Departure>,
     held: BTreeMap<String, Held>,
@@ -389,12 +393,22 @@ impl HarnessSlots {
                 }
             } else {
                 slot.idle_since = None;
+                slot.attachment_quiet_since = None;
             }
         }
     }
 
-    pub(super) fn idle_for(&self, key: &HarnessKey) -> Option<Duration> {
-        Some(self.slots.get(key)?.idle_since?.elapsed())
+    pub(super) fn hold_for_attachment(&mut self, key: &HarnessKey) {
+        if let Some(slot) = self.slots.get_mut(key) {
+            let idle = slot.idle_since.take();
+            slot.attachment_quiet_since
+                .get_or_insert_with(|| idle.unwrap_or_else(Instant::now));
+        }
+    }
+
+    pub(super) fn quiet_for(&self, key: &HarnessKey) -> Option<Duration> {
+        let slot = self.slots.get(key)?;
+        Some(slot.attachment_quiet_since.or(slot.idle_since)?.elapsed())
     }
 
     /// Takes why a slot's harness is to be stopped once the event in hand
@@ -761,7 +775,14 @@ impl Service {
             Some(_) => return Vec::new(),
             None => self.actions.permission_specs(),
         };
-        self.mcp.servers_for_thread(thread_id, permissions)
+        let mut servers = self.mcp.servers_for_thread(thread_id, permissions);
+        if !servers.is_empty()
+            && let Some(slot) = self.harnesses.slots.get(&HarnessKey::Thread(thread_id.into()))
+            && slot.limited.is_none()
+        {
+            servers.extend_from_slice(&slot.shared_mcp_servers);
+        }
+        servers
     }
 
     pub(super) fn limited_slot(&self, thread: &str) -> Option<(&str, &LimitedSession, bool)> {
@@ -1861,8 +1882,14 @@ impl Service {
         for (key, thread, pid) in checks {
             let others = self.active_harness_pids(Some(&key));
             if let Some(slot) = self.harnesses.slots.get_mut(&key) {
-                slot.processes
-                    .start(&self.cgroups, thread, pid, others, slot.harness.terminal_helper());
+                slot.processes.start(
+                    &self.cgroups,
+                    thread,
+                    pid,
+                    others,
+                    slot.harness.terminal_helper(),
+                    slot.harness.keeps_model_connection(),
+                );
             }
         }
         changes
@@ -1873,6 +1900,56 @@ impl Service {
             slot.idle_since
                 .is_some_and(|since| slot.processes.check_before_idle(since))
         })
+    }
+
+    fn resumable_idle_slot(&self, key: &HarnessKey, instance: &str, session: &str) -> Option<&ManagedHarness> {
+        let thread = key.thread_id()?;
+        let slot = self.harnesses.slots.get(key)?;
+        let harness = &slot.harness;
+        (slot.instance_id == instance
+            && slot.limited.is_none()
+            && slot.kill_wanted.is_none()
+            && !session.is_empty()
+            && harness.is_initialized()
+            && harness.session_for_thread(thread) == Some(session)
+            && harness.capabilities().supports_load_session
+            && self.slot_idle_remaining(key).is_some()
+            && self.slot_report_wait(key).is_none_or(|left| left.is_zero())
+            && !harness.scheduling()
+            && !harness.wants_write()
+            && !slot.processes.has_children())
+        .then_some(slot)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn advance_quiet_for_test(&mut self, thread: &str, elapsed: Duration) -> Option<()> {
+        let key = HarnessKey::Thread(thread.into());
+        let slot = self.harnesses.slots.get_mut(&key)?;
+        let since = slot.attachment_quiet_since.as_mut().or(slot.idle_since.as_mut())?;
+        *since = since.checked_sub(elapsed)?;
+        Some(())
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn lose_idle_connection_for_test(&mut self, thread: &str, session: &str) -> bool {
+        let key = HarnessKey::Thread(thread.into());
+        self.harnesses.lost_connection_for_test = Some(key.clone());
+        self.slot_instance_id(&key)
+            .is_some_and(|instance| self.lost_idle_connection(&key, &instance, session))
+    }
+
+    pub(super) fn lost_idle_connection(&self, key: &HarnessKey, instance: &str, session: &str) -> bool {
+        let Some(slot) = self.resumable_idle_slot(key, instance, session) else {
+            return false;
+        };
+        #[cfg(any(test, feature = "test-support"))]
+        if self.harnesses.lost_connection_for_test.as_ref() == Some(key) {
+            return true;
+        }
+        let (Some(pid), Some(started)) = (slot.harness.pid(), slot.harness.start_time()) else {
+            return false;
+        };
+        slot.processes.lost_connection(pid, started) && !self.unclassified_child(key, slot)
     }
 
     fn slot_idle_timeout(&self, key: &HarnessKey) -> Duration {
@@ -2069,7 +2146,15 @@ impl Service {
         let sensitive_env = self
             .instance_config(instance_id)
             .map_or_else(Vec::new, |instance| instance.sensitive_env.clone());
+        let shared_mcp_servers = mcp_server.as_ref().map_or_else(Vec::new, |bridge| {
+            self.shared_mcp_servers()
+                .iter()
+                .filter(|server| server.offered_to(instance_id))
+                .filter_map(|server| crate::shared_mcp::registration(&bridge.command, server))
+                .collect()
+        });
         let spawn_opts = HarnessLaunchOptions {
+            shared_mcp_servers: shared_mcp_servers.clone(),
             limited_home: limited_home.clone(),
             limited: limited.clone(),
             session_continuation_key: session_continuation_key.clone(),
@@ -2101,6 +2186,7 @@ impl Service {
                         background_compaction,
                         prompt_suggestions,
                         mcp_server,
+                        shared_mcp_servers: shared_mcp_servers.clone(),
                         thread_id: thread_id.clone(),
                         cgroup_dir: None,
                         wayland_display,
@@ -2141,6 +2227,7 @@ impl Service {
         self.harnesses.slots.insert(
             key,
             ManagedHarness {
+                shared_mcp_servers,
                 processes: Default::default(),
                 limited,
                 limited_store,
@@ -2148,6 +2235,7 @@ impl Service {
                 harness,
                 generation,
                 idle_since: None,
+                attachment_quiet_since: None,
                 context: Default::default(),
                 given: None,
                 goals_omitted_for: None,
@@ -2612,6 +2700,11 @@ mod tests {
 
     struct StubHarness {
         session: Option<String>,
+        resumable: bool,
+        scheduled: Option<Arc<WaitWire>>,
+        scheduling: bool,
+        background: bool,
+        background_work_changed_at: Option<Instant>,
         pid: Option<u32>,
         store: Option<String>,
         initialized: bool,
@@ -2644,6 +2737,11 @@ mod tests {
             (
                 Self {
                     session: None,
+                    resumable: false,
+                    scheduled: None,
+                    scheduling: false,
+                    background: false,
+                    background_work_changed_at: None,
                     pid: None,
                     store: store.map(str::to_string),
                     initialized: true,
@@ -2731,7 +2829,22 @@ mod tests {
             self.initialized
         }
         fn capabilities(&self) -> HarnessCapabilities {
-            HarnessCapabilities::default()
+            HarnessCapabilities {
+                supports_load_session: self.resumable,
+                ..Default::default()
+            }
+        }
+        fn session_wait(&self) -> Option<Arc<WaitWire>> {
+            self.scheduled.clone()
+        }
+        fn scheduling(&self) -> bool {
+            self.scheduling
+        }
+        fn has_background_work(&self) -> bool {
+            self.background
+        }
+        fn background_work_changed_at(&self) -> Option<Instant> {
+            self.background_work_changed_at
         }
         fn session_for_thread(&self, _: &str) -> Option<&str> {
             self.session.as_deref()
@@ -2867,6 +2980,7 @@ mod tests {
 
     fn managed(instance_id: &str, harness: StubHarness, env_stale: bool, limited: bool) -> ManagedHarness {
         ManagedHarness {
+            shared_mcp_servers: Vec::new(),
             processes: Default::default(),
             limited: limited.then(|| LimitedSession {
                 collaborate: false,
@@ -2881,6 +2995,7 @@ mod tests {
             harness: Box::new(harness),
             generation: 1,
             idle_since: None,
+            attachment_quiet_since: None,
             context: LiveContext::default(),
             given: None,
             goals_omitted_for: None,
@@ -2915,6 +3030,112 @@ mod tests {
             Duration::from_secs(1),
         );
         (service, dir)
+    }
+
+    #[test]
+    fn a_share_preserves_report_time_only_until_background_work_changes() {
+        let (mut service, dir) = test_service("share-report");
+        service.wake_quiet = crate::service::DEFAULT_WAKE_QUIET;
+        let key = HarnessKey::Thread("thread".into());
+        let before = Instant::now().checked_sub(Duration::from_secs(30)).unwrap();
+        for last_change in [before, Instant::now()] {
+            let (mut harness, _) = StubHarness::new(None);
+            harness.background_work_changed_at = Some(last_change);
+            let mut slot = managed("inst", harness, false, false);
+            slot.idle_since = Some(before);
+            service.harnesses.slots.insert(key.clone(), slot);
+            service.harnesses.hold_for_attachment(&key);
+            service.harnesses.hold_for_attachment(&key);
+            assert!(service.slot_idle_remaining(&key).is_none());
+            service.refresh_idle_timer(&key);
+            assert_eq!(service.slot_report_wait(&key).unwrap().is_zero(), last_change == before);
+            assert!(
+                service.harnesses.slots[&key]
+                    .idle_since
+                    .is_some_and(|since| since > before)
+            );
+            service.harnesses.note_active(&key, true);
+            assert!(service.harnesses.quiet_for(&key).is_none());
+            service.harnesses.hold_for_attachment(&key);
+            assert!(service.harnesses.quiet_for(&key).is_some());
+            assert!(service.slot_idle_remaining(&key).is_none());
+            assert!(!service.slot_report_wait(&key).unwrap().is_zero());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_lost_route_can_only_retire_the_matching_idle_session() {
+        use crowbar_protocol::lever::ActState;
+
+        let (mut service, dir) = test_service("reconnect");
+        let thread = "t-idle";
+        let key = HarnessKey::Thread(thread.into());
+        let resumable = |service: &Service| service.resumable_idle_slot(&key, "inst", "session").is_some();
+        let idle = || {
+            let (mut harness, _) = StubHarness::new(None);
+            harness.session = Some("session".into());
+            harness.resumable = true;
+            harness
+        };
+        let guards: &[fn(&mut StubHarness)] = &[
+            |h| h.resumable = false,
+            |h| h.initialized = false,
+            |h| h.wants_write = true,
+            |h| h.probing = true,
+            |h| h.background_archive = true,
+            |h| h.background = true,
+            |h| h.background_work_changed_at = Some(Instant::now()),
+            |h| h.scheduling = true,
+            |h| {
+                h.scheduled = Some(Arc::new(
+                    serde_json::from_value(serde_json::json!({
+                        "wait": "w-scheduled", "thread": "t-idle", "on": "session", "what": "Check the build"
+                    }))
+                    .unwrap(),
+                ));
+            },
+        ];
+        for guard in guards {
+            let mut harness = idle();
+            guard(&mut harness);
+            let mut slot = managed("inst", harness, false, false);
+            slot.idle_since = Some(Instant::now());
+            service.harnesses.slots.insert(key.clone(), slot);
+            assert!(!resumable(&service));
+        }
+        let mut limited = managed("inst", idle(), false, true);
+        limited.idle_since = Some(Instant::now());
+        service.harnesses.slots.insert(key.clone(), limited);
+        assert!(!resumable(&service));
+        let mut stopping = managed("inst", idle(), false, false);
+        stopping.idle_since = Some(Instant::now());
+        stopping.kill_wanted = Some("stopping");
+        service.harnesses.slots.insert(key.clone(), stopping);
+        assert!(!resumable(&service));
+        service
+            .harnesses
+            .slots
+            .insert(key.clone(), managed("inst", idle(), false, false));
+        assert!(!resumable(&service));
+        service.refresh_idle_timers();
+        assert!(resumable(&service));
+        assert!(service.resumable_idle_slot(&key, "other", "session").is_none());
+        assert!(service.resumable_idle_slot(&key, "inst", "other").is_none());
+        assert!(!service.lost_idle_connection(&key, "inst", "session"));
+        service
+            .turns
+            .note_moved_command(thread, 1, None, "shell", &ActState::Background);
+        assert!(!resumable(&service));
+        service
+            .turns
+            .note_moved_command(thread, 1, None, "shell", &ActState::Stopped);
+        assert!(resumable(&service));
+        let processes = &mut service.harnesses.slots.get_mut(&key).unwrap().processes;
+        processes.begin(1);
+        processes.check();
+        assert!(!resumable(&service));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

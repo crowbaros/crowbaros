@@ -14,6 +14,7 @@ struct HeldAccess {
     check_launch: bool,
     first: bool,
     handoff: bool,
+    harness_command: Option<bool>,
     pending_move: Option<crate::service::turns::PendingMoveCommit>,
     had_share: bool,
     from_person: bool,
@@ -48,6 +49,7 @@ impl WorkingTurn {
             check_launch: self.launch.is_some(),
             first: self.launch.as_ref().is_some_and(|launch| launch.session.is_some()),
             handoff: self.task_context == Some(crate::service::turns::TaskContext::Handoff),
+            harness_command: Some(self.harness_command),
             pending_move: self.move_commit.clone().filter(|pending| !pending.committed),
             had_share: self.share_prompt.is_some() || !self.share_images.is_empty() || !self.share_audits.is_empty(),
             from_person: self.from_person,
@@ -132,6 +134,13 @@ impl Service {
             };
             let mut active = WorkingTurn::harness(turn, meta.clone(), TurnDispatch::ChoosingAccess);
             active.message = message.message;
+            let Ok(has_quotes) = self.recorded().turn_has_quotes(&thread, turn) else {
+                continue;
+            };
+            active.has_quotes = has_quotes;
+            active.harness_command = held
+                .harness_command
+                .unwrap_or_else(|| crate::handoff::is_harness_slash_command(&active.message));
             active.from_person = held.from_person;
             active.scheduled_retry = held.scheduled_retry;
             active.folder = held.folder;
@@ -142,7 +151,7 @@ impl Service {
             active.desired_switches = held.switches;
             if held.handoff {
                 active.task_context = Some(crate::service::turns::TaskContext::Handoff);
-                active.handoff_pending = true;
+                active.handoff_pending = !active.harness_command;
             }
             if let Some(mut pending) = held.pending_move {
                 active.existing_session_id = if pending.shared_resume {
@@ -173,7 +182,7 @@ impl Service {
             active.user_images = message.images;
             active.user_documents = message.documents;
             active.delegate = message.delegate;
-            if !crate::handoff::is_harness_slash_command(&active.message)
+            if !active.harness_command
                 && let Some((kind, from)) = history_source(
                     meta.effective_handoff_kind(),
                     meta.handoff_from_harness.as_deref(),

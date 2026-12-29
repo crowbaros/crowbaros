@@ -218,6 +218,7 @@ fn a_source_belongs_to_the_project_and_says_when_it_is_gone() {
             "{source}"
         );
     }
+    store.append_answer("t-1", 1, " ", 1).unwrap();
     store.append_answer("t-1", 1, "SQLite.", 1).unwrap();
     for (source, saved) in [
         ("/work/Book/docs/plan.md", "docs/plan.md"),

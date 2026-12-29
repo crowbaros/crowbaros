@@ -20,6 +20,7 @@ pub(super) fn status(models_chosen: bool) -> StatusInfo {
         harness_started: true,
         harnesses: vec!["OpenCode".into()],
         harness_ids: vec!["opencode".into()],
+        pending_sign_in: Vec::new(),
         free_hosted_models: models_chosen,
         models_chosen,
         default_mode: Some("ask-first".into()),

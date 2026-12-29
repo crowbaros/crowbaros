@@ -119,6 +119,7 @@ fn choice_colors(p: Palette, once: bool) -> ChoiceColors {
 fn request_kind_label(kind: &str) -> &'static str {
     match kind {
         crowbar_protocol::lever::CHOOSE_ACCESS => "Choose access",
+        crowbar_protocol::lever::TOOL_LIST_THREADS => "Search",
         "command" => "Run a command",
         "edit" => "Edit a file",
         "delete" => "Delete a file",
@@ -523,8 +524,8 @@ impl AgentSurface {
         }
         if req.kind == "plan" && !req.detail.trim().is_empty() {
             container = container.child(Self::render_plan_card_body(&req.detail, p));
-        } else if req.gives_work() {
-            container = container.child(Self::render_work_box(req, p));
+        } else if req.gives_work() || req.asks_to_search() {
+            container = container.child(Self::render_request_text(req, p));
         } else if let Some(detail) = Self::render_request_detail_box(req, p) {
             container = container.child(detail);
         }
@@ -578,7 +579,7 @@ impl AgentSurface {
         box_div
     }
 
-    fn render_work_box(req: &agent::Request, p: Palette) -> Stateful<Div> {
+    fn render_request_text(req: &agent::Request, p: Palette) -> Stateful<Div> {
         div()
             .id(SharedString::from(format!("request-detail:{}", req.id)))
             .role(Role::Label)
@@ -1331,7 +1332,7 @@ impl AgentSurface {
                 let glyph = if request.kind == "command" { "terminal" } else { "clock" };
                 let lead = icon(glyph, if interactive { p.warning() } else { p.muted }, 15.).into_any_element();
                 let question = match request.kind.as_str() {
-                    _ if request.gives_work() => request.title.trim(),
+                    _ if request.gives_work() || request.asks_to_search() => request.title.trim(),
                     "command" if repeated_command(controller, request) => "Allow the same command?",
                     "command" => "Allow this command?",
                     "edit" => "Allow this edit?",
@@ -1387,7 +1388,7 @@ impl AgentSurface {
                 let mut body = div()
                     .id("pending-ask-scroll")
                     .w_full()
-                    .max_h(if request.gives_work() {
+                    .max_h(if request.gives_work() || request.asks_to_search() {
                         px(220.).max(available * 0.5)
                     } else {
                         px(220.)

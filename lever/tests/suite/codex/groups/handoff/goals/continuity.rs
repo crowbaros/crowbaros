@@ -485,10 +485,14 @@ fn goal_handoff_a_pending_decision_keeps_its_identity_without_replaying_a_childs
 }
 
 fn slash(project: &mut Project) -> u64 {
+    move_with_command(project, "/custom")
+}
+
+fn move_with_command(project: &mut Project, command: &str) -> u64 {
     let sent = call(
         &mut project.peer,
         json!({"op":"send","thread":project.parent,"instance":"other",
-        "model":"fixture","mode":"unrestricted","text":"/custom"}),
+        "model":"fixture","mode":"unrestricted","text":command}),
     );
     assert_eq!(sent["reply"], "sent", "{sent}");
     let turn = sent["turn"].as_u64().unwrap();
@@ -547,6 +551,15 @@ fn goal_handoff_an_unrelated_wait_neither_receives_nor_consumes_a_deferred_accou
 
 #[test]
 fn goal_handoff_a_slash_command_leaves_the_report_for_the_successful_ordinary_message() {
+    report_after_command("/custom");
+}
+
+#[test]
+fn goal_handoff_an_inline_command_offered_by_the_destination_defers_the_report() {
+    report_after_command("  Please /compact before lunch  ");
+}
+
+fn report_after_command(command: &str) {
     let dir = TempDir::new();
     let other = TempDir::new();
     let mut project = Project::new(&dir.0, receiver(&other.0));
@@ -562,13 +575,13 @@ fn goal_handoff_a_slash_command_leaves_the_report_for_the_successful_ordinary_me
         )
         .unwrap()
     };
-    slash(&mut project);
+    move_with_command(&mut project, command);
     assert_eq!(recipient(), "fixture");
     let turn = ordinary(&mut project);
     assert_eq!(recipient(), "other");
     let received = prompts(&other.0);
     assert_eq!(received.len(), 2);
-    assert_eq!(received[0], "/custom");
+    assert_eq!(received[0], command);
     assert!(received[1].contains("Review the index") && received[1].contains("Stop at a missing name"));
     let answer = call(
         &mut handshake(&project.lever.surface),

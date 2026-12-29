@@ -693,8 +693,10 @@ impl AgentController {
             ThreadAction::UndoMove => self.project.confirm_move(&self.state, true, effects),
             ThreadAction::StartFresh => {
                 if let Some(quote) = self.project.fresh_quote(&self.state) {
-                    let (_, draft) = self.composer.add_quote_to_target(&self.state, quote);
-                    return self.apply_action(ThreadAction::OpenDraft(draft), effects);
+                    match self.composer.add_quote_to_target(&self.state, quote) {
+                        Ok(draft) => return self.apply_action(ThreadAction::OpenDraft(draft), effects),
+                        Err(message) => self.refuse(message.into(), effects),
+                    }
                 }
             }
             ThreadAction::RecoverFolder(path) => {
@@ -1928,7 +1930,12 @@ impl AgentController {
         true
     }
 
-    pub(super) fn choose_launch_destination(&mut self, message: String, effects: &mut Vec<AgentEffect>) {
+    pub(super) fn choose_launch_destination(
+        &mut self,
+        message: String,
+        inline: Option<std::ops::Range<usize>>,
+        effects: &mut Vec<AgentEffect>,
+    ) {
         if !self.can_open_project_panel() || self.project_form_open() || !self.state.configured() {
             return;
         }
@@ -1938,6 +1945,7 @@ impl AgentController {
         self.project.open(
             ProjectPanel::Launch {
                 message: (!message.is_empty()).then(|| message.into()),
+                inline: inline.map(|range| (self.current_draft().into(), range)),
             },
             effects,
         );
@@ -1949,7 +1957,7 @@ impl AgentController {
         project: Option<Box<crowbar_protocol::lever::ProjectSummary>>,
         effects: &mut Vec<AgentEffect>,
     ) {
-        let ProjectPanel::Launch { message } = &self.project.panel else {
+        let ProjectPanel::Launch { message, inline } = &self.project.panel else {
             return;
         };
         if !self.can_open_project_panel() || self.in_hand.launch.blocker().is_some() {
@@ -1990,8 +1998,14 @@ impl AgentController {
             request_id: Some(key),
             ..Default::default()
         });
+        if let Some((original, range)) = inline {
+            if original.as_ref() == self.current_draft() {
+                self.replace_command(range.clone(), "", effects);
+            }
+        } else {
+            self.set_composer_text("", effects);
+        }
         self.project.close();
-        self.set_composer_text("", effects);
         self.in_hand
             .launch
             .start(request, project, self.current_draft_key(), effects);
@@ -2150,7 +2164,7 @@ impl AgentController {
             Some(target) => target,
             None => self.composer.new_draft_in_view(),
         };
-        self.composer.add_quote_to_target(
+        if let Err(message) = self.composer.add_quote_to_target(
             &self.state,
             super::types::NewStagedQuote {
                 target,
@@ -2163,7 +2177,9 @@ impl AgentController {
                 images: Vec::new(),
                 set_sticky: false,
             },
-        );
+        ) {
+            return self.refuse(message.into(), effects);
+        }
         self.asks.sync_composer_placeholder(&self.state, true, effects);
         effects.extend([AgentEffect::Focus(FocusTarget::Composer), AgentEffect::RefreshWindows]);
     }
@@ -2558,7 +2574,9 @@ impl AgentController {
         if self.in_hand.child.repeat.as_ref().is_some_and(|r| r.thread == thread) {
             self.apply_action(ThreadAction::CancelRepeat, effects);
         }
-        self.in_hand.stop(&self.state, &thread, turn);
+        for owner in self.in_hand.stop(&self.state, &thread, turn, turn.is_none()) {
+            self.composer.clear_secret_values(Some(owner));
+        }
         self.send_stop(AgentCommand::Stop { thread, turn }, effects);
     }
 
@@ -2593,8 +2611,9 @@ impl AgentController {
         }
         for task in members.filter(|task| task.active_and_attached()) {
             let Some(child) = &task.child else { continue };
-            self.in_hand.stop(&self.state, &child.thread, Some(child.turn));
-            self.in_hand.stop_below(&self.state, &child.thread);
+            for owner in self.in_hand.stop(&self.state, &child.thread, Some(child.turn), true) {
+                self.composer.clear_secret_values(Some(owner));
+            }
         }
         if self
             .in_hand

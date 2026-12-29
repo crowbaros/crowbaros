@@ -104,10 +104,10 @@ pub(in crate::store::threads) fn has_message(
     };
     let reply = point.message == ForkMessage::Reply;
     conn.prepare_cached(
-        "SELECT EXISTS(SELECT 1 FROM threads t JOIN turns r ON r.thread_id=t.id
+        "SELECT EXISTS(SELECT 1 FROM threads t JOIN live_turns r ON r.thread_id=t.id
           WHERE t.id=?1 AND t.project_id=?2 AND t.project_choices IS NULL AND NOT t.archived
             AND NOT EXISTS(SELECT 1 FROM thread_sides WHERE child=t.id AND independent=0)
-            AND r.turn_number=?3 AND NOT r.import_pending AND (NOT ?5 OR trim(r.answer)<>'')
+            AND r.turn_number=?3 AND NOT r.import_pending AND (NOT ?5 OR trim(r.reply)<>'')
             AND (?4 IS NULL OR ?4<(SELECT COUNT(*) FROM steers s WHERE s.thread_id=t.id AND s.turn_number=?3)))",
     )?
     .query_row(params![thread, project, point.turn as i64, steer, reply], |row| {

@@ -653,7 +653,7 @@ def run_theme_apps(session, theme):
 SETTINGS_PAGES = (
     ('', 'wallpapers'), ('0', 'displays'), ('00', 'windows'), ('a', 'network'),
     ('a0', 'remote-access'), ('b', 'sound'), ('c', 'bluetooth'), ('d', 'input'),
-    ('e', 'power'), ('e0', 'date-time'), ('f', 'defaults'), ('g', 'about'), ('h', 'storage'),
+    ('e', 'power'), ('e0', 'date-time'), ('f', 'defaults'), ('f0', 'mcp-servers'), ('g', 'about'), ('h', 'storage'),
 )
 
 
@@ -853,6 +853,9 @@ def check_settings_page(session, page, log_offset):
     elif page == 'defaults':
         session.check('Settings Default Apps page loads all six categories',
                       'STUDIO event=defaults-loaded count=6' in log)
+    elif page == 'mcp-servers':
+        session.check('Settings starts with an empty shared MCP server list',
+                      'STUDIO event=mcp-servers-loaded count=0' in log)
     elif page == 'about':
         session.check('Settings About page reports live host summary',
                       'STUDIO event=system-loaded hostname=' in log)

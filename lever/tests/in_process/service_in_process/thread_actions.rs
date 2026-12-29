@@ -2431,6 +2431,9 @@ impl crowbar_lever::probe::InstanceProber for GatedProber {
 
     fn probe(&self, instance: &crowbar_protocol::lever::HarnessInstanceConfig) -> crowbar_lever::probe::ProbeResult {
         use crowbar_protocol::lever::InstanceState;
+        if instance.id == "signed-out-first" {
+            return self.quick_probe(instance);
+        }
         let (lock, cv) = &*self.state;
         let guard = cv.wait_while(lock.lock().unwrap(), |s| !s.0).unwrap();
         let final_state = guard.1;

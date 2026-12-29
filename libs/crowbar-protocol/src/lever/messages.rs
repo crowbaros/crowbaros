@@ -33,6 +33,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+pub const SURFACE_MAX_FRAME: usize = 24 * 1024 * 1024;
 pub const MAX_ASSIGNMENT_BYTES: usize = 64 * 1024;
 pub const MAX_CONDITION_BYTES: usize = 4096;
 
@@ -46,6 +47,9 @@ pub struct AskSide {
     pub draft_key: String,
     pub source: super::thread::SideSource,
     pub text: String,
+    /// The drawer composed this prose with quotes. Slash words in it are literal.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_quotes: bool,
 }
 
 /// Gives work to one to three other threads.
@@ -299,6 +303,9 @@ pub enum ClientRequest {
         thread: String,
         task: String,
         text: String,
+        /// The drawer composed this prose with quotes. Slash words in it are literal.
+        #[serde(default, skip_serializing_if = "is_false")]
+        has_quotes: bool,
         /// The client's own ID for this message. A refusal carries it back.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request: Option<String>,
@@ -361,6 +368,9 @@ pub enum ClientRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project: Option<String>,
         text: String,
+        /// The drawer composed this prose with quotes. Slash words in it are literal.
+        #[serde(default, skip_serializing_if = "is_false")]
+        has_quotes: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
         /// Where a new thread in `project` works. Left out, it works in the
@@ -386,6 +396,8 @@ pub enum ClientRequest {
         images: Vec<SendImage>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         documents: Vec<SendDocument>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        secrets: BTreeMap<String, SecretValue>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         delegate: Option<Box<SendDelegate>>,
     },
@@ -765,6 +777,13 @@ pub enum ClientRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         total_bytes: Option<u64>,
     },
+    McpServers,
+    PreviewMcpServers,
+    ImportMcpServers(super::McpSelection),
+    CheckMcpServer {
+        server: Box<super::SharedMcpServer>,
+    },
+    ChangeMcpServers(Box<super::McpChange>),
     McpListTools {
         auth: String,
     },
@@ -782,9 +801,11 @@ pub enum ClientRequest {
 impl ClientRequest {
     /// Writes the request as one frame, wiping the encoded private answer after use.
     pub fn write_to(&self, stream: &mut impl std::io::Write) -> std::io::Result<()> {
-        if matches!(
+        if matches!(self, Self::Send { secrets, .. } if !secrets.is_empty()) {
+            crowbar_ipc::frames::write_private_frame(stream, self, SURFACE_MAX_FRAME)
+        } else if matches!(
             self,
-            Self::AnswerSecret { .. } | Self::Fleet(_) | Self::LinkedProject(_)
+            Self::AnswerSecret { .. } | Self::ChangeMcpServers(_) | Self::Fleet(_) | Self::LinkedProject(_)
         ) {
             crowbar_ipc::frames::write_private_frame(stream, self, 512 * 1024)
         } else {
@@ -1069,6 +1090,8 @@ pub enum Reply {
         commands: Vec<CommandInfo>,
         #[serde(default = "default_true")]
         known: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        fallback: bool,
     },
     ModelSet {
         thread: String,
@@ -1159,6 +1182,11 @@ pub enum Reply {
         code: ErrorCode,
         #[serde(default = "default_error_message")]
         message: String,
+    },
+    McpServers(super::McpSnapshot),
+    McpPreview(super::McpPreview),
+    McpServerChecked {
+        tools: usize,
     },
     McpTools {
         #[serde(default)]

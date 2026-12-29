@@ -301,6 +301,7 @@ pub(crate) fn instance_trouble(inst: &HarnessInstanceStatus, offer_known: bool) 
         _ if !inst.config.enabled => Some("Off"),
         InstanceState::Off => Some("Off"),
         InstanceState::NotInstalled => Some("Not installed"),
+        InstanceState::CheckingSignIn if !offer_known => Some("Checking sign-in…"),
         InstanceState::NotSignedIn if !free_hosted && !offer_known => Some("Not signed in"),
         InstanceState::Locked => Some("Locked"),
         InstanceState::UnsupportedVersion => Some("Unsupported version"),

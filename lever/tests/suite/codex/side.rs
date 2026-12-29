@@ -53,7 +53,7 @@ fn stop(peer: &mut UnixStream, thread: &str) {
     });
 }
 
-fn prompts(dir: &Path) -> Vec<Vec<String>> {
+pub(super) fn prompts(dir: &Path) -> Vec<Vec<String>> {
     std::fs::read_to_string(dir.join("parent-prompts"))
         .unwrap_or_default()
         .lines()

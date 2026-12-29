@@ -122,6 +122,7 @@ fn enqueue(
         catalog_folder: None,
         turn_number: tree.last_turn(thread),
         text: "Read the chapter",
+        has_quotes: false,
         from_surface: false,
         from_person: return_from.is_none(),
         requires_caller: false,

@@ -824,7 +824,7 @@ fn open_quote_popover(
         move |w, cx| {
             cx.new(|cx| {
                 let card = QuoteCard::new(palette, cx);
-                card.begin(String::new(), cx);
+                card.begin(String::new(), &view_model, cx);
                 card.focus_comment(w, cx);
                 GlobalQuotePopover {
                     model: view_model,

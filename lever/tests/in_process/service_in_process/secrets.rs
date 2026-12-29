@@ -1,3 +1,5 @@
+mod composer;
+
 use super::*;
 use serde_json::Value;
 use std::fs::{self, File};
@@ -20,6 +22,14 @@ struct Session {
 
 impl Session {
     fn new(mode: &str) -> Self {
+        Self::start(mode, json!({}))
+    }
+
+    fn start(mode: &str, secrets: Value) -> Self {
+        Self::start_with_model(mode, secrets, None)
+    }
+
+    fn start_with_model(mode: &str, secrets: Value, current_model: Option<&str>) -> Self {
         let dir = TempDir::new();
         let runtime = PathBuf::from("/dev/shm").join(dir.0.file_name().unwrap());
         fs::DirBuilder::new().mode(0o700).create(&runtime).unwrap();
@@ -31,13 +41,24 @@ impl Session {
                 1,
                 true,
                 false,
-                &json!({"op":"send","text":"Connect to the service","cwd":dir.0,"mode":mode}),
+                &json!({"op":"send","text":"Connect to the service","cwd":dir.0,"mode":mode,"secrets":secrets}),
                 &mut log,
             )
             .reply
             .unwrap();
         let thread = sent["thread"].as_str().unwrap().to_owned();
-        drive_init_and_session(&mut service, &handle, &mut log, &thread, "main", mode);
+        drive_harness_start(&mut service, &mut log, &thread);
+        handle.set_session_mode("main", mode);
+        handle.push_event(HarnessEvent::Initialized);
+        service.on_harness_readable(&mut log);
+        handle.push_event(HarnessEvent::SessionReady {
+            thread_id: thread.clone(),
+            session_id: "main".into(),
+            afresh: false,
+            catalog: None,
+            current_model: current_model.map(str::to_owned),
+        });
+        service.on_harness_readable(&mut log);
         let (auth, session) = mcp_credentials(&handle, &thread);
         let call = json!({"op":"mcp-call", "auth":auth, "session":session, "meta_session":"main",
         "tool":"request_secret", "arguments":{

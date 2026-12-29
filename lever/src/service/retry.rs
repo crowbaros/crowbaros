@@ -95,7 +95,7 @@ impl Recorded<'_> {
                 record
                     .turns
                     .first()
-                    .is_some_and(|turn| stopped(turn) && self.offered_retry(&record, turn.turn).is_some())
+                    .is_some_and(|turn| stopped(turn) && self.retry_candidate(&record, turn).is_some())
             })
     }
 
@@ -105,6 +105,13 @@ impl Recorded<'_> {
 
     pub(super) fn offered_retry(&self, thread: &ThreadRecord, number: u64) -> Option<RetryOffer> {
         let turn = thread.turns.iter().rev().find(|turn| turn.turn == number)?;
+        if super::secrets::attached_file(&thread.id, &turn.message) {
+            return None;
+        }
+        self.retry_candidate(thread, turn)
+    }
+
+    fn retry_candidate(&self, thread: &ThreadRecord, turn: &TurnRecord) -> Option<RetryOffer> {
         let goal = self.goal_turn(&thread.id, turn.turn).ok()?;
         if turn.sender.is_some() {
             let source = self.sent_by(&thread.id, turn.turn).ok()??;
@@ -153,9 +160,15 @@ impl Recorded<'_> {
         if !self.newest_turn(thread, retry.turn) {
             return refused("The thread has gone on since this message. Retry is for its newest message.");
         }
-        let Some((offer, turn)) = self.offered_retry(&record, retry.turn).zip(record.turns.pop()) else {
+        let Some(turn) = record.turns.pop() else {
             return refused("The thread's newest message cannot be sent again.");
         };
+        let Some(offer) = self.retry_candidate(&record, &turn) else {
+            return refused("The thread's newest message cannot be sent again.");
+        };
+        if super::secrets::attached_file(thread, &turn.message) {
+            return refused("Add the secret again and send a new message.");
+        }
         if (retry.at.is_some() || retry.move_to.is_some())
             && let Some(reason) = crowbar_protocol::lever::retry_restriction(
                 record.parent.as_ref(),

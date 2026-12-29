@@ -22,6 +22,7 @@ impl Store {
     /// Keeps an act as root that waits on an ask.
     pub fn insert_root_ask(&self, record: &RootAskRecord, now: i64) -> Result<(), String> {
         self.check_goal_turn(&record.thread_id, record.turn)?;
+        self.save_text(Some(&record.thread_id))?;
         self.conn
             .execute(
                 "INSERT INTO root_asks (id, thread_id, turn_number, request, title, created_at) \

@@ -106,7 +106,7 @@ const fn label(role: Role, name: &'static str, text: &'static str, designed: f32
     }
 }
 
-const FRAME: [Label; 11] = [
+const FRAME: [Label; 12] = [
     label(Role::Tab, "Appearance", "Appearance", 13., 44.),
     label(Role::Tab, "Displays", "Displays", 13., 44.),
     label(Role::Tab, "Network", "Network", 13., 44.),
@@ -116,6 +116,7 @@ const FRAME: [Label; 11] = [
     label(Role::Tab, "Input", "Input", 13., 44.),
     label(Role::Tab, "Power", "Power", 13., 44.),
     label(Role::Tab, "Default Apps", "Default Apps", 13., 44.),
+    label(Role::Tab, "MCP Servers", "MCP Servers", 13., 44.),
     label(Role::Tab, "About", "About", 13., 44.),
     label(Role::Tab, "Storage", "Storage", 13., 44.),
 ];

@@ -91,6 +91,7 @@ pub(super) struct SendRequest {
     pub(super) origin: Option<crowbar_protocol::lever::TurnOrigin>,
     pub(super) recheck: Option<String>,
     pub(super) text: String,
+    pub(super) has_quotes: bool,
     pub(super) cwd: Option<String>,
     pub(super) workspace: Option<LaunchWorkspace>,
     pub(super) copy_limits: Option<crate::project::copies::CopyLimits>,
@@ -102,6 +103,7 @@ pub(super) struct SendRequest {
     pub(super) shares: Vec<SendShare>,
     pub(super) images: Vec<SendImage>,
     pub(super) documents: Vec<SendDocument>,
+    pub(super) secrets: BTreeMap<String, SecretValue>,
     pub(super) delegate: Option<Box<SendDelegate>>,
     pub(super) resolved_delegate: Option<TurnDelegate>,
     pub(super) pre_saved_images: Vec<ImageAttachmentWire>,
@@ -115,6 +117,7 @@ impl SendRequest {
         catalog_folder: Option<crate::project::FolderFingerprint>,
     ) -> Result<Self, RequestOutcome> {
         let frame = to_wire(&ClientRequest::Send {
+            secrets: Default::default(),
             goal: None,
             conversation: None,
             draft_key: None,
@@ -125,6 +128,7 @@ impl SendRequest {
             expected_start: None,
             project: launch.project_id.clone(),
             text: message.to_string(),
+            has_quotes: false,
             cwd: Some(launch.cwd.clone()),
             workspace: None,
             instance: Some(launch.instance.clone()),
@@ -146,6 +150,7 @@ impl SendRequest {
     /// or one a wait starts a turn with. It is checked as a client's is.
     pub(super) fn to_thread(thread: &str, text: &str) -> Result<Self, RequestOutcome> {
         let frame = to_wire(&ClientRequest::Send {
+            secrets: Default::default(),
             goal: None,
             conversation: None,
             draft_key: None,
@@ -156,6 +161,7 @@ impl SendRequest {
             thread: Some(thread.to_string()),
             retry: None,
             text: text.to_string(),
+            has_quotes: false,
             cwd: None,
             workspace: None,
             instance: None,
@@ -199,6 +205,7 @@ impl SendRequest {
             retry: None,
             origin: None,
             text: text.to_string(),
+            has_quotes: false,
             cwd: None,
             workspace: None,
             copy_limits: None,
@@ -210,6 +217,7 @@ impl SendRequest {
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
+            secrets: BTreeMap::new(),
             delegate: None,
             resolved_delegate: None,
             pre_saved_images,
@@ -234,6 +242,7 @@ impl From<SendRequest> for ClientRequest {
             thread: request.thread,
             retry: request.retry,
             text: request.text,
+            has_quotes: request.has_quotes,
             cwd: request.cwd,
             workspace: request.workspace,
             instance: request.instance,
@@ -244,6 +253,7 @@ impl From<SendRequest> for ClientRequest {
             shares: request.shares,
             images: request.images,
             documents: request.documents,
+            secrets: request.secrets,
             delegate: request.delegate,
         }
     }
@@ -286,6 +296,8 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::ResetInstance { .. }
         | ClientRequest::SetInstanceSecret { .. }
         | ClientRequest::RemoveInstanceSecret { .. }
+        | ClientRequest::ChangeMcpServers(_)
+        | ClientRequest::ImportMcpServers(_)
         | ClientRequest::AddProvider { .. }
         | ClientRequest::UpdateProvider { .. }
         | ClientRequest::RemoveProvider { .. }
@@ -405,6 +417,9 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::EndWait { .. }
         | ClientRequest::Notified { .. }
         | ClientRequest::TerminalText { .. }
+        | ClientRequest::McpServers
+        | ClientRequest::PreviewMcpServers
+        | ClientRequest::CheckMcpServer { .. }
         | ClientRequest::McpListTools { .. }
         | ClientRequest::McpCall { .. } => false,
     }
@@ -430,6 +445,8 @@ pub(super) fn unread_frame_writes_settings(op: &str) -> bool {
             | "reset-instance"
             | "set-instance-secret"
             | "remove-instance-secret"
+            | "change-mcp-servers"
+            | "import-mcp-servers"
             | "add-provider"
             | "update-provider"
             | "remove-provider"
@@ -792,6 +809,18 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             Ok(request @ ClientRequest::Fleet(_)) => request,
             _ => return refused("Check the machines, address and fleet action."),
         },
+        "mcp-servers" | "change-mcp-servers" | "check-mcp-server" | "preview-mcp-servers" | "import-mcp-servers" => {
+            match ClientRequest::deserialize(value) {
+                Ok(
+                    request @ (ClientRequest::McpServers
+                    | ClientRequest::PreviewMcpServers
+                    | ClientRequest::ImportMcpServers(_)
+                    | ClientRequest::ChangeMcpServers(_)
+                    | ClientRequest::CheckMcpServer { .. }),
+                ) => request,
+                _ => return refused("Check the MCP server name, command or address and variables."),
+            }
+        }
         "agent-home" => match serde_json::from_value::<ClientRequest>(value.clone()) {
             Ok(request @ ClientRequest::AgentHome(_)) => request,
             _ => return refused("Check the definition path, scope and action."),
@@ -1008,9 +1037,12 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 return refused("A recheck needs a task and a message.");
             };
             if value.as_object().is_none_or(|fields| {
-                fields
-                    .keys()
-                    .any(|name| !matches!(name.as_str(), "op" | "thread" | "task" | "text" | "request"))
+                fields.keys().any(|name| {
+                    !matches!(
+                        name.as_str(),
+                        "op" | "thread" | "task" | "text" | "has_quotes" | "request"
+                    )
+                })
             }) {
                 return refused("Send text only for a recheck.");
             }
@@ -1018,6 +1050,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 thread: thread(value)?,
                 task: task.into(),
                 text: text.into(),
+                has_quotes: optional_bool(value, "has_quotes", "Expected has_quotes to be true or false.")?,
                 request: request_key(value)?,
             }
         }
@@ -1937,10 +1970,16 @@ fn send(value: &Value, conversation: Option<&str>) -> Decoded<SendRequest> {
     let retry = send_retry(value, continuing)?;
     let images = send_images(value)?;
     let documents = send_documents(value)?;
+    let secrets = send_secrets(value, &images, &documents)?;
     let delegate = send_delegate(value)?.map(Box::new);
     let text = match value.get("text").and_then(Value::as_str) {
         text if retry.is_some() => text.unwrap_or_default(),
-        Some(s) if !s.trim().is_empty() || (delegate.is_none() && (!images.is_empty() || !documents.is_empty())) => s,
+        Some(s)
+            if !s.trim().is_empty()
+                || (delegate.is_none() && (!images.is_empty() || !documents.is_empty() || !secrets.is_empty())) =>
+        {
+            s
+        }
         Some(_) if delegate.is_some() => {
             return refused("Write a message describing what to delegate.");
         }
@@ -2045,6 +2084,7 @@ fn send(value: &Value, conversation: Option<&str>) -> Decoded<SendRequest> {
         retry,
         origin: None,
         text: text.to_string(),
+        has_quotes: optional_bool(value, "has_quotes", "Expected has_quotes to be true or false.")?,
         cwd,
         workspace,
         copy_limits: None,
@@ -2056,6 +2096,7 @@ fn send(value: &Value, conversation: Option<&str>) -> Decoded<SendRequest> {
         shares,
         images,
         documents,
+        secrets,
         delegate,
         resolved_delegate: None,
         pre_saved_images: Vec::new(),
@@ -2102,6 +2143,54 @@ fn send_delegate(value: &Value) -> Decoded<Option<SendDelegate>> {
         }
         _ => refused("Choose a delegation target with valid non-empty fields."),
     }
+}
+
+fn send_secrets(
+    value: &Value,
+    images: &[SendImage],
+    documents: &[SendDocument],
+) -> Decoded<BTreeMap<String, SecretValue>> {
+    let Some(raw) = value.get("secrets") else {
+        return Ok(BTreeMap::new());
+    };
+    let Some(fields) = raw
+        .as_object()
+        .filter(|fields| fields.len() <= crowbar_protocol::lever::MAX_SECRET_FIELDS)
+    else {
+        return refused("Attach up to eight named secrets.");
+    };
+    let text = value["text"].as_str().unwrap_or_default();
+    let mut secrets = BTreeMap::new();
+    for (name, field) in fields {
+        let Some(secret) = field
+            .as_str()
+            .filter(|s| !s.is_empty() && crowbar_protocol::lever::valid_secret_field(s))
+        else {
+            return refused("Each secret must be one line of up to 8192 bytes.");
+        };
+        if !crowbar_protocol::lever::valid_attached_secret_name(name)
+            || text.contains(secret)
+            || fields.keys().any(|key| key.contains(secret))
+            || images.iter().any(|image| {
+                image.label.as_ref().is_some_and(|label| label.contains(secret))
+                    || crate::attachments::sanitize_label(image.label.as_deref())
+                        .is_some_and(|label| label.contains(secret))
+            })
+            || documents.iter().any(|document| {
+                document.path.contains(secret)
+                    || document.name.as_ref().is_some_and(|name| name.contains(secret))
+                    || crate::attachments::sanitize_document_name(
+                        document.name.as_deref(),
+                        std::path::Path::new(&document.path),
+                    )
+                    .contains(secret)
+            })
+        {
+            return refused("Give each secret a public name and keep its value out of the message.");
+        }
+        secrets.insert(name.clone(), SecretValue::new(secret));
+    }
+    Ok(secrets)
 }
 
 fn send_documents(value: &Value) -> Decoded<Vec<SendDocument>> {
@@ -2173,7 +2262,7 @@ fn send_shares(value: &Value) -> Decoded<Vec<SendShare>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{delegate_request, request, unread_frame_writes_settings, validate_group, writes_settings};
+    use super::{delegate_request, request, to_wire, unread_frame_writes_settings, validate_group, writes_settings};
     use crowbar_protocol::lever::{
         AddedModel, CapabilitySettings, CapabilityTarget, ClientRequest, ErrorCode, HarnessInstanceConfig, HarnessKind,
         InstanceModelsConfig, LastPick, NewThreadStart, ProjectCapabilityQuery, ProjectCapabilityScope, ProviderConfig,
@@ -2282,7 +2371,41 @@ mod tests {
                 change,
             }))
         };
+        let server = crowbar_protocol::lever::SharedMcpServer {
+            id: "0123456789ab".into(),
+            revision: "a".repeat(32),
+            setup: crowbar_protocol::lever::McpSetup {
+                name: "books".into(),
+                target: crowbar_protocol::lever::McpTarget::Command {
+                    program: "books".into(),
+                    args: vec![],
+                },
+                variables: vec!["KEY".into()],
+                enabled: true,
+                excluded: vec!["example".into()],
+            },
+        };
         let mut requests = vec![
+            ClientRequest::McpServers,
+            ClientRequest::PreviewMcpServers,
+            ClientRequest::ImportMcpServers(crowbar_protocol::lever::McpSelection {
+                preview: "example".into(),
+                selected: vec![crowbar_protocol::lever::McpChoice {
+                    index: 0,
+                    name: "books".into(),
+                }],
+            }),
+            ClientRequest::CheckMcpServer {
+                server: Box::new(server.clone()),
+            },
+            ClientRequest::ChangeMcpServers(Box::new(crowbar_protocol::lever::McpChange::Save {
+                expected: None,
+                setup: server.setup.clone(),
+                values: [("KEY".into(), SecretValue::new("example"))].into(),
+            })),
+            ClientRequest::ChangeMcpServers(Box::new(crowbar_protocol::lever::McpChange::Remove {
+                expected: server,
+            })),
             ClientRequest::Status,
             ClientRequest::RemoteStatus,
             ClientRequest::Watch,
@@ -2343,6 +2466,7 @@ mod tests {
                     effort: "high".into(),
                 },
                 text: "Why?".into(),
+                has_quotes: true,
                 draft_key: "1".repeat(32),
             }),
             ClientRequest::PromoteSide {
@@ -2366,6 +2490,7 @@ mod tests {
                 thread: thread(),
                 task: "task".into(),
                 text: "Check the fix".into(),
+                has_quotes: true,
                 request: some("send-2"),
             },
             ClientRequest::Tasks {
@@ -2455,6 +2580,7 @@ mod tests {
                 offset: 0,
             },
             ClientRequest::Send {
+                secrets: BTreeMap::from([("Example".into(), SecretValue::new("example-only"))]),
                 goal: None,
                 conversation: None,
                 draft_key: None,
@@ -2465,6 +2591,7 @@ mod tests {
                 thread: some("t-1"),
                 retry: None,
                 text: "hello".into(),
+                has_quotes: true,
                 cwd: some("/tmp"),
                 workspace: None,
                 instance: some("opencode"),
@@ -2521,6 +2648,7 @@ mod tests {
             }),
             ClientRequest::ResolveDraft { key: "a".repeat(32) },
             ClientRequest::Send {
+                secrets: Default::default(),
                 goal: None,
                 conversation: None,
                 draft_key: Some("a".repeat(32)),
@@ -2531,6 +2659,7 @@ mod tests {
                 thread: None,
                 retry: None,
                 text: "hello".into(),
+                has_quotes: false,
                 cwd: some("/work/Book"),
                 workspace: Some(crowbar_protocol::lever::LaunchWorkspace::ExistingCopy {
                     id: some("c-edits"),
@@ -2769,6 +2898,7 @@ mod tests {
                 expected_revision: 6,
             }),
             ClientRequest::Send {
+                secrets: Default::default(),
                 goal: Some(Box::new(crowbar_protocol::lever::GoalWork {
                     goal: "g-map".into(),
                     expected_revision: 7,
@@ -2782,6 +2912,7 @@ mod tests {
                 thread: Some(thread()),
                 retry: None,
                 text: "Check the legend".into(),
+                has_quotes: false,
                 cwd: None,
                 workspace: Some(crowbar_protocol::lever::LaunchWorkspace::Root {
                     folder: some("/work/Book"),
@@ -3359,6 +3490,25 @@ mod tests {
     }
 
     #[test]
+    fn command_lookup_quote_flags_are_boolean_and_cannot_override_a_retry() {
+        for op in ["send", "recheck"] {
+            let mut frame = json!({"op":op, "thread":"t-one", "text":"> /review\n\nGo on"});
+            if op == "recheck" {
+                frame["task"] = json!("task");
+            }
+            let ordinary = request(op, &frame).unwrap_or_else(|outcome| panic!("{:?}", outcome.reply));
+            assert!(to_wire(&ordinary).get("has_quotes").is_none());
+            frame["has_quotes"] = json!(true);
+            let quoted = request(op, &frame).unwrap_or_else(|outcome| panic!("{:?}", outcome.reply));
+            assert_eq!(to_wire(&quoted)["has_quotes"], true);
+            frame["has_quotes"] = json!("yes");
+            assert!(request(op, &frame).is_err());
+        }
+        let retry = json!({"op":"send","thread":"t-one","retry":{"turn":2}, "has_quotes":true});
+        assert!(request("send", &retry).is_err());
+    }
+
+    #[test]
     fn an_explicit_null_draft_key_means_an_ordinary_send() {
         let frame = json!({"op":"send", "thread":"t-one", "text":"Continue", "draft_key":null});
         assert!(matches!(
@@ -3504,6 +3654,8 @@ mod tests {
             [
                 "add-instance",
                 "add-provider",
+                "change-mcp-servers",
+                "import-mcp-servers",
                 "remember-mode",
                 "remove-instance",
                 "remove-instance-secret",

@@ -153,6 +153,7 @@ impl Service {
             expected_start,
             expected_mode,
             text,
+            has_quotes,
             instance,
             mode,
             model,
@@ -161,6 +162,7 @@ impl Service {
             shares,
             images,
             documents,
+            secrets,
             delegate,
             ..
         } = request
@@ -185,6 +187,13 @@ impl Service {
                 ),
             )
             .map_err(|_| error_outcome(ErrorCode::InvalidRequest, "Check the message and its attachments."))?;
+            if !secrets.is_empty() {
+                serde_json::to_writer(&mut hasher, &secrets.keys().collect::<Vec<_>>())
+                    .map_err(|_| error_outcome(ErrorCode::InvalidRequest, "Check the secret names."))?;
+            }
+            if *has_quotes {
+                hasher.update(b"has_quotes");
+            }
             if let Some(work) = goal {
                 serde_json::to_writer(&mut hasher, work)
                     .map_err(|_| error_outcome(ErrorCode::InvalidRequest, "Check the goal and its revision."))?;

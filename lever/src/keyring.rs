@@ -55,6 +55,7 @@ pub const ATTR_VARIABLE_KEY: &str = "variable";
 /// Attribute value identifying Lever's Provider API key entries.
 pub const ATTR_PROVIDER_OWNER_VAL: &str = "lever-provider";
 pub const ATTR_PROVIDER_KEY: &str = "provider";
+pub(crate) const MCP_KEY_PREFIX: &str = "mcp:";
 
 /// Bounded D-Bus call timeout so a stalled daemon cannot wedge Lever.
 const DBUS_TIMEOUT: Duration = Duration::from_secs(5);
@@ -527,7 +528,15 @@ struct Scope<'a> {
 }
 
 impl<'a> Scope<'a> {
-    const fn instance(id: &'a str) -> Self {
+    fn instance(id: &'a str) -> Self {
+        if let Some(id) = id.strip_prefix(MCP_KEY_PREFIX) {
+            return Self {
+                owner: "lever-mcp",
+                key: "server",
+                id,
+                destination: None,
+            };
+        }
         Self {
             owner: ATTR_OWNER_VAL,
             key: ATTR_INSTANCE_KEY,
@@ -567,7 +576,9 @@ impl<'a> Scope<'a> {
     }
 
     fn label(self, name: &str) -> String {
-        if self.owner == ATTR_PROVIDER_OWNER_VAL {
+        if self.owner == "lever-mcp" {
+            "CrowbarOS MCP server variables".to_string()
+        } else if self.owner == ATTR_PROVIDER_OWNER_VAL {
             format!("CrowbarOS Provider {}: {name}", self.id)
         } else {
             format!("CrowbarOS harness {}: {name}", self.id)

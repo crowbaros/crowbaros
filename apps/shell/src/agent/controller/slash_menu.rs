@@ -3,6 +3,23 @@ use crate::agent::slash::{self, Menu, MenuKind};
 use crate::agent::state::AgentState;
 use crate::agent::types::ListSnapshot;
 use std::collections::HashMap;
+use std::ops::Range;
+
+#[derive(Debug)]
+struct InlineChoice {
+    before: String,
+    command: String,
+    after: String,
+}
+
+impl InlineChoice {
+    fn range(&self, draft: &str, caret: usize) -> Option<Range<usize>> {
+        let inner = draft.strip_prefix(&self.before)?.strip_suffix(&self.after)?;
+        let start = self.before.len();
+        let end = start + inner.len();
+        (inner.starts_with(&self.command) && (start + self.command.len()..=end).contains(&caret)).then_some(start..end)
+    }
+}
 
 #[derive(Debug)]
 struct ListedStop {
@@ -74,10 +91,12 @@ impl ListedChoices {
 pub(super) struct SlashMenu {
     pub(super) highlight: usize,
     pub(super) navigated: bool,
+    caret_only: bool,
     list_for: String,
     dismissed: Option<String>,
     stop: Option<ListedStop>,
     choices: Option<ListedChoices>,
+    inline_choice: Option<InlineChoice>,
     pub(super) inserted_prefix: bool,
     pub(super) provider: Option<String>,
     pub(super) effort_after: Option<String>,
@@ -89,10 +108,12 @@ impl SlashMenu {
         Self {
             highlight: 0,
             navigated: false,
+            caret_only: false,
             list_for: String::new(),
             dismissed: None,
             stop: None,
             choices: None,
+            inline_choice: None,
             inserted_prefix: false,
             provider: None,
             effort_after: None,
@@ -103,10 +124,12 @@ impl SlashMenu {
     pub(super) fn drawer_reset(&mut self) {
         self.highlight = 0;
         self.navigated = false;
+        self.caret_only = false;
         self.list_for.clear();
         self.dismissed = None;
         self.stop = None;
         self.choices = None;
+        self.inline_choice = None;
         self.inserted_prefix = false;
         self.provider = None;
         self.effort_after = None;
@@ -127,34 +150,66 @@ impl SlashMenu {
         })
     }
 
-    pub(super) fn open_for(&self, draft: &str, state: &AgentState) -> Option<Menu> {
+    pub(super) fn moved_caret(&mut self) {
+        self.input_changed();
+        self.caret_only = true;
+    }
+
+    pub(super) fn input_changed(&mut self) {
+        self.caret_only = false;
+        self.dismissed = None;
+        self.choices = None;
+        self.list_for.clear();
+        self.navigated = false;
+    }
+
+    pub(super) fn start_choice(&mut self, draft: &str, range: Range<usize>, command: &str) {
+        self.inline_choice = Some(InlineChoice {
+            before: draft[..range.start].into(),
+            command: command.into(),
+            after: draft[range.end..].into(),
+        });
+    }
+
+    pub(super) fn stale_stop(&self, draft: &str, state: &AgentState) -> Option<&'static str> {
+        let stop = self.stop.as_ref().filter(|stop| stop.applies(draft, state))?;
+        if !state.connected() {
+            Some("Agent disconnected.")
+        } else if !state.can_stop() {
+            Some("Turn ended.")
+        } else if stop.turn != state.current_turn() || stop.attached != state.attached_work() {
+            Some("Work changed. Retype /stop.")
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn open_for(&self, draft: &str, caret: usize, state: &AgentState) -> Option<Menu> {
         if self.dismissed.as_deref() == Some(draft) {
             return None;
         }
         let choices = self.listed_choices(draft, state);
-        let mut menu = if let Some(stop) = self.stop.as_ref().filter(|stop| stop.applies(draft, state))
-            && let slash::Typed::Name(query) = slash::typed(draft)
+        let provider = self
+            .provider
+            .as_deref()
+            .or_else(|| choices.and_then(|list| list.displayed_provider.as_deref()));
+        let mut menu = if let Some(range) = self
+            .inline_choice
+            .as_ref()
+            .and_then(|choice| choice.range(draft, caret))
         {
-            let stale = if !state.connected() {
-                Some("Agent disconnected.")
-            } else if !state.can_stop() {
-                Some("Turn ended.")
-            } else if stop.turn != state.current_turn() || stop.attached != state.attached_work() {
-                Some("Work changed. Retype /stop.")
-            } else {
-                None
-            };
-            slash::commands(query, state, stale)
+            let mut menu = slash::command_choices(&draft[range.clone()], state, provider)?;
+            menu.inline = Some(range);
+            menu
         } else {
-            let provider = self
-                .provider
-                .as_deref()
-                .or_else(|| choices.and_then(|list| list.displayed_provider.as_deref()));
-            slash::menu_for_draft(draft, state, provider, choices.is_some())?
+            let stale = self.stale_stop(draft, state);
+            slash::menu_for_draft(draft, caret, state, provider, choices.is_some(), stale)?
         };
+        menu.caret_only = self.caret_only && menu.kind == MenuKind::Commands;
         if let Some(choices) = choices {
             choices.keep_order(&mut menu);
         }
+        menu.enter_sends &= !self.navigated && (menu.inline.is_some() || menu.items.is_empty());
         Some(menu)
     }
 
@@ -165,6 +220,7 @@ impl SlashMenu {
     }
 
     pub(super) fn forget_dismissal_unless_for(&mut self, draft: &str) {
+        self.caret_only = false;
         self.inserted_prefix &= draft == "/";
         if self.dismissed.as_deref().is_some_and(|closed| closed != draft) {
             self.dismissed = None;
@@ -180,7 +236,13 @@ impl SlashMenu {
     }
 
     pub(super) fn reconcile(&mut self, menu: Option<Menu>, draft: &str, state: &AgentState) {
-        if menu.is_none() || self.stop.as_ref().is_some_and(|stop| !stop.applies(draft, state)) {
+        if menu
+            .as_ref()
+            .is_none_or(|m| m.inline.is_none() || m.kind == MenuKind::Commands)
+        {
+            self.inline_choice = None;
+        }
+        if self.stop.as_ref().is_some_and(|stop| !stop.applies(draft, state)) {
             self.stop = None;
         }
         if self.stop.is_none()
@@ -219,7 +281,8 @@ impl SlashMenu {
 
 /// Identity key for the open slash menu used to reset highlight to `menu.start()`.
 pub(crate) fn list_for_key(menu: &Menu, draft: &str) -> String {
-    let named = match slash::typed(draft) {
+    let draft = menu.inline.clone().and_then(|range| draft.get(range)).unwrap_or(draft);
+    let named = match slash::leading(draft) {
         slash::Typed::Name(query) => query.to_string(),
         slash::Typed::Command { arg, .. } => arg.to_string(),
         slash::Typed::Words => slash::mention(draft)

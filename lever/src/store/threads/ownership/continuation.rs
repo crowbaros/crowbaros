@@ -1,5 +1,5 @@
 use super::{Store, failed};
-use crate::store::GoalWake;
+use crate::store::{GoalDelivery, GoalWake};
 use crowbar_protocol::lever::MAX_GOAL_BYTES;
 use rusqlite::{OptionalExtension, params};
 use std::task::Poll;
@@ -23,19 +23,20 @@ impl Store {
         thread: &str,
         movement: &str,
         session: &str,
+        delivery: GoalDelivery,
     ) -> Result<(), String> {
-        let (turn, mode, message): (i64, String, String) = self
+        let (turn, mode): (i64, String) = self
             .conn
             .query_row(
-                "SELECT t.turn_number,t.mode,t.message FROM thread_moves m
+                "SELECT t.turn_number,t.mode FROM thread_moves m
              JOIN turns t ON t.thread_id=m.thread_id AND t.turn_number=m.turn_number
              WHERE m.thread_id=?1 AND m.id=?2 AND NOT m.failed AND t.state='working'
                AND t.from_person AND t.sent_by IS NULL",
                 params![thread, movement],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .map_err(failed)?;
-        let delivery = (!crate::excerpts::is_harness_slash_command(&message)).then_some(turn);
+        let delivery = (delivery == GoalDelivery::ThisTurn).then_some(turn);
         self.conn
             .execute(
                 "INSERT INTO goal_handoffs(thread,movement,session,mode,delivery_turn) VALUES (?1,?2,?3,?4,?5)",

@@ -87,6 +87,7 @@ fn sample_status(harnesses: Vec<&str>) -> StatusInfo {
         harness_started: false,
         harnesses: harnesses.into_iter().map(str::to_string).collect(),
         harness_ids: Vec::new(),
+        pending_sign_in: Vec::new(),
         free_hosted_models: false,
         models_chosen: true,
         default_mode: Some("ask-first".into()),
@@ -113,6 +114,7 @@ fn parses_every_lever_surface_message() {
             harness_started: true,
             harnesses: vec!["OpenCode".into()],
             harness_ids: vec!["harness-1".into()],
+            pending_sign_in: Vec::new(),
             free_hosted_models: true,
             models_chosen: true,
             default_mode: Some("full-access".into()),
@@ -1203,6 +1205,7 @@ fn surface_client_connects_to_lever_and_reports_no_harness() {
             "threads": []
         })))
         .unwrap();
+        assert_eq!(read_frame(&mut peer).unwrap()["op"], "watch");
     });
 
     let (tx, rx) = events::channel();
@@ -1317,6 +1320,7 @@ fn surface_client_stays_connected_when_resume_returns_storage_error() {
             "message": "database is locked"
         })))
         .unwrap();
+        assert_eq!(read_frame(&mut peer).unwrap()["op"], "watch");
     });
 
     let (tx, mut rx) = events::channel();
@@ -1440,6 +1444,8 @@ fn surface_client_recovers_when_resume_frame_exceeds_max_frame() {
                 .unwrap();
                 assert_eq!(read_frame(&mut peer).unwrap()["op"], "resume");
                 peer.write_all(&((MAX_FRAME as u32) + 1).to_be_bytes()).unwrap();
+            } else {
+                assert_eq!(read_frame(&mut peer).unwrap()["op"], "watch");
             }
         }
     });
@@ -1507,6 +1513,7 @@ fn surface_client_restores_persisted_thread_over_newer_working_thread() {
             }]
         })))
         .unwrap();
+        assert_eq!(read_frame(&mut peer).unwrap()["op"], "watch");
     });
 
     let (tx, mut rx) = events::channel();
@@ -1580,8 +1587,7 @@ fn surface_client_preserves_saved_thread_across_storage_error_and_retries_it() {
                 "message": "database is locked"
             })))
             .unwrap();
-            // Wait briefly so client emits Connected before disconnect.
-            std::thread::sleep(Duration::from_millis(80));
+            assert_eq!(read_frame(&mut peer).unwrap()["op"], "watch");
         }
         {
             let (mut peer, _) = listener.accept().unwrap();
@@ -1620,6 +1626,7 @@ fn surface_client_preserves_saved_thread_across_storage_error_and_retries_it() {
                 }]
             })))
             .unwrap();
+            assert_eq!(read_frame(&mut peer).unwrap()["op"], "watch");
         }
     });
 
@@ -2047,7 +2054,7 @@ fn missing_saved_thread_starts_fresh_without_adopting_other_thread() {
                 "message": "There is no thread t-deleted."
             })))
             .unwrap();
-            std::thread::sleep(Duration::from_millis(80));
+            assert_eq!(read_frame(&mut peer).unwrap()["op"], "watch");
         }
         {
             let (mut peer, _) = listener.accept().unwrap();
@@ -2064,6 +2071,7 @@ fn missing_saved_thread_starts_fresh_without_adopting_other_thread() {
                 "free_hosted_models": false
             })))
             .unwrap();
+            assert_eq!(read_frame(&mut peer).unwrap()["op"], "watch");
         }
     });
 
@@ -4690,6 +4698,7 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
         effort: None,
     });
     sender.dispatch(AgentCommand::Send {
+        secrets: Default::default(),
         goal: None,
         conversation: None,
         expected_mode: None,
@@ -4710,6 +4719,7 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
         thread: None,
         instance: None,
         text: "hello".into(),
+        has_quotes: false,
         mode: Some("plan".into()),
         model: Some("acme/large".into()),
         effort: Some("high".into()),
@@ -5044,6 +5054,7 @@ fn threads_snapshot_keeps_optimistic_model_and_status_or_error_bumps_catalog_epo
             harness_started: true,
             harnesses: vec!["OpenCode".into()],
             harness_ids: vec!["opencode".into()],
+            pending_sign_in: Vec::new(),
             free_hosted_models: true,
             models_chosen: true,
             default_mode: Some("ask-first".into()),
@@ -5321,6 +5332,7 @@ fn first_summon_choice_blocks_sending_until_free_models_or_sign_in_catalog_arriv
                 harness_started: false,
                 harnesses: vec!["OpenCode".into()],
                 harness_ids: vec!["opencode".into()],
+                pending_sign_in: Vec::new(),
                 free_hosted_models: false,
                 models_chosen: false,
                 default_mode: Some("ask-first".into()),
@@ -7900,6 +7912,12 @@ fn instance_unusable_covers_all_seven_states_and_precedence() {
             },
         ),
         (
+            InstanceState::CheckingSignIn,
+            InstanceUnusable::CheckingSignIn {
+                name: "Claude Work".into(),
+            },
+        ),
+        (
             InstanceState::NotSignedIn,
             InstanceUnusable::NotSignedIn {
                 name: "Claude Work".into(),
@@ -8201,6 +8219,7 @@ fn a_free_models_change_invalidates_only_its_own_offer_and_efforts() {
             let status = StatusInfo {
                 free_hosted_models: true,
                 harness_ids: vec!["work".into(), "other".into()],
+                pending_sign_in: Vec::new(),
                 new_thread: snapshot.new_thread.clone(),
                 ..sample_status(vec!["Work", "Other"])
             };
@@ -9092,6 +9111,7 @@ fn the_drawer_restores_its_selected_thread_over_a_transient_request_source() {
         assert_eq!(read_frame(&mut peer).unwrap(), json!({"op":"resume","thread":"chosen"}));
         peer.write_all(&encode_frame(&json!({"reply":"resumed","thread":"chosen","turns":[]})))
             .unwrap();
+        assert_eq!(read_frame(&mut peer).unwrap()["op"], "watch");
     });
     let mut archive = DraftArchive::default();
     archive.history.selected = Some(Selection::Thread("chosen".into()));
@@ -10049,7 +10069,9 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
 
                         for item in &items {
                             match item {
-                                TimelineItem::InspectViewer(id, _) | TimelineItem::Recording(id, _) => {
+                                TimelineItem::InspectViewer(id, _)
+                                | TimelineItem::Recording(id, _)
+                                | TimelineItem::ThreadSearch(id, ..) => {
                                     seen_acts.push(*id);
                                 }
                                 TimelineItem::GeneratedImage(card) => seen_acts.push(card.image.id.as_str()),

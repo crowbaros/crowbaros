@@ -73,10 +73,10 @@ impl Store {
         let known: Option<(i64, String, i64, i64)> = self
             .conn
             .query_row(
-                "SELECT t.id, t.state, length(CAST(t.answer AS BLOB)), (SELECT COALESCE(MAX(at), 0) FROM (
+                "SELECT t.id, t.state, t.reply_bytes, (SELECT COALESCE(MAX(at), 0) FROM (
                      SELECT MAX(at) AS at FROM acts WHERE thread_id=?1 AND turn_number=?2
                      UNION ALL SELECT MAX(at) FROM thoughts WHERE thread_id=?1 AND turn_number=?2))
-                 FROM turns t WHERE t.thread_id=?1 AND t.turn_number=?2",
+                 FROM live_turns t WHERE t.thread_id=?1 AND t.turn_number=?2",
                 params![speaker.thread, speaker.turn as i64],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
@@ -97,7 +97,7 @@ impl Store {
                 message: None,
                 text: self
                     .conn
-                    .query_row("SELECT answer FROM turns WHERE id=?1", [turn_id], |row| row.get(0))
+                    .query_row("SELECT reply FROM live_turns WHERE id=?1", [turn_id], |row| row.get(0))
                     .map_err(unread)?,
                 settled: settled as usize,
             });

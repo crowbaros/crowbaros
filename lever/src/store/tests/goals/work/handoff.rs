@@ -118,8 +118,13 @@ fn begin_move_with_message(tree: &Tree, goal: &str, target: &str, verified: bool
             error: None,
         },
     };
+    let delivery = if crate::handoff::is_harness_slash_command(text) {
+        crate::store::GoalDelivery::Deferred
+    } else {
+        crate::store::GoalDelivery::ThisTurn
+    };
     tree.store
-        .commit_move_with_access("book", &commit, None, verified, 11)
+        .commit_move_with_access("book", &commit, None, verified.then_some(delivery), 11)
         .unwrap();
     turn
 }

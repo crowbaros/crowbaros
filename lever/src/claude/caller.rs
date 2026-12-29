@@ -44,6 +44,13 @@ enum Call {
     Claimed,
 }
 
+struct RequestCall {
+    owner: String,
+    tool: String,
+    arguments: Value,
+    ordinary_only: bool,
+}
+
 #[derive(Default)]
 pub(super) struct ParentCalls {
     session: Option<String>,
@@ -51,7 +58,7 @@ pub(super) struct ParentCalls {
     seen_prompts: Option<HashSet<String>>,
     turn_digests: Vec<String>,
     calls: HashMap<String, Call>,
-    request_calls: HashMap<String, (String, Value)>,
+    request_calls: HashMap<String, RequestCall>,
     reports: Option<reports::Reports>,
     origins: reports::Origins,
 }
@@ -291,6 +298,7 @@ impl ParentCalls {
         id: &str,
         session: &str,
         child: Option<&str>,
+        tool: &str,
         input: &Value,
     ) {
         if message["session_id"] == session
@@ -300,18 +308,39 @@ impl ParentCalls {
             && message.get("is_replay").is_none()
             && (child.is_some() || (message.get("parent_tool_use_id") == Some(&Value::Null) && main_only(message)))
         {
-            self.request_calls
-                .insert(id.to_owned(), (child.unwrap_or(session).to_owned(), input.clone()));
+            self.request_calls.insert(
+                id.to_owned(),
+                RequestCall {
+                    owner: child.unwrap_or(session).to_owned(),
+                    tool: tool.to_owned(),
+                    arguments: input.clone(),
+                    ordinary_only: child.is_none()
+                        && (crate::mcp::names_history_caller(tool, input) || tool == crate::mcp::TOOL_REQUEST_THREAD)
+                        && !main_event(message),
+                },
+            );
         }
     }
 
-    pub(super) fn request_session(&self, id: &str, arguments: &Value) -> Option<&str> {
-        let (owner, observed) = self.request_calls.get(id)?;
-        (arguments == observed).then_some(owner)
+    fn observed_request(&self, id: &str, tool: &str, arguments: &Value) -> Option<&RequestCall> {
+        self.request_calls
+            .get(id)
+            .filter(|call| call.tool == tool && call.arguments == *arguments)
+    }
+
+    pub(super) fn ordinary_read_session(&self, id: &str, arguments: &Value) -> Option<&str> {
+        self.observed_request(id, crate::mcp::TOOL_READ_THREAD, arguments)
+            .map(|call| call.owner.as_str())
+    }
+
+    pub(super) fn request_session(&self, id: &str, tool: &str, arguments: &Value) -> Option<&str> {
+        self.observed_request(id, tool, arguments)
+            .filter(|call| !call.ordinary_only)
+            .map(|call| call.owner.as_str())
     }
 
     pub(super) fn retire_subagent(&mut self, task: &str) {
-        self.request_calls.retain(|_, (owner, _)| owner != task);
+        self.request_calls.retain(|_, call| call.owner != task);
     }
 
     pub(super) fn finish(&mut self, id: &str) {
@@ -641,24 +670,57 @@ mod tests {
     }
 
     #[test]
+    fn an_automatic_read_needs_its_observed_call_and_cannot_use_a_private_grant() {
+        use crate::mcp::{TOOL_LIST_THREADS, TOOL_READ_THREAD, TOOL_REQUEST_THREAD};
+
+        for (field, value) in [
+            ("origin", json!({"kind":"task-notification"})),
+            ("wakeup_source", json!("schedule_wakeup")),
+            ("wakeup_source", json!("loop_wakeup")),
+        ] {
+            let mut calls = parent();
+            let mut event = message();
+            event[field] = value;
+            let input = json!({"thread_id":"t-local"});
+            calls.observe_request(&event, "read", "owner", None, TOOL_READ_THREAD, &input);
+            assert_eq!(calls.ordinary_read_session("read", &input), Some("owner"));
+            assert_eq!(calls.request_session("read", TOOL_READ_THREAD, &input), None);
+            assert_eq!(calls.ordinary_read_session("unseen", &input), None);
+            assert_eq!(
+                calls.ordinary_read_session("read", &json!({"thread_id":"t-other"})),
+                None
+            );
+            for tool in [TOOL_LIST_THREADS, TOOL_REQUEST_THREAD] {
+                let search = json!({"search":"ochre"});
+                calls.observe_request(&event, tool, "owner", None, tool, &search);
+                assert_eq!(calls.request_session(tool, tool, &search), None);
+                assert_eq!(calls.ordinary_read_session(tool, &search), None);
+            }
+            calls.finish("read");
+            assert_eq!(calls.ordinary_read_session("read", &input), None);
+        }
+    }
+
+    #[test]
     fn request_calls_end_with_their_owner_and_ignore_replayed_messages() {
         let mut calls = parent();
         let input = json!({"label":"Code","reason":"Pair the tablet"});
         let message = json!({"session_id":"owner","message":{"role":"assistant"},"parent_tool_use_id":null});
-        calls.observe_request(&message, "first", "owner", None, &input);
-        calls.observe_request(&message, "second", "owner", Some("child"), &input);
-        assert_eq!(calls.request_session("second", &input), Some("child"));
+        calls.observe_request(&message, "first", "owner", None, "request_secret", &input);
+        calls.observe_request(&message, "second", "owner", Some("child"), "request_secret", &input);
+        assert_eq!(calls.request_session("second", "request_secret", &input), Some("child"));
         calls.retire_subagent("child");
-        assert_eq!(calls.request_session("second", &input), None);
-        assert_eq!(calls.request_session("first", &input), Some("owner"));
+        assert_eq!(calls.request_session("second", "request_secret", &input), None);
+        assert_eq!(calls.request_session("first", "request_secret", &input), Some("owner"));
+        assert_eq!(calls.request_session("first", "list_threads", &input), None);
         calls.close();
-        assert_eq!(calls.request_session("first", &input), None);
+        assert_eq!(calls.request_session("first", "request_secret", &input), None);
         for flag in ["isReplay", "is_replay"] {
             let mut replay = message.clone();
             replay[flag] = json!(true);
             for child in [None, Some("child")] {
-                calls.observe_request(&replay, "late", "owner", child, &input);
-                assert_eq!(calls.request_session("late", &input), None);
+                calls.observe_request(&replay, "late", "owner", child, "request_secret", &input);
+                assert_eq!(calls.request_session("late", "request_secret", &input), None);
             }
         }
     }

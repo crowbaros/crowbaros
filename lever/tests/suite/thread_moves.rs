@@ -663,6 +663,128 @@ fn shared_continuation_key_falls_back_to_handoff_when_resume_fails_or_starts_afr
     assert_eq!(lever.wait().code(), Some(0));
 }
 
+fn move_with_commands(
+    shared: bool,
+    load_error: bool,
+    empty_report: Option<bool>,
+) -> (TempDir, RunningLever, UnixStream, String, PathBuf) {
+    let dir = TempDir::new();
+    let log = dir.0.join("destination.log");
+    let first = dir.0.join("first");
+    let next = if shared { first.clone() } else { dir.0.join("next") };
+    let source = write_named_script(
+        &dir.0,
+        "source.json",
+        &json!({
+            "session_prefix":"previous-", "modes":true,
+            "models":[{"id":"first","name":"First"}], "default_model":"first",
+            "commands":[{"name":"source-only","description":"Source command"}],
+            "turns":[{"steps":[{"kind":"text","text":"Save the introduction."}]}]
+        }),
+    );
+    let mut script = json!({
+        "session_prefix":"fresh-", "modes":true, "load_session":load_error,
+        "models":[{"id":"next","name":"Next"}], "default_model":"next",
+        "commands":[{"name":"review","description":"Review changes"}],
+        "turns":[
+            {"steps":[{"kind":"text","text":"Reviewed."}]},
+            {"steps":[{"kind":"text","text":"Continued."}]},
+            {"steps":[{"kind":"text","text":"Finished."}]}
+        ]
+    });
+    if load_error {
+        script["load_session_error"] = json!({"code":-32000,"message":"Session missing"});
+    }
+    if let Some(emit) = empty_report {
+        script["commands"] = json!([]);
+        script["emit_available_commands"] = json!(emit);
+    }
+    let destination = write_named_script(&dir.0, "destination.json", &script);
+    let (_, lever) = start_with_settings(
+        &dir.0,
+        &json!({
+            "version":1,
+            "instances":[
+                opencode_instance("one","One",&first,&source,None,None,json!({})),
+                opencode_instance("two","Two",&next,&destination,Some(&log),None,json!({}))
+            ]
+        }),
+        &[],
+    );
+    let mut peer = handshake(&lever.person);
+    wait_for_instances(&mut peer, |r| {
+        r["instances"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().filter(|i| i["state"] == "signed-in").count() == 2)
+    });
+    let (thread, turn) = send_req(&mut peer, &json!({"op":"send","instance":"one","text":"Read this"}));
+    assert_eq!(
+        text_of(&turn_events(&mut peer, &thread, turn)),
+        "Save the introduction."
+    );
+    assert_eq!(
+        set_model_req(&mut peer, &thread, Some("two"), "next")["reply"],
+        "model-set"
+    );
+    (dir, lever, peer, thread, log)
+}
+
+#[test]
+fn acp_without_a_command_notification_keeps_history() {
+    directories_on_move(false);
+}
+
+#[test]
+fn acp_with_an_explicitly_empty_list_keeps_history() {
+    directories_on_move(true);
+}
+
+fn directories_on_move(emit: bool) {
+    let (_dir, _lever, mut peer, thread, log) = move_with_commands(false, false, Some(emit));
+    for (text, answer) in [("Read /etc", "Reviewed."), ("Check /tmp", "Continued.")] {
+        let (_, turn) = send_req(&mut peer, &json!({"op":"send","thread":thread,"text":text}));
+        assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), answer);
+    }
+    let messages = stub_prompts(&log);
+    assert_eq!(messages.len(), 2);
+    assert!(
+        messages[0].contains("<thread-history>") && messages[0].contains("Save the introduction."),
+        "{messages:?}"
+    );
+    assert!(messages[0].ends_with("Read /etc"));
+    assert_eq!(messages[1], "Check /tmp");
+    write_frame(&mut peer, &json!({"op":"commands","thread":thread})).unwrap();
+    let list = read_reply(&mut peer);
+    assert_eq!(list["commands"], json!([]), "{list}");
+    assert_eq!(list["known"], true, "{list}");
+}
+
+#[test]
+fn inline_commands_defer_history_on_a_move_and_on_fresh_session_retry() {
+    for (shared, load_error) in [(false, false), (true, true), (true, false)] {
+        let (_dir, _lever, mut peer, thread, log) = move_with_commands(shared, load_error, None);
+        write_frame(&mut peer, &json!({"op":"commands","thread":thread})).unwrap();
+        assert_eq!(read_reply(&mut peer)["commands"][0]["name"], "review");
+        let command = "  Please run\n\t/review src/main.rs before lunch  ";
+        for (text, answer) in [
+            (command, "Reviewed."),
+            ("Read /tmp/foo and mention /source-only", "Continued."),
+            ("Finish", "Finished."),
+        ] {
+            let (_, turn) = send_req(&mut peer, &json!({"op":"send","thread":thread,"text":text}));
+            assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), answer);
+        }
+        let messages = stub_prompts(&log);
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[0], command, "shared={shared}, load_error={load_error}");
+        assert_eq!(resume(&mut peer, &thread)["turns"][1]["message"], command);
+        assert!(messages[1].contains("<thread-history>") && messages[1].contains("Save the introduction."));
+        assert!(messages[1].ends_with("Read /tmp/foo and mention /source-only"));
+        assert_eq!(messages[2], "Finish");
+        assert_eq!(rpc_loads(&log).len(), usize::from(load_error));
+    }
+}
+
 #[test]
 fn cancel_pending_move_restores_mode_and_effort_and_retarget_commits_single_move() {
     let dir = TempDir::new();
@@ -3859,4 +3981,137 @@ fn commands_during_pending_move_return_target_instance_commands_and_cancel_resto
 
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn opencode_and_named_acp_sessions_search_across_projects_and_read_in_the_same_turn() {
+    for open_code in [false, true] {
+        let dir = TempDir::new();
+        let steps = json!([
+            {"kind":"mcp_call","id":"find","tool":"list_threads","arguments":{"search":"ochre"},"send_meta_session":true,"reply":"PAGE={mcp_result}"},
+            {"kind":"mcp_call","id":"read","tool":"read_thread","arguments":{"thread_id":"t-atlas"},"send_meta_session":true,"reply":"\nREAD={mcp_result}"}
+        ]);
+        let modes = if open_code {
+            json!(["build", "plan"])
+        } else {
+            json!(["ask-first", "full-access"])
+        };
+        let script = write_named_script(
+            &dir.0,
+            "history.json",
+            &json!({
+                "models":[{"id":"a/m1","name":"A 1"}], "default_model":"a/m1", "modes":true,"mode_values":modes,
+                "turns":[{"match":"Find a decision","steps":steps}]
+            }),
+        );
+        let instance = if open_code {
+            opencode_instance(
+                "fixture",
+                "OpenCode",
+                &dir.0.join("account"),
+                &script,
+                None,
+                None,
+                json!({}),
+            )
+        } else {
+            acp_instance("fixture", "ACP", &script, None)
+        };
+        let (_, lever) = start_with_settings(&dir.0, &json!({"version":1,"instances":[instance]}), &[]);
+        let mut peer = handshake(&lever.person);
+        wait_for_instances(&mut peer, |r| {
+            r["instances"].as_array().is_some_and(|rows| {
+                rows.iter()
+                    .any(|i| i["id"] == "fixture" && matches!(i["state"].as_str(), Some("ready" | "signed-in")))
+            })
+        });
+        search_target(&lever);
+        let work = dir.0.join("Book");
+        std::fs::create_dir(&work).unwrap();
+        let project = ask_lever(&mut peer, json!({"op":"open-project","path":work}));
+        let (thread, turn) = send_req(
+            &mut peer,
+            &json!({"op":"send","instance":"fixture","cwd":work,"project":project["project"],"mode":"full-access","text":"Find a decision"}),
+        );
+        let events = turn_events(&mut peer, &thread, turn);
+        assert_eq!(
+            events.last().unwrap()["event"],
+            "done",
+            "OpenCode {open_code}: {events:?}"
+        );
+        let text = text_of(&events);
+        assert!(
+            text.contains("Where was the ochre bridge?") && text.contains("We chose the north bank."),
+            "OpenCode {open_code}: {text}"
+        );
+        assert_eq!(
+            resume(&mut peer, &thread)["turns"][0]["requests"][0]["choice"]["chosen"]["thread_id"],
+            "t-atlas"
+        );
+    }
+}
+
+#[test]
+fn command_lookup_a_cold_acp_move_waits_for_the_new_sessions_command_report() {
+    for retry in [false, true] {
+        let (dir, mut lever, peer, thread, log) = move_with_commands(retry, retry, None);
+        drop(peer);
+        lever.kill_and_wait();
+        let lever = RunningLever::start_raw(
+            &dir.0,
+            my_uid(),
+            my_uid(),
+            &["--settings".into(), dir.0.join("lever.json").to_str().unwrap().into()],
+            &[],
+        );
+        let mut peer = handshake(&lever.person);
+        let command = "  Please run /review src/main.rs  ";
+        let (_, turn) = send_req(&mut peer, &json!({"op":"send","thread":thread,"text":command}));
+        assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "Reviewed.");
+        write_frame(&mut peer, &json!({"op":"commands","thread":thread})).unwrap();
+        let offered = read_reply(&mut peer);
+        assert!(
+            offered["commands"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|cmd| cmd["name"] == "review"),
+            "{offered}"
+        );
+        let messages = stub_prompts(&log);
+        assert_eq!(messages[0], command, "retry={retry}");
+        let (_, turn) = send_req(&mut peer, &json!({"op":"send","thread":thread,"text":"Continue"}));
+        assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "Continued.");
+        let messages = stub_prompts(&log);
+        assert!(
+            messages[1].contains("<thread-history>") && messages[1].contains("Save the introduction."),
+            "{messages:?}"
+        );
+        assert_eq!(rpc_loads(&log).len(), usize::from(retry));
+    }
+}
+
+#[test]
+fn command_lookup_words_in_a_quote_or_its_comment_leave_history_with_the_draft() {
+    for text in [
+        "> Please /review before lunch\n\nContinue the introduction.",
+        "> Last paragraph\n\nPlease /review before lunch\n\nContinue the introduction.",
+    ] {
+        let (_dir, _lever, mut peer, thread, log) = move_with_commands(false, false, None);
+        write_frame(&mut peer, &json!({"op":"commands","thread":thread})).unwrap();
+        assert_eq!(read_reply(&mut peer)["commands"][0]["name"], "review");
+        let (_, turn) = send_req(
+            &mut peer,
+            &json!({"op":"send","thread":thread,"text":text,"has_quotes":true}),
+        );
+        assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "Reviewed.");
+        let messages = stub_prompts(&log);
+        assert_eq!(messages.len(), 1);
+        assert!(
+            messages[0].contains("<thread-history>") && messages[0].contains("Save the introduction."),
+            "{messages:?}"
+        );
+        assert!(messages[0].ends_with(text), "{messages:?}");
+        assert_eq!(resume(&mut peer, &thread)["turns"][1]["message"], text);
+    }
 }

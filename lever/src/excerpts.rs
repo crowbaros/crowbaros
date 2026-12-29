@@ -1,20 +1,20 @@
-use crowbar_protocol::lever::MessageSender;
+use crowbar_protocol::lever::{MessageSender, has_harness_command, valid_slash_name};
 use std::fmt::Write as _;
 
 /// Maximum UTF-8 byte length of the rendered `<thread-history>` context block
 /// handed to a fresh harness session.
 pub const MAX_HANDOFF_BYTES: usize = 64 * 1024;
 
-/// Returns `true` when `text` starts with a harness slash command (such as
-/// `/compact`, `/review foo`, or `/custom:cmd`) rather than a multi-segment
-/// path (such as `/home/user/file`) or comment (`//comment`).
+/// Whether a message can contain a harness command before the catalog is known.
 pub fn is_harness_slash_command(text: &str) -> bool {
-    let trimmed = text.trim();
-    let Some(rest) = trimmed.strip_prefix('/') else {
-        return false;
-    };
-    let token = rest.split(char::is_whitespace).next().unwrap_or("");
-    is_slash_command_token(token)
+    has_harness_command(text, None)
+}
+
+pub(crate) fn starts_with_slash_command(text: &str) -> bool {
+    text.split_whitespace()
+        .next()
+        .and_then(|word| word.strip_prefix('/'))
+        .is_some_and(valid_slash_name)
 }
 
 /// Neutralizes slash-command tokens inside quoted history text by inserting a
@@ -34,7 +34,7 @@ pub fn neutralize_slash_commands(text: &str) -> String {
             let raw_token = &after[..end];
             if !raw_token.contains('/') {
                 let candidate = raw_token.trim_end_matches(['.', '!', '?']);
-                if is_slash_command_token(candidate) {
+                if valid_slash_name(candidate) {
                     out.push('\u{2060}');
                 }
             }
@@ -46,15 +46,6 @@ pub fn neutralize_slash_commands(text: &str) -> String {
 
 fn is_slash_command_boundary(prev: Option<char>) -> bool {
     prev.is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '[' | '`' | '"' | '\''))
-}
-
-fn is_slash_command_token(token: &str) -> bool {
-    !token.is_empty()
-        && !token.contains('/')
-        && token.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
-        && token
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '.'))
 }
 
 pub(crate) fn neutralize_tags(text: &str) -> String {

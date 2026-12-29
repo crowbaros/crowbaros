@@ -344,7 +344,7 @@ impl Run {
             },
         };
         self.store
-            .commit_move_with_access(id, &commit, confirmed, false, 21)
+            .commit_move_with_access(id, &commit, confirmed, None, 21)
             .unwrap();
         mode.clone_into(&mut thread.mode);
         thread.picked = named.is_some() && confirmed.is_none();
@@ -444,6 +444,7 @@ fn a_waiting_message_keeps_the_mode_it_names_until_the_person_picks_one_or_moves
                 catalog_folder: None,
                 turn_number: 1,
                 text: "Go on",
+                has_quotes: false,
                 from_surface: false,
                 from_person: true,
                 requires_caller: false,

@@ -883,6 +883,7 @@ mod tests {
             DelegateStatus::NotInstalled,
             DelegateStatus::UnsupportedVersion,
             DelegateStatus::Locked,
+            DelegateStatus::CheckingSignIn,
             DelegateStatus::NotSignedIn,
             DelegateStatus::CatalogUnknown,
             DelegateStatus::NoModelSelection,

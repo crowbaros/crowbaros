@@ -897,16 +897,25 @@ exercise the choices and verify which prompts reach the harness.
   **Share clipboard** and **Share a window or display** open the same
   menus as the buttons below the message.
 - The person drives a thread from the drawer's message box, with slash
-  commands. Type `/` at the start of a message to see the commands above the
-  box. Typing narrows the list. A match at the start of a name comes before
-  one in the middle, then a match in its description. Use Up and Down or
-  scroll with the wheel. Click a row or press Enter or Tab to take it. If
-  the highlighted row has scrolled out of sight, the first press brings it
-  back into view. Escape closes the list and keeps what you typed.
+  commands. Type `/` at the start of any word to see commands above the box.
+  The list follows the cursor, including on later lines. Typing narrows the
+  list. A match at the start of a name comes before one in the middle, then
+  a match in its description. Click a row or press Tab to pick it.
+  While typing, use Up or Down and Enter to pick a match. If the list
+  opened because you moved the cursor, or if it has no matches, Up and
+  Down move between lines of your draft. If a row has scrolled out of
+  sight, the first keypress brings it back into view. Escape closes the list
+  and keeps the draft. With just the command in the box, Enter takes the
+  highlighted row.
+  In a sentence, Enter sends the message unless you moved through the list
+  with Up or Down. Hovering over a command leaves Enter free to send.
   The drawer lists its own commands first, including `/model`, `/effort`,
   `/mode`, `/default-mode`, `/settings`, `/new`, `/launch`, `/threads` and, where they
   apply, `/free-models`, `/sign-in`, `/project`, `/stop`, `/archive` and
-  `/delete`. An unavailable command shows why. If the turn finishes while
+  `/delete`. Mentioning `/stop`, `/delete` or `/model` in prose leaves the
+  thread alone. Pick a drawer command there to use it and keep the words
+  on either side. A command with choices opens its list. Delete still asks
+  for confirmation. An unavailable command shows why. If the turn finishes while
   the list is open, `/stop` stays in place and cannot stop a later turn.
   Commands, Models and permission choices keep their positions while
   the list updates. New choices appear at the end. A withdrawn choice
@@ -969,8 +978,10 @@ exercise the choices and verify which prompts reach the harness.
   A failed turn that needs a sign-in has its own **Sign in** for the
   instance it ran on, even after the thread moves to another harness.
   The list starts on the choice the thread is at. A command typed whole, as
-  `/mode plan`, needs no list. What a list needs is asked of Lever when the
-  list opens, with `models` and `efforts`, since that starts the harness.
+  `/mode plan`, needs no list. Press Enter to use it. Send stays disabled
+  even when the cursor moves back into the command name.
+  The drawer asks Lever for `models` and `efforts` when the list opens,
+  since those requests start the harness.
 - `/model` is the Model picker: when one harness is on, the providers it has
   Models from sit on a rail beside the Models of the one picked, and Left and
   Right move between providers; when more than one harness is on, `/model`
@@ -995,10 +1006,24 @@ exercise the choices and verify which prompts reach the harness.
   name and leaves the inherited Model and effort out of the first message.
 - The commands the thread's harness offers follow the drawer's own in the
   list, each marked with the harness's name and described in the harness's
-  words (`commands`). Taking one puts `/` and its name in the message box, for
-  the person to add to and send as the thread's next message. Anything typed
-  after a `/` that is no command of the drawer's goes to the harness as it
-  is.
+  words (`commands`). Picking `/review` in `Please /rev before lunch` leaves
+  `Please /review before lunch` ready to edit or send. The harness receives
+  the whole message, including whitespace and arguments. Quotes, files,
+  secrets and a selected delegate stay staged for another message. If you paste
+  a possible command into a reopened thread with something attached, the
+  drawer checks the thread’s commands before sending. It waits for a
+  pending check, even if typing opened the list first. Editing the draft
+  cancels that send. Moving the pointer over the list leaves it pending.
+  If the check ends without a list, words such as `/tmp` in `Read /tmp first`
+  keep the attachments. A slash word in a quote or its comment leaves the
+  message's history in place.
+  When a thread reopens, the harness's general list may lack a command
+  offered only in that project. Until the session lists it, a mention in
+  prose can send the quotes, files and attached secrets with the message.
+  To keep them staged, start a single-line message with the command or
+  pick it once it appears.
+  Use whitespace around a command in prose. Paths like `/tmp/foo`, URLs,
+  `//comment`, `a/b` and unlisted names in sentences stay ordinary text.
 - When the harness offers skills, type `$` at the start of a word to
   search for one. Pick a skill to insert its name into the message. The
   `@` button opens **Insert path** to put quoted file paths in the
@@ -1007,6 +1032,50 @@ exercise the choices and verify which prompts reach the harness.
   The docked drawer steps aside while the picker is active. Canceling
   returns to the draft. A path alone leaves it to the harness to request
   or read the file under the thread's access rules.
+- To share an external credential, open **Attach** beside the paperclip
+  and choose **Add a secret**, or type `/secret` and press Enter.
+  Enter a public name and the value in the masked field. Press Enter
+  to advance, then **Add secret** to attach it. Escape cancels. The chip
+  shows the name. Tab to its remove button to discard the value.
+  Names, including names in messages and thread titles, are public.
+  Keep credentials out of names, commands and message text. The drawer
+  refuses an edit or paste that repeats a staged value in the same
+  draft or a quote comment. Keep the value out of image labels, file
+  names and paths too. If a paste mixes a staged value with other lines,
+  the whole paste stays out of the draft. Words already in other drafts
+  stay in place when you switch threads.
+- The drawer keeps unsent values in memory. Restarting the shell leaves
+  an **Add again** chip for each missing value. Add it again or remove it
+  before sending. Discarding the draft clears the values, even if you
+  undo the discard. Stop, archive and delete clear them too. Stopping a
+  parent also clears the values in each working Side it stops.
+- On send, even in a new thread or a queued or steered message, Lever
+  gives the Agent the name and a temporary file path. The thread needs
+  access that allows edits. Apps on your account can read the file.
+  Stop clears the file, and it expires after about 24 hours. If a queued
+  file is gone, Lever drops that message and explains why. To retry a
+  message with a secret, attach it again in a new message. See
+  [External credentials](../../docs/architecture.md#external-credentials)
+  for the limits of redaction and cleanup.
+- When you paste into a message, the drawer checks locally for GitHub
+  personal access tokens (`ghp_` and `github_pat_`), Google API keys
+  (`AIza`), OpenAI project keys (`sk-proj-`), Anthropic API keys
+  (`sk-ant-api03-`) and Stripe keys (`sk_live_` and `sk_test_`).
+  The check includes keys that the paste completes at the cursor.
+  If a key is complete at the end of the paste, words you type
+  while the clipboard is loading stay in your draft. Replacing a selection
+  in a key checks the whole word, including the part after the selection.
+  It sends nothing to check the text. This short list **cannot find
+  every key**. Use **Add a secret** when you know you have one.
+- The drawer holds a match outside the draft while you keep typing.
+  Tab to **Keep private** to attach each detected key. A line such as
+  `SERVICE_KEY=value` keeps its name and shows `SERVICE_KEY=[private]`.
+  The other lines stay in place. **Fill request** puts a single key into
+  the one empty masked field of an open request for you to review.
+  **Paste as text** puts the original text in the draft, where it can be
+  saved and sent to the Model. Escape dismisses the offer without pasting.
+  A quote comment refuses a paste that looks like a key. Paste it into
+  the message box to choose how to share it.
 - Send waits for that draft's file choices and pastes to finish.
   The drawer returns as soon as Files closes. You can keep typing while
   the files are prepared. Pressing Enter early leaves the draft unsent.
@@ -1057,10 +1126,13 @@ exercise the choices and verify which prompts reach the harness.
   A separate warning about saving drafts stays until storage recovers.
 - For Codex, type `/` to see available controls and usage. `/context` shows
   the thread's last reported token use, and `/limits` shows account limits
-  and reset times for the instance. `/compact` summarizes the context while
-  keeping the thread's record. `/plan on` and `/plan off` leave access
-  unchanged. `/fast on` and `/fast off` override the configured speed for
-  Models that offer Fast.
+  and reset times for the instance. Send `/compact` alone to summarize
+  the context and keep the thread’s record. Codex receives `Please /compact`
+  as a full message. Its built-in compaction takes no message.
+  `/plan on` and `/plan off` leave access unchanged. `/fast on` and
+  `/fast off` override the configured speed for Models that offer Fast.
+  Use each control on its own. Mentioning `/plan`, `/fast`, `/context`
+  or `/limits` in a sentence keeps your attachments and settings.
 - After a reply, a harness can suggest a next message in muted text in
   the empty box. Press Tab or click the Tab hint to edit the suggestion.
   Enter sends only what is in the box. Typing hides the hint and Escape

@@ -2,6 +2,7 @@
 //! steering capability) and the peer requests that query or mutate them.
 
 mod cache;
+mod commands;
 mod copies;
 mod launch;
 mod probes;
@@ -212,14 +213,13 @@ struct InstanceCatalog {
     steering: bool,
     /// The commands this instance's probe session last reported.
     commands: Option<Vec<HarnessCommand>>,
-    /// Whether this instance's probe harness has already completed a probe for
-    /// what it offers.
-    commands_probed: bool,
+    commands_ready_at: Option<Instant>,
 }
 
 #[derive(Default)]
 pub(super) struct CatalogState {
     by_instance: HashMap<String, InstanceCatalog>,
+    command_waits: commands::CommandWaits,
     session_folders: HashMap<String, FolderFingerprint>,
     next_folder_check: u64,
     folder_errors: HashMap<u64, &'static str>,
@@ -277,7 +277,7 @@ impl CatalogState {
             cat.probed_defaults.clear();
             cat.refreshed.clear();
             cat.commands = None;
-            cat.commands_probed = false;
+            cat.commands_ready_at = None;
             cat.models_refresh_pending.clear();
         }
     }
@@ -305,7 +305,7 @@ impl CatalogState {
         if let Some(cat) = self.by_instance.get_mut(instance_id) {
             cat.forget_lookups();
             cat.commands = None;
-            cat.commands_probed = false;
+            cat.commands_ready_at = None;
             cat.models_refresh_pending.clear();
         }
     }
@@ -502,11 +502,6 @@ impl CatalogState {
         matched
     }
 
-    /// Notes that an instance's probe harness has read what it offers.
-    pub(super) fn note_offer_read(&mut self, instance_id: &str) {
-        self.instance_mut(instance_id).commands_probed = true;
-    }
-
     /// Whether the harness last started for an instance can take a message
     /// into a turn under way.
     pub(super) fn steering(&self, instance_id: &str) -> bool {
@@ -541,6 +536,18 @@ impl CatalogState {
 
     pub(super) fn commands_for(&self, thread: &str) -> Option<&[HarnessCommand]> {
         self.thread_commands.get(thread).map(Vec::as_slice)
+    }
+
+    fn offered_commands(&self, thread: Option<&str>, instance: &str) -> Option<&[HarnessCommand]> {
+        thread.and_then(|id| self.commands_for(id)).or_else(|| {
+            let catalog = self.instance(instance)?;
+            catalog.commands.as_deref().or_else(|| {
+                catalog
+                    .commands_ready_at
+                    .is_some_and(|ready| Instant::now() >= ready)
+                    .then_some(&[][..])
+            })
+        })
     }
 
     pub(super) fn is_thread_control(&self, thread: &str, text: &str) -> bool {
@@ -581,6 +588,7 @@ impl CatalogState {
         instance_id: &str,
         commands: Vec<HarnessCommand>,
     ) -> Option<&[HarnessCommand]> {
+        self.command_waits.commands_received(instance_id);
         let cat = self.instance_mut(instance_id);
         if cat.commands.as_ref() == Some(&commands) {
             return None;
@@ -764,6 +772,10 @@ impl Service {
         self.catalog.is_thread_control(thread, text) || self.typed_switch(instance, text).is_some()
     }
 
+    pub(super) fn has_harness_command(&self, session: Option<&str>, instance: &str, text: &str) -> bool {
+        crowbar_protocol::lever::has_harness_command(text, self.catalog.offered_commands(session, instance))
+    }
+
     pub(super) fn configured_access(&self, instance: &str) -> bool {
         self.instance_config(instance)
             .is_some_and(|inst| inst.kind.configured_access())
@@ -831,7 +843,11 @@ impl Service {
             let st = self.instance_status(inst);
             match st.state.for_work(inst.kind) {
                 InstanceState::Ready | InstanceState::SignedIn => return true,
-                InstanceState::NotSignedIn if self.instance_provider_models_seen(&inst.id) => return true,
+                InstanceState::CheckingSignIn | InstanceState::NotSignedIn
+                    if self.instance_provider_models_seen(&inst.id) =>
+                {
+                    return true;
+                }
                 _ => {}
             }
         }
@@ -1112,30 +1128,38 @@ impl Service {
             }
         };
 
-        let known = thread_id
-            .filter(|_| use_thread_commands)
-            .and_then(|tid| self.catalog.thread_commands.get(tid))
-            .or_else(|| self.catalog.instance(&instance_id).and_then(|c| c.commands.as_ref()));
+        let session = thread_id.filter(|_| use_thread_commands);
+        let reported = session.and_then(|thread| self.catalog.commands_for(thread));
+        let known = self.catalog.offered_commands(session, &instance_id);
+        let fallback = thread_id.is_some() && reported.is_none();
+        let mut commands = match session {
+            Some(thread) => self.commands_with_context(thread, known.unwrap_or_default()),
+            None => commands_wire(known.unwrap_or_default()),
+        };
+        if fallback
+            && let Some(command) = self
+                .instance_config(&instance_id)
+                .and_then(|c| factory::thread_command(c.kind))
+        {
+            commands.insert(0, command);
+        }
+        let answered = known.is_some() || !commands.is_empty();
         let reply = WireReply::Commands {
             thread: thread_id.map(str::to_string),
             instance: Some(instance_id.clone()),
-            commands: match thread_id.filter(|_| use_thread_commands) {
-                Some(thread) => self.commands_with_context(thread, known.map_or_default(Vec::as_slice)),
-                None => commands_wire(known.map_or_default(Vec::as_slice)),
-            },
-            known: known.is_some(),
+            commands,
+            known: answered,
+            fallback: fallback && answered,
         }
         .into();
-        let commands_probed = self.catalog.instance(&instance_id).is_some_and(|c| c.commands_probed);
-        let probing = self
-            .catalog
-            .instance(&instance_id)
-            .is_some_and(|c| c.probes.iter().any(|p| p.target.model.is_none()))
-            || self
-                .probe_harness(&instance_id)
-                .is_some_and(crate::harness::Harness::probing_models);
-        if known.is_none() && !commands_probed && !probing && !self.any_free_models_stale_for(&instance_id) {
-            self.read_what_the_harness_offers(&instance_id, default_cwd(), log);
+        if known.is_none() {
+            if !answered {
+                let ready = self.catalog.instance(&instance_id).and_then(|c| c.commands_ready_at);
+                self.catalog.command_waits.wait_for_probe(&instance_id, ready);
+            }
+            if !self.probing_commands(&instance_id) && !self.any_free_models_stale_for(&instance_id) {
+                self.read_what_the_harness_offers(&instance_id, default_cwd(), log);
+            }
         }
         RequestOutcome {
             reply: Some(reply),
@@ -1408,7 +1432,7 @@ impl Service {
         let changes = self.model_changes(thread_id, model);
         let saved = self.store.set_thread_model(thread_id, model, unix_now());
         if changes.is_some() && saved.is_ok() {
-            self.retire_secret_files(thread_id);
+            self.change_secret_target(thread_id);
         }
         (changes, saved)
     }
@@ -1929,7 +1953,7 @@ impl Service {
     }
 }
 
-pub(super) struct TargetTransition<'a> {
+pub(super) struct TargetTransition<'a, 's> {
     pub(super) thread_id: &'a str,
     pub(super) meta: &'a ThreadMeta,
     pub(super) instance_id: &'a str,
@@ -1937,11 +1961,13 @@ pub(super) struct TargetTransition<'a> {
     pub(super) model: Option<&'a str>,
     pub(super) requested_mode: Option<&'a str>,
     pub(super) expected_mode: Option<&'a str>,
+    pub(super) private: Option<&'s super::decode::SendRequest>,
     pub(super) requested_effort: Option<&'a str>,
     pub(super) known_modes: Option<&'a [String]>,
 }
 
-pub(super) struct TargetTransitionOutcome {
+pub(super) struct TargetTransitionOutcome<'s> {
+    pub(super) message: Option<super::secrets::PrivateMessage<'s>>,
     pub(super) meta: ThreadMeta,
     pub(super) mode_changed: bool,
     pub(super) effective_mode: String,
@@ -1992,11 +2018,11 @@ impl Service {
         Ok(goals)
     }
 
-    pub(super) fn apply_target_instance_transition(
+    pub(super) fn apply_target_instance_transition<'s>(
         &mut self,
-        req: TargetTransition<'_>,
+        req: TargetTransition<'_, 's>,
         log: &mut Log,
-    ) -> Result<Option<TargetTransitionOutcome>, RequestOutcome> {
+    ) -> Result<Option<TargetTransitionOutcome<'s>>, RequestOutcome> {
         let TargetTransition {
             thread_id,
             meta,
@@ -2005,6 +2031,7 @@ impl Service {
             model,
             requested_mode,
             expected_mode,
+            private,
             requested_effort,
             known_modes,
         } = req;
@@ -2015,14 +2042,16 @@ impl Service {
                 crowbar_protocol::lever::WaitWire::SESSION_MOVE,
             ));
         }
-        let check_access = |mode: &str| {
+        let prepare = |mode: &str| {
             if expected_mode.is_some_and(|shown| shown != mode) {
                 return Err(error_outcome(
                     ErrorCode::InvalidMode,
                     "Choose access for this harness before sending.",
                 ));
             }
-            Ok(())
+            private
+                .map(|request| self.prepare_private_message(thread_id, mode, request))
+                .transpose()
         };
         let session_inst = meta.session_instance.as_deref();
         let changed_access_family = current_target_id != instance_id
@@ -2031,7 +2060,7 @@ impl Service {
         if let Some(pending) = &meta.pending_move
             && session_inst == Some(instance_id)
         {
-            check_access(requested_mode.or(pending.mode.as_deref()).unwrap_or(&meta.mode))?;
+            let message = prepare(requested_mode.or(pending.mode.as_deref()).unwrap_or(&meta.mode))?;
             let cand_effort = requested_effort.or(pending.effort.as_deref());
             let reconciled_effort = self.reconcile_effort_for_target(thread_id, instance_id, model, cand_effort, log);
             let restored_mode = match self.record().cancel_pending_move(
@@ -2070,6 +2099,7 @@ impl Service {
                 },
             );
             return Ok(Some(TargetTransitionOutcome {
+                message,
                 meta: updated_meta,
                 mode_changed,
                 effective_mode: restored_mode,
@@ -2095,7 +2125,7 @@ impl Service {
                 None if changed_access_family && !factory::is_auto(base_mode) => (CHOOSE_ACCESS.into(), true),
                 None => self.reconcile_mode_for_target(base_mode, instance_id, known_modes),
             };
-            check_access(&new_mode)?;
+            let message = prepare(&new_mode)?;
             let base_effort = if let Some(eff) = requested_effort {
                 Some(eff)
             } else if current_target_id == instance_id {
@@ -2164,6 +2194,7 @@ impl Service {
                 },
             );
             return Ok(Some(TargetTransitionOutcome {
+                message,
                 meta: updated_meta,
                 mode_changed,
                 effective_mode: new_mode,
@@ -2179,7 +2210,7 @@ impl Service {
                 None if changed_access_family && !factory::is_auto(&meta.mode) => (CHOOSE_ACCESS.into(), true),
                 None => self.reconcile_mode_for_target(&meta.mode, instance_id, known_modes),
             };
-            check_access(&new_mode)?;
+            let message = prepare(&new_mode)?;
             let reconciled_effort = self.reconcile_effort_for_target(
                 thread_id,
                 instance_id,
@@ -2221,6 +2252,7 @@ impl Service {
                 },
             );
             return Ok(Some(TargetTransitionOutcome {
+                message,
                 meta: updated_meta,
                 mode_changed,
                 effective_mode: new_mode,
@@ -2274,6 +2306,7 @@ impl Service {
                 model: Some(model),
                 requested_mode: None,
                 expected_mode: None,
+                private: None,
                 requested_effort: None,
                 known_modes: Some(&catalog.modes),
             },

@@ -14,7 +14,7 @@ pub(super) fn text_size(description: &str) -> Value {
 pub(super) fn edits() -> Value {
     json!({
         "type":"object","additionalProperties":false,"minProperties":1,
-        "description":"Fonts for every theme, each the name of an installed family from fonts list. The interface font reaches CrowbarOS apps, GTK apps and what programs call sans-serif. The monospace font reaches Editor, code, Foot, Ghostty and what programs call monospace.",
+        "description":"Installed families from fonts list for all themes. Interface covers CrowbarOS, GTK and sans-serif. Monospace covers Editor, code, Foot, Ghostty and monospace.",
         "properties":{"interface":name(),"monospace":name()}
     })
 }

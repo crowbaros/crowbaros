@@ -2288,3 +2288,148 @@ fn a_long_link_and_comment_leave_the_quote_actions_inside_the_drawer(cx: &mut Te
         });
     }
 }
+
+#[gpui::test]
+fn private_draft_quote_comments_refuse_key_pastes_before_insertion(cx: &mut TestAppContext) {
+    for asynchronous in [false, true] {
+        let (view, win) = quote_exhibition_link(cx);
+        let field = view.read_with(win, |v, _| v.quote_comment_entity());
+        let key = format!("ghp_{}", "a".repeat(36));
+        field.update(win, |field, cx| {
+            field.paste_text("Check this", cx);
+            if asynchronous {
+                field.receive_comment_paste(gpui::Task::ready(Some(key.clone())), cx);
+            } else {
+                field.paste_text(&key, cx);
+            }
+        });
+        win.run_until_parked();
+        view.read_with(win, |_, cx| {
+            assert_eq!(field.read(cx).text(), "Check this");
+            assert!(
+                field
+                    .read(cx)
+                    .comment_paste_status()
+                    .is_some_and(|notice| notice.contains("key"))
+            );
+        });
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert!(!tree.nodes.iter().any(|(_, n)| {
+            [n.label(), n.description(), n.value()]
+                .into_iter()
+                .flatten()
+                .any(|s| s.contains(&key))
+        }));
+    }
+}
+
+#[gpui::test]
+fn a_quote_refuses_a_key_completed_by_paste_even_when_more_typing_follows(cx: &mut TestAppContext) {
+    let (view, win) = quote_exhibition_link(cx);
+    let field = view.read_with(win, |v, _| v.quote_comment_entity());
+    field.update(win, |field, cx| {
+        field.paste_text("Check ghp_", cx);
+        let delay = cx.background_executor().timer(std::time::Duration::from_secs(1));
+        let read = cx.background_executor().spawn(async move {
+            delay.await;
+            Some("a".repeat(36))
+        });
+        field.receive_comment_paste(read, cx);
+    });
+    win.simulate_input("notes");
+    win.executor().advance_clock(std::time::Duration::from_secs(2));
+    win.run_until_parked();
+    view.read_with(win, |_, cx| {
+        assert_eq!(field.read(cx).text(), "Check ghp_notes");
+        assert!(
+            field
+                .read(cx)
+                .comment_paste_status()
+                .is_some_and(|notice| notice.contains("key"))
+        );
+    });
+}
+
+#[gpui::test]
+fn private_draft_comment_edits_and_pastes_cannot_repeat_an_attached_value(cx: &mut TestAppContext) {
+    let (view, win) = quote_exhibition_link(cx);
+    let sample = "example-value";
+    let field = view.read_with(win, |v, _| v.quote_comment_entity());
+    win.update(|_, cx| {
+        view.read(cx).model.clone().update(cx, |model, _| {
+            model.agent.handle_intent(AgentIntent::StageSecrets(
+                [("Service".into(), crowbar_protocol::lever::SecretValue::new(sample))].into(),
+            ));
+            assert_eq!(model.agent.staged_secrets().len(), 1);
+        });
+    });
+    field.update(win, |field, cx| field.paste_text("See ", cx));
+    for paste in [false, true] {
+        if paste {
+            field.update(win, |field, cx| {
+                field.receive_comment_paste(gpui::Task::ready(Some(sample.into())), cx);
+            });
+        } else {
+            win.simulate_input(sample);
+        }
+        win.run_until_parked();
+        view.read_with(win, |_, cx| {
+            assert_eq!(field.read(cx).text(), "See ");
+            assert!(
+                field
+                    .read(cx)
+                    .comment_paste_status()
+                    .is_some_and(|notice| notice.contains("secret"))
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn private_draft_reopening_a_comment_keeps_a_word_staged_in_another_thread(cx: &mut TestAppContext) {
+    let (view, win) = quote_exhibition_link(cx);
+    let comment = "Compare staging with production.";
+    win.simulate_input(comment);
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    let id = view.read_with(win, |v, cx| {
+        v.model.read(cx).agent.render_snapshot().staged_quotes[0].id
+    });
+    let visit = |thread: &str, win: &mut VisualTestContext| {
+        win.update(|w, cx| view.update(cx, |v, cx| v.action(ThreadAction::Open(thread.into()), w, cx)));
+        win.run_until_parked();
+        super::projects::deliver(
+            &view,
+            win,
+            json!({"reply":"resumed","thread":thread,"turns":[
+                {"turn":1,"message":"How is the work going?","state":"done","answer":thread}
+            ]}),
+        );
+    };
+    visit("t-abc", win);
+    win.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            v.dispatch_intent(
+                AgentIntent::StageSecrets(
+                    [("Service".into(), crowbar_protocol::lever::SecretValue::new("staging"))].into(),
+                ),
+                w,
+                cx,
+            );
+            assert_eq!(v.model.read(cx).agent.staged_secrets().len(), 1);
+        });
+    });
+    visit("parent", win);
+    click_drawer_control(&view, win, &format!("staged-quote:{id}"));
+    view.read_with(win, |v, cx| {
+        assert_eq!(v.quote_comment_entity().read(cx).text(), comment);
+    });
+    win.simulate_input(" Check both.");
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        let snap = v.model.read(cx).agent.render_snapshot();
+        assert_eq!(snap.staged_quotes[0].comment, format!("{comment} Check both."));
+        assert!(snap.staged_secrets.is_empty());
+    });
+}

@@ -260,13 +260,13 @@ pub(crate) fn build_harness_env(
 /// directly in `OPENCODE_CONFIG_CONTENT` with `codemode: false` so OpenCode
 /// exposes all `crowbar_*` tools as direct native tool calls (never truncated
 /// out of OpenCode's Code Mode catalog) with a generous timeout.
-pub(crate) fn build_harness_env_with_mcp(
+pub(crate) fn build_harness_env_with_mcp<'a>(
     extra: &[(String, String)],
     existing_config_content: Option<&str>,
     person: &[Value],
     free_hosted_models: bool,
     background_compaction: Option<bool>,
-    mcp_server: Option<&McpServerSpec>,
+    mcp_servers: impl IntoIterator<Item = &'a McpServerSpec>,
     instructions: Option<&Path>,
 ) -> crate::acp::SpawnEnvResult {
     let mut env_set: Vec<(String, String)> = extra
@@ -278,11 +278,12 @@ pub(crate) fn build_harness_env_with_mcp(
         })
         .cloned()
         .collect();
+    let servers = mcp_servers.into_iter().collect::<Vec<_>>();
     let mut config = opencode_config(
         existing_config_content,
         person,
         extra,
-        mcp_server,
+        servers.iter().copied(),
         background_compaction,
     );
     if let Some(path) = instructions {
@@ -290,7 +291,7 @@ pub(crate) fn build_harness_env_with_mcp(
         files.push(json!(path));
         config["instructions"] = files.into();
     }
-    let content = config_for_spawn(config, &mut env_set)?;
+    let content = config_for_spawn(config, &mut env_set, &servers)?;
     env_set.push(("OPENCODE_CONFIG_CONTENT".to_string(), content));
     let mut env_remove = Vec::new();
     if free_hosted_models {
@@ -308,6 +309,7 @@ const MAX_CONFIG_BYTES: usize = MAX_ENV_ENTRY - "OPENCODE_CONFIG_CONTENT=\0".len
 pub(super) fn config_for_spawn(
     mut config: Value,
     env: &mut Vec<(String, String)>,
+    registrations: &[&McpServerSpec],
 ) -> Result<String, crate::harness::HarnessSpawnError> {
     let content = config.to_string();
     if content.len() <= MAX_CONFIG_BYTES {
@@ -334,6 +336,17 @@ pub(super) fn config_for_spawn(
     for key in ["permission", "permissions"] {
         if let Some(rules) = config.get_mut(key) {
             split(rules);
+        }
+    }
+    for spec in registrations {
+        if spec.name != mcp::MCP_SERVER_NAME
+            && let Some(setup) = config
+                .get_mut("mcp")
+                .and_then(|servers| servers.get_mut(&spec.name))
+                .and_then(|entry| entry.get_mut("environment"))
+                .and_then(|env| env.get_mut(crate::shared_mcp::ENV_SETUP))
+        {
+            split(setup);
         }
     }
     let mut content = config.to_string();
@@ -642,11 +655,11 @@ fn ask_first_settings(mut doc: Value, env: &[(String, String)], directory: Optio
     doc
 }
 
-fn opencode_config(
+fn opencode_config<'a>(
     existing: Option<&str>,
     person: &[Value],
     env: &[(String, String)],
-    mcp_server: Option<&McpServerSpec>,
+    mcp_servers: impl IntoIterator<Item = &'a McpServerSpec>,
     background_compaction: Option<bool>,
 ) -> Value {
     let mut documents = person.to_vec();
@@ -669,7 +682,11 @@ fn opencode_config(
     map.insert("plugins".to_string(), Value::Array(plugins));
     map.insert("update".to_string(), json!("disable"));
     map.insert("default_agent".to_string(), json!(ASK_FIRST_AGENT));
-    let action_permissions = mcp_server.map_or_default(|s| s.action_permissions.as_slice());
+    let mut servers = mcp_servers.into_iter().peekable();
+    let action_permissions = servers
+        .peek()
+        .filter(|s| s.name == mcp::MCP_SERVER_NAME)
+        .map_or_default(|s| s.action_permissions.as_slice());
     let mut agents = map.get("agent").and_then(Value::as_object).cloned().unwrap_or_default();
     agents.insert(
         ASK_FIRST_AGENT.to_string(),
@@ -698,30 +715,40 @@ fn opencode_config(
     deny_ask_first_subagents(&mut agents, "build");
     deny_ask_first_subagents(&mut agents, "plan");
     map.insert("agent".to_string(), Value::Object(agents));
-    if let Some(spec) = mcp_server {
-        let mut mcp_map = map.get("mcp").and_then(Value::as_object).cloned().unwrap_or_default();
-        let mut command = Vec::with_capacity(1 + spec.args.len());
-        command.push(spec.command.display().to_string());
-        command.extend(spec.args.iter().cloned());
-        let mut environment = Map::new();
-        for (k, v) in &spec.env {
-            if !v.is_empty() {
-                environment.insert(k.clone(), Value::String(v.clone()));
+    if servers.peek().is_some() {
+        let mut mcp_map = map
+            .remove("mcp")
+            .and_then(|mcp| match mcp {
+                Value::Object(map) => Some(map),
+                _ => None,
+            })
+            .unwrap_or_default();
+        for spec in servers {
+            let mut command = Vec::with_capacity(1 + spec.args.len());
+            command.push(spec.command.display().to_string());
+            command.extend(spec.args.iter().cloned());
+            let mut environment = Map::new();
+            for (k, v) in &spec.env {
+                if !v.is_empty() {
+                    environment.insert(k.clone(), Value::String(v.clone()));
+                }
             }
+            if spec.name == mcp::MCP_SERVER_NAME {
+                environment
+                    .entry(mcp::ENV_MCP_META_SESSION_KEY.to_string())
+                    .or_insert_with(|| Value::String(OPENCODE_MCP_META_SESSION_KEY.to_string()));
+            }
+            mcp_map.insert(
+                spec.name.clone(),
+                json!({
+                    "type": "local",
+                    "command": command,
+                    "environment": Value::Object(environment),
+                    "codemode": false,
+                    "timeout": OPENCODE_MCP_TIMEOUT_MS,
+                }),
+            );
         }
-        environment
-            .entry(mcp::ENV_MCP_META_SESSION_KEY.to_string())
-            .or_insert_with(|| Value::String(OPENCODE_MCP_META_SESSION_KEY.to_string()));
-        mcp_map.insert(
-            spec.name.clone(),
-            json!({
-                "type": "local",
-                "command": command,
-                "environment": Value::Object(environment),
-                "codemode": false,
-                "timeout": OPENCODE_MCP_TIMEOUT_MS,
-            }),
-        );
         map.insert("mcp".to_string(), Value::Object(mcp_map));
     }
     Value::Object(map)

@@ -37,6 +37,7 @@ pub(crate) struct AgentRenderSnapshot {
     pub(crate) unedited_recheck: bool,
     pub(crate) draft: String,
     pub(crate) checking_start: bool,
+    pub(crate) checking_commands: bool,
     pub(crate) checking_receipt: bool,
     pub(crate) retryable_receipt: Option<String>,
     pub(crate) receipt_elsewhere: bool,
@@ -47,6 +48,7 @@ pub(crate) struct AgentRenderSnapshot {
     pub(crate) removed_quotes: usize,
     pub(crate) staged_images: Vec<StagedImage>,
     pub(crate) staged_documents: Vec<StagedDocument>,
+    pub(crate) staged_secrets: Vec<StagedSecret>,
     pub(crate) staged_delegate: Option<crowbar_protocol::lever::TurnDelegate>,
     pub(crate) staged_goal: Option<super::StagedGoal>,
     pub(crate) intake_progress: Option<&'static str>,
@@ -188,6 +190,12 @@ impl AgentRenderSnapshot {
             Some("Check delivery before sending another message")
         } else if self.intake_progress.is_some() {
             self.intake_progress
+        } else if self.staged_secrets.len() > crowbar_protocol::lever::MAX_SECRET_FIELDS {
+            Some("Remove secrets until eight or fewer remain")
+        } else if self.staged_secrets.iter().any(|secret| secret.missing) {
+            Some("Add the missing secret again or remove it")
+        } else if self.checking_commands {
+            Some("Checking available commands…")
         } else if self.checking_start {
             Some("Checking choices for this folder…")
         } else if state.loading() {
@@ -200,6 +208,13 @@ impl AgentRenderSnapshot {
             Some(unusable.fixed_harness_hint())
         } else if state.no_harness() {
             Some("Turn on a harness in Lever Settings")
+        } else if state.needs_first_run_card()
+            && let Some(progress) = state.setup_progress()
+        {
+            Some(progress)
+        } else if let Some(pending @ crate::agent::InstanceUnusable::CheckingSignIn { .. }) = state.instance_unusable()
+        {
+            Some(pending.fixed_harness_hint())
         } else if state.needs_model_choice() || state.no_models_available() {
             Some("Choose an available Model")
         } else if !state.can_send() {
@@ -337,6 +352,7 @@ impl AgentController {
             checking_evidence: self.in_hand.child.checking,
             draft: self.composer.current_draft.clone(),
             checking_start: self.checking_start(),
+            checking_commands: self.checking_commands(),
             checking_receipt: self.composer.checking_receipt,
             retryable_receipt: self.composer.retryable_receipt(&self.state).map(str::to_owned),
             receipt_elsewhere: self.composer.receipt_for_other_draft(&self.state),
@@ -346,6 +362,7 @@ impl AgentController {
             removed_quotes: self.composer.removed_quotes(&self.state),
             staged_images: self.composer.current_images(&self.state),
             staged_documents: self.composer.current_documents(&self.state),
+            staged_secrets: self.staged_secrets(),
             staged_delegate: self.composer.current_delegate(&self.state),
             staged_goal: self.composer.current_goal(&self.state).cloned(),
             intake_progress: self.composer.intake_progress(&self.state),

@@ -226,8 +226,25 @@ fn a_goal_and_a_delegate_keep_their_own_fields_on_a_send() {
 }
 
 #[test]
+fn a_private_send_can_include_an_image_and_redacts_its_debug_output() {
+    let wire = json!({
+        "op": "send",
+        "text": "Review this image",
+        "secrets": {"EXAMPLE_KEY": "example-only"},
+        "images": [{"mime_type":"image/png", "data_base64": "A".repeat(600 * 1024)}]
+    });
+    let request = serde_json::from_value::<ClientRequest>(wire).unwrap();
+    let mut frame = Vec::new();
+    request.write_to(&mut frame).unwrap();
+    let received: ClientRequest = crowbar_ipc::frames::read_frame(&mut frame.as_slice(), SURFACE_MAX_FRAME).unwrap();
+    assert_eq!(received, request);
+    assert!(!format!("{received:?}").contains("example-only"));
+}
+
+#[test]
 fn client_request_and_reply_roundtrip() {
     let req = ClientRequest::Send {
+        secrets: Default::default(),
         goal: None,
         conversation: None,
         request: None,
@@ -238,6 +255,7 @@ fn client_request_and_reply_roundtrip() {
         thread: Some("t-1".into()),
         retry: None,
         text: "hello".into(),
+        has_quotes: false,
         cwd: None,
         workspace: None,
         instance: None,
@@ -258,6 +276,7 @@ fn client_request_and_reply_roundtrip() {
     assert_eq!(serde_json::from_value::<ClientRequest>(encoded).unwrap(), req);
 
     let img_req = ClientRequest::Send {
+        secrets: Default::default(),
         goal: None,
         conversation: None,
         request: None,
@@ -268,6 +287,7 @@ fn client_request_and_reply_roundtrip() {
         thread: Some("t-1".into()),
         retry: None,
         text: "look".into(),
+        has_quotes: true,
         cwd: None,
         workspace: None,
         instance: None,
@@ -288,6 +308,7 @@ fn client_request_and_reply_roundtrip() {
         delegate: None,
     };
     let encoded_img = serde_json::to_value(&img_req).unwrap();
+    assert_eq!(encoded_img["has_quotes"], true);
     assert_eq!(serde_json::from_value::<ClientRequest>(encoded_img).unwrap(), img_req);
 
     let read_att = ClientRequest::ReadAttachment {
@@ -1116,6 +1137,7 @@ fn only_a_harness_whose_sign_in_is_tracked_can_be_refused_work_for_not_being_sig
         for state in [
             InstanceState::Off,
             InstanceState::NotInstalled,
+            InstanceState::CheckingSignIn,
             InstanceState::NotSignedIn,
             InstanceState::SignedIn,
             InstanceState::Ready,

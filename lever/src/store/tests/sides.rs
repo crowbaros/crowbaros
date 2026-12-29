@@ -13,6 +13,7 @@ pub(super) fn open_side(store: &Store, turn: u64) {
             effort: "high".into(),
         },
         text: "Side question".into(),
+        has_quotes: false,
         draft_key: "f".repeat(32),
     };
     let start = SideStart {
@@ -286,6 +287,7 @@ fn a_message_counts_as_sent_until_the_side_turn_that_sent_it_is_done() {
                 catalog_folder: None,
                 turn_number: sent,
                 text: "Wait.",
+                has_quotes: false,
                 from_surface: false,
                 from_person: false,
                 requires_caller: true,

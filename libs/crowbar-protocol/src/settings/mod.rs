@@ -128,13 +128,14 @@ pub enum StudioSettingsPage {
     Power,
     DateTime,
     DefaultApps,
+    McpServers,
     About,
     Storage,
 }
 
 impl StudioSettingsPage {
     /// All Studio Settings pages in sidebar order.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Appearance,
         Self::Wallpapers,
         Self::Displays,
@@ -147,6 +148,7 @@ impl StudioSettingsPage {
         Self::Power,
         Self::DateTime,
         Self::DefaultApps,
+        Self::McpServers,
         Self::About,
         Self::Storage,
     ];
@@ -176,8 +178,9 @@ impl StudioSettingsPage {
             Self::Power => &STUDIO_SETTINGS_PAGES[9],
             Self::DateTime => &STUDIO_SETTINGS_PAGES[10],
             Self::DefaultApps => &STUDIO_SETTINGS_PAGES[11],
-            Self::About => &STUDIO_SETTINGS_PAGES[12],
-            Self::Storage => &STUDIO_SETTINGS_PAGES[13],
+            Self::McpServers => &STUDIO_SETTINGS_PAGES[12],
+            Self::About => &STUDIO_SETTINGS_PAGES[13],
+            Self::Storage => &STUDIO_SETTINGS_PAGES[14],
         }
     }
 }
@@ -287,7 +290,7 @@ impl SettingsPageEntry {
 }
 
 /// All Studio Settings pages in sidebar order.
-pub const STUDIO_SETTINGS_PAGES: [SettingsPageEntry; 14] = [
+pub const STUDIO_SETTINGS_PAGES: [SettingsPageEntry; 15] = [
     SettingsPageEntry {
         app: SettingsApp::StudioSettings,
         slug: "appearance",
@@ -508,6 +511,16 @@ pub const STUDIO_SETTINGS_PAGES: [SettingsPageEntry; 14] = [
     },
     SettingsPageEntry {
         app: SettingsApp::StudioSettings,
+        slug: "mcp-servers",
+        title: "MCP Servers",
+        breadcrumb: "Studio Settings › MCP Servers",
+        uri: "crowbar-studio-settings://mcp-servers",
+        icon: "terminal",
+        summary: "Share tools across harnesses",
+        keywords: &["agent", "lever", "model context protocol", "tools", "server", "harness"],
+    },
+    SettingsPageEntry {
+        app: SettingsApp::StudioSettings,
         slug: "about",
         title: "About",
         breadcrumb: "Studio Settings › About",
@@ -690,7 +703,7 @@ pub const LOCK_SCREEN_TAB: SettingsPageEntry = SettingsPageEntry {
 pub const SETTINGS_PAGE_PARTS: [SettingsPageEntry; 2] = [TIME_ZONE_PICKER, LOCK_SCREEN_TAB];
 
 /// Every Settings page entry across both Studio Settings and Lever Settings.
-pub const ALL_SETTINGS_PAGES: [SettingsPageEntry; 20] = [
+pub const ALL_SETTINGS_PAGES: [SettingsPageEntry; 21] = [
     STUDIO_SETTINGS_PAGES[0],
     STUDIO_SETTINGS_PAGES[1],
     STUDIO_SETTINGS_PAGES[2],
@@ -705,6 +718,7 @@ pub const ALL_SETTINGS_PAGES: [SettingsPageEntry; 20] = [
     STUDIO_SETTINGS_PAGES[11],
     STUDIO_SETTINGS_PAGES[12],
     STUDIO_SETTINGS_PAGES[13],
+    STUDIO_SETTINGS_PAGES[14],
     LEVER_SETTINGS_PAGES[0],
     LEVER_SETTINGS_PAGES[1],
     LEVER_SETTINGS_PAGES[2],
@@ -743,6 +757,7 @@ fn parse_studio_slug(raw: &str) -> Option<StudioSettingsPage> {
         "power" => Some(StudioSettingsPage::Power),
         "date-time" | "date_time" | "datetime" | "time-zone" => Some(StudioSettingsPage::DateTime),
         "default-apps" | "default_apps" | "defaultapps" => Some(StudioSettingsPage::DefaultApps),
+        "mcp-servers" | "mcp" => Some(StudioSettingsPage::McpServers),
         "about" => Some(StudioSettingsPage::About),
         "storage" => Some(StudioSettingsPage::Storage),
         _ => None,

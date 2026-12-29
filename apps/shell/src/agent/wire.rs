@@ -87,6 +87,12 @@ pub(crate) fn parse_agent_event(msg: &serde_json::Value) -> Option<AgentEvent> {
 }
 
 pub(super) fn status_from_wire(status: crowbar_protocol::lever::StatusInfo) -> StatusInfo {
+    let pending_sign_in = status
+        .harnesses
+        .iter()
+        .filter(|h| h.state == Some(crowbar_protocol::lever::InstanceState::CheckingSignIn))
+        .map(|h| h.id.clone())
+        .collect();
     let harness_ids = status.harnesses.iter().map(|h| h.id.clone()).collect();
     let harnesses = status.harnesses.into_iter().map(|h| h.name).collect();
     StatusInfo {
@@ -94,6 +100,7 @@ pub(super) fn status_from_wire(status: crowbar_protocol::lever::StatusInfo) -> S
         harness_started: status.harness_started,
         harnesses,
         harness_ids,
+        pending_sign_in,
         free_hosted_models: status.free_hosted_models,
         models_chosen: status.models_chosen,
         default_mode: status.default_mode,
@@ -172,10 +179,22 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
                 .collect(),
         }),
         WireReply::Commands {
+            thread: Some(thread),
+            instance,
+            commands,
+            known: true,
+            fallback: true,
+        } => Some(AgentEvent::CommandFallback {
+            thread,
+            instance,
+            commands,
+        }),
+        WireReply::Commands {
             thread,
             instance,
             commands,
             known,
+            ..
         } => Some(AgentEvent::Commands {
             thread,
             instance,
@@ -383,6 +402,9 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         | WireReply::ProjectScript(_)
         | WireReply::Tasks(_)
         | WireReply::ThreadLaunched(_)
+        | WireReply::McpServers(_)
+        | WireReply::McpPreview(_)
+        | WireReply::McpServerChecked { .. }
         | WireReply::McpTools { .. }
         | WireReply::McpResult { .. }
         | WireReply::Instance { .. }

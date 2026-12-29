@@ -151,6 +151,7 @@ fn archive_recovery_drops_queued_follow_ups_only_inside_the_attached_branch() {
                 catalog_folder: None,
                 turn_number: 1,
                 text: "Follow up",
+                has_quotes: false,
                 from_surface: true,
                 from_person: true,
                 requires_caller: false,

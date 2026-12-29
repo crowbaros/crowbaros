@@ -399,6 +399,7 @@ fn full_state() -> AgentState {
         server_last_pick: wire(json!({ "instance": "opencode", "model": "m-2", "effort": "low" })),
         enabled_instance_ids: vec!["opencode".into()],
         instances: super::InstanceCatalog {
+            pending_sign_in: Vec::new(),
             items: wire(json!([{
                 "id": "opencode",
                 "kind": "opencode",
@@ -485,7 +486,10 @@ fn full_state() -> AgentState {
             ((None, "m-2".to_string()), Vec::new()),
         ]),
         commands: wire(json!([{ "name": "review", "description": "Review the change.", "hint": "[path]" }])),
-        thread_commands: Some(wire(json!([{ "name": "compact" }]))),
+        thread_commands: Some(super::ThreadCommands {
+            commands: wire(json!([{ "name": "compact" }])),
+            fallback: false,
+        }),
         working_threads: vec!["t-1".into()],
         waiting_threads: vec!["t-2".into()],
         waits: WaitList {

@@ -16,6 +16,7 @@ mod attachments;
 mod briefs;
 mod changes;
 mod closing;
+mod commands;
 mod copies;
 mod delegates;
 mod discussion;
@@ -1572,6 +1573,7 @@ fn new_thread_with_status_mode(
             harness_started: true,
             harnesses: vec!["Work".into(), "OpenCode".into()],
             harness_ids: vec!["custom".into(), "opencode".into()],
+            pending_sign_in: Vec::new(),
             free_hosted_models: true,
             models_chosen: true,
             default_mode,
@@ -3289,6 +3291,7 @@ fn the_composer_names_its_model_under_a_stationary_pointer_as_discovery_finishes
                     harness_started: false,
                     harnesses: vec!["OpenCode".into()],
                     harness_ids: vec!["work".into()],
+                    pending_sign_in: Vec::new(),
                     free_hosted_models: true,
                     models_chosen: true,
                     default_mode: None,
@@ -3694,9 +3697,15 @@ fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_fo
                  quotes: bool,
                  inline_at: f32| {
         for &width in widths {
-            win.simulate_resize(size(px(width), px(960.)));
+            let sidebar = if width >= crate::drawer::style::WIDE_FROM {
+                crate::drawer::style::SIDEBAR_WIDTH
+            } else {
+                0.
+            };
+            let viewport = width + sidebar;
+            win.simulate_resize(size(px(viewport), px(960.)));
             win.run_until_parked();
-            let mut right = px(0.);
+            let mut right = px(sidebar);
             for (selector, label) in [
                 ("composer-model", "GPT-6.1 Terra"),
                 ("composer-effort", "· medium"),
@@ -3740,23 +3749,24 @@ fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_fo
                 assert!(separation >= px(8.), "{width} leaves {separation:?} before sharing");
                 assert!(picker.right() >= chevron.map_or(effort_end, |arrow| arrow.right()));
                 assert!(control("mode").left() >= control("picker").right());
-                assert!(control("mode").right() >= right && right <= px(width));
+                assert!(control("mode").right() >= right && right <= px(viewport));
                 if working {
                     assert_eq!(
                         control("stop").size.width > px(32.),
                         _children || crate::drawer::style::column_width(width) < 580.
                     );
                 }
-                assert_eq!(control("send").size.width > px(32.), quotes);
+                assert_eq!(control("send").size.width > px(32.), quotes, "{width} at {inline_at}");
                 let separate = control("attach-files").top() >= control("mode").bottom();
                 assert_eq!(
                     separate,
                     crate::drawer::style::column_width(width) < inline_at,
                     "{width} at {inline_at}"
                 );
-                let mut last = if separate { px(0.) } else { control("mode").right() };
+                let mut last = if separate { px(sidebar) } else { control("mode").right() };
                 for id in [
                     "attach-files",
+                    "attach-menu",
                     "reference-files",
                     "share-clipboard",
                     "share-window",
@@ -3770,7 +3780,7 @@ fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_fo
                     let button = control(id);
                     assert!(
                         button.left() >= last
-                            && button.right() <= px(width - crate::drawer::style::GUTTER)
+                            && button.right() <= px(viewport - crate::drawer::style::GUTTER)
                             && button.bottom() <= px(960.),
                         "{width} {id} {button:?}"
                     );
@@ -3802,9 +3812,10 @@ fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_fo
         win.run_until_parked();
     };
     let widths = [
-        360., 399., 400., 427., 504., 519., 520., 552., 579., 580., 600., 615., 616., 639., 640., 663., 664.,
+        360., 399., 400., 427., 504., 519., 520., 552., 579., 580., 600., 615., 616., 625., 626., 639., 640., 663.,
+        664., 677., 678.,
     ];
-    check(win, &widths, false, false, false, 580.);
+    check(win, &widths, false, false, false, 606.);
     win.simulate_resize(size(px(427.), px(960.)));
     win.run_until_parked();
     let controls = |win: &mut gpui::VisualTestContext| {
@@ -3842,13 +3853,20 @@ fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_fo
         assert_eq!(controls(win), original);
     }
     stage(win, 2);
-    check(win, &[520., 600., 639., 640.], false, false, true, 640.);
+    check(win, &[520., 600., 639., 640., 711., 712.], false, false, true, 666.);
     stage(win, 12);
-    check(win, &[639., 640., 651., 652.], false, false, true, 640.);
+    check(win, &[639., 640., 651., 652., 711., 712.], false, false, true, 666.);
     stage(win, 100);
-    check(win, &[639., 640., 652., 663., 664.], false, false, true, 640.);
+    check(
+        win,
+        &[639., 640., 652., 663., 664., 711., 712.],
+        false,
+        false,
+        true,
+        666.,
+    );
     resume(win, "read-only+automatic", None);
-    check(win, &widths, true, false, false, 616.);
+    check(win, &widths, true, false, false, 642.);
     win.update(|w, cx| {
         view.read(cx).model.clone().update(cx, |m, _| {
             m.agent.handle_event(
@@ -3864,9 +3882,23 @@ fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_fo
         w.refresh();
     });
     win.run_until_parked();
-    check(win, &[600., 639., 640., 663., 664.], true, true, false, 664.);
+    check(
+        win,
+        &[600., 639., 640., 663., 664., 737., 738.],
+        true,
+        true,
+        false,
+        690.,
+    );
     stage(win, 12);
-    check(win, &[663., 664., 723., 724., 735., 736.], true, true, true, 724.);
+    check(
+        win,
+        &[663., 664., 723., 724., 735., 736., 797., 798.],
+        true,
+        true,
+        true,
+        750.,
+    );
     resume(win, "workspace-write+automatic+network+no-tmp", None);
     win.simulate_resize(size(px(360.), px(960.)));
     win.run_until_parked();
@@ -5233,6 +5265,7 @@ fn connected() -> crate::agent::AgentEvent {
             harness_started: true,
             harnesses: vec!["Codex".into()],
             harness_ids: vec!["work".into()],
+            pending_sign_in: Vec::new(),
             free_hosted_models: false,
             models_chosen: true,
             default_mode: None,
@@ -5327,6 +5360,7 @@ fn send_explains_its_action_as_the_draft_changes_under_the_pointer(cx: &mut gpui
         ("", "Tip: Write a message first", None),
         ("Hello", "Tip: Send message · Enter", Some("Enter")),
         ("/", "Tip: Choose an item or press Escape", None),
+        ("Mention /stop", "Tip: Send message · Enter", Some("Enter")),
         ("Hello", "Tip: Send message · Enter", Some("Enter")),
     ] {
         win.update(|_, cx| {

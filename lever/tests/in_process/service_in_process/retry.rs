@@ -1170,7 +1170,7 @@ fn usage_limit_reset_resends_the_same_message_once_after_restart_before_queued_w
     let mut rig = Rig::sending(
         &dir,
         json!({
-            "op":"send", "text":"Find the backup", "mode":"full-access",
+            "op":"send", "text":"> Find the backup\n\nPlease /review", "has_quotes":true, "mode":"full-access",
             "images":[{"mime_type":"image/png","data_base64":diagram_png(),"label":"diagram.png"}],
         }),
     );
@@ -1205,12 +1205,29 @@ fn usage_limit_reset_resends_the_same_message_once_after_restart_before_queued_w
         woke.broadcasts.iter().map(|b| &b.message).collect::<Vec<_>>()
     );
     drive_init_and_session(&mut rig.svc, &rig.handle, &mut rig.log, &thread, "again", "full-access");
-    assert_eq!(rig.prompts(), [(2, "Find the backup".to_owned())]);
+    assert_eq!(rig.prompts(), [(2, "> Find the backup\n\nPlease /review".to_owned())]);
+    let marked: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM turns t JOIN meta m ON m.key='turn_quotes:'||t.id
+             WHERE t.thread_id=?1 AND t.turn_number IN (1,2)",
+            [&thread],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(marked, 2);
     let turns = rig.turns();
     assert_eq!(turns[1]["images"], turns[0]["images"]);
     assert_eq!(turns[1]["origin"], turns[0]["origin"]);
     assert_eq!(latest_author(&db, &thread), (2, true));
     assert_eq!(rig.ask(PERSON, &waits)["waits"], json!([]));
+    let (auth, session) = mcp_credentials(&rig.handle, &thread);
+    let call = json!({"op":"mcp-call","auth":auth,"session":session,"meta_session":"again",
+        "tool":"list_threads","arguments":{"search":"backup"}});
+    let out = rig.svc.handle_request(15, false, true, &call, &mut rig.log);
+    let reply = out.reply.unwrap();
+    assert_eq!(reply["ok"], false);
+    assert!(reply["text"].as_str().unwrap().contains("person started"));
+    assert!(out.broadcasts.is_empty());
     let next = unix_now() + 7200;
     let refused = rig.fail(2, account_limit(Some(next)));
     assert_eq!(refused["failure"]["resets_at"], next);

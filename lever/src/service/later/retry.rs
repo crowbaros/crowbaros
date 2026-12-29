@@ -169,6 +169,10 @@ impl Service {
             .recorded()
             .sent_by(thread, turn.turn)
             .map_err(|error| error_outcome(ErrorCode::StorageError, &error))?;
+        request.has_quotes = self
+            .recorded()
+            .turn_has_quotes(thread, turn.turn)
+            .map_err(|error| error_outcome(ErrorCode::StorageError, &error))?;
         request.origin = turn.origin;
         request.retry = Some(saved.retry);
         Ok(request)

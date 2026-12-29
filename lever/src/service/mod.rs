@@ -1215,10 +1215,18 @@ impl Service {
     }
 
     fn slot_has_other_work(&self, key: &HarnessKey) -> bool {
+        self.slot_has_work_besides_attachment(key) || self.slot_attaching_to_send(key)
+    }
+
+    fn slot_attaching_to_send(&self, key: &HarnessKey) -> bool {
+        key.thread_id().is_some_and(|tid| self.captures.attaching_to_send(tid))
+    }
+
+    fn slot_has_work_besides_attachment(&self, key: &HarnessKey) -> bool {
         self.turns.has_active_work_for(key)
             || key.thread_id().is_some_and(|tid| {
                 self.terminal_reads.has_work_for_thread(tid)
-                    || self.captures.has_work_for_thread(tid)
+                    || self.captures.has_turn_work_for_thread(tid)
                     || self.waits.has_work_for_thread(tid)
                     || self.pending_actions.has_work_for_thread(tid)
                     || self.has_harness_image_work_for_thread(tid)
@@ -1235,22 +1243,34 @@ impl Service {
         if self.harnesses.is_free_models_stale(key) {
             return None;
         }
-        let reports = self.harnesses.harness(key)?.had_background_work()
-            || key.thread_id().is_some_and(|tid| self.turns.had_subagent(tid));
-        let idle = self.harnesses.idle_for(key).unwrap_or_default();
-        reports.then(|| self.wake_quiet.saturating_sub(idle))
+        let background = self.harnesses.harness(key)?.background_work_changed_at();
+        if background.is_none() && !key.thread_id().is_some_and(|tid| self.turns.had_subagent(tid)) {
+            return None;
+        }
+        let quiet = self.harnesses.quiet_for(key).unwrap_or_default();
+        let quiet = background.map_or(quiet, |at| quiet.min(at.elapsed()));
+        Some(self.wake_quiet.saturating_sub(quiet))
     }
 
     /// Starts the idle clock of each harness nothing needs, and stops it for
     /// each that something does.
     fn refresh_idle_timers(&mut self) {
         for key in self.harnesses.keys() {
-            let active = self.slot_has_active_work(&key)
-                || self
-                    .harnesses
-                    .harness(&key)
-                    .is_some_and(|h| h.has_background_archive() || h.has_background_work());
-            self.harnesses.note_active(&key, active);
+            self.refresh_idle_timer(&key);
+        }
+    }
+
+    fn refresh_idle_timer(&mut self, key: &HarnessKey) {
+        let active = self.harnesses.session_wait(key).is_some()
+            || self.slot_has_work_besides_attachment(key)
+            || self
+                .harnesses
+                .harness(key)
+                .is_some_and(|h| h.has_background_archive() || h.has_background_work());
+        if !active && self.slot_attaching_to_send(key) {
+            self.harnesses.hold_for_attachment(key);
+        } else {
+            self.harnesses.note_active(key, active);
         }
     }
 
@@ -1420,8 +1440,19 @@ impl Service {
         self.reply_later_all(cancelled_actions);
     }
 
-    fn retire_secret_files(&mut self, thread: &str) {
-        self.turns.retire_secret_files(thread);
+    fn prepare_private_message<'a>(
+        &self,
+        thread: &str,
+        mode: &str,
+        request: &'a decode::SendRequest,
+    ) -> Result<secrets::PrivateMessage<'a>, wire::RequestOutcome> {
+        self.turns
+            .secrets()
+            .prepare_message(thread, mode, &request.text, &request.secrets)
+    }
+
+    fn change_secret_target(&mut self, thread: &str) {
+        self.turns.change_secret_target(thread);
     }
 
     fn forget_stopped_secrets(&mut self) {
@@ -1529,7 +1560,8 @@ impl Service {
     /// and with the replies kept for other peers.
     fn settle(&mut self, mut effects: wire::Effects) -> wire::Effects {
         self.refresh_idle_timers();
-        effects.broadcasts.extend(self.activity_changed());
+        effects.broadcasts.extend(self.end_lost_reads());
+        effects.broadcasts.extend(self.waits_changed());
         effects.replies.extend(self.drain_peer_replies());
         effects
     }
@@ -2246,19 +2278,26 @@ impl Service {
 
     /// The change in what works and waits since Lever last told its peers,
     /// and each thread the Agent can no longer read.
-    fn activity_changed(&mut self) -> Vec<wire::Broadcast> {
-        let mut broadcasts = self.end_lost_reads();
-        let on_hold = self.recorded().held_until_a_decision();
-        broadcasts.extend(self.turns.activity_changed(on_hold));
-        broadcasts
+    fn activity_changed(&mut self, log: &mut Log) -> Vec<wire::Broadcast> {
+        let mut events = self.end_lost_reads();
+        events.extend(self.withdraw_ended_searches(log));
+        events.extend(self.waits_changed());
+        events
     }
 
     fn end_lost_reads(&mut self) -> Vec<wire::Broadcast> {
+        let mut events = self.recheck_search_recipients();
         let lost = self.recorded().lost_reads();
         self.record().remember_places();
-        lost.iter()
-            .flat_map(|(thread, target)| self.record().end_reads(thread, target))
-            .collect()
+        for (thread, target) in lost {
+            events.extend(self.record().end_reads(&thread, &target));
+        }
+        events
+    }
+
+    fn waits_changed(&mut self) -> Option<wire::Broadcast> {
+        let on_hold = self.recorded().held_until_a_decision();
+        self.turns.activity_changed(on_hold)
     }
 
     /// Whether a Share card waits on the person.

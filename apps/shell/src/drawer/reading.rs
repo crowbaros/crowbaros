@@ -83,6 +83,7 @@ pub(super) struct ScrollState {
     pub(super) guard_request_keys: bool,
     pub(super) stops: super::focus::StopFocus,
     pub(super) composer_tools: bool,
+    pub(super) private_entry: Option<super::private_input::PrivateEntry>,
     pub(super) decision: Option<super::focus::DecisionFocus>,
     pub(super) task_focus: Vec<super::focus::TaskFocus>,
     pub(super) task_decision: Option<FocusHandle>,

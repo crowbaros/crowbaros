@@ -30,6 +30,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     )
     .map_err(failed)?;
     create_if_empty(conn).map_err(failed)?;
+    super::connection::text::prepare(conn).map_err(failed)?;
 
     conn.execute_batch(&format!(
         "CREATE TEMP TRIGGER leave_auto AFTER UPDATE OF mode,planning_session,pre_move_mode ON main.threads
@@ -63,7 +64,13 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     .map_err(|e| format!("could not track interrupted reports: {e}"))?;
 
     conn.execute_batch(
-        "CREATE TEMP TRIGGER access_answered AFTER UPDATE OF state ON main.requests
+        "CREATE TEMP TRIGGER turn_quotes_removed AFTER DELETE ON main.turns BEGIN
+             DELETE FROM meta WHERE key='turn_quotes:'||OLD.id;
+         END;
+         CREATE TEMP TRIGGER queued_quotes_removed AFTER DELETE ON main.queued BEGIN
+             DELETE FROM meta WHERE key='queued_quotes:'||OLD.id;
+         END;
+         CREATE TEMP TRIGGER access_answered AFTER UPDATE OF state ON main.requests
          WHEN OLD.kind='choose-access' AND NEW.state<>'waiting' BEGIN
              DELETE FROM meta WHERE key='held_access:'||OLD.id;
          END;
@@ -156,6 +163,23 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          CREATE TEMP TABLE resting_task_copies (task TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP TABLE project_start_checks (task TEXT PRIMARY KEY, waiting_for TEXT) WITHOUT ROWID;
          CREATE TEMP TABLE answer_waits (task TEXT PRIMARY KEY, project_limit INTEGER NOT NULL) WITHOUT ROWID;
+         CREATE TEMP TABLE history_places (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, matched TEXT) WITHOUT ROWID;
+         CREATE TEMP TRIGGER history_place_changed AFTER UPDATE OF project_id, project_choices, cwd, harness_instance, archived ON main.threads
+         WHEN NEW.project_id IS NOT OLD.project_id OR NEW.cwd IS NOT OLD.cwd OR NEW.archived IS NOT OLD.archived
+           OR NEW.harness_instance IS NOT OLD.harness_instance
+           OR (OLD.project_id IS NOT NULL AND (NEW.project_choices IS NULL)<>(OLD.project_choices IS NULL))
+         BEGIN
+             INSERT INTO history_places VALUES (NEW.id,
+                 CASE WHEN OLD.project_id IS NULL AND NEW.project_state='matched'
+                       AND NEW.cwd IS OLD.cwd AND NEW.archived IS OLD.archived
+                       AND NEW.harness_instance IS OLD.harness_instance THEN 0 ELSE 1 END,
+                 CASE WHEN NEW.project_state='matched' THEN NEW.project_id END)
+             ON CONFLICT(id) DO UPDATE SET revision=revision+excluded.revision, matched=excluded.matched;
+         END;
+         CREATE TEMP TRIGGER forget_history_place AFTER DELETE ON main.threads
+         BEGIN
+             DELETE FROM history_places WHERE id=OLD.id;
+         END;
          CREATE TEMP TRIGGER forget_access_source AFTER UPDATE OF mode, harness_instance, mode_named, access_config ON main.threads
          WHEN NEW.mode IS NOT OLD.mode OR NEW.harness_instance IS NOT OLD.harness_instance OR NEW.mode_named OR NEW.access_config IS NULL OR NEW.mode IS NOT NEW.access_config
          BEGIN
@@ -772,6 +796,26 @@ CREATE TABLE thoughts (
     UNIQUE(thread_id, turn_number, harness_thought_id)
 );
 CREATE INDEX thoughts_by_turn ON thoughts(thread_id, turn_number);
+CREATE TABLE text_parts (
+    turn_id INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+    thought TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    PRIMARY KEY(turn_id,thought,bytes)
+) WITHOUT ROWID;
+CREATE VIEW saved_text AS
+    SELECT turn_id,thought,group_concat(text,'' ORDER BY bytes) AS body
+    FROM text_parts GROUP BY turn_id,thought;
+CREATE TRIGGER finish_text AFTER UPDATE OF state ON turns
+WHEN OLD.state='working' AND NEW.state<>'working'
+ AND EXISTS(SELECT 1 FROM text_parts WHERE turn_id=NEW.id)
+BEGIN
+    UPDATE turns SET answer=answer||s.body FROM saved_text s
+        WHERE turns.id=NEW.id AND s.turn_id=NEW.id AND s.thought='';
+    UPDATE thoughts SET text=text||s.body FROM saved_text s
+        WHERE s.turn_id=NEW.id AND s.thought=thoughts.id;
+    DELETE FROM text_parts WHERE turn_id=NEW.id;
+END;
 CREATE TABLE compactions (
     id TEXT PRIMARY KEY,
     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,

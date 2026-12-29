@@ -3,13 +3,51 @@ use super::super::types::{
     Act, ActState, AgentEvent, DISCONNECTED, ErrorCode, ImageLaunch, LastPick, Mark, QueuedState, RequestState,
     SubagentMessage, SubagentState, SubagentVideo, Thought, Turn, TurnState, VideoCard, calm_turn_error, unix_now,
 };
-use super::{AgentState, FolderChoice};
+use super::{AgentState, FolderChoice, ThreadCommands};
 use crowbar_protocol::lever::{CompactionState, InstanceState, ThreadSummary, TurnOrigin};
 use std::sync::Arc;
 
 const MAX_LIVE_ACT_OUTPUT_BYTES: usize = 64 * 1024;
 
 impl AgentState {
+    fn apply_commands(
+        &mut self,
+        thread: Option<String>,
+        instance: Option<String>,
+        commands: Vec<crowbar_protocol::lever::CommandInfo>,
+        fallback: bool,
+    ) -> bool {
+        use crowbar_protocol::lever::CommandKind;
+
+        if matches!((instance.as_deref(), self.active_instance()), (Some(a), Some(b)) if a != b) {
+            return false;
+        }
+        if let Some(thread) = thread {
+            if self.thread() != Some(&thread)
+                || fallback && self.thread_commands.as_ref().is_some_and(|known| !known.fallback)
+            {
+                return false;
+            }
+            let report = ThreadCommands { commands, fallback };
+            let changed = self.thread_commands.as_ref() != Some(&report);
+            self.thread_commands = Some(report);
+            return changed;
+        }
+        let mut changed = self.commands != commands;
+        if let Some(current) = self.thread_commands.as_mut().filter(|known| known.fallback) {
+            let mut refreshed = commands.clone();
+            if let Some(compact) = current.commands.iter().find(|cmd| cmd.kind == CommandKind::Compact)
+                && !refreshed.iter().any(|cmd| cmd.kind == CommandKind::Compact)
+            {
+                refreshed.insert(0, compact.clone());
+            }
+            changed |= current.commands != refreshed;
+            current.commands = refreshed;
+        }
+        self.commands = commands;
+        changed
+    }
+
     /// The generated images and embedded videos of every reply, by ID, with
     /// how the last opening of each went.
     fn launches_mut(&mut self) -> impl Iterator<Item = (&str, &mut ImageLaunch)> {
@@ -442,6 +480,8 @@ impl AgentState {
                     || self.lever_version.is_some()
                     || self.harness_started
                     || !self.harnesses.is_empty()
+                    || !self.commands.is_empty()
+                    || self.thread_commands.is_some()
                     || self.no_harness
                     || self.missing_model.is_some()
                     || self.modes_loading
@@ -472,6 +512,8 @@ impl AgentState {
                 self.offer_unsupported = false;
                 self.sign_in_launched = false;
                 self.efforts.clear();
+                self.commands.clear();
+                self.thread_commands = None;
                 self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
                 self.thread_instance.suggestion = None;
                 self.connected = false;
@@ -1490,41 +1532,17 @@ impl AgentState {
                 self.efforts.insert(key, efforts);
                 is_active && changed
             }
+            AgentEvent::CommandFallback {
+                thread,
+                instance,
+                commands,
+            } => self.apply_commands(Some(thread), instance, commands, true),
             AgentEvent::Commands {
                 thread,
                 instance,
                 commands,
                 known,
-            } => {
-                if !known {
-                    return false;
-                }
-                match thread {
-                    Some(thread) if self.thread.as_deref() == Some(thread.as_str()) => {
-                        if let Some(ref cmd_inst) = instance
-                            && let Some(active) = self.active_instance()
-                            && cmd_inst != active
-                        {
-                            return false;
-                        }
-                        let changed = self.thread_commands.as_ref() != Some(&commands);
-                        self.thread_commands = Some(commands);
-                        changed
-                    }
-                    Some(_) => false,
-                    None => {
-                        if let Some(ref cmd_inst) = instance
-                            && let Some(active) = self.active_instance()
-                            && cmd_inst != active
-                        {
-                            return false;
-                        }
-                        let changed = self.commands != commands;
-                        self.commands = commands;
-                        changed
-                    }
-                }
-            }
+            } => known && self.apply_commands(thread, instance, commands, false),
             AgentEvent::DelegateTargets {
                 key,
                 parent_mode,
@@ -1726,6 +1744,13 @@ impl AgentState {
                     .filter(|i| i.config.enabled)
                     .map(|i| i.config.name.clone())
                     .collect();
+                let pending_sign_in: Vec<_> = snapshot
+                    .instances
+                    .iter()
+                    .filter(|i| i.config.enabled && i.state == InstanceState::CheckingSignIn)
+                    .map(|i| i.config.id.clone())
+                    .collect();
+                let keep_choice = self.models_chosen && pending_sign_in.iter().any(|id| self.instances.checking(id));
                 let no_harness = enabled_names.is_empty();
                 let mut changed = !self.instances.known()
                     || self.harnesses != enabled_names
@@ -1777,6 +1802,7 @@ impl AgentState {
                 }
                 self.harnesses = enabled_names;
                 self.enabled_instance_ids.clone_from(&enabled_ids);
+                changed |= self.instances.update_sign_in(pending_sign_in);
                 self.instances.update(snapshot.instances.clone());
                 if !self.destination_chosen()
                     && let Some(ref pending) = self.pending_instance
@@ -1790,7 +1816,7 @@ impl AgentState {
                 }
                 self.instance_offers.retain(|id, _| enabled_ids.iter().any(|e| e == id));
                 self.no_harness = no_harness;
-                let next_models_chosen = self.compute_models_chosen_from_instances();
+                let next_models_chosen = keep_choice || self.compute_models_chosen_from_instances();
                 if self.models_chosen != next_models_chosen {
                     self.models_chosen = next_models_chosen;
                     changed = true;

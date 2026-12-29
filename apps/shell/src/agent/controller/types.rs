@@ -5,7 +5,7 @@ mod navigation;
 mod notes;
 
 pub(crate) use drafts::{
-    DraftArchive, DraftPlace, DraftWorkspace, LinkedDraft, LinkedSubmission, RecheckDraft, Submission,
+    DraftArchive, DraftPlace, DraftWorkspace, LinkedDraft, LinkedSubmission, RecheckDraft, SecretLabel, Submission,
 };
 pub(crate) use goals::{GoalAction, GoalPasteErrors, GoalPlace, GoalTarget, GoalWords, StagedGoal};
 pub(super) use navigation::ProjectOrder;
@@ -39,6 +39,7 @@ pub(super) struct DiscardedDraft {
     pub(super) quotes: Vec<StagedQuote>,
     pub(super) images: Vec<StagedImage>,
     pub(super) documents: Vec<StagedDocument>,
+    pub(super) secrets: Vec<SecretLabel>,
     pub(super) delegate: Option<crowbar_protocol::lever::TurnDelegate>,
     pub(super) workspace: Option<DraftWorkspace>,
 }
@@ -870,9 +871,18 @@ pub(crate) struct StagedDocument {
     pub(crate) size: Option<u64>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StagedSecret {
+    pub(crate) id: u64,
+    pub(crate) name: String,
+    pub(crate) missing: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DraftIntake {
     PasteText,
+    PrivatePaste,
+    SecretForm,
     PasteFiles,
     Attach,
     Reference,
@@ -1249,6 +1259,10 @@ pub(crate) enum AgentIntent {
     TakeKeyboard,
     BrowseCommands,
     DraftChanged(String),
+    DraftAt {
+        text: String,
+        caret: Option<usize>,
+    },
     AcceptSuggestion(String),
     Linked(LinkedAction),
     ProjectNameChanged(String),
@@ -1426,6 +1440,8 @@ pub(crate) enum AgentIntent {
     },
     /// Remove a single staged draft image chip from the current thread.
     RemoveStagedImage(u64),
+    StageSecrets(BTreeMap<String, crowbar_protocol::lever::SecretValue>),
+    RemoveStagedSecret(u64),
     /// Remove a single staged draft document chip from the current thread.
     RemoveStagedDocument(u64),
     /// Remove the staged delegate target chip from the current thread.
@@ -1527,11 +1543,13 @@ pub(crate) enum AgentEffect {
     SetProjectPlaceText(String),
     SyncComposerMenu {
         list_open: bool,
+        list_arrows: bool,
         rail_open: bool,
     },
     Focus(FocusTarget),
     /// Opens the file picker in path-reference mode (`@"/path/to/file"`).
     OpenFileReferencePicker,
+    OpenSecretForm,
     /// The project form came up: it starts from its first step.
     ProjectFormOpened,
     ScrollToBottom,
