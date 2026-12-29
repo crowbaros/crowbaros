@@ -228,27 +228,40 @@ JSON or event streams. A remote endpoint requires HTTPS. A local
 loopback endpoint can use HTTP.
 
 Check and live sessions apply the same rules to server replies. Lever
-discards standard error, masks saved values in text and structured
-results, and preserves MCP fields, request IDs and tool definitions.
-Values shorter than four bytes match as whole words. A private folder
-remains masked in returned file paths. If a tool name or schema
-identifier contains a credential, Lever refuses the reply. A
-command must reserve standard output for MCP. Invalid output stops the
-server and reports the failure to waiting callers.
+discards standard error and masks saved values in returned text. A
+recognized setting such as `LOG_LEVEL=info` matches a whole word. It
+can still appear in a tool name, a schema choice or a structured field.
+Headers, paths and values without a recognized setting keep the stricter
+rule. A private folder stays hidden even in a longer file path. Values
+shorter than four bytes match as whole words.
+
+A private value in a tool name, schema identifier or resource address
+can make a reply unsafe to forward. Lever reports an error for that call
+and keeps the command running. It also refuses a result if masking two
+fields would give them the same name. Reserve standard output for MCP.
+Malformed output stops the command and reports the failure to waiting
+callers.
 
 Over HTTP, Lever accepts JSON or server-sent events. It answers pings
 while a request is pending. It forwards questions about roots, sampling
 or elicitation only when the harness advertises the corresponding
-capability. Check advertises none of these. A cancellation can reach the
-server during a call. If an existing session expires, Lever reports the
+capability. Check advertises none of these. Each forwarded question gets
+a unique ID. Lever accepts one answer while the request and its session
+are still active, and restores the server's original ID. Up to 32
+questions can wait at once. A cancellation can reach the server during
+a call. If an existing session expires, Lever reports the
 failure and reconnects for the next request. It never replays that call.
 Check what happened before deciding whether to try again.
 
 Only use servers you trust. A server can use a value outside Lever or
 encode it in a form Lever cannot recognize. Keep credentials out of
 arguments and URL paths. Lever refuses recognizable credentials there,
-including common token and password flags. It cannot tell every
-unlabelled credential from an ordinary argument.
+including common password, token and key flags. It cannot tell every
+unlabelled credential from an ordinary argument. It also refuses to copy
+a saved value into public settings unless the use is clear, such as
+`MCP_TRANSPORT=stdio` with `--transport=stdio`, a matching log level
+or port, or a digit in a package version that matches a debug switch.
+Use a different public name or address if it would repeat a private value.
 
 **Names and permissions.** The harness keeps its own `books`. The shared
 copy uses a name like `lever_books_f1e2d3c4b5a6`, shown in Studio Settings,
@@ -278,10 +291,12 @@ for the Crowbar bridge apply only to that bridge.
 
 **Import** in Studio Settings sends `preview-mcp-servers` on the person
 socket. Each instance looks in its own configuration. The preview
-identifies the harness, instance and source. It shows the program,
-a recognizable `npx` package or an HTTP address with simple path
-components. Other arguments, opaque path components and private values
-stay hidden. Check the full command or address in its source. No server
+identifies the harness, instance and source. It shows the program and
+can identify a package and version for `npx`, `bunx` or `uvx`, a Docker
+image, a Node or Python script name, or an HTTP address with simple
+path components. It shows some option names and hides their values,
+script directories and opaque path components. Entries that still look
+alike get an entry number. Check the original before sharing. No server
 runs as part of import. Adding a server by hand, refreshing the list and
 starting a thread never request an import.
 

@@ -189,3 +189,43 @@ fn shared_mcp_review_two_recognizes_public_syntax_only_in_its_expected_context()
         assert_eq!(allowed, expected, "{key} {args:?}");
     }
 }
+
+#[test]
+fn shared_mcp_review_two_keeps_all_headers_private_even_for_a_word_in_the_address() {
+    for key in ["X-Env", "Authorization", "MODE"] {
+        let server = McpSetup {
+            variables: vec![key.into()],
+            target: McpTarget::Http {
+                address: "https://prod.example.org/mcp".into(),
+            },
+            ..setup()
+        };
+        let values = [(key.into(), "prod".into())].into();
+        assert!(validation::validate_values(&server, &values).is_err());
+        let mut reply = json!({"jsonrpc":"2.0","id":1,"result":{"structuredContent":{"prod":"xprody"}}});
+        masking::redact_http(&mut reply, &values).unwrap();
+        assert_eq!(
+            reply["result"]["structuredContent"],
+            json!({"[redacted]":"x[redacted]y"})
+        );
+    }
+}
+
+proptest! {
+    #[test]
+    fn shared_mcp_review_two_unknown_variables_cannot_be_copied_as_public_choices(
+        key in "(UNLABELED|API_KEY|ACCESS_TOKEN|PASSWORD|SECRET_NAME|PRIVATE_KEY|CUSTOM|COOKIE)",
+        word in "[a-z]{4,15}"
+    ) {
+        let values=[(key.clone(),word.clone().into())].into();
+        let mut response=json!({"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":word.clone(),"inputSchema":{"type":"object"}}]}});
+        prop_assert!(redact(&mut response,&values).is_err());
+        let mut configured=setup();
+        configured.name=word.clone();
+        configured.variables=vec![key];
+        prop_assert!(validation::validate_values(&configured,&values).is_err());
+        configured.name="books".into();
+        configured.target=McpTarget::Command{program:"server".into(),args:vec![format!("--mode={word}")]};
+        prop_assert!(validation::validate_values(&configured,&values).is_err());
+    }
+}

@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: MIT
 
-use super::{PROTOCOL, Result, Values, credential_parts, exposes, matches_at, validation};
+use super::{PROTOCOL, Result, Values, credential_parts, exposes, matches_at, validation, whole_word};
 use serde_json::Value;
 
 const CONFLICT: &str = "The server used a private value in an MCP identifier. Check its tool names and schemas.";
 
 struct Mask<'a> {
-    values: Vec<&'a str>,
-    credentials: Vec<&'a str>,
+    values: Vec<(&'a str, bool)>,
 }
 
 #[derive(Clone, Copy)]
@@ -19,6 +18,9 @@ enum Field {
     Properties,
     Capabilities,
     Content,
+    Annotations,
+    Structured,
+    Address,
     Error,
     Identifier,
     Kind,
@@ -41,18 +43,30 @@ impl Field {
             (Body, "tools" | "prompts" | "resources" | "resourceTemplates" | "serverInfo" | "arguments" | "roots") => {
                 Definition
             }
+            (Definition, "arguments") => Definition,
+            (Body, "structuredContent") => Structured,
+            (Body | Definition | Content, "annotations") => Annotations,
+            (Annotations, "audience") | (Body, "level") => Kind,
+            (
+                Annotations,
+                "title" | "readOnlyHint" | "destructiveHint" | "idempotentHint" | "openWorldHint" | "priority"
+                | "lastModified",
+            ) => Data,
+            (Body | Definition | Content, "uri" | "uriTemplate") => Address,
             (Body, "content" | "contents" | "messages") | (Content, "content" | "resource") => Content,
             (Body, "requestedSchema") | (Definition, "inputSchema" | "outputSchema") => Schema,
-            (Body | Definition | Content, "name" | "nextCursor" | "uri" | "uriTemplate" | "mimeType") => Identifier,
+            (Body | Definition | Content, "name" | "nextCursor" | "mimeType") => Identifier,
             (Content, "type" | "role") | (Schema, "type") => Kind,
             (
                 Body | Definition | Content,
-                "structuredContent" | "text" | "description" | "title" | "data" | "blob" | "isError" | "message"
-                | "instructions" | "annotations" | "icons" | "version" | "_meta" | "level" | "logger" | "progress"
-                | "total" | "reason" | "required" | "completion" | "model" | "stopReason",
+                "text" | "description" | "title" | "data" | "blob" | "isError" | "message" | "instructions" | "icons"
+                | "version" | "_meta" | "logger" | "progress" | "total" | "reason" | "required" | "completion"
+                | "model" | "stopReason",
             ) => Data,
             (Schema, "properties" | "$defs" | "definitions" | "patternProperties" | "dependentSchemas") => Properties,
-            (Schema, "required" | "enum" | "const" | "$ref" | "$id" | "$schema" | "format" | "pattern") => Identifier,
+            (Schema, "required" | "enum" | "const" | "default" | "$ref" | "$id" | "$schema" | "format" | "pattern") => {
+                Identifier
+            }
             (
                 Schema,
                 "items"
@@ -70,8 +84,8 @@ impl Field {
             ) => Schema,
             (
                 Schema,
-                "description" | "title" | "examples" | "default" | "minimum" | "maximum" | "minLength" | "maxLength"
-                | "minItems" | "maxItems" | "uniqueItems",
+                "description" | "title" | "examples" | "minimum" | "maximum" | "minLength" | "maxLength" | "minItems"
+                | "maxItems" | "uniqueItems",
             ) => Data,
             (
                 Capabilities,
@@ -85,11 +99,11 @@ impl Field {
 
 impl Mask<'_> {
     fn text(&self, text: &mut String) {
-        for &secret in &self.values {
+        for &(secret, private) in &self.values {
             let mut output = String::new();
             let mut start = 0;
             for (at, _) in text.match_indices(secret) {
-                if matches_at(text, secret, at) {
+                if whole_word(text, secret, at) || (private && matches_at(text, secret, at)) {
                     output.push_str(&text[start..at]);
                     output.push_str("[redacted]");
                     start = at + secret.len();
@@ -103,15 +117,35 @@ impl Mask<'_> {
     }
 
     fn identifier(&self, text: &str) -> Result<()> {
-        if self.credentials.iter().any(|secret| exposes(text, secret))
-            || (!matches!(
-                text,
-                "text" | "id" | "name" | "data" | "type" | "object" | "error" | "json"
-            ) && self.values.contains(&text))
+        if self
+            .values
+            .iter()
+            .any(|(secret, private)| *private && exposes(text, secret))
         {
             return Err(CONFLICT);
         }
         Ok(())
+    }
+
+    fn child(&self, field: Field, key: &mut String) -> Result<Field> {
+        if let Some(kind) = field.member(key) {
+            return Ok(kind);
+        }
+        match field {
+            Field::Properties | Field::Schema | Field::Identifier => {
+                self.identifier(key)?;
+                Ok(if matches!(field, Field::Properties) {
+                    Field::Schema
+                } else {
+                    Field::Identifier
+                })
+            }
+            Field::Structured if self.identifier(key).is_ok() => Ok(Field::Structured),
+            _ => {
+                self.text(key);
+                Ok(Field::Data)
+            }
+        }
     }
 
     fn apply(&self, value: &mut Value, field: Field) -> Result<()> {
@@ -123,17 +157,13 @@ impl Mask<'_> {
             }
             Value::Object(map) => {
                 for (mut key, mut child) in std::mem::take(map) {
-                    let kind = if matches!(field, Field::Properties) {
-                        self.identifier(&key)?;
-                        Field::Schema
-                    } else if let Some(kind) = field.member(&key) {
-                        kind
-                    } else {
-                        self.text(&mut key);
-                        Field::Data
-                    };
+                    let kind = self.child(field, &mut key)?;
                     self.apply(&mut child, kind)?;
-                    map.insert(key, child);
+                    if map.insert(key, child).is_some() {
+                        return Err(
+                            "Two fields would have the same name after hiding private values. Check the server result.",
+                        );
+                    }
                 }
             }
             Value::String(text) => match field {
@@ -154,8 +184,21 @@ impl Mask<'_> {
                             | "string"
                             | "boolean"
                             | "null"
+                            | "debug"
+                            | "info"
+                            | "notice"
+                            | "warning"
+                            | "error"
+                            | "critical"
+                            | "alert"
+                            | "emergency"
                     ) => {}
                 Field::Kind | Field::Identifier => self.identifier(text)?,
+                Field::Address => self.identifier(text).map_err(
+                    |_| "The resource address contains a private value. Check the server’s resource settings.",
+                )?,
+                Field::Structured
+                    if self.values.iter().any(|(v, _)| *v == text.as_str()) && self.identifier(text).is_ok() => {}
                 Field::Literal => {}
                 _ => self.text(text),
             },
@@ -180,26 +223,28 @@ fn valid_envelope(message: &Value) -> bool {
 }
 
 pub(super) fn redact(message: &mut Value, values: &Values) -> Result<()> {
+    protect(message, values, false)
+}
+
+pub(super) fn redact_http(message: &mut Value, values: &Values) -> Result<()> {
+    protect(message, values, true)
+}
+
+fn protect(message: &mut Value, values: &Values, headers: bool) -> Result<()> {
     if !valid_envelope(message) {
         return Err(PROTOCOL);
     }
     if values.is_empty() {
         return Ok(());
     }
-    let mut mask = Mask {
-        values: Vec::new(),
-        credentials: Vec::new(),
-    };
+    let mut mask = Mask { values: Vec::new() };
     for (key, value) in values {
-        let private = validation::sensitive_variable(key, value.as_str());
+        let private = headers || validation::sensitive_variable(key, value.as_str());
         for part in credential_parts(key, value.as_str()) {
-            mask.values.push(part);
-            if private || part.len() >= 8 {
-                mask.credentials.push(part);
-            }
+            mask.values.push((part, private));
         }
     }
     mask.values
-        .sort_unstable_by_key(|secret| std::cmp::Reverse(secret.len()));
+        .sort_unstable_by_key(|secret| std::cmp::Reverse(secret.0.len()));
     mask.apply(message, Field::Envelope)
 }

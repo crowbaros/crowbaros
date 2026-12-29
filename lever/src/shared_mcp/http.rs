@@ -2,7 +2,7 @@
 
 mod live;
 
-use super::{FAILED, MAX_MESSAGE, PROTOCOL, Result, TIMEOUT, Values, redact, server_answer};
+use super::{FAILED, MAX_MESSAGE, PROTOCOL, Result, TIMEOUT, Values, masking::redact_http, server_answer};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read};
 use std::sync::Arc;
@@ -163,7 +163,7 @@ impl Client {
             });
         let mut value = if stream {
             response_event(response.body_mut().as_reader(), id, |mut message| {
-                redact(&mut message, &self.endpoint.values)?;
+                redact_http(&mut message, &self.endpoint.values)?;
                 if message.get("id").is_some() && !self.supports(&message) {
                     self.post(&server_answer(&message), deadline)?;
                     return Ok(());
@@ -182,7 +182,7 @@ impl Client {
         if value.get("id") != Some(id) || value.get("method").is_some() {
             return Err(PROTOCOL);
         }
-        redact(&mut value, &self.endpoint.values)?;
+        redact_http(&mut value, &self.endpoint.values)?;
         if hello && value["result"].is_object() {
             self.version = value["result"]["protocolVersion"].as_str().map(str::to_owned);
             self.capabilities = request["params"]["capabilities"].clone();

@@ -59,6 +59,20 @@ struct Requests {
 
 type Waiting = Arc<Mutex<Requests>>;
 
+fn checked_reply(mut message: Value, values: &Values) -> Result<Option<Value>> {
+    let method = message.get("method").is_some();
+    let id = message.get("id").cloned();
+    match redact(&mut message, values) {
+        Ok(()) => Ok(Some(message)),
+        Err(PROTOCOL) => Err(PROTOCOL),
+        Err(reason) => match (method, id) {
+            (false, Some(id)) => Ok(Some(error(&id, -32000, reason))),
+            (true, None) => Ok(None),
+            _ => Err(reason),
+        },
+    }
+}
+
 fn forward(mut input: ChildStdin, waiting: Waiting) -> Result<()> {
     let mut stdin = std::io::stdin().lock();
     while let Some(message) = read_message(&mut stdin)? {
@@ -96,15 +110,16 @@ pub(super) fn serve(program: &str, args: &[String], values: &Values) -> Result<(
         .map_err(|_| FAILED)?;
     let mut stdout = std::io::stdout().lock();
     let issue = loop {
-        let mut reply = match read_message(&mut output) {
-            Ok(Some(message)) => message,
+        let reply = match read_message(&mut output) {
+            Ok(Some(message)) => match checked_reply(message, values) {
+                Ok(Some(reply)) => reply,
+                Ok(None) => continue,
+                Err(reason) => break reason,
+            },
             Ok(None) if waiting.lock().map_err(|_| FAILED)?.pending.is_empty() => return Ok(()),
             Ok(None) => break FAILED,
             Err(reason) => break reason,
         };
-        if let Err(reason) = redact(&mut reply, values) {
-            break reason;
-        }
         if reply.get("method").is_none() {
             let mut ids = waiting.lock().map_err(|_| FAILED)?;
             if ids.cancelled.remove(&reply["id"]) {
@@ -188,4 +203,34 @@ pub(super) fn check(program: &str, args: &[String], values: &Values, deadline: I
             None => Ok(Value::Null),
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn shared_mcp_private_resource_addresses_fail_only_the_affected_call() {
+        let values = [("ROOT".into(), "/srv/library".into())].into();
+        for result in [
+            json!({"content":[{"type":"resource_link","name":"books","uri":"file:///srv/library/books"}]}),
+            json!({"resources":[{"name":"books","uri":"file:///srv/library/books"}]}),
+        ] {
+            let response = checked_reply(json!({"jsonrpc":"2.0","id":3,"result":result}), &values)
+                .unwrap()
+                .unwrap();
+            assert_eq!(response["id"], 3);
+            assert!(
+                response["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("resource address")
+            );
+            assert!(!response.to_string().contains("/srv/library"));
+        }
+        let next = json!({"jsonrpc":"2.0","id":4,"result":{"tools":[]}});
+        assert_eq!(checked_reply(next.clone(), &values), Ok(Some(next)));
+        assert_eq!(checked_reply(json!({"id":5}), &values), Err(PROTOCOL));
+    }
 }

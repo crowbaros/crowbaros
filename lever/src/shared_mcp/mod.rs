@@ -186,10 +186,12 @@ fn credential_parts<'a>(name: &str, full: &'a str) -> impl Iterator<Item = &'a s
 }
 
 fn matches_at(text: &str, secret: &str, at: usize) -> bool {
+    secret.len() >= 4 || whole_word(text, secret, at)
+}
+
+fn whole_word(text: &str, secret: &str, at: usize) -> bool {
     let bound = |c: char| !c.is_alphanumeric();
-    secret.len() >= 4
-        || (text[..at].chars().next_back().is_none_or(bound)
-            && text[at + secret.len()..].chars().next().is_none_or(bound))
+    text[..at].chars().next_back().is_none_or(bound) && text[at + secret.len()..].chars().next().is_none_or(bound)
 }
 
 fn exposes(text: &str, secret: &str) -> bool {
