@@ -634,7 +634,7 @@ impl HarnessInstanceConfig {
         if !secrets.is_empty()
             && let Some((key, default)) = profile
             && let Some((_, path)) = env.iter_mut().find(|(name, _)| name == key)
-            && !path.trim().is_empty()
+            && (self.kind == HarnessKind::Codex || !path.trim().is_empty())
         {
             *path = self
                 .profile_dir(Path::new(home.as_deref().unwrap_or_default()), key, default, secrets)

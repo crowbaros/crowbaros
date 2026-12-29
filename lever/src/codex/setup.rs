@@ -255,6 +255,10 @@ impl Probe {
         Ok(probe)
     }
 
+    pub(super) fn reset_timeout(&mut self, timeout: Duration) {
+        self.deadline = Instant::now() + timeout;
+    }
+
     pub(super) fn account(&mut self) -> io::Result<AccountResponse> {
         let result = self.request("account/read", json!({"refreshToken":false}))?;
         Ok(serde_json::from_value(result)?)

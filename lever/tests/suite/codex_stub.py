@@ -496,6 +496,9 @@ for line in sys.stdin:
         (home / "configured").write_text(json.dumps(settings))
         result = {"status": "ok", "version": hashlib.sha256((home / "configured").read_bytes()).hexdigest()}
     elif method == "config/read":
+        if (home / "batch").exists() and (home / "fail-after-save").exists():
+            send(id=i, error={"code": -32603, "message": "could not refresh"})
+            continue
         if params["cwd"] == "/tmp" and (home / "late-edit").exists():
             (home / "late-edit").replace(home / "config.toml")
         full = (home / "full").exists() or params["cwd"] == "/var"
@@ -559,6 +562,9 @@ for line in sys.stdin:
             project = json.loads((home / "access-project").read_text())
             result["config"].update(project)
             result["origins"].update({key: {"name": {"type": "project"}} for key in project})
+        if params.get("includeLayers") and os.environ.get("FIXTURE_PROFILE"):
+            result["config"]["approval_policy"] = "on-request"
+            result["origins"]["approval_policy"] = {"name": {"type": "user", "profile": "work"}}
         if (home / "configured-tier").exists():
             result["config"]["service_tier"] = (home / "configured-tier").read_text()
         if is_limited:

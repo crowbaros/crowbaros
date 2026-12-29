@@ -108,11 +108,11 @@ pub(crate) fn instance_access(
     config: &HarnessConfig,
     cwd: &str,
     change: Option<crowbar_protocol::lever::AccessChange>,
-    folders: Vec<(String, String)>,
+    targets: Vec<crate::harness::AccessTarget>,
     current: impl Fn() -> bool,
 ) -> crate::harness::InstanceAccessResult {
     match config.kind {
-        HarnessKind::Codex => codex::instance_access(config, cwd, change, folders, current),
+        HarnessKind::Codex => codex::instance_access(config, cwd, change, targets, current),
         _ => Err("This harness doesn’t offer access settings."),
     }
 }

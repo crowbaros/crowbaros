@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const UNREADABLE: &str = "Codex couldn’t read config.toml. Check the file in Codex, then try again.";
 const READ_ONLY: &str = "Codex’s config.toml is read-only. Restore write permission and try again.";
@@ -53,16 +53,10 @@ struct Current {
 
 fn source(result: &Value, requirements: &Value, path: &Path) -> Option<AccessSource> {
     let limits = &requirements["requirements"];
-    if [
-        "allowedSandboxModes",
-        "allowedApprovalPolicies",
-        "allowedApprovalsReviewers",
-        "allowedPermissionProfiles",
-        "defaultPermissions",
-        "autoReview",
-    ]
-    .iter()
-    .any(|key| !limits[key].is_null())
+    if !limits.is_null()
+        && limits
+            .as_object()
+            .is_none_or(|values| values.values().any(|v| !v.is_null()))
     {
         return Some(AccessSource::Managed);
     }
@@ -99,9 +93,7 @@ fn read(probe: &mut Probe, path: &Path, store: &str, cwd: &str) -> Result<Curren
     let access = Access::read(&result).map_err(|_| "Codex uses custom permissions. Check access in Codex.")?;
     let mut access = access.for_cwd(cwd);
     let mode = access.configured_id();
-    let mode = if source == Some(AccessSource::Managed)
-        && (access.limit(&requirements).is_err() || !access.modes().contains(&mode))
-    {
+    let mode = if access.limit(&requirements).is_err() || !access.modes().contains(&mode) {
         crowbar_protocol::lever::CHOOSE_ACCESS.into()
     } else {
         mode
@@ -197,14 +189,14 @@ fn projected_access(mut config: Value, cwd: &str, edits: &[Value], path: &Path) 
         *setting = edit["value"].clone();
     }
     let after = Access::read(&config).ok()?.for_cwd(cwd).configured_id();
-    (before != after).then_some((before, after))
+    Some((before, after))
 }
 
 pub(crate) fn instance_access(
     config: &HarnessConfig,
     cwd: &str,
     change: Option<AccessChange>,
-    folders: Vec<(String, String)>,
+    targets: Vec<crate::harness::AccessTarget>,
     current: impl Fn() -> bool,
 ) -> crate::harness::InstanceAccessResult {
     let home = configured_home(config);
@@ -217,11 +209,11 @@ pub(crate) fn instance_access(
     let mut probe = Probe::start(config, Duration::from_secs(10)).map_err(|_| UNREADABLE)?;
     let mut before = read(&mut probe, &path, &store, cwd)?;
     let Some(change) = change else {
-        return Ok((before.settings, None));
+        return Ok((Ok(before.settings), None));
     };
     if before.settings.version.as_ref() != Some(&change.version) {
         before.settings.conflict = true;
-        return Ok((before.settings, None));
+        return Ok((Ok(before.settings), None));
     }
     let mode = change.choice.mode();
     let mut edits = vec![
@@ -236,15 +228,38 @@ pub(crate) fn instance_access(
             );
         }
     }
+    const FOLDERS: &str =
+        "Lever couldn’t check access in an existing thread’s folder. Restore access to the folder and try again.";
     let mut baselines = crate::harness::AccessBaselines::new();
-    for (folder, source) in folders {
-        if Path::new(&source).is_dir()
-            && let Ok(config) = probe.request("config/read", json!({"cwd":source,"includeLayers":true}))
-            && let Some(change) = projected_access(config, &source, &edits, &path)
-        {
-            baselines.insert(folder, change);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    probe.reset_timeout(deadline.saturating_duration_since(Instant::now()));
+    for target in targets {
+        if configured_home(&target.config).canonicalize().ok().as_ref() != Some(&resolved) {
+            return Err(CHANGED);
+        }
+        let mut other;
+        let reader = if target.config.id == config.id {
+            &mut probe
+        } else {
+            other = Probe::start(&target.config, deadline.saturating_duration_since(Instant::now()))
+                .map_err(|_| FOLDERS)?;
+            &mut other
+        };
+        for (folder, source) in target.folders {
+            if !Path::new(&folder).is_dir() || !Path::new(&source).is_dir() {
+                return Err(FOLDERS);
+            }
+            let layer = reader
+                .request("config/read", json!({"cwd":source,"includeLayers":true}))
+                .map_err(|_| FOLDERS)?;
+            let change = projected_access(layer, &source, &edits, &path).ok_or(FOLDERS)?;
+            baselines
+                .entry(target.config.id.clone())
+                .or_default()
+                .insert(folder, change);
         }
     }
+    probe.reset_timeout(Duration::from_secs(3));
     let params = json!({"filePath":path, "expectedVersion":before.version, "edits":edits});
     if !current() || home.canonicalize().ok().as_ref() != Some(&resolved) {
         return Err(CHANGED);
@@ -252,20 +267,30 @@ pub(crate) fn instance_access(
     if file_version(&path)? != before.file {
         let mut latest = read(&mut probe, &path, &store, cwd)?;
         latest.settings.conflict = true;
-        return Ok((latest.settings, None));
+        return Ok((Ok(latest.settings), None));
     }
     writable(&path)?;
     let written = probe.request("config/batchWrite", params);
-    let mut after = read(&mut probe, &path, &store, cwd)?;
-    if written
-        .as_ref()
-        .is_ok_and(|r| r["status"] == "ok" && r["version"] == after.version && after.settings.mode == mode.id())
-    {
-        return Ok((after.settings, Some(baselines)));
+    let saved = written.as_ref().is_ok_and(|r| r["status"] == "ok");
+    probe.reset_timeout(Duration::from_secs(3));
+    let mut after = match read(&mut probe, &path, &store, cwd) {
+        Ok(after) => after,
+        Err(_) if saved => {
+            return Ok((
+                Err("Codex saved access. Check it again to see the current settings."),
+                Some(baselines),
+            ));
+        }
+        Err(error) => return Err(error),
+    };
+    if saved {
+        after.settings.conflict =
+            written.is_ok_and(|r| r["version"] != after.version || after.settings.mode != mode.id());
+        return Ok((Ok(after.settings), Some(baselines)));
     }
     if after.settings.version == before.settings.version {
         return Err(NOT_SAVED);
     }
     after.settings.conflict = true;
-    Ok((after.settings, None))
+    Ok((Ok(after.settings), None))
 }

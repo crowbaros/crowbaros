@@ -1670,9 +1670,14 @@ pub struct AccountProbe {
     pub version: Option<String>,
 }
 
-pub(crate) type AccessBaselines = HashMap<String, (String, String)>;
-pub(crate) type InstanceAccessResult =
-    Result<(crowbar_protocol::lever::InstanceAccess, Option<AccessBaselines>), &'static str>;
+pub(crate) struct AccessTarget {
+    pub config: HarnessConfig,
+    pub folders: Vec<(String, String)>,
+}
+
+pub(crate) type AccessBaselines = HashMap<String, HashMap<String, (String, String)>>;
+pub(crate) type AccessReply = Result<crowbar_protocol::lever::InstanceAccess, &'static str>;
+pub(crate) type InstanceAccessResult = Result<(AccessReply, Option<AccessBaselines>), &'static str>;
 
 /// Zero-subprocess local sign-in detector for a harness kind.
 pub type LocalSignInDetector = fn(&[(String, String)], &[String]) -> Option<Option<String>>;

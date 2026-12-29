@@ -2926,18 +2926,44 @@ impl Store {
         instances: &[String],
         baselines: &crate::harness::AccessBaselines,
     ) -> Result<(), String> {
+        let mut updates = HashMap::new();
+        let mut missing = false;
+        let mut query = self
+            .conn
+            .prepare(
+                "SELECT id,baseline_instance,coalesce(access_cwd,cwd),mode,baseline FROM threads
+             WHERE baseline_instance IN (SELECT value FROM json_each(?1)) AND baseline IS NOT NULL",
+            )
+            .map_err(|e| e.to_string())?;
+        let mut rows = query
+            .query([serde_json::json!(instances).to_string()])
+            .map_err(|e| e.to_string())?;
+        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+            let value = |n: usize| row.get::<_, String>(n).map_err(|e| e.to_string());
+            let folder = value(2)?;
+            let Some((before, after)) = baselines.get(&value(1)?).and_then(|m| m.get(&folder)) else {
+                missing = true;
+                continue;
+            };
+            if let (Some(mode), Some(baseline), Some(current)) = (
+                AccessMode::parse(&value(3)?),
+                AccessMode::parse(&value(4)?),
+                AccessMode::parse(before),
+            ) && crate::harness::kept_access(mode, baseline, current) == Some(mode)
+            {
+                updates.insert(value(0)?, after);
+            }
+        }
         self.conn
             .execute(
-                "UPDATE threads SET baseline = saved.value->>1 FROM json_each(?2) AS saved
-                 WHERE baseline_instance IN (SELECT value FROM json_each(?1)) AND coalesce(access_cwd,cwd) = saved.key
-                 AND baseline = saved.value->>0",
-                params![
-                    serde_json::json!(instances).to_string(),
-                    serde_json::json!(baselines).to_string()
-                ],
+                "UPDATE threads SET baseline = saved.value FROM json_each(?1) AS saved WHERE threads.id = saved.key",
+                [serde_json::json!(updates).to_string()],
             )
-            .map(|_| ())
-            .map_err(|e| format!("could not keep thread access: {e}"))
+            .map_err(|e| format!("could not keep thread access: {e}"))?;
+        if missing {
+            return Err("A thread started in a new folder while saving access.".into());
+        }
+        Ok(())
     }
 
     pub(crate) fn saved_access(&self, thread: &str) -> Result<SavedAccess, String> {

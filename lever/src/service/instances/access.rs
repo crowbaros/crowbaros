@@ -2,12 +2,19 @@ use super::super::wire::{Effects, PeerReply, RequestOutcome, error_outcome, erro
 use super::super::{HarnessKey, Service};
 use crate::log::Log;
 use crate::{factory, settings};
-use crowbar_protocol::lever::{AccessChange, ErrorCode, HarnessInstanceConfig, InstanceAccess, Reply};
+use crowbar_protocol::lever::{AccessChange, ErrorCode, HarnessInstanceConfig, Reply};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 const FAILED: &str = "Lever couldn’t check access. Try again.";
 
-type Answer = Result<(InstanceAccess, Option<crate::harness::AccessBaselines>, Vec<String>), &'static str>;
+type Answer = Result<
+    (
+        crate::harness::AccessReply,
+        Option<crate::harness::AccessBaselines>,
+        Vec<String>,
+    ),
+    &'static str,
+>;
 
 pub(super) struct Pending {
     peer: u64,
@@ -62,17 +69,26 @@ pub(in super::super) fn handle_instance_access(
     let keys = service.instances.keyring();
     let Ok(result) = super::start_worker(wake, move || {
         let resolve = |instance: &HarnessInstanceConfig| {
-            let secrets = if instance.sensitive_env.is_empty() {
+            let private: Vec<_> = instance
+                .sensitive_env
+                .iter()
+                .filter(|key| {
+                    factory::describe(instance.kind)
+                        .person_settings_variables
+                        .contains(&key.as_str())
+                })
+                .cloned()
+                .collect();
+            let secrets = if private.is_empty() {
                 Vec::new()
             } else {
-                keys.read_env(&instance.id, &instance.sensitive_env)
+                keys.read_env(&instance.id, &private)
                     .map_err(|_| "Unlock the keyring and try again.")?
             };
-            if instance.sensitive_env.iter().any(|key| {
-                factory::describe(instance.kind)
-                    .person_settings_variables
-                    .contains(&key.as_str())
-                    && !secrets.iter().any(|(name, _)| name == key)
+            if private.iter().any(|key| {
+                !secrets
+                    .iter()
+                    .any(|(name, value)| name == key && !value.as_str().trim().is_empty())
             }) {
                 return Err("Set the private harness folder before changing access.");
             }
@@ -88,17 +104,26 @@ pub(in super::super) fn handle_instance_access(
         };
         let home = folder(&config);
         let mut ids = vec![id.clone()];
-        let mut folders = std::collections::BTreeSet::new();
-        for (candidate, paths) in targets {
-            if candidate.id != id {
-                if home.is_none() || resolve(&candidate).ok().and_then(|other| folder(&other)) != home {
+        let mut affected = Vec::new();
+        for (candidate, folders) in targets {
+            let other = if candidate.id == id {
+                config.clone()
+            } else {
+                let other = resolve(&candidate)?;
+                if home.is_none() || folder(&other) != home {
                     continue;
                 }
                 ids.push(candidate.id);
+                other
+            };
+            if !folders.is_empty() {
+                if !candidate.enabled {
+                    return Err("Enable the other instance that uses this folder before changing access.");
+                }
+                affected.push(crate::harness::AccessTarget { config: other, folders });
             }
-            folders.extend(paths);
         }
-        let (access, changes) = factory::instance_access(&config, "/", change, folders.into_iter().collect(), current)?;
+        let (access, changes) = factory::instance_access(&config, "/", change, affected, current)?;
         Ok((access, changes, ids))
     }) else {
         return error_outcome(ErrorCode::HarnessError, FAILED);
@@ -122,11 +147,13 @@ pub(in super::super) fn collect_instance_access(service: &mut Service, log: &mut
     };
     let message = match result {
         Ok((settings, before, ids)) => {
-            if before.is_some() || settings.conflict {
+            if before.is_some() || settings.as_ref().is_ok_and(|access| access.conflict) {
                 for id in &ids {
                     service.forget_catalogs(id, log);
                     let key = HarnessKey::Probe(id.clone());
-                    if service.probe_harness(id).is_some() && !service.slot_has_active_work(&key) {
+                    if service.slot_has_active_work(&key) {
+                        service.harnesses.mark_env_stale(&key);
+                    } else if service.probe_harness(id).is_some() {
                         service.stop_harness_slot(&key, "to check access", log);
                     }
                 }
@@ -140,7 +167,10 @@ pub(in super::super) fn collect_instance_access(service: &mut Service, log: &mut
                     "Codex saved access. Check existing threads before continuing.",
                 )
             } else {
-                Reply::InstanceAccess(settings).into()
+                match settings {
+                    Ok(settings) => Reply::InstanceAccess(settings).into(),
+                    Err(message) => error_reply(ErrorCode::HarnessError, message),
+                }
             }
         }
         Err(message) => error_reply(ErrorCode::Refused, message),

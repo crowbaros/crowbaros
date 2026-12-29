@@ -932,6 +932,16 @@ fn only_the_saved_instances_user_layer_can_change_and_codex_checks_its_version()
     assert_eq!(managed["source"], "managed");
     assert_eq!(managed["mode"], "choose-access");
     assert!(managed["version"].is_null());
+    for limits in [
+        json!("unknown"),
+        json!({"futureAccessRule":true}),
+        json!({"autoReview":{"requiredOnModels":["example"]}}),
+    ] {
+        fs::write(home.join("requirements"), limits.to_string()).unwrap();
+        let locked = call(&mut peer, request.clone());
+        assert_eq!(locked["source"], "managed", "{locked}");
+        assert!(locked["version"].is_null());
+    }
     assert!(!home.join("batch").exists());
     fs::write(home.join("requirements"), "null").unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
@@ -1063,4 +1073,63 @@ fn a_project_keeps_its_sandbox_and_an_existing_thread_keeps_its_explicit_mode() 
         assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
         assert_eq!(resume(&mut peer, id)["mode"], chosen);
     }
+}
+
+#[test]
+fn a_saved_change_preserves_older_threads_and_another_instances_own_profile() {
+    use std::fs;
+    let dir = TempDir::new();
+    let work = dir.0.join("work");
+    fs::create_dir(&work).unwrap();
+    for (name, contents) in [
+        ("config.toml", ""),
+        ("requirements", "null"),
+        (
+            "configured",
+            r#"{"sandbox_mode":"workspace-write","approvals_reviewer":"user"}"#,
+        ),
+        ("access-source", r#"{"type":"user"}"#),
+    ] {
+        fs::write(dir.0.join(name), contents).unwrap();
+    }
+    let mut other = codex_instance("other", "Other", &dir.0);
+    other["env"] = json!({"FIXTURE_PROFILE":"work"});
+    let lever = start_with_instances(&dir.0, vec![other]);
+    let mut peer = handshake(&lever.person);
+    let message = |peer: &mut UnixStream, instance: &str, thread: Option<&str>, expected: &str| {
+        let sent = call(
+            peer,
+            json!({"op":"send","cwd":work,"instance":instance,"thread":thread,"text":"hello"}),
+        );
+        let id = sent["thread"].as_str().unwrap();
+        let events = turn_events(peer, id, sent["turn"].as_u64().unwrap());
+        assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+        assert_eq!(resume(peer, id)["mode"], expected);
+        id.to_owned()
+    };
+    let original = message(&mut peer, "fixture", None, "workspace-write");
+    fs::write(
+        dir.0.join("configured"),
+        r#"{"sandbox_mode":"danger-full-access","approval_policy":"never","approvals_reviewer":"user"}"#,
+    )
+    .unwrap();
+    let profiled = message(&mut peer, "other", None, "unrestricted+on-request");
+    let settings = call(&mut peer, json!({"op":"instance-access","id":"fixture"}));
+    let save =
+        json!({"op":"instance-access","id":"fixture","change":{"choice":"ask-first","version":settings["version"]}});
+    fs::rename(&work, dir.0.join("away")).unwrap();
+    let refused = call(&mut peer, save.clone());
+    assert_eq!(refused["reply"], "error", "{refused}");
+    assert!(!dir.0.join("batch").exists());
+    fs::rename(dir.0.join("away"), &work).unwrap();
+    fs::write(dir.0.join("fail-after-save"), "").unwrap();
+    let saved = call(&mut peer, save);
+    assert!(
+        saved["message"].as_str().unwrap().contains("Codex saved access"),
+        "{saved}"
+    );
+    fs::remove_file(dir.0.join("fail-after-save")).unwrap();
+    message(&mut peer, "other", Some(&profiled), "unrestricted+on-request");
+    message(&mut peer, "fixture", Some(&original), "workspace-write");
+    message(&mut peer, "fixture", None, "read-only");
 }

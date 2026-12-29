@@ -236,6 +236,12 @@ impl HarnessSlots {
         self.slots.get(key).is_some_and(|s| s.env_stale)
     }
 
+    pub(super) fn mark_env_stale(&mut self, key: &HarnessKey) {
+        if let Some(slot) = self.slots.get_mut(key) {
+            slot.env_stale = true;
+        }
+    }
+
     pub(super) fn is_free_models_stale(&self, key: &HarnessKey) -> bool {
         self.slots.get(key).is_some_and(|s| s.free_models_stale)
     }

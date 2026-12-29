@@ -807,6 +807,27 @@ proptest::proptest! {
 }
 
 #[test]
+fn private_codex_homes_resolve_defaults_and_blank_settings_like_plain_values() {
+    let instance = instance_for_env(HarnessKind::Codex, None, &[]);
+    for folder in [None, Some(" "), Some("~/private")] {
+        let mut secrets = vec![("HOME".into(), SecretValue::new("/private/home"))];
+        if let Some(path) = folder {
+            secrets.push((CODEX_HOME_ENV.into(), SecretValue::new(path)));
+        }
+        let env = instance.effective_env_with_secrets(None, &secrets);
+        let (_, path) = env.iter().find(|(key, _)| key == CODEX_HOME_ENV).unwrap();
+        assert_eq!(
+            path,
+            if folder == Some("~/private") {
+                "/private/home/private"
+            } else {
+                "/private/home/.codex"
+            }
+        );
+    }
+}
+
+#[test]
 fn only_a_complete_sign_in_hint_can_name_an_instance() {
     for id in ["work", "Test_harness-2", "401", "econnrefused", &"a".repeat(64)] {
         let hint = instance_sign_in_hint(id).unwrap();
