@@ -209,3 +209,43 @@ fn completed_messages_leave_files_available_until_archive_or_delete() {
         s.check_storage();
     }
 }
+
+#[test]
+fn a_harness_cannot_return_an_attached_value_as_a_title() {
+    let mut s = Session::start("ask-first", attachment());
+    let refused = s.send(json!({"op":"rename","thread":s.thread,"title":format!("Service {SAMPLE}")}));
+    assert_eq!(refused["reply"], "error");
+    assert_private(&refused);
+    s.handle.push_event(HarnessEvent::TitleUpdated {
+        thread_id: s.thread.clone(),
+        title: format!("Service {SAMPLE}"),
+    });
+    for event in s.service.on_harness_readable(&mut s.log).broadcasts {
+        assert_private(&event.message);
+    }
+    assert_private(&s.resume());
+    assert_private(&drawer_list(&mut s.service, &mut s.log));
+    s.check_storage();
+}
+
+#[test]
+fn a_harness_cannot_suggest_an_attached_value_as_the_next_message() {
+    let mut s = Session::start("ask-first", attachment());
+    s.finish();
+    for text in ["Check setup".to_owned(), format!("Try {SAMPLE}")] {
+        s.handle.push_event(HarnessEvent::PromptSuggestion {
+            session_id: "main".into(),
+            turn: 1,
+            text: Some(text.clone()),
+        });
+        let events = s.service.on_harness_readable(&mut s.log);
+        if text == "Check setup" {
+            assert!(events.broadcasts.iter().any(|b| b.message["text"] == text));
+        }
+        for event in events.broadcasts {
+            assert_private(&event.message);
+        }
+        assert_private(&s.resume());
+    }
+    s.check_storage();
+}

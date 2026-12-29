@@ -94,6 +94,38 @@ fn expiry_clears_the_file_and_retry_without_inheriting_across_threads_or_turns()
 }
 
 #[test]
+fn a_queue_receipt_owns_only_its_own_files_and_delivery_keeps_the_original_deadline() {
+    let runtime = Runtime::new();
+    let mut secrets = runtime.secrets();
+    let before = boottime();
+    let mut attach = |id: &str, value: &str| {
+        let values = BTreeMap::from([("Service key".into(), SecretValue::new(value))]);
+        let mut message = secrets.prepare_message("t-1", "ask-first", "", &values).ok().unwrap();
+        assert!(!message.text.contains(value));
+        let path = PathBuf::from(message.text.lines().last().unwrap());
+        let reader = File::open(&path).unwrap();
+        secrets.accept_message(&mut message, 0, Some(id));
+        (path, reader)
+    };
+    let (first, a) = attach("q-1", "first-example");
+    let (second, b) = attach("q-2", "second-example");
+    let deadline = secrets.active[1].expires;
+    assert!((before + Duration::from_secs(86400)..=boottime() + Duration::from_secs(86400)).contains(&deadline));
+    secrets.discard_queued("q-1");
+    erased(&first, a, "first-example".len());
+    assert_eq!(secrets.redact("t-1", "first-example"), "first-example");
+    assert_eq!(secrets.redact("t-1", "second-example"), "[redacted]");
+    secrets.delivered("q-2", 2);
+    secrets.discard_queued("q-2");
+    secrets.end_turn("t-1", 2);
+    secrets.expire(deadline - Duration::from_nanos(1));
+    assert!(second.is_file());
+    secrets.expire(deadline);
+    erased(&second, b, "second-example".len());
+    assert!(secrets.next_expiry().is_none());
+}
+
+#[test]
 fn startup_erases_stale_files_without_following_links_or_touching_unrelated_files() {
     let runtime = Runtime::new();
     let mut secrets = runtime.secrets();

@@ -13,6 +13,7 @@ use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, fstat, fstatfs, openat, s
 use serde_json::json;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::fs::File;
 use std::io::Write;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -364,7 +365,7 @@ impl Secrets {
             if !message.is_empty() {
                 message.push_str("\n\n");
             }
-            message.push_str(&format!("{name} (private file)\n{path}"));
+            let _ = write!(message, "{name} (private file)\n{path}");
         }
         Ok(PrivateMessage {
             text: Cow::Owned(message),

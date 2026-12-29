@@ -2228,6 +2228,9 @@ impl Service {
     }
 
     fn on_title_updated(&mut self, thread_id: &str, title: &str, log: &mut Log) -> Effects {
+        if self.secret_files().private_on_this_machine(title) {
+            return Effects::default();
+        }
         // A title the person or a Model wrote stands over the harness's own.
         match self.record().title(thread_id, title, crate::store::TitleBy::Harness) {
             Ok(true) => {}
