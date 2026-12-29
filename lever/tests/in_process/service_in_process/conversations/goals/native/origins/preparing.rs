@@ -400,6 +400,16 @@ fn a_report_from_a_later_scheduled_turn_keeps_its_reference_before_and_after_a_c
     for (answered, preparing) in [(false, false), (true, true), (true, false)] {
         let mut book = Book::open();
         let thread = book.idle();
+        let mut catalog = one_model_catalog("example");
+        catalog.modes = vec!["ask-first".into(), "auto".into()];
+        book.harness.push_event(HarnessEvent::CatalogUpdated {
+            thread_id: thread.clone(),
+            catalog: Some(catalog),
+            current_model: Some("example".into()),
+            current_mode: Some("ask-first".into()),
+            effort_changed: false,
+        });
+        book.svc.on_harness_readable(&mut book.log);
         let sent = book.call_as(
             TERMINAL,
             &json!({"op":"send","thread":thread,"text":"Compare endings","mode":"auto"}),
