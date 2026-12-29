@@ -252,3 +252,44 @@ fn shared_mcp_matches_only_credential_words_in_option_names() {
     }
     assert!(rejected.is_empty(), "{rejected:?}");
 }
+
+proptest! {
+    #[test]
+    fn shared_mcp_compound_credential_labels_are_private_across_word_styles(
+        prefix in "(Http|API|Custom|Service|Session|Client)",
+        credential in "(Key|Token|Password|Secret|Passcode|Creds|Credentials|Header|Jwt|Cookie)",
+        suffix in "(Raw|Data|Value|Hash|File|Path|Env|Source)",
+        separator in "(|_|-|\\.)"
+    ) {
+        let label = format!("{prefix}{separator}{credential}{separator}{suffix}");
+        for args in [
+            vec![format!("--{label}"),"dummy-private".into()],
+            vec![format!("--{label}=dummy-private")],
+            vec![format!("{label}=dummy-private")],
+        ] {
+            let target=McpTarget::Command{program:"books".into(),args};
+            let saved=McpSetup{target,..setup()};
+            prop_assert!(validation::validate_setup(&saved).is_err(),"{}",label);
+        }
+    }
+}
+
+#[test]
+fn shared_mcp_limit_flags_do_not_exempt_private_values_or_compound_credentials() {
+    for arg in [
+        "--max-tokens=dummy-private",
+        "--no-auth=dummy-private",
+        "--primary-key=dummy-private",
+        "--auth-token-limit=100",
+        "--header-row=dummy-private",
+    ] {
+        let target = McpTarget::Command {
+            program: "books".into(),
+            args: vec![arg.into()],
+        };
+        assert!(
+            validation::validate_setup(&McpSetup { target, ..setup() }).is_err(),
+            "{arg}"
+        );
+    }
+}

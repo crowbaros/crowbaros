@@ -169,3 +169,52 @@ for line in sys.stdin:
         Ok(1)
     );
 }
+
+proptest! {
+    #[test]
+    fn shared_mcp_arbitrary_binary_contents_round_trip_with_common_switches(
+        bytes in proptest::collection::vec(any::<u8>(), 0..2048)
+    ) {
+        let values = [
+            ("DEBUG".into(), "1".into()),
+            ("ENABLED".into(), "0".into()),
+            ("LOG_LEVEL".into(), "INFO".into())
+        ].into();
+        let mut result = json!({"jsonrpc":"2.0","id":1,"result":{"contents":[
+            {"uri":"file:///books","blob":STANDARD.encode(&bytes)}
+        ]}});
+        prop_assert!(redact(&mut result,&values).is_ok());
+        let data = result["result"]["contents"][0]["blob"].as_str().unwrap();
+        prop_assert_eq!(STANDARD.decode(data).ok(), Some(bytes));
+    }
+}
+
+#[test]
+fn shared_mcp_private_choices_and_identifiers_stay_protected_across_data_types() {
+    for (name, value) in [
+        ("CUSTOM", "issues"),
+        ("DB_USER", "dummy-private"),
+        ("SECRET_BRANCH", "main"),
+        ("GITHUB_TOOLSETS", "dummy-private"),
+        ("FLAG", "/srv/private"),
+        ("LOG_LEVEL", "dummy-private"),
+        ("API_KEY", "text"),
+    ] {
+        let values = [(name.into(), value.into())].into();
+        let mut reply = json!({"jsonrpc":"2.0","id":1,"result":{"structuredContent":{
+            "mime":format!("{value}/plain")
+        }}});
+        redact(&mut reply, &values).unwrap();
+        assert_eq!(
+            reply["result"]["structuredContent"]["mime"], "[redacted]/plain",
+            "{name}"
+        );
+        for result in [
+            json!({"tools":[{"name":format!("list_{value}"),"inputSchema":{"type":"object"}}]}),
+            json!({"tools":[{"name":"read","inputSchema":{"enum":[value]}}]}),
+        ] {
+            let mut reply = json!({"jsonrpc":"2.0","id":1,"result":result});
+            assert!(redact(&mut reply, &values).is_err(), "{name}");
+        }
+    }
+}
