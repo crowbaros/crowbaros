@@ -3906,8 +3906,9 @@ client lives in a separate repository.
   monotonic-sequence ring buffer that replays brief disconnects by cursor and
   falls back to an authoritative snapshot on gaps or Lever restarts. One
   worker owns the persistent person connection and updates the snapshot
-  and ring together. Model discovery uses up to two separate connections
-  so a harness probe cannot block Stop. Each WebSocket reads from its
+  and ring together. Model discovery uses up to two separate connections,
+  and delegation lookups two more, so a harness probe or a folder check
+  cannot block Stop. Each WebSocket reads from its
   own cursor. Requests never enter the replay buffer. A session names the
   [features](../libs/crowbar-protocol/fixtures/remote/v1/README.md#features)
   its decoder reads. The host leaves everything else out of replies and

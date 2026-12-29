@@ -7,6 +7,11 @@ use serde_json::{Value, json};
 use std::os::unix::net::UnixListener;
 use wire::Request;
 
+pub(super) const WATCH_WAITS: ClientRequest = ClientRequest::Waits {
+    thread: None,
+    watch: true,
+};
+
 pub(super) fn request(peer: &mut UnixStream) -> ClientRequest {
     read_frame(peer, LARGE_MAX_FRAME).unwrap()
 }
@@ -26,6 +31,22 @@ fn resumed(id: &str, answer: &str) -> Value {
 }
 
 pub(super) fn scripted(lever: impl FnOnce(&mut UnixStream) + Send, client: impl FnOnce(&mut Session<'_>)) {
+    let threads = json!([
+        {"thread":"idle","unread":true},
+        {"thread":"old","archived":true,"turns":20,"subagents":4},
+        {"thread":"copy","copy_id":"c","copy_path":"/copy","copy_source":"/project"},
+        {"thread":"a","working":true},{"thread":"b","working":true}
+    ]);
+    scripted_from(threads, json!({"reply":"waits","waits":[]}), &["a", "b"], lever, client);
+}
+
+pub(super) fn scripted_from(
+    threads: Value,
+    waits: Value,
+    resumes: &[&str],
+    lever: impl FnOnce(&mut UnixStream) + Send,
+    client: impl FnOnce(&mut Session<'_>),
+) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("person");
     let listener = UnixListener::bind(&path).unwrap();
@@ -43,25 +64,19 @@ pub(super) fn scripted(lever: impl FnOnce(&mut UnixStream) + Send, client: impl 
                     archived: true
                 }
             );
-            send(
-                &mut peer,
-                json!({"reply":"list","threads":[
-                    {"thread":"idle","unread":true},
-                    {"thread":"old","archived":true,"turns":20,"subagents":4},
-                    {"thread":"copy","copy_id":"c","copy_path":"/copy","copy_source":"/project"},
-                    {"thread":"a","working":true},{"thread":"b","working":true}
-                ]}),
-            );
+            send(&mut peer, json!({"reply":"list","threads":threads}));
+            assert_eq!(request(&mut peer), WATCH_WAITS);
+            send(&mut peer, waits);
             assert_eq!(request(&mut peer), ClientRequest::RemoteStatus);
             send(
                 &mut peer,
                 status(json!({"a":[{"request":"choice","answers":[{"answer":"once"}]}]})),
             );
-            for id in ["a", "b"] {
+            for id in resumes {
                 assert_eq!(
                     request(&mut peer),
                     ClientRequest::Resume {
-                        thread: id.to_owned(),
+                        thread: (*id).to_owned(),
                         conversation: None
                     }
                 );

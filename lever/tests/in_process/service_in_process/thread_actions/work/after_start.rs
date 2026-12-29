@@ -353,16 +353,41 @@ fn the_drawer_reads_the_parent_and_the_evidence_of_a_task_by_their_own_names() {
         if op == "task-parent" {
             assert_eq!(reply["parent"]["thread"], parent, "{reply}");
         }
-        let elsewhere = working
-            .pair
-            .service
-            .handle_request(PERSON, true, false, &query, &mut working.pair.log)
-            .reply
-            .unwrap();
-        assert_eq!(elsewhere["code"], "unsupported", "{elsewhere}");
         let none = person(&mut working.pair, &json!({"op":op,"thread":parent}));
         assert_eq!(none["reply"], op, "{none}");
         assert!(none.get(field).is_none(), "{none}");
+    }
+}
+
+#[test]
+fn the_person_reads_the_evidence_of_a_task_outside_the_drawer_and_no_thread_does() {
+    let mut working = Working::new(FULL);
+    let child = working.child.clone();
+    working.end(&child, 1);
+    let shown = evidence(&mut working);
+    assert!(shown.is_object());
+    let pair = &mut working.pair;
+    let query = |op: &str| json!({"op":op,"thread":child,"task":shown["task"],"text":"Look again"});
+    let evidence = query("task-evidence");
+    let reply = pair
+        .service
+        .handle_request(PERSON, true, false, &evidence, &mut pair.log)
+        .reply
+        .unwrap_or_else(|| project_reply(&mut pair.service, &mut pair.log, PERSON));
+    assert_eq!(reply["evidence"]["assigned"], shown["assigned"], "{reply}");
+    for outcome in [
+        pair.service
+            .handle_thread_request(PERSON, true, &child, &evidence, &mut pair.log),
+        pair.service
+            .handle_request_from(PERSON, true, false, None, &evidence, &mut pair.log),
+    ] {
+        assert_eq!(outcome.reply.unwrap()["code"], "unauthorized");
+    }
+    for op in ["task-parent", "recheck"] {
+        let outcome = pair
+            .service
+            .handle_request(PERSON, true, false, &query(op), &mut pair.log);
+        assert_eq!(outcome.reply.unwrap()["code"], "unsupported");
     }
 }
 

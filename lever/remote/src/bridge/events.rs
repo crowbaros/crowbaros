@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: MIT
 
-use super::{ClientRequest, Reply, STATUS_INTERVAL, ServerMessage, Session, io, lever, project, stream, wire};
+use super::{
+    ClientRequest, Reply, STATUS_INTERVAL, ServerMessage, Session, delegation, io, lever, project, stream, wire,
+};
 use crowbar_protocol::remote::Cursor;
 use lever::Event;
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use wire::{Event as Update, TurnId};
 
 const REFRESH_DELAY: Duration = Duration::from_millis(250);
@@ -60,6 +65,28 @@ impl Session<'_> {
         }
     }
 
+    fn shown(&self) -> Arc<wire::Snapshot> {
+        self.initial
+            .as_ref()
+            .map_or_else(|| self.stream.snapshot(), |initial| Arc::new(initial.clone()))
+    }
+
+    /// Read every wait and hear of each change after. A refusal comes back.
+    pub(super) fn refresh_waits(&mut self) -> io::Result<Option<Reply>> {
+        let request = ClientRequest::Waits {
+            thread: None,
+            watch: true,
+        };
+        let waits = match self.ask(request)? {
+            Reply::Waits { waits } => waits,
+            refused => return Ok(Some(refused)),
+        };
+        if let Some(news) = delegation::waits_listed(self.shown().waits.as_deref(), &waits) {
+            self.publish(news)?;
+        }
+        Ok(None)
+    }
+
     fn publish(&mut self, event: Update) -> io::Result<()> {
         match &mut self.initial {
             Some(snapshot) => stream::apply(snapshot, &event),
@@ -80,6 +107,7 @@ impl Session<'_> {
             self.refresh.remove(id);
             self.deferred.remove(id);
             self.offered.forget(id);
+            self.delegation.forget(id);
         }
         let mut threads = Vec::new();
         for summary in summaries {
@@ -300,6 +328,16 @@ impl Session<'_> {
             } => {
                 if self.threads.contains_key(&thread) && self.offered.changed(&thread, &commands) {
                     self.publish(Update::CommandsChanged { thread })?;
+                }
+            }
+            Event::Wait { state, wait, .. } => {
+                if let Some(news) = delegation::wait_changed(self.shown().waits.as_deref(), &state, &wait) {
+                    self.publish(news)?;
+                }
+            }
+            Event::Task { thread, task } if self.threads.contains_key(&thread) => {
+                if let Some(news) = self.delegation.task(thread, &task) {
+                    self.publish(news)?;
                 }
             }
             Event::Request { .. } | Event::ShareRequest { .. } => self.next_status = Instant::now(),

@@ -906,7 +906,7 @@ impl Service {
                 };
                 self.send_from_client(client, &request, None, None, log)
             }
-            ClientRequest::Tasks { thread, before } => self.handle_tasks(&thread, before),
+            ClientRequest::Tasks { thread, before, watch } => self.handle_tasks(&thread, before, watch),
             ClientRequest::ReadTurns { thread, before } => self.handle_read_turns(&thread, before),
             ClientRequest::ReadChanges { thread, turn, file } => self.handle_read_changes(thread, turn, file, log),
             ClientRequest::ReadText {
@@ -1128,7 +1128,6 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
         | "open-history"
         | "open-goal-source"
         | "task-parent"
-        | "task-evidence"
         | "recheck"
         | "resolve-draft"
         | "open-generated-image" => !is_person,

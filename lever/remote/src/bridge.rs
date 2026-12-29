@@ -2,6 +2,7 @@
 
 mod choices;
 mod commands;
+mod delegation;
 mod events;
 mod history;
 mod requests;
@@ -96,6 +97,7 @@ struct Pools {
     models: side::Pool,
     searches: side::Pool,
     deletes: side::Pool,
+    lookups: side::Pool,
 }
 
 impl Pools {
@@ -104,6 +106,7 @@ impl Pools {
             models: side::Pool::new(path, 2, "The model list is busy. Try again."),
             searches: side::Pool::new(path, 2, "Search is busy. Try again."),
             deletes: side::Pool::new(path, 2, "Lever is deleting other threads. Try again."),
+            lookups: side::Pool::new(path, 2, "Lever is busy with other checks. Try again."),
         }
     }
 }
@@ -120,6 +123,7 @@ struct Session<'a> {
     deferred: BTreeMap<String, Instant>,
     closing: BTreeSet<String>,
     offered: commands::Offered,
+    delegation: delegation::Delegation,
     next_status: Instant,
     deadline: Instant,
 }
@@ -132,11 +136,7 @@ impl<'a> Session<'a> {
             reader: FramedStream::from_stream(writer.try_clone()?, LARGE_MAX_FRAME),
             writer,
             stream,
-            initial: Some(wire::Snapshot {
-                projects: vec![],
-                threads: vec![],
-                turns: vec![],
-            }),
+            initial: Some(wire::Snapshot::default()),
             projects: Vec::new(),
             threads: BTreeMap::new(),
             status: lever::RemoteStatus::default(),
@@ -144,6 +144,7 @@ impl<'a> Session<'a> {
             deferred: BTreeMap::new(),
             closing: BTreeSet::new(),
             offered: commands::Offered::default(),
+            delegation: delegation::Delegation::default(),
             next_status: Instant::now(),
             deadline,
         };
@@ -159,6 +160,7 @@ impl<'a> Session<'a> {
             return Err(disconnected());
         };
         session.threads(threads, vec![])?;
+        let _unread = session.refresh_waits()?;
         session.check_status()?;
         let busy = std::mem::take(&mut session.refresh);
         for thread in busy {
@@ -246,6 +248,14 @@ impl Session<'_> {
             wire::Request::Delete { thread } => {
                 let thread = thread.clone();
                 pools.deletes.start(call, move |side| history::delete(&side, thread));
+                None
+            }
+            wire::Request::DelegateTargets { thread } | wire::Request::TaskEvidence { thread } => {
+                if self.threads.contains_key(thread) {
+                    delegation::look_up(call, self.stream.cursor(), &pools.lookups);
+                } else {
+                    let _ = call.result.send(side::error(delegation::NO_THREAD));
+                }
                 None
             }
             _ => Some(call),

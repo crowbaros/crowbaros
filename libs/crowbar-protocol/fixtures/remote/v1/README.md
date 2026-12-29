@@ -67,6 +67,7 @@ Each feature has a file of examples in the form of `lever.json`:
 | [`details`](details.json) | `details` on a thread: whether it is `finished`, and whether a Model is writing its title (`titling`) |
 | [`commands`](commands.json) | The [commands](#commands-and-single-stops) a harness offers, `commands_changed`, `background` on work, and requests to take back a message or a task and to stop one command or a group |
 | [`history`](history.json) | `history` on a thread: how many `turns` it has, whether it waits for its windows to close (`closing`), and the thread and turn it was forked from (`fork_of`). Its file also shows search, delete, a new title, finish, fork and retry |
+| [`delegation`](delegation.json) | `delegation` on a thread that another thread gave its work, `waits` in the snapshot, the `waits` and `task` events, and the requests under [Delegation and waits](#delegation-and-waits) |
 
 Key client state by `machine.id`, a generated 128-bit value written as
 32 lowercase hexadecimal digits. The bridge persists it across restarts.
@@ -181,6 +182,47 @@ which may have left its copy or be deleted.
 or was interrupted. `confirm_retry` means nothing was sent, because work may
 happen twice. Show `ask` to the person and send the request with `repeat`
 only if they agree. To continue instead, `send` an ordinary message.
+
+### Delegation and waits
+
+A delegate is a thread like any other. Read its turns with `turns` and
+follow its events. Its `delegation` names the parent's `thread` and `turn`
+and the `task` it was given. The parent may be gone from the list. An
+`independent` delegate no longer stops with its parent.
+
+`tasks` lists what a thread gave to delegates, newest group first. Page back
+with `before`, which names a group and never a turn. Asking also starts the
+`task` events for that thread. Each one replaces the task with its `id`, or
+adds it. Tasks are not in the snapshot, so ask again after a resync. A task's
+`start_status` says why it has not started, or that Lever is trying again
+after a failed start. Its `child` is a thread on this machine. `paired` names another
+machine and the `state` that machine last reported, which can be old. A null
+`state` means the work came from there.
+
+`delegate_targets` lists the harnesses a thread could give work to. A null
+`places` means that Lever could not count them. `task_evidence` takes the
+delegate's own thread and tells whether the folder or settings changed since
+the `assigned` answer and since the `latest` one. A recheck adds a later
+answer, so `latest` shows how it went. Null `evidence` is ordinary: the
+delegate changed files itself, is independent or is gone. Say that there is
+nothing to compare. A null field was not compared.
+
+A wait starts a turn in its thread later. `on` is `time`, `window_opened`,
+`window_closed`, `process_exited` or `session`. Treat any other word as
+something the client cannot name and show `what`. `next` is in Unix seconds.
+`held` is null, `stop`, `too-often`, `passed`, or `goal` and the codes that
+begin with `goal-` when a goal holds it. Show any other word as held.
+
+The snapshot has no `waits` when Lever could not read them. The `waits`
+request tries again. A `waits` event replaces the listed records and removes
+the IDs in `removed`.
+`end_wait` needs the wait's own thread. When `ends_session_jobs` is true it
+ends every Claude Code job in that thread, so say so first. The `note` lists
+the jobs.
+
+These requests need their scope and no negotiation, because only a client
+that reads the answer sends them. The feature decides what the snapshot,
+events and thread records carry.
 
 ## Reconnecting
 

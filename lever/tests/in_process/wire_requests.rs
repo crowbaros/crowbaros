@@ -118,6 +118,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::SetLastPick { .. }
         | ClientRequest::Waits { .. }
         | ClientRequest::SearchHistory(_)
+        | ClientRequest::TaskEvidence { .. }
         | ClientRequest::Guidance(_)
         | ClientRequest::EndWait { .. } => SURFACE_AND_PERSON,
         ClientRequest::AddInstance { .. }
@@ -169,7 +170,6 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::SideParent { .. }
         | ClientRequest::AskSide(_)
         | ClientRequest::TaskParent { .. }
-        | ClientRequest::TaskEvidence { .. }
         | ClientRequest::DrawerThread { .. }
         | ClientRequest::Recheck { .. } => SURFACE,
         ClientRequest::McpListTools { .. } | ClientRequest::McpCall { .. } => TOOL,
@@ -327,6 +327,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         ClientRequest::Tasks {
             thread: thread(),
             before: None,
+            watch: false,
         },
         ClientRequest::ReadTurns {
             thread: thread(),

@@ -885,6 +885,7 @@ pub(crate) fn promote(lever: &mut Connection, thread: &str) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::Tasks {
         thread: thread.into(),
         before: None,
+        watch: false,
     })?;
     let Reply::Tasks(page) = reply else {
         refused(&reply);
@@ -983,6 +984,7 @@ fn task_page(lever: &mut Connection, thread: &str, before: Option<u64>) -> Resul
     let reply = lever.request(&ClientRequest::Tasks {
         thread: thread.into(),
         before,
+        watch: false,
     })?;
     let Reply::Tasks(page) = reply else {
         refused(&reply);

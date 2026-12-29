@@ -40,6 +40,7 @@ impl Person {
         let turn = Arc::new(Mutex::new(turn()));
         let current = Arc::clone(&turn);
         thread::spawn(move || {
+            let mut waits = vec![json!({"wait":"w","thread":"t","on":"time","what":"At 9:00","next":1_800_000_000})];
             while let Ok(request) = read_frame::<Value>(&mut reader, DEFAULT_MAX_FRAME) {
                 let op = request["op"].as_str().unwrap();
                 let reply = match op {
@@ -59,9 +60,17 @@ impl Person {
                         "t":[{"request":"allow","answers":[{"answer":"once"}]},
                              {"request":"private","secret":{"reason":"Sign in","fields":[{"name":"code","label":"Code"}],"ttl_seconds":300,"expires_at":2000000000}}]
                     }}),
-                    "resume" => {
+                    "waits" => {
+                        assert_eq!(request["watch"], true);
+                        json!({"reply":"waits","waits":waits})
+                    }
+                    "tasks" => {
+                        json!({"reply":"tasks","thread":request["thread"],"tasks":[super::delegation::task("working")]})
+                    }
+                    "resume" if request["thread"] == "t" => {
                         json!({"reply":"resumed","thread":"t","working":true,"turns":[*current.lock().unwrap()]})
                     }
+                    "resume" => json!({"reply":"resumed","thread":request["thread"],"turns":[]}),
                     "read-turns" => json!({"reply":"turns","thread":"t","turns":[*current.lock().unwrap()]}),
                     "read-text" => {
                         assert_eq!(request["text"], "act");
@@ -97,6 +106,13 @@ impl Person {
                             "seen" | "mark-unread" => {
                                 let change = json!({"event":"thread-updated","thread":"t","unread":op=="mark-unread"});
                                 write_frame(&mut *output.lock().unwrap(), &change).unwrap();
+                                json!({"reply":"ok"})
+                            }
+                            "end-wait" => {
+                                for wait in waits.drain(..) {
+                                    let ended = json!({"event":"wait","state":"ended","wait":wait,"why":"ended"});
+                                    write_frame(&mut *output.lock().unwrap(), &ended).unwrap();
+                                }
                                 json!({"reply":"ok"})
                             }
                             _ => json!({"reply":"ok"}),

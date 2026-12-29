@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 mod commands;
+mod delegation;
 mod history;
 mod images;
 mod turns;
@@ -8,6 +9,7 @@ mod turns;
 use crowbar_protocol::{lever as local, remote::lever as wire};
 
 pub(crate) use commands::commands;
+pub(crate) use delegation::{evidence, places, target, task, wait};
 pub(crate) use history::{history, point, results};
 pub(crate) use images::{Image, image, image_reply, image_turn};
 pub(crate) use turns::{queued_state, turn};
@@ -169,6 +171,7 @@ pub(crate) fn thread(summary: &local::ThreadSummary, status: &local::RemoteStatu
             titling: summary.titling,
         }),
         history: Some(history(summary)),
+        delegation: summary.parent.as_deref().map(delegation::parent),
     }
 }
 

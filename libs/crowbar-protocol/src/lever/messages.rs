@@ -310,10 +310,13 @@ pub enum ClientRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request: Option<String>,
     },
+    /// With `watch`, the peer is also sent the thread's events after.
     Tasks {
         thread: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<u64>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        watch: bool,
     },
     ReadTurns {
         thread: String,

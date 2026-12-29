@@ -109,11 +109,7 @@ impl Stream {
         Ok(Self(Feed(Arc::new(Mutex::new(History {
             online: false,
             cursor: epoch()?,
-            snapshot: Arc::new(Snapshot {
-                projects: Vec::new(),
-                threads: Vec::new(),
-                turns: Vec::new(),
-            }),
+            snapshot: Arc::new(Snapshot::default()),
             events: VecDeque::new(),
             bytes: 0,
             listeners: Vec::new(),
@@ -233,6 +229,12 @@ pub(crate) fn apply(snapshot: &mut Snapshot, event: &Event) -> io::Result<()> {
             }
         }
         Event::CommandsChanged { .. } => {}
+        Event::Waits { waits, removed } => {
+            let known = snapshot.waits.get_or_insert_default();
+            known.retain(|old| !removed.contains(&old.id) && !waits.iter().any(|wait| wait.id == old.id));
+            known.extend(waits.iter().cloned());
+        }
+        Event::Task { .. } => {}
     }
     Ok(())
 }

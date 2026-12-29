@@ -1063,6 +1063,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                     _ => return refused("Expected a positive task history cursor."),
                 },
             },
+            watch: optional_bool(value, "watch", "Expected watch to be a boolean.")?,
         },
         "read-turns" => {
             let thread = thread(value)?;
@@ -2497,10 +2498,12 @@ mod tests {
             ClientRequest::Tasks {
                 thread: thread(),
                 before: None,
+                watch: true,
             },
             ClientRequest::Tasks {
                 thread: thread(),
                 before: Some(3),
+                watch: false,
             },
             ClientRequest::ReadTurns {
                 thread: thread(),
@@ -3626,6 +3629,7 @@ mod tests {
             json!({"op":"read-text","thread":"t-1","turn":1,"text":"answer","offset":-1}),
             json!({"op":"tasks","thread":"t-1","before":0}),
             json!({"op":"tasks","thread":"t-1","before":"3"}),
+            json!({"op":"tasks","thread":"t-1","watch":"yes"}),
             json!({"op":"read-turns","thread":"t-1"}),
         ] {
             assert!(request(frame["op"].as_str().unwrap(), &frame).is_err(), "{frame}");

@@ -99,13 +99,7 @@ fn revocation_cuts_off_a_quiet_socket_and_the_socket_accepts_no_mutations() {
     let revoked = live_connection(&mut auth, now);
     let malformed = live_connection(&mut auth, now);
     let mut stream = Stream::new().unwrap();
-    stream
-        .reset(Snapshot {
-            projects: vec![],
-            threads: vec![],
-            turns: vec![],
-        })
-        .unwrap();
+    stream.reset(Snapshot::default()).unwrap();
     let bridge = bridge::start(directory.path().join("absent"), Stream::new().unwrap()).unwrap();
 
     let host = Host {

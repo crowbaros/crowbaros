@@ -1910,9 +1910,9 @@ fn task_evidence_compares_the_assigned_turn_and_a_focused_follow_up_without_copy
         .unwrap();
     assert!(prompt.contains("\"truncated\":true") && !prompt.contains(&old));
     let query = json!({"op":"task-evidence", "thread":child});
-    assert_eq!(call(&mut peer, query.clone())["code"], "unsupported");
     let check = |peer: &mut UnixStream| call(peer, query.clone())["evidence"].clone();
     let before = check(&mut surface);
+    assert_eq!(check(&mut peer)["assigned"], before["assigned"]);
     assert_eq!(before["task"], receipt["tasks"][0]["task"]);
     assert_eq!(before["outcome"], "done");
     assert_eq!(before["assigned"]["turn"], 1);

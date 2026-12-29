@@ -96,7 +96,15 @@ Stop available. A lookup divides its time among the remaining harnesses.
 If one times out, the reply includes the models and efforts that arrived.
 Two searches and two deletes can run beside them the same way. The host
 asks Lever for a delete once and never repeats it. Lever goes on with a
-delete whose reply comes too late.
+delete whose reply comes too late. Delegate targets and task evidence can
+wait for Lever to check a folder. Up to two of them use connections of
+their own too.
+
+The worker watches the waits, and the tasks of each thread whose tasks a
+client reads. Reading them loads no history from a harness. Ending a wait
+reaches the drawer through Lever at once. The worker never contacts a
+paired machine. A task there shows that machine's name and what it last
+reported.
 
 The worker groups thought, command output and subagent text fragments
 for up to 250 ms. A turn ending triggers an immediate refresh. A write

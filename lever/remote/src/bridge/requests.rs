@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    ClientRequest as Local, Reply as Received, Session, commands, history, io, lever, project,
+    ClientRequest as Local, Reply as Received, Session, commands,
+    delegation::{NO_THREAD, WAIT_ENDED},
+    history, io, lever, project,
     side::{error, refusal},
     wire,
 };
 use lever::{TAKE_BACK, TurnText};
-use wire::{Prompt, Reply, Request, SecretAnswer, Target, TextSource, TurnId};
+use wire::{Prompt, Reply, Request, SecretAnswer, Target, TaskPage, TextSource, TurnId};
 
 fn read_text(thread: String, turn: TurnId, source: TextSource, offset: u32) -> Local {
     let (text, act, thought, subagent, index) = match source {
@@ -138,9 +140,16 @@ impl Session<'_> {
             Request::Turns { thread, before } => {
                 return self.turns(thread, before);
             }
-            Request::Choices { .. } | Request::Search { .. } | Request::Delete { .. } => {
+            Request::Choices { .. }
+            | Request::Search { .. }
+            | Request::Delete { .. }
+            | Request::DelegateTargets { .. }
+            | Request::TaskEvidence { .. } => {
                 return Ok(error("Lever could not complete this request."));
             }
+            Request::Waits {} => return self.waits(),
+            Request::EndWait { thread, wait } => return self.end_wait(&thread, wait),
+            Request::Tasks { thread, before } => return self.tasks(thread, before),
             Request::ReadImage { thread, image } => return self.image(thread, image),
             Request::TurnChanges { thread, turn } => return self.changes(thread, turn),
             Request::ReadText {
@@ -316,6 +325,58 @@ impl Session<'_> {
             cursor,
             turns: turns.iter().map(|t| project::turn(&thread, t)).collect(),
             more,
+        })
+    }
+
+    fn waits(&mut self) -> io::Result<Reply> {
+        if let Some(refused) = self.refresh_waits()? {
+            return Ok(refusal(refused));
+        }
+        Ok(Reply::Waits {
+            cursor: self.stream.cursor(),
+            waits: self.stream.snapshot().waits.clone().unwrap_or_default(),
+        })
+    }
+
+    fn end_wait(&mut self, thread: &str, wait: String) -> io::Result<Reply> {
+        if let Some(refused) = self.refresh_waits()? {
+            return Ok(refusal(refused));
+        }
+        let snapshot = self.stream.snapshot();
+        let mut waits = snapshot.waits.iter().flatten();
+        if !waits.any(|known| known.id == wait && known.thread == thread) {
+            return Ok(error(WAIT_ENDED));
+        }
+        Ok(match self.ask(Local::EndWait { wait })? {
+            Received::Ok => Reply::Ok {},
+            Received::Error {
+                code: lever::ErrorCode::NoWait,
+                ..
+            } => error(WAIT_ENDED),
+            other => refusal(other),
+        })
+    }
+
+    fn tasks(&mut self, thread: String, before: Option<TaskPage>) -> io::Result<Reply> {
+        if !self.threads.contains_key(&thread) {
+            return Ok(error(NO_THREAD));
+        }
+        let request = Local::Tasks {
+            thread: thread.clone(),
+            before: before.map(|page| page.0),
+            watch: true,
+        };
+        Ok(match self.ask(request)? {
+            Received::Tasks(page) if page.thread == thread => {
+                self.delegation.forget(&thread);
+                Reply::Tasks {
+                    cursor: self.stream.cursor(),
+                    thread,
+                    tasks: page.tasks.iter().map(project::task).collect(),
+                    before: page.before.map(TaskPage),
+                }
+            }
+            other => refusal(other),
         })
     }
 

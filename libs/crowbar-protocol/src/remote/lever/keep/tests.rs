@@ -20,6 +20,10 @@ const FEATURES: [(Feature, &str); Feature::ALL.len()] = [
         Feature::History,
         include_str!("../../../../fixtures/remote/v1/history.json"),
     ),
+    (
+        Feature::Delegation,
+        include_str!("../../../../fixtures/remote/v1/delegation.json"),
+    ),
 ];
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -108,4 +112,38 @@ fn each_feature_adds_to_v1_only_for_a_session_that_reads_it() {
             assert!(shape(&kept).is_subset(&events), "{kept:?}");
         }
     }
+}
+
+#[test]
+fn a_session_without_delegation_keeps_its_place_and_gets_no_waits() {
+    let json = FEATURES
+        .iter()
+        .find(|(feature, _)| *feature == Feature::Delegation)
+        .unwrap()
+        .1;
+    let golden: Examples = serde_json::from_str(json).unwrap();
+    let mut waits = None;
+    for example in golden.events {
+        let hidden = !matches!(example, Event::Threads { .. });
+        if let Event::Waits { waits: listed, .. } = &example {
+            waits = Some(listed.clone());
+        }
+        let empty = Event::Threads {
+            threads: Vec::new(),
+            removed: Vec::new(),
+        };
+        assert_eq!(event(example, Features::default()) == empty, hidden);
+    }
+    let mut frame = Frame::Resync {
+        cursor: Cursor::start().unwrap(),
+        snapshot: Snapshot {
+            waits,
+            ..Snapshot::default()
+        },
+    };
+    let json = serde_json::to_string(&frame).unwrap();
+    assert_eq!(crate::remote::decode::<Frame>(json.as_bytes()).unwrap(), frame);
+    frame.keep(Features::default());
+    let snapshot = &serde_json::to_value(&frame).unwrap()["snapshot"];
+    assert_eq!(*snapshot, serde_json::json!({"projects":[],"threads":[],"turns":[]}));
 }
