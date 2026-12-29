@@ -55,6 +55,7 @@ struct ManagedHarness {
     harness: Box<dyn Harness>,
     generation: u64,
     idle_since: Option<Instant>,
+    quiet_before_attachment: Option<Instant>,
     context: LiveContext,
     given: Option<super::turns::Given>,
     goals_omitted_for: Option<String>,
@@ -391,12 +392,22 @@ impl HarnessSlots {
                 }
             } else {
                 slot.idle_since = None;
+                slot.quiet_before_attachment = None;
             }
         }
     }
 
-    pub(super) fn idle_for(&self, key: &HarnessKey) -> Option<Duration> {
-        Some(self.slots.get(key)?.idle_since?.elapsed())
+    pub(super) fn hold_for_attachment(&mut self, key: &HarnessKey) {
+        if let Some(slot) = self.slots.get_mut(key)
+            && let Some(since) = slot.idle_since.take()
+        {
+            slot.quiet_before_attachment.get_or_insert(since);
+        }
+    }
+
+    pub(super) fn quiet_for(&self, key: &HarnessKey) -> Option<Duration> {
+        let slot = self.slots.get(key)?;
+        Some(slot.quiet_before_attachment.or(slot.idle_since)?.elapsed())
     }
 
     /// Takes why a slot's harness is to be stopped once the event in hand
@@ -1903,6 +1914,14 @@ impl Service {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    pub fn advance_idle_for_test(&mut self, thread: &str, elapsed: Duration) -> Option<()> {
+        let key = HarnessKey::Thread(thread.into());
+        let since = self.harnesses.slots.get_mut(&key)?.idle_since.as_mut()?;
+        *since = since.checked_sub(elapsed)?;
+        Some(())
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub fn lose_idle_connection_for_test(&mut self, thread: &str, session: &str) -> bool {
         let key = HarnessKey::Thread(thread.into());
         self.harnesses.lost_connection_for_test = Some(key.clone());
@@ -2197,6 +2216,7 @@ impl Service {
                 harness,
                 generation,
                 idle_since: None,
+                quiet_before_attachment: None,
                 context: Default::default(),
                 given: None,
                 goals_omitted_for: None,
@@ -2665,7 +2685,7 @@ mod tests {
         scheduled: Option<Arc<WaitWire>>,
         scheduling: bool,
         background: bool,
-        awaiting_report: bool,
+        background_work_changed_at: Option<Instant>,
         pid: Option<u32>,
         store: Option<String>,
         initialized: bool,
@@ -2702,7 +2722,7 @@ mod tests {
                     scheduled: None,
                     scheduling: false,
                     background: false,
-                    awaiting_report: false,
+                    background_work_changed_at: None,
                     pid: None,
                     store: store.map(str::to_string),
                     initialized: true,
@@ -2804,8 +2824,8 @@ mod tests {
         fn has_background_work(&self) -> bool {
             self.background
         }
-        fn had_background_work(&self) -> bool {
-            self.awaiting_report
+        fn background_work_changed_at(&self) -> Option<Instant> {
+            self.background_work_changed_at
         }
         fn session_for_thread(&self, _: &str) -> Option<&str> {
             self.session.as_deref()
@@ -2955,6 +2975,7 @@ mod tests {
             harness: Box::new(harness),
             generation: 1,
             idle_since: None,
+            quiet_before_attachment: None,
             context: LiveContext::default(),
             given: None,
             goals_omitted_for: None,
@@ -2992,6 +3013,32 @@ mod tests {
     }
 
     #[test]
+    fn a_share_preserves_report_time_only_until_background_work_changes() {
+        let (mut service, dir) = test_service("share-report");
+        service.wake_quiet = crate::service::DEFAULT_WAKE_QUIET;
+        let key = HarnessKey::Thread("thread".into());
+        let before = Instant::now().checked_sub(Duration::from_secs(30)).unwrap();
+        for last_change in [before, Instant::now()] {
+            let (mut harness, _) = StubHarness::new(None);
+            harness.background_work_changed_at = Some(last_change);
+            let mut slot = managed("inst", harness, false, false);
+            slot.idle_since = Some(before);
+            service.harnesses.slots.insert(key.clone(), slot);
+            service.harnesses.hold_for_attachment(&key);
+            service.harnesses.hold_for_attachment(&key);
+            assert!(service.slot_idle_remaining(&key).is_none());
+            service.refresh_idle_timer(&key);
+            assert_eq!(service.slot_report_wait(&key).unwrap().is_zero(), last_change == before);
+            assert!(
+                service.harnesses.slots[&key]
+                    .idle_since
+                    .is_some_and(|since| since > before)
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_lost_route_can_only_retire_the_matching_idle_session() {
         use crowbar_protocol::lever::ActState;
 
@@ -3012,7 +3059,7 @@ mod tests {
             |h| h.probing = true,
             |h| h.background_archive = true,
             |h| h.background = true,
-            |h| h.awaiting_report = true,
+            |h| h.background_work_changed_at = Some(Instant::now()),
             |h| h.scheduling = true,
             |h| {
                 h.scheduled = Some(Arc::new(

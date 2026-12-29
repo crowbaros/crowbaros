@@ -1506,10 +1506,9 @@ pub trait Harness {
         false
     }
 
-    /// Whether such work ran in this process, so that the harness may begin a
-    /// turn when it reports back.
-    fn had_background_work(&self) -> bool {
-        false
+    /// When the session last switched between running background tasks and having none.
+    fn background_work_changed_at(&self) -> Option<std::time::Instant> {
+        None
     }
 
     /// Whether a background session archival request is currently in flight.

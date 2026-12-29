@@ -5787,6 +5787,57 @@ fn an_idle_session_resumes_once_before_the_next_prompt_with_or_without_a_display
 }
 
 #[test]
+fn a_share_preserves_only_uninterrupted_quiet_time_after_a_subagent_finishes() {
+    for (idle, work_during_capture, resume) in [(1, false, false), (30, true, false), (30, false, true)] {
+        let dir = TempDir::new();
+        let fulcrum = display_for_wait(&dir);
+        let mut caps = full_capabilities();
+        caps.supports_prompt_images = true;
+        let (mut svc, handle, mut log, _) = build_service_with_fulcrum(&dir, caps, fulcrum.sock.clone());
+        let first = svc.handle_request(1, false, false, &json!({"op":"send","text":"Hello"}), &mut log);
+        let thread = first.reply.unwrap()["thread"].as_str().unwrap().to_owned();
+        drive_init_and_session(&mut svc, &handle, &mut log, &thread, "original", "ask-first");
+        handle.push_events([task_helper(&thread, "working"), task_helper(&thread, "done")]);
+        svc.on_harness_readable(&mut log);
+        finish_turn(&mut svc, &handle, &mut log, &thread, 1);
+        assert!(!svc.lose_idle_connection_for_test(&thread, "original"));
+        svc.advance_idle_for_test(&thread, Duration::from_secs(idle)).unwrap();
+        assert_eq!(svc.lose_idle_connection_for_test(&thread, "original"), idle == 30);
+        handle.take_calls();
+        fulcrum.grant_visual(&thread, "display", "Virtual-1", "once");
+        let request = json!({"op":"send","thread":thread,"text":"Check the result",
+            "shares":[{"kind":"display","scope":"once","target":"Virtual-1"}]});
+        assert!(svc.handle_request(1, false, false, &request, &mut log).reply.is_none());
+        assert!(!svc.lose_idle_connection_for_test(&thread, "original"));
+        if work_during_capture {
+            handle.set_background_work(true);
+            svc.on_harness_readable(&mut log);
+            handle.set_background_work(false);
+            svc.on_harness_readable(&mut log);
+        }
+        let effects = wait_capture(&mut svc, &mut log);
+        let sent = &effects.replies.iter().find(|r| r.peer_id == 1).unwrap().message;
+        assert_eq!(sent["reply"], "sent");
+        assert_eq!(sent["turn"], 2);
+        drive_harness_start(&mut svc, &mut log, &thread);
+        assert_eq!(
+            handle.spawns(),
+            if resume { 2 } else { 1 },
+            "idle {idle}, work during capture {work_during_capture}"
+        );
+        if resume {
+            drive_init_and_session(&mut svc, &handle, &mut log, &thread, "original", "ask-first");
+        }
+        let calls = handle.take_calls();
+        let (text, images) = second_prompt(&calls, &thread, "original", resume);
+        assert_eq!(text, "Check the result");
+        assert_eq!(images.len(), 1);
+        assert_eq!(decode_png_dims(&images[0].data_base64), (1920, 1080));
+        svc.shutdown(&mut log).unwrap();
+    }
+}
+
+#[test]
 fn visual_shares_send_acp_image_blocks_or_volatile_0600_fallback_and_never_persist_png_bytes() {
     use std::os::unix::fs::PermissionsExt;
 

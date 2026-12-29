@@ -1215,10 +1215,18 @@ impl Service {
     }
 
     fn slot_has_other_work(&self, key: &HarnessKey) -> bool {
+        self.slot_has_work_besides_attachment(key) || self.slot_attaching_to_send(key)
+    }
+
+    fn slot_attaching_to_send(&self, key: &HarnessKey) -> bool {
+        key.thread_id().is_some_and(|tid| self.captures.attaching_to_send(tid))
+    }
+
+    fn slot_has_work_besides_attachment(&self, key: &HarnessKey) -> bool {
         self.turns.has_active_work_for(key)
             || key.thread_id().is_some_and(|tid| {
                 self.terminal_reads.has_work_for_thread(tid)
-                    || self.captures.has_work_for_thread(tid)
+                    || self.captures.has_turn_work_for_thread(tid)
                     || self.waits.has_work_for_thread(tid)
                     || self.pending_actions.has_work_for_thread(tid)
                     || self.has_harness_image_work_for_thread(tid)
@@ -1235,10 +1243,13 @@ impl Service {
         if self.harnesses.is_free_models_stale(key) {
             return None;
         }
-        let reports = self.harnesses.harness(key)?.had_background_work()
-            || key.thread_id().is_some_and(|tid| self.turns.had_subagent(tid));
-        let idle = self.harnesses.idle_for(key).unwrap_or_default();
-        reports.then(|| self.wake_quiet.saturating_sub(idle))
+        let background = self.harnesses.harness(key)?.background_work_changed_at();
+        if background.is_none() && !key.thread_id().is_some_and(|tid| self.turns.had_subagent(tid)) {
+            return None;
+        }
+        let quiet = self.harnesses.quiet_for(key).unwrap_or_default();
+        let quiet = background.map_or(quiet, |at| quiet.min(at.elapsed()));
+        Some(self.wake_quiet.saturating_sub(quiet))
     }
 
     /// Starts the idle clock of each harness nothing needs, and stops it for
@@ -1250,12 +1261,17 @@ impl Service {
     }
 
     fn refresh_idle_timer(&mut self, key: &HarnessKey) {
-        let active = self.slot_has_active_work(key)
+        let active = self.harnesses.session_wait(key).is_some()
+            || self.slot_has_work_besides_attachment(key)
             || self
                 .harnesses
                 .harness(key)
                 .is_some_and(|h| h.has_background_archive() || h.has_background_work());
-        self.harnesses.note_active(key, active);
+        if !active && self.slot_attaching_to_send(key) {
+            self.harnesses.hold_for_attachment(key);
+        } else {
+            self.harnesses.note_active(key, active);
+        }
     }
 
     fn threads_with_unseen_windows(&self) -> BTreeSet<String> {

@@ -661,7 +661,9 @@ harness held while idle. It restarts the harness only when every
 established connection has lost its route out or its local address for
 replies, and each peer has a replacement route from a different address.
 For a display or window Share, Lever checks whether the harness is
-idle again after the capture finishes. It verifies the live endpoints
+idle again after the capture finishes. Time spent waiting for a late
+report still counts during the capture. New work restarts that wait
+when it ends. Lever verifies the live endpoints
 before stopping the harness. It keeps the harness if any connection
 survives, a new one appears, work is still underway or the evidence
 is incomplete. It never resends a message for a network change.
@@ -678,6 +680,7 @@ as Linux can tell while dropping packets elsewhere. Lever cannot detect
 that loss. The harness may still wait for the connection to time out.
 See the [first measurements](../docs/development/lever-network-changes-2026-12-29.md),
 the [follow-up with multiple peers and split routes](../docs/development/lever-idle-connections-2026-12-29.md)
+at `870ba44cfc` and `bc4f884cc7` (15 ms per scan, including in the background)
 and [how to repeat the check](../lab/void/README.md#time-a-message-after-a-network-change).
 
 On the surface socket, `{"op":"drawer-thread","thread":"t-..."}` tells Lever
