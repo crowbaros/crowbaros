@@ -126,6 +126,8 @@ fn g9_cross_client_project_workflow_keeps_requests_goals_and_receipts_distinct_t
     finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
     wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
     assert_eq!(repeat_wait(&mut book, &thread)["ok"], true);
+    finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
+    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 4);
     let stop = book.change(
         &thread,
         8,
@@ -143,13 +145,18 @@ fn g9_cross_client_project_workflow_keeps_requests_goals_and_receipts_distinct_t
     assert_eq!(stopped_dropped, [fifth_queued["queued"].clone()]);
     assert_eq!(
         send_prompts(&book, &thread),
-        [(2, "Check the references".into()), (3, "Prepare the ending".into()),]
+        [
+            (2, "Check the references".into()),
+            (3, "Prepare the ending".into()),
+            (4, "Record the dependency after the references".into()),
+        ]
     );
     assert!(
-        book.harness
+        !book
+            .harness
             .calls()
             .iter()
-            .any(|call| matches!(call, RecordedCall::CancelSession { session_id } if session_id == "book"))
+            .any(|call| matches!(call, RecordedCall::CancelSession { .. }))
     );
     let wait_state = book
         .db
@@ -175,21 +182,6 @@ fn g9_cross_client_project_workflow_keeps_requests_goals_and_receipts_distinct_t
     }
     assert_eq!(book.harness.calls(), calls_before_stop_wake);
 
-    book.harness.push_event(HarnessEvent::PromptFinished {
-        thread_id: thread.clone(),
-        turn: 3,
-        outcome: TurnOutcome::Stopped,
-    });
-    book.svc.on_harness_readable(&mut book.log);
-    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 4);
-    assert_eq!(
-        send_prompts(&book, &thread),
-        [
-            (2, "Check the references".into()),
-            (3, "Prepare the ending".into()),
-            (4, "Record the dependency after the references".into()),
-        ]
-    );
     assert_eq!(
         send_prompts(&book, &ordinary_thread),
         [(1, "Inspect the independent notes".into())]
@@ -350,6 +342,7 @@ fn g9_cross_client_project_workflow_keeps_requests_goals_and_receipts_distinct_t
     let deadline = Instant::now() + LIMIT;
     loop {
         let effects = book.svc.on_wake(&mut book.log);
+        assert!(effects.broadcasts.iter().all(|event| event.message["origin"] != "wait"));
         if effects
             .broadcasts
             .iter()
@@ -360,6 +353,13 @@ fn g9_cross_client_project_workflow_keeps_requests_goals_and_receipts_distinct_t
         assert!(Instant::now() < deadline, "missing changes for turn 5");
         std::thread::yield_now();
     }
+    let calls_before_final_wake = book.harness.calls();
+    notify(&mut book.svc, &mut book.log, "Editor");
+    for _ in 0..3 {
+        let wake = book.svc.on_wake(&mut book.log);
+        assert!(wake.broadcasts.iter().all(|event| event.message["origin"] != "wait"));
+    }
+    assert_eq!(book.harness.calls(), calls_before_final_wake);
     let calls_before_post_receipt = book.harness.calls();
     let spawns_before_post_receipt = book.harness.spawns();
     let post_receipt = book.call_as(TERMINAL, &post_restart);

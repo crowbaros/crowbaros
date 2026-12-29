@@ -121,5 +121,4 @@ A later live drawer input check opened a synthetic project folder and returned
 the exact `DRAWER_OK` response from `chapter.md` without editing the file.
 Drawer focus retention during incoming updates, the project gallery's themes
 and sizes, the project-capacity scenario, held assignment recovery and live
-cost or timing remain unmeasured. The final council review found no remaining
-blockers.
+cost or timing remain unmeasured.
