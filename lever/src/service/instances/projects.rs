@@ -1660,9 +1660,7 @@ impl Service {
                     Ok(Some(crate::store::QueuedFolder::Checked(_)))
                 );
                 match self.recorded().reserved_project_folders() {
-                    Ok(roots) => {
-                        (!roots.is_empty() || checked || self.has_project_capabilities()).then(|| (cwd.clone(), roots))
-                    }
+                    Ok(roots) => (checked || self.catalog_needs_folder(&roots)).then(|| (cwd.clone(), roots)),
                     Err(_) => return failed(),
                 }
             }
@@ -1714,7 +1712,7 @@ impl Service {
                 folders: FolderRules { cwd, .. },
                 ..
             } => match self.recorded().reserved_project_folders() {
-                Ok(roots) => self.catalog_needs_folder(cwd, &roots).then(|| (cwd.clone(), roots)),
+                Ok(roots) => self.catalog_needs_folder(&roots).then(|| (cwd.clone(), roots)),
                 Err(_) => return failed(),
             },
             _ => None,

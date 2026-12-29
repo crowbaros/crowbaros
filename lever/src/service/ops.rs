@@ -1869,7 +1869,7 @@ impl Service {
                 Ok(folders) => folders,
                 Err(error) => return error_outcome(error.code(), error.message()),
             };
-            if self.catalog_needs_folder(&cwd, &reserved) {
+            if self.catalog_needs_folder(&reserved) {
                 return self.check_project_folders(
                     client.peer_id,
                     ProjectCheck::Destination {
@@ -3255,10 +3255,7 @@ impl Service {
                 .transpose()
                 .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
                 .flatten();
-            if !reserved.is_empty()
-                || self.has_project_capabilities()
-                || matches!(queued_folder, Some(QueuedFolder::Checked(_)))
-            {
+            if self.catalog_needs_folder(&reserved) || matches!(queued_folder, Some(QueuedFolder::Checked(_))) {
                 return Err(self.check_project_folders(
                     client.peer_id,
                     ProjectCheck::Destination {

@@ -831,7 +831,7 @@ impl Service {
                 && self
                     .recorded()
                     .reserved_project_folders()
-                    .is_ok_and(|roots| !self.catalog_needs_folder(cwd, &roots)) =>
+                    .is_ok_and(|roots| !self.catalog_needs_folder(&roots)) =>
             {
                 None
             }
@@ -1256,7 +1256,7 @@ impl Service {
             || !self
                 .recorded()
                 .reserved_project_folders()
-                .is_ok_and(|roots| !self.catalog_needs_folder(&query_cwd, &roots));
+                .is_ok_and(|roots| !self.catalog_needs_folder(&roots));
         Ok((query_cwd, needs_check))
     }
 

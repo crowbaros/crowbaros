@@ -272,7 +272,7 @@ impl Service {
             self.refuse_folder_probe(instance, &probe, FOLDER_BUSY);
             return;
         };
-        if !self.catalog_needs_folder(&probe.dir, &reserved)
+        if !self.catalog_needs_folder(&reserved)
             && self
                 .catalog
                 .instance(instance)
@@ -377,10 +377,15 @@ impl Service {
         {
             self.check_probe_folder(instance, probe, reserved, Some(Box::new(answer)));
             None
-        } else if !self.catalog_needs_folder(&probe.dir, &reserved) {
+        } else if !self.catalog_needs_folder(&reserved) {
             Some(answer)
         } else {
-            self.refuse_folder_probe(instance, &probe, FOLDER_BUSY);
+            let reason = if reserved.is_empty() {
+                FOLDER_BUSY
+            } else {
+                "Lever needs to check the working folder for a newly registered project. Try again."
+            };
+            self.refuse_folder_probe(instance, &probe, reason);
             None
         }
     }

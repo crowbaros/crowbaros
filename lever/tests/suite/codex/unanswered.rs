@@ -765,6 +765,54 @@ fn usage_limit_root_move_with_a_checked_queue_after_the_image_rule_is_removed() 
     move_at_root(FolderCheck::CheckedQueue);
 }
 
+fn refused_at_root(peer: &mut UnixStream, dir: &Path, check: FolderCheck) -> String {
+    let error = json!({"message":"Out of requests","codexErrorInfo":"usageLimitExceeded"});
+    std::fs::write(dir.join("turn-error"), error.to_string()).unwrap();
+    let other = dir.join("Book");
+    let rules = json!([{"folder":other,"image_generation":{"mode":"off"}}]);
+    if matches!(check, FolderCheck::Project) {
+        register_other_folder(peer, dir);
+    } else {
+        std::fs::create_dir(&other).unwrap();
+        let saved = call(
+            peer,
+            json!({"op":"set-project-capabilities","expected":[],"projects":rules}),
+        );
+        assert_eq!(saved["project_capabilities"], rules, "{saved}");
+        assert_eq!(call(peer, json!({"op":"projects"}))["projects"], json!([]));
+    }
+    let queued = matches!(check, FolderCheck::CheckedQueue);
+    if queued {
+        std::fs::write(dir.join("hold-error"), "").unwrap();
+    }
+    let sent = call(
+        peer,
+        json!({"op":"send","cwd":"/","instance":"fixture","mode":"read-only","text":"refused by the Model"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let thread = sent["thread"].as_str().unwrap();
+    if queued {
+        crate::common::wait_until("the first prompt", || dir.join("turn-started").exists());
+        let next = call(peer, json!({"op":"send","thread":thread,"text":"Next question"}));
+        assert_eq!(next["reply"], "queued", "{next}");
+        std::fs::write(dir.join("release"), "").unwrap();
+    }
+    let failed = turn_events(peer, thread, 1).pop().unwrap();
+    assert_eq!(failed["failure"]["cause"], "usage-limit", "{failed}");
+    if queued {
+        let removed = call(
+            peer,
+            json!({"op":"set-project-capabilities","expected":rules,"projects":[]}),
+        );
+        assert_eq!(removed["reply"], "capability-status", "{removed}");
+    }
+    let original = resume(peer, thread);
+    if queued {
+        assert_eq!(original["turns"][0]["queued"][0]["state"], "queued", "{original}");
+    }
+    thread.to_owned()
+}
+
 fn move_at_root(check: FolderCheck) {
     let dir = TempDir::new();
     let account = dir.0.join("second");
@@ -772,54 +820,13 @@ fn move_at_root(check: FolderCheck) {
     std::fs::write(account.join("with-forks"), "").unwrap();
     std::fs::write(account.join("side-answer"), "Finished the backup.").unwrap();
     std::fs::write(account.join("record-parent"), "").unwrap();
-    let error = json!({"message":"Out of requests","codexErrorInfo":"usageLimitExceeded"});
-    std::fs::write(dir.0.join("turn-error"), error.to_string()).unwrap();
     let second = codex_instance("second", "Second", &account);
     let lever = start_with_instances(&dir.0, vec![second]);
     let mut peer = handshake(&lever.person);
-    let other = dir.0.join("Book");
-    let rules = json!([{"folder":other,"image_generation":{"mode":"off"}}]);
-    if matches!(check, FolderCheck::Project) {
-        register_other_folder(&mut peer, &dir.0);
-    } else {
-        std::fs::create_dir(&other).unwrap();
-        let saved = call(
-            &mut peer,
-            json!({"op":"set-project-capabilities","expected":[],"projects":rules}),
-        );
-        assert_eq!(saved["project_capabilities"], rules, "{saved}");
-        assert_eq!(call(&mut peer, json!({"op":"projects"}))["projects"], json!([]));
-    }
-    let queued = matches!(check, FolderCheck::CheckedQueue);
-    if queued {
-        std::fs::write(dir.0.join("hold-error"), "").unwrap();
-    }
     crate::claude_code::wait_for_instance_state(&mut peer, "second", "signed-in");
-    let sent = call(
-        &mut peer,
-        json!({"op":"send","cwd":"/","instance":"fixture","mode":"read-only","text":"refused by the Model"}),
-    );
-    assert_eq!(sent["reply"], "sent", "{sent}");
-    let thread = sent["thread"].as_str().unwrap();
-    if queued {
-        crate::common::wait_until("the first prompt", || dir.0.join("turn-started").exists());
-        let next = call(&mut peer, json!({"op":"send","thread":thread,"text":"Next question"}));
-        assert_eq!(next["reply"], "queued", "{next}");
-        std::fs::write(dir.0.join("release"), "").unwrap();
-    }
-    let failed = turn_events(&mut peer, thread, 1).pop().unwrap();
-    assert_eq!(failed["failure"]["cause"], "usage-limit", "{failed}");
-    if queued {
-        let removed = call(
-            &mut peer,
-            json!({"op":"set-project-capabilities","expected":rules,"projects":[]}),
-        );
-        assert_eq!(removed["reply"], "capability-status", "{removed}");
-    }
+    let thread = refused_at_root(&mut peer, &dir.0, check);
+    let thread = thread.as_str();
     let original = resume(&mut peer, thread);
-    if queued {
-        assert_eq!(original["turns"][0]["queued"][0]["state"], "queued", "{original}");
-    }
     let models = call(&mut peer, json!({"op":"models","instance":"second","cwd":"/"}));
     assert_eq!(models["reply"], "models", "{models}");
     let choice = json!({"op":"send","thread":thread,"retry":{"turn":1,"repeat":true,
@@ -846,9 +853,22 @@ fn move_at_root(check: FolderCheck) {
 
 #[test]
 fn a_read_only_child_at_root_can_take_a_second_message_with_a_project_registered() {
+    read_only_follow_up_at_root(FolderCheck::Project);
+}
+
+#[test]
+fn usage_limit_another_checked_queue_does_not_block_a_read_only_follow_up() {
+    read_only_follow_up_at_root(FolderCheck::CheckedQueue);
+}
+
+fn read_only_follow_up_at_root(check: FolderCheck) {
     let dir = TempDir::new();
     let (lever, mut peer, parent) = delegate_parent_in(&dir.0, Vec::new(), Path::new("/"));
-    register_other_folder(&mut peer, &dir.0);
+    if matches!(check, FolderCheck::Project) {
+        register_other_folder(&mut peer, &dir.0);
+    } else {
+        refused_at_root(&mut peer, &dir.0, check);
+    }
     let models = call(&mut peer, json!({"op":"models","instance":"fixture","cwd":"/"}));
     assert_eq!(models["reply"], "models", "{models}");
     let mut watcher = handshake(&lever.person);
@@ -865,6 +885,35 @@ fn a_read_only_child_at_root_can_take_a_second_message_with_a_project_registered
     let record = resume(&mut peer, child);
     assert_eq!(record["mode"], "read-only+never");
     assert_eq!(record["cwd"], "/");
+}
+
+#[test]
+fn usage_limit_another_checked_queue_does_not_drop_a_named_delegate() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = delegate_parent_in(&dir.0, Vec::new(), Path::new("/"));
+    let busy = call(&mut peer, json!({"op":"send","thread":parent,"text":"until released"}));
+    assert_eq!(busy["turn"], 2, "{busy}");
+    let queued = call(
+        &mut peer,
+        json!({"op":"send","thread":parent,"text":"Review the report",
+            "delegate":{"kind":"exact","access":"commands","instance":"fixture","model":"fixture","effort":"high"}}),
+    );
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    let mut other = handshake(&lever.person);
+    let refused = refused_at_root(&mut other, &dir.0, FolderCheck::CheckedQueue);
+    std::fs::write(dir.0.join(format!("release-{parent}")), "").unwrap();
+    turn_events(&mut peer, &parent, 2);
+    crate::common::wait_until("the named delegate message to leave the queue", || {
+        let record = resume(&mut peer, &parent);
+        let state = &record["turns"][1]["queued"][0]["state"];
+        assert_ne!(state, "dropped", "{record}");
+        record["turns"][2]["answer"] == "answered"
+    });
+    let record = resume(&mut peer, &parent);
+    assert_eq!(record["turns"].as_array().unwrap().len(), 3, "{record}");
+    assert_eq!(record["turns"][2]["message"], "Review the report");
+    assert_eq!(record["turns"][2]["delegate"]["instance"], "fixture");
+    assert_eq!(resume(&mut other, &refused)["turns"][0]["queued"][0]["state"], "queued");
 }
 
 #[test]
