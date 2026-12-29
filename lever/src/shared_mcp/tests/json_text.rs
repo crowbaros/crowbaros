@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: MIT
+
+use super::*;
+
+fn text_result(values: &Values, text: &str, http: bool) -> Result<String> {
+    let mut reply = json!({"jsonrpc":"2.0","id":7,"result":{"content":[{"type":"text","text":text}]}});
+    if http {
+        masking::redact_http(&mut reply, values)?;
+    } else {
+        redact(&mut reply, values)?;
+    }
+    Ok(reply["result"]["content"][0]["text"].as_str().unwrap().to_owned())
+}
+
+#[test]
+fn shared_mcp_raw_credentials_spanning_json_syntax_cannot_reappear_after_formatting() {
+    let credential = r#"{"token": "dummy-private"}"#;
+    let values = [("AUTH_JSON".into(), credential.into())].into();
+    for body in [
+        credential.to_owned(),
+        format!(r#"{{"payload": {credential}}}"#),
+        json!({"value":credential}).to_string(),
+    ] {
+        for http in [true, false] {
+            let result = text_result(&values, &body, http);
+            assert!(!result.unwrap_or_else(str::to_owned).contains("dummy-private"));
+        }
+    }
+}
+
+#[test]
+fn shared_mcp_json_documents_round_trip_byte_for_byte_including_numbers_and_duplicate_keys() {
+    let values = [
+        ("LOG_LEVEL".into(), "INFO".into()),
+        ("KEY".into(), "dummy-private".into()),
+    ]
+    .into();
+    let text = r#" {
+    "regex": "\\d+",   "count": 100000000000000000000001,
+    "count": 2.00e+00, "unicode": "\u2603", "format": "INFO"
+}  "#;
+    assert_eq!(text_result(&values, text, false).unwrap(), text);
+}
+
+#[test]
+fn shared_mcp_json_redacts_escaped_strings_without_reserializing_other_tokens() {
+    let values = [("API_KEY".into(), "dummy-private".into())].into();
+    let text = r#"{ "nested": ["\u0064ummy-private", "dummy-private"], "count": 100000000000000000000001, "a": 1.00, "a": 2 }"#;
+    let expected =
+        r#"{ "nested": ["[redacted]", "[redacted]"], "count": 100000000000000000000001, "a": 1.00, "a": 2 }"#;
+    assert_eq!(text_result(&values, text, false).unwrap(), expected);
+}
+
+#[test]
+fn shared_mcp_json_and_binary_ordinary_limits_and_switches_do_not_collide_with_data() {
+    let mut refused = Vec::new();
+    for (key, value, http) in [
+        ("HEADLESS", "true", false),
+        ("MAX_RESULTS", "10", false),
+        ("PAGE_SIZE", "5", false),
+        ("USE_COLOR", "false", false),
+        ("X-MCP-Readonly", "true", true),
+    ] {
+        let values = [(key.into(), value.into())].into();
+        let text = format!(r#"{{ "count": {value} }}"#);
+        let mut reply = json!({"jsonrpc":"2.0","id":7,"result":{"content":[
+            {"type":"image","mimeType":"image/png","data":STANDARD.encode(format!("opaque {value} bytes"))}
+        ]}});
+        let expected = reply.clone();
+        let binary = if http {
+            masking::redact_http(&mut reply, &values)
+        } else {
+            redact(&mut reply, &values)
+        };
+        if binary.is_err()
+            || reply != expected
+            || text_result(&values, &text, http).as_deref() != Ok(text.as_str())
+            || text_result(&values, value, http).as_deref() != Ok(value)
+        {
+            refused.push(key);
+        }
+    }
+    assert!(refused.is_empty(), "{refused:?}");
+}
+
+#[test]
+fn shared_mcp_short_private_credentials_stay_private_even_when_they_are_json_scalars() {
+    for (key, value, http) in [
+        ("API_KEY", "10", false),
+        ("AUTH_LIMIT", "10", false),
+        ("CUSTOM", "5", false),
+        ("Authorization", "true", true),
+        ("X-Key", "true", true),
+        ("SECRET_ENABLED", "false", false),
+    ] {
+        let values = [(key.into(), value.into())].into();
+        let text = format!(r#"{{ "field": {value} }}"#);
+        assert!(text_result(&values, &text, http).is_err(), "{key}");
+        let string = format!(r#"{{ "field": "{value}" }}"#);
+        assert!(!text_result(&values, &string, http).unwrap().contains(value), "{key}");
+        let mut reply = json!({"jsonrpc":"2.0","id":7,"result":{"contents":[{"blob":STANDARD.encode(value)}]}});
+        let result = if http {
+            masking::redact_http(&mut reply, &values)
+        } else {
+            redact(&mut reply, &values)
+        };
+        assert!(result.is_err(), "{key}");
+    }
+}
+
+#[test]
+fn shared_mcp_base64_checks_accept_line_breaks_and_url_alphabets_and_keep_the_original() {
+    use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
+    let values = [("API_KEY".into(), "dummy-private".into())].into();
+    for raw in [b"\xfb\xff binary data".as_slice(), b"\xfb\xffdummy-private".as_slice()] {
+        for engine in [STANDARD, URL_SAFE, URL_SAFE_NO_PAD] {
+            let mut body = engine.encode(raw);
+            body.insert_str(4, "\r\n");
+            let mut reply = json!({"jsonrpc":"2.0","id":7,"result":{"contents":[{"blob":body}]}});
+            let original = reply.clone();
+            if raw.ends_with(b"dummy-private") {
+                assert!(redact(&mut reply, &values).is_err());
+            } else {
+                assert_eq!(redact(&mut reply, &values), Ok(()));
+                assert_eq!(reply, original);
+            }
+        }
+    }
+}
+
+#[test]
+fn shared_mcp_public_schema_dialects_and_tool_names_coexist_with_matching_settings() {
+    let values = [
+        ("OUTPUT".into(), "json".into()),
+        ("POSTGRES_USER".into(), "postgres".into()),
+    ]
+    .into();
+    let mut reply = json!({"jsonrpc":"2.0","id":7,"result":{"tools":[{
+        "name":"postgres_query","inputSchema":{"$schema":"http://json-schema.org/draft-07/schema#","type":"object"}
+    }]}});
+    let original = reply.clone();
+    redact(&mut reply, &values).unwrap();
+    assert_eq!(reply, original);
+    let private = [("POSTGRES_USER".into(), "dummy-private".into())].into();
+    reply["result"]["tools"][0]["name"] = json!("dummy-private_query");
+    assert!(redact(&mut reply, &private).is_err());
+}

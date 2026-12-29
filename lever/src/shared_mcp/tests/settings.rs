@@ -296,3 +296,30 @@ fn shared_mcp_limit_flags_do_not_exempt_private_values_or_compound_credentials()
         );
     }
 }
+
+#[test]
+fn shared_mcp_paths_and_ordinary_flag_words_are_not_credential_labels() {
+    let mut rejected = Vec::new();
+    for arg in [
+        "--compat",
+        "--bypass-cache",
+        "--compass",
+        "--hotkey",
+        "--hotkeys",
+        "--keyboard",
+        "--enable-hotkeys",
+        "--monkey",
+        "/srv/auth/books:/books",
+        "/srv/keys/books:/books",
+        "--volume=/srv/auth/books:/books",
+    ] {
+        let target = McpTarget::Command {
+            program: "docker".into(),
+            args: vec!["run".into(), arg.into(), "books".into()],
+        };
+        if validation::validate_setup(&McpSetup { target, ..setup() }).is_err() {
+            rejected.push(arg);
+        }
+    }
+    assert!(rejected.is_empty(), "{rejected:?}");
+}

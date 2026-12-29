@@ -438,3 +438,62 @@ fn shared_mcp_import_explains_docker_environment_references_and_hides_unknown_fl
     let text = serde_json::to_string(&preview).unwrap();
     assert!(!text.contains("dummy-private") && !text.contains("API_TOKEN") && !text.contains("hidden"));
 }
+
+#[test]
+fn shared_mcp_joined_password_and_auth_labels_cannot_be_imported_or_saved() {
+    let keys = MemoryKeyring::unlocked();
+    let mut accepted = Vec::new();
+    for label in [
+        "dbpass",
+        "userpass",
+        "rootpass",
+        "dbpwd",
+        "userpwd",
+        "oauth",
+        "basicauth",
+        "httpauth",
+        "ghpat",
+        "githubpat",
+        "DBPASS",
+        "clientjwt",
+        "servicecreds",
+        "dbPass",
+        "db-pass",
+    ] {
+        for args in [
+            vec![format!("--{label}"), "dummy-private".into()],
+            vec![format!("--{label}=dummy-private")],
+        ] {
+            let mut catalog = Catalog::default();
+            let doc = json!({"servers":{"books":{"command":"books","args":args}}});
+            catalog.source("Source".into()).servers(&doc, "servers", |entry| {
+                Definition::command(&entry["command"], entry.get("args"), None)
+            });
+            let (preview, _) = catalog.preview().unwrap();
+            assert!(!serde_json::to_string(&preview).unwrap().contains("dummy-private"));
+            let setup = McpSetup {
+                name: "books".into(),
+                target: McpTarget::Command {
+                    program: "books".into(),
+                    args,
+                },
+                variables: vec![],
+                enabled: true,
+                excluded: vec![],
+            };
+            let save = Change::prepare(
+                vec![],
+                McpChange::Save {
+                    expected: None,
+                    setup,
+                    values: Values::new(),
+                },
+                keys.as_ref(),
+            );
+            if save.is_ok() || preview.entries[0].selectable {
+                accepted.push(label);
+            }
+        }
+    }
+    assert!(accepted.is_empty(), "{accepted:?}");
+}

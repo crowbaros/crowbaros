@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+mod json_text;
 mod payloads;
 mod settings;
 
