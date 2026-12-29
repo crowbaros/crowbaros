@@ -15,7 +15,7 @@ const UNAVAILABLE: &str = "Lever could not create private temporary files in the
 const RESTRICTED: &str = "Only a current writable turn or its native subagent can ask for a credential.";
 
 pub(super) struct PendingSecret {
-    id: String,
+    pub(super) id: String,
     origin: Origin,
     session: String,
     prompt: Prompt,
@@ -178,6 +178,13 @@ impl Service {
             })
             .map(|held| (held.id.clone(), held.open()));
         if let Some((id, status)) = open {
+            let live_peer = self.mcp.confirmations.iter().find_map(|(peer, held)| match held {
+                Confirmation::Secret(pending) if pending.id == id => Some(*peer),
+                _ => None,
+            });
+            if let Some(peer) = live_peer {
+                self.defer_secret(peer);
+            }
             self.secret_files().bind(&origin, &prompt, &id, CallReply::Open);
             return immediate(Ok(status));
         }

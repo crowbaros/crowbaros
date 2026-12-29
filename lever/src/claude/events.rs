@@ -779,8 +779,7 @@ impl ClaudeHarness {
                     } else if stopped {
                         Err("Stopped before the message was taken.".to_string())
                     } else {
-                        // Without cancelled: true on normal completion, assume Claude took the steer so Lever does not replay it.
-                        Ok(())
+                        Err("Claude Code did not confirm whether the message was taken.".to_string())
                     };
                     events.push(HarnessEvent::SteerAnswered {
                         steer: steer.steer_id,

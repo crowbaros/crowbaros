@@ -185,6 +185,13 @@ impl McpTools {
         allowances
     }
 
+    pub(super) fn secret_disconnected_id(&self, peer_id: u64) -> Option<String> {
+        match self.confirmations.get(&peer_id) {
+            Some(Confirmation::Secret(held)) => Some(held.id.clone()),
+            _ => None,
+        }
+    }
+
     pub(super) fn take_disconnected(&mut self) -> Vec<u64> {
         std::mem::take(&mut self.disconnected)
     }

@@ -292,6 +292,19 @@ impl Secrets {
                 && turn.is_none_or(|turn| entry.origin.turn == turn)
         };
         self.close_inputs(matches, reason);
+        let erased: Vec<_> = self
+            .active
+            .iter()
+            .filter(|entry| matches(entry) && entry.follow_up.is_none() && !entry.files.is_empty())
+            .map(|entry| entry.origin.clone())
+            .collect();
+        for origin in &erased {
+            for key in self.bindings.iter_mut().filter(|key| key.caller == *origin) {
+                if matches!(key.reply, CallReply::Provided) {
+                    key.reply = CallReply::Refused("The private files were erased. Ask again with a new request ID.");
+                }
+            }
+        }
         for entry in &mut self.active {
             if matches(entry) {
                 entry.files.clear();
@@ -686,18 +699,24 @@ impl Secrets {
     }
 
     pub(super) fn redact<'t>(&self, thread: &str, text: &'t str) -> Cow<'t, str> {
-        if self.patterns(thread).next().is_none() {
+        if self.output_patterns(thread).next().is_none() {
             return Cow::Borrowed(text);
         }
-        Cow::Owned(redact(text, self.patterns(thread), false, &[]).0)
+        Cow::Owned(redact(text, self.output_patterns(thread), false, &[]).0)
     }
 
     pub(super) fn names_private_file(&self, thread: &str, text: &str) -> bool {
         self.active
             .iter()
             .filter(|entry| entry.origin.thread == thread)
-            .flat_map(|entry| &entry.files)
-            .any(|file| text.contains(&file.name))
+            .flat_map(|entry| {
+                entry
+                    .files
+                    .iter()
+                    .map(|file| file.name.as_str())
+                    .chain(entry.output_paths.iter().map(String::as_str))
+            })
+            .any(|name| text.contains(name))
     }
 
     pub(super) fn private_on_this_machine(&self, text: &str) -> bool {

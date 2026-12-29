@@ -2346,6 +2346,12 @@ impl Service {
     /// Forgets what the service kept to answer a peer that is gone.
     fn forget_peer(&mut self, peer_id: u64) {
         self.detach_expired_secret_call(peer_id);
+        if let Some(id) = self.mcp.secret_disconnected_id(peer_id) {
+            self.secret_files().answer_calls(
+                &id,
+                secrets::CallReply::Refused("The private request was interrupted."),
+            );
+        }
         if let Some(check) = self.mcp.disconnect(peer_id) {
             self.cancel_thread_allowances(check);
         }

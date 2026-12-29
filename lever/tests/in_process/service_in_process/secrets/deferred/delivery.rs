@@ -1,3 +1,5 @@
+mod receipts;
+
 use super::*;
 
 impl Session {
