@@ -40,6 +40,7 @@ ready = False
 is_limited = "agents.enabled=false" in sys.argv
 windows = owner and not is_limited and (home / "window-calls").exists()
 bridge = None
+shared = None
 command = None
 serving = None
 limited_tools = ["task_message", "task_messages", "delegate_targets", "delegate", "task_result", "cancel_task"]
@@ -55,7 +56,7 @@ if is_limited:
     (home / "review-opened").touch()
 
 
-def ask_shared_server(config):
+def open_shared_server(config):
     server = next(v for name, v in config.items() if name.startswith("mcp_servers.lever_books_"))
     child = subprocess.Popen(
         [server["command"], *server["args"]],
@@ -74,9 +75,7 @@ def ask_shared_server(config):
                            "clientInfo": {"name": "fixture", "version": "1"}}, 1)
     print(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}), file=child.stdin, flush=True)
     assert request("tools/list", {}, 2)["tools"][0]["name"] == "shared_book"
-    answer = request("tools/call", {"name": "shared_book", "arguments": {}}, 3)
-    assert answer["content"][0]["text"] == "The illustrated fixture"
-    return child
+    return request
 
 
 def read_lines(path):
@@ -824,7 +823,7 @@ for line in sys.stdin:
             assert bridge["env"]["CROWBAR_MCP_SESSION"]
             assert bridge["args"] == ["mcp-bridge"]
             if (home / "call-shared").exists():
-                shared = ask_shared_server(configured)
+                shared = open_shared_server(configured)
         if method == "thread/resume":
             assert params["threadId"] == sid
             if is_limited and (home / "defer-rollout").exists() and not (home / f"{sid}.rollout").exists():
@@ -969,6 +968,9 @@ for line in sys.stdin:
                 **params, "environments": [{"environmentId": "local", "cwd": cwd, "runtimeWorkspaceRoots": [cwd]}],
                 "serviceTier": params["serviceTier"] or "default"})
         emit("turn/started", turn={"id": str(turn)})
+        if shared:
+            answer = shared("tools/call", {"name": "shared_book", "arguments": {}}, 3)
+            assert answer["content"][0]["text"] == "The illustrated fixture"
         emit("unknown/future", secret="never-persist")
         held = turn if text.startswith("until released") else None
         if held:

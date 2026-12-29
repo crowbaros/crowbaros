@@ -1782,10 +1782,10 @@ impl Service {
         let (Some(thread), Some(pid)) = (key.thread_id(), slot.harness.pid()) else {
             return false;
         };
-        self.cgroups
-            .thread_child_pids(thread, Some(pid), &self.active_harness_pids(Some(key)))
-            .into_iter()
-            .any(|pid| slot.processes.could_own(pid, slot.harness.terminal_helper()))
+        let children = self
+            .cgroups
+            .thread_child_pids(thread, Some(pid), &self.active_harness_pids(Some(key)));
+        slot.processes.could_own(children, slot.harness.terminal_helper())
     }
 
     fn checking_children(&self, key: &HarnessKey, slot: &ManagedHarness) -> bool {
@@ -1815,11 +1815,9 @@ impl Service {
         let commands = record.has_moved_command(thread);
         let working = record.works(thread);
         let key = HarnessKey::Thread(thread.into());
-        let pending = self
-            .harnesses
-            .slots
-            .get(&key)
-            .is_some_and(|slot| !slot.processes.has_children() && self.unclassified_child(&key, slot));
+        let pending = self.harnesses.slots.get(&key).is_some_and(|slot| {
+            !slot.shared_mcp_servers.is_empty() || !slot.processes.has_children() && self.unclassified_child(&key, slot)
+        });
         self.thread_processes(thread)
             .is_some_and(|processes| processes.stop_group(commands, working, pending))
     }

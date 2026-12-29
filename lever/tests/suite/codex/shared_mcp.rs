@@ -127,16 +127,46 @@ fn shared_thread(dir: &Path, person: &mut UnixStream) -> (String, u32) {
     let events = turn_events(person, &thread, turn);
     assert_eq!(text_of(&events), "answered", "{events:?}");
     assert_eq!(starts(&marker), count + 1);
+    (thread, shared_pid(&marker))
+}
+
+fn shared_pid(marker: &Path) -> u32 {
     let pids = fs::read_to_string(marker.with_extension("starts")).unwrap();
     let pid = pids.lines().last().unwrap().parse().unwrap();
     assert!(crate::common::alive(pid));
-    (thread, pid)
+    pid
 }
 
 fn wait_for_shared_exit(pid: u32) {
     wait_within(std::time::Duration::from_secs(8), "the shared server to stop", || {
         !crate::common::alive(pid)
     });
+}
+
+#[test]
+fn shared_mcp_stop_waits_for_the_harness_to_interrupt_a_turn_before_cleanup() {
+    let dir = TempDir::new();
+    let (lever, mut person) = shared_threads(&dir.0, "60000");
+    let hold = dir.0.join("hold-interrupt");
+    fs::write(&hold, "").unwrap();
+    let (thread, turn) = send(&mut person, None, "wait");
+    let event = read_until(&mut person, |v| v["event"] == "text" || v["event"] == "failed");
+    assert_eq!(event["text"], "waiting", "{event}");
+    let pid = shared_pid(&dir.0.join("shared"));
+    let mut admin = handshake(&lever.person);
+    assert_eq!(call(&mut admin, json!({"op":"stop","thread":thread}))["reply"], "ok");
+    wait_within(
+        std::time::Duration::from_secs(5),
+        "the interrupt or server exit",
+        || dir.0.join("interrupts").exists() || !crate::common::alive(pid),
+    );
+    assert!(crate::common::alive(pid), "server ended before the harness replied");
+    fs::remove_file(hold).unwrap();
+    assert_eq!(
+        turn_events(&mut person, &thread, turn).last().unwrap()["event"],
+        "stopped"
+    );
+    wait_for_shared_exit(pid);
 }
 
 #[test]
@@ -169,12 +199,14 @@ fn shared_mcp_stop_all_ends_both_servers_between_turns() {
 }
 
 #[test]
-fn shared_mcp_idle_timeout_ends_the_server_with_its_harness() {
+fn shared_mcp_idle_timeout_ends_a_lazy_listener_without_listing_a_background_command() {
     let dir = TempDir::new();
+    fs::write(dir.0.join("listen"), "").unwrap();
     let (lever, mut person) = shared_threads(&dir.0, "500");
     let (thread, pid) = shared_thread(&dir.0, &mut person);
     wait_for_shared_exit(pid);
     assert!(lever.log_text().contains(&format!("for {thread} after idle timeout")));
+    assert_eq!(resume(&mut person, &thread)["turns"][0]["acts"], json!([]));
 }
 
 fn discovery(dir: &Path, instance: Value, state: &str, model: Option<&str>) -> String {

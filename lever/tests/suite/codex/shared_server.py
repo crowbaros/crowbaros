@@ -1,5 +1,6 @@
 import json
 import os
+import socket
 from pathlib import Path
 import sys
 
@@ -29,6 +30,10 @@ for line in sys.stdin:
     elif message["method"] == "tools/call":
         assert marker.name in ("shared", "keyring")
         assert message["params"]["name"] == "shared_book"
+        if marker.with_name("listen").exists():
+            listener = socket.socket(socket.AF_UNIX)
+            listener.bind("")
+            listener.listen()
         marker.with_name("called").touch()
         text = "The illustrated fixture"
         if marker.name == "keyring":
