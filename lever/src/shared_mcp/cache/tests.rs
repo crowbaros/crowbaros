@@ -46,7 +46,7 @@ with Path(__file__).with_suffix(".starts").open("a") as log:
 for line in sys.stdin:
     message = json.loads(line)
     if message["method"] == "initialize":
-        result = {"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}
+        result = {"protocolVersion":"2025-06-18","capabilities":{"tools":{}}, "instructions":"Read " + key}
     elif message["method"] == "notifications/initialized":
         continue
     else:
@@ -60,6 +60,10 @@ for line in sys.stdin:
 }
 
 fn list(cache: &ToolCache, server: &SharedMcpServer) -> Value {
+    session_replies(cache, server)[2].clone()
+}
+
+fn session_replies(cache: &ToolCache, server: &SharedMcpServer) -> Vec<Value> {
     let mut messages = Vec::new();
     for request in [
         crate::shared_mcp::initialize(),
@@ -81,7 +85,58 @@ fn list(cache: &ToolCache, server: &SharedMcpServer) -> Value {
         .collect();
     assert_eq!(replies.len(), 3);
     assert_eq!(replies[2]["id"], "tools");
-    replies[2].clone()
+    replies
+}
+
+#[test]
+fn shared_mcp_saved_guidance_is_masked_and_returned_during_initialization() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("server.py");
+    program(&source, "read");
+    let cache = ToolCache::for_settings(Some(&dir.path().join("settings")));
+    let keys = MemoryKeyring::unlocked();
+    let server = save(keys.as_ref(), command(&source), None, "dummy-private-key");
+    assert_eq!(cache.check(&server, keys.as_ref()), Ok(1));
+    let messages = session_replies(&cache, &server);
+    assert_eq!(messages[0]["result"]["instructions"], "Read [redacted]");
+    assert_eq!(fs::read_to_string(source.with_extension("starts")).unwrap(), "start\n");
+}
+
+#[test]
+fn shared_mcp_background_refresh_does_not_repeat_a_failure_until_the_program_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("books.py");
+    let starts = source.with_extension("starts");
+    let cache = ToolCache::for_settings(Some(&dir.path().join("settings")));
+    let keys = MemoryKeyring::unlocked();
+    let server = save(keys.as_ref(), command(&source), None, "dummy-private-key");
+    program(&source, "");
+    let active = AtomicBool::new(false);
+    assert!(cache.check(&server, keys.as_ref()).is_err());
+    cache.refresh(&server, keys.as_ref(), &active);
+    assert_eq!(fs::read_to_string(&starts).unwrap(), "start\n");
+    assert!(cache.check(&server, keys.as_ref()).is_err());
+    assert_eq!(fs::read_to_string(&starts).unwrap(), "start\nstart\n");
+    program(&source, "read");
+    cache.refresh(&server, keys.as_ref(), &active);
+    assert_eq!(list(&cache, &server)["result"]["tools"][0]["name"], "read");
+}
+
+#[test]
+fn shared_mcp_session_start_servers_are_only_launched_on_explicit_check_or_in_the_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("books.py");
+    let starts = source.with_extension("starts");
+    let cache = ToolCache::for_settings(Some(&dir.path().join("settings")));
+    let keys = MemoryKeyring::unlocked();
+    let mut setup = command(&source);
+    setup.start_with_session = true;
+    let server = save(keys.as_ref(), setup, None, "dummy-private-key");
+    program(&source, "read");
+    cache.refresh(&server, keys.as_ref(), &AtomicBool::new(false));
+    assert!(!starts.exists());
+    assert_eq!(cache.check(&server, keys.as_ref()), Ok(1));
+    assert_eq!(fs::read_to_string(&starts).unwrap(), "start\n");
 }
 
 #[test]

@@ -165,6 +165,14 @@ mod tests {
     }
 
     #[test]
+    fn shared_mcp_empty_optional_fields_do_not_hide_valid_tools() {
+        let mut pages = Pages::default();
+        pages.add(json!({"name":"read","inputSchema":{},"annotations":null,"description":null,"outputSchema":null})).unwrap();
+        let reply = pages.tools.reply(&json!({"id":2}));
+        assert_eq!(reply["result"]["tools"], json!([{"name":"read","inputSchema":{}}]));
+    }
+
+    #[test]
     fn shared_mcp_bounds_the_number_of_tools_and_total_saved_bytes_across_pages() {
         let mut pages = Pages::default();
         for n in 0..MAX_TOOLS {

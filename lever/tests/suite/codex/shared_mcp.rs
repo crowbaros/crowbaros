@@ -218,12 +218,13 @@ fn discovery(dir: &Path, instance: Value, state: &str, model: Option<&str>) -> S
     let eager = dir.join("eager");
     save_server(&mut person, &unused, "maps", false);
     save_server(&mut person, &eager, "clock", true);
-    for saved in [&marker, &unused, &eager] {
+    assert!(!eager.with_extension("starts").exists());
+    for saved in [&marker, &unused] {
         assert_eq!(starts(saved), 1);
     }
     let events = make_calls(&mut person, dir, &model);
     wait_within(PATIENCE, "the opted-in server to start with the session", || {
-        starts(&eager) >= 2
+        eager.exists()
     });
     assert_eq!(starts(&marker), 2);
     assert_eq!(starts(&unused), 1);
@@ -310,13 +311,23 @@ fn real_secret_service_keeps_values_out_of_a_codex_thread() {
         call(&mut person, json!({"op":"check-mcp-server","server":server}))["tools"],
         1
     );
-    let events = make_calls(&mut person, &dir.0, CODE_MODE);
+    let first = call(&mut person, json!({"op":"send","cwd":dir.0,"instance":"real","model":CODE_MODE,
+        "mode":"unrestricted","text":"Which speed?"}));
+    let thread = first["thread"].as_str().unwrap();
+    assert_eq!(turn_events(&mut person,thread,1).last().unwrap()["event"], "done");
+    assert!(!dir.0.join("called").exists());
+    assert_eq!(starts(&dir.0.join("keyring")), 2);
+    let remove = json!({"op":"change-mcp-servers","action":"remove","expected":server});
+    assert_eq!(call(&mut person, remove)["reply"], "ok");
+    let sent = call(&mut person, json!({"op":"send","thread":thread,"text":"Make the calls"}));
+    assert_eq!(sent["reply"],"sent");
+    let events = turn_events(&mut person,thread,2);
     assert!(!serde_json::to_string(&events).unwrap().contains(private));
     assert!(text_of(&events).contains("The illustrated fixture [redacted]"));
     assert!(!fs::read_to_string(&file).unwrap().contains(private));
     assert!(!lever.log_text().contains(private));
-    let remove = json!({"op":"change-mcp-servers","action":"remove","expected":server});
-    assert_eq!(call(&mut person, remove)["reply"], "ok");
+    assert_eq!(starts(&dir.0.join("keyring")), 3);
+    assert_eq!(call(&mut person, json!({"op":"mcp-servers"}))["servers"], json!([]));
     drop(lever);
     drop(bus.stdin.take());
     assert!(bus.wait().unwrap().success());

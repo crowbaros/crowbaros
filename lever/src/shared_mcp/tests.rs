@@ -272,7 +272,7 @@ fn shared_mcp_http_negotiates_a_session_and_lists_tools_over_events() {
                 0 => (
                     "200 OK",
                     "application/json",
-                    r#"{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"tools":{}},"protocolVersion":"2025-06-18"}}"#
+                    r#"{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"tools":{}},"protocolVersion":"2025-06-18","instructions":"Read private-example"}}"#
                         .to_owned(),
                 ),
                 1 => ("202 Accepted", "text/plain", String::new()),
@@ -297,8 +297,16 @@ fn shared_mcp_http_negotiates_a_session_and_lists_tools_over_events() {
         },
         "private-example",
     );
-    assert_eq!(check(&server, keys.as_ref()), Ok(1));
+    let dir = tempfile::tempdir().unwrap();
+    let cache = ToolCache::for_settings(Some(&dir.path().join("settings")));
+    assert_eq!(cache.check(&server, keys.as_ref()), Ok(1));
     worker.join().unwrap();
+    let mut messages = Vec::new();
+    send(&mut messages, &initialize()).unwrap();
+    let mut output = Vec::new();
+    session::wait(&server, &cache, &mut &messages[..], &mut output).unwrap();
+    let response: Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(response["result"]["instructions"], "Read [redacted]");
 }
 
 fn http_request(listener: &TcpListener) -> (std::net::TcpStream, Value) {
