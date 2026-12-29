@@ -407,19 +407,21 @@ fn usage_limit_a_retry_after_stop_gets_new_delegates_reports_and_leaves_old_grou
     let scheduled = person(&mut work.pair, &choose);
     assert_eq!(scheduled["reply"], "ok", "{scheduled}");
     let mut work = work.restart();
-    offer_models(&mut work.pair, "fake");
     make_retry_due(&work.pair.db);
     let pair = &mut work.pair;
-    drive_init_and_session(
-        &mut pair.service,
-        &pair.harness,
-        &mut pair.log,
-        &thread,
-        "main",
-        "full-access",
-    );
-    (pair.auth, pair.token) = mcp_credentials(&pair.harness, &thread);
+    drive_harness_start(&mut pair.service, &mut pair.log, &thread);
+    pair.peer = thread_process(&mut pair.service, &mut pair.log, &pair._dir, &thread);
     pair.harness.set_process(&thread, pair.peer);
+    pair.harness.set_session_mode("main", "full-access");
+    pair.selected(HarnessEvent::Initialized);
+    pair.selected(HarnessEvent::SessionReady {
+        thread_id: thread.clone(),
+        session_id: "main".into(),
+        afresh: false,
+        catalog: Some(assignment_catalog(MODEL, &["full-access"])),
+        current_model: None,
+    });
+    (pair.auth, pair.token) = mcp_credentials(&pair.harness, &thread);
     assert!(work.prompt_in(&thread, 2).unwrap().contains("Index"));
     let call = give(&work.pair, "two", None);
     let child = accepted(&work.pair.response(&call));
@@ -432,7 +434,16 @@ fn usage_limit_a_retry_after_stop_gets_new_delegates_reports_and_leaves_old_grou
         "collecting"
     );
     work.child = child.clone();
-    assert!(work.open(1, "full-access").is_some());
+    offer_high(&work.pair, "second-child");
+    drive_init_and_session(
+        &mut work.pair.service,
+        &work.pair.harness,
+        &mut work.pair.log,
+        &child,
+        "second-child",
+        "full-access",
+    );
+    assert!(work.prompt(1).is_some());
     work.end(&thread, 2);
     work.pair.harness.push_event(HarnessEvent::TextChunk {
         thread_id: child.clone(),

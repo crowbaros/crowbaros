@@ -1556,18 +1556,9 @@ fn the_bridge_without_an_individual_token_still_needs_verified_main_session_evid
 
 impl Pair {
     fn catalog(&mut self, model: &str, modes: &[&str]) {
-        let mut catalog = one_model_catalog(model);
-        catalog.modes = modes.iter().map(|id| (*id).into()).collect();
-        catalog.efforts.insert(
-            model.into(),
-            vec![EffortOption {
-                id: "high".into(),
-                name: "High".into(),
-            }],
-        );
         self.harness.push_event(HarnessEvent::ModelsProbed {
             cwd: self.project.to_string_lossy().into_owned(),
-            result: Ok(catalog),
+            result: Ok(assignment_catalog(model, modes)),
         });
         self.service.on_harness_readable(&mut self.log);
     }

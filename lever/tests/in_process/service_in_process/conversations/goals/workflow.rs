@@ -701,18 +701,7 @@ fn goal_session(book: &mut Book, thread: &str, session: &str, afresh: bool, offe
     book.harness.set_session_mode(session, "ask-first");
     book.harness.push_event(HarnessEvent::Initialized);
     book.svc.on_harness_readable(&mut book.log);
-    let catalog = offer.then(|| {
-        let mut catalog = one_model_catalog("writer");
-        catalog.modes = vec!["ask-first".into()];
-        catalog.efforts.insert(
-            "writer".into(),
-            vec![EffortOption {
-                id: "high".into(),
-                name: "High".into(),
-            }],
-        );
-        catalog
-    });
+    let catalog = offer.then(|| assignment_catalog("writer", &["ask-first"]));
     book.harness.push_event(HarnessEvent::SessionReady {
         thread_id: thread.into(),
         session_id: session.into(),
