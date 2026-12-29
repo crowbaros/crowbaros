@@ -265,9 +265,12 @@ fn shared_mcp_private_questions_get_an_http_error_without_interrupting_the_call(
 
 #[test]
 fn shared_mcp_masking_keeps_private_scalars_out_of_messages_and_metadata() {
-    for (key,scalar,http) in [("ACCOUNT_ID",json!(12345),false),("Authorization",json!(true),true)] {
-        let values=[(key.into(),scalar.to_string().into())].into();
-        let data=json!({"account":scalar});
+    for (key, scalar, http) in [
+        ("ACCOUNT_ID", json!(12345), false),
+        ("Authorization", json!(true), true),
+    ] {
+        let values = [(key.into(), scalar.to_string().into())].into();
+        let data = json!({"account":scalar});
         for mut message in [
             json!({"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":data}}),
             json!({"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"fail","data":data}}),
@@ -276,9 +279,9 @@ fn shared_mcp_masking_keeps_private_scalars_out_of_messages_and_metadata() {
             json!({"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"books","inputSchema":{"examples":[data]}}]}}),
         ] {
             let blocked = if http {
-                masking::redact_http(&mut message,&values)
+                masking::redact_http(&mut message, &values)
             } else {
-                redact(&mut message,&values)
+                redact(&mut message, &values)
             };
             assert!(blocked.is_err());
         }
@@ -287,21 +290,28 @@ fn shared_mcp_masking_keeps_private_scalars_out_of_messages_and_metadata() {
 
 #[test]
 fn shared_mcp_masked_fields_keep_compound_output_choices_intact() {
-    let values = [("KEY".into(),"dummy-private".into()),("OUTPUT_FORMAT".into(),"text".into())].into();
-    let mut reply=json!({"jsonrpc":"2.0","id":1,"result":{"structuredContent":{
+    let values = [
+        ("KEY".into(), "dummy-private".into()),
+        ("OUTPUT_FORMAT".into(), "text".into()),
+    ]
+    .into();
+    let mut reply = json!({"jsonrpc":"2.0","id":1,"result":{"structuredContent":{
         "dummy-private":{"mime":"text/plain","sample":"dummy-private"}
     }}});
-    redact(&mut reply,&values).unwrap();
-    assert_eq!(reply["result"]["structuredContent"],json!({"[redacted]":{"mime":"text/plain","sample":"[redacted]"}}));
+    redact(&mut reply, &values).unwrap();
+    assert_eq!(
+        reply["result"]["structuredContent"],
+        json!({"[redacted]":{"mime":"text/plain","sample":"[redacted]"}})
+    );
 }
 
 #[test]
 fn shared_mcp_protocol_hints_remain_typed_when_credentials_are_booleans() {
-    let values=[("API_KEY".into(),"true".into())].into();
-    let mut reply=json!({"jsonrpc":"2.0","id":1,"result":{"tools":[{
+    let values = [("API_KEY".into(), "true".into())].into();
+    let mut reply = json!({"jsonrpc":"2.0","id":1,"result":{"tools":[{
         "name":"books","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","additionalProperties":true}
     }],"isError":true}});
-    let expected=reply.clone();
-    redact(&mut reply,&values).unwrap();
-    assert_eq!(reply,expected);
+    let expected = reply.clone();
+    redact(&mut reply, &values).unwrap();
+    assert_eq!(reply, expected);
 }

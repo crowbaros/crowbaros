@@ -522,3 +522,15 @@ fn shared_mcp_joined_password_and_auth_labels_cannot_be_imported_or_saved() {
         }
     }
 }
+
+proptest! {
+    #[test]
+    fn shared_mcp_connection_options_detect_private_assignments_after_a_path(
+        path in "/srv/[a-z]{3,16}(/[a-z]{1,12}){0,3}",
+        delimiter in "(;|,|&)",
+        label in "(Password|secret|SessionKey|token|dbpwd|auth/token)",
+    ) {
+        let argument=format!("--connection=path={path}{delimiter}{label}=dummy-private");
+        check_command("books",vec![argument],false);
+    }
+}

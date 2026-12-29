@@ -361,45 +361,93 @@ fn shared_mcp_schema_constraints_allow_matching_numbers_and_booleans() {
 
 #[test]
 fn shared_mcp_camel_case_credentials_are_never_treated_as_limits_or_switches() {
-    let mut leaked=Vec::new();
-    for (key,value,http) in [
-        ("X-MCP-AuthOnly","true",true),
-        ("X-MCP-SecretOnly","true",true),
-        ("X-MCP-KeyOnly","true",true),
-        ("X-MCP-PrivateOnly","true",true),
-        ("X-MCP-PasswordLess","true",true),
-        ("apiKeyMax_limit","10",false),
-        ("secretFlag_max","10",false),
+    let mut leaked = Vec::new();
+    for (key, value, http) in [
+        ("X-MCP-AuthOnly", "true", true),
+        ("X-MCP-SecretOnly", "true", true),
+        ("X-MCP-KeyOnly", "true", true),
+        ("X-MCP-PrivateOnly", "true", true),
+        ("X-MCP-PasswordLess", "true", true),
+        ("apiKeyMax_limit", "10", false),
+        ("secretFlag_max", "10", false),
     ] {
-        let values=[(key.into(),value.into())].into();
-        let mut reply=json!({"jsonrpc":"2.0","id":1,"result":{"contents":[{"blob":STANDARD.encode(value)}]}});
-        let data=if http {masking::redact_http(&mut reply,&values)} else {redact(&mut reply,&values)};
-        if data.is_ok() || text_result(&values,&format!(r#"{{"value":{value}}}"#),http).is_ok() {
+        let values = [(key.into(), value.into())].into();
+        let mut reply = json!({"jsonrpc":"2.0","id":1,"result":{"contents":[{"blob":STANDARD.encode(value)}]}});
+        let data = if http {
+            masking::redact_http(&mut reply, &values)
+        } else {
+            redact(&mut reply, &values)
+        };
+        if data.is_ok() || text_result(&values, &format!(r#"{{"value":{value}}}"#), http).is_ok() {
             leaked.push(key);
         }
     }
-    assert!(leaked.is_empty(),"{leaked:?}");
+    assert!(leaked.is_empty(), "{leaked:?}");
 }
 
 #[test]
 fn shared_mcp_switches_and_limits_can_be_part_of_public_fields_and_schemas() {
-    for (key,value,field,http) in [
-        ("HEADLESS","true","is_true",false),
-        ("READ_ONLY","true","truetype",false),
-        ("USE_COLOR","false","false_positives",false),
-        ("REQUEST_TIMEOUT","1000","port_10000",false),
-        ("X-MCP-Readonly","true","is_true",true),
-        ("MAX_RESULTS","10","10",false),
+    for (key, value, field, http) in [
+        ("HEADLESS", "true", "is_true", false),
+        ("READ_ONLY", "true", "truetype", false),
+        ("USE_COLOR", "false", "false_positives", false),
+        ("REQUEST_TIMEOUT", "1000", "port_10000", false),
+        ("X-MCP-Readonly", "true", "is_true", true),
+        ("MAX_RESULTS", "10", "10", false),
     ] {
-        let values=[(key.into(),value.into())].into();
-        let text=format!(r#"{{"{field}":{value}}}"#);
-        assert_eq!(text_result(&values,&text,http).as_deref(),Ok(text.as_str()),"{key}");
-        let mut reply=json!({"jsonrpc":"2.0","id":7,"result":{"tools":[{
+        let values = [(key.into(), value.into())].into();
+        let text = format!(r#"{{"{field}":{value}}}"#);
+        assert_eq!(text_result(&values, &text, http).as_deref(), Ok(text.as_str()), "{key}");
+        let mut reply = json!({"jsonrpc":"2.0","id":7,"result":{"tools":[{
             "name":"books","inputSchema":{"type":"object","properties":{(field):{"enum":[value,"other"]}},"required":[field]}
         }]}});
-        let expected=reply.clone();
-        let result=if http {masking::redact_http(&mut reply,&values)} else {redact(&mut reply,&values)};
-        assert_eq!(result,Ok(()),"{key}");
-        assert_eq!(reply,expected);
+        let expected = reply.clone();
+        let result = if http {
+            masking::redact_http(&mut reply, &values)
+        } else {
+            redact(&mut reply, &values)
+        };
+        assert_eq!(result, Ok(()), "{key}");
+        assert_eq!(reply, expected);
+    }
+}
+
+proptest! {
+    #[test]
+    fn shared_mcp_only_colliding_original_names_in_one_object_are_refused(
+        leaf in "[a-z]{1,12}",
+        secret in "example-[a-z]{4,12}",
+        together in any::<bool>(),
+        reverse in any::<bool>(),
+        escaped in any::<bool>(),
+    ) {
+        let values=[("API_KEY".into(),secret.clone().into())].into();
+        let protected=format!(r#""{secret}/{leaf}": 1"#);
+        let marker=if escaped {r"\u005bredacted]"} else {"[redacted]"};
+        let public=format!(r#""{marker}/{leaf}": 2"#);
+        let (first,second)=if reverse { (public,protected) } else { (protected,public) };
+        let document=if together {
+            format!("{{{first}, {second}}}")
+        } else {
+            format!("[{{{first}}}, {{{second}}}]")
+        };
+        let result=text_result(&values,&document,false);
+        if together {
+            prop_assert!(result.is_err());
+        } else {
+            prop_assert_eq!(result.unwrap(),document.replace(&secret,"[redacted]"));
+        }
+    }
+
+    #[test]
+    fn shared_mcp_json_unicode_escape_digits_stay_syntax_while_strings_stay_private(
+        year in 1000u16..=9999,
+        trailing in "[a-z]{1,8}",
+    ) {
+        let year=year.to_string();
+        let values=[("TAX_YEAR".into(),year.clone().into())].into();
+        let text=format!(r#"{{"glyph":"\u{year}{trailing}","account":"{year}"}}"#);
+        let expected=format!(r#"{{"glyph":"\u{year}{trailing}","account":"[redacted]"}}"#);
+        prop_assert_eq!(text_result(&values,&text,false).unwrap(),expected);
     }
 }
