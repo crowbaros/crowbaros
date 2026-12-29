@@ -4537,7 +4537,7 @@ fn codex_access_can_be_changed_by_keyboard_beside_levers_own_choice(cx: &mut Tes
         );
         assert_window_tree(window).assert_visible(
             Role::Status,
-            "Codex uses Ask first here. Access in other folders can depend on trust.",
+            "Codex defaults to Ask first. Folder trust can change access.",
         );
         for (current, next) in [
             ("Ask first", "Ask first"),

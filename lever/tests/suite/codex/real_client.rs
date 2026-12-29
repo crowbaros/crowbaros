@@ -1329,22 +1329,29 @@ fn real_codex_offers_every_ability_lever_uses() {
 fn real_codex_changes_only_the_persons_access_and_only_for_new_threads() {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let dir = TempDir::new();
-    let (_model, instance) = real_codex(&dir.0, PLAIN_CALLS, &json!([]));
+    let (_model, mut instance) = real_codex(&dir.0, PLAIN_CALLS, &json!([]));
     let path = dir.0.join("real/config.toml");
     let own = fs::read_to_string(&path).unwrap();
     let original = format!(
         "# keep this\napproval_policy = \"on-request\" # and this\nsandbox_mode = \"read-only\"\napprovals_reviewer = \"user\"\n{own}"
     );
     fs::write(&path, &original).unwrap();
-    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut other = instance.clone();
+    other["id"] = json!("other");
+    other["name"] = json!("Shared");
+    let linked = dir.0.join("linked");
+    symlink(dir.0.join("real"), &linked).unwrap();
+    instance["config_dir"] = json!(linked);
+    let lever = start_with_instances(&dir.0, vec![instance, other]);
     let mut peer = handshake(&lever.person);
     ready(&mut peer, &dir.0);
+    instance_ready(&mut peer, &dir.0, "other", "signed-in");
     let read = json!({"op":"instance-access","id":"real"});
     let write = |choice: &str, settings: &Value| json!({"op":"instance-access","id":"real","change":{"choice":choice,"version":settings["version"]}});
-    let start = |peer: &mut UnixStream, thread: Option<&str>, expected: &str| {
+    let start = |peer: &mut UnixStream, instance: &str, thread: Option<&str>, expected: &str| {
         let sent = call(
             peer,
-            json!({"op":"send","thread":thread,"cwd":dir.0,"instance":"real","model":PLAIN_CALLS,"text":"hello"}),
+            json!({"op":"send","thread":thread,"cwd":dir.0,"instance":instance,"model":PLAIN_CALLS,"text":"hello"}),
         );
         assert_eq!(sent["reply"], "sent", "{sent}");
         let id = sent["thread"].as_str().unwrap();
@@ -1361,7 +1368,7 @@ fn real_codex_changes_only_the_persons_access_and_only_for_new_threads() {
     assert_eq!(settings["conflict"], true, "{settings}");
     assert_eq!(settings["mode"], "read-only+never");
     assert_eq!(fs::read_to_string(&path).unwrap(), changed);
-    let mut existing = None;
+    let mut existing = Vec::new();
     for (choice, mode, sandbox, policy, reviewer) in [
         (
             "auto",
@@ -1380,12 +1387,16 @@ fn real_codex_changes_only_the_persons_access_and_only_for_new_threads() {
             "# keep this\napproval_policy = \"{policy}\" # and this\nsandbox_mode = \"{sandbox}\"\napprovals_reviewer = \"{reviewer}\"\n{own}"
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), expected);
-        let id = start(&mut peer, None, mode);
+        let id = start(&mut peer, "real", None, mode);
         if choice == "full-access" {
-            existing = Some(id);
+            existing.push(("real", id));
+            existing.push(("other", start(&mut peer, "other", None, mode)));
         }
     }
-    start(&mut peer, existing.as_deref(), "unrestricted");
+    for (instance, id) in existing {
+        start(&mut peer, instance, Some(&id), "unrestricted");
+    }
+    start(&mut peer, "other", None, "read-only");
     let save = write("auto", &settings);
     let mut refuses = |reason: &str| {
         let response = call(&mut peer, save.clone());

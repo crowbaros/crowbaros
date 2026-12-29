@@ -4,7 +4,7 @@ use crate::view::widgets::{
     WidgetCtx, dropdown_box, dropdown_wrap, ghost_action, message, select_option, select_trigger, subtle_button,
 };
 use crate::view::{Dropdown, LeverSettingsView};
-use crowbar_protocol::lever::{AccessChange, AccessChoice, AccessMode, InstanceAccess};
+use crowbar_protocol::lever::{AccessChange, AccessChoice, AccessMode, InstanceAccess, InstanceState};
 use gpui::{Context, Div, Window, div, prelude::*, px};
 
 const CHOICES: [(AccessChoice, &str); 3] = [
@@ -21,33 +21,42 @@ pub(in crate::view) struct AccessEditor {
     _task: gpui::Task<()>,
 }
 
-impl LeverSettingsView {
-    pub(in crate::view) fn load_instance_access(&mut self, cx: &mut Context<Self>) {
-        let query = self.state.selected_models_fetch_target().filter(|_| {
-            self.state.page == PageId::Harnesses
-                && self.state.add_wizard.is_none()
-                && self.detail == Detail::Setup
-                && self.state.connected
-                && self
-                    .state
-                    .selected_instance()
-                    .is_some_and(|i| i.config.kind.configured_access())
+impl AccessEditor {
+    pub(in crate::view) fn load_instance_access(view: &mut LeverSettingsView, cx: &mut Context<LeverSettingsView>) {
+        let query = view.state.selected_models_fetch_target().filter(|_| {
+            view.state.page == PageId::Harnesses
+                && view.state.add_wizard.is_none()
+                && view.detail == Detail::Setup
+                && view.state.connected
+                && view.state.selected_instance().is_some_and(|i| {
+                    i.config.enabled
+                        && i.config.kind.configured_access()
+                        && !matches!(
+                            i.state,
+                            InstanceState::NotInstalled | InstanceState::UnsupportedVersion | InstanceState::Off
+                        )
+                })
         });
-        if self.access.as_ref().map(|editor| &editor.query) == query.as_ref() {
+        if view.access.as_ref().map(|editor| &editor.query) == query.as_ref() {
             return;
         }
-        if self.open_dropdown == Some(Dropdown::InstanceAccess) {
-            self.open_dropdown = None;
+        if view.open_dropdown == Some(Dropdown::InstanceAccess) {
+            view.open_dropdown = None;
         }
-        self.access = None;
+        view.access = None;
         if let Some(query) = query {
-            self.check_access(query, None, cx);
+            Self::check_access(view, query, None, cx);
         }
     }
 
-    fn check_access(&mut self, query: ModelQuery, change: Option<AccessChange>, cx: &mut Context<Self>) {
+    fn check_access(
+        view: &mut LeverSettingsView,
+        query: ModelQuery,
+        change: Option<AccessChange>,
+        cx: &mut Context<LeverSettingsView>,
+    ) {
         let id = query.instance.clone();
-        let backend = self.backend.clone();
+        let backend = view.backend.clone();
         let saving = change.is_some();
         let task = cx.spawn(async move |this, cx| {
             let result = cx
@@ -66,7 +75,7 @@ impl LeverSettingsView {
                 }
             });
         });
-        self.access = Some(AccessEditor {
+        view.access = Some(AccessEditor {
             query,
             result: None,
             choice: None,
@@ -74,9 +83,7 @@ impl LeverSettingsView {
             _task: task,
         });
     }
-}
 
-impl AccessEditor {
     pub(super) fn render(
         &self,
         view: &LeverSettingsView,
@@ -108,7 +115,7 @@ impl AccessEditor {
                         true,
                         WidgetCtx::new(&focus, focus.is_focused(window), palette),
                         view.action_cb(cx, move |this, _, cx| {
-                            this.check_access(query.clone(), None, cx);
+                            Self::check_access(this, query.clone(), None, cx);
                             cx.notify();
                         }),
                     ));
@@ -136,7 +143,7 @@ impl AccessEditor {
             ));
         }
         let Some(version) = &access.version else {
-            let source = access.source.map_or("Codex", |source| source.label());
+            let source = access.source.map_or("Codex", |source| source.in_sentence());
             return group.child(message(
                 "access-locked",
                 format!("Codex access · {name} from {source}. Change it there."),
@@ -155,9 +162,7 @@ impl AccessEditor {
         } else if access.source.is_none() {
             "Access isn’t set in config.toml.".into()
         } else if !access.complete {
-            format!("Codex uses {name} here. Access in other folders can depend on trust.")
-        } else if !overridden {
-            format!("New threads use {name} from config.toml.")
+            format!("Codex defaults to {name}. Folder trust can change access.")
         } else {
             format!("Codex access in config.toml · {name}")
         };
@@ -236,7 +241,7 @@ impl AccessEditor {
                 WidgetCtx::new(&focus, focus.is_focused(window), palette),
                 view.action_cb(cx, move |this, window, cx| {
                     window.focus(&this.focus_for(Dropdown::InstanceAccess.trigger(), cx), cx);
-                    this.check_access(query.clone(), Some(change.clone()), cx);
+                    Self::check_access(this, query.clone(), Some(change.clone()), cx);
                     cx.notify();
                 }),
             ));

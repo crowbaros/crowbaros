@@ -772,32 +772,34 @@ fn pairs(env: &[(&str, &str)]) -> Vec<(String, String)> {
 
 proptest::proptest! {
     #[test]
-    fn claude_sign_in_and_continuation_share_one_project_independent_folder(
+    fn profile_sign_in_and_continuation_share_one_project_independent_folder(
         username in "[a-z]{1,16}", profile in "[a-zA-Z0-9_ -]{1,30}[a-z]"
     ) {
         let home = format!("/home/{username}");
-        for prefix in ["", "~/", "/"] {
-            let raw = format!("{prefix}accounts/{profile}");
-            let expected = if prefix == "/" { raw.clone() } else { format!("{home}/accounts/{profile}") };
-            for instance in [
-                instance_for_env(HarnessKind::ClaudeCode, Some(&raw), &[("HOME", &home)]),
-                instance_for_env(HarnessKind::ClaudeCode, Some("/elsewhere"), &[("HOME", &home), (CLAUDE_CONFIG_DIR_ENV, &raw)]),
-            ] {
-                let service = Path::new("/service");
-                let env = instance.effective_env_from(Some(service.as_os_str()), None);
-                let folders: Vec<_> = env.iter().filter(|(key, _)| key == CLAUDE_CONFIG_DIR_ENV).map(|(_, dir)| dir.as_str()).collect();
-                proptest::prop_assert_eq!(folders, [expected.as_str()]);
-                proptest::prop_assert_eq!(instance.claude_home(service), Path::new(&expected));
-                for names in [&["HOME"][..], &[CLAUDE_CONFIG_DIR_ENV][..], &["HOME", CLAUDE_CONFIG_DIR_ENV][..]] {
-                    let mut private = instance.clone();
-                    let secrets: Vec<_> = names.iter().filter_map(|&key| {
-                        private.env.remove(key).map(|value| (key.to_string(), SecretValue::new(value)))
-                    }).collect();
-                    let mut launched = private.effective_env_with_secrets(None, &secrets);
-                    launched.sort();
-                    let mut plain = env.clone();
-                    plain.sort();
-                    proptest::prop_assert_eq!(launched, plain);
+        for (kind, key) in [(HarnessKind::Codex, CODEX_HOME_ENV), (HarnessKind::ClaudeCode, CLAUDE_CONFIG_DIR_ENV)] {
+            for prefix in ["", "~/", "/"] {
+                let raw = format!("{prefix}accounts/{profile}");
+                let expected = if prefix == "/" { raw.clone() } else { format!("{home}/accounts/{profile}") };
+                for instance in [
+                    instance_for_env(kind, Some(&raw), &[("HOME", &home)]),
+                    instance_for_env(kind, Some("/elsewhere"), &[("HOME", &home), (key, &raw)]),
+                ] {
+                    let service = Path::new("/service");
+                    let env = instance.effective_env_from(Some(service.as_os_str()), None);
+                    let folders: Vec<_> = env.iter().filter(|(name, _)| name == key).map(|(_, dir)| dir.as_str()).collect();
+                    proptest::prop_assert_eq!(folders, [expected.as_str()]);
+                    proptest::prop_assert_eq!(if kind == HarnessKind::Codex { instance.codex_home(service) } else { instance.claude_home(service) }, Path::new(&expected));
+                    for names in [&["HOME"][..], &[key][..], &["HOME", key][..]] {
+                        let mut private = instance.clone();
+                        let secrets: Vec<_> = names.iter().filter_map(|&key| {
+                            private.env.remove(key).map(|value| (key.to_string(), SecretValue::new(value)))
+                        }).collect();
+                        let mut launched = private.effective_env_with_secrets(None, &secrets);
+                        launched.sort();
+                        let mut plain = env.clone();
+                        plain.sort();
+                        proptest::prop_assert_eq!(launched, plain);
+                    }
                 }
             }
         }

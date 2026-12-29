@@ -1320,7 +1320,7 @@ impl Render for LeverSettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         self.reconcile_editor(window, cx);
-        self.load_instance_access(cx);
+        harnesses::AccessEditor::load_instance_access(self, cx);
         project_actions::load_actions(self, window, cx);
         browse::leave(self);
         self.follow_project(window, cx);

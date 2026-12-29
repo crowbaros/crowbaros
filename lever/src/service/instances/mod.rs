@@ -3,6 +3,7 @@
 //! operations.
 
 mod access;
+pub(super) use access::{collect_instance_access, handle_instance_access};
 mod ops;
 mod projects;
 mod providers;

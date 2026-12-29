@@ -534,11 +534,16 @@ impl LeverBackend for LiveLeverBackend {
 
     fn instance_access(&self, id: &str, change: Option<AccessChange>) -> Result<InstanceAccess, BackendError> {
         let checking = change.is_none();
-        let request = ClientRequest::InstanceAccess { id: id.to_owned(), change };
+        let request = ClientRequest::InstanceAccess {
+            id: id.to_owned(),
+            change,
+        };
         let deadline = Instant::now() + REQUEST_TIMEOUT;
         loop {
             match self.request_before(&request, deadline) {
-                Err(BackendError::Refused { code, .. }) if checking && code == "working" && Instant::now() < deadline => {
+                Err(BackendError::Refused { code, .. })
+                    if checking && code == "working" && Instant::now() < deadline =>
+                {
                     std::thread::sleep(Duration::from_millis(100));
                 }
                 Ok(Reply::InstanceAccess(access)) => return Ok(access),
@@ -1456,6 +1461,46 @@ mod tests {
             },
             settings_error: None,
         }
+    }
+
+    #[test]
+    fn opening_another_instance_retries_a_busy_read_but_never_a_write() {
+        let dir = std::env::temp_dir().join(format!("crowbar-ls-access-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("person.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let server = std::thread::spawn(move || {
+            for index in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = read_frame_bytes(&mut stream, LARGE_MAX_FRAME).unwrap();
+                stream
+                    .write_all(&encode_frame(&serde_json::json!({"version":VERSION_1})))
+                    .unwrap();
+                let request: ClientRequest =
+                    serde_json::from_slice(&read_frame_bytes(&mut stream, LARGE_MAX_FRAME).unwrap()).unwrap();
+                assert!(
+                    matches!(request, ClientRequest::InstanceAccess {id,change} if id=="other" && change.is_some()==(index==2))
+                );
+                let reply = if index == 1 {
+                    serde_json::json!({"reply":"instance-access","mode":"read-only","version":"one","source":"user","conflict":false,"complete":false})
+                } else {
+                    serde_json::json!({"reply":"error","code":"working","message":"Please wait."})
+                };
+                stream.write_all(&encode_frame(&reply)).unwrap();
+            }
+        });
+        let backend = LiveLeverBackend::new(sock, None, dir.join("launcher.sock"));
+        let access = backend.instance_access("other", None).unwrap();
+        assert_eq!(access.mode, "read-only");
+        let change = AccessChange {
+            choice: crowbar_protocol::lever::AccessChoice::Auto,
+            version: access.version.unwrap(),
+        };
+        assert!(
+            matches!(backend.instance_access("other",Some(change)),Err(BackendError::Refused{code,..}) if code=="working")
+        );
+        server.join().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

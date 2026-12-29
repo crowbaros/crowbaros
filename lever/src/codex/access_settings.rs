@@ -58,6 +58,8 @@ fn source(result: &Value, requirements: &Value, path: &Path) -> Option<AccessSou
         "allowedApprovalPolicies",
         "allowedApprovalsReviewers",
         "allowedPermissionProfiles",
+        "defaultPermissions",
+        "autoReview",
     ]
     .iter()
     .any(|key| !limits[key].is_null())
@@ -98,7 +100,8 @@ fn read(probe: &mut Probe, path: &Path, store: &str, cwd: &str) -> Result<Curren
     let mut access = access.for_cwd(cwd);
     let mode = access.configured_id();
     let mode = if source == Some(AccessSource::Managed)
-        && (access.limit(&requirements).is_err() || !access.modes().contains(&mode)) {
+        && (access.limit(&requirements).is_err() || !access.modes().contains(&mode))
+    {
         crowbar_protocol::lever::CHOOSE_ACCESS.into()
     } else {
         mode
@@ -111,7 +114,8 @@ fn read(probe: &mut Probe, path: &Path, store: &str, cwd: &str) -> Result<Curren
         conflict: false,
         auto_notice: None,
         complete: ["approval_policy", "sandbox_mode", "approvals_reviewer"]
-            .iter().all(|key| result["origins"][key]["name"]["type"] == "user"),
+            .iter()
+            .all(|key| result["origins"][key]["name"]["type"] == "user"),
     };
     let mut version = String::new();
     if matches!(source, None | Some(AccessSource::User)) {
@@ -178,8 +182,11 @@ fn projected_access(mut config: Value, cwd: &str, edits: &[Value], path: &Path) 
         let key = edit["keyPath"].as_str()?;
         if let Some(origin) = origins.get(key) {
             let name = &origin["name"];
-            if name["type"] != "packagedDefaults" && !(name["type"] == "user"
-                && name["profile"].is_null() && name["file"].as_str().map(Path::new) == Some(path)) {
+            if name["type"] != "packagedDefaults"
+                && !(name["type"] == "user"
+                    && name["profile"].is_null()
+                    && name["file"].as_str().map(Path::new) == Some(path))
+            {
                 continue;
             }
         }
@@ -201,7 +208,9 @@ pub(crate) fn instance_access(
     current: impl Fn() -> bool,
 ) -> crate::harness::InstanceAccessResult {
     let home = configured_home(config);
-    let resolved = home.canonicalize().map_err(|_| "Check this instance’s Codex folder, then try again.")?;
+    let resolved = home
+        .canonicalize()
+        .map_err(|_| "Check this instance’s Codex folder, then try again.")?;
     let path = resolved.join("config.toml");
     file_version(&path)?;
     let store = configured_store(config).map_err(|_| UNREADABLE)?;

@@ -626,18 +626,18 @@ impl HarnessInstanceConfig {
             env.retain(|(name, _)| name != key);
             env.push((key.clone(), value.as_str().to_owned()));
         }
-        if self.kind == HarnessKind::ClaudeCode
-            && !secrets.is_empty()
-            && let Some((_, path)) = env.iter_mut().find(|(key, _)| key == CLAUDE_CONFIG_DIR_ENV)
+        let profile = match self.kind {
+            HarnessKind::ClaudeCode => Some((CLAUDE_CONFIG_DIR_ENV, ".claude")),
+            HarnessKind::Codex => Some((CODEX_HOME_ENV, ".codex")),
+            _ => None,
+        };
+        if !secrets.is_empty()
+            && let Some((key, default)) = profile
+            && let Some((_, path)) = env.iter_mut().find(|(name, _)| name == key)
             && !path.trim().is_empty()
         {
             *path = self
-                .profile_dir(
-                    Path::new(home.as_deref().unwrap_or_default()),
-                    CLAUDE_CONFIG_DIR_ENV,
-                    ".claude",
-                    secrets,
-                )
+                .profile_dir(Path::new(home.as_deref().unwrap_or_default()), key, default, secrets)
                 .to_string_lossy()
                 .into_owned();
         }

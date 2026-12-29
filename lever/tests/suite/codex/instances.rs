@@ -927,11 +927,7 @@ fn only_the_saved_instances_user_layer_can_change_and_codex_checks_its_version()
     }
     fs::write(home.join("configured"), original.to_string()).unwrap();
     origin(json!({"type":"user"}));
-    fs::write(
-        home.join("requirements"),
-        r#"{"allowedSandboxModes":["read-only"]}"#,
-    )
-    .unwrap();
+    fs::write(home.join("requirements"), r#"{"allowedSandboxModes":["read-only"]}"#).unwrap();
     let managed = call(&mut peer, request.clone());
     assert_eq!(managed["source"], "managed");
     assert_eq!(managed["mode"], "choose-access");
@@ -965,49 +961,106 @@ fn only_the_saved_instances_user_layer_can_change_and_codex_checks_its_version()
 fn changing_access_preserves_threads_that_started_in_trusted_folders() {
     use std::fs;
     for project in [false, true] {
-    let dir = TempDir::new();
-    for (name, contents) in [
-        ("config.toml", ""),
-        ("requirements", "null"),
-        ("configured", r#"{"approval_policy":"on-request"}"#),
-        ("access-source", r#"{"type":"user"}"#),
-        ("trusted", "/tmp"),
+        let dir = TempDir::new();
+        for (name, contents) in [
+            ("config.toml", ""),
+            ("requirements", "null"),
+            ("configured", r#"{"approval_policy":"on-request"}"#),
+            ("access-source", r#"{"type":"user"}"#),
+            ("trusted", "/tmp"),
+        ] {
+            fs::write(dir.0.join(name), contents).unwrap();
+        }
+        let (before, after) = if project {
+            fs::write(dir.0.join("configured"), r#"{"approval_policy":"on-request","sandbox_mode":"workspace-write","approvals_reviewer":"auto_review"}"#).unwrap();
+            fs::write(dir.0.join("access-project"), r#"{"sandbox_mode":"workspace-write"}"#).unwrap();
+            ("workspace-write+automatic", "workspace-write")
+        } else {
+            ("workspace-write", "read-only")
+        };
+        let lever = start(&dir.0);
+        let mut peer = handshake(&lever.person);
+        let message = |peer: &mut UnixStream, existing: Option<&str>, mode: &str| {
+            let (id, n) = send(peer, existing, "hello");
+            let events = turn_events(peer, &id, n);
+            assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+            assert_eq!(resume(peer, &id)["mode"], mode);
+            id
+        };
+        let existing = message(&mut peer, None, before);
+        let settings = call(&mut peer, json!({"op":"instance-access","id":"fixture"}));
+        assert_eq!(
+            settings["mode"],
+            if project { before } else { "read-only" },
+            "{settings}"
+        );
+        assert_eq!(settings["complete"], project);
+        let save = |settings: &Value| json!({"op":"instance-access","id":"fixture","change":{"choice":"ask-first","version":settings["version"]}});
+        fs::write(dir.0.join("late-edit"), "# keep my comment").unwrap();
+        let latest = call(&mut peer, save(&settings));
+        assert_eq!(latest["conflict"], true, "{latest}");
+        assert_eq!(latest["mode"], settings["mode"]);
+        assert_ne!(latest["version"], settings["version"]);
+        assert!(!dir.0.join("batch").exists());
+        let saved = call(&mut peer, save(&latest));
+        assert_eq!(saved["conflict"], false, "{saved}");
+        assert_eq!(saved["complete"], true);
+        message(&mut peer, None, after);
+        message(&mut peer, Some(&existing), before);
+        if project {
+            fs::write(dir.0.join("access-project"), r#"{"sandbox_mode":"read-only"}"#).unwrap();
+            message(&mut peer, Some(&existing), "read-only");
+        }
+    }
+}
+
+#[test]
+fn a_project_keeps_its_sandbox_and_an_existing_thread_keeps_its_explicit_mode() {
+    use std::fs;
+    for (user, project, chosen, choice) in [
+        (
+            r#"{"sandbox_mode":"read-only"}"#,
+            "read-only",
+            "workspace-write+automatic",
+            "full-access",
+        ),
+        ("{}", "workspace-write", "unrestricted", "full-access"),
+        (r#"{"sandbox_mode":"read-only"}"#, "read-only", "unrestricted", "auto"),
     ] {
-        fs::write(dir.0.join(name), contents).unwrap();
-    }
-    let (before, after) = if project {
-        fs::write(dir.0.join("configured"), r#"{"approval_policy":"on-request","sandbox_mode":"workspace-write","approvals_reviewer":"auto_review"}"#).unwrap();
-        fs::write(dir.0.join("access-project"), r#"{"sandbox_mode":"workspace-write"}"#).unwrap();
-        ("workspace-write+automatic", "workspace-write")
-    } else {
-        ("workspace-write", "read-only")
-    };
-    let lever = start(&dir.0);
-    let mut peer = handshake(&lever.person);
-    let message = |peer: &mut UnixStream, existing: Option<&str>, mode: &str| {
-        let (id, n) = send(peer, existing, "hello");
-        let events = turn_events(peer, &id, n);
+        let dir = TempDir::new();
+        for (name, contents) in [
+            ("config.toml", ""),
+            ("requirements", "null"),
+            ("configured", user),
+            ("access-source", r#"{"type":"user"}"#),
+            ("trusted", "/tmp"),
+        ] {
+            fs::write(dir.0.join(name), contents).unwrap();
+        }
+        fs::write(
+            dir.0.join("access-project"),
+            json!({"sandbox_mode":project}).to_string(),
+        )
+        .unwrap();
+        let lever = start(&dir.0);
+        let mut peer = handshake(&lever.person);
+        let sent = call(
+            &mut peer,
+            json!({"op":"send","cwd":"/tmp","instance":"fixture","mode":chosen,"text":"hello"}),
+        );
+        let id = sent["thread"].as_str().unwrap();
+        let events = turn_events(&mut peer, id, 1);
         assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
-        assert_eq!(resume(peer, &id)["mode"], mode);
-        id
-    };
-    let existing = message(&mut peer, None, before);
-    let settings = call(&mut peer, json!({"op":"instance-access","id":"fixture"}));
-    assert_eq!(settings["mode"], if project { before } else { "read-only" }, "{settings}");
-    let save = |settings: &Value| json!({"op":"instance-access","id":"fixture","change":{"choice":"ask-first","version":settings["version"]}});
-    fs::write(dir.0.join("late-edit"), "# keep my comment").unwrap();
-    let latest = call(&mut peer, save(&settings));
-    assert_eq!(latest["conflict"], true, "{latest}");
-    assert_eq!(latest["mode"], settings["mode"]);
-    assert_ne!(latest["version"], settings["version"]);
-    assert!(!dir.0.join("batch").exists());
-    let saved = call(&mut peer, save(&latest));
-    assert_eq!(saved["conflict"], false, "{saved}");
-    message(&mut peer, None, after);
-    message(&mut peer, Some(&existing), before);
-    if project {
-        fs::write(dir.0.join("access-project"), r#"{"sandbox_mode":"read-only"}"#).unwrap();
-        message(&mut peer, Some(&existing), "read-only");
-    }
+        assert_eq!(resume(&mut peer, id)["mode"], chosen);
+        let settings = call(&mut peer, json!({"op":"instance-access","id":"fixture"}));
+        let saved = call(
+            &mut peer,
+            json!({"op":"instance-access","id":"fixture","change":{"choice":choice,"version":settings["version"]}}),
+        );
+        assert_eq!(saved["conflict"], false, "{saved}");
+        let (_, turn) = send(&mut peer, Some(id), "again");
+        let events = turn_events(&mut peer, id, turn);
+        assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+        assert_eq!(resume(&mut peer, id)["mode"], chosen);
     }
 }

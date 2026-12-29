@@ -857,7 +857,9 @@ impl Service {
             ClientRequest::CheckInstances { id } => self.handle_check_instances(peer_id, is_person, id.as_deref()),
             ClientRequest::AddInstance { instance, secrets } => self.handle_add_instance(instance, secrets, log),
             ClientRequest::UpdateInstance { instance } => self.handle_update_instance(instance, None, log),
-            ClientRequest::InstanceAccess { id, change } => self.handle_instance_access(peer_id, id, change),
+            ClientRequest::InstanceAccess { id, change } => {
+                super::instances::handle_instance_access(self, peer_id, id, change)
+            }
             ClientRequest::InstanceRevision { instance } => self.handle_instance_revision(&instance),
             ClientRequest::UpdateInstanceIfUnchanged { instance, revision } => {
                 self.handle_update_instance(instance, Some(&revision), log)
