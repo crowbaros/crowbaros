@@ -757,6 +757,7 @@ fn bridge_copy_waiter_stops_with_caller_and_relaunches_when_caller_stays_live() 
                 modes: vec!["full-access".into()],
                 forbidden: Vec::new(),
                 access_source: None,
+                requires_mode: false,
                 ..one_model_catalog("fake-model")
             }),
             current_model: Some("fake-model".into()),

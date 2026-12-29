@@ -252,7 +252,7 @@ impl Service {
             let access = if choices.mode == CONFIGURED_ACCESS && meta.mode != CONFIGURED_ACCESS {
                 let dir = self.models_dir(&meta.harness_instance, Some(&meta.cwd));
                 self.model_catalog(&meta.harness_instance, &dir)
-                    .and_then(|offer| offer.modes.first())
+                    .and_then(|offer| offer.initial_mode())
             } else {
                 Some(&choices.mode)
             };

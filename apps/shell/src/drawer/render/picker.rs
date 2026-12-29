@@ -876,7 +876,11 @@ impl AgentSurface {
                     .aria_expanded(mode_open)
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into())
                     .flex_none()
-                    .max_w(gpui::relative(0.53));
+                    .max_w(gpui::relative(if state.shown_access_source().is_some() {
+                        0.60
+                    } else {
+                        0.53
+                    }));
                 let label = div()
                     .debug_selector(|| "composer-access".into())
                     .min_w_0()
@@ -1828,8 +1832,8 @@ impl AgentSurface {
                             .children(switches)
                             .child(modes)
                             .when_some(mode.as_deref().and_then(mode_detail), |row, description| {
-                                let description = match state.shown_access_source() {
-                                    Some(source) => format!("From {source}. {description}"),
+                                let description = match state.access_source() {
+                                    Some(source) => format!("From {}. {description}", source.in_sentence()),
                                     None => description,
                                 };
                                 row.child(

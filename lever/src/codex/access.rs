@@ -167,7 +167,9 @@ pub(super) struct Access {
 }
 
 fn access_source(origins: &Value, writes: WriteScope) -> Option<AccessSource> {
-    let mut source = None;
+    let mut user = false;
+    let mut project = false;
+    let mut profile = false;
     for (key, origin) in origins.as_object()? {
         if !matches!(key.as_str(), "sandbox_mode" | "approval_policy" | "approvals_reviewer")
             && !(writes == WriteScope::Workspace && key.starts_with("sandbox_workspace_write."))
@@ -175,17 +177,24 @@ fn access_source(origins: &Value, writes: WriteScope) -> Option<AccessSource> {
             continue;
         }
         let name = &origin["name"];
-        source = Some(match name["type"].as_str() {
-            Some("user") if name["profile"].is_null() => source.unwrap_or(AccessSource::User),
-            Some("user") => source
-                .filter(|s| *s == AccessSource::Project)
-                .unwrap_or(AccessSource::Profile),
-            Some("project") => AccessSource::Project,
-            Some("sessionFlags") => continue,
+        match name["type"].as_str() {
+            Some("user") if name["profile"].is_null() => user = true,
+            Some("user") => profile = true,
+            Some("project") => project = true,
+            Some("sessionFlags" | "packagedDefaults") => continue,
             _ => return Some(AccessSource::Managed),
-        });
+        }
     }
-    source
+    match (user, project, profile) {
+        (false, false, false) => None,
+        (true, false, false) => Some(AccessSource::User),
+        (false, true, false) => Some(AccessSource::Project),
+        (false, false, true) => Some(AccessSource::Profile),
+        (true, true, false) => Some(AccessSource::UserAndProject),
+        (true, false, true) => Some(AccessSource::UserAndProfile),
+        (false, true, true) => Some(AccessSource::ProfileAndProject),
+        (true, true, true) => Some(AccessSource::UserProfileAndProject),
+    }
 }
 
 impl Access {
@@ -290,8 +299,17 @@ impl Access {
 
     pub(super) fn selected_source(&self, requested: &str) -> Option<AccessSource> {
         self.source().filter(|_| {
-            self.selected == self.configured && (requested == CONFIGURED_ACCESS || requested == self.configured_id())
+            self.selected == self.configured && !requested.starts_with("choose:") && !requested.starts_with(GIVEN)
         })
+    }
+
+    pub(super) fn requires_mode(&self) -> bool {
+        !self.requirements.permits(self.configured)
+            && self.requirements.permits(AccessMode::AUTO)
+            && !["read-only", "workspace-write", "unrestricted"]
+                .iter()
+                .filter_map(|id| AccessMode::parse(id))
+                .any(|mode| self.requirements.permits(mode))
     }
 
     pub(super) fn modes(&self) -> Vec<String> {
@@ -300,8 +318,8 @@ impl Access {
             self.configured_id(),
             "read-only".into(),
             "workspace-write".into(),
-            AccessMode::AUTO.id(),
             "unrestricted".into(),
+            AccessMode::AUTO.id(),
         ] {
             if !modes.contains(&id) && AccessMode::parse(&id).is_some_and(|m| self.requirements.permits(m)) {
                 modes.push(id);
@@ -639,6 +657,16 @@ mod tests {
                     for &configured in &modes {
                         access.configured = configured;
                         let offered = access.modes();
+                        let prior: Vec<_> = [
+                            configured.id(),
+                            "read-only".into(),
+                            "workspace-write".into(),
+                            "unrestricted".into(),
+                        ]
+                        .into_iter()
+                        .filter(|id| offered.contains(id))
+                        .collect();
+                        assert_eq!(offered.first().filter(|_| !access.requires_mode()), prior.first());
                         assert_eq!(
                             offered.iter().filter(|id| *id == "workspace-write+automatic").count(),
                             usize::from(auto)
@@ -685,13 +713,22 @@ mod tests {
         here.limit(&json!({"requirements":{"allowedSandboxModes":["read-only"]}}))
             .unwrap();
         assert_eq!(here.source(), None);
+        let mixed = json!({"config":{"sandbox_mode":"danger-full-access","approval_policy":"on-request"},
+            "origins":{"sandbox_mode":{"name":{"type":"user"}},"approval_policy":{"name":{"type":"project"}}}});
+        assert_eq!(
+            Access::read(&mixed).unwrap().source(),
+            Some(AccessSource::UserAndProject)
+        );
+        let defaults = json!({"config":{"sandbox_mode":"read-only"},
+            "origins":{"sandbox_mode":{"name":{"type":"packagedDefaults"}}}});
+        assert_eq!(Access::read(&defaults).unwrap().source(), None);
         for (name, expected) in [
             (json!({"type":"user","profile":"writing"}), AccessSource::Profile),
             (json!({"type":"project"}), AccessSource::Project),
             (json!({"type":"system"}), AccessSource::Managed),
         ] {
             let result = json!({"config":{"approval_policy":"never","sandbox_mode":"danger-full-access"},
-                "origins":{"approval_policy":{"name":name},"sandbox_mode":{"name":{"type":"user"}}}});
+                "origins":{"approval_policy":{"name":name}}});
             let access = Access::read(&result).unwrap();
             assert_eq!(access.source(), Some(expected));
             assert_eq!(access.modes()[0], "unrestricted");

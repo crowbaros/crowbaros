@@ -543,6 +543,7 @@ fn offer_from_catalog(
         free_hosted_models,
         modes,
         access_source: catalog.access_source,
+        requires_mode: catalog.requires_mode,
         steering,
     }
 }

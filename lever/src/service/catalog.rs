@@ -794,7 +794,7 @@ impl Service {
         };
         let start = self.start_access(&instance);
         if start == CONFIGURED_ACCESS
-            && let Some(mode) = self.home_catalog(&instance).and_then(|c| c.modes.first())
+            && let Some(mode) = self.home_catalog(&instance).and_then(|c| c.initial_mode())
         {
             return mode.clone();
         }
@@ -878,9 +878,13 @@ impl Service {
         }
         if cat.modes.is_empty()
             && supports_modes
+            && cat.forbidden.is_empty()
             && let Some(existing) = existing
         {
             cat.modes.clone_from(&existing.modes);
+            cat.forbidden.clone_from(&existing.forbidden);
+            cat.access_source = existing.access_source;
+            cat.requires_mode = existing.requires_mode;
         }
         if let Some(previous) = previous {
             previous.carry_model_choices(&mut cat, added);

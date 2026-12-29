@@ -1911,7 +1911,7 @@ fn the_setup_page_names_the_access_source_only_when_it_sets_the_mode(cx: &mut Te
     for theme in [nullkeel_dark(), nullkeel_light()] {
         let (view, window) = open("harnesses", cx);
         window.simulate_resize(size(px(720.), px(600.)));
-        let text = "New threads use Auto from config.toml.";
+        let text = "In your home folder, new threads use Auto from config.toml. Other folders can differ.";
         for pick in [false, true, false] {
             window.update(|_, cx| {
                 view.update(cx, |v, cx| {

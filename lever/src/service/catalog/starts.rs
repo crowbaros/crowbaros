@@ -111,7 +111,7 @@ impl Service {
         if !probing && let Some(id) = selected_mode {
             self.check_mode(Some(instance), Some(cwd), id)?;
         }
-        let baseline = catalog.and_then(|c| c.modes.first());
+        let baseline = catalog.and_then(|c| c.initial_mode());
         if let Some(mode) = project_mode
             && !defaults.settings.permits_project_mode(
                 self.instance_config(instance),

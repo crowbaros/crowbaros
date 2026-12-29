@@ -2286,6 +2286,7 @@ fn parses_requests_modes_and_activity() {
             free_hosted_models: false,
             steering: false,
             access_source: None,
+            requires_mode: false,
             modes: vec![
                 ModeInfo {
                     id: "ask-first".into(),
@@ -3535,6 +3536,7 @@ fn offer() -> Offer {
         free_hosted_models: false,
         steering: false,
         access_source: None,
+        requires_mode: false,
         modes: Vec::new(),
     }
 }
@@ -3586,6 +3588,7 @@ fn parses_models_with_their_providers_efforts_and_commands() {
             free_hosted_models: false,
             steering: false,
             access_source: None,
+            requires_mode: false,
             modes: Vec::new(),
         }))
     );
@@ -4878,6 +4881,7 @@ fn drawer_scopes_catalog_updates_to_active_instance_and_clears_stale_pick_on_swi
             }],
             default_model: Some("a/model-1".into()),
             access_source: None,
+            requires_mode: false,
             modes: Vec::new(),
             free_hosted_models: false,
             steering: true,
@@ -4895,6 +4899,7 @@ fn drawer_scopes_catalog_updates_to_active_instance_and_clears_stale_pick_on_swi
             models: Vec::new(),
             default_model: None,
             access_source: None,
+            requires_mode: false,
             modes: Vec::new(),
             free_hosted_models: false,
             steering: false,
@@ -6950,6 +6955,7 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
                 switches: Default::default(),
             }],
             access_source: None,
+            requires_mode: false,
             modes: vec![
                 ModeInfo {
                     id: "ask-first".into(),
@@ -6980,6 +6986,7 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
                 switches: Default::default(),
             }],
             access_source: None,
+            requires_mode: false,
             modes: vec![
                 ModeInfo {
                     id: "ask-first".into(),
@@ -7022,6 +7029,7 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
             instance: Some("opencode".into()),
             models: vec![],
             access_source: None,
+            requires_mode: false,
             modes: vec![ModeInfo {
                 id: "ask-first".into(),
                 name: "Ask first".into(),

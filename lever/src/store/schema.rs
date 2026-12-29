@@ -114,7 +114,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          CREATE TEMP TABLE project_start_checks (task TEXT PRIMARY KEY, waiting_for TEXT) WITHOUT ROWID;
          CREATE TEMP TABLE answer_waits (task TEXT PRIMARY KEY, project_limit INTEGER NOT NULL) WITHOUT ROWID;
          CREATE TEMP TRIGGER forget_access_source AFTER UPDATE OF mode, harness_instance, mode_named, access_config ON main.threads
-         WHEN NEW.mode IS NOT OLD.mode OR NEW.harness_instance IS NOT OLD.harness_instance OR NEW.mode_named OR NEW.access_config IS NULL
+         WHEN NEW.mode IS NOT OLD.mode OR NEW.harness_instance IS NOT OLD.harness_instance OR NEW.mode_named OR NEW.access_config IS NULL OR NEW.mode IS NOT NEW.access_config
          BEGIN
              DELETE FROM meta WHERE key='access_source:'||OLD.id;
          END;

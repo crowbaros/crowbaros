@@ -212,7 +212,11 @@ impl AgentState {
     pub(super) fn project_mode_allowed(&self, mode: &str) -> bool {
         let Some(id) = self.active_instance() else { return false };
         let instance = self.instances.iter().find(|i| i.config.id == id).map(|i| &i.config);
-        let baseline = self.modes.first().map(|first| first.id.as_str());
+        let baseline = self
+            .modes
+            .first()
+            .filter(|_| !self.instance_offers.get(id).is_some_and(|o| o.requires_mode))
+            .map(|first| first.id.as_str());
         self.new_thread.settings.permits_project_mode(instance, baseline, mode)
     }
 
@@ -241,11 +245,15 @@ impl AgentState {
                 .find(|m| m.id == id)
                 .map(|mode| (mode.id.as_str(), None));
         }
-        let source = self.instance_offers.get(instance).and_then(|offer| offer.access_source);
+        let offer = self.instance_offers.get(instance);
+        if offer.is_some_and(|o| o.requires_mode) {
+            return None;
+        }
+        let source = offer.and_then(|o| o.access_source);
         Some((&self.modes.first()?.id, source))
     }
 
-    pub(super) fn access_source(&self) -> Option<AccessSource> {
+    pub(crate) fn access_source(&self) -> Option<AccessSource> {
         if self.thread.is_some() {
             return self.thread_instance.access_source;
         }

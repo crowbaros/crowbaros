@@ -508,6 +508,14 @@ pub struct ModelCatalog {
     pub forbidden: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_source: Option<crowbar_protocol::lever::AccessSource>,
+    #[serde(default)]
+    pub requires_mode: bool,
+}
+
+impl ModelCatalog {
+    pub(crate) fn initial_mode(&self) -> Option<&String> {
+        self.modes.first().filter(|_| !self.requires_mode)
+    }
 }
 
 /// How a prompt turn ended.

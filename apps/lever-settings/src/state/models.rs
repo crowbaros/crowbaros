@@ -131,9 +131,11 @@ impl LeverSettingsState {
             return None;
         }
         let offer = self.model_offer(id)?;
-        let source = offer.access_source?.label();
+        let source = offer.access_source?.in_sentence();
         let name = crowbar_protocol::lever::mode_name(&offer.modes.first()?.id, &offer.modes);
-        Some(format!("New threads use {name} from {source}."))
+        Some(format!(
+            "In your home folder, new threads use {name} from {source}. Other folders can differ."
+        ))
     }
 
     pub(crate) fn new_thread_switches(&self) -> Vec<(SwitchInfo, bool)> {

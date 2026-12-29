@@ -76,6 +76,7 @@ pub(super) fn offer() -> AgentEvent {
         default_model: Some("zen/big-pickle".into()),
         free_hosted_models: true,
         access_source: None,
+        requires_mode: false,
         modes: ["ask-first", "full-access", "plan"]
             .into_iter()
             .map(|id| ModeInfo {

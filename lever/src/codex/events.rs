@@ -1411,7 +1411,7 @@ impl Codex {
                         .ok_or("The session ended before its access was checked.")?;
                     p.mode = selected.id();
                     p.events.push(Event::AccessChanged {
-                        source: None,
+                        source: selected.selected_source(&p.requested),
                         thread_id: p.thread.clone(),
                         session_id: Some(session_id.clone()),
                         mode: selected.id(),
@@ -1810,7 +1810,7 @@ impl Codex {
             }
         } else if !self.unsaved {
             p.events.push(Event::AccessChanged {
-                source: None,
+                source: access.selected_source(&p.requested),
                 thread_id: p.thread.clone(),
                 session_id: p.session.clone(),
                 mode: access.id(),

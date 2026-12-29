@@ -2865,7 +2865,7 @@ impl Store {
             .map_err(|e| format!("could not save the source of thread access: {e}"))
     }
 
-    fn access_source(&self, thread: &str) -> Result<Option<AccessSource>, String> {
+    pub(crate) fn access_source(&self, thread: &str) -> Result<Option<AccessSource>, String> {
         let saved = self
             .conn
             .query_row(
@@ -2980,6 +2980,10 @@ impl Store {
                 .map_err(|e| e.to_string())?;
             if let Some(source) = source.filter(|_| confirmed && mode == configured) {
                 self.record_access_source(thread_id, source)?;
+            } else {
+                self.conn
+                    .execute("DELETE FROM meta WHERE key='access_source:'||?1", [thread_id])
+                    .map_err(|e| format!("could not clear the source of thread access: {e}"))?;
             }
             if let Some(turn) = turn {
                 self.conn

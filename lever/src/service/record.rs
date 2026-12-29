@@ -4175,27 +4175,35 @@ impl<'a> Recorder<'a> {
         mode: &str,
         configured: &str,
         source: Option<crowbar_protocol::lever::AccessSource>,
-    ) -> Result<bool, String> {
+    ) -> Result<Option<ThreadChange>, String> {
         let Some(active) = self.turns.working_turn_mut(thread_id) else {
             let Some(meta) = self.store.thread_meta(thread_id)? else {
-                return Ok(false);
+                return Ok(None);
             };
             if meta.has_pending_move() || meta.harness_session_id.as_deref() != session {
-                return Ok(false);
+                return Ok(None);
             }
             let Some((_, cwd)) = self.store.access_config(thread_id)? else {
-                return Ok(false);
+                return Ok(None);
             };
             self.store
                 .set_effective_access(thread_id, None, (mode, None), configured, &cwd, session)?;
-            return Ok(meta.mode != mode);
+            return Ok((meta.mode != mode).then(|| ThreadChange {
+                mode: Some(mode.to_owned()),
+                ..ThreadChange::default()
+            }));
         };
         if let Some(pending) = active.move_commit.as_mut().filter(|pending| !pending.committed) {
             pending.confirmed_access = session
                 .filter(|sid| !sid.is_empty() && mode == active.mode && mode != crowbar_protocol::lever::CHOOSE_ACCESS)
                 .map(|sid| (sid.to_owned(), configured.to_owned()));
-            return Ok(false);
+            return Ok(None);
         }
+        let previous = self.store.access_source(thread_id)?;
+        let first = active.access.as_deref().is_some_and(|id| {
+            id == crowbar_protocol::lever::CONFIGURED_ACCESS || crowbar_protocol::lever::AccessMode::parse(id).is_some()
+        });
+        let source = source.filter(|_| mode == configured && (first || previous.is_some() || active.mode != mode));
         self.store.set_effective_access(
             thread_id,
             Some(active.turn),
@@ -4204,10 +4212,14 @@ impl<'a> Recorder<'a> {
             &active.cwd,
             session,
         )?;
-        let changed = active.mode != mode || source.is_some();
+        let changed = active.mode != mode || previous != source || first;
         active.mode = mode.to_string();
         active.access = Some(format!("{configured}/{mode}"));
-        Ok(changed)
+        Ok(changed.then(|| ThreadChange {
+            mode: Some(mode.to_owned()),
+            access_source: source,
+            ..ThreadChange::default()
+        }))
     }
 
     /// Keeps the mode a harness says a thread's session is at: in the turn

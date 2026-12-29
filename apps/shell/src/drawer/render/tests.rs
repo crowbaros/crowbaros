@@ -1130,6 +1130,7 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
             default_model: None,
             free_hosted_models: true,
             access_source: None,
+            requires_mode: false,
             modes: vec![
                 ModeInfo {
                     id: "ask-first".into(),
@@ -1152,6 +1153,7 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
             default_model: None,
             free_hosted_models: false,
             access_source: None,
+            requires_mode: false,
             modes: Vec::new(),
             steering: false,
         }),
@@ -3593,7 +3595,7 @@ fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_fo
     });
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1080., false, cx));
-    let resume = |win: &mut gpui::VisualTestContext, mode: &str| {
+    let resume = |win: &mut gpui::VisualTestContext, mode: &str, source: Option<&str>| {
         win.update(|w, cx| {
             view.read(cx).model.clone().update(cx, |m, _| {
                 m.agent
@@ -3601,7 +3603,7 @@ fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_fo
                 m.agent.handle_event(
                     parse_agent_event(&json!({
                         "reply":"resumed","thread":"parent","working":true,"instance":"work",
-                        "model":"gpt-6.1-terra", "effort":"medium","mode":mode,
+                        "model":"gpt-6.1-terra", "effort":"medium","mode":mode,"access_source":source,
                         "turns":[{"turn":1,"message":"Check the work","state":"working"}]
                     }))
                     .unwrap(),
@@ -3773,7 +3775,7 @@ fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_fo
     check(win, &[639., 640., 651., 652.], false, false, true, 640.);
     stage(win, 100);
     check(win, &[639., 640., 652., 663., 664.], false, false, true, 640.);
-    resume(win, "read-only+automatic");
+    resume(win, "read-only+automatic", None);
     check(win, &widths, true, false, false, 616.);
     win.update(|w, cx| {
         view.read(cx).model.clone().update(cx, |m, _| {
@@ -3793,7 +3795,7 @@ fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_fo
     check(win, &[600., 639., 640., 663., 664.], true, true, false, 664.);
     stage(win, 12);
     check(win, &[663., 664., 723., 724., 735., 736.], true, true, true, 724.);
-    resume(win, "workspace-write+automatic+network+no-tmp");
+    resume(win, "workspace-write+automatic+network+no-tmp", None);
     win.simulate_resize(size(px(360.), px(960.)));
     win.run_until_parked();
     let tree = crowbar_ui::capture_window_tree(win).unwrap();
@@ -3806,6 +3808,33 @@ fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_fo
     assert!(
         mode.size.height <= px(24.) && effort.right() <= mode.left() && mode.right() <= px(360.),
         "{effort:?} {mode:?}"
+    );
+    resume(win, "unrestricted", Some("user"));
+    let label = "Full access · config.toml";
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, node)| node.role() == gpui::Role::Button && node.label() == Some(label))
+    );
+    let needed = win.update(|w, _| {
+        let run = TextRun {
+            font: gpui::Font {
+                weight: gpui::FontWeight::SEMIBOLD,
+                ..font(crowbar_ui::FONT_UI)
+            },
+            len: label.len(),
+            ..Default::default()
+        };
+        w.text_system()
+            .shape_line(label.into(), px(crate::drawer::style::SMALL), &[run], None)
+            .width()
+    });
+    let mode = win.debug_bounds("composer-access").unwrap();
+    let effort = win.debug_bounds("composer-effort").unwrap();
+    assert!(
+        mode.size.width >= needed && effort.right() <= mode.left() && mode.right() <= px(360.),
+        "{label} needs {needed:?}, got {mode:?} beside {effort:?}"
     );
 }
 

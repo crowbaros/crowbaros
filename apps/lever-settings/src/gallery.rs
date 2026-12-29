@@ -1090,6 +1090,7 @@ fn claude_code_offer(instance: &str) -> Offer {
         default_model: Some("sonnet".into()),
         free_hosted_models: false,
         access_source: None,
+        requires_mode: false,
         modes: vec![],
         steering: true,
     }
@@ -1150,6 +1151,7 @@ fn sample_offer(instance: &str) -> Offer {
         default_model: Some("anthropic/claude-sonnet-4".into()),
         free_hosted_models: false,
         access_source: None,
+        requires_mode: false,
         modes: vec![],
         steering: true,
     }

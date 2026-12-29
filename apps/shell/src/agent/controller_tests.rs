@@ -58,6 +58,7 @@ fn sample_offer() -> Offer {
         instance: None,
         supported: true,
         access_source: None,
+        requires_mode: false,
         modes: vec![
             ModeInfo {
                 id: "ask-first".into(),
@@ -4733,6 +4734,7 @@ fn instances_update_invalidates_cached_offers_when_models_config_changes() {
             switches: Default::default(),
         }],
         access_source: None,
+        requires_mode: false,
         modes: vec![],
         default_model: None,
         free_hosted_models: true,
@@ -5074,6 +5076,7 @@ fn empty_offer_on_unready_instance_does_not_block_when_another_instance_is_ready
         instance: Some("opencode".into()),
         models: Vec::new(),
         access_source: None,
+        requires_mode: false,
         modes: Vec::new(),
         default_model: None,
         free_hosted_models: false,
@@ -5454,6 +5457,7 @@ fn disabling_pinned_harness_clears_its_pinned_model_and_launch_edits_evict_offer
             switches: Default::default(),
         }],
         access_source: None,
+        requires_mode: false,
         modes: vec![],
         default_model: None,
         free_hosted_models: false,
@@ -8846,6 +8850,7 @@ fn ambiguous_slash_model_refuses_on_enter_until_user_navigates_menu() {
         default_model: Some("gemini-pro".into()),
         free_hosted_models: false,
         access_source: None,
+        requires_mode: false,
         modes: Vec::new(),
         steering: true,
     }));
@@ -8856,6 +8861,7 @@ fn ambiguous_slash_model_refuses_on_enter_until_user_navigates_menu() {
         default_model: Some("shared/opus".into()),
         free_hosted_models: false,
         access_source: None,
+        requires_mode: false,
         modes: Vec::new(),
         steering: true,
     }));

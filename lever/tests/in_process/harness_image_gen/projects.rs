@@ -312,6 +312,7 @@ fn the_ephemeral_harness_rechecks_the_project_and_verified_model_before_sending_
                     modes: Vec::new(),
                     forbidden: Vec::new(),
                     access_source: None,
+                    requires_mode: false,
                 }),
             });
             rig.read_replies();

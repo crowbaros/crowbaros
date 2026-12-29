@@ -415,6 +415,7 @@ impl Rig {
                 modes: Vec::new(),
                 forbidden: Vec::new(),
                 access_source: None,
+                requires_mode: false,
             }),
         });
         self.read_replies();
@@ -493,6 +494,7 @@ fn the_model_acknowledgement_must_belong_to_the_ephemeral_session_before_sending
                 modes: Vec::new(),
                 forbidden: Vec::new(),
                 access_source: None,
+                requires_mode: false,
             }),
         });
         assert!(rig.read_replies().is_empty());

@@ -160,6 +160,7 @@ impl Rig {
                     modes: vec!["ask-first".into()],
                     forbidden: Vec::new(),
                     access_source: None,
+                    requires_mode: false,
                     efforts: Default::default(),
                 }),
             },

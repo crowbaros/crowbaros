@@ -458,6 +458,7 @@ fn models_reply_and_event_always_serialize_null_default() {
         free_hosted_models: false,
         modes: Vec::new(),
         access_source: None,
+        requires_mode: false,
         steering: true,
     };
     let reply = serde_json::to_value(Reply::Models {

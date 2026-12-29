@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::sync::Arc;
 
-const READS: &str = "models,efforts,switches,modes,forbidden,access_source";
+const READS: &str = "models,efforts,switches,modes,forbidden,access_source,requires_mode";
 
 fn fingerprint(config: &HarnessInstanceConfig, version: Option<&str>) -> Result<[u8; 32], String> {
     let launch = (
@@ -138,9 +138,13 @@ impl CatalogState {
                         }
                         older.carry_model_choices(models, config.models.added.iter().map(|m| &m.id));
                         if models.modes.is_empty()
+                            && models.forbidden.is_empty()
                             && let Some(previous) = older.models()
                         {
                             models.modes.clone_from(&previous.modes);
+                            models.forbidden.clone_from(&previous.forbidden);
+                            models.access_source = previous.access_source;
+                            models.requires_mode = previous.requires_mode;
                         }
                     }
                     Offers::Efforts(levels) => {

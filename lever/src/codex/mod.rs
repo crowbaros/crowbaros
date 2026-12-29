@@ -445,6 +445,7 @@ impl Protocol {
             modes: self.access.as_ref().map_or_else(Vec::new, Access::modes),
             forbidden: self.access.as_ref().map_or_else(Vec::new, Access::forbidden),
             access_source: self.access.as_ref().and_then(Access::source),
+            requires_mode: self.access.as_ref().is_some_and(Access::requires_mode),
         }
     }
 
