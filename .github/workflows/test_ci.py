@@ -5,6 +5,7 @@ job's step that gives the files its cached build was made from an old time."""
 from contextlib import chdir, redirect_stdout
 import hashlib
 import io
+import itertools
 import json
 import os
 import random
@@ -39,6 +40,18 @@ COMPOSITOR_WORKFLOW = WORKFLOW_DIR / 'compositor.yml'
 CLASSIFY = WORKFLOW_DIR / 'classify.py'
 VERIFY = WORKFLOW_DIR / 'verify.py'
 REPO_ROOT = WORKFLOW_DIR.parents[1]
+INTERFACE_LEGS = ['Lint', 'Apps', 'Shell', 'Viewer', 'Desktop']
+MEDIA_TOOLS = {
+    'poppler-utils': {'pdfinfo', 'pdftoppm', 'pdftocairo', 'pdftotext'},
+    'qpdf': {'qpdf'},
+    'ffmpeg': {'ffmpeg', 'ffprobe'},
+    'libvips-tools': {'vips', 'vipsheader'},
+    'libheif-examples': {'heif-dec', 'heif-convert'},
+    'libheif-plugin-libde265': {'heif-dec', 'heif-convert'},
+    'libheif-plugin-dav1d': {'heif-dec', 'heif-convert'},
+    'libjxl-tools': {'djxl'},
+    'libmpv2': {'libmpv.so.2'},
+}
 
 
 def step_script(name, workflow=WORKFLOW):
@@ -1164,11 +1177,68 @@ class Changes(unittest.TestCase):
                       "    if: github.event_name != 'pull_request' && needs.changes.outputs.boot == 'true'\n",
                       WORKFLOW.read_text())
 
-    def test_interface_installs_the_pdf_readers_for_viewer(self):
-        packages = step_script('Install libraries').split()
-        for name in ('poppler-utils', 'qpdf', 'ffmpeg', 'libheif-examples', 'libheif-plugin-libde265',
-                     'libheif-plugin-dav1d', 'libjxl-tools', 'libmpv2'):
-            self.assertIn(name, packages)
+    def interface_installs(self, leg):
+        """The Ubuntu packages the Interface job installs on a leg's runner."""
+        installer = self.repo / '.github/workflows/apt_install.sh'
+        installer.parent.mkdir(parents=True, exist_ok=True)
+        installer.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+        installer.chmod(0o755)
+        return set(subprocess.check_output(['bash', '-e', '-c', step_script('Install libraries')], cwd=self.repo,
+                                           env=dict(self.env, SUITE=leg), text=True).splitlines())
+
+    def test_every_interface_leg_installs_what_gpui_links(self):
+        for leg in INTERFACE_LEGS:
+            with self.subTest(leg=leg):
+                self.assertLessEqual({'pkg-config', 'patch', 'libxkbcommon-dev', 'libxkbcommon-x11-dev', 'libwayland-dev',
+                                      'libfontconfig-dev', 'libfreetype-dev'}, self.interface_installs(leg))
+        step = WORKFLOW.read_text().split('- name: Install libraries\n', 1)[1].split('run: |', 1)[0]
+        self.assertIn('SUITE: ${{ matrix.suite }}\n', step)
+
+    def media_tools_named(self, added=None):
+        """The media tools named in the code each Interface leg runs, with `added` code in a package.
+
+        Desktop also runs one Viewer test, which is left out: Viewer's other code names every tool."""
+        workflow = WORKFLOW.read_text()
+        folders = {package: folder for folder, package in classify.load_workspace_graph(REPO_ROOT)[0].items()}
+        packages, headless = (set(re.search(rf'{name}: "(.*)"', workflow)[1].split())
+                              for name in ('INTERFACE_PACKAGES_ALL', 'HEADLESS_PACKAGES'))
+        fixtures = [REPO_ROOT / 'libs/crowbar-theme/tests/fixtures/saved-appearance/journey.py',
+                    REPO_ROOT / 'libs/crowbar-spelling/tests/fixtures/desktop.py']
+        desktop = {name for path in fixtures for name in re.findall(r'"(crowbaros-[\w-]+)"', path.read_text())}
+        self.assertLessEqual({'crowbaros-shell', 'crowbaros-editor'}, desktop)
+        runs = {'Lint': headless, 'Apps': packages - {'crowbaros-shell', 'crowbaros-viewer'},
+                'Shell': {'crowbaros-shell'}, 'Viewer': {'crowbaros-viewer'}, 'Desktop': desktop - {'crowbaros-viewer'}}
+        tools = '|'.join(re.escape(tool) for tool in sorted(set().union(*MEDIA_TOOLS.values())))
+        name = re.compile(rf'"(?:/[\w./-]*/)?({tools})"|\b(ffmpeg)::')
+        named = {package: set() for package in packages}
+        for package in packages:
+            for code in [*(path.read_text() for path in (REPO_ROOT / folders[package]).rglob('*.rs')),
+                         (added or {}).get(package, '')]:
+                named[package].update(filter(None, itertools.chain(*name.findall(code))))
+        return {leg: set().union(*(named[package] for package in crates)) for leg, crates in runs.items()}
+
+    def test_a_media_tool_is_installed_on_the_legs_whose_code_names_it_and_no_other(self):
+        named = self.media_tools_named()
+        installed = {leg: self.interface_installs(leg) for leg in INTERFACE_LEGS}
+        shared = set.intersection(*installed.values())
+        self.assertEqual(set().union(*installed.values()) - shared, set(MEDIA_TOOLS))
+        for package, programs in MEDIA_TOOLS.items():
+            with self.subTest(package=package):
+                users = {leg for leg in INTERFACE_LEGS if named[leg] & programs}
+                self.assertTrue(users)
+                self.assertEqual({leg for leg in INTERFACE_LEGS if package in installed[leg]}, users)
+
+    def test_a_media_tool_is_seen_on_every_leg_that_would_run_it_however_it_is_started(self):
+        for package, code, tool, legs in [
+            ('crowbaros-monitor', 'command("/usr/bin/ffprobe", &[])', 'ffprobe', {'Lint', 'Apps'}),
+            ('crowbaros-monitor', 'command("/bin/ffprobe", &["-version"])', 'ffprobe', {'Lint', 'Apps'}),
+            ('crowbaros-theme-studio', 'Command::new("qpdf")', 'qpdf', {'Lint', 'Apps', 'Desktop'}),
+            ('crowbaros-shell', 'spawn(\n    "pdfinfo",\n)', 'pdfinfo', {'Shell', 'Desktop'}),
+            ('crowbaros-files', 'const THUMBNAILER: &str = "vips";', 'vips', {'Apps'}),
+        ]:
+            with self.subTest(package=package):
+                named = self.media_tools_named({package: code})
+                self.assertEqual({leg for leg in INTERFACE_LEGS if tool in named[leg]}, legs | {'Viewer'})
 
     def test_the_rust_job_installs_ffmpeg_before_it_tests_the_recorder(self):
         self.assertIn('ffmpeg', step_script('Install FFmpeg').split())

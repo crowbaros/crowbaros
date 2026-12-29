@@ -4982,6 +4982,12 @@ Rust or restoring the build cache.
 | `Shell`, `Viewer` | The tests of that one app |
 | `Desktop` | The saved appearance and spelling checks |
 
+Every leg installs the libraries GPUI links. Only `Viewer` also installs the
+PDF, picture and video tools, since no other app names them. When the code of
+another app names one, `test_ci.py` fails until the legs that run that app
+install it. It reads the apps' own code. A shared library that starts a tool, or
+the one Viewer test `Desktop` runs, shows only in that leg's tests.
+
 `Shell` and `Viewer` run on [Depot](https://depot.dev), without a cache, for a
 pull request from this repository while the repository variable `CI_DEPOT` is
 `on`. Every other run and every other job uses GitHub's runners, which are free.
