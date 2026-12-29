@@ -849,6 +849,11 @@ fn a_cold_command_catalog_preserves_recovery_history_for_a_directory_in_prose() 
     recovered_command("Please read /tmp before lunch", false, false);
 }
 
+#[test]
+fn a_fresh_codex_probe_preserves_the_entire_command_with_its_whitespace() {
+    recovered_command("  Please /compact  \n", true, true);
+}
+
 fn recovered_command(command: &str, probe: bool, is_command: bool) {
     let dir = TempDir::new();
     let mut lever = start(&dir.0);
@@ -870,7 +875,10 @@ fn recovered_command(command: &str, probe: bool, is_command: bool) {
     let lever = start(&dir.0);
     let mut peer = handshake(&lever.person);
     if probe {
-        let models = call(&mut peer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
+        let models = call(
+            &mut peer,
+            json!({"op":"models","instance":"fixture","cwd":"/tmp","refresh":true}),
+        );
         assert_eq!(models["reply"], "models", "{models}");
         let list = call(&mut peer, json!({"op":"commands","instance":"fixture"}));
         assert_eq!(list["known"], true, "{list}");
@@ -893,6 +901,15 @@ fn recovered_command(command: &str, probe: bool, is_command: bool) {
         "ok"
     );
     assert_eq!(text_of(&turn_events(&mut peer, &tid, turn)), "answered");
+    let reopened = call(&mut peer, json!({"op":"commands","thread":tid}));
+    assert!(
+        reopened["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "compact" && c["kind"] == "compact"),
+        "{reopened}"
+    );
     if !is_command {
         let prompts = side::prompts(&dir.0);
         assert!(prompts[0][0].contains("<thread-history>"), "{prompts:?}");

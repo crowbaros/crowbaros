@@ -388,25 +388,121 @@ fn inline_commands_can_insert_a_skill_without_copying_the_rest_of_the_message() 
     assert_eq!(ctrl.draft_caret(), Some("Use $check".len()));
 }
 
-#[test]
-fn pasted_inline_commands_on_a_resumed_thread_never_send_a_quote_before_the_catalog_arrives() {
+fn resumed_with_quote() -> AgentController {
     let mut ctrl = controller_with_two_threads();
     ctrl.handle_intent(AgentIntent::AddQuote(Box::new(QuoteInput {
         preview: "for later".into(),
         markdown: "for later".into(),
         ..Default::default()
     })));
-    let draft = "Please /compact before lunch";
-    ctrl.handle_intent(AgentIntent::DraftChanged(draft.into()));
+    ctrl
+}
+
+fn command_reply(thread: &str) -> AgentEvent {
+    AgentEvent::Commands {
+        thread: Some(thread.into()),
+        instance: None,
+        commands: vec![CommandInfo {
+            name: "compact".into(),
+            kind: crowbar_protocol::lever::CommandKind::Compact,
+            ..Default::default()
+        }],
+        known: true,
+    }
+}
+
+#[test]
+fn pasted_inline_commands_on_a_resumed_thread_never_send_a_quote_before_the_catalog_arrives() {
+    let mut ctrl = resumed_with_quote();
+    let draft = "  Please /compact before lunch  ";
+    let mut effects = ctrl.handle_intent(AgentIntent::DraftChanged(draft.into()));
     assert!(ctrl.menu().is_none());
-    let effects = ctrl.handle_intent(AgentIntent::Enter);
+    effects.extend(ctrl.handle_intent(AgentIntent::Enter));
     assert!(
-        !has_command(
+        !has_command(&effects, |cmd| matches!(cmd, AgentCommand::Send { .. })),
+        "{effects:?}"
+    );
+    assert!(
+        has_command(
             &effects,
-            |cmd| matches!(cmd,AgentCommand::Send{text,..} if text.contains("for later"))
+            |cmd| matches!(cmd, AgentCommand::FetchCommands { thread: Some(id), .. } if id == "t-1")
         ),
         "{effects:?}"
     );
+    assert_eq!(ctrl.current_draft(), draft);
+    let wrong = ctrl.handle_event(command_reply("t-2"));
+    assert!(!has_command(&wrong, |cmd| matches!(cmd, AgentCommand::Send { .. })));
+    let sent = ctrl.handle_event(command_reply("t-1"));
+    assert!(
+        has_command(
+            &sent,
+            |cmd| matches!(cmd, AgentCommand::Send { text, .. } if text == draft)
+        ),
+        "{sent:?}"
+    );
+    ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-1".into(),
+        turn: 2,
+    });
+    assert_eq!(ctrl.render_snapshot().staged_quotes.len(), 1);
+    let later = ctrl.handle_event(command_reply("t-1"));
+    assert!(!has_command(&later, |cmd| matches!(cmd, AgentCommand::Send { .. })));
+}
+
+#[test]
+fn a_catalog_reply_cannot_send_an_edited_draft() {
+    let mut ctrl = resumed_with_quote();
+    ctrl.handle_intent(AgentIntent::DraftChanged("Please /compact now".into()));
+    ctrl.handle_intent(AgentIntent::Enter);
+    ctrl.handle_intent(AgentIntent::DraftChanged("Wait".into()));
+    let later = ctrl.handle_event(command_reply("t-1"));
+    assert!(!has_command(&later, |cmd| matches!(cmd, AgentCommand::Send { .. })));
+    assert_eq!(ctrl.current_draft(), "Wait");
+    assert_eq!(ctrl.render_snapshot().staged_quotes.len(), 1);
+}
+
+#[test]
+fn commands_not_reported_or_empty_let_prose_with_directories_send_its_quote() {
+    for known in [false, true] {
+        let mut ctrl = resumed_with_quote();
+        ctrl.handle_intent(AgentIntent::DraftChanged("Read /tmp first".into()));
+        let mut effects = ctrl.handle_intent(AgentIntent::Enter);
+        effects.extend(ctrl.handle_event(AgentEvent::Commands {
+            thread: Some("t-1".into()),
+            instance: None,
+            commands: Vec::new(),
+            known,
+        }));
+        assert!(
+            has_command(
+                &effects,
+                |cmd| matches!(cmd, AgentCommand::Send { text, .. } if text == "> for later\n\nRead /tmp first")
+            ),
+            "{effects:?}"
+        );
+    }
+}
+
+#[test]
+fn prose_and_paths_need_no_command_read_to_send_a_quote() {
+    for draft in [
+        "Plain text",
+        "Read /tmp/file or https://example.org/docs",
+        "Leave //comment and a/b",
+        "Mention /stop here",
+    ] {
+        let mut ctrl = resumed_with_quote();
+        let mut effects = ctrl.handle_intent(AgentIntent::DraftChanged(draft.into()));
+        effects.extend(ctrl.handle_intent(AgentIntent::Enter));
+        assert!(
+            !has_command(&effects, |cmd| matches!(cmd, AgentCommand::FetchCommands { .. })),
+            "{draft}: {effects:?}"
+        );
+        assert!(has_command(
+            &effects,
+            |cmd| matches!(cmd,AgentCommand::Send{text,..} if text == &format!("> for later\n\n{draft}"))
+        ));
+    }
 }
 
 #[test]
@@ -472,4 +568,48 @@ fn an_empty_inline_skill_list_only_offers_dismissal() {
     let menu = ctrl.menu().unwrap();
     assert!(menu.items.is_empty());
     assert!(menu.empty_completion(ctrl.current_draft()));
+}
+
+#[test]
+fn mentions_of_native_controls_and_drawer_commands_keep_their_quotes() {
+    use crowbar_protocol::lever::CommandKind;
+    for draft in [
+        "Leave /plan on",
+        "Try /fast or /context",
+        "Check /limits",
+        " /delete",
+        "/stop\nexplain",
+    ] {
+        let mut ctrl = controller_with_two_threads();
+        ctrl.handle_event(AgentEvent::Commands {
+            thread: Some("t-1".into()),
+            instance: None,
+            known: true,
+            commands: [
+                ("plan", CommandKind::Planning),
+                ("fast", CommandKind::Speed),
+                ("context", CommandKind::Context),
+                ("limits", CommandKind::Limits),
+            ]
+            .into_iter()
+            .map(|(name, kind)| CommandInfo {
+                name: name.into(),
+                kind,
+                ..Default::default()
+            })
+            .collect(),
+        });
+        ctrl.handle_intent(AgentIntent::AddQuote(Box::new(QuoteInput {
+            preview: "reference".into(),
+            markdown: "reference".into(),
+            ..Default::default()
+        })));
+        ctrl.handle_intent(AgentIntent::DraftChanged(draft.into()));
+        let sent = ctrl.handle_intent(AgentIntent::Enter);
+        assert!(
+            has_command(&sent, |cmd| matches!(cmd, AgentCommand::Send { text, .. }
+            if text == &format!("> reference\n\n{}",draft.trim()))),
+            "{draft:?}: {sent:?}"
+        );
+    }
 }

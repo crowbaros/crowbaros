@@ -663,63 +663,106 @@ fn shared_continuation_key_falls_back_to_handoff_when_resume_fails_or_starts_afr
     assert_eq!(lever.wait().code(), Some(0));
 }
 
+fn move_with_commands(
+    shared: bool,
+    load_error: bool,
+    empty_report: Option<bool>,
+) -> (TempDir, RunningLever, UnixStream, String, PathBuf) {
+    let dir = TempDir::new();
+    let log = dir.0.join("destination.log");
+    let first = dir.0.join("first");
+    let next = if shared { first.clone() } else { dir.0.join("next") };
+    let source = write_named_script(
+        &dir.0,
+        "source.json",
+        &json!({
+            "session_prefix":"previous-", "modes":true,
+            "models":[{"id":"first","name":"First"}], "default_model":"first",
+            "commands":[{"name":"source-only","description":"Source command"}],
+            "turns":[{"steps":[{"kind":"text","text":"Save the introduction."}]}]
+        }),
+    );
+    let mut script = json!({
+        "session_prefix":"fresh-", "modes":true, "load_session":load_error,
+        "models":[{"id":"next","name":"Next"}], "default_model":"next",
+        "commands":[{"name":"review","description":"Review changes"}],
+        "turns":[
+            {"steps":[{"kind":"text","text":"Reviewed."}]},
+            {"steps":[{"kind":"text","text":"Continued."}]},
+            {"steps":[{"kind":"text","text":"Finished."}]}
+        ]
+    });
+    if load_error {
+        script["load_session_error"] = json!({"code":-32000,"message":"Session missing"});
+    }
+    if let Some(emit) = empty_report {
+        script["commands"] = json!([]);
+        script["emit_available_commands"] = json!(emit);
+    }
+    let destination = write_named_script(&dir.0, "destination.json", &script);
+    let (_, lever) = start_with_settings(
+        &dir.0,
+        &json!({
+            "version":1,
+            "instances":[
+                opencode_instance("one","One",&first,&source,None,None,json!({})),
+                opencode_instance("two","Two",&next,&destination,Some(&log),None,json!({}))
+            ]
+        }),
+        &[],
+    );
+    let mut peer = handshake(&lever.person);
+    wait_for_instances(&mut peer, |r| {
+        r["instances"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().filter(|i| i["state"] == "signed-in").count() == 2)
+    });
+    let (thread, turn) = send_req(&mut peer, &json!({"op":"send","instance":"one","text":"Read this"}));
+    assert_eq!(
+        text_of(&turn_events(&mut peer, &thread, turn)),
+        "Save the introduction."
+    );
+    assert_eq!(
+        set_model_req(&mut peer, &thread, Some("two"), "next")["reply"],
+        "model-set"
+    );
+    (dir, lever, peer, thread, log)
+}
+
+#[test]
+fn acp_without_a_command_notification_keeps_history() {
+    directories_on_move(false);
+}
+
+#[test]
+fn acp_with_an_explicitly_empty_list_keeps_history() {
+    directories_on_move(true);
+}
+
+fn directories_on_move(emit: bool) {
+    let (_dir, _lever, mut peer, thread, log) = move_with_commands(false, false, Some(emit));
+    for (text, answer) in [("Read /etc", "Reviewed."), ("Check /tmp", "Continued.")] {
+        let (_, turn) = send_req(&mut peer, &json!({"op":"send","thread":thread,"text":text}));
+        assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), answer);
+    }
+    let messages = stub_prompts(&log);
+    assert_eq!(messages.len(), 2);
+    assert!(
+        messages[0].contains("<thread-history>") && messages[0].contains("Save the introduction."),
+        "{messages:?}"
+    );
+    assert!(messages[0].ends_with("Read /etc"));
+    assert_eq!(messages[1], "Check /tmp");
+    write_frame(&mut peer, &json!({"op":"commands","thread":thread})).unwrap();
+    let list = read_reply(&mut peer);
+    assert_eq!(list["commands"], json!([]), "{list}");
+    assert_eq!(list["known"], true, "{list}");
+}
+
 #[test]
 fn inline_commands_defer_history_on_a_move_and_on_fresh_session_retry() {
     for (shared, load_error) in [(false, false), (true, true), (true, false)] {
-        let dir = TempDir::new();
-        let log = dir.0.join("destination.log");
-        let first = dir.0.join("first");
-        let next = if shared { first.clone() } else { dir.0.join("next") };
-        let source = write_named_script(
-            &dir.0,
-            "source.json",
-            &json!({
-                "session_prefix":"previous-", "modes":true,
-                "models":[{"id":"first","name":"First"}], "default_model":"first",
-                "commands":[{"name":"source-only","description":"Source command"}],
-                "turns":[{"steps":[{"kind":"text","text":"Save the introduction."}]}]
-            }),
-        );
-        let mut script = json!({
-            "session_prefix":"fresh-", "modes":true, "load_session":load_error,
-            "models":[{"id":"next","name":"Next"}], "default_model":"next",
-            "commands":[{"name":"review","description":"Review changes"}],
-            "turns":[
-                {"steps":[{"kind":"text","text":"Reviewed."}]},
-                {"steps":[{"kind":"text","text":"Continued."}]},
-                {"steps":[{"kind":"text","text":"Finished."}]}
-            ]
-        });
-        if load_error {
-            script["load_session_error"] = json!({"code":-32000,"message":"Session missing"});
-        }
-        let destination = write_named_script(&dir.0, "destination.json", &script);
-        let (_, lever) = start_with_settings(
-            &dir.0,
-            &json!({
-                "version":1,
-                "instances":[
-                    opencode_instance("one","One",&first,&source,None,None,json!({})),
-                    opencode_instance("two","Two",&next,&destination,Some(&log),None,json!({}))
-                ]
-            }),
-            &[],
-        );
-        let mut peer = handshake(&lever.person);
-        wait_for_instances(&mut peer, |r| {
-            r["instances"]
-                .as_array()
-                .is_some_and(|rows| rows.iter().filter(|i| i["state"] == "signed-in").count() == 2)
-        });
-        let (thread, turn) = send_req(&mut peer, &json!({"op":"send","instance":"one","text":"Read this"}));
-        assert_eq!(
-            text_of(&turn_events(&mut peer, &thread, turn)),
-            "Save the introduction."
-        );
-        assert_eq!(
-            set_model_req(&mut peer, &thread, Some("two"), "next")["reply"],
-            "model-set"
-        );
+        let (_dir, _lever, mut peer, thread, log) = move_with_commands(shared, load_error, None);
         write_frame(&mut peer, &json!({"op":"commands","thread":thread})).unwrap();
         assert_eq!(read_reply(&mut peer)["commands"][0]["name"], "review");
         let command = "  Please run\n\t/review src/main.rs before lunch  ";

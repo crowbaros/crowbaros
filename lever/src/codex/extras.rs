@@ -701,6 +701,24 @@ mod tests {
     }
 
     #[test]
+    fn mentions_keep_the_entire_codex_prompt_and_leave_native_settings_alone() {
+        let mut extras = Extras::default();
+        let mut params = json!({});
+        let before = extras.switches();
+        for message in [
+            "  Please /compact  \n",
+            "Please run /review src/main.rs",
+            "Explain /plan on",
+            "Show /fast off",
+            "Check /limits and /context",
+        ] {
+            assert_eq!(extras.prepare(message, &mut params), Ok(Control::Send), "{message:?}");
+            assert_eq!(extras.switches(), before);
+        }
+        assert_eq!(extras.prepare("/compact\r\n", &mut params), Ok(Control::Compact));
+    }
+
+    #[test]
     fn unsupported_optional_controls_are_absent_and_cannot_be_sent_as_prompts() {
         let mut extras = Extras::default();
         extras.observe("collaborationMode/list", &json!({"data":[{"mode":"default"}]}), None);

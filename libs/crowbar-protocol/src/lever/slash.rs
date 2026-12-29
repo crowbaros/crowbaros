@@ -140,4 +140,43 @@ mod tests {
             assert!(!has_harness_command(&text, None));
         }
     }
+
+    #[test]
+    fn unreported_and_empty_catalogs_do_not_claim_directories() {
+        for commands in [None, Some(&[][..])] {
+            for text in [
+                "Check /tmp",
+                "Read /etc",
+                "/tmp is full\nsee the screenshot",
+                " /stop",
+                "/delete\nexplain",
+            ] {
+                assert!(!has_harness_command(text, commands), "{text:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn native_controls_are_standalone_and_compact_can_be_forwarded() {
+        for (kind, name) in [
+            (CommandKind::Planning, "plan"),
+            (CommandKind::Speed, "fast"),
+            (CommandKind::Context, "context"),
+            (CommandKind::Limits, "limits"),
+            (CommandKind::Compact, "compact"),
+            (CommandKind::Slash, "review"),
+        ] {
+            let offer = [CommandInfo {
+                name: name.into(),
+                kind,
+                ..Default::default()
+            }];
+            assert!(has_harness_command(&format!("/{name}"), Some(&offer)));
+            assert_eq!(
+                has_harness_command(&format!("Please /{name} here"), Some(&offer)),
+                matches!(kind, CommandKind::Compact | CommandKind::Slash),
+                "{name}"
+            );
+        }
+    }
 }
