@@ -49,6 +49,18 @@ pub(super) fn private_field(field: &str) -> bool {
     })
 }
 
+pub(super) fn label(value: &str) -> bool {
+    value.len() <= 48
+        && value.starts_with(|c: char| c.is_ascii_lowercase())
+        && value.split(['-', '_']).all(|part| {
+            !part.is_empty()
+                && !private_field(part)
+                && part != "private"
+                && ((part.len() <= 16 && part.bytes().all(|b| b.is_ascii_lowercase()))
+                    || (part.len() <= 3 && part.bytes().all(|b| b.is_ascii_digit())))
+        })
+}
+
 fn public_option(arg: &str, next: Option<&str>) -> bool {
     if matches!(arg, "--no-auth" | "--no-headers") {
         return true;
@@ -60,9 +72,7 @@ fn public_option(arg: &str, next: Option<&str>) -> bool {
         });
     match flag {
         "--token-limit" | "--max-tokens" | "--header-row" => value.is_none_or(|v| v.parse::<u32>().is_ok()),
-        "--primary-key" => {
-            value.is_some_and(|column| column.rsplit('_').next() == Some("id") && super::setting::label(column))
-        }
+        "--primary-key" => value.is_some_and(|column| column.rsplit('_').next() == Some("id") && label(column)),
         _ => false,
     }
 }

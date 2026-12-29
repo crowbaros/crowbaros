@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-use super::{launcher, private_field};
+use super::{
+    credentials::{label, private_field},
+    launcher,
+};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Setting {
@@ -10,18 +13,6 @@ pub(super) enum Setting {
     Port,
     Toggle,
     Choice,
-}
-
-pub(super) fn label(value: &str) -> bool {
-    value.len() <= 48
-        && value.starts_with(|c: char| c.is_ascii_lowercase())
-        && value.split(['-', '_']).all(|part| {
-            !part.is_empty()
-                && !private_field(part)
-                && part != "private"
-                && ((part.len() <= 16 && part.bytes().all(|b| b.is_ascii_lowercase()))
-                    || (part.len() <= 3 && part.bytes().all(|b| b.is_ascii_digit())))
-        })
 }
 
 impl Setting {

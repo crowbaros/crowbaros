@@ -1,12 +1,19 @@
 // SPDX-License-Identifier: MIT
 
-mod payload;
+mod field;
 
 use super::{PROTOCOL, Result, Values, credential_parts, exposes, matches_at, validation, whole_word};
-use aho_corasick::AhoCorasick;
+use aho_corasick::{AhoCorasick, AhoCorasickKind};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
+};
+use field::Field;
 use serde_json::Value;
 use std::cell::OnceCell;
+use zeroize::Zeroizing;
 
+const BINARY: &str = "The server sent binary data Lever could not safely forward. Check the resource.";
 const CONFLICT: &str = "The server used a private value in an MCP identifier. Check its tool names and schemas.";
 
 #[derive(Clone, Copy)]
@@ -38,102 +45,48 @@ struct Mask<'a> {
     binary_patterns: OnceCell<Result<AhoCorasick>>,
 }
 
-#[derive(Clone, Copy)]
-enum Field {
-    Envelope,
-    Body,
-    Definition,
-    Tool,
-    ToolName,
-    Text,
-    Binary,
-    Schema,
-    Properties,
-    Capabilities,
-    Content,
-    Annotations,
-    Structured,
-    Address,
-    Error,
-    Identifier,
-    Kind,
-    Literal,
-    Data,
-}
-
-impl Field {
-    fn member(self, key: &str) -> Option<Self> {
-        use Field::*;
-        Some(match (self, key) {
-            (Envelope, "jsonrpc" | "id") => Literal,
-            (Envelope, "method") => Identifier,
-            (Envelope, "params" | "result") => Body,
-            (Envelope, "error") => Error,
-            (Error, "code") => Literal,
-            (Error, "message" | "data") => Data,
-            (Body, "protocolVersion" | "requestId" | "progressToken") => Literal,
-            (Body, "capabilities") => Capabilities,
-            (Body, "tools") => Tool,
-            (Tool, "name") => ToolName,
-            (Tool, _) => return Definition.member(key),
-            (Body, "prompts" | "resources" | "resourceTemplates" | "serverInfo" | "arguments" | "roots") => Definition,
-            (Definition, "arguments") => Definition,
-            (Body, "structuredContent") => Structured,
-            (Body | Definition | Content, "annotations") => Annotations,
-            (Annotations, "audience") | (Body, "level") => Kind,
-            (
-                Annotations,
-                "title" | "readOnlyHint" | "destructiveHint" | "idempotentHint" | "openWorldHint" | "priority"
-                | "lastModified",
-            ) => Data,
-            (Body | Definition | Content, "uri" | "uriTemplate") => Address,
-            (Body, "content" | "contents" | "messages") | (Content, "content" | "resource") => Content,
-            (Body, "requestedSchema") | (Definition, "inputSchema" | "outputSchema") => Schema,
-            (Body | Definition | Content, "name" | "nextCursor" | "mimeType") => Identifier,
-            (Content, "type" | "role") | (Schema, "type") => Kind,
-            (Content, "data" | "blob") => Binary,
-            (Content, "text") => Text,
-            (
-                Body | Definition | Content,
-                "text" | "description" | "title" | "data" | "blob" | "isError" | "message" | "instructions" | "icons"
-                | "version" | "_meta" | "logger" | "progress" | "total" | "reason" | "required" | "completion"
-                | "model" | "stopReason",
-            ) => Data,
-            (Schema, "properties" | "$defs" | "definitions" | "patternProperties" | "dependentSchemas") => Properties,
-            (Schema, "required" | "enum" | "const" | "default" | "$ref" | "$id" | "$schema" | "format" | "pattern") => {
-                Identifier
-            }
-            (
-                Schema,
-                "items"
-                | "anyOf"
-                | "oneOf"
-                | "allOf"
-                | "not"
-                | "additionalProperties"
-                | "if"
-                | "then"
-                | "else"
-                | "contains"
-                | "prefixItems"
-                | "propertyNames",
-            ) => Schema,
-            (
-                Schema,
-                "description" | "title" | "examples" | "minimum" | "maximum" | "minLength" | "maxLength" | "minItems"
-                | "maxItems" | "uniqueItems",
-            ) => Data,
-            (
-                Capabilities,
-                "tools" | "prompts" | "resources" | "logging" | "completions" | "tasks" | "listChanged" | "subscribe"
-                | "requests" | "list" | "cancel" | "call",
-            ) => Capabilities,
-            _ => return None,
-        })
-    }
-}
-
 impl Mask<'_> {
+    fn binary(&self, encoded: &str) -> Result<()> {
+        if self.values.iter().all(|(_, kind)| !kind.private()) {
+            return Ok(());
+        }
+        self.identifier(encoded).map_err(|_| BINARY)?;
+        let engine = if encoded.ends_with('=') {
+            STANDARD
+        } else {
+            STANDARD_NO_PAD
+        };
+        let decoded = Zeroizing::new(engine.decode(encoded).map_err(|_| BINARY)?);
+        let patterns = self.binary_patterns.get_or_init(|| {
+            AhoCorasick::builder()
+                .kind(Some(AhoCorasickKind::ContiguousNFA))
+                .build(
+                    self.values
+                        .iter()
+                        .filter_map(|(value, kind)| kind.private().then_some(value.as_bytes())),
+                )
+                .map_err(|_| BINARY)
+        });
+        if patterns.as_ref().map_err(|_| BINARY)?.is_match(decoded.as_slice()) {
+            return Err(BINARY);
+        }
+        Ok(())
+    }
+
+    fn content_text(&self, text: &mut String) -> Result<()> {
+        if let Ok(mut document) = serde_json::from_str::<Value>(text) {
+            if self.identifier(text).is_err() || text.contains('\\') {
+                self.apply(&mut document, Field::Structured)?;
+                let output = serde_json::to_string(&document).map_err(|_| PROTOCOL)?;
+                self.identifier(&output)?;
+                *text = output;
+            }
+        } else {
+            self.text(text, false);
+        }
+        Ok(())
+    }
+
     fn text(&self, text: &mut String, structured: bool) {
         for &(secret, kind) in &self.values {
             if structured && !kind.private() {

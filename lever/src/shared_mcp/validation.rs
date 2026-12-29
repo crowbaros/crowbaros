@@ -32,7 +32,7 @@ pub(super) fn private(text: &str) -> bool {
 }
 
 pub(super) fn toolset_header(key: &str, value: &str) -> bool {
-    key.eq_ignore_ascii_case("X-MCP-Toolsets") && !private(value) && setting::label(value)
+    key.eq_ignore_ascii_case("X-MCP-Toolsets") && !private(value) && credentials::label(value)
 }
 
 pub(super) fn sensitive_variable(key: &str, value: &str) -> bool {
