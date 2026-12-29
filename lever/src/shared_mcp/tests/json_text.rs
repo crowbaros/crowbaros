@@ -59,6 +59,8 @@ fn shared_mcp_json_and_binary_ordinary_limits_and_switches_do_not_collide_with_d
         ("MAX_RESULTS", "10", false),
         ("PAGE_SIZE", "5", false),
         ("USE_COLOR", "false", false),
+        ("NO_COLOR", "1", false),
+        ("READ_ONLY", "true", false),
         ("X-MCP-Readonly", "true", true),
     ] {
         let values = [(key.into(), value.into())].into();
@@ -144,4 +146,36 @@ fn shared_mcp_public_schema_dialects_and_tool_names_coexist_with_matching_settin
     let private = [("POSTGRES_USER".into(), "dummy-private".into())].into();
     reply["result"]["tools"][0]["name"] = json!("dummy-private_query");
     assert!(redact(&mut reply, &private).is_err());
+}
+
+#[test]
+fn shared_mcp_private_scalar_text_is_hidden_without_a_schema_error() {
+    let values = [("ACCOUNT_ID".into(), "12345".into())].into();
+    assert_eq!(text_result(&values, "12345", false).as_deref(), Ok("[redacted]"));
+}
+
+#[test]
+fn shared_mcp_toolset_components_require_boundaries_around_the_entire_name() {
+    for (value, name, accepted) in [
+        ("pull_requests", "list_pull_requests", true),
+        ("pull_requests", "pull_requests.list", true),
+        ("code_security", "list_code_security_alerts", true),
+        ("pull-requests", "list-pull-requests", true),
+        ("pull_requests", "pull_requests", false),
+        ("pull_requests", "listpull_requests", false),
+        ("pull_requests", "list_pull_requestsraw", false),
+        ("pull_requests", "list_pull_requests_rawpull_requests", false),
+        ("pull_requests", "list/pull_requests", false),
+    ] {
+        let values = [("X-MCP-Toolsets".into(), value.into())].into();
+        let mut reply = json!({"jsonrpc":"2.0","id":1,"result":{"tools":[{
+            "name":name,"inputSchema":{"type":"object"},"description":value
+        }]}});
+        let result = masking::redact_http(&mut reply, &values);
+        assert_eq!(result.is_ok(), accepted, "{name}");
+        if accepted {
+            assert_eq!(reply["result"]["tools"][0]["name"], name);
+            assert_eq!(reply["result"]["tools"][0]["description"], "[redacted]");
+        }
+    }
 }
