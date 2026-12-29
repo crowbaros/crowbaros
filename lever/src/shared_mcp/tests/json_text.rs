@@ -456,3 +456,49 @@ proptest! {
         prop_assert_eq!(text_result(&values,&text,false).unwrap(),expected);
     }
 }
+
+fn path_and_limits() -> Values {
+    [
+        ("ROOT".into(), "/srv/library".into()),
+        ("MIN_RESULTS".into(), "1".into()),
+        ("MAX_RESULTS".into(), "10".into()),
+    ]
+    .into()
+}
+
+#[test]
+fn shared_mcp_masking_json_paths_preserves_numeric_name_components() {
+    let text = r#"{"/srv/library/1":"first","/srv/library/10":"last"}"#;
+    assert_eq!(
+        text_result(&path_and_limits(), text, false).unwrap(),
+        r#"{"[redacted]/1":"first","[redacted]/10":"last"}"#
+    );
+}
+
+#[test]
+fn shared_mcp_masking_structured_paths_preserves_numeric_child_names() {
+    let mut reply = json!({"jsonrpc":"2.0","id":1,"result":{"structuredContent":{
+        "/srv/library":{"1":"first","10":"last"},
+        "/srv/library/1":"first","/srv/library/10":"last"
+    }}});
+    redact(&mut reply, &path_and_limits()).unwrap();
+    assert_eq!(reply["result"]["structuredContent"],json!({
+        "[redacted]":{"1":"first","10":"last"},
+        "[redacted]/1":"first","[redacted]/10":"last"
+    }));
+}
+
+#[test]
+fn shared_mcp_boolean_subschemas_keep_their_meaning_and_check_nested_choices() {
+    let values = [("ANONYMIZED_TELEMETRY".into(), "false".into()), ("KEY".into(), "dummy-private".into())].into();
+    for keyword in ["additionalProperties", "unevaluatedProperties", "unevaluatedItems", "additionalItems"] {
+        let mut reply = json!({"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"read",
+            "inputSchema":{"type":"object",(keyword):false}
+        }]}});
+        let original = reply.clone();
+        assert_eq!(redact(&mut reply,&values),Ok(()),"{keyword}");
+        assert_eq!(reply,original);
+        reply["result"]["tools"][0]["inputSchema"][keyword]=json!({"enum":["dummy-private"]});
+        assert!(redact(&mut reply,&values).is_err(),"{keyword}");
+    }
+}
