@@ -654,15 +654,16 @@ Changing the view leaves the clock
 where it was. On the next message Lever starts a fresh harness if needed
 and picks the session up again via `session/load`.
 
-Claude Code and Codex can keep a TCP connection open between turns. On
-the next message, Lever checks the sockets of the harness process itself.
-It starts the idle harness again if Linux would use a different source
-address and all connections to the same peer have lost their route out
-or their local address for replies. A surviving connection, different
-peers, an uncertain result or work
-still underway leaves that harness running. Lever makes this decision
+Claude Code and Codex can keep TCP connections open between turns. On
+the next message, Lever asks Linux about the routes for the harness's
+own connections. It restarts an idle harness if a new connection would
+use a different source address and every connection to the same peer
+has lost its route out or its local address for replies. Lever leaves
+the harness running if any connection survives, the process has several
+peers, work is still underway or the result is uncertain. It decides
 before sending the message and never resends it for a network change.
-See [the private network check](../lab/void/README.md#time-a-message-after-a-network-change).
+See the [timings](../docs/development/lever-network-changes-2026-12-29.md)
+and [how to repeat the check](../lab/void/README.md#time-a-message-after-a-network-change).
 
 On the surface socket, `{"op":"drawer-thread","thread":"t-..."}` tells Lever
 which thread the drawer shows. It replies `{"reply":"ok"}`. Send `null` for
