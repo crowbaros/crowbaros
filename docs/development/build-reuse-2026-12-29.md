@@ -34,12 +34,15 @@ times compare loosely. Queue time is not included.
 | One file changed, no cache | 1 | 30.8 | 46.4 | 1.61 | |
 | One file changed, cache | 1 | 23.1 | 37.7 | 1.87 | 0 / 0 |
 
-In both trials the cache took about 31% off the second checkout's processor time.
-Filling it cost 173.1 s more than the plain first build, though the machine was
-also busier then. The later build saved 189.1 s in one trial and 166.3 s in the
-other, so over two checkouts the cache came out 16.0 s ahead and 6.8 s behind.
-That is about even. A gain needs a third checkout, which I did not
-build. The cache did nothing for the edited file: Cargo compiles
+The same build's processor time changed with the machine's load. The three plain
+builds took from 508 to 618 s, a spread of about 20%, so any one figure is
+approximate. In both trials the cache took about 31% off the second checkout's
+processor time. That rests on two pairs, each run under similar load. Filling
+the cache cost about 173 s more than the plain first build. That is one run of
+each, with a load average of 44 against 23, so it is only a rough cost. The
+later build saved 189 s in one trial and 166 s in the other, so over two
+checkouts the cache comes out about even. A gain needs a third checkout, which I
+did not build. The cache did nothing for the edited file: Cargo compiles
 workspace crates incrementally, and sccache passes those through, as it does
 programs and procedural macros. With no hits, the gap between the two edit
 rows is not the cache's doing.
@@ -47,9 +50,35 @@ rows is not the cache's doing.
 The outputs took 3.81 GiB in each checkout with or without the cache. The
 cache held 0.19 GiB after the first build and 0.31 GiB after the last.
 
-Two builds of `crowbar-protocol` started together, four jobs each, took 101.4
-and 99.7 s of processor time without a cache, 118.5 s with an empty one and
-92.6 and 91.3 s with a full one. For a crate this small it saves 8%.
+I also started two builds of `crowbar-protocol` together, four jobs each. Each
+figure is the processor time of both builds. The run that filled the cache was
+done once, and the others twice.
+
+| Two builds together | Run 1, CPU (s) | Run 2, CPU (s) |
+| --- | ---: | ---: |
+| No cache | 101.4 | 99.7 |
+| Empty cache | 118.5 | |
+| Filled cache | 92.6 | 91.3 |
+
+For a crate this small a full cache saved 8 to 9%, less than the spread the
+machine's load gave Lever's builds.
+
+## The cache server and a test run
+
+`capacity.py` gives a test run a temporary directory and deletes it afterwards.
+I ran `cargo test` in one small package through it, then `cargo build` in
+another, with two dependencies from the registry.
+
+| Server | Test run | Build after it |
+| --- | --- | --- |
+| Started by the test run | Passed | `Failed to create temp dir` |
+| Started first with `sccache --start-server` | Passed | Passed |
+
+With the server started first, a second test run and build in new folders passed
+too, with six hits in all. After the failure, stopping the server and starting it
+again was enough. With `SCCACHE_IDLE_TIMEOUT=0` an idle server still ran after
+621 s, past sccache's default limit of 600 s, and with 3 it was gone within
+minutes. I did not leave one idle for a whole day.
 
 ## What must rebuild
 

@@ -31,6 +31,7 @@ class Fixture(unittest.TestCase):
         self.enterContext(mock.patch.dict(os.environ, self.env))
         for name in (outputs.SETTING, 'GITHUB_ACTIONS', 'CROWBAR_CAPACITY', capacity.HELD):
             os.environ.pop(name, None)
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
         self.records = outputs.Records()
         self.checkout = self.root / 'checkout'
         self.checkout.mkdir()
@@ -159,6 +160,48 @@ class Release(Fixture):
         left = {str(path.relative_to(self.folder)) for path in self.folder.rglob('*') if path.is_file()}
         self.assertEqual(left, {*personal, outputs.MARKER, outputs.TAG})
 
+    def test_a_dependency_list_proves_only_the_program_it_is_named_after(self):
+        identifier = self.build()
+        debug = self.folder / 'debug'
+        lists = {'notes.d': '/home/user/docs/notes.txt: personal notes\n',
+                 'plan.d': f'/src/plan.rs:\n{debug}/plan.rs:\n'}
+        personal = {**lists, 'notes.txt': 'mine', 'plan.rs': 'mine', 'app.rs': 'mine'}
+        for name, text in personal.items():
+            (debug / name).write_text(text)
+        with (debug / 'app.d').open('a') as file:
+            file.write(f'\n/src/app.rs:\n{debug}/app.rs:\n')
+        plan = outputs.release(self.records, identifier, remove=True)
+        self.assertEqual({name for name, _ in plan.kept}, {f'debug/{name}' for name in personal})
+        self.assertEqual({path.name: path.read_text() for path in debug.iterdir()}, personal)
+
+    def test_folders_in_examples_stay_whatever_their_names(self):
+        identifier = self.build()
+        examples = self.folder / 'debug/examples'
+        names = ('build', 'deps', 'examples', 'incremental', '.fingerprint')
+        for name in names:
+            (examples / name).mkdir()
+            for below in ('x-0123456789abcdef', 'x-036ri00oir0t5', '.cargo-lock'):
+                (examples / name / below).write_text('mine')
+        before = self.tree(examples)
+        plan = outputs.release(self.records, identifier, remove=True)
+        self.assertEqual({name for name, _ in plan.kept}, {f'debug/examples/{name}' for name in names})
+        self.assertEqual(self.tree(examples), {name: inode for name, inode in before.items() if 'stub' not in name})
+
+    def test_what_is_beside_a_profile_of_a_target_is_named_and_stays(self):
+        identifier = self.build()
+        triple = self.folder / 'x86_64-unknown-linux-gnu'
+        (triple / 'empty').mkdir(parents=True)
+        (triple / outputs.TAG).write_bytes(outputs.TAG_TEXT)
+        (self.folder / 'debug').rename(triple / 'debug')
+        (triple / 'debug/app.d').write_text(f'{triple}/debug/app: /src/main.rs\n')
+        shutil.rmtree(triple / 'debug/examples')
+        (triple / 'images').mkdir()
+        for name in ('notes.txt', 'images/disk'):
+            (triple / name).write_text('mine')
+        plan = outputs.release(self.records, identifier, remove=True)
+        self.assertEqual({name for name, _ in plan.kept}, {f'{triple.name}/images', f'{triple.name}/notes.txt'})
+        self.assertEqual({path.name for path in triple.rglob('*')}, {'images', 'disk', 'notes.txt'})
+
     def test_both_layouts_of_cargos_folders_are_known(self):
         identifier = self.build()
         shutil.rmtree(self.folder / 'debug/build')
@@ -267,6 +310,24 @@ class Release(Fixture):
                 self.assertEqual([record['id'] for record in self.records.all()], left)
         self.assertIsNone(self.records.read(inside))
 
+    def test_a_build_writes_the_record_again_when_its_checkout_is_back(self):
+        self.folder = self.checkout / 'target'
+        identifier = self.build()
+        record = self.records.read(identifier)
+        away = self.checkout.rename(self.root / 'away')
+        with contextlib.redirect_stdout(io.StringIO()):
+            outputs.main(['list'])
+        self.assertIsNone(self.records.read(identifier))
+        copy = self.root / 'copy'
+        shutil.copytree(away, copy)
+        self.claim(copy / 'target', copy).close()
+        self.assertEqual(self.records.all(), [])
+        away.rename(self.checkout)
+        self.claim().close()
+        self.assertEqual(self.records.read(identifier), record)
+        outputs.release(self.records, identifier, remove=True)
+        self.assertFalse(self.folder.exists())
+
 
 class Ownership(Fixture):
     def test_a_folder_that_already_holds_something_is_never_marked(self):
@@ -357,8 +418,24 @@ class Idle(Fixture):
         (self.root / 'room').mkdir(mode=0o700)
         limits = capacity.Limits(4, 64 * capacity.GIB, 0.0)
         with capacity.reserve('build', place=self.checkout, folder=self.root / 'room', limits=lambda: limits):
-            self.assert_kept(identifier, 'its checkout has work running')
+            self.assert_kept(identifier, 'its checkout has work running or waiting')
         with capacity.reserve('build', place=self.root / 'other', folder=self.root / 'room', limits=lambda: limits):
+            outputs.release(self.records, identifier, remove=True)
+
+    def test_work_that_waits_for_room_keeps_the_output(self):
+        identifier = self.build()
+        room = {'folder': self.root / 'room', 'limits': lambda: capacity.Limits(4, 64 * capacity.GIB, 0.0)}
+        room['folder'].mkdir(mode=0o700)
+        waited = []
+
+        def sleep(_):
+            waited.append(True)
+            self.assert_kept(identifier, 'its checkout has work running or waiting')
+
+        with capacity.reserve('build', jobs=4, place=self.root / 'other', **room), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(capacity.GaveUp):
+                capacity.reserve('build', jobs=4, place=self.checkout, wait=1, clock=lambda: len(waited), sleep=sleep, **room)
+            self.assertTrue(waited)
             outputs.release(self.records, identifier, remove=True)
 
     def test_a_program_that_starts_after_the_check_gets_everything_back(self):
@@ -390,18 +467,29 @@ class Idle(Fixture):
                 self.assertEqual(left, after[0])
         self.assertEqual(len(self.records.all()), 3)
 
-    def test_cargos_locks_move_last(self):
+    def test_cargos_locks_move_after_the_last_look_and_then_nothing_is_put_back(self):
         identifier = self.build()
-        moved = []
+        locks = [self.folder / 'debug' / name for name in ('.cargo-lock', '.cargo-build-lock')]
+        looks, moved = [], []
         rename = os.rename
 
-        def record(source, target, **places):
+        def look(*_):
+            looks.append([lock.exists() for lock in locks])
+
+        def move(source, target, **places):
             moved.append(source)
+            if source == '.cargo-lock':
+                raise PermissionError(1, 'stopped here')
             rename(source, target, **places)
 
-        with mock.patch.object(os, 'rename', record):
+        with mock.patch.object(outputs, 'user_of', look):
+            with mock.patch.object(os, 'rename', move), self.assertRaisesRegex(OSError, 'stopped here'):
+                outputs.release(self.records, identifier, remove=True)
+            self.assertEqual(looks, [[True, True], [True, True]])
+            self.assertEqual(set(moved[-2:]), {'.cargo-lock', '.cargo-build-lock'})
+            self.assertFalse((self.folder / 'debug/deps').exists())
             outputs.release(self.records, identifier, remove=True)
-        self.assertEqual(set(moved[-2:]), {'.cargo-lock', '.cargo-build-lock'})
+        self.assertFalse(self.folder.exists())
 
     def test_a_build_that_starts_during_a_release_waits_and_then_has_a_folder_of_its_own(self):
         identifier = self.build()
@@ -543,6 +631,34 @@ class Marking(Fixture):
         self.assertFalse((self.folder / outputs.MARKER).exists())
         self.assertEqual([record['id'] for record in self.records.all()], [identifier])
 
+    def test_a_signal_that_is_already_pending_makes_no_folder_and_no_record(self):
+        shutil.rmtree(self.root / 'records')
+        place = self.checkout, {self.folder: 'target'}, set()
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+        try:
+            os.kill(os.getpid(), signal.SIGTERM)
+            with mock.patch.object(outputs, 'locate', lambda *_: place), outputs.hold(['cargo', 'build']):
+                self.assertFalse(self.folder.parent.exists())
+                self.assertFalse((self.root / 'records').exists())
+        finally:
+            signal.sigwait({signal.SIGTERM})
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+
+    def test_a_person_without_a_home_folder_still_builds(self):
+        place = self.checkout, {self.folder: 'target'}, set()
+        home = mock.patch.object(Path, 'home', side_effect=RuntimeError('Could not determine home directory.'))
+        with home, mock.patch.object(outputs, 'locate', lambda *_: place), contextlib.redirect_stderr(io.StringIO()) as said:
+            with outputs.hold(['cargo', 'build']):
+                self.assertTrue((self.folder / outputs.MARKER).exists())
+            self.assertEqual(said.getvalue(), '')
+            with mock.patch.dict(os.environ):
+                for name in (outputs.FOLDER_SETTING, 'XDG_STATE_HOME'):
+                    os.environ.pop(name, None)
+                with outputs.hold(['cargo', 'build']):
+                    self.assertFalse(self.folder.joinpath(outputs.MARKER).exists())
+                self.assertEqual(outputs.main(['list']), 1)
+        self.assertEqual(said.getvalue().count('Could not determine home directory.'), 2)
+
     def test_a_deadline_ends_the_wait_and_starts_nothing(self):
         try:
             with owned.group(next(capacity._cgroups(Path('/proc'), Path('/sys/fs/cgroup')), None)):
@@ -675,6 +791,16 @@ class RealCargo(Fixture):
         self.assertNotIn('Compiling', self.run_cargo(second, 'test').stderr)
         self.assertEqual(self.run_cargo(first, 'run').stdout, 'first\n')
 
+    def test_a_build_for_a_named_target_is_released_whole(self):
+        root = self.package('first', self.root / 'outside')
+        version = subprocess.run(['rustc', '-vV'], capture_output=True, text=True, check=True).stdout
+        (host,) = [line.removeprefix('host: ') for line in version.splitlines() if line.startswith('host: ')]
+        self.run_cargo(root, 'build', '--target', host)
+        for record in self.records.all():
+            self.assertTrue((Path(record['folder']) / host).is_dir())
+            self.assertEqual(outputs.release(self.records, record['id'], remove=True).kept, [])
+            self.assertFalse(Path(record['folder']).exists())
+
     def test_a_program_cargo_wrote_no_list_for_stays_until_it_has_one(self):
         root = self.package('first', self.root / 'outside')
         self.run_cargo(root, 'test')
@@ -699,7 +825,7 @@ class RealCargo(Fixture):
     def test_an_interrupt_stops_a_build_that_waits_for_a_release(self):
         root = self.package('first', self.root / 'outside')
         self.run_cargo(root, 'build')
-        identifier, self.folder = self.intermediate()
+        identifier, self.folder = self.intermediate(root)
         with outputs.examine(self.records, identifier):
             command = [sys.executable, str(BASE / 'capacity.py'), 'run', '--', 'cargo', 'build', '--offline']
             with subprocess.Popen(command, cwd=root, stderr=subprocess.PIPE, text=True) as build:
@@ -713,36 +839,50 @@ class RealCargo(Fixture):
     def start_unrecorded(self, root):
         return subprocess.Popen(['cargo', 'build', '--offline'], cwd=root, stderr=subprocess.PIPE, text=True)
 
-    def intermediate(self):
-        (record,) = [record for record in self.records.all() if record['kind'] == 'intermediate']
+    def intermediate(self, root):
+        (record,) = [record for record in self.records.all()
+                     if record['kind'] == 'intermediate' and record['checkout'] == str(root)]
         return record['id'], Path(record['folder'])
 
     def test_a_cargo_waiting_for_its_lock_gets_its_warm_build_back(self):
-        root = self.package('first', self.root / 'outside')
-        self.run_cargo(root, 'build')
-        identifier, self.folder = self.intermediate()
-        started = []
         user_of = outputs.user_of
+        for name, starts_early in (('early', True), ('late', False)):
+            with self.subTest(name):
+                root = self.package(name, self.root / 'outside' / name)
+                self.run_cargo(root, 'build')
+                identifier, self.folder = self.intermediate(root)
+                started, looks = [], []
 
-        def scan(*where):
-            user = user_of(*where)
-            if not started:
-                started.append(self.start_unrecorded(root))
-                self.assertIn('Blocking', started[0].stderr.readline())
-            return user
+                def start():
+                    started.append(self.start_unrecorded(root))
+                    self.addCleanup(started[0].stderr.close)
+                    self.addCleanup(started[0].kill)
+                    self.assertIn('Blocking', started[0].stderr.readline())
 
-        before = self.tree()
-        with mock.patch.object(outputs, 'user_of', scan), self.assertRaisesRegex(outputs.Keep, 'cargo started using it'):
-            outputs.release(self.records, identifier, remove=True)
-        with started[0] as cargo:
-            self.assertNotIn('Compiling', cargo.stderr.read())
-        self.assertEqual(cargo.returncode, 0)
-        self.assertLessEqual(before.items(), self.tree().items())
+                def scan(*where):
+                    looks.append(where)
+                    if len(looks) == 2 and not started:
+                        start()
+                    user = user_of(*where)
+                    if starts_early and not started:
+                        start()
+                    return user
+
+                before = self.tree()
+                unlocked = before.pop('.rustc_info.json')
+                with mock.patch.object(outputs, 'user_of', scan), self.assertRaisesRegex(outputs.Keep, 'cargo started using it'):
+                    outputs.release(self.records, identifier, remove=True)
+                with started[0] as cargo:
+                    self.assertNotIn('Compiling', cargo.stderr.read())
+                self.assertEqual(cargo.returncode, 0)
+                self.assertLessEqual(before.items(), self.tree().items())
+                left = [path.stat().st_ino for path in (self.folder / (outputs.TRASH + identifier)).iterdir()]
+                self.assertLessEqual(set(left), {unlocked})
 
     def test_a_cargo_that_starts_while_files_are_deleted_builds_anew(self):
         root = self.package('first', self.root / 'outside')
         self.run_cargo(root, 'build')
-        identifier, self.folder = self.intermediate()
+        identifier, self.folder = self.intermediate(root)
 
         def build():
             with self.start_unrecorded(root) as cargo:

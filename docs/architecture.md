@@ -4978,11 +4978,13 @@ python3 base/outputs.py release <ID>... --remove   # removes it
   record nothing. Neither does a build started without `capacity.py`, nor the
   Base build in its container.
 - **Kept.** An output stays when a build, Cargo or another program is using
-  it, its checkout holds a reservation, a second checkout has used it through
-  `capacity.py`, its mark or folder is not the recorded one, or a link is in
-  its path. These checks run under the lock a recorded build takes, and the
-  search for running programs is repeated once the files are set aside. If it
-  finds one, or a build wrote something new to those files, they all go back.
+  it, its checkout holds or waits for a reservation, a second checkout has used
+  it through `capacity.py`, its mark or folder is not the recorded one, or a
+  link is in its path. These checks run under the lock a recorded build takes,
+  and the search for running programs is repeated once the files are set aside.
+  If it finds one, or a build wrote something new to those files, they all go
+  back. Cargo's locks move only after that, and from then on the release goes
+  through and is not undone.
   Programs of another user and the few that hide their files from their own
   user cannot be seen.
 - **Removed.** Cargo's own folders, its locks, the files its dependency lists
@@ -5007,13 +5009,21 @@ between checkouts. It is optional and nothing here sets it up. In [the
 trial](development/build-reuse-2026-12-29.md), a second checkout's Lever build
 took about 31% less processor time, and the first build into an empty cache
 took about as much more as that saved. Two checkouts come out about even, so
-try it only when you build three or more. To try it, install sccache and set
-these in the shells you build from:
+try it only when you build three or more. To try it, install sccache, set these
+in the shells you build from, and start its server before the first build:
 
 ```sh
-export RUSTC_WRAPPER=sccache SCCACHE_CACHE_SIZE=10G
-sccache --show-stats
+export RUSTC_WRAPPER=sccache SCCACHE_CACHE_SIZE=10G SCCACHE_IDLE_TIMEOUT=0
+sccache --start-server
 ```
+
+Start the server yourself, also after a restart of the machine. Otherwise the
+first build starts it, and it keeps that build's temporary directory.
+`capacity.py` deletes a test run's directory when the run ends, and later builds
+then fail with `Failed to create temp dir`. To mend that, run
+`sccache --stop-server` and start it again. `SCCACHE_IDLE_TIMEOUT=0` keeps the
+server from stopping when it is idle, and `Address in use` means it already
+runs. `sccache --show-stats` shows the hits.
 
 `RUSTC_WRAPPER` replaces a `rustc-wrapper` in your Cargo settings. Cargo's
 target and intermediate folders stay private to each checkout, and the cache

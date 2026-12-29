@@ -149,8 +149,9 @@ class Records:
 
     def __init__(self, folder=None):
         chosen = folder or os.environ.get(FOLDER_SETTING)
-        state = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state"
-        self.folder = Path(chosen).absolute() if chosen else Path(state) / "crowbaros/build-outputs"
+        if not chosen:
+            chosen = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "crowbaros/build-outputs"
+        self.folder = Path(chosen).absolute()
         self.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         info = self.folder.lstat()
         if not stat.S_ISDIR(info.st_mode) or not _is_ours(info) or info.st_mode & 0o077:
@@ -301,6 +302,7 @@ def hold(words, until=None):
     try:
         if os.environ.get("GITHUB_ACTIONS") != "true" and os.environ.get(SETTING) != "off":
             try:
+                _go_on(until)
                 if place := locate(words, until):
                     checkout, folders, programs = place
                     records = Records()
@@ -309,7 +311,7 @@ def hold(words, until=None):
                             marks.append((folder, mark))
             except Stopped:
                 pass
-            except (OSError, ValueError, KeyError, Keep, subprocess.SubprocessError) as error:
+            except (OSError, ValueError, KeyError, RuntimeError, Keep, subprocess.SubprocessError) as error:
                 _say(f"this build's folders are not recorded: {getattr(error, 'strerror', None) or error}")
         yield
     finally:
@@ -394,10 +396,13 @@ def _claim_once(records, handle, folder, kind, checkout, programs):
     if record and not record["shared"] and any(record[name] != value for name, value in identity.items()):
         record["shared"] = True
         _rewrite(file, record)
-    if record and not record["shared"] and (new := set(programs) - set(record["programs"])):
-        record["programs"] = sorted({*record["programs"], *new})
-        _rewrite(file, record)
-        records.write(record)
+    if record and not record["shared"]:
+        new = set(programs) - set(record["programs"])
+        if new:
+            record["programs"] = sorted({*record["programs"], *new})
+            _rewrite(file, record)
+        if new or records.read(record["id"]) is None:
+            records.write(record)
     if record:
         os.utime(file.fileno())
     return file
@@ -429,7 +434,7 @@ def _products(folder, names):
     for name in names:
         if name.endswith(".d"):
             with os.fdopen(os.open(name, os.O_RDONLY | FILE_FLAGS, dir_fd=folder), "rb") as file:
-                rules = [line.split(b": ")[0].split(b":\n")[0] for line in file if b":" in line]
+                rules = [line.split(b": ")[0] for line in file if b": " in line]
             made = {Path(os.fsdecode(rule.replace(b"\\ ", b" "))) for rule in rules if rule.startswith(b"/")}
             made = {path for path in made if path.name.split(".")[0] == name[:-2]}
             if made := {path.name for path in made if _is_at(path.parent, folder)}:
@@ -555,16 +560,23 @@ def _survey(handle, record):
                 if _is_profile(folder):
                     profile((name,), folder)
                     continue
-                below = [inner for inner, detail in _entries(folder) if stat.S_ISDIR(detail.st_mode)]
-                triple = False
-                for inner in below:
-                    with _folder(inner, folder) as profile_folder:
-                        if not is_another(profile_folder, name, inner) and _is_profile(profile_folder):
-                            triple = True
-                            profile((name, inner), profile_folder)
+                triple, others = False, []
+                for inner, detail in _entries(folder):
+                    if stat.S_ISDIR(detail.st_mode):
+                        with _folder(inner, folder) as profile_folder:
+                            if is_another(profile_folder, name, inner):
+                                continue
+                            if _is_profile(profile_folder):
+                                triple = True
+                                profile((name, inner), profile_folder)
+                                continue
+                    others.append((inner, detail))
                 if not triple:
                     add((), handle, name, _is_empty(handle, name, info))
-    plan.parts.sort(key=lambda part: bool(CARGO_LOCK.fullmatch(part.name)))
+                    continue
+                for inner, detail in others:
+                    is_tag = inner == TAG and stat.S_ISREG(detail.st_mode)
+                    add((name,), folder, inner, is_tag or _is_empty(folder, inner, detail))
     return plan
 
 
@@ -638,11 +650,11 @@ def _uses(process, folder, known, mapped):
 
 
 def _reserved(checkout):
-    """Whether a reservation of `capacity.py` is running in this checkout."""
+    """Whether work in this checkout holds or waits for a reservation of `capacity.py`."""
     import capacity
     ledger = capacity.Ledger(capacity.state_folder())
     with ledger.gate():
-        places = [Path(entry["place"]) for entry in ledger.entries() if entry["active"]]
+        places = [Path(entry["place"]) for entry in ledger.entries()]
     checkout = Path(checkout)
     return any(place == checkout or place in checkout.parents or checkout in place.parents for place in places)
 
@@ -678,7 +690,7 @@ def examine(records, identifier):
         if marked != record:
             raise Keep("its mark does not match its record")
         if _reserved(record["checkout"]):
-            raise Keep("its checkout has work running")
+            raise Keep("its checkout has work running or waiting")
         plan = _survey(handle, record)
         stack.callback(lambda: [os.close(lock) for lock in plan.locks])
         _take_cargo_locks(handle, plan)
@@ -701,20 +713,26 @@ def release(records, identifier, remove=False, before_delete=lambda: None):
 def _set_aside(record, handle, plan):
     """Move what goes into one folder, and put it all back if something uses or changed it.
 
-    Cargo's locks move last, so a build that starts meanwhile waits for them."""
+    Cargo's locks stay until that is settled, so a build that starts meanwhile
+    waits for them. Once they move, nothing is put back."""
     trash = TRASH + record["id"]
     with contextlib.suppress(FileExistsError):
         os.mkdir(trash, 0o700, dir_fd=handle)
-    moved = []
+    moved, locks = [], []
     with _folder(trash, handle) as aside:
+
+        def move(part):
+            name = secrets.token_hex(8)
+            with _below(handle, part.parent) as folder:
+                os.rename(part.name, name, src_dir_fd=folder, dst_dir_fd=aside)
+            moved.append((part, name))
+
         try:
             for part in plan.parts:
-                if part.name == trash:
-                    continue
-                name = secrets.token_hex(8)
-                with _below(handle, part.parent) as folder:
-                    os.rename(part.name, name, src_dir_fd=folder, dst_dir_fd=aside)
-                moved.append((part, name))
+                if CARGO_LOCK.fullmatch(part.name):
+                    locks.append(part)
+                elif part.name != trash:
+                    move(part)
             if user := user_of(record["folder"], handle, plan.files()):
                 raise Keep(f"{user} started using it")
             for part, name in moved:
@@ -724,6 +742,8 @@ def _set_aside(record, handle, plan):
             for part, name in reversed(moved):
                 _put_back(handle, aside, part, name)
             raise
+        for part in locks:
+            move(part)
 
 
 def _put_back(handle, aside, part, name):
@@ -826,8 +846,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         records = Records()
-    except OSError as error:
-        _say(error.strerror or str(error))
+    except (OSError, RuntimeError) as error:
+        _say(getattr(error, "strerror", None) or error)
         return 1
     if args.action == "list":
         show(records)
