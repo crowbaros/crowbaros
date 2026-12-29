@@ -54,6 +54,41 @@ pub(crate) fn connected_controller() -> AgentController {
     ctrl
 }
 
+#[test]
+fn a_sign_in_check_that_could_finish_before_watch_gets_one_fresh_status() {
+    let refreshes = |effects: &[AgentEffect]| {
+        effects
+            .iter()
+            .filter(|effect| matches!(effect, AgentEffect::SendLeverCommand(AgentCommand::RefreshStatus)))
+            .count()
+    };
+    for checking in [false, true] {
+        let mut ctrl = AgentController::new(true);
+        let mut initial = status(false, false);
+        initial.harnesses = vec!["codex".into()];
+        initial.harness_ids = vec!["work".into()];
+        initial.harness_started = false;
+        if checking {
+            initial.pending_sign_in.push("work".into());
+        }
+        let effects = ctrl.handle_event(AgentEvent::Connected {
+            status: initial.clone(),
+            resumed: None,
+            preserved_thread: None,
+            resume_error: None,
+        });
+        if checking {
+            assert_eq!(ctrl.not_ready().unwrap().why, "Checking sign-in…");
+        }
+        assert_eq!(refreshes(&effects), usize::from(checking));
+        assert_eq!(refreshes(&ctrl.handle_event(AgentEvent::Status(initial.clone()))), 0);
+        initial.pending_sign_in.clear();
+        initial.models_chosen = true;
+        assert_eq!(refreshes(&ctrl.handle_event(AgentEvent::Status(initial))), 0);
+        assert!(ctrl.not_ready().is_none());
+    }
+}
+
 fn sample_offer() -> Offer {
     Offer {
         instance: None,
