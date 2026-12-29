@@ -430,17 +430,17 @@ fn delegate_workspace_schema() -> Value {
     let choice = json!({"type":"string","minLength":1});
     let mut start = copy_start_schema();
     start["description"] = json!(
-        "Where the copy begins. Omit it for the current files. revision takes HEAD or a full commit ID, branch a local branch, and remote-default is the default branch as last fetched."
+        "Omit for current files including uncommitted and untracked work. revision takes HEAD or a full commit ID, branch a local name, remote-default the last fetched default."
     );
     json!({
         "type":"object","additionalProperties":false,"required":["type"],
-        "description":"With continue_child, leave this out to keep the files or give copy with only a full commit ID in start.revision to update them. For a new child, root is this folder. copy is its own copy of the project as it is now, with uncommitted and untracked work, so its edits and builds reach nobody else. Only a delegate that can change files gets one. Use it for reviewers that build or test, for competing versions and for edits that may meet. Leave alternatives for the person to choose in Project copies. Without build output the first build takes longer. Left out, it is this folder unless the project starts work in copies or its files are also expected to be changed by another thread. A change and the task after it that checks it then share this folder. If only the check asks for a copy, the change stays here and is in that copy. With after, a copy is made when the task starts and lacks what earlier tasks changed in copies of their own.",
+        "description":"Use root to share this folder. Only writable delegates can use copy to isolate builds, tests, competing versions or overlapping edits. First builds can take longer. Default is root unless the project prefers copies or another thread may edit the same files. A change and its dependent check share root by default. If only the check asks for a copy, the change stays here. With after, copies include root edits at task start and exclude edits in other copies.",
         "properties":{
             "type":{"type":"string","enum":["root","copy"]},
             "start":start,
-            "branch":{"type":"string","minLength":1,"description":"Name for the new branch in the copy."},
+            "branch":{"type":"string","minLength":1,"description":"New branch name."},
             "exclude":{"type":"array","maxItems":32,"items":choice,"description":"Relative paths to leave out."},
-            "compare_with":{"type":"string","minLength":40,"maxLength":40,"description":"Full ID of the commit the delegate should diff against, for a branch the one git merge-base prints."}
+            "compare_with":{"type":"string","minLength":40,"maxLength":40,"description":"Full base commit ID. Use git merge-base for branches."}
         }
     })
 }
@@ -776,7 +776,7 @@ pub(crate) fn task_tool_definitions() -> Vec<Value> {
 fn task_tools(unread_target: &str) -> Vec<Value> {
     let name = json!({"type":"string","minLength":1});
     let purpose = json!({"type":"string","minLength":1,"maxLength":crowbar_protocol::lever::MAX_TASK_PURPOSE_CHARS,
-        "description":"Short public label for the drawer. Name the work. Keep private context in the brief."});
+        "description":"Public drawer label. Keep private details in the brief."});
     let read = json!({"readOnlyHint":true,"openWorldHint":false});
     let change = json!({"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true});
     vec![
@@ -788,33 +788,33 @@ fn task_tools(unread_target: &str) -> Vec<Value> {
         }),
         json!({
             "name": TOOL_DELEGATE,
-            "description":format!("Give work to one to three other threads in this folder or a copy of it. {TASK_TURNS} The brief can ask for a review, a change or a check. Auto carries across harnesses. On a harness without Auto, Full access needs the person’s permission in this thread. Otherwise a delegate gets this thread’s access where Lever can match it and can only read where it can’t. Omit access to keep a limit the person chose. Use a native helper where it fits. If a later step needs these tools, use a Lever delegate or keep native work in this turn. A return from Lever can start another group without a new message. The person may be asked before anything starts and can change where a delegate works. The receipt lists each task in order with its access and its copy, or why it was refused. The call waits for copies needed right away. A task waiting for earlier results in after or for a project place in project_limit gets its copy when it can start. Keep its task ID to cancel it. Lever checks access again before starting it automatically, so you can finish your turn. Reuse a key only for an identical retry in this turn. Keep working or finish your turn to wait. Lever tells you as each task ends and returns what you haven’t read, so do not poll. A delegate can give part of its work to others within the limits in Lever Settings. Check what a delegate changed yourself."),
+            "description":format!("Assign work to one to three threads here or in copies. {TASK_TURNS} Auto carries across harnesses. Without Auto, Full access needs the person’s permission here. Otherwise Lever matches your access or falls back to read-only. Omit access to respect the person’s limit. Use native helpers where suitable. If later steps need these tools, use a Lever delegate or keep native work in this turn. When Lever returns results you can start another group without a new message. The person may need to approve and can change the workspace. The receipt lists access and copy or refusal for each task in order. Keep task IDs to cancel. The call waits for immediate copies. Lever makes queued copies and rechecks access when tasks start automatically after dependencies or project_limit waits. Retry with the same key only for identical work this turn. Keep working or end your turn. Lever returns unread results as tasks finish. Never poll. Delegates may delegate within Lever Settings limits. Check their changes yourself."),
             "inputSchema":{"type":"object","properties":{
                 "key":{"type":"string","minLength":1,"maxLength":128},
                 "purpose":purpose,
-                "messages":{"type":"boolean","description":"Let these delegates exchange messages with each other and you, where the person can read them. Omit it to keep their answers independent. Use task_messages with wait_ms in this turn to receive their questions."},
-                "earlier_turns":{"type":"boolean","description":"With messages only. Also give each delegate the recent text of this thread’s earlier turns. It never carries shares, permissions, tool records or reasoning."},
-                "alternatives":{"type":"boolean","description":"Try two or three versions from the same starting files in separate writable copies. Give each a short purpose and a fresh assignment without after or continue_child. Omit workspace for current work. Choosing saves a preference only. Keep the original and every copy until the person asks for a separate action."},
+                "messages":{"type":"boolean","description":"Let delegates and parent exchange messages visible to the person. Omit for independent answers. Receive questions with task_messages and wait_ms this turn."},
+                "earlier_turns":{"type":"boolean","description":"With messages only. Share recent turns as text, excluding shares, permissions, tool records and reasoning."},
+                "alternatives":{"type":"boolean","description":"Compare two or three writable copies of the same files. Give each a purpose and fresh assignment without after or continue_child. Omit workspace for current files. The person chooses a preference in Project copies. Keep all copies and the original until asked."},
                 "report":{"type":"string","enum":crowbar_protocol::lever::TaskReport::KNOWN,
-                    "description":"What wakes you once your turn has ended. Omit it, or pass each, to get every result as its task ends. Pass group for one report when all have ended."},
+                    "description":"After your turn, get each result as it arrives (default) or one group report when all finish."},
                 "assignments":{
                     "type":"array","minItems":1,"maxItems":crowbar_protocol::lever::MAX_ACTIVE_DELEGATES,
                     "items":{
                         "type":"object","properties":{
                             "instance":name,"model":name,"effort":name,"purpose":purpose,
-                            "brief":{"type":"string","minLength":1,"description":"What this delegate should do, with the revision and context it needs. If it should leave the project alone, say so. Delegates in this folder share it, so say which files each one may change. The whole message, with conditions and context, must fit in 64 KiB."},
+                            "brief":{"type":"string","minLength":1,"description":"Give the task and revision. Say if read-only or which shared files may change. Limit the whole message including context and conditions to 64 KiB."},
                             "access":{"type":"string","enum":["parent","files-only","commands","commands-with-scratch"],
-                                "description":"Omit it for this thread’s access. Pass a limit from read_only.access when the work must not be able to change anything: files-only can only read files, commands runs read-only commands offline, and commands-with-scratch also has a private temporary folder. Pass parent when nothing less will do. The assignment is then refused instead of getting less."},
+                                "description":"Omit for your access within the person’s limit. Use read_only.access for files only, offline read-only commands or those commands with private scratch space. Pass parent to refuse any downgrade."},
                             "after":{"type":"array","maxItems":crowbar_protocol::lever::MAX_ACTIVE_DELEGATES - 1,"items":{"type":"integer","minimum":1,"maximum":crowbar_protocol::lever::MAX_ACTIVE_DELEGATES},
-                                "description":"Positions in this request, counted from 1, that must succeed before this starts. List them before this one. It starts in a new thread with the access you give now, and gets up to 16 KiB of each answer."},
-                            "continue_child":{"type":"string","minLength":1,"maxLength":128,"description":"Send a correction or the next step to an idle child of this thread by its thread ID. It keeps its conversation and its access. Match its instance, Model and effort. To update its clean Git copy, also give workspace with type copy and only start.revision, a full commit ID. It keeps ignored output and the original comparison base. Otherwise omit workspace. Start fresh for an independent opinion."},
+                                "description":"Earlier positions (from 1) that must succeed first. A new thread gets the access specified here and up to 16 KiB of each answer."},
+                            "continue_child":{"type":"string","minLength":1,"maxLength":128,"description":"Idle child thread ID. Match instance, Model and effort to retain history and access. Omit workspace or update its clean Git copy with type copy and only start.revision (full commit ID), keeping ignored output and comparison base. Start fresh for independent work."},
                             "workspace":delegate_workspace_schema(),
-                            "context":{"type":"string","minLength":1,"description":"Text you choose to go with the brief. The delegate sees nothing else of this thread."},
-                            "files":{"type":"array","maxItems":32,"items":{"type":"string","minLength":1,"maxLength":1024},"description":"Files or folders you expect this delegate to change, relative to this folder. Lever warns about overlapping work. These paths bound the changes you can bring back automatically. They leave the delegate’s access unchanged."},
+                            "context":{"type":"string","minLength":1,"description":"Extra text for the brief. Other thread history stays private by default."},
+                            "files":{"type":"array","maxItems":32,"items":{"type":"string","minLength":1,"maxLength":1024},"description":"Relative paths of planned edits. Lever warns on overlap and limits automatic integration to these paths. Access stays unchanged."},
                             "done_when":{"type":"string","minLength":1,"maxLength":crowbar_protocol::lever::MAX_CONDITION_BYTES,
-                                "description":"Observable result for this assignment, up to 4096 UTF-8 bytes. The parent request can remain open when the child finishes."},
+                                "description":"Observable result, up to 4096 UTF-8 bytes. The parent request may stay open."},
                             "stop_when":{"type":"string","minLength":1,"maxLength":crowbar_protocol::lever::MAX_CONDITION_BYTES,
-                                "description":"Where the child should stop, up to 4096 UTF-8 bytes. Conditions grant no access and cannot answer requests."}
+                                "description":"Stop condition, up to 4096 UTF-8 bytes. Conditions grant no access or approvals."}
                         },
                         "required":["instance","model","effort","brief"],"additionalProperties":false
                     }
@@ -2044,6 +2044,27 @@ fn write_json_line<W: Write>(writer: &mut W, value: &Value) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn levers_own_tools_fit_the_tool_budget() -> Result<(), String> {
+        let mut extra = task_tool_definitions();
+        extra.extend(discussion_tool_definitions());
+        goals::offer(&mut extra);
+        extra.push(launch_tool_definition());
+        extra.extend(thread_action_definitions());
+        extra.push(update_project_tool());
+        extra.push(run_project_script_tool());
+        extra.push(generate_image_tool_definition(None));
+        let names = extra
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect::<HashSet<_>>();
+        for name in MAIN_TOOLS {
+            assert!(names.contains(name), "Missing {name} from the tool budget");
+        }
+        let tools = tool_definitions_with_extra(&extra);
+        crowbar_protocol::lever::check_tool_budget(tools.as_array().unwrap(), 64 * 1024)
+    }
 
     #[test]
     fn only_time_waits_require_a_note_in_the_tool_schema() {

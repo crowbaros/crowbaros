@@ -50,6 +50,22 @@ pub struct ActionDescriptor {
 }
 
 impl ActionDescriptor {
+    /// The short description Lever gives a harness, including the action's root requirement.
+    pub fn tool_description(&self) -> String {
+        let mut text = [self.summary.trim(), self.description.trim()]
+            .into_iter()
+            .find(|s| !s.is_empty())
+            .map_or_else(|| format!("{} {}", self.thing, self.act), str::to_owned);
+        if self.needs_root {
+            text.push_str(if self.mutates {
+                " Runs as root and may require the person's yes."
+            } else {
+                " Reads as root."
+            });
+        }
+        text
+    }
+
     /// The input fields that may hold a secret, such as a passphrase: those
     /// whose schema says `"writeOnly": true`. The person's interface never
     /// draws them back.

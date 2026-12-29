@@ -22,7 +22,7 @@ fn vendor_app_name_schema() -> Value {
         "minLength": 1,
         "maxLength": 64,
         "pattern": "^[a-z0-9][a-z0-9._-]*$",
-        "description": "App recipe name (lowercase letters, digits, '.', '_', '-', starting with a letter or digit; for example 'claude-code', 'codex', 'google-chrome', or 'tailscale')."
+        "description": "Recipe ID such as 'tailscale'."
     })
 }
 
@@ -362,20 +362,20 @@ fn vendor_app_save_input_schema() -> Value {
             "name": vendor_app_name_schema(),
             "recipe": {
                 "type": "object",
-                "description": "The recipe as an object.",
+                "description": "Give either recipe or toml.",
                 "properties": {
-                    "description": { "type": "string", "maxLength": 80, "description": "One line that says what the app is, without its name (e.g. 'Send files to nearby devices')." },
+                    "description": { "type": "string", "maxLength": 80, "description": "One line about the app without its name." },
                     "app": {
                         "type": "object",
-                        "description": "What people see of the app. Always give it.",
+                        "description": "Always give the app's display details.",
                         "properties": {
-                            "name": { "type": "string", "maxLength": 40, "description": "The app's name as people know it (e.g. 'LocalSend')." },
+                            "name": { "type": "string", "maxLength": 40, "description": "Display name." },
                             "group": { "type": "string", "enum": group_names() },
-                            "maker": { "type": "string", "maxLength": 40, "description": "Who publishes this release." },
-                            "about": { "type": "string", "maxLength": 600, "description": "Only what the description leaves out. A blank line starts a paragraph." },
-                            "notes": { "type": "array", "maxItems": 3, "items": { "type": "string", "maxLength": 160 }, "description": "What to know before installing it, such as what does not work." },
-                            "words": { "type": "array", "maxItems": 12, "items": { "type": "string", "minLength": 2, "maxLength": 24 }, "description": "Lowercase search words its name and description lack." },
-                            "homepage": { "type": "string", "description": "The app's own https page." }
+                            "maker": { "type": "string", "maxLength": 40, "description": "Release publisher." },
+                            "about": { "type": "string", "maxLength": 600, "description": "Extra details. Blank lines separate paragraphs." },
+                            "notes": { "type": "array", "maxItems": 3, "items": { "type": "string", "maxLength": 160 }, "description": "What to know before installing." },
+                            "words": { "type": "array", "maxItems": 12, "items": { "type": "string", "minLength": 2, "maxLength": 24 }, "description": "Lowercase terms missing from name and description." },
+                            "homepage": { "type": "string", "description": "App's HTTPS page." }
                         },
                         "required": ["name"],
                         "additionalProperties": false
@@ -383,52 +383,52 @@ fn vendor_app_save_input_schema() -> Value {
                     "format": {
                         "type": "string",
                         "enum": ["tarball", "appimage", "binary", "deb"],
-                        "description": "Release archive/file format: tarball (.tar.gz, or .tar.zst where the name ends in .zst), appimage (kept whole, FUSE mounted), binary (single file or .zst), or deb (unpacked from an apt repo, no scripts run)."
+                        "description": "Tarball (.tar.gz or .zst), AppImage (FUSE), binary (plain or .zst) or deb (apt, no scripts)."
                     },
                     "updates_itself": {
                         "type": "boolean",
-                        "description": "True if the app updates itself (must be false for deb)."
+                        "description": "False for deb."
                     },
                     "version": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Command that prints the installed version: the program and one of --version, -V, -v, -version or version (e.g. ['codex', '--version']). Omit for appimage."
+                        "description": "Program and version argument (--version, -V, -v, -version or version). Omit for appimage."
                     },
                     "version_env": {
                         "type": "object",
-                        "description": "Optional environment variables for the version command, when it would otherwise report something else, such as a server it finds (e.g. {'OLLAMA_HOST': '127.0.0.1:1'}). Each name is at most 64 bytes, and each value 1024.",
+                        "description": "Environment for version only. Names up to 64 bytes, values up to 1024.",
                         "maxProperties": crate::vendor_apps::recipe::MAX_VERSION_ENV,
                         "additionalProperties": { "type": "string" }
                     },
                     "origin": {
                         "type": "object",
-                        "description": "Exactly one of github ('owner/repo'), url (+ latest or tag), apt (+ suite, component, package), or manifests (a folder of per-machine JSON release manifests, each giving version, url, and sha512 or sha256).",
+                        "description": "Give exactly one of github (owner/repo), url (with latest or tag), apt (with suite, component and package) or manifests.",
                         "properties": {
                             "github": { "type": "string" },
-                            "url": { "type": "string", "description": "HTTPS base URL on the vendor's site, never on GitHub, whose releases github takes." },
-                            "latest": { "type": "string", "description": "Path under url holding the latest version string." },
-                            "apt": { "type": "string", "description": "HTTPS base URL of an apt repository (format='deb' only)." },
-                            "suite": { "type": "string", "description": "Apt suite (e.g. 'stable')." },
-                            "component": { "type": "string", "description": "Apt component (e.g. 'main')." },
-                            "package": { "type": "string", "description": "Debian package name in the apt index." },
-                            "manifests": { "type": "string", "description": "HTTPS address of that folder; assets names each machine's manifest under it." },
-                            "tag": { "type": "string", "description": "Optional pinned release tag or version." },
+                            "url": { "type": "string", "description": "Vendor HTTPS base. Use github for GitHub." },
+                            "latest": { "type": "string", "description": "Version file path under url." },
+                            "apt": { "type": "string", "description": "HTTPS repository base for deb only." },
+                            "suite": { "type": "string", "description": "Apt suite, e.g. stable." },
+                            "component": { "type": "string", "description": "Apt component, e.g. main." },
+                            "package": { "type": "string", "description": "Debian package name." },
+                            "manifests": { "type": "string", "description": "HTTPS folder of per-machine JSON files giving version, url and sha512 or sha256." },
+                            "tag": { "type": "string", "description": "Pinned tag or version." },
                             "redirects": {
                                 "type": "array",
                                 "items": { "type": "string" },
-                                "description": "Other hosts the origin may redirect to, each spelled out as host or host:port (e.g. 'downloads.example.org'), never a pattern. A redirect to any other host is refused; GitHub's own file hosts need no entry with github. Name a host only when the vendor's own site redirects to it."
+                                "description": "Only the vendor's redirect hosts, as host or host:port. No patterns. GitHub's file hosts are implicit with github."
                             }
                         },
                         "additionalProperties": false
                     },
                     "assets": {
                         "type": "object",
-                        "description": "Map of machine ('x86_64', 'aarch64', 'x86_64-musl', 'aarch64-musl') to release asset filename/path (or Debian arch like 'amd64' for apt, or the machine's manifest path under origin.manifests). {version} stands for the release's tag, such as v1.2.0, and {version-no-v} for it without a leading v. Use one wherever the name holds the version, since a name that spells it out fits no later release.",
+                        "description": "Map x86_64, aarch64 or their -musl variants to asset path, apt architecture or manifest path. Use {version} for the release tag or {version-no-v} to drop its leading v.",
                         "additionalProperties": { "type": "string" }
                     },
                     "checksum": {
                         "type": "object",
-                        "description": "How the download is verified: source='github-digest', 'apt', 'sums' (with file), 'manifest' (with file and dot-separated field string or per-machine map), each a SHA-256, or 'manifests' (the SHA-512 or SHA-256 the machine's release manifest gives, with origin.manifests only).",
+                        "description": "SHA-256. For sums give file. For manifest give file and a dotted field or per-machine field map. Use manifests only with origin.manifests (also accepts SHA-512).",
                         "properties": {
                             "source": { "type": "string", "enum": ["github-digest", "sums", "manifest", "apt", "manifests"] },
                             "file": { "type": "string" },
@@ -444,12 +444,12 @@ fn vendor_app_save_input_schema() -> Value {
                     },
                     "links": {
                         "type": "object",
-                        "description": "Programs to symlink into ~/.local/bin (command name -> relative path in app folder; supports {arch}). Omit for appimage.",
+                        "description": "Map ~/.local/bin names to relative app paths supporting {arch}. Omit for appimage.",
                         "additionalProperties": { "type": "string" }
                     },
                     "install": {
                         "type": "object",
-                        "description": "Optional vendor install step run as the person after SHA-256 verification (not allowed for appimage or deb).",
+                        "description": "Run as the person after verification. Forbidden for appimage or deb.",
                         "properties": {
                             "run": { "type": "array", "minItems": 1, "items": { "type": "string" } },
                             "creates": { "type": "array", "minItems": 1, "items": { "type": "string" } }
@@ -459,30 +459,30 @@ fn vendor_app_save_input_schema() -> Value {
                     },
                     "desktop": {
                         "type": "object",
-                        "description": "Launcher entry and icon settings for appimage, deb, or tarball.",
+                        "description": "Launcher settings for appimage, deb or tarball.",
                         "properties": {
-                            "entry": { "type": "string", "description": "The app's desktop entry: a filename at an AppImage's top or in a deb's usr/share/applications (e.g. 't3code.desktop'), or for a deb or tarball a path in the app's folder (e.g. 'usr/share/spotify/spotify.desktop'). Required for a tarball." },
-                            "app_id": { "type": "string", "description": "Wayland application ID of the app's windows, when its desktop entry's StartupWMClass is missing or names another." },
-                            "icon_file": { "type": "string", "description": "Square PNG filename beside an AppImage recipe to supply its launcher icon." },
-                            "terminal": { "type": "string", "description": "Display name for a DwarFS terminal AppImage without self-updates. Use instead of entry." },
-                            "icons": { "type": "string", "description": "For deb or tarball: relative icon path pattern containing {size}." }
+                            "entry": { "type": "string", "description": "Filename at AppImage root or in deb's usr/share/applications, or relative path for deb or tarball. Required for tarball." },
+                            "app_id": { "type": "string", "description": "Wayland app ID if StartupWMClass is absent or different." },
+                            "icon_file": { "type": "string", "description": "Square PNG filename beside the AppImage recipe." },
+                            "terminal": { "type": "string", "description": "Display name in place of entry for a DwarFS terminal AppImage without self-updates." },
+                            "icons": { "type": "string", "description": "Relative icon pattern with {size} for deb or tarball." }
                         },
                         "additionalProperties": false
                     },
                     "start": {
                         "type": "object",
-                        "description": "Optional, for deb with desktop only: a program Base ships in /usr/local/lib/crowbaros/start that starts the app in place of its own program.",
+                        "description": "For deb with desktop only. Use a launcher from /usr/local/lib/crowbaros/start.",
                         "properties": {
-                            "with": { "type": "string", "description": "The program's name in that folder." },
+                            "with": { "type": "string", "description": "Launcher program name." },
                             "actions": {
                                 "type": "array",
-                                "description": "Actions added to the app's launcher entry.",
+                                "description": "Extra launcher actions.",
                                 "items": {
                                     "type": "object",
                                     "properties": {
                                         "id": { "type": "string" },
-                                        "name": { "type": "string", "description": "What the launcher calls it." },
-                                        "argument": { "type": "string", "description": "The one option the action starts the program with." }
+                                        "name": { "type": "string", "description": "Launcher label." },
+                                        "argument": { "type": "string", "description": "Single startup option." }
                                     },
                                     "required": ["id", "name", "argument"],
                                     "additionalProperties": false
@@ -494,48 +494,48 @@ fn vendor_app_save_input_schema() -> Value {
                     },
                     "remove": {
                         "type": "object",
-                        "description": "Optional: what removing the app runs first, and what the app keeps of its own.",
+                        "description": "Removal command and retained data.",
                         "properties": {
                             "before": {
                                 "type": "array",
                                 "minItems": 1,
                                 "items": { "type": "string" },
-                                "description": "Command run as the person before the app's files are removed, such as one that stops the app's own background server. Its first word is a program in links, or one install.creates makes in .local/bin."
+                                "description": "Run as the person before removal. Start with a command from links or one install.creates adds to .local/bin."
                             },
                             "keeps": {
                                 "type": "array",
                                 "items": { "type": "string" },
-                                "description": "What the app keeps of its own, as dot paths from the home (e.g. '.config/Slack'). Removing leaves them. Never a folder the person's work can be in."
+                                "description": "App data to retain, as dot paths relative to home. Never include folders that may hold the person's work."
                             },
                             "work": {
                                 "type": "array",
                                 "items": { "type": "string" },
-                                "description": "Where the person's work can be beside keeps (e.g. '.codex/worktrees')."
+                                "description": "Paths beside keeps that may hold the person's work."
                             },
                             "holds": {
                                 "type": "string",
                                 "maxLength": MAX_HOLDS,
-                                "description": "One line that names what of the person's is in keeps, all of it (e.g. 'settings, sign-in and unsent messages')."
+                                "description": "One line naming all personal data in keeps."
                             }
                         },
                         "additionalProperties": false
                     },
                     "root": {
                         "type": "object",
-                        "description": "Optional Void packages. A saved recipe runs no other command as root.",
+                        "description": "Root can only install Void packages.",
                         "properties": {
                             "packages": {
                                 "type": "array",
                                 "maxItems": crowbar_ipc::root_helper::MAX_PACKAGES_PER_ACT,
                                 "items": { "type": "string" },
-                                "description": "Void XBPS packages the app needs, installed via software install before the vendor app. Those XBPS already has are left out, so they raise no ask."
+                                "description": "software install adds missing XBPS packages before the app. Installed ones need no ask."
                             }
                         },
                         "additionalProperties": false
                     },
                     "signature": {
                         "type": "object",
-                        "description": "Optional release signature metadata."
+                        "description": "Release signature metadata."
                     }
                 },
                 "required": ["description", "format", "updates_itself", "origin", "assets", "checksum"],
@@ -543,11 +543,11 @@ fn vendor_app_save_input_schema() -> Value {
             },
             "toml": {
                 "type": "string",
-                "description": "The recipe as TOML text."
+                "description": "Raw TOML in place of recipe."
             },
             "check_release": {
                 "type": "boolean",
-                "description": "Look up the live release, asset and checksum before saving."
+                "description": "Check the live release, asset and checksum before saving."
             }
         },
         "required": ["name"],

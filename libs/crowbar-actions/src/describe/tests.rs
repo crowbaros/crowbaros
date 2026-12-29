@@ -1,5 +1,61 @@
 use super::*;
+use crowbar_protocol::lever::{action_tool_definition, action_tool_name, check_tool_budget};
 use std::collections::HashSet;
+
+fn action_tools(catalog: &CatalogDescription) -> Vec<Value> {
+    catalog
+        .actions
+        .iter()
+        .filter(|a| !catalog.person_only.contains(&format!("{} {}", a.thing, a.act)))
+        .map(|a| {
+            action_tool_definition(
+                &action_tool_name(&a.thing, &a.act),
+                &a.tool_description(),
+                &a.input_schema,
+                a.mutates,
+            )
+        })
+        .collect()
+}
+
+const ACTION_TOOL_BUDGET: usize = 96 * 1024;
+
+#[test]
+fn desktop_actions_fit_the_tool_budget() -> Result<(), String> {
+    check_tool_budget(&action_tools(&describe()), ACTION_TOOL_BUDGET)
+}
+
+#[test]
+fn the_tool_budget_names_an_added_action_that_puts_the_list_over() {
+    let mut catalog = catalog_of(&[ActionId::AppsList]);
+    let mut extra = descriptor_for(ActionId::AppsStart);
+    extra.thing = "example".into();
+    extra.input_schema["description"] = json!("Open a résumé.");
+    catalog.actions.push(extra);
+    let tools = action_tools(&catalog);
+    let bytes = serde_json::to_vec(&tools).unwrap().len();
+    check_tool_budget(&tools, bytes).unwrap();
+    let limit = bytes - 1;
+    check_tool_budget(&tools[..1], limit).unwrap();
+    let report = check_tool_budget(&tools, limit).unwrap_err();
+    assert!(report.contains(&format!("{bytes} bytes of {limit}")), "{report}");
+    assert!(
+        report.contains("example_start") && report.contains("Shorten"),
+        "{report}"
+    );
+}
+
+#[test]
+fn the_tool_budget_rejects_one_oversized_action_even_with_room_in_the_list() {
+    let mut catalog = catalog_of(&[ActionId::AppsStart]);
+    catalog.actions[0].input_schema["description"] = json!("é".repeat(4096));
+    let tools = action_tools(&catalog);
+    assert!(serde_json::to_vec(&tools).unwrap().len() < ACTION_TOOL_BUDGET);
+    let report = check_tool_budget(&tools, ACTION_TOOL_BUDGET).unwrap_err();
+    assert!(report.contains("apps_start") && report.contains("8192"), "{report}");
+    catalog.person_only.push("apps start".into());
+    assert!(action_tools(&catalog).is_empty());
+}
 
 #[test]
 fn what_lever_tells_the_agent_of_a_display_mode_says_it_reverts_and_what_saves_it() {
