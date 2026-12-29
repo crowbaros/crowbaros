@@ -4209,8 +4209,11 @@ impl<'a> Recorder<'a> {
                 id == crowbar_protocol::lever::CONFIGURED_ACCESS
                     || crowbar_protocol::lever::AccessMode::parse(id).is_some()
             });
-        let inherited = (mode == configured && (first || previous.is_some() || active.mode != mode))
-            .then_some(crate::store::InheritedAccess(source));
+        let inherited = if mode == configured {
+            (first || previous.is_some() || active.mode != mode).then_some(crate::store::InheritedAccess(source))
+        } else {
+            previous.map(|_| crate::store::InheritedAccess(None))
+        };
         self.store.set_effective_access(
             thread_id,
             Some(active.turn),

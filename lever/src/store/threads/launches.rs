@@ -189,7 +189,7 @@ impl Store {
             .conn
             .query_row(
                 "SELECT coalesce(l.folder_fingerprint,f.folder_fingerprint),l.receipt,t.project_id,
-                    coalesce(l.configured_access,0),
+                    coalesce(l.configured_access,0) AND NOT t.mode_named,
                     t.cwd=?2 AND t.project_state='chosen' AND (t.project_id IS NULL OR t.copy_id IS NOT NULL OR EXISTS(
                         SELECT 1 FROM project_folders f WHERE f.project=t.project_id
                         AND f.path=t.cwd AND f.identity=l.folder_identity)),

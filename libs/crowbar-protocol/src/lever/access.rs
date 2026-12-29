@@ -64,7 +64,7 @@ impl AccessSource {
             Self::UserProfileAndProject => "your config.toml, the project’s and a Codex profile",
             Self::UserAndProfile => "your config.toml and a Codex profile",
             Self::ProfileAndProject => "a Codex profile and the project’s config.toml",
-            _ => self.label(),
+            Self::User => self.label(),
         }
     }
 }

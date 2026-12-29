@@ -2978,7 +2978,7 @@ impl Store {
                     ],
                 )
                 .map_err(|e| e.to_string())?;
-            if let Some(source) = source.filter(|_| confirmed && mode == configured) {
+            if let Some(source) = source.filter(|s| confirmed && (mode == configured || s.0.is_none())) {
                 self.record_access_source(thread_id, source)?;
             } else {
                 self.conn

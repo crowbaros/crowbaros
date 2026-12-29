@@ -887,6 +887,25 @@ fn assert_source_cleared(watcher: &mut UnixStream, thread: &str, mode: &str) {
 }
 
 #[test]
+fn codex_source_returns_when_the_file_matches_inherited_access_again() {
+    let dir = TempDir::new();
+    instances::replace(&dir.0, "configured", &json!({"sandbox_mode":"read-only"}));
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (thread, turn) = send(&mut peer, None, "hello");
+    assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "answered");
+    assert_eq!(resume(&mut peer, &thread)["access_source"], "user");
+    for (mode, source) in [("workspace-write", None), ("read-only", Some("user"))] {
+        instances::replace(&dir.0, "configured", &json!({"sandbox_mode":mode}));
+        let (_, turn) = send(&mut peer, Some(&thread), "again");
+        assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "answered");
+        let record = resume(&mut peer, &thread);
+        assert_eq!(record["mode"], "read-only", "{record}");
+        assert_eq!(record["access_source"].as_str(), source, "{record}");
+    }
+}
+
+#[test]
 fn codex_source_stays_with_the_file_when_it_tightens_access_between_turns() {
     let dir = TempDir::new();
     instances::replace(
