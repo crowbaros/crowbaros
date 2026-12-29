@@ -430,3 +430,39 @@ fn an_access_change_before_the_prompt_prevents_private_dispatch() {
     assert_eq!(record["turns"][0]["state"], "failed");
     assert_erased(&path, reader);
 }
+
+#[test]
+fn a_private_message_at_a_usage_limit_holds_the_queue_without_offering_to_repeat_the_message() {
+    use crowbar_lever::harness::Failure;
+    use crowbar_protocol::lever::FailureCause;
+
+    let mut s = Session::start("ask-first", attachment());
+    s.handle.set_decline_steer(true);
+    let next = s.send(json!({"op":"send","thread":s.thread,"text":"List the results"}));
+    assert_eq!(next["reply"], "queued");
+    s.service.on_harness_readable(&mut s.log);
+    s.handle.take_calls();
+    s.handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: s.thread.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Failed(Failure::new("Out of requests", Some(FailureCause::UsageLimit))),
+    });
+    let events = s.service.on_harness_readable(&mut s.log);
+    let failed = events
+        .broadcasts
+        .iter()
+        .find(|event| event.message["event"] == "failed")
+        .unwrap();
+    s.service.on_wake(&mut s.log);
+    let record = s.resume();
+    assert_eq!(record["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(record["turns"][0]["queued"][0]["state"], "queued");
+    assert!(
+        !s.handle
+            .calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::SendPrompt { .. }))
+    );
+    assert!(failed.message["retry"].is_null(), "{}", failed.message);
+    assert!(record["turns"][0]["retry"].is_null());
+}
