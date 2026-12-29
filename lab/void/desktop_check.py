@@ -487,10 +487,10 @@ def fail(session, reason):
 @contextmanager
 def interruptions_held():
     """Hold SIGINT and SIGTERM back until the block ends, then act on the first
-    that came. Yields the list of those that came."""
+    that came. One that is ignored stays ignored. Yields the list of those that came."""
     came = []
     previous = {number: signal.signal(number, lambda number, _frame: came.append(number))
-                for number in (signal.SIGINT, signal.SIGTERM)}
+                for number in (signal.SIGINT, signal.SIGTERM) if signal.getsignal(number) != signal.SIG_IGN}
     try:
         yield came
     finally:
@@ -508,15 +508,18 @@ def finish(vm, session, build, came):
             if vm.running():
                 vm.stop()
         finally:
-            if came:
-                fail(session, signal.Signals(came[0]).name)
             if vm.running():
                 fail(session, 'The guest did not stop, so its disk is kept.')
-            session.write_results(vm.work / ('results.json' if build else 'results-not-evidence.json'))
+            results = vm.work / ('results.json' if build else 'results-not-evidence.json')
+            if not came:
+                session.write_results(results)
+            if came:
+                fail(session, signal.Signals(came[0]).name)
+                session.write_results(results)
         failed = len(session.failed())
         if not build:
             session.log(guest.NOT_EVIDENCE)
-        if not failed:
+        if not failed and not came:
             vm.discard_disk()
         session.log(session.summary(not_evidence=not build))
         session.log(f'{"Evidence" if build else "Not evidence"}: {vm.work}')

@@ -253,8 +253,11 @@ def release(name, really=False):
             return
         before = free_space(folder)
         delete(claimed)
-    change = free_space(folder) - before
-    print(f'{name}: deleted its disk, {about}. Free space changed by {change / (1 << 30):+.2f} GiB')
+    try:
+        change = f'Free space changed by {(free_space(folder) - before) / (1 << 30):+.2f} GiB'
+    except OSError as error:
+        change = f'The change in free space is unknown: {error.strerror}'
+    print(f'{name}: deleted its disk, {about}. {change}')
 
 
 def hold(name):

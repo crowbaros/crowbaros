@@ -271,10 +271,18 @@ class Batches(test_guest.GuestFixture):
                 return stop_guest(*arguments, **options)
             return patch.object(guest.base_vm, 'stop_guest', stop)
 
+        def writing(number):
+            write_results = desktop_session.DesktopSession.write_results
+
+            def write(session, path):
+                signal.raise_signal(number)
+                write_results(session, path)
+            return patch.object(desktop_session.DesktopSession, 'write_results', write)
+
         def diagnosing(number):
             return patch.object(desktop_session.DesktopSession, 'diagnostics', lambda _: signal.raise_signal(number))
 
-        for during in (stopping, diagnosing):
+        for during in (stopping, writing, diagnosing):
             for number, error in ((signal.SIGINT, KeyboardInterrupt), (signal.SIGTERM, SystemExit)):
                 with self.subTest(during=during.__name__, signal=number.name):
                     with during(number):
@@ -287,9 +295,21 @@ class Batches(test_guest.GuestFixture):
                     run = Path(self.summary()['scenarios'][0]['run'])
                     rows = json.loads((run / 'results.json').read_text())
                     self.assertEqual([row['passed'] for row in rows], [True, False])
+                    self.assertTrue((run / 'disk.raw').exists())
                     with disks.claim(str(run.relative_to(self.root / '.lab'))):
                         pass
                     subprocess.run(['rm', '-r', self.root / '.lab/void-desktop-batches'], check=True)
+
+    def test_an_ignored_interrupt_during_the_shutdown_changes_nothing(self):
+        stop_guest = guest.base_vm.stop_guest
+
+        def stop(*arguments, **options):
+            signal.raise_signal(signal.SIGINT)
+            return stop_guest(*arguments, **options)
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.SIG_IGN))
+        with patch.object(guest.base_vm, 'stop_guest', stop):
+            code = self.main('--only', 'editor,portal', editor=self.scenario('editor'), portal=self.scenario('portal'))
+        self.assertEqual((code, self.results()), (0, ['passed', 'passed']))
 
     def test_results_that_cannot_be_written_still_let_go_of_the_run(self):
         with patch.object(desktop_session.DesktopSession, 'write_results', side_effect=OSError('no space')):

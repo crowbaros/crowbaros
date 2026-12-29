@@ -170,6 +170,15 @@ class Release(DiskFixture):
         del before[str(second.disk.relative_to(self.root))]
         self.assertEqual(self.files(), before)
 
+    def test_an_unknown_change_in_free_space_does_not_stop_the_next_release(self):
+        first, second = self.finished(), self.finished()
+        measured = iter([10, OSError(errno.ENOENT, 'No such file or directory'), 10, 30])
+        with patch.object(disks, 'free_space', side_effect=measured):
+            code, said = self.cli('release', '--delete', self.name(first), self.name(second))
+        self.assertEqual(code, 0, said)
+        self.assertIn('The change in free space is unknown: No such file or directory', said)
+        self.assertIn(f'{self.name(second)}: deleted its disk', said)
+
     def test_a_hold_that_cannot_be_removed_does_not_stop_the_next_unhold(self):
         first, second = self.finished(), self.finished()
         (first.work / disks.HOLD).mkdir()
