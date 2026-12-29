@@ -2517,8 +2517,10 @@ exercise the choices and verify which prompts reach the harness.
 - At a usage limit the drawer shows the account's reset in local time
   when the harness reports it. **Continue at** that time sends once.
   The pending retry has **Cancel retry**, survives a restart and stays
-  on hold after Stop. A new message cancels it. To choose the time
-  again, cancel the held retry. Each refusal needs a fresh choice.
+  on hold after Stop. A new message cancels it. Another wait or a
+  job in the session also cancels it if it starts a turn first.
+  To choose the time again, cancel the held retry. Each refusal
+  needs a fresh choice.
   If you declined a request for the chosen goal, the drawer shows
   the reset time and explains why you cannot schedule the retry.
   **Retry** still works without a reset. **Continue in** names the one

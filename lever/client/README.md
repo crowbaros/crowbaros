@@ -1010,8 +1010,10 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   to send once at that time. When a retry is pending the client shows
   how to cancel it. `crowbar-agent waits` lists the retry and
   `crowbar-agent end-wait W` cancels it. Stop holds the retry,
-  even across a restart. A new message cancels it. To choose the reset
-  again, cancel the held retry. Each refusal needs a fresh choice.
+  even across a restart. A new message cancels it. Another wait or a
+  job in the session also cancels it if it starts a turn first.
+  To choose the reset again, cancel the held retry. Each refusal
+  needs a fresh choice.
   If you declined a request for the chosen goal, the client explains
   why you cannot schedule a retry. Without a reset you can still
   retry now. To move the thread, choose a signed-in harness the
