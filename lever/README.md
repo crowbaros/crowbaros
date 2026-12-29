@@ -9250,6 +9250,11 @@ Only one can go in a request.
   starts the turn together. If the harness refuses again, only the
   person can choose another time. There is no schedule without a reset
   or while a child still depends on its parent.
+
+  ```json
+  {"op":"send","thread":"t-01a2b3c4d5e6","retry":{"turn":1,"at":1893456000}}
+  ```
+
 - **Continue in another harness.** Choose a signed-in instance and a
   Model it offers for this working folder with the same access. Auto
   needs Auto on both the harness and the Model. Ask about repeated work
@@ -9261,10 +9266,9 @@ Only one can go in a request.
   delegate and a child that still depends on a parent stay on their
   harness so the parent can track the work and its access.
 
-```json
-{"op":"send","thread":"t-01a2b3c4d5e6","retry":{"turn":1,"at":1893456000}}
-{"op":"send","thread":"t-01a2b3c4d5e6","retry":{"turn":1,"move_to":{"instance":"work","model":"reader","cwd":"/work/Book","mode":"auto"}}}
-```
+  ```json
+  {"op":"send","thread":"t-01a2b3c4d5e6","retry":{"turn":1,"move_to":{"instance":"work","model":"reader","cwd":"/work/Book","mode":"auto"}}}
+  ```
 
 Lever checks the turn again as it begins the new one, so a second request, from
 the same surface or another, is `refused`. It gets `working` while a turn, a
