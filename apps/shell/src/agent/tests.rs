@@ -1509,6 +1509,7 @@ fn surface_client_restores_persisted_thread_over_newer_working_thread() {
             }]
         })))
         .unwrap();
+        assert_eq!(read_frame(&mut peer).unwrap()["op"], "watch");
     });
 
     let (tx, mut rx) = events::channel();
@@ -9102,6 +9103,7 @@ fn the_drawer_restores_its_selected_thread_over_a_transient_request_source() {
         assert_eq!(read_frame(&mut peer).unwrap(), json!({"op":"resume","thread":"chosen"}));
         peer.write_all(&encode_frame(&json!({"reply":"resumed","thread":"chosen","turns":[]})))
             .unwrap();
+        assert_eq!(read_frame(&mut peer).unwrap()["op"], "watch");
     });
     let mut archive = DraftArchive::default();
     archive.history.selected = Some(Selection::Thread("chosen".into()));
