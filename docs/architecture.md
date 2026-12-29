@@ -1422,6 +1422,9 @@ The `secrets` field of a person's `send` request travels in a private
 frame. Lever requires writable access. It prepares the files before the
 message or queue entry commits, then passes only the names and paths to
 the record, clients and harness. A rejected write discards the files.
+Lever refuses a send if its text, names or shared clipboard or selection
+repeat an attached value. Stopping a send that awaits a history read or
+a capture discards its values immediately.
 A steered message and a queued message keep the same paths through
 delivery. Taking back the queue entry removes its files.
 

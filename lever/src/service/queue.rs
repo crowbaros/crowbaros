@@ -118,7 +118,7 @@ impl Service {
             if let Err(outcome) = self.validate_send_shares(shares, false) {
                 return outcome;
             }
-            match self.prepare_attached_shares(thread_id, shares, log) {
+            match self.prepare_attached_shares(thread_id, shares, &request.secrets) {
                 Ok(super::shares::PreparedAttachedShares::Ready(attached)) => attached,
                 Ok(super::shares::PreparedAttachedShares::NeedsVisuals {
                     pre_attached,
@@ -394,7 +394,7 @@ impl Service {
                     "Wait for the current turn to finish before sharing use for the next turn, or allow use for this thread.",
                 );
             }
-            match self.prepare_attached_shares(thread_id, shares, log) {
+            match self.prepare_attached_shares(thread_id, shares, &request.secrets) {
                 Ok(super::shares::PreparedAttachedShares::Ready(attached)) => Some(attached),
                 Ok(super::shares::PreparedAttachedShares::NeedsVisuals {
                     pre_attached,

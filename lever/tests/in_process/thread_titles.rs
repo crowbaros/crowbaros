@@ -306,7 +306,7 @@ fn a_title_or_title_error_cannot_quote_an_attached_value_even_across_the_title_l
             rig.harness.push_event(HarnessEvent::PromptFinished {
                 thread_id: run.clone(),
                 turn: 1,
-                outcome: TurnOutcome::Failed(format!("Unable to use {SAMPLE}")),
+                outcome: TurnOutcome::Failed(format!("Unable to use {SAMPLE}").into()),
             });
             let mut said = rig.read();
             rig.harness.push_event(HarnessEvent::SessionDeleted {

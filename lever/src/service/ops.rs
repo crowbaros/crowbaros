@@ -3372,7 +3372,7 @@ impl Service {
                             "Wait for the current turn to finish before sharing use for the next turn, or allow use for this thread.",
                         ));
                     }
-                    match self.prepare_attached_shares(tid, &parsed.shares, log) {
+                    match self.prepare_attached_shares(tid, &parsed.shares, &request.secrets) {
                         Ok(super::shares::PreparedAttachedShares::Ready(attached)) => Some(attached),
                         Ok(super::shares::PreparedAttachedShares::NeedsVisuals {
                             pre_attached,
@@ -3857,7 +3857,7 @@ impl Service {
             && !parsed.shares.is_empty()
         {
             self.validate_send_shares(&parsed.shares, plan.new_thread())?;
-            match self.prepare_attached_shares(plan.thread_id(), &parsed.shares, log)? {
+            match self.prepare_attached_shares(plan.thread_id(), &parsed.shares, &request.secrets)? {
                 super::shares::PreparedAttachedShares::Ready(attached) => attached,
                 super::shares::PreparedAttachedShares::NeedsVisuals {
                     pre_attached,

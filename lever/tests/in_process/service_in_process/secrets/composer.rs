@@ -148,6 +148,43 @@ fn private_attachments_refuse_bad_fields_text_copies_and_thread_callers_without_
 }
 
 #[test]
+fn the_shared_clipboard_and_selection_cannot_repeat_an_attached_value_in_the_prompt() {
+    for selection in [false, true] {
+        let dir = TempDir::new();
+        let runtime = TempDir::mounted();
+        fs::set_permissions(&runtime.0, fs::Permissions::from_mode(0o700)).unwrap();
+        let fulcrum = FakeShareFulcrum::start(&dir.0);
+        let payload = |kind: &str, value: &str| {
+            json!({
+                "reply":kind,"empty":false,"mime":"text/plain","text":value,"bytes":value.len(),"truncated":false
+            })
+        };
+        let pasted = format!("KEY={SAMPLE}");
+        fulcrum.set_clipboard(payload("clipboard", if selection { "note" } else { &pasted }));
+        fulcrum.set_selection(payload("selection", if selection { &pasted } else { "note" }));
+        fulcrum.grant("pending:example", "once");
+        let (mut service, handle, mut log, _) =
+            build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+        service.set_secret_runtime_dir_for_test(runtime.0.clone());
+        let request = json!({
+            "op":"send","mode":"ask-first","text":"Check","secrets":attachment(),
+            "shares":[{"kind":"clipboard","scope":"once","share_thread":"pending:example"}]
+        });
+        let out = service.handle_request(1, false, false, &request, &mut log);
+        let reply = out.reply.unwrap();
+        assert_private(&reply);
+        assert_eq!(reply["code"], "refused");
+        assert!(
+            handle
+                .calls()
+                .iter()
+                .all(|call| !matches!(call, RecordedCall::SendPrompt { .. }))
+        );
+        assert_eq!(fs::read_dir(&runtime.0).unwrap().count(), 0);
+    }
+}
+
+#[test]
 fn private_files_are_all_or_nothing_when_access_the_runtime_or_the_journal_refuses_a_send() {
     for condition in ["plan", "runtime", "turns", "queued"] {
         let mut s = Session::new(if condition == "plan" { "plan" } else { "ask-first" });
