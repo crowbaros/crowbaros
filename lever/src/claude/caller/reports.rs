@@ -1,4 +1,4 @@
-use super::{ParentCalls, Prompt, main_event, main_only};
+use super::{ParentCalls, Prompt, main_event, main_only, one_command};
 use crate::claude::format::from_claude_mode;
 use crate::harness::{BackgroundRequest, OwnTurnSource};
 use serde_json::Value;
@@ -220,11 +220,6 @@ impl Origins {
         }
         Some((id, notification))
     }
-}
-
-fn one_command(ids: &Value, command: &str) -> bool {
-    ids.as_array()
-        .is_some_and(|ids| matches!(ids.as_slice(), [id] if id == command))
 }
 
 impl Reports {

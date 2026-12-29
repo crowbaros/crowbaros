@@ -4,6 +4,7 @@
 mod access_choice;
 mod conversation;
 mod launch;
+mod private_input;
 
 use super::catalog::CatalogSource;
 use super::catalog::{FirstChoices, ModelQuery, PERSON_SWITCHES, StartRequest, turned_off};
@@ -117,6 +118,10 @@ enum SendOrigin<'a> {
         from_person: bool,
         person_retry: bool,
     },
+    PrivateInput {
+        source: u64,
+        request: &'a str,
+    },
     Wait(&'a WaitRecord),
     TaskResult(&'a TaskReturn, &'a [NoteInput]),
     Assignment(DelegateAccess),
@@ -132,9 +137,12 @@ impl SendOrigin<'_> {
             Self::Client(client) => client.from_surface,
             Self::Side => false,
             Self::Queued { from_surface, .. } => from_surface,
-            Self::Launch { .. } | Self::Action { .. } | Self::Wait(_) | Self::TaskResult(..) | Self::Assignment(_) => {
-                false
-            }
+            Self::Launch { .. }
+            | Self::Action { .. }
+            | Self::PrivateInput { .. }
+            | Self::Wait(_)
+            | Self::TaskResult(..)
+            | Self::Assignment(_) => false,
         }
     }
 
@@ -144,7 +152,11 @@ impl SendOrigin<'_> {
             Self::Side => true,
             Self::Queued { from_person, .. } => from_person,
             Self::Launch { record, .. } => record.source.is_none(),
-            Self::Action { .. } | Self::Wait(_) | Self::TaskResult(..) | Self::Assignment(_) => false,
+            Self::Action { .. }
+            | Self::PrivateInput { .. }
+            | Self::Wait(_)
+            | Self::TaskResult(..)
+            | Self::Assignment(_) => false,
         }
     }
 
@@ -1329,6 +1341,7 @@ impl Service {
 
     pub(super) fn run_machine_turns(&mut self, checked: &CheckedStarts, log: &mut Log) -> Vec<Broadcast> {
         let (mut broadcasts, due) = self.look_at_later_waits(log);
+        broadcasts.extend(self.deliver_private_inputs(checked, log));
         let mut started_threads = HashSet::new();
         let (after, before) = self.record().take_returns().into_iter().partition(|target| {
             !due.is_empty()
@@ -4135,6 +4148,10 @@ impl Service {
             }
         };
         let written = match prepared.origin {
+            SendOrigin::PrivateInput { source, .. } => {
+                self.record()
+                    .private_input_turn_begun(&target.thread_id, source, &request.text, prepared.started_at)
+            }
             SendOrigin::Wait(wait) => self.record().wait_turn_begun(wait, &request.text, prepared.started_at),
             SendOrigin::TaskResult(group, inputs) => {
                 self.record()
@@ -4265,6 +4282,7 @@ impl Service {
 
     fn returning_to_goal(&self, thread: &str, active: &WorkingTurn) -> bool {
         active.wait_spec.is_some()
+            || active.private_input.is_some()
             || active.task_context == Some(TaskContext::Report)
                 && !matches!(
                     self.recorded().goal_turn(thread, active.turn),
@@ -4442,6 +4460,14 @@ impl Service {
             }
             Some(_) => "goal-access",
         };
+        if active.private_input.is_some() {
+            return self.fail_turn(
+                thread,
+                turn,
+                "The folder or access changed before the private input could be delivered.",
+                log,
+            );
+        }
         let error = self.record().hold_goal_dispatch(thread, turn, hold);
         self.fail_turn(thread, turn, error, log)
     }
@@ -5141,6 +5167,7 @@ impl Service {
             origin,
             SendOrigin::Assignment(_)
                 | SendOrigin::TaskResult(..)
+                | SendOrigin::PrivateInput { .. }
                 | SendOrigin::Launch { .. }
                 | SendOrigin::Action { .. }
         ) {
@@ -5273,6 +5300,11 @@ impl Service {
                 has_quotes: request.has_quotes,
                 from_person: origin.is_person_message(),
                 given_by_person,
+                private_outcomes: None,
+                private_input: match origin {
+                    SendOrigin::PrivateInput { request, .. } => Some(request.to_owned()),
+                    _ => None,
+                },
                 wait_spec: match origin {
                     SendOrigin::Wait(wait)
                         if !matches!(

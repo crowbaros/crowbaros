@@ -67,6 +67,11 @@ pub(super) fn main_only(value: &Value) -> bool {
     unowned(value) && value.get("subagent_type").is_none()
 }
 
+pub(super) fn one_command(ids: &Value, command: &str) -> bool {
+    ids.as_array()
+        .is_some_and(|ids| matches!(ids.as_slice(), [id] if id == command))
+}
+
 pub(super) fn main_event(value: &Value) -> bool {
     main_only(value)
         && value["parent_tool_use_id"].is_null()

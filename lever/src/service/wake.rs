@@ -194,6 +194,7 @@ impl Service {
         self.forget_stopped_secrets();
         self.secret_files().expire(super::secrets::boottime());
         effects.broadcasts.extend(self.expire_confirmations(log));
+        effects.broadcasts.extend(self.check_private_recipients(None, log));
         let expired_shares = self.expire_waiting_shares();
         let expired_terminal = self.expire_terminal_reads();
         let wait_effects = self.process_waits();
@@ -593,6 +594,7 @@ impl Service {
             .broadcasts
             .extend(self.drain_queues_after(&starts, had_delegate_drains, log));
         effects.broadcasts.extend(self.run_machine_turns(&starts, log));
+        effects.broadcasts.extend(self.private_receipts(log));
         effects.broadcasts.extend(self.record().changed_returns(log));
         let previous = effects.broadcasts.len();
         let mut changes = self.recorded().recovery_changes(log);

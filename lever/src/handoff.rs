@@ -615,6 +615,7 @@ fn format_turn_head(
         max_prompt_bytes,
     ) {
         let source = match &turn.origin {
+            Some(TurnOrigin::PrivateInput) => "Lever",
             Some(TurnOrigin::Launch) => "Agent launch",
             Some(origin) if origin.is_assignment() => "Brief",
             _ => "Person",

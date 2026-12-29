@@ -11,7 +11,7 @@ mod search;
 
 use super::compaction::{COMPACT, Candidate};
 use super::notices::{Notices, PendingNotice};
-use super::secrets::{OutputRedactor, Secrets};
+use super::secrets::{CallReply, OutputRedactor, Secrets};
 use super::share_ledger::ShareLedger;
 use super::shares::{AttachedShareImage, WaitingShare};
 use super::wire::{
@@ -154,6 +154,8 @@ pub(super) struct RecoveryBinding {
 pub(super) struct WorkingTurn {
     pub(super) recovery: Option<Box<RecoveryBinding>>,
     pub(super) wait_spec: Option<String>,
+    pub(super) private_input: Option<String>,
+    pub(super) private_outcomes: Option<String>,
     pub(super) delivery: Option<Box<ThreadDelivery>>,
     pub(super) launch: Option<Box<LaunchStart>>,
     pub(super) turn: u64,
@@ -231,7 +233,10 @@ pub(super) struct ThreadRead {
 
 impl WorkingTurn {
     fn needs_folder_check(&self) -> bool {
-        self.task_context.is_some() || self.launch.is_some() || self.wait_spec.is_some()
+        self.task_context.is_some()
+            || self.launch.is_some()
+            || self.wait_spec.is_some()
+            || (self.private_input.is_some() && self.folder.is_some())
     }
 
     fn waiting_prompt(&self) -> Option<&WorkingTurn> {
@@ -256,6 +261,8 @@ impl WorkingTurn {
             has_quotes: false,
             recovery: None,
             wait_spec: None,
+            private_input: None,
+            private_outcomes: None,
             delivery: None,
             from_person: false,
             given_by_person: false,
@@ -299,6 +306,7 @@ pub(super) enum RequestTarget {
     Access,
     Harness(u64),
     Bridge(u64),
+    DeferredSecret,
 }
 
 pub(super) struct Waiting {
@@ -554,13 +562,13 @@ impl TurnTracker {
         self.pending_notices.retain(|notice| notice.thread != thread);
     }
 
-    pub(super) fn change_secret_target(&mut self, thread: &str) {
-        self.secrets.change_target(thread);
+    pub(super) fn change_secret_target(&mut self, thread: &str, reason: &'static str) {
+        self.secrets.change_target(thread, reason);
         self.forget_stopped_secrets();
     }
 
-    pub(super) fn retire_secret_files(&mut self, thread: &str) {
-        self.secrets.stop(Some(thread));
+    pub(super) fn retire_secret_files(&mut self, thread: &str, reason: &'static str) {
+        self.secrets.retire(Some(thread), None, reason);
         self.forget_stopped_secrets();
     }
 
@@ -915,6 +923,9 @@ impl TurnTracker {
         self.last_task_activity.remove(thread_id);
         self.child_thought_bytes.remove(thread_id);
         let mut active = self.working_turns.remove(thread_id);
+        if let Some(request) = active.as_ref().and_then(|turn| turn.private_input.as_deref()) {
+            self.secrets.abandon_input(request);
+        }
         if let Some(waiting) = active.as_mut().and_then(|turn| turn.take_waiting_prompt(None)) {
             if matches!(waiting.dispatch, TurnDispatch::PromptInFlight { .. }) {
                 self.session_ran(thread_id, waiting.turn);
@@ -1835,13 +1846,13 @@ impl TurnTracker {
     /// Whether a thread has active work on its current harness session that
     /// prevents detaching or switching sessions right now.
     pub(super) fn has_live_session_work(&self, thread_id: &str) -> bool {
-        self.works(thread_id) || self.has_waiting_request(thread_id) || self.has_pending_steer(thread_id)
+        self.works(thread_id) || self.has_session_request(thread_id) || self.has_pending_steer(thread_id)
     }
 
     pub(super) fn has_waiting_subagent_request(&self, thread_id: &str) -> bool {
-        self.waiting
-            .values()
-            .any(|w| w.thread_id == thread_id && w.record.subagent.is_some())
+        self.waiting.values().any(|w| {
+            w.thread_id == thread_id && w.target != RequestTarget::DeferredSecret && w.record.subagent.is_some()
+        })
     }
 
     fn has_working_subagent(&self, thread_id: &str) -> bool {
@@ -1851,6 +1862,13 @@ impl TurnTracker {
     pub(super) fn has_waiting_request(&self, thread_id: &str) -> bool {
         self.waiting.values().any(|w| w.thread_id == thread_id)
             || self.shares.waiting_shares().any(|w| w.thread_id == thread_id)
+    }
+
+    pub(super) fn has_session_request(&self, thread: &str) -> bool {
+        self.waiting
+            .values()
+            .any(|w| w.thread_id == thread && w.target != RequestTarget::DeferredSecret)
+            || self.shares.waiting_shares().any(|w| w.thread_id == thread)
     }
 
     pub(super) fn steer_is_pending(&self, queued_id: &str) -> bool {
@@ -2082,6 +2100,9 @@ impl TurnTracker {
 
     fn withdraw_waiting_prompt(&mut self, thread: &str, turn: Option<u64>) -> Option<Box<WorkingTurn>> {
         let mut prompt = self.working_turn_mut(thread)?.take_waiting_prompt(turn)?;
+        if let Some(request) = prompt.private_input.as_deref() {
+            self.secrets.abandon_input(request);
+        }
         if let Some(delivery) = prompt.delivery.as_mut() {
             self.retire_delivery(delivery);
         }
@@ -2156,10 +2177,10 @@ impl TurnTracker {
         };
         if active.stop_asked.is_some()
             || !open_acts.is_empty()
-            || self
-                .waiting
-                .values()
-                .any(|request| request.thread_id == thread_id && request.target != RequestTarget::Access)
+            || self.waiting.values().any(|request| {
+                request.thread_id == thread_id
+                    && matches!(request.target, RequestTarget::Harness(_) | RequestTarget::Bridge(_))
+            })
             || self.shares.waiting_shares().any(|share| share.thread_id == thread_id)
             || self.has_work_beside_a_turn(thread_id)
         {
@@ -2327,7 +2348,7 @@ impl Service {
                 .iter()
                 .any(|notice| notice.is_for(thread, turn))
             && !self.turns.has_pending_steer(thread)
-            && !self.turns.has_waiting_request(thread)
+            && !self.turns.has_session_request(thread)
     }
 
     pub(super) fn next_notice_number(&mut self) -> u64 {
@@ -2604,6 +2625,7 @@ impl Service {
     pub(super) fn has_work_besides_session_jobs(&self, thread_id: &str) -> bool {
         self.turns.works(thread_id)
             || self.turns.has_waiting_request(thread_id)
+            || self.turns.secrets().awaiting_input_delivery(thread_id)
             || self.terminal_reads.has_work_for_thread(thread_id)
             || self.captures.has_work_for_thread(thread_id)
             || self.waits.has_work_for_thread(thread_id)
@@ -2624,7 +2646,9 @@ impl Service {
     ) -> Vec<Broadcast> {
         // Withdraw matching requests unconditionally since harnesses can emit requests after turn end.
         let pending = requested_turn.and_then(|_| self.turns.pending_helpers.get(thread_id).cloned());
-        let mut broadcasts = self.withdraw_requests(
+        let private_turn = if current { None } else { requested_turn };
+        let mut broadcasts = self.close_private_requests(thread_id, private_turn, "stopped", log);
+        broadcasts.extend(self.withdraw_requests(
             |w| {
                 w.thread_id == thread_id
                     && requested_turn.is_none_or(|t| {
@@ -2637,7 +2661,7 @@ impl Service {
                     })
             },
             log,
-        );
+        ));
         broadcasts.extend(self.withdraw_waiting_shares(
             |w| w.thread_id == thread_id && requested_turn.is_none_or(|t| w.turn == t),
             "This turn was stopped.",
@@ -2655,8 +2679,10 @@ impl Service {
         self.captures
             .cancel_for_stop(thread_id, requested_turn, "This turn was stopped.");
         if current {
-            self.turns.retire_secret_files(thread_id);
+            self.turns.retire_secret_files(thread_id, "stopped");
             self.withdraw_root_asks(thread_id, "The person stopped the thread.", log);
+        } else {
+            self.secret_files().stop_turn(Some(thread_id), requested_turn);
         }
         let cancelled_actions =
             self.pending_actions
@@ -2749,6 +2775,7 @@ impl Service {
                 .working_subagents()
                 .all(|s| s.thread_id != thread_id || s.stop_asked.is_some())
                 && self.turns.moved_commands_were_asked_to_stop(thread_id)
+                && (current || !self.has_private_work(thread_id))
                 && self.turns.working_turn(thread_id).is_none_or(|active| {
                     active.stop_asked.is_some() || requested_turn.is_none_or(|t| active.turn == t)
                 });
@@ -3187,7 +3214,7 @@ impl Service {
         let has_held_history = self.discovery.has_undispatched_history_load(tid);
         let has_held_delete = self.turns.has_undispatched_delete_for(&key);
         let no_active_work = !self.turns.has_work_beside_a_turn(tid)
-            && !self.turns.has_waiting_request(tid)
+            && !self.turns.has_session_request(tid)
             && !self.turns.has_pending_steer(tid)
             && !self.terminal_reads.has_work_for_thread(tid)
             && !self.captures.has_work_for_thread(tid)
@@ -3209,7 +3236,7 @@ impl Service {
         }
         if self.turns.session_reset_pending(thread_id) {
             let blocked = self.turns.has_work_beside_a_turn(thread_id)
-                || self.turns.has_waiting_request(thread_id)
+                || self.turns.has_session_request(thread_id)
                 || self.turns.has_pending_steer(thread_id);
             debug_assert!(
                 !blocked,
@@ -3826,6 +3853,7 @@ impl Service {
         let (
             turn,
             message,
+            harness_command,
             from_person,
             handoff_prompt,
             share_prompt,
@@ -3848,6 +3876,7 @@ impl Service {
             (
                 active.turn,
                 active.message.clone(),
+                active.harness_command,
                 active.from_person,
                 active.handoff_prompt.clone(),
                 active.share_prompt.clone(),
@@ -3939,7 +3968,37 @@ impl Service {
                 "The person chose project goal {} at revision {} for this whole message. Keep all work on this goal. Use project_goal to check the current wording and where work went. A correction stops earlier work. Check what was sent before proceeding. This choice grants no access or approval.",
                 target.goal, target.expected_revision,
             ));
-        let standalone = handoff_prompt.is_none()
+        let private_input = self
+            .turns
+            .working_turn(thread_id)
+            .and_then(|active| active.private_input.clone());
+        let mut receipts = self.check_private_recipients(Some(thread_id), log);
+        receipts.extend(self.private_receipts(log));
+        self.defer_broadcasts(receipts);
+        let private_context = if let Some(id) = private_input.as_deref() {
+            let Some(context) = self.private_input_prompt(thread_id, turn, id) else {
+                return self.fail_turn(
+                    thread_id,
+                    turn,
+                    "The private input is no longer available to this session.",
+                    log,
+                );
+            };
+            Some(context)
+        } else {
+            None
+        };
+        let private_outcomes = if harness_command {
+            None
+        } else {
+            self.record().private_outcomes(thread_id).unwrap_or_else(|error| {
+                store_failed(log, &error);
+                None
+            })
+        };
+        let standalone = private_context.is_none()
+            && private_outcomes.is_none()
+            && handoff_prompt.is_none()
             && tasks.is_none()
             && share_prompt.is_none()
             && delegate_prompt.is_none()
@@ -3969,6 +4028,8 @@ impl Service {
         for block in &image_fallback_blocks {
             context_parts.push(block.as_str());
         }
+        context_parts.extend(private_outcomes.as_ref().map(|(context, _)| context.as_str()));
+        context_parts.extend(private_context.as_deref());
         let combined_context = (!context_parts.is_empty()).then(|| context_parts.join("\n\n"));
         if !from_person && let Err(error) = self.check_goal_inputs(thread_id, turn) {
             return self.fail_turn(thread_id, turn, error, log);
@@ -3979,6 +4040,16 @@ impl Service {
             && let Err(error) = self.begin_goal_prompt(thread_id, turn, continuation.is_some())
         {
             return self.fail_turn(thread_id, turn, error, log);
+        }
+        if let Some(request) = private_input.as_deref()
+            && (self.thread_harness(thread_id).is_none() || !self.begin_private_delivery(request, log))
+        {
+            return self.fail_turn(
+                thread_id,
+                turn,
+                "Lever couldn’t record delivery of the private input.",
+                log,
+            );
         }
         // Prime window-event baseline before send_prompt so early turn windows are not absorbed into a late snapshot.
         self.prime_turn_waits(thread_id);
@@ -4001,6 +4072,12 @@ impl Service {
             );
             if let Some(request) = background {
                 harness.begin_background_request(request);
+            }
+            if let Some(request) = private_input.as_deref() {
+                self.secret_files().dispatch_input(request, turn);
+            }
+            if let Some(active) = self.turns.working_turn_mut(thread_id) {
+                active.private_outcomes = private_outcomes.map(|(_, ids)| ids);
             }
             self.secret_files().prompt_sent(thread_id, turn);
             self.turns.session_ran(thread_id, turn);
@@ -4051,6 +4128,7 @@ impl Service {
             cause,
             passing,
             ours,
+            ..
         } = failure.into();
         let message = self.turns.secrets().redact(thread_id, &message);
         let message = message.as_ref();
@@ -4522,7 +4600,7 @@ impl Service {
         let mut ids: Vec<String> = self
             .turns
             .waiting_requests_by_id()
-            .filter(|(_, w)| which(w))
+            .filter(|(_, w)| w.target != RequestTarget::DeferredSecret && which(w))
             .map(|(id, _)| id.clone())
             .collect();
         ids.sort();
@@ -4530,13 +4608,17 @@ impl Service {
         for id in ids {
             if let Some((tid, target)) = self.turns.waiting_request(&id).map(|w| (w.thread_id.clone(), w.target)) {
                 match target {
-                    RequestTarget::Access => {}
+                    RequestTarget::Access | RequestTarget::DeferredSecret => {}
                     RequestTarget::Harness(handle) => {
                         if let Some(harness) = self.thread_harness_mut(&tid) {
                             harness.answer_permission(handle, None);
                         }
                     }
                     RequestTarget::Bridge(peer) => {
+                        if let Some(reply) = self.detach_expired_secret_call(peer) {
+                            self.reply_later(reply);
+                            continue;
+                        }
                         if let Some((reply, allowances)) = self.mcp.decline(peer) {
                             if let Some(check) = allowances {
                                 self.cancel_thread_allowances(check);
@@ -4546,7 +4628,16 @@ impl Service {
                     }
                 }
             }
-            broadcasts.extend(self.record().request_ended(&id, RequestState::Withdrawn, None, log));
+            let reason = self
+                .turns
+                .waiting_request(&id)
+                .filter(|waiting| waiting.record.kind == crate::mcp::TOOL_REQUEST_SECRET)
+                .map(|_| "interrupted");
+            if reason.is_some() {
+                self.secret_files()
+                    .answer_calls(&id, CallReply::Refused("The private request was interrupted."));
+            }
+            broadcasts.extend(self.record().request_ended(&id, RequestState::Withdrawn, reason, log));
         }
         broadcasts
     }

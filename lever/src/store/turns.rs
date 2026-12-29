@@ -2248,13 +2248,95 @@ impl Store {
 
     /// Withdraws every request that waits, as when Lever stops.
     pub fn withdraw_all_waiting(&self) -> Result<(), String> {
-        self.conn
-            .execute(
-                "UPDATE requests SET state = 'withdrawn' WHERE state = 'waiting'
-                 AND id NOT IN (SELECT request_id FROM held_access)",
-                [],
+        super::schema::withdraw_all_waiting(&self.conn)
+    }
+
+    pub(crate) fn private_delivery(
+        &self,
+        request: &str,
+        answer: &str,
+    ) -> Result<Option<(String, u64, RequestRecord)>, String> {
+        let state = match answer {
+            "submitted" | "delivering" | "provided" => RequestState::Answered,
+            _ => RequestState::Withdrawn,
+        };
+        let failed = |e| format!("could not update private delivery: {e}");
+        let change = self.conn.unchecked_transaction().map_err(failed)?;
+        let thread: Option<String> = change
+            .query_row(
+                "UPDATE requests SET state=?3,answer=?4 WHERE id=?1 AND kind=?2 AND state='answered'
+                 AND ((answer='submitted' AND ?4 NOT IN ('provided','submitted','uncertain'))
+                   OR (answer='delivering' AND ?4 IN ('provided','submitted','uncertain','undelivered')))
+                 RETURNING thread_id",
+                params![request, crate::mcp::TOOL_REQUEST_SECRET, state.as_str(), answer],
+                |row| row.get(0),
             )
-            .map_err(|e| format!("could not withdraw waiting requests: {e}"))?;
+            .optional()
+            .map_err(failed)?;
+        let Some(thread) = thread else {
+            if change
+                .query_row("SELECT request_ended(?1)", [request], |r| r.get(0))
+                .map_err(failed)?
+            {
+                return Err("The private answer is still waiting to be saved.".into());
+            }
+            return Ok(None);
+        };
+        let (turn, receipt) = self
+            .requests_of(&thread, Some(request))?
+            .into_iter()
+            .next()
+            .ok_or("The private delivery receipt is missing.")?;
+        change.commit().map_err(failed)?;
+        Ok(Some((thread, turn, receipt)))
+    }
+
+    pub(crate) fn private_outcomes(&self, thread: &str) -> Result<Option<(String, String)>, String> {
+        self.conn
+            .prepare_cached(
+                "SELECT json_group_array(json_object('request',r.id,'turn',r.turn_number,'label',r.title,'outcome',r.answer)),json_group_array(r.id)
+                 FROM meta m CROSS JOIN json_each(m.value) pending CROSS JOIN requests r ON r.id=pending.value
+                 WHERE m.key='private_outcomes:'||?1 AND r.thread_id=?1 HAVING count(*)>0",
+            )
+            .and_then(|mut query| query.query_row([thread], |row| Ok((row.get(0)?, row.get(1)?))).optional())
+            .map_err(|e| format!("could not read private request outcomes: {e}"))
+    }
+
+    pub(crate) fn clear_private_outcomes(&self, thread: &str, included: &str) -> Result<(), String> {
+        let failed = |e| format!("could not clear private request outcomes: {e}");
+        if self
+            .conn
+            .execute(
+                "DELETE FROM meta WHERE key='private_outcomes:'||?1 AND value=?2",
+                [thread, included],
+            )
+            .map_err(failed)?
+            == 0
+        {
+            self.conn
+                .execute(
+                    "UPDATE meta SET value=(SELECT json_group_array(pending.value) FROM json_each(meta.value) pending
+                   WHERE pending.value NOT IN (SELECT value FROM json_each(?2)))
+                 WHERE key='private_outcomes:'||?1",
+                    [thread, included],
+                )
+                .map_err(failed)?;
+        }
         Ok(())
+    }
+
+    pub(crate) fn begin_private_input_turn(
+        &self,
+        thread: &str,
+        source: u64,
+        message: &str,
+        now: i64,
+    ) -> Result<u64, String> {
+        self.all_or_none("begin a private input turn", || {
+            self.check_goal_turn(thread, source)?;
+            let turn = self.create_turn(thread, message, Some(TurnOrigin::PrivateInput), now)?;
+            self.inherit_goal(thread, turn, source)?;
+            Ok(turn)
+        })
     }
 }

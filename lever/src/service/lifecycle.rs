@@ -214,6 +214,7 @@ impl Service {
             self.flush_pending_session_reset(thread);
             let mut broadcasts = Vec::new();
             if archived {
+                broadcasts.extend(self.close_private_requests(thread, None, "archived", log));
                 self.cancel_checks(Some(thread), None);
                 broadcasts.extend(self.stop_attached(&children, log));
                 self.turns.stop_pending_steers(thread, None);
@@ -294,7 +295,10 @@ impl Service {
         if assignment.as_ref().is_some_and(|(_, task)| task.state.is_active())
             || self.thread_busy(thread)
             || self.turns.has_work_beside_a_turn(thread)
-            || self.turns.has_waiting_request(thread)
+            || self.turns.has_session_request(thread)
+            || self.turns.secrets().input_in_progress(thread)
+            || self.turns.secrets().awaiting_input_delivery(thread)
+                && (self.checking_automatic_start(thread) || self.ready_for_machine_turn(thread))
             || self.terminal_reads.has_work_for_thread(thread)
             || self.captures.has_work_for_thread(thread)
             || self.waits.has_work_for_thread(thread)
@@ -356,7 +360,10 @@ impl Service {
                 });
             }
         }
-        let ended_titles = self.end_title_runs_for(thread, log);
+        let mut ended_titles = self.close_private_requests(thread, None, "deleted", log);
+        self.secret_files().delete_inputs(thread);
+        ended_titles.extend(self.private_receipts(log));
+        ended_titles.extend(self.end_title_runs_for(thread, log));
         let mut outcome = self.delete_sessions_then_record(peer_id, thread, sessions, log);
         let said = std::mem::replace(&mut outcome.broadcasts, ended_titles);
         outcome.broadcasts.extend(said);

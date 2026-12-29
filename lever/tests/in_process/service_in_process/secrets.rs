@@ -1,4 +1,5 @@
 mod composer;
+mod deferred;
 
 use super::*;
 use serde_json::Value;
@@ -140,15 +141,24 @@ impl Session {
     }
 
     fn check_storage(&self) {
+        self.assert_storage_omits(&[
+            SAMPLE,
+            LOGIN,
+            "Authenticate with the service",
+            "https://example.org/login",
+        ]);
+    }
+
+    fn check_request_storage(&self) {
+        self.check_storage();
+        self.assert_storage_omits(&["crowbar-lever/secrets/"]);
+    }
+
+    fn assert_storage_omits(&self, samples: &[&str]) {
         for file in fs::read_dir(&self.dir.0).unwrap().flatten() {
             if file.file_type().unwrap().is_file() {
                 let bytes = fs::read(file.path()).unwrap();
-                for sample in [
-                    SAMPLE,
-                    LOGIN,
-                    "Authenticate with the service",
-                    "https://example.org/login",
-                ] {
+                for sample in samples {
                     assert!(!bytes.windows(sample.len()).any(|window| window == sample.as_bytes()));
                 }
             }
@@ -205,7 +215,7 @@ fn a_wait_cannot_keep_private_fields_files_or_shares_in_its_note() {
         assert_eq!(out.reply.unwrap()["ok"], false);
         assert!(out.broadcasts.is_empty());
         assert_eq!(s.send(json!({"op":"waits"}))["waits"], json!([]));
-        s.check_storage();
+        s.check_request_storage();
     }
 }
 
@@ -234,9 +244,6 @@ fn private_fields_reach_only_the_requesting_bridge_and_only_the_first_answer_win
     assert_eq!(s.resume()["turns"][0]["requests"][0]["secret"], event["secret"]);
     let pending = s.send(json!({"op":"remote-status"}));
     assert_eq!(pending["prompts"][&s.thread][0]["secret"], event["secret"]);
-    let again = s.service.handle_request(4, false, true, &s.call, &mut s.log);
-    assert_eq!(again.reply.unwrap()["ok"], false);
-    assert!(again.broadcasts.is_empty());
     let ordinary = s.send(json!({"op":"answer","thread":s.thread,"request":request,"answer":"yes"}));
     assert_eq!(ordinary["code"], "invalid-answer");
     let decline = json!({"op":"answer-secret","thread":s.thread,"request":request,"values":null});
@@ -286,7 +293,7 @@ fn private_fields_reach_only_the_requesting_bridge_and_only_the_first_answer_win
     let settled = &resumed["turns"][0]["requests"][0];
     assert_eq!(settled["answer"], "provided");
     assert!(settled.get("secret").is_none());
-    s.check_storage();
+    s.check_request_storage();
 }
 
 #[test]
@@ -316,7 +323,7 @@ fn stopping_erases_files_before_the_harness_stops_but_redacts_until_its_last_chu
             assert_private(&event.message);
         }
         assert_private(&s.resume());
-        s.check_storage();
+        s.check_request_storage();
     }
 }
 
@@ -339,8 +346,9 @@ fn storage_failure_withdraws_the_prompt_instead_of_asking_for_the_same_input_aga
     assert!(reply["text"].as_str().unwrap().contains("temporary files"));
     let receipt = &s.resume()["turns"][0]["requests"][0];
     assert_eq!(receipt["state"], "withdrawn");
-    assert!(receipt.get("secret").is_none() && receipt.get("answer").is_none());
-    s.check_storage();
+    assert!(receipt.get("secret").is_none());
+    assert_eq!(receipt["answer"], "unavailable");
+    s.check_request_storage();
 }
 
 #[test]
@@ -367,7 +375,7 @@ fn a_wait_request_cannot_record_a_private_file_before_the_bridge_checks_the_note
         }
         assert_eq!(s.resume()["turns"][0]["requests"].as_array().unwrap().len(), 1);
     }
-    s.check_storage();
+    s.check_request_storage();
 }
 
 #[test]
@@ -391,7 +399,7 @@ fn a_permission_cannot_ask_for_approval_with_a_credential_in_its_command() {
         assert_private(&event.message);
     }
     assert_eq!(s.resume()["turns"][0]["requests"].as_array().unwrap().len(), 1);
-    s.check_storage();
+    s.check_request_storage();
 }
 
 #[test]
@@ -457,7 +465,7 @@ fn a_named_thought_keeps_a_private_prefix_until_it_resumes_or_the_turn_ends() {
     let expected = format!("Checking iV[redacted] or {prefix}");
     assert_eq!(broadcast, expected);
     assert_eq!(thought["text"], expected);
-    s.check_storage();
+    s.check_request_storage();
 }
 
 #[test]
@@ -540,16 +548,13 @@ fn private_answers_are_redacted_before_broadcast_and_storage_across_stream_chunk
             .unwrap()
             .contains("before [redacted] after")
     );
-    s.check_storage();
+    s.check_request_storage();
 }
 
 #[test]
-fn a_decline_or_a_timeout_ends_the_ask_without_a_file_or_another_prompt() {
-    for end in ["decline", "timeout", "late", "disconnect", "end-turn", "stop"] {
+fn closing_a_live_bridge_ends_the_ask_without_a_file_or_another_prompt() {
+    for end in ["decline", "disconnect", "end-turn", "stop"] {
         let mut s = Session::new("ask-first");
-        if matches!(end, "timeout" | "late") {
-            s.call["arguments"]["timeoutMs"] = json!(1);
-        }
         let ask = s.ask();
         let later = json!({"op":"answer-secret","thread":s.thread,"request":ask["request"],"values":{"secret":SAMPLE}});
         match end {
@@ -563,22 +568,6 @@ fn a_decline_or_a_timeout_ends_the_ask_without_a_file_or_another_prompt() {
                         .unwrap(),
                     reply
                 );
-            }
-            "timeout" | "late" => {
-                std::thread::sleep(Duration::from_millis(4));
-                let (events, replies) = if end == "late" {
-                    let response = s.service.handle_request(1, true, false, &later, &mut s.log);
-                    (response.broadcasts, s.service.take_peer_replies())
-                } else {
-                    let effects = s.service.on_wake(&mut s.log);
-                    (effects.broadcasts, effects.replies)
-                };
-                assert!(
-                    events
-                        .iter()
-                        .any(|b| b.message["answer"] == "timed_out" && b.message.get("secret").is_none())
-                );
-                assert_eq!(replies[0].message["ok"], false);
             }
             "disconnect" => {
                 s.service.on_peer_gone(2);
@@ -693,7 +682,7 @@ fn a_model_change_during_output_retires_files_and_keeps_redacting_the_turn() {
     assert_erased(&path, reader);
     s.finish();
     assert_eq!(s.resume()["turns"][0]["answer"], "[redacted]ok-1");
-    s.check_storage();
+    s.check_request_storage();
 }
 
 #[test]
@@ -760,7 +749,7 @@ fn archiving_a_working_turn_erases_its_files_and_discards_the_pending_prefix() {
     }
     s.send(json!({"op":"archive","thread":s.thread,"archived":false}));
     assert_eq!(s.resume()["turns"][0]["answer"], published);
-    s.check_storage();
+    s.check_request_storage();
 }
 
 #[test]
@@ -802,7 +791,7 @@ fn a_video_whose_escaped_address_holds_a_private_answer_is_not_kept() {
         .query_row("SELECT group_concat(name) FROM videos", [], |row| row.get(0))
         .unwrap();
     assert_eq!(names, "three.mp4");
-    s.check_storage();
+    s.check_request_storage();
 }
 
 #[test]
@@ -853,7 +842,7 @@ fn a_private_answer_is_known_until_the_videos_of_a_stopped_turn_were_looked_at()
             .query_row("SELECT count(*) FROM videos", [], |row| row.get(0))
             .unwrap();
         assert_eq!(rows, 2, "all: {all}");
-        s.check_storage();
+        s.check_request_storage();
     }
 }
 
@@ -893,7 +882,7 @@ fn a_video_whose_real_path_holds_a_private_answer_is_kept_by_the_path_the_reply_
     assert!(kept("later.mp4").0.ends_with("films/plain.mp4"));
     let public = s.dir.0.join("public.mp4").display().to_string();
     assert_eq!(kept("public.mp4"), (public, false));
-    s.check_storage();
+    s.check_request_storage();
 }
 
 #[test]
@@ -934,5 +923,5 @@ fn an_embedded_picture_cannot_keep_a_private_answer_in_an_escaped_or_real_path()
         })
         .unwrap();
     assert_eq!(counts, (2, 1));
-    s.check_storage();
+    s.check_request_storage();
 }

@@ -748,7 +748,7 @@ impl Service {
             .insert(id.to_owned(), Instant::now() + START_RETRY);
     }
 
-    fn ready_for_machine_turn(&self, thread_id: &str) -> bool {
+    pub(super) fn ready_for_machine_turn(&self, thread_id: &str) -> bool {
         self.free_for_machine_turn(thread_id)
             && matches!(self.recorded().meta(thread_id), Ok(Some(meta)) if self.instance_ready_for_return(&meta))
             && self.recorded().pending_task_move(thread_id) == Ok(false)

@@ -1403,12 +1403,56 @@ The tool asks for external credentials only. Local acts as root still use
 `run_as_root` or `run_as_root_in_order` and Fulcrum's protected ask.
 
 Lever keeps the reason, link and field descriptions in memory while the
-turn waits. The person answers through `answer-secret` on the surface or
+card is open. The person answers through `answer-secret` on the surface or
 person socket. The first submission or decline settles the request for
-every attached client. The bridge waits 180 seconds by default and at
-most 200 seconds, within the turn. History keeps the request label,
-attribution and outcome. The answer values stay out of the thread record,
-broadcasts and logs. The bridge gets only paths.
+every attached client. Asking for the same label, link and fields in the
+same thread and goal returns the open card's ID and deadline. A request
+key belongs to one turn and caller, including a caller that joins an
+existing request. Reusing it for another form there fails. The bridge
+waits 180 seconds by default and at most 200 seconds. If a second caller
+joins, the wait ends early and both callers receive `pending`. Otherwise
+the bridge returns paths for a submission during the wait and `pending`
+when the wait expires. A pending card stays open for up to an hour from
+when it opened. Both deadlines count time asleep.
+
+After the call returns, the request belongs to the thread. It stays open
+if that turn is interrupted while Lever is running. A late answer
+goes to a working turn of the same goal if the harness can take it. If
+the harness declines or cannot take it, Lever starts one turn when the
+thread is free. Lever records submission, then marks delivery in progress
+before sending paths. A retry returns `submitted` while delivery is
+pending. The harness can confirm a follow-up by accepting the prompt,
+answering, taking an action, calling a tool or finishing successfully.
+A harness that can run its own turns must report acceptance or successful
+completion of that prompt. A turn reference or unattributed output can
+belong to a background report.
+Once the harness takes the prompt, the same key returns `provided`
+without paths. The Agent can ask for a correction with a fresh key
+in that turn. A later failure does not reverse the delivery.
+
+A follow-up that cannot start or that the harness explicitly refuses
+is undelivered. If a steer or a sent prompt ends without confirmation,
+Lever reports an uncertain delivery, erases the files and blocks
+another request for that form in the receiving turn. Lever checks
+the session, Model, folder, goal and write access before delivery. Only the
+harness gets the file paths, in context held in memory. The follow-up
+message names the requesting turn. The answer values stay out of the
+thread record, broadcasts and logs.
+
+Decline, Stop, archive, deletion, expiry, a change of recipient and a
+restart close the card. Stopping current work closes every card in the
+thread. A Stop scoped to an older turn affects only that turn. Stopping
+a follow-up while it waits behind a report closes unsent input as
+`stopped` and leaves the report running. History keeps the request
+label, attribution and outcome. Lever skips harness commands and uses
+the next ordinary prompt to tell the thread why input was unavailable
+or delivery was uncertain. Only when the harness takes that prompt
+does Lever clear the outcomes it included. A refusal leaves them for
+the next ordinary prompt. Restart closes
+unsent submissions as `restarted` and unconfirmed deliveries as `uncertain`.
+Deleting the thread also deletes its pending outcomes. A delivery that
+can start or is in progress holds off deletion. If the harness is off,
+deletion erases the queued input.
 
 The person can also attach a credential to a message with **Add a secret**
 or `/secret`. The drawer saves only public names and attachment IDs with
@@ -1437,7 +1481,7 @@ message. Retry cannot replay a private attachment.
 Lever writes one file per supplied field, mode `0600`, under
 `$XDG_RUNTIME_DIR/crowbar-lever/secrets/<thread-id>/` on tmpfs in a
 directory of mode `0700`. It offers no disk fallback. Lever overwrites
-the files with zeroes and unlinks them on Stop, archive, deletion, Move
+the files with zeroes and unlinks them on failed delivery, Stop, archive, deletion, Move
 to another harness or Model, shutdown or expiry after 24 hours, whichever
 comes first. Startup clears stale files. A Fork, Side or delegated thread
 gets no file from its parent. A program can save a credential when the
@@ -1452,7 +1496,8 @@ while its file exists. If Stop, archive, Move or a Model change clears the files
 during a turn, matching continues until the turn and its subagents finish,
 within the same 24-hour limit. Lever replaces exact matches in the
 thread's text, thoughts and act output with `[redacted]` before saving or
-broadcasting, including matches split across chunks. It refuses permission
+broadcasting, including matches split across chunks. It treats paths
+sent with late answers the same way in those streams. It refuses permission
 requests that would show those values. Visible fields such as login
 names, short codes, transformed values and output sent directly to a
 harness can still be exposed. Use

@@ -1629,13 +1629,21 @@ fn every_origin_keeps_its_word_and_an_unknown_one_is_carried_through() {
     );
     words_keep_their_wire_form(
         TurnOrigin::KNOWN,
-        &["harness", "wait", "launch", "task-result", "assignment"],
+        &[
+            "harness",
+            "wait",
+            "launch",
+            "task-result",
+            "assignment",
+            "private-input",
+        ],
     );
     for origin in [
         "harness",
         "wait",
         "task-result",
         "assignment",
+        "private-input",
         "a-word-of-a-later-build",
     ] {
         frame_is_written_as_it_was_read::<Event>(&format!(

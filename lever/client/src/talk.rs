@@ -544,6 +544,9 @@ fn watch(
     };
     for (req_turn, request) in waiting {
         open.push(plain(&request.id).into_owned());
+        if request.awaiting_private_delivery() {
+            continue;
+        }
         if prompted {
             queued.push_back((req_turn, request));
         } else {
@@ -872,7 +875,9 @@ fn watch(
                 }
                 continue;
             }
-            open.retain(|r| r != &id);
+            if !request.awaiting_private_delivery() {
+                open.retain(|r| r != &id);
+            }
             queued.retain(|(_, r)| plain(&r.id) != id);
             if taken.as_ref().is_some_and(|(_, r)| plain(&r.id) == id) {
                 taken = None;
@@ -1313,7 +1318,7 @@ fn resume(
             let number = turn.turn;
             turn.requests
                 .into_iter()
-                .filter(|request| request.state == RequestState::Waiting)
+                .filter(|request| request.state == RequestState::Waiting || request.awaiting_private_delivery())
                 .map(move |request| (number, request))
         })
         .collect();
@@ -1754,7 +1759,7 @@ fn starts_unasked(origin: &TurnOrigin) -> bool {
     origin.is_assignment()
         || matches!(
             origin,
-            TurnOrigin::Harness | TurnOrigin::TaskResult | TurnOrigin::Launch
+            TurnOrigin::Harness | TurnOrigin::TaskResult | TurnOrigin::Launch | TurnOrigin::PrivateInput
         )
 }
 

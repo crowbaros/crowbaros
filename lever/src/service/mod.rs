@@ -1451,8 +1451,8 @@ impl Service {
             .prepare_message(thread, mode, &request.text, &request.secrets)
     }
 
-    fn change_secret_target(&mut self, thread: &str) {
-        self.turns.change_secret_target(thread);
+    fn change_secret_target(&mut self, thread: &str, reason: &'static str) {
+        self.turns.change_secret_target(thread, reason);
     }
 
     fn forget_stopped_secrets(&mut self) {
@@ -1461,6 +1461,10 @@ impl Service {
 
     fn secret_files(&mut self) -> &mut secrets::Secrets {
         self.turns.secrets_mut()
+    }
+
+    fn redact_private(&self, thread: &str, text: &str) -> String {
+        self.turns.secrets().redact(thread, text).into_owned()
     }
 
     fn next_secret_expiry(&self) -> Option<Duration> {
@@ -2384,6 +2388,11 @@ impl Service {
 
     /// Forgets what the service kept to answer a peer that is gone.
     fn forget_peer(&mut self, peer_id: u64) {
+        self.detach_expired_secret_call(peer_id);
+        if let Some(id) = self.mcp.secret_disconnected_id(peer_id) {
+            self.secret_files()
+                .answer_calls(&id, secrets::CallReply::Refused("The private request was interrupted."));
+        }
         if let Some(check) = self.mcp.disconnect(peer_id) {
             self.cancel_thread_allowances(check);
         }

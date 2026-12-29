@@ -2,7 +2,7 @@ mod continuations;
 
 use super::{heard, idle_claude, lifecycle, send};
 use crate::claude::ClaudeHarness;
-use crate::harness::{BackgroundRequest, Harness, HarnessEvent, OwnTurnSource};
+use crate::harness::{BackgroundRequest, Harness, HarnessEvent, OwnTurnSource, TurnOutcome};
 use proptest::prelude::*;
 use serde_json::{Value, json};
 
@@ -402,6 +402,35 @@ fn goal_review_a_late_background_acknowledgement_cannot_cancel_another_command()
         }}),
     );
     assert_eq!(h.step_work.take_to_stop(None), ["earlier"]);
+}
+
+#[test]
+fn an_unmatched_report_hook_can_bind_a_prompt_that_claude_refuses() {
+    let mut h = waiting();
+    let command = send(&mut h, 8);
+    let [_, submit, begin] = report("draft", "run", "bash", "unmatched");
+    let events = heard(&mut h, submit);
+    assert!(
+        matches!(events.as_slice(), [HarnessEvent::TurnBound { turn: 8, .. }]),
+        "{events:?}"
+    );
+    assert!(
+        heard(&mut h, begin)
+            .iter()
+            .all(|event| !matches!(event, HarnessEvent::PromptAccepted { .. }))
+    );
+    assert!(matches!(
+        heard(&mut h, super::spoken()).as_slice(),
+        [HarnessEvent::TextChunk { .. }]
+    ));
+    let events = heard(&mut h, lifecycle(&command, "refused"));
+    assert!(
+        matches!(events.as_slice(), [
+            HarnessEvent::PromptFinished { turn: 8, outcome: TurnOutcome::Failed(failure), .. },
+            HarnessEvent::OwnTurnBegan { .. },
+        ] if failure.prompt_refused),
+        "{events:?}"
+    );
 }
 
 #[test]

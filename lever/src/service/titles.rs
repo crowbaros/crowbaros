@@ -243,6 +243,8 @@ fn thread_so_far_for_title(record: &ThreadRecord) -> String {
     let message = |turn: &TurnRecord| {
         if turn.origin == Some(TurnOrigin::TaskResult) {
             crowbar_protocol::lever::task_result_heading(&turn.message)
+        } else if turn.origin == Some(TurnOrigin::PrivateInput) {
+            quoted("Lever", &turn.message)
         } else if turn.origin == Some(TurnOrigin::Launch) {
             quoted("Agent launch", &turn.message)
         } else if turn.sender.is_some() {
@@ -343,6 +345,8 @@ pub(super) fn thread_markdown(record: &ThreadRecord) -> String {
     for turn in &record.turns {
         if turn.origin == Some(TurnOrigin::TaskResult) {
             says("Lever", &crowbar_protocol::lever::task_result_heading(&turn.message));
+        } else if turn.origin == Some(TurnOrigin::PrivateInput) {
+            says("Lever", &turn.message);
         } else if let Some(sender) = &turn.sender {
             says(&sender_heading(sender), &sent_message(&turn.message));
         } else if turn.origin == Some(TurnOrigin::Launch) {

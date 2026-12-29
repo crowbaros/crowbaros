@@ -6,8 +6,7 @@ use crowbar_protocol::launcher::web_url_host;
 pub(super) fn status(req: &agent::Request, view: &agent::RequestView) -> String {
     match view {
         agent::RequestView::Answered(status) => status.clone(),
-        agent::RequestView::Withdrawn if req.answer.as_deref() == Some("timed_out") => "Timed out".into(),
-        agent::RequestView::Withdrawn => "Withdrawn".into(),
+        agent::RequestView::Withdrawn => crowbar_protocol::lever::SecretRequest::receipt(req.answer.as_deref()).into(),
         agent::RequestView::Waiting => "Waiting for you".into(),
         agent::RequestView::Sending(_) => "Sending…".into(),
     }
@@ -106,8 +105,13 @@ impl AgentSurface {
             seconds if seconds.is_multiple_of(3600) => format!("{} hours", seconds / 3600),
             seconds => agent::format_elapsed(i64::try_from(seconds).unwrap_or(i64::MAX)),
         };
+        let closes = crate::drawer::waits::wait_when(
+            secret.expires_at,
+            chrono::Local::now().date_naive(),
+            crowbar_ui::time_format::current(cx),
+        );
         let scope = format!(
-            "Lever sends the Agent paths to temporary files. Other apps on your account can read the files for up to {lifetime}."
+            "This request closes {closes}. Lever sends the Agent paths to temporary files. Other apps on your account can read the files for up to {lifetime}."
         );
         let gap = px(if short { 4. } else { 8. });
         let scope_line = div()
