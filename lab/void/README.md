@@ -1504,6 +1504,8 @@ tell us whether a live Model would notice or correct the defect.
 | `stub_model.py` | Scripted OpenAI-compatible and Anthropic `/v1/messages` stub Model in Python, installed only in lab images |
 | `tree_apps.py` | A GTK 4 app and a Qt 6 app whose trees the compositor check reads from the accessibility bus, copied into the guest |
 | `guest.py` | What both checks share (building on `base/vm.py`): isolated UEFI VM runs on a copy of Base's disk, QMP input/screendumps and their pixels, VNC monitor hotplug, framed Unix-socket requests (`ask_framed`), and SSH |
+| `batch.py` | Runs [several desktop scenarios from one build](#several-scenarios-from-one-build) and records them |
+| `disks.py` | Lists the disks finished runs left and [releases the ones you name](#release-a-finished-runs-disk) |
 | `test_*.py` | Unit tests for the guest driver, session helpers, and checks |
 
 ```sh
@@ -1522,7 +1524,8 @@ system's temporary directory, since a socket's path may be no longer than 107
 bytes and a worktree's run directory can be. Neither check touches Base's own
 `.lab/base/disk.raw`.
 Both reach the guest with Base's SSH key, `.lab/base/id_ed25519`. A run that passes
-deletes its disk, 12 GB a run; a run that fails keeps it.
+deletes its disk, 12 GB a run; a run that fails keeps it until you
+[release it](#release-a-finished-runs-disk).
 
 Either check takes `--no-build`, for trying a change to the check itself
 sooner: it boots the image the last build left and builds nothing. That image must
@@ -1540,6 +1543,77 @@ lists, QEMU's virtio-gpu device included. Avoid running two checks or a Base
 build at once: they share Base's build directory, `.lab/base/`, and both
 checks overwrite `.lab/base/base.raw` with the lab account. Build Base again
 before writing `.lab/base/base.raw` to a real disk.
+
+### Several scenarios from one build
+
+```sh
+lab/void/desktop_check.py --only time-format,portal
+```
+
+This builds Base's image once and runs the scenarios in order. Each gets its
+own run directory, with its own copy of the image, firmware variables, log,
+captures and `results.json`, as if it ran alone. A scenario that fails keeps
+its disk, and the next one still runs. When its guest does not stop, the batch
+ends there. Ctrl+C stops the guest and the batch. During the shutdown it waits
+until the guest has been stopped and the results are written.
+
+The build is pinned to the revision, every uncommitted change, the build
+options and the image file. The batch checks them before each scenario and
+again when the guest has its copy, just before it boots. When one differs, the
+batch stops and the remaining scenarios are not run. Another Base build in the
+same checkout replaces the image, so it stops the batch too.
+
+`batch.json`, in the batch's directory under `.lab/void-desktop-batches/`,
+gives the build, each scenario's result and its run directory. Each run's
+`run.json` names the same build under `build`, with the image's SHA-256. The
+build's log is beside `batch.json`.
+
+A batch always builds, so it refuses `--no-build`, and it refuses `--profile`.
+The launch, interaction and other timings are not scenarios here. Give each
+side of a performance comparison a fresh build of its own.
+
+### Release a finished run's disk
+
+A failed or interrupted run keeps its disk so that you can boot it and look.
+`disks.py` covers the desktop, compositor, Claude and launch timing runs of
+this checkout:
+
+```sh
+lab/void/disks.py                          # each disk, and why it is kept or can go
+lab/void/disks.py release RUN...           # check the named runs, change nothing
+lab/void/disks.py release --delete RUN...  # delete the disk of each named run
+lab/void/disks.py hold RUN...              # keep a disk until unhold
+lab/void/disks.py unhold RUN...
+```
+
+`RUN` is a name from the list, such as
+`void-desktop-checks/20260101T120000-abcd1234`. There is no way to release all
+of them at once. A release deletes `disk.raw` and nothing else, so the record,
+firmware, logs, results and captures stay readable. Releasing it again does
+nothing. A release that was killed partway can leave the disk as
+`disk.raw.releasing`. The list still shows that run, and a second release
+finishes the job.
+
+A disk goes only when all of this holds, checked under the lock a starting
+guest takes:
+
+- `run.json` is for this directory and names this file as the disk the run made.
+- The check has ended and its guest is gone. The guest inherits the run's
+  lock, so the lock outlives a check that was killed. A guest that has just
+  powered off can hold it for a few seconds.
+- The disk is not on hold, and no other program has it open.
+- No part of the path under the checkout is a link, and the disk has no second
+  name.
+
+Runs from before `run.json` recorded the disk are always kept. Delete those by
+hand once you have looked at them.
+
+A release gives the disk's apparent size, its allocated size and the change in
+free space. They differ: the disk is sparse, and on Btrfs or XFS it shares
+blocks with Base's image. A copy of the current image can free almost nothing.
+Once a later build has replaced that image, the last disk that shares its
+blocks frees them. Other programs writing at the same time also move the
+free space.
 
 ## The compositor check
 
@@ -1727,6 +1801,8 @@ returns nonzero and retains `desktop.log`, `results.json`, the build log,
 service/kernel diagnostics, screenshots, and the failed disk in that run's
 directory. The desktop's accounts and services are described in
 [Base's README](../../base/README.md#the-desktops-accounts).
+
+`--only` takes one scenario, or [several separated by commas](#several-scenarios-from-one-build).
 
 `desktop_check.py --only default-apps` unlocks the desktop and exercises Software
 and playback from Files. Software searches a local XBPS repository with a

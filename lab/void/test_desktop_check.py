@@ -1259,6 +1259,9 @@ class Runs(unittest.TestCase):
             self.discarded = True
             return True
 
+        def close(self):
+            pass
+
     def main(self, *arguments, passes=True, stopped=None):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -1329,6 +1332,15 @@ class Runs(unittest.TestCase):
         self.assertEqual(json.loads((vm.work / 'results.json').read_text()), [
             {'name': 'smoke run completed', 'passed': False, 'detail': 'SIGTERM'},
         ])
+
+    def test_a_guest_that_does_not_stop_fails_the_run_and_keeps_its_disk(self):
+        with patch.object(self.Guest, 'running', return_value=True), \
+                patch.object(self.Guest, 'stop', create=True), \
+                patch.object(desktop_session.DesktopSession, 'diagnostics'):
+            vm, code, _, log = self.main()
+        self.assertEqual((code, vm.discarded), (1, False))
+        self.assertIn('The guest did not stop, so its disk is kept.', log)
+        self.assertIn('RESULT: 1 passed, 1 failed', log)
 
     def test_a_run_with_no_build_leaves_nothing_that_reads_as_evidence(self):
         vm, code, build_base, log = self.main('--no-build')
