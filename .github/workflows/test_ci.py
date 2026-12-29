@@ -861,6 +861,7 @@ class Changes(unittest.TestCase):
     def test_a_job_that_fails_or_is_cancelled_fails_the_gate(self):
         job = WORKFLOW.read_text().split('  rust:\n', 1)[1].split('  shell:\n', 1)[0]
         self.assertNotIn('continue-on-error', job)
+        self.assertIn('\n      CROWBAR_ISOLATION_TESTS: "1"\n', job)
         gate = WORKFLOW.read_text().split('    name: CI passed\n', 1)[1]
         self.assertRegex(gate, r'\n    needs: \[[^]]*\brust\b[^]]*\]\n')
         self.assertTrue(gate.startswith('    if: always()\n'))
