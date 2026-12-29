@@ -54,15 +54,6 @@ impl AgentController {
         self.composer.acknowledge(from, Some(thread), open)
     }
 
-    pub(super) fn replace_command(&mut self, range: Range<usize>, insert: &str, effects: &mut Vec<AgentEffect>) {
-        let mut draft = self.composer.current_draft.clone();
-        let caret = range.start + insert.len();
-        draft.replace_range(range, insert);
-        self.slash_menu.input_changed();
-        self.set_composer_text(draft, effects);
-        self.composer.caret = Some(caret);
-    }
-
     pub(super) fn take(&mut self, menu: &Menu, effects: &mut Vec<AgentEffect>) {
         let Some(item) = menu.items.get(self.slash_menu.highlight) else {
             return;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::*;
 use crate::agent::slash::MenuKind;
+use std::ops::Range;
 
 impl AgentController {
     pub(super) fn set_composer_text(&mut self, text: impl Into<String>, effects: &mut Vec<AgentEffect>) {
@@ -17,6 +18,15 @@ impl AgentController {
         } else {
             effects.push(AgentEffect::SetComposerText(text));
         }
+    }
+
+    pub(super) fn replace_command(&mut self, range: Range<usize>, insert: &str, effects: &mut Vec<AgentEffect>) {
+        let mut draft = self.composer.current_draft.clone();
+        let caret = range.start + insert.len();
+        draft.replace_range(range, insert);
+        self.slash_menu.input_changed();
+        self.set_composer_text(draft, effects);
+        self.composer.caret = Some(caret);
     }
 
     pub(super) fn reconcile_ui(&mut self, effects: &mut Vec<AgentEffect>) {

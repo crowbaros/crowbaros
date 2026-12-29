@@ -543,7 +543,7 @@ impl CatalogState {
         self.thread_commands.get(thread).map(Vec::as_slice)
     }
 
-    pub(super) fn offered_commands(&self, thread: Option<&str>, instance: &str) -> Option<&[HarnessCommand]> {
+    fn offered_commands(&self, thread: Option<&str>, instance: &str) -> Option<&[HarnessCommand]> {
         thread
             .and_then(|id| self.commands_for(id))
             .or_else(|| self.instance(instance)?.commands.as_deref())
@@ -768,6 +768,10 @@ impl Service {
 
     pub(super) fn thread_control_requested(&self, thread: &str, instance: &str, text: &str) -> bool {
         self.catalog.is_thread_control(thread, text) || self.typed_switch(instance, text).is_some()
+    }
+
+    pub(super) fn has_harness_command(&self, session: Option<&str>, instance: &str, text: &str) -> bool {
+        crowbar_protocol::lever::has_harness_command(text, self.catalog.offered_commands(session, instance))
     }
 
     pub(super) fn configured_access(&self, instance: &str) -> bool {

@@ -5077,8 +5077,7 @@ impl Service {
         }
 
         let session = target.move_commit.is_none().then_some(target.thread_id.as_str());
-        let commands = self.catalog.offered_commands(session, &target.instance_id);
-        let is_slash = crowbar_protocol::lever::has_harness_command(&request.text, commands);
+        let is_slash = self.has_harness_command(session, &target.instance_id, &request.text);
         let defer_goals = target.needs_handoff
             && !origin.is_person_message()
             && self.recorded().has_open_goals(&target.thread_id).unwrap_or(true);
