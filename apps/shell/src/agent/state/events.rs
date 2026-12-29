@@ -414,9 +414,12 @@ impl AgentState {
                             }
                             for req in &mut turn.requests {
                                 if req.state == RequestState::Waiting
-                                    && req.subagent.as_ref().is_some_and(|s| gone.contains(s))
+                                    && (req.private() || req.subagent.as_ref().is_some_and(|s| gone.contains(s)))
                                 {
                                     req.state = RequestState::Withdrawn;
+                                    req.secret = None;
+                                    req.sending = None;
+                                    changed = true;
                                 }
                             }
                         }

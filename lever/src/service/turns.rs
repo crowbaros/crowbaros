@@ -10,7 +10,7 @@ mod rows;
 
 use super::compaction::{COMPACT, Candidate};
 use super::notices::{Notices, PendingNotice};
-use super::secrets::{OutputRedactor, Secrets};
+use super::secrets::{CallReply, OutputRedactor, Secrets};
 use super::share_ledger::ShareLedger;
 use super::shares::{AttachedShareImage, WaitingShare};
 use super::wire::{
@@ -2689,6 +2689,7 @@ impl Service {
                 .working_subagents()
                 .all(|s| s.thread_id != thread_id || s.stop_asked.is_some())
                 && self.turns.moved_commands_were_asked_to_stop(thread_id)
+                && (current || !self.has_private_work(thread_id))
                 && self.turns.working_turn(thread_id).is_none_or(|active| {
                     active.stop_asked.is_some() || requested_turn.is_none_or(|t| active.turn == t)
                 });
@@ -4527,6 +4528,10 @@ impl Service {
                 .waiting_request(&id)
                 .filter(|waiting| waiting.record.kind == crate::mcp::TOOL_REQUEST_SECRET)
                 .map(|_| "interrupted");
+            if reason.is_some() {
+                self.secret_files()
+                    .answer_calls(&id, CallReply::Refused("The private request was interrupted."));
+            }
             broadcasts.extend(self.record().request_ended(&id, RequestState::Withdrawn, reason, log));
         }
         broadcasts

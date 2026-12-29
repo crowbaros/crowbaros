@@ -1406,8 +1406,9 @@ card is open. The person answers through `answer-secret` on the surface or
 person socket. The first submission or decline settles the request for
 every attached client. Asking for the same label, link and fields in the
 same thread and goal returns the open card's ID and deadline. A request
-key belongs to one turn and caller. Reusing it for another form there
-fails. The bridge waits 180 seconds by default and
+key belongs to one turn and caller, including a caller that joins an
+existing request. Reusing it for another form there fails. The bridge
+waits 180 seconds by default and
 at most 200 seconds. It returns paths for a submission in that time.
 Otherwise it returns `pending` and the card can stay open until one hour
 after it opened. Both deadlines count time asleep.
@@ -1417,8 +1418,11 @@ if that turn is interrupted while Lever is running. A late answer
 goes to a working turn of the same goal if the harness can take it. If
 the harness declines or cannot take it, Lever starts one turn when the
 thread is free. Lever records submission, then marks delivery in progress
-before sending paths. A retry of the tool gets the submission status.
-An uncertain delivery is never sent again. Lever checks
+before sending paths. A retry returns `submitted` while delivery is
+pending. After delivery, the same key returns `provided` without paths.
+The Agent can ask for a correction with a fresh key. If a steer ends
+without an acknowledgement, Lever reports an uncertain delivery and
+blocks another request for that form in the receiving turn. Lever checks
 the session, Model, folder, goal and write access before delivery. Only the
 harness gets the file paths, in context held in memory. The follow-up
 message names the requesting turn. The answer values stay out of the
@@ -1430,7 +1434,9 @@ thread. A Stop scoped to an older turn affects only that turn. History
 keeps the request label, attribution and outcome. Lever tells the thread
 on its next prompt why input was unavailable or delivery was uncertain.
 Restart settles submissions still awaiting delivery. Deleting the thread
-also deletes its pending outcomes.
+also deletes its pending outcomes. A delivery that can start or is in
+progress holds off deletion. If the harness is off, deletion erases the
+queued input.
 
 Lever writes one file per supplied field, mode `0600`, under
 `$XDG_RUNTIME_DIR/crowbar-lever/secrets/<thread-id>/` on tmpfs in a

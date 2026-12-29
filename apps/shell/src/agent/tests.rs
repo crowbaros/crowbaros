@@ -5623,6 +5623,55 @@ fn a_turn_the_harness_begins_shows_as_its_own_reopens_and_takes_a_message() {
 }
 
 #[test]
+fn reconnect_private_requests_need_a_fresh_descriptor_even_on_a_finished_turn() {
+    let snapshot = |state: &str| {
+        lever_event(serde_json::json!({
+            "reply":"resumed","thread":"t-1","working":state == "working","turns":[{
+                "turn":1,"state":state,"message":"Connect","requests":[{
+                    "request":"ask","kind":"request_secret","title":"Code","state":"waiting",
+                    "secret":{"reason":"Pair","fields":[{"name":"secret","label":"Code"}],
+                        "expires_at":4102444800_i64,"ttl_seconds":86400}
+                }]
+            }]
+        }))
+    };
+    for before in ["working", "done", "interrupted"] {
+        let mut state = connected_state(true);
+        state.apply(snapshot(before), true);
+        assert!(state.turns()[0].requests[0].secret.is_some());
+        state.apply(AgentEvent::Disconnected, true);
+        state.apply(
+            AgentEvent::Connected {
+                status: sample_status(vec!["OpenCode"]),
+                resumed: None,
+                preserved_thread: Some("t-1".into()),
+                resume_error: Some("Could not load the previous thread right now.".into()),
+            },
+            true,
+        );
+        let turn = &state.turns()[0];
+        assert_eq!(request_view(&turn.state, &turn.requests[0]), RequestView::Withdrawn);
+        assert!(turn.requests[0].secret.is_none());
+        assert!(state.begin_secret_answer("ask", None).is_none());
+
+        state.apply(AgentEvent::Disconnected, true);
+        let AgentEvent::Resumed(resumed) = snapshot("interrupted") else {
+            unreachable!()
+        };
+        state.apply(
+            AgentEvent::Connected {
+                status: sample_status(vec!["OpenCode"]),
+                resumed: Some(Box::new(resumed)),
+                preserved_thread: Some("t-1".into()),
+                resume_error: None,
+            },
+            true,
+        );
+        assert_eq!(state.begin_secret_answer("ask", None).as_deref(), Some("t-1"));
+    }
+}
+
+#[test]
 fn a_reconnect_that_cannot_resume_leaves_no_cached_subagent_working_or_its_request_waiting() {
     let mut state = connected_state(true);
     state.apply(

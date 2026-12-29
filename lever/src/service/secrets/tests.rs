@@ -215,13 +215,13 @@ fn only_the_first_matching_steer_reply_can_release_one_follow_up_even_with_no_fi
             secrets.end_turn("t-1", 1);
             secrets.forget_stopped(|_| false);
             assert_eq!(secrets.pending_inputs().len(), 1);
-            let context = secrets.steer_input("r-1", 5).unwrap();
-            assert!(secrets.steer_input("r-1", 6).is_none());
-            assert!(secrets.input_steer_answered(6, repeated).is_none());
+            let context = secrets.steer_input("r-1", 5, 2).unwrap();
+            assert!(secrets.steer_input("r-1", 6, 2).is_none());
+            assert!(!secrets.input_steer_answered(6, repeated));
             assert!(secrets.pending_inputs().is_empty());
-            assert!(secrets.input_steer_answered(5, reply).is_some());
-            assert!(secrets.input_steer_answered(5, repeated).is_none());
-            assert!(secrets.steer_input("r-1", 7).is_none());
+            assert!(secrets.input_steer_answered(5, reply));
+            assert!(!secrets.input_steer_answered(5, repeated));
+            assert!(secrets.steer_input("r-1", 7, 2).is_none());
             if matches!(reply, InputReply::Refused) {
                 let pending = secrets.pending_inputs();
                 assert_eq!(pending.len(), 1);
@@ -237,7 +237,71 @@ fn only_the_first_matching_steer_reply_can_release_one_follow_up_even_with_no_fi
             } else {
                 "provided"
             };
-            assert_eq!(secrets.take_receipts()["r-1"], expected);
+            if matches!(reply, InputReply::Refused) {
+                assert_eq!(secrets.next_receipt().unwrap().outcome, "submitted");
+            }
+            let receipt = secrets.next_receipt().unwrap();
+            assert_eq!(receipt.request, "r-1");
+            assert_eq!(receipt.outcome, expected);
+            assert!(secrets.next_receipt().is_none());
         }
+    }
+}
+
+#[test]
+fn retiring_an_unanswered_steer_wipes_files_and_prevents_retries_only_in_the_receiving_turn() {
+    let runtime = Runtime::new();
+    for reason in [
+        "stopped",
+        "archived",
+        "timed_out",
+        "model_changed",
+        "access_changed",
+        "session_changed",
+    ] {
+        let mut secrets = runtime.secrets();
+        let source = origin("t-sign-in");
+        let mut prompt = prompt();
+        let recipient = Recipient {
+            instance: "example".into(),
+            session: Some("main".into()),
+            model: None,
+            mode: "ask-first".into(),
+            cwd: "/tmp".into(),
+        };
+        let values = BTreeMap::from([("item".into(), SecretValue::new("example-value"))]);
+        let result = secrets
+            .provide(&source, &prompt, values, Some(("r-1", recipient)))
+            .unwrap();
+        let path: serde_json::Value = serde_json::from_str(&result).unwrap();
+        let path = Path::new(path["file"].as_str().unwrap());
+        let reader = File::open(path).unwrap();
+        secrets.end_turn(&source.thread, 1);
+        assert!(!secrets.input_in_progress(&source.thread));
+        assert!(secrets.steer_input("r-1", 7, 2).is_some());
+        assert!(secrets.input_in_progress(&source.thread));
+        if reason == "timed_out" {
+            secrets.expire(secrets.active[0].expires);
+        } else {
+            secrets.retire(Some(&source.thread), None, reason);
+        }
+        erased(path, reader, 13);
+        assert!(!secrets.input_in_progress(&source.thread));
+        assert!(!secrets.awaiting_input_delivery(&source.thread));
+        assert!(!secrets.input_steer_answered(7, InputReply::Taken));
+        assert!(!secrets.input_steer_answered(7, InputReply::Refused));
+        let receipt = secrets.next_receipt().unwrap();
+        assert_eq!(receipt.outcome, "uncertain");
+        assert_eq!(receipt.unconfirmed.unwrap().1, reason);
+        assert!(secrets.next_receipt().is_none());
+        prompt.key = None;
+        let target = Origin {
+            turn: 2,
+            ..source.clone()
+        };
+        assert_eq!(secrets.retry(&target, &prompt), Some(Err(UNCONFIRMED)));
+        assert!(secrets.retry(&source, &prompt).is_none());
+        secrets.end_turn(&target.thread, target.turn);
+        assert!(secrets.retry(&target, &prompt).is_none());
     }
 }

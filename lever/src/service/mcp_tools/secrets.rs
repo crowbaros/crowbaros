@@ -1,4 +1,4 @@
-use super::super::secrets::{DeliveryError, KEY_CONFLICT, Origin, Recipient, boottime};
+use super::super::secrets::{CallReply, DeliveryError, Origin, Recipient, boottime, submitted};
 use super::super::turns::RequestTarget;
 use super::super::wire::{ReplyFrame, error_outcome_for_request, ok_reply, unix_now};
 use super::super::{requests, thread_access};
@@ -61,6 +61,11 @@ impl Service {
                 _ => None,
             })
             .chain(self.mcp.deferred_secrets.values().map(Box::as_ref))
+    }
+
+    pub(in crate::service) fn has_private_work(&self, thread: &str) -> bool {
+        self.pending_secrets().any(|held| held.origin.thread == thread)
+            || self.turns.secrets().awaiting_input_delivery(thread)
     }
 
     pub(in crate::service) fn learn_private_model(&mut self, thread: &str, model: &str) {
@@ -149,33 +154,32 @@ impl Service {
         self.defer_broadcasts(expired);
         let stale = self.check_private_recipients(Some(&origin.thread), log);
         self.defer_broadcasts(stale);
-        if prompt.key.is_some()
-            && self
-                .pending_secrets()
-                .any(|held| held.origin == origin && held.prompt.key == prompt.key && !held.prompt.same_form(&prompt))
-        {
-            return immediate(Err(KEY_CONFLICT));
-        }
         if let Some(prior) = self.turns.secrets().retry(&origin, &prompt) {
             return immediate(prior);
-        }
-        if let Some(status) = self.turns.secrets().submitted(&origin.thread, &prompt, |source| {
-            self.same_input_goal(&origin.thread, source, turn)
-        }) {
-            return immediate(Ok(status));
         }
         if self.mcp.confirmations.contains_key(&peer) || self.pending_thread_calls().any(|other| other == peer) {
             return immediate(Err("This request is already waiting."));
         }
-        if !requests::public_scope(self.secret_files(), &origin.thread, call.arguments) {
+        if !requests::task_scope(self.secret_files(), &origin.thread, call.arguments) {
             return immediate(Err("Use public labels and instructions without private data."));
         }
-        if let Some(held) = self.pending_secrets().find(|held| {
-            held.origin.thread == origin.thread
-                && held.prompt.same_form(&prompt)
-                && self.same_input_goal(&origin.thread, held.origin.turn, turn)
+        if let Some(id) = self.turns.secrets().submitted(&origin.thread, &prompt, |source| {
+            self.same_input_goal(&origin.thread, source, turn)
         }) {
-            return immediate(Ok(held.open()));
+            self.secret_files().bind(&origin, &prompt, &id, CallReply::Submitted);
+            return immediate(Ok(submitted(&id, &prompt)));
+        }
+        let open = self
+            .pending_secrets()
+            .find(|held| {
+                held.origin.thread == origin.thread
+                    && held.prompt.same_form(&prompt)
+                    && self.same_input_goal(&origin.thread, held.origin.turn, turn)
+            })
+            .map(|held| (held.id.clone(), held.open()));
+        if let Some((id, status)) = open {
+            self.secret_files().bind(&origin, &prompt, &id, CallReply::Open);
+            return immediate(Ok(status));
         }
         let Ok(Some(meta)) = self.recorded().meta(&origin.thread) else {
             return immediate(Err(RESTRICTED));
@@ -208,6 +212,7 @@ impl Service {
         else {
             return immediate(Err("Could not record the request."));
         };
+        self.secret_files().bind(&origin, &prompt, &id, CallReply::Open);
         self.mcp.confirmations.insert(
             peer,
             Confirmation::Secret(Box::new(PendingSecret {
@@ -295,13 +300,11 @@ impl Service {
             Err("declined") => (RequestState::Answered, "declined"),
             Err(why) => (RequestState::Withdrawn, why),
         };
-        let held = match peer {
-            Some(peer) => match self.mcp.confirmations.remove(&peer) {
-                Some(Confirmation::Secret(held)) => Some(held),
-                _ => None,
-            },
-            None => self.mcp.deferred_secrets.remove(request),
-        };
+        if let Some(peer) = peer {
+            self.mcp.confirmations.remove(&peer);
+        } else {
+            self.mcp.deferred_secrets.remove(request);
+        }
         let reply = result.map_err(|why| match why {
             "declined" => "The person declined the request.",
             "timed_out" => "The private request expired.",
@@ -309,18 +312,17 @@ impl Service {
             "unavailable" => UNAVAILABLE,
             "archived" => "The thread was archived.",
             "deleted" => "The thread was deleted.",
+            "interrupted" => "The private request was interrupted.",
             _ => "The request was stopped.",
         });
-        if let Some(held) = held
-            && let Err(message) = reply
-            && matches!(answer, "declined" | "timed_out" | "unavailable")
-            && self
-                .recorded()
-                .history_turn(&held.origin.thread, &held.session, held.origin.subagent.is_some())
-                == Some((held.origin.turn, held.origin.subagent.clone()))
-        {
-            self.secret_files().refuse(held.origin, held.prompt, message);
-        }
+        self.secret_files().answer_calls(
+            request,
+            match &reply {
+                Err(message) => CallReply::Refused(message),
+                Ok(_) if peer.is_none() => CallReply::Submitted,
+                Ok(_) => CallReply::Provided,
+            },
+        );
         if let Some(peer) = peer {
             self.reply_later(PeerReply {
                 peer_id: peer,

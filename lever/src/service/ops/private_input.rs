@@ -3,8 +3,9 @@ use super::{
     instance_unavailable, store_failed,
 };
 use crate::harness::PromptAttachments;
-use crate::service::secrets::{Origin, PendingInput};
+use crate::service::secrets::PendingInput;
 use crate::service::thread_access;
+use crowbar_protocol::lever::SecretRequest;
 
 impl Service {
     pub(in crate::service) fn same_input_goal(&self, thread: &str, source: u64, turn: u64) -> bool {
@@ -41,13 +42,25 @@ impl Service {
 
     pub(in crate::service) fn private_receipts(&mut self, log: &mut Log) -> Vec<Broadcast> {
         let mut events = Vec::new();
-        for (request, outcome) in self.secret_files().take_receipts() {
-            match self.record().private_delivery(&request, outcome) {
-                Ok(Some(event)) if outcome != "submitted" => events.push(event),
+        while let Some(receipt) = self.secret_files().next_receipt() {
+            match self.record().private_delivery(&receipt.request, receipt.outcome) {
+                Ok(Some(event)) if receipt.outcome != "submitted" => {
+                    events.push(event);
+                    if let Some((origin, reason)) = receipt.unconfirmed {
+                        let mut note = String::new();
+                        if reason != "uncertain" {
+                            note.push_str(SecretRequest::receipt(Some(reason)));
+                            note.push_str(". ");
+                        }
+                        note.push_str("Lever couldn’t confirm that the Agent received the private input.");
+                        events.extend(self.record().note(&origin.thread, origin.turn, "{}", &note, true, log));
+                    }
+                }
                 Ok(_) => {}
                 Err(error) => {
                     store_failed(log, &error);
-                    self.secret_files().retry_receipt(request, outcome);
+                    self.secret_files().retry_receipt(receipt);
+                    break;
                 }
             }
         }
@@ -69,7 +82,7 @@ impl Service {
         }
         let steer = self.next_notice_number();
         if self.begin_private_delivery(&input.request, log)
-            && let Some(context) = self.secret_files().steer_input(&input.request, steer)
+            && let Some(context) = self.secret_files().steer_input(&input.request, steer, turn)
             && let Some(harness) = self.thread_harness_mut(thread)
         {
             let empty = PromptAttachments {
@@ -78,17 +91,6 @@ impl Service {
             };
             harness.steer(thread, steer, &session, None, empty, &context);
         }
-    }
-
-    pub(in crate::service) fn uncertain_input(&mut self, origin: &Origin, log: &mut Log) -> Vec<Broadcast> {
-        self.record().note(
-            &origin.thread,
-            origin.turn,
-            "{}",
-            "Lever couldn’t confirm that the Agent received the private input.",
-            true,
-            log,
-        )
     }
 
     fn undelivered_input(&mut self, input: &PendingInput, log: &mut Log) -> Vec<Broadcast> {

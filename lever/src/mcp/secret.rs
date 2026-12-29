@@ -13,7 +13,7 @@ pub(super) fn definition() -> Value {
     let hint = json!({"type": "string", "maxLength": 256});
     json!({
         "name": TOOL_REQUEST_SECRET,
-        "description": "Ask privately for an external credential, passphrase, pairing code or token. Keep values out of chat and arguments. For local CrowbarOS root use run_as_root or run_as_root_in_order, never request the local password. Returns {file} or {files: {name: path}}. Read via stdin without printing. Other programs on this account can read the files for up to 24 hours. If status is pending, the card stays open for up to an hour. Finish this turn and do not ask again while it is open. Submitted means the person answered. Lever will tell this thread when the input arrives.",
+        "description": "Ask privately for an external credential, passphrase, pairing code or token. Keep values out of chat and arguments. For local CrowbarOS root use run_as_root or run_as_root_in_order, never request the local password. Returns {file} or {files: {name: path}}. Read via stdin without printing. Other programs on this account can read the files for up to 24 hours. If status is pending, the card stays open for up to an hour. Finish this turn and do not ask again while it is open. Submitted means the person answered. Wait for Lever to deliver the input to this thread. Provided means delivery is complete. Use a new request ID for a correction.",
         "inputSchema": {
             "type": "object",
             "required": ["label", "reason"],

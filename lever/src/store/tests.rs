@@ -1472,7 +1472,19 @@ fn private_delivery_records_only_one_final_outcome_even_if_recovery_runs_again()
             assert_eq!(receipt.answer.as_deref(), Some(*answer));
             assert!(receipt.secret.is_none());
             if *answer == "delivering" {
-                assert!(store.private_delivery(&id, "delivering").unwrap().is_none());
+                for unsent in [
+                    "delivering",
+                    "stopped",
+                    "archived",
+                    "timed_out",
+                    "access_changed",
+                    "model_changed",
+                    "session_changed",
+                    "goal_changed",
+                    "undelivered",
+                ] {
+                    assert!(store.private_delivery(&id, unsent).unwrap().is_none());
+                }
             }
         }
         store.withdraw_all_waiting().unwrap();

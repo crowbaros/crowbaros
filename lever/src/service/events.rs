@@ -192,7 +192,7 @@ impl Service {
                 } else {
                     InputReply::Refused
                 };
-                if self.secret_files().input_steer_answered(steer, reply).is_some() {
+                if self.secret_files().input_steer_answered(steer, reply) {
                     return Effects::default();
                 }
                 if let Some(notice) = self.turns.take_notice(steer) {
@@ -201,11 +201,8 @@ impl Service {
                 self.steer_answered(steer, taken, std::time::Instant::now(), log)
             }
             HarnessEvent::SteerUncertain { steer } => {
-                if let Some(origin) = self.secret_files().input_steer_answered(steer, InputReply::Uncertain) {
-                    return Effects {
-                        broadcasts: self.uncertain_input(&origin, log),
-                        ..Effects::default()
-                    };
+                if self.secret_files().input_steer_answered(steer, InputReply::Uncertain) {
+                    return Effects::default();
                 }
                 match self.turns.take_notice(steer) {
                     Some(notice) => self.notice_answered(&notice, false, log),

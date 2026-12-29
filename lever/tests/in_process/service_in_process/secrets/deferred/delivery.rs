@@ -259,8 +259,14 @@ fn an_interrupted_live_call_is_reported_once() {
 fn a_live_bridge_that_disconnects_before_the_deadline_leaves_a_reason() {
     let mut s = Session::new("ask-first");
     let event = s.ask();
+    s.call["arguments"]["clientRequestId"] = json!("joined");
+    let joined = s.service.handle_request(4, false, true, &s.call, &mut s.log);
+    assert_pending(&joined.reply.unwrap(), &event);
     s.service.on_peer_gone(2);
     s.wake();
+    let retry = s.service.handle_request(5, false, true, &s.call, &mut s.log);
+    assert!(retry.broadcasts.is_empty());
+    assert!(retry.reply.unwrap()["text"].as_str().unwrap().contains("interrupted"));
     let card = &s.resume()["turns"][0]["requests"][0];
     assert_eq!(card["answer"], "interrupted");
     assert!(card.get("secret").is_none());
@@ -405,6 +411,7 @@ fn after_a_confirmed_steer_the_same_form_can_collect_a_correction_with_a_fresh_k
     });
     s.service.on_harness_readable(&mut s.log);
     assert_eq!(s.resume()["turns"][0]["requests"][0]["answer"], "provided");
+    assert_status(&mut s, &event, "provided");
     s.call["arguments"]["clientRequestId"] = json!("correction");
     let correction = s.ask();
     assert_ne!(event["request"], correction["request"]);
@@ -414,24 +421,38 @@ fn after_a_confirmed_steer_the_same_form_can_collect_a_correction_with_a_fresh_k
 
 #[test]
 fn stopping_an_older_helper_cannot_cancel_a_newer_finished_turns_open_card() {
-    let mut s = Session::new("ask-first");
-    s.use_helper();
-    s.finish();
-    s.person_message(2);
-    s.call["meta_session"] = json!("main");
-    let event = s.ask();
-    s.service.age_confirmations_for_test(Duration::from_secs(201));
-    let out = s.service.on_wake(&mut s.log);
-    let reply = out.replies.iter().find(|r| r.peer_id == 2).unwrap();
-    assert_pending(&reply.message, &event);
-    s.service.on_peer_gone(2);
-    finish_turn(&mut s.service, &s.handle, &mut s.log, &s.thread, 2);
-    assert_eq!(s.resume()["turns"][1]["requests"][0]["secret"], event["secret"]);
-    assert_eq!(s.send(json!({"op":"stop","thread":s.thread,"turn":1}))["reply"], "ok");
-    s.wake();
-    let resumed = s.resume();
-    assert_eq!(resumed["turns"][1]["requests"][0]["secret"], event["secret"]);
-    assert_eq!(s.submit(&event, Value::Null)["reply"], "ok");
+    for submitted in [false, true] {
+        let mut s = Session::new("ask-first");
+        s.use_helper();
+        s.finish();
+        s.person_message(2);
+        s.call["meta_session"] = json!("main");
+        let event = s.ask();
+        s.service.age_confirmations_for_test(Duration::from_secs(201));
+        let out = s.service.on_wake(&mut s.log);
+        let reply = out.replies.iter().find(|r| r.peer_id == 2).unwrap();
+        assert_pending(&reply.message, &event);
+        s.service.on_peer_gone(2);
+        finish_turn(&mut s.service, &s.handle, &mut s.log, &s.thread, 2);
+        assert_eq!(s.resume()["turns"][1]["requests"][0]["secret"], event["secret"]);
+        if submitted {
+            assert_eq!(s.submit(&event, json!({"secret":SAMPLE}))["reply"], "ok");
+        }
+        assert_eq!(s.send(json!({"op":"stop","thread":s.thread,"turn":1}))["reply"], "ok");
+        s.wake();
+        let resumed = s.resume();
+        let card = &resumed["turns"][1]["requests"][0];
+        if submitted {
+            assert!(matches!(
+                card["answer"].as_str(),
+                Some("submitted" | "delivering" | "provided")
+            ));
+            assert!(s.only_file().is_file());
+        } else {
+            assert_eq!(card["secret"], event["secret"]);
+            assert_eq!(s.submit(&event, Value::Null)["reply"], "ok");
+        }
+    }
 }
 
 #[test]
@@ -554,4 +575,225 @@ fn an_unsent_follow_up_loses_its_files_if_the_session_cannot_start() {
     assert_erased(&path, reader);
     assert!(s.steers().is_empty());
     s.later_result(&event, 3, "undelivered");
+}
+
+#[test]
+fn a_queued_answer_is_erased_on_delete_when_the_harness_is_off() {
+    let mut s = Session::new("ask-first");
+    let event = s.deferred();
+    s.finish();
+    let mut instance = s.send(json!({"op":"instances"}))["instances"][0].clone();
+    assert_eq!(instance["id"], "fake");
+    instance["enabled"] = json!(false);
+    assert_eq!(
+        s.send(json!({"op":"update-instance","instance":instance}))["reply"],
+        "instance"
+    );
+    catalog::settle_instances(&mut s.service, &mut s.log);
+    s.fill(&event);
+    let path = s.only_file();
+    let reader = File::open(&path).unwrap();
+    let resumed = s.resume();
+    assert_eq!(resumed["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(resumed["turns"][0]["requests"][0]["answer"], "submitted");
+    let request = json!({"op":"delete","thread":s.thread});
+    let out = s.service.handle_request(4, true, false, &request, &mut s.log);
+    assert_eq!(out.reply.unwrap()["reply"], "deleted");
+    assert!(
+        out.broadcasts
+            .iter()
+            .any(|b| b.message["request"] == event["request"] && b.message["answer"] == "deleted")
+    );
+    assert!(out.broadcasts.iter().all(|b| b.message["event"] != "note"));
+    assert_erased(&path, reader);
+    assert_eq!(s.resume()["code"], "no-thread");
+    s.wake();
+    assert!(s.steers().is_empty());
+    s.check_request_storage();
+}
+
+#[test]
+fn delete_protects_a_starting_follow_up_and_an_in_flight_steer() {
+    for steering in [false, true] {
+        let mut s = Session::new("ask-first");
+        let event = s.deferred();
+        if !steering {
+            s.interrupt();
+        }
+        s.fill(&event);
+        let path = s.only_file();
+        let reply = s.send(json!({"op":"delete","thread":s.thread}));
+        assert_eq!(reply["code"], "working");
+        assert!(path.is_file());
+        if steering {
+            s.handle.push_event(HarnessEvent::SteerAnswered {
+                steer: s.steers()[0].0,
+                taken: Ok(()),
+            });
+            s.service.on_harness_readable(&mut s.log);
+            s.finish();
+            assert_eq!(s.steers().len(), 1);
+        } else {
+            assert_eq!(s.follow_up(&event, 2), path);
+        }
+        assert_eq!(s.resume()["turns"][0]["requests"][0]["answer"], "provided");
+    }
+}
+
+#[test]
+fn an_uncertain_steer_blocks_the_form_on_the_receiving_turn_with_or_without_a_key() {
+    let mut s = Session::new("ask-first");
+    let event = s.deferred();
+    s.finish();
+    s.person_message(2);
+    s.fill(&event);
+    s.handle
+        .push_event(HarnessEvent::SteerUncertain { steer: s.steers()[0].0 });
+    s.service.on_harness_readable(&mut s.log);
+    for key in [None, Some("other"), Some("sign-in")] {
+        let mut call = s.call.clone();
+        call["arguments"]["reason"] = json!("Try again");
+        if let Some(key) = key {
+            call["arguments"]["clientRequestId"] = json!(key);
+        } else {
+            call["arguments"].as_object_mut().unwrap().remove("clientRequestId");
+        }
+        let retry = s.service.handle_request(4, false, true, &call, &mut s.log);
+        assert!(retry.broadcasts.is_empty());
+        let reply = retry.reply.unwrap();
+        assert_eq!(reply["ok"], false);
+        assert!(reply["text"].as_str().unwrap().contains("could not confirm"));
+        assert!(!reply.to_string().contains("/secrets/"));
+    }
+    assert_eq!(s.steers().len(), 1);
+    finish_turn(&mut s.service, &s.handle, &mut s.log, &s.thread, 2);
+    assert!(s.person_message(3).contains("could not be confirmed"));
+    let correction = s.ask();
+    assert_ne!(correction["request"], event["request"]);
+    assert_eq!(s.answer(&correction, Value::Null, "declined")["ok"], false);
+    s.check_request_storage();
+}
+
+#[test]
+fn only_the_requesting_live_call_can_replay_private_paths() {
+    let mut s = Session::new("ask-first");
+    let event = s.ask();
+    let original = s.call.clone();
+    s.use_helper();
+    let again = s.service.handle_request(4, false, true, &s.call, &mut s.log);
+    assert_pending(&again.reply.unwrap(), &event);
+    let result = s.answer(&event, json!({"secret":SAMPLE}), "provided");
+    assert!(result.to_string().contains("/secrets/"));
+    let mut echo = s.call.clone();
+    echo["arguments"]["clientRequestId"] = json!("echo");
+    echo["arguments"]["label"] = json!(s.only_file());
+    let rejected = s.service.handle_request(8, false, true, &echo, &mut s.log);
+    assert!(rejected.broadcasts.is_empty());
+    assert_eq!(rejected.reply.unwrap()["ok"], false);
+    assert_eq!(
+        s.service
+            .handle_request(5, false, true, &original, &mut s.log)
+            .reply
+            .unwrap(),
+        result
+    );
+    assert_status(&mut s, &event, "provided");
+    s.check_request_storage();
+}
+
+fn assert_status(s: &mut Session, event: &Value, expected: &str) {
+    let again = s.service.handle_request(6, false, true, &s.call, &mut s.log);
+    assert!(again.broadcasts.is_empty());
+    let reply = again.reply.unwrap();
+    assert_eq!(reply["ok"], true);
+    assert_private(&reply);
+    assert!(!reply.to_string().contains("/secrets/"));
+    let data: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
+    assert_eq!(data["status"], expected);
+    assert_eq!(data["request"], event["request"]);
+    assert_eq!(data["label"], event["title"]);
+    assert!(data.get("file").is_none() && data.get("files").is_none());
+}
+
+#[test]
+fn later_callers_of_an_open_or_submitted_form_get_a_final_path_free_receipt() {
+    let (mut s, event) = reuse_in_a_later_turn();
+    s.fill(&event);
+    assert_status(&mut s, &event, "submitted");
+    s.call["arguments"]["clientRequestId"] = json!("third");
+    assert_status(&mut s, &event, "submitted");
+    s.handle.push_event(HarnessEvent::SteerAnswered {
+        steer: s.steers()[0].0,
+        taken: Ok(()),
+    });
+    s.service.on_harness_readable(&mut s.log);
+    for key in ["third", "second"] {
+        s.call["arguments"]["clientRequestId"] = json!(key);
+        assert_status(&mut s, &event, "provided");
+        let mut other = s.call.clone();
+        other["arguments"]["label"] = json!("Tablet");
+        let retry = s.service.handle_request(7, false, true, &other, &mut s.log);
+        assert!(retry.broadcasts.is_empty());
+        assert!(
+            retry.reply.unwrap()["text"]
+                .as_str()
+                .unwrap()
+                .contains("different prompt")
+        );
+    }
+    s.call["arguments"].as_object_mut().unwrap().remove("clientRequestId");
+    let correction = s.ask();
+    assert_ne!(event["request"], correction["request"]);
+    assert_eq!(s.answer(&correction, Value::Null, "declined")["ok"], false);
+    assert_eq!(s.steers().len(), 1);
+    s.check_request_storage();
+}
+
+#[test]
+fn retiring_a_steer_in_the_same_batch_distinguishes_a_refusal_from_a_late_acknowledgement() {
+    for refused in [true, false] {
+        let mut s = Session::new("ask-first");
+        let event = s.deferred();
+        s.fill(&event);
+        let steer = s.steers()[0].0;
+        let path = s.only_file();
+        let reader = File::open(&path).unwrap();
+        let change = HarnessEvent::ModelSet {
+            thread_id: s.thread.clone(),
+            turn: None,
+            model: "example/different".into(),
+            catalog: None,
+        };
+        let ack = HarnessEvent::SteerAnswered {
+            steer,
+            taken: if refused {
+                Err("Could not accept".into())
+            } else {
+                Ok(())
+            },
+        };
+        s.handle
+            .push_events(if refused { [ack, change] } else { [change, ack] });
+        let effects = s.service.on_harness_readable(&mut s.log);
+        assert_erased(&path, reader);
+        let expected = if refused { "model_changed" } else { "uncertain" };
+        let receipts: Vec<_> = effects
+            .broadcasts
+            .iter()
+            .filter(|b| b.message["request"] == event["request"])
+            .collect();
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].message["answer"], expected);
+        let warnings = effects
+            .broadcasts
+            .iter()
+            .filter(|b| b.message.to_string().contains("couldn’t confirm"))
+            .count();
+        assert_eq!(warnings, usize::from(!refused));
+        s.finish();
+        s.wake();
+        assert_eq!(s.steers().len(), 1);
+        assert_eq!(s.resume()["turns"][0]["requests"][0]["answer"], expected);
+        s.later_result(&event, 2, expected);
+    }
 }

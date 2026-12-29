@@ -296,7 +296,9 @@ impl Service {
             || self.thread_busy(thread)
             || self.turns.has_work_beside_a_turn(thread)
             || self.turns.has_session_request(thread)
+            || self.turns.secrets().input_in_progress(thread)
             || self.turns.secrets().awaiting_input_delivery(thread)
+                && (self.checking_automatic_start(thread) || self.ready_for_machine_turn(thread))
             || self.terminal_reads.has_work_for_thread(thread)
             || self.captures.has_work_for_thread(thread)
             || self.waits.has_work_for_thread(thread)
@@ -359,6 +361,8 @@ impl Service {
             }
         }
         let mut ended_titles = self.close_private_requests(thread, None, "deleted", log);
+        self.secret_files().delete_inputs(thread);
+        ended_titles.extend(self.private_receipts(log));
         ended_titles.extend(self.end_title_runs_for(thread, log));
         let mut outcome = self.delete_sessions_then_record(peer_id, thread, sessions, log);
         let said = std::mem::replace(&mut outcome.broadcasts, ended_titles);

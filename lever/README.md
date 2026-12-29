@@ -10462,9 +10462,12 @@ in a resumed thread. The person's messages omit it.
   default, at most 200 seconds, then returns `status` `pending`, `request`,
   `label` and `expires_at`. The same form in that thread and goal returns
   the open card without extending it. A `clientRequestId` identifies one
-  form per caller and turn. A late answer goes to the working turn when
+  form per caller and turn, even when that caller joined an existing
+  request. A late answer goes to the working turn when
   possible, otherwise to one follow-up turn. The harness gets the paths
-  in `input.file` or `input.files`. A retry gets `status` `submitted`.
+  in `input.file` or `input.files`. A retry gets `status` `submitted`
+  until delivery. After delivery the same key gets `provided` without
+  paths. A new request for a correction needs a new key or no key.
 
   An answered card can show `submitted` or `delivering` until the handoff.
   Keep watching for the follow-up or a final receipt. `provided` confirms
@@ -10474,7 +10477,8 @@ in a resumed thread. The person's messages omit it.
   `session_changed`, `folder_changed`, `goal_changed`, `unavailable`,
   `undelivered` or `uncertain`). Lever includes outstanding closure reasons
   once in the thread's next prompt. An interrupted turn can still have
-  an open card with a `secret` descriptor.
+  an open card with a `secret` descriptor. After reconnecting, offer
+  the form only when Lever confirms it is still open.
 
   ```json
   {"event":"request","thread":"t-01a2b3c4d5e6","turn":1,"request":"r-01a2b3c4d5e6","act":"act-01a2b3c4d5e6","kind":"command","title":"echo hi","detail":"echo hi","answers":[{"answer":"once","name":"Allow once"},{"answer":"always","name":"Always allow"},{"answer":"no","name":"Reject"}],"state":"waiting"}
