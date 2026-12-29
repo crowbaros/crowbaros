@@ -18,6 +18,7 @@ if case == "server":
     sys.exit(0)
 
 started = threading.Event()
+retrying = threading.Event()
 cancelled = threading.Event()
 answered = threading.Event()
 release = threading.Event()
@@ -26,6 +27,7 @@ question_id = 7 if case == "reuse-number" else "question"
 answers = []
 initialized = 0
 seen = []
+list_requests = []
 capabilities = {}
 
 
@@ -49,6 +51,10 @@ class Handler(BaseHTTPRequestHandler):
         session = self.headers.get("Mcp-Session-Id")
         if method == "initialize":
             assert not session
+            if case == "lazy-http" and not started.is_set():
+                started.set()
+                self.reply(503)
+                return
             initialized += 1
             capabilities = request["params"]["capabilities"]
             result = {"capabilities": {"tools": {}}, "protocolVersion": "2025-06-18"}
@@ -78,8 +84,24 @@ class Handler(BaseHTTPRequestHandler):
             answered.set()
             self.reply(202)
             return
+        if case == "cancel" and method == "tools/list":
+            list_requests.append(request["id"])
+            result = {"tools": [tool("next")], "nextCursor": "following"}
+            reply = {"jsonrpc": "2.0", "id": request["id"], "result": result}
+            self.reply(200, json.dumps(reply).encode())
+            return
+        if case == "lazy-http" and method == "ping":
+            self.reply(200, json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": {}}).encode())
+            return
         if case == "lazy-http" and method == "tools/list":
-            assert request["id"] not in (1, 2)
+            assert request["id"] not in (1, 2) and request["id"] not in list_requests
+            list_requests.append(request["id"])
+            if len(list_requests) == 2:
+                self.reply(503)
+                return
+            if len(list_requests) == 3:
+                retrying.set()
+                assert release.wait(6)
             result = {"tools": [tool("next" if seen else "check")]}
             reply = {"jsonrpc": "2.0", "id": request["id"], "result": result}
             self.reply(200, json.dumps(reply).encode())
@@ -95,7 +117,7 @@ class Handler(BaseHTTPRequestHandler):
             if case == "cancel-close":
                 return
         result = {"jsonrpc": "2.0", "id": request["id"], "result": {"content": []}}
-        if case == "lazy-http":
+        if case == "lazy-http" or case == "cancel" and request["id"] == 4:
             data = f"data: {json.dumps(changed())}\n\ndata: {json.dumps(result)}\n\n"
             self.reply(200, data.encode(), "text/event-stream")
             return
@@ -127,8 +149,8 @@ def write(message):
     child.stdin.flush()
 
 
-def receive():
-    assert select.select([child.stdout], [], [], 4)[0], "No reply from the MCP helper"
+def receive(timeout=4):
+    assert select.select([child.stdout], [], [], timeout)[0], "No reply from the MCP helper"
     data = child.stdout.readline()
     assert data and b"private-invalid-output" not in data
     return json.loads(data)
@@ -160,7 +182,14 @@ def local_server():
         elif method == "notifications/initialized":
             continue
         elif method == "tools/list":
+            if Path("fail-list").exists():
+                Path("fail-list").unlink()
+                error = {"code": -32603, "message": "Try again"}
+                print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "error": error}), flush=True)
+                continue
             result = {"tools": [tool(Path("current").read_text())]}
+            if request.get("params", {}).get("cursor") == "mine":
+                result["nextCursor"] = "following"
         elif method == "notifications/cancelled":
             assert request["params"]["requestId"] == 42
             Path("cancelled").touch()
@@ -178,7 +207,18 @@ def local_server():
             if request["id"] == 7:
                 Path("current").write_text("next")
                 print(json.dumps(changed()), flush=True)
-            result = {"content": [{"type": "text", "text": name}]}
+                if select.select([sys.stdin], [], [], 0.25)[0]:
+                    time.sleep(11)
+            if request["id"] == 12:
+                Path("current").write_text("renewed")
+                Path("fail-list").touch()
+                print(json.dumps(changed()), flush=True)
+            if request["id"] == "eager":
+                print(json.dumps(changed()), flush=True)
+            if request["id"] == 5:
+                result = {"isError": True, "content": [{"type": "text", "text": "Book missing"}]}
+            else:
+                result = {"content": [{"type": "text", "text": name}]}
         print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
 
 
@@ -231,17 +271,21 @@ def command_case():
             send(2, "tools/call", name="read")
             wait_for("starts")
             send(None, "notifications/cancelled", requestId=2)
-            assert child.wait(timeout=4) == 0
+            send(3, "ping")
+            assert receive()["id"] == 3
+            send("list", "tools/list")
+            assert "error" in receive()
             assert not Path("seen").exists()
-            stop()
+            assert not Path("/proc", Path("starts").read_text().strip()).exists()
             Path("slow").unlink()
-            start()
             send(42, "tools/call", name="read")
             wait_for("holding")
             send(None, "notifications/cancelled", requestId=42)
             send(43, "tools/call", name="read")
             assert receive()["id"] == 43
             assert Path("cancelled").exists()
+            assert Path("seen").read_text().splitlines() == ["42", "43"]
+            assert len(Path("starts").read_text().splitlines()) == 2
             stop()
             return
         assert "error" in start() and not Path("starts").exists()
@@ -258,30 +302,56 @@ def command_case():
         assert len(Path("starts").read_text().splitlines()) == 1
         stop()
         assert start()["result"]["tools"] == [tool("read")]
+        send(5, "tools/call", name="read")
+        assert receive()["result"]["isError"]
         send(7, "tools/call", name="read")
-        replies = [receive(), receive()]
-        assert changed() in replies and any(r.get("id") == 7 for r in replies), replies
+        answer = receive(15)
+        assert answer.get("id") == 7 and answer.get("result", {}).get("content") == [
+            {"type": "text", "text": "read"}
+        ], answer
+        assert receive() == changed()
         send(8, "tools/list")
         assert receive()["result"]["tools"] == [tool("next")]
         send(9, "tools/call", name="read")
         assert "no longer" in receive()["error"]["message"]
+        send(12, "tools/call", name="next")
+        assert receive()["id"] == 12
+        assert receive() == changed()
+        send(13, "tools/list")
+        assert receive()["result"]["tools"] == [tool("renewed")]
+        send(14, "tools/call", name="renewed")
+        assert receive()["id"] == 14
         assert len(Path("starts").read_text().splitlines()) == 2
         stop()
-        assert start()["result"]["tools"] == [tool("next")]
+        assert start()["result"]["tools"] == [tool("renewed")]
         Path("current").write_text("new")
-        send(10, "tools/call", name="next")
+        send(10, "tools/call", name="renewed")
         assert receive() == changed()
         assert "no longer" in receive()["error"]["message"]
         send(11, "tools/list")
         assert receive()["result"]["tools"] == [tool("new")]
-        assert Path("seen").read_text().splitlines() == ["2", "3", "7"]
+        calls = ["2", "3", "5", "7", "12", "14"]
+        assert Path("seen").read_text().splitlines() == calls
         stop()
-        target["program"] = "/nonexistent/mcp-program"
+        executable = Path.cwd() / "missing-program"
+        target["program"] = str(executable)
         assert "error" in start()
         send("missing", "tools/call", name="read")
         failure = receive()
         assert failure["id"] == "missing" and "Program not found" in failure["error"]["message"], failure
-        assert child.wait(timeout=4) != 0
+        executable.symlink_to(sys.executable)
+        send("retry", "tools/call", name="new")
+        assert receive()["id"] == "retry"
+        assert Path("seen").read_text().splitlines() == calls + ["retry"]
+        stop()
+        setup["start_with_session"] = True
+        assert start()["result"]["tools"] == [tool("new")]
+        send("eager", "tools/call", name="new")
+        replies = [receive(), receive()]
+        assert changed() in replies and any(r.get("id") == "eager" for r in replies), replies
+        send("page", "tools/list", cursor="mine")
+        assert receive()["result"]["nextCursor"] == "following"
+        stop()
     finally:
         child.kill()
         child.wait()
@@ -313,12 +383,25 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
                 send(None, "notifications/initialized")
                 send(12, "tools/list")
                 assert "error" in receive() and initialized == 0
+                send("failed", "tools/call", name="check")
+                failed = receive()
+                assert failed.get("id") == "failed" and "error" in failed and not seen, failed
                 send(2, "tools/call", name="check")
                 replies = [receive(), receive()]
                 assert changed() in replies and any(r.get("id") == 2 for r in replies), replies
                 assert initialized == 1 and seen == [2] and capabilities == supported
                 send(13, "tools/list")
+                assert retrying.wait(4)
+                send(14, "tools/list")
+                send(None, "notifications/cancelled", requestId=13)
+                send(15, "ping")
+                assert receive()["id"] == 15
+                release.set()
+                fresh = receive()
+                assert fresh.get("id") == 14 and fresh["result"]["tools"] == [tool("next")], fresh
+                send(16, "tools/list")
                 assert receive()["result"]["tools"] == [tool("next")]
+                assert len(list_requests) == 3 and seen == [2] and initialized == 1
             elif case == "invalid":
                 assert hello["id"] == 1 and "error" in hello and "MCP" in hello["error"]["message"]
                 assert child.wait(timeout=4) != 0
@@ -374,6 +457,12 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
                         send(3, "tools/call", name="next")
                         answer = receive()
                         assert answer["id"] == 3 and "result" in answer
+                        send(4, "tools/call", name="next")
+                        replies = [receive(), receive()]
+                        assert changed() in replies and any(r.get("id") == 4 for r in replies), replies
+                        send(5, "tools/list", cursor="mine")
+                        reply = receive()
+                        assert reply["result"]["nextCursor"] == "following" and list_requests == [5], reply
                 elif case in ("question", "unsupported"):
                     answer = receive()
                     if "elicitation" in capabilities:

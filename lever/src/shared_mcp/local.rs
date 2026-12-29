@@ -3,7 +3,7 @@
 use super::{
     CHECK_TIME,
     cache::SessionCache,
-    session::{Event, Inbox, LiveList, Opening, STARTING_LIMIT},
+    session::{Event, Inbox, Opening, STARTING_LIMIT},
     start_exchange,
     tools::{self, Pages},
 };
@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, ErrorKind, Read};
 use std::os::fd::AsRawFd;
 use std::process::{ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
 use std::time::Instant;
 
 fn command(program: &str, args: &[String], values: &Values) -> Command {
@@ -62,6 +62,7 @@ fn start(mut cmd: Command) -> Result<(WorkerChild, BufReader<ChildStdout>)> {
 struct Requests {
     pending: HashMap<Value, Option<Value>>,
     cancelled: HashSet<Value>,
+    refresh: Option<Refresh>,
 }
 
 type Wire = (ChildStdin, BufReader<ChildStdout>);
@@ -71,7 +72,6 @@ struct Refresh {
     id: Value,
     deadline: Instant,
     pages: Pages,
-    again: bool,
 }
 
 fn checked_reply(
@@ -123,6 +123,13 @@ fn forward((mut input, mut output): Wire, inbox: &Mail) -> Result<SyncSender<Val
 }
 
 impl Requests {
+    fn ignore(&mut self, id: Value) {
+        if self.cancelled.len() >= 256 {
+            self.cancelled.clear();
+        }
+        self.cancelled.insert(id);
+    }
+
     fn forward(&mut self, input: &SyncSender<Value>, message: Value) -> Result<()> {
         if message.get("method").is_some()
             && let Some(id) = message.get("id")
@@ -135,10 +142,7 @@ impl Requests {
         } else if message["method"] == "notifications/cancelled" {
             let id = &message["params"]["requestId"];
             if self.pending.remove(id).is_some() {
-                if self.cancelled.len() >= 256 {
-                    self.cancelled.clear();
-                }
-                self.cancelled.insert(id.clone());
+                self.ignore(id.clone());
             }
         }
         transmit(input, message)
@@ -146,20 +150,14 @@ impl Requests {
 }
 
 impl Refresh {
-    fn begin(active: &mut Option<Self>, input: &SyncSender<Value>) -> Result<()> {
-        if let Some(active) = active {
-            active.again = true;
-            return Ok(());
-        }
+    fn start(input: &SyncSender<Value>) -> Result<Self> {
         let mut refresh = Self {
             id: Value::Null,
             deadline: Instant::now() + CHECK_TIME,
             pages: Pages::default(),
-            again: false,
         };
         refresh.ask(input, json!({}))?;
-        *active = Some(refresh);
-        Ok(())
+        Ok(refresh)
     }
 
     fn ask(&mut self, input: &SyncSender<Value>, params: Value) -> Result<()> {
@@ -168,23 +166,13 @@ impl Refresh {
         transmit(input, request)
     }
 
-    fn accept(
-        mut self,
-        reply: Value,
-        input: &SyncSender<Value>,
-        list: &mut LiveList,
-        output: &mut impl std::io::Write,
-    ) -> Result<Option<Self>> {
+    fn accept(&mut self, mut reply: Value, input: &SyncSender<Value>, values: &Values) -> Result<bool> {
+        redact(&mut reply, values)?;
         if let Some(params) = self.pages.accept(reply, &self.id)? {
             self.ask(input, params)?;
-            return Ok(Some(self));
+            return Ok(false);
         }
-        list.update(self.pages.tools, true, output)?;
-        let mut next = None;
-        if self.again {
-            Self::begin(&mut next, input)?;
-        }
-        Ok(next)
+        Ok(true)
     }
 }
 
@@ -195,15 +183,28 @@ fn relay(
     requests: &mut Requests,
     output: &mut impl std::io::Write,
 ) -> Result<()> {
-    let mut refresh: Option<Refresh> = None;
     loop {
+        if let Some(check) = requests.refresh.take_if(|check| Instant::now() >= check.deadline) {
+            requests.ignore(check.id);
+            inbox.list.finish(Err(TIMEOUT), output)?;
+        }
+        if requests.pending.is_empty() && inbox.list.begin() {
+            match Refresh::start(input) {
+                Ok(check) => requests.refresh = Some(check),
+                Err(reason) => inbox.list.finish(Err(reason), output)?,
+            }
+        }
         let event = if let Some(request) = inbox.queued.pop_front() {
             Event::Input(Ok(Some(request)))
-        } else if let Some(check) = &refresh {
-            inbox
+        } else if let Some(check) = &requests.refresh {
+            match inbox
                 .rx
                 .recv_timeout(check.deadline.saturating_duration_since(Instant::now()))
-                .map_err(|_| TIMEOUT)?
+            {
+                Ok(event) => event,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => return Err(FAILED),
+            }
         } else {
             inbox.rx.recv().map_err(|_| FAILED)?
         };
@@ -215,32 +216,36 @@ fn relay(
                 }
                 continue;
             }
-            Event::Ready(_) => return Err(PROTOCOL),
+            Event::Ready(..) => continue,
             Event::Server(result) => match result? {
                 Some(message) => message,
                 None if requests.pending.is_empty() => return Ok(()),
                 None => return Err(FAILED),
             },
         };
+        if message.get("method").is_none() {
+            if requests.cancelled.remove(&message["id"]) {
+                continue;
+            }
+            if let Some(mut check) = requests.refresh.take_if(|check| check.id == message["id"]) {
+                match check.accept(message, input, values) {
+                    Ok(false) => requests.refresh = Some(check),
+                    Ok(true) => inbox.list.finish(Ok(check.pages.tools), output)?,
+                    Err(reason) => inbox.list.finish(Err(reason), output)?,
+                }
+                continue;
+            }
+        }
         let Some(reply) = checked_reply(message, values, |reply| transmit(input, reply.clone()))? else {
             continue;
         };
-        if reply["method"] == tools::CHANGED && reply.get("id").is_none() {
-            Refresh::begin(&mut refresh, input)?;
+        if reply["method"] == tools::CHANGED && reply.get("id").is_none() && inbox.list.schedule(true) {
             continue;
         }
         if reply.get("method").is_none() {
-            let id = &reply["id"];
-            if let Some(check) = refresh.take_if(|check| &check.id == id) {
-                refresh = check.accept(reply, input, &mut inbox.list, output)?;
-                continue;
-            }
-            if requests.cancelled.remove(id) {
-                continue;
-            }
-            let tool = requests.pending.remove(id).ok_or(PROTOCOL)?;
+            let tool = requests.pending.remove(&reply["id"]).ok_or(PROTOCOL)?;
             if tool.is_some() && tools::may_be_gone(&reply) {
-                Refresh::begin(&mut refresh, input)?;
+                inbox.list.schedule(false);
             }
         }
         send(output, &reply)?;
@@ -254,38 +259,37 @@ pub(super) fn serve(
     opening: Option<Opening>,
     cache: SessionCache,
 ) -> Result<()> {
-    let mut cmd = command(program, args, &values);
-    cmd.stdin(Stdio::piped());
-    let (mut process, mut output) = match start(cmd) {
-        Ok(pair) => pair,
-        Err(reason) => {
-            if let Some(opening) = opening {
-                opening.fail(reason)?;
-            }
-            return Err(reason);
-        }
+    let launch = || -> Result<_> {
+        let mut cmd = command(program, args, &values);
+        cmd.stdin(Stdio::piped());
+        let (mut process, output) = start(cmd)?;
+        let input = process.child().stdin.take().ok_or(FAILED)?;
+        Ok((process, (input, output)))
     };
-    let mut input = process.child().stdin.take().ok_or(FAILED)?;
     let mut inbox = Mail::new(cache)?;
     let mut stdout = std::io::stdout().lock();
-    let wire = if let Some(opening) = opening {
-        let keys = values.clone();
-        let Some(wire) = inbox.open(opening, &mut stdout, move |hello, deadline| {
-            let tools = start_exchange(hello, |request| {
-                send(&mut input, &request)?;
-                match request.get("id") {
-                    Some(id) => response(&mut output, &mut input, id, deadline, &keys),
-                    None => Ok(Value::Null),
-                }
-            })?;
-            Ok(((input, output), tools))
+    let (_process, wire) = if let Some(opening) = opening {
+        let Some(pair) = inbox.start(opening, &mut stdout, || {
+            let (process, (mut input, mut output)) = launch()?;
+            let keys = values.clone();
+            let connect = move |hello, deadline| {
+                let tools = start_exchange(hello, |request| {
+                    send(&mut input, &request)?;
+                    match request.get("id") {
+                        Some(id) => response(&mut output, &mut input, id, deadline, &keys),
+                        None => Ok(Value::Null),
+                    }
+                })?;
+                Ok(((input, output), tools))
+            };
+            Ok((process, connect))
         })?
         else {
             return Ok(());
         };
-        wire
+        pair
     } else {
-        (input, output)
+        launch()?
     };
     let input = forward(wire, &inbox)?;
     let mut requests = Requests::default();
@@ -372,6 +376,50 @@ pub(super) fn check(program: &str, args: &[String], values: &Values, deadline: I
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn shared_mcp_a_late_refresh_reply_neither_ends_nor_repeats_an_unrelated_tool_call() {
+        use crate::shared_mcp::{ToolCache, Tools, session::LiveList};
+
+        let server = serde_json::from_value(json!({
+            "id":"0123456789ab","revision":"1".repeat(32),
+            "setup":{"name":"books","enabled":true,"target":{"transport":"command","program":"books"}}
+        }))
+        .unwrap();
+        let values = Values::new();
+        let (tx, rx) = sync_channel(8);
+        let mut inbox = Mail {
+            tx,
+            rx,
+            queued: Default::default(),
+            list: LiveList::new(ToolCache::default().session(&server, &values)),
+        };
+        let mut output = Vec::new();
+        inbox.list.update(Tools::default(), false, &mut output).unwrap();
+        assert!(inbox.list.schedule(false));
+        assert!(inbox.list.begin());
+        let (writer, reader) = sync_channel(8);
+        let mut requests = Requests {
+            refresh: Some(Refresh {
+                id: json!("late"),
+                deadline: Instant::now(),
+                pages: Pages::default(),
+            }),
+            ..Default::default()
+        };
+        let call = json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"read"}});
+        requests.forward(&writer, call.clone()).unwrap();
+        let late = json!({"jsonrpc":"2.0","id":"late","result":{"tools":[] }});
+        let answer = json!({"jsonrpc":"2.0","id":5,"result":{"content":[]}});
+        for reply in [late, answer.clone()] {
+            inbox.tx.send(Event::Server(Ok(Some(reply)))).unwrap();
+        }
+        inbox.tx.send(Event::Input(Ok(None))).unwrap();
+        relay(&mut inbox, &writer, &values, &mut requests, &mut output).unwrap();
+        assert_eq!(reader.try_iter().collect::<Vec<_>>(), [call]);
+        assert_eq!(serde_json::from_slice::<Value>(&output).unwrap(), answer);
+        assert!(requests.pending.is_empty() && requests.cancelled.is_empty() && requests.refresh.is_none());
+    }
 
     #[test]
     fn shared_mcp_declines_an_unsafe_form_without_closing_the_command() {

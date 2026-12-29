@@ -91,8 +91,14 @@ impl Waiting {
 
 pub(super) enum Event<T, C> {
     Input(Result<Option<Value>>),
-    Ready(Result<(C, Tools)>),
+    Ready(u64, Result<(C, Tools)>),
     Server(T),
+}
+
+enum Attempt<C> {
+    Connected(C),
+    Retry,
+    Closed,
 }
 
 pub(super) struct Inbox<T, C> {
@@ -122,56 +128,132 @@ impl<T: Send + 'static, C: Send + 'static> Inbox<T, C> {
             tx,
             rx,
             queued: VecDeque::new(),
-            list: LiveList { cache, current: None },
+            list: LiveList::new(cache),
         })
     }
 
-    pub(super) fn open(
+    pub(super) fn start<G, F>(
+        &mut self,
+        mut opening: Opening,
+        output: &mut impl Write,
+        mut launch: impl FnMut() -> Result<(G, F)>,
+    ) -> Result<Option<(G, C)>>
+    where
+        F: FnOnce(Value, Instant) -> Result<(C, Tools)> + Send + 'static,
+    {
+        let mut generation = 0;
+        loop {
+            let hello = opening.hello.clone();
+            let mut listed = opening.listed;
+            match launch() {
+                Ok((guard, connect)) => match self.open(opening, generation, output, connect)? {
+                    Attempt::Connected(client) => return Ok(Some((guard, client))),
+                    Attempt::Closed => return Ok(None),
+                    Attempt::Retry => {}
+                },
+                Err(reason) => send(output, &error(&opening.first["id"], -32000, reason))?,
+            }
+            let Some(first) = self.next_call(&mut listed, output)? else {
+                return Ok(None);
+            };
+            generation += 1;
+            opening = Opening {
+                hello,
+                first,
+                listed,
+                deadline: Instant::now() + CHECK_TIME,
+            };
+        }
+    }
+
+    fn next_call(&mut self, listed: &mut Option<[u8; 32]>, output: &mut impl Write) -> Result<Option<Value>> {
+        loop {
+            let request = match self.rx.recv().map_err(|_| FAILED)? {
+                Event::Input(request) => request?,
+                Event::Ready(..) => continue,
+                Event::Server(_) => return Err(PROTOCOL),
+            };
+            let Some(request) = request else { return Ok(None) };
+            if let Some(call) = self.standby(request, listed, output)? {
+                return Ok(Some(call));
+            }
+        }
+    }
+
+    fn standby(&self, request: Value, listed: &mut Option<[u8; 32]>, output: &mut impl Write) -> Result<Option<Value>> {
+        let Some(id) = request.get("id") else { return Ok(None) };
+        if request["jsonrpc"] != "2.0" || !(id.is_string() || id.is_number()) {
+            return Err(PROTOCOL);
+        }
+        let reply = match request["method"].as_str() {
+            Some("ping") => super::server_answer(&request),
+            Some("tools/list") => match self.list.cache.load() {
+                Ok(tools) => {
+                    *listed = Some(tools.fingerprint()?);
+                    tools.reply(&request)
+                }
+                Err(reason) => error(id, -32000, reason),
+            },
+            Some("tools/call") if request["params"]["name"].as_str().is_some_and(|name| !name.is_empty()) => {
+                return Ok(Some(request));
+            }
+            Some("tools/call") => error(id, -32602, "Choose a tool from the server’s list."),
+            _ => error(id, -32601, "This server offers tools only."),
+        };
+        send(output, &reply)?;
+        Ok(None)
+    }
+
+    fn open(
         &mut self,
         opening: Opening,
+        generation: u64,
         output: &mut impl Write,
         connect: impl FnOnce(Value, Instant) -> Result<(C, Tools)> + Send + 'static,
-    ) -> Result<Option<C>> {
+    ) -> Result<Attempt<C>> {
         let Opening {
             hello,
             first,
             deadline,
-            listed,
+            mut listed,
         } = opening;
         self.queued.push_back(first);
         let tx = self.tx.clone();
         std::thread::Builder::new()
             .spawn(move || {
-                let _ = tx.send(Event::Ready(connect(hello, deadline)));
+                let _ = tx.send(Event::Ready(generation, connect(hello, deadline)));
             })
             .map_err(|_| FAILED)?;
         let reason = loop {
             match self.rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
                 Ok(Event::Input(request)) => {
-                    let Some(request) = request? else { return Ok(None) };
+                    let Some(request) = request? else {
+                        return Ok(Attempt::Closed);
+                    };
                     if request["method"] == "notifications/cancelled" {
                         self.queued
                             .retain(|q| q.get("id") != request["params"].get("requestId"));
                         if self.queued.is_empty() {
-                            return Ok(None);
+                            return Ok(Attempt::Retry);
                         }
-                    } else if self.queued.len() >= STARTING_LIMIT {
-                        if let Some(id) = request.get("id") {
-                            send(output, &error(id, -32000, TOO_MANY))?;
+                    } else if let Some(call) = self.standby(request, &mut listed, output)? {
+                        if self.queued.len() >= STARTING_LIMIT {
+                            send(output, &error(&call["id"], -32000, TOO_MANY))?;
+                        } else {
+                            self.queued.push_back(call);
                         }
-                    } else if request.get("id").is_some() {
-                        self.queued.push_back(request);
                     }
                 }
-                Ok(Event::Ready(Ok((client, tools)))) => {
+                Ok(Event::Ready(id, _)) if id != generation => continue,
+                Ok(Event::Ready(_, Ok((client, tools)))) => {
                     let changed = match listed {
                         Some(old) => old != tools.fingerprint()?,
                         None => false,
                     };
                     self.list.update(tools, changed, output)?;
-                    return Ok(Some(client));
+                    return Ok(Attempt::Connected(client));
                 }
-                Ok(Event::Ready(Err(reason))) => break reason,
+                Ok(Event::Ready(_, Err(reason))) => break reason,
                 Ok(Event::Server(_)) => break PROTOCOL,
                 Err(_) => break TIMEOUT,
             }
@@ -179,37 +261,138 @@ impl<T: Send + 'static, C: Send + 'static> Inbox<T, C> {
                 break TIMEOUT;
             }
         };
-        for request in &self.queued {
+        for request in self.queued.drain(..) {
             send(output, &error(&request["id"], -32000, reason))?;
         }
-        Ok(None)
+        Ok(Attempt::Retry)
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Refresh {
+    Check,
+    Changed,
+}
+
+#[derive(PartialEq, Eq)]
+enum Freshness {
+    Fresh,
+    Stale,
+    Announced,
 }
 
 pub(super) struct LiveList {
     cache: SessionCache,
     current: Option<Tools>,
+    freshness: Freshness,
+    pending: Option<Refresh>,
+    running: Option<Refresh>,
+    waiting: Vec<Value>,
 }
 
 impl LiveList {
+    pub(super) fn new(cache: SessionCache) -> Self {
+        Self {
+            cache,
+            current: None,
+            freshness: Freshness::Fresh,
+            pending: None,
+            running: None,
+            waiting: Vec::new(),
+        }
+    }
+
     pub(super) fn update(&mut self, mut tools: Tools, notify: bool, output: &mut impl Write) -> Result<()> {
         if let Some(previous) = &self.current {
             tools.instructions.clone_from(&previous.instructions);
         }
-        let _ = self.cache.save(&tools);
-        self.current = Some(tools);
-        if notify {
-            send(output, &json!({"jsonrpc":"2.0", "method":tools::CHANGED}))?;
+        if self.current.as_ref() != Some(&tools) {
+            let _ = self.cache.save(&tools);
+            self.current = Some(tools);
+            if notify {
+                send(output, &json!({"jsonrpc":"2.0", "method":tools::CHANGED}))?;
+            }
         }
         Ok(())
     }
 
-    pub(super) fn handled(&self, request: &Value, output: &mut impl Write) -> Result<bool> {
+    pub(super) fn schedule(&mut self, changed: bool) -> bool {
+        if self.current.is_none() {
+            return false;
+        }
+        if changed {
+            self.pending = Some(Refresh::Changed);
+        } else {
+            self.pending.get_or_insert(Refresh::Check);
+        }
+        true
+    }
+
+    pub(super) fn begin(&mut self) -> bool {
+        if self.running.is_some() {
+            return false;
+        }
+        self.running = self.pending.take();
+        self.running.is_some()
+    }
+
+    pub(super) fn expire(&mut self, reason: &'static str, output: &mut impl Write) -> Result<()> {
+        self.pending = None;
+        self.finish(Err(reason), output)
+    }
+
+    pub(super) fn finish(&mut self, result: Result<Tools>, output: &mut impl Write) -> Result<()> {
+        let reported = self.running.take() == Some(Refresh::Changed);
+        match result {
+            Ok(tools) => {
+                let notify = self.freshness != Freshness::Announced && self.waiting.is_empty();
+                self.update(tools, notify, output)?;
+                self.freshness = Freshness::Fresh;
+                let tools = self.current.as_ref().ok_or(PROTOCOL)?;
+                for id in self.waiting.drain(..) {
+                    send(output, &tools.reply(&json!({"id": id})))?;
+                }
+            }
+            Err(reason) => {
+                if self.freshness != Freshness::Announced {
+                    self.freshness = Freshness::Stale;
+                    if reported {
+                        send(output, &json!({"jsonrpc":"2.0", "method":tools::CHANGED}))?;
+                        self.freshness = Freshness::Announced;
+                    }
+                }
+                for id in self.waiting.drain(..) {
+                    send(output, &error(&id, -32000, reason))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn handled(&mut self, request: &Value, output: &mut impl Write) -> Result<bool> {
         let Some(tools) = &self.current else { return Ok(false) };
+        if request["method"] == "notifications/cancelled" {
+            let count = self.waiting.len();
+            self.waiting.retain(|id| id != &request["params"]["requestId"]);
+            return Ok(self.waiting.len() != count);
+        }
         let Some(id) = request.get("id") else { return Ok(false) };
         let reply = match request["method"].as_str() {
+            Some("tools/list") if self.freshness != Freshness::Fresh && request["params"]["cursor"].is_null() => {
+                if self.waiting.len() == STARTING_LIMIT {
+                    error(id, -32000, TOO_MANY)
+                } else {
+                    self.waiting.push(id.clone());
+                    if self.running.is_none() {
+                        self.schedule(false);
+                    }
+                    return Ok(true);
+                }
+            }
             Some("tools/list") => tools.reply(request),
-            Some("tools/call") if !tools.contains(&request["params"]["name"]) => error(id, -32602, tools::MISSING),
+            Some("tools/call") if self.freshness == Freshness::Fresh && !tools.contains(&request["params"]["name"]) => {
+                error(id, -32602, tools::MISSING)
+            }
             _ => return Ok(false),
         };
         send(output, &reply)?;
@@ -243,11 +426,40 @@ mod tests {
             tx,
             rx,
             queued: VecDeque::new(),
-            list: LiveList {
-                cache: ToolCache::default().session(&server, &Values::new()),
-                current: None,
-            },
+            list: LiveList::new(ToolCache::default().session(&server, &Values::new())),
         }
+    }
+
+    #[test]
+    fn shared_mcp_refresh_only_announces_confirmed_changes_or_a_server_notification_once() {
+        let mut list = inbox().list;
+        let mut output = Vec::new();
+        assert!(!list.schedule(true));
+        list.update(Tools::default(), false, &mut output).unwrap();
+        for result in [Ok(Tools::default()), Err(FAILED), Err(TIMEOUT)] {
+            assert!(list.schedule(false));
+            assert!(list.begin());
+            list.finish(result, &mut output).unwrap();
+        }
+        assert!(output.is_empty());
+        for _ in 0..2 {
+            assert!(list.schedule(true));
+            assert!(list.begin());
+            list.finish(Err(FAILED), &mut output).unwrap();
+        }
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output).unwrap()["method"],
+            tools::CHANGED
+        );
+        output.clear();
+        let request = json!({"jsonrpc":"2.0","method":"tools/list","id":"list"});
+        assert!(list.handled(&request, &mut output).unwrap());
+        assert!(output.is_empty() && list.begin());
+        list.finish(Ok(Tools::default()), &mut output).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output).unwrap(),
+            Tools::default().reply(&request)
+        );
     }
 
     #[test]
@@ -263,13 +475,14 @@ mod tests {
         }
         let (finish, gate) = sync_channel::<()>(0);
         let ready = inbox
-            .open(opening(), &mut output, move |_, _| {
+            .open(opening(), 0, &mut output, move |_, _| {
                 let _ = gate.recv_timeout(Duration::from_secs(5));
                 Ok(((), Tools::default()))
             })
             .unwrap();
         drop(finish);
-        assert!(ready.is_none());
+        assert!(matches!(ready, Attempt::Retry));
+        assert!(inbox.queued.is_empty());
         let replies = output
             .lines()
             .map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap())

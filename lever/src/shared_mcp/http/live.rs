@@ -11,7 +11,7 @@ use crate::shared_mcp::{
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::Write;
-use std::sync::mpsc::SyncSender;
+use std::sync::{Arc, mpsc::SyncSender};
 use std::time::{Duration, Instant};
 
 type Event = session::Event<Response, Client>;
@@ -37,17 +37,10 @@ struct Calls {
     generation: u64,
     expired: bool,
     hello: Option<Value>,
-    refreshing: bool,
-    again: bool,
 }
 
 impl Calls {
-    fn refresh(&mut self, client: &Client) -> Result<()> {
-        if self.refreshing {
-            self.again = true;
-            return Ok(());
-        }
-        self.refreshing = true;
+    fn refresh(&self, client: &Client) -> Result<()> {
         let mut endpoint = client.clone();
         let generation = self.generation;
         let tx = self.tx.clone();
@@ -147,15 +140,19 @@ impl Calls {
             let Some(id) = id else {
                 return Ok(());
             };
-            let hello = self.hello.as_ref().ok_or(PROTOCOL)?;
-            if let Err(reason) = client.reconnect(hello) {
+            if let Err(reason) = self.reconnect(client) {
                 return send(output, &error(id, -32000, reason));
             }
-            self.expired = false;
-            self.generation += 1;
-            self.questions.clear();
         }
         self.dispatch(client, request, output)
+    }
+
+    fn reconnect(&mut self, client: &mut Client) -> Result<()> {
+        client.reconnect(self.hello.as_ref().ok_or(PROTOCOL)?)?;
+        self.expired = false;
+        self.generation += 1;
+        self.questions.clear();
+        Ok(())
     }
 
     fn dispatch(&mut self, client: &Client, request: Value, output: &mut impl Write) -> Result<()> {
@@ -244,9 +241,25 @@ impl Client {
         let mut output = std::io::stdout().lock();
         let hello = opening.as_ref().map(|o| o.hello.clone());
         if let Some(opening) = opening {
-            let Some(client) = inbox.open(opening, &mut output, move |hello, deadline| {
-                let tools = start_exchange(hello, |request| self.discovery(&request, deadline))?;
-                Ok((self, tools))
+            let workers = Arc::new(());
+            let Some((_, client)) = inbox.start(opening, &mut output, || {
+                if Arc::strong_count(&workers) > session::STARTING_LIMIT {
+                    return Err("Too many pending requests. Wait for one to finish.");
+                }
+                let worker = workers.clone();
+                let active = Arc::new(());
+                let attempt = Arc::downgrade(&active);
+                let mut client = self.clone();
+                Ok((active, move |hello, deadline| {
+                    let _worker = worker;
+                    let tools = start_exchange(hello, |request| {
+                        if attempt.strong_count() == 0 {
+                            return Err(FAILED);
+                        }
+                        client.discovery(&request, deadline)
+                    })?;
+                    Ok((client, tools))
+                }))
             })?
             else {
                 return Ok(());
@@ -261,11 +274,15 @@ impl Client {
             generation: 0,
             expired: false,
             hello,
-            refreshing: false,
-            again: false,
         };
         let mut closed: Option<Instant> = None;
         loop {
+            if !calls.expired
+                && inbox.list.begin()
+                && let Err(reason) = calls.refresh(&self)
+            {
+                inbox.list.finish(Err(reason), &mut output)?;
+            }
             let event = if let Some(request) = inbox.queued.pop_front() {
                 Event::Input(Ok(Some(request)))
             } else if let Some(deadline) = closed {
@@ -285,40 +302,53 @@ impl Client {
             match event {
                 Event::Input(request) => match request? {
                     Some(request) => {
+                        if calls.expired
+                            && request["method"] == "tools/list"
+                            && let Some(id) = request.get("id")
+                            && let Err(reason) = calls.reconnect(&mut self)
+                        {
+                            send(&mut output, &error(id, -32000, reason))?;
+                            continue;
+                        }
                         if !inbox.list.handled(&request, &mut output)? {
                             calls.start(&mut self, request, &mut output)?;
                         }
                     }
                     None => closed = Some(Instant::now() + Duration::from_secs(1)),
                 },
-                Event::Ready(_) => return Err(PROTOCOL),
+                Event::Ready(..) => continue,
                 Event::Server(Response::Message(serial, message)) => {
-                    if message["method"] == tools::CHANGED && message.get("id").is_none() && calls.live(serial) {
-                        calls.refresh(&self)?;
-                    } else {
-                        calls.forward(&self, serial, message, &mut output)?;
+                    if message["method"] == tools::CHANGED
+                        && message.get("id").is_none()
+                        && calls.live(serial)
+                        && inbox.list.schedule(true)
+                    {
+                        continue;
                     }
+                    calls.forward(&self, serial, message, &mut output)?;
                 }
                 Event::Server(Response::Done(serial, answer)) => {
                     if calls.live(serial)
                         && calls.pending.get(&serial).is_some_and(|p| p.tool)
                         && answer.as_ref().is_ok_and(tools::may_be_gone)
                     {
-                        calls.refresh(&self)?;
+                        inbox.list.schedule(false);
                     }
+                    let expired = calls.expired;
                     calls.finish(serial, answer, &mut output)?;
+                    if !expired && calls.expired {
+                        inbox.list.expire(EXPIRED, &mut output)?;
+                    }
                 }
                 Event::Server(Response::Refreshed(generation, result)) => {
-                    calls.refreshing = false;
                     if !calls.expired && generation == calls.generation {
-                        match result {
-                            Ok(tools) => inbox.list.update(tools, true, &mut output)?,
-                            Err(EXPIRED) => calls.expired = true,
-                            Err(_) => send(&mut output, &json!({"jsonrpc":"2.0","method":tools::CHANGED}))?,
+                        if result == Err(EXPIRED) {
+                            calls.expired = true;
+                            calls.questions.clear();
+                            inbox.list.expire(EXPIRED, &mut output)?;
+                        } else {
+                            inbox.list.finish(result, &mut output)?;
                         }
-                    }
-                    if std::mem::take(&mut calls.again) && !calls.expired {
-                        calls.refresh(&self)?;
                     }
                 }
             }
@@ -352,8 +382,6 @@ mod tests {
             generation: 1,
             expired: false,
             hello: None,
-            refreshing: false,
-            again: false,
         };
         let mut output = Vec::new();
         for id in 1..=32 {
