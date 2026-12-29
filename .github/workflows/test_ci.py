@@ -37,6 +37,7 @@ GIT_ENV = {'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_SYSTEM': os.devnull,
 WORKFLOW_DIR = Path(__file__).resolve().parent
 WORKFLOW = WORKFLOW_DIR / 'ci.yml'
 COMPOSITOR_WORKFLOW = WORKFLOW_DIR / 'compositor.yml'
+HARNESSES_WORKFLOW = WORKFLOW_DIR / 'harnesses.yml'
 CLASSIFY = WORKFLOW_DIR / 'classify.py'
 VERIFY = WORKFLOW_DIR / 'verify.py'
 REPO_ROOT = WORKFLOW_DIR.parents[1]
@@ -52,6 +53,12 @@ MEDIA_TOOLS = {
     'libjxl-tools': {'djxl'},
     'libmpv2': {'libmpv.so.2'},
 }
+
+
+def ci_sources(workflow):
+    """The patterns a workflow gives the checkouts that build CrowbarOS."""
+    lines = re.search(r'\n  CI_SOURCES: \|\n((?:(?: {4}.*)?\n)+)', workflow.read_text())[1]
+    return ''.join(line[4:] or '\n' for line in lines.splitlines(keepends=True)).rstrip('\n') + '\n'
 
 
 def step_script(name, workflow=WORKFLOW):
@@ -423,12 +430,44 @@ class Changes(unittest.TestCase):
         self.assertIn('crowbaros-shell', needs['interface_packages'].split())
 
     def test_ci_checkout_keeps_sources_and_the_artwork_and_documents_they_read(self):
-        index = subprocess.check_output(['git', 'ls-files', '-t', '-z'], cwd=REPO_ROOT)
-        skipped = {entry[2:] for entry in index.split(b'\0') if entry.startswith(b'S ')}
+        files = subprocess.check_output(['git', 'ls-files', '-z'], cwd=REPO_ROOT)
+        index = subprocess.check_output(['git', 'ls-files', '-t', '-z'], cwd=REPO_ROOT).split(b'\0')
+        absent = {entry[2:] for entry in index if entry.startswith(b'S ')}
         required = set(classify.DOCS_TESTS_READ) | set(classify.EMBEDDED_READERS)
-        directories = (*classify.TEST_READ_PREFIXES, b'docs/branding/crowbaros-brand-kit/wallpapers/')
-        self.assertEqual(skipped & required, set())
-        self.assertEqual({path for path in skipped if not classify.is_doc(path) or path.startswith(directories)}, set())
+        directories = (*classify.TEST_READ_PREFIXES, b'compositor/', b'lever/',
+                       b'docs/branding/crowbaros-brand-kit/wallpapers/')
+        for workflow in (WORKFLOW, COMPOSITOR_WORKFLOW, HARNESSES_WORKFLOW):
+            with self.subTest(workflow=workflow.name):
+                rules = self.repo / workflow.name
+                rules.write_text(ci_sources(workflow))
+                kept = subprocess.run(['git', 'sparse-checkout', 'check-rules', '-z', '--no-cone', '--rules-file', rules],
+                                      cwd=REPO_ROOT, input=files, check=True, capture_output=True).stdout
+                skipped = set(files.split(b'\0')) - set(kept.split(b'\0'))
+                self.assertTrue(skipped)
+                if absent or os.environ.get('GITHUB_ACTIONS') == 'true':
+                    self.assertEqual(skipped, absent)
+                self.assertEqual(skipped & required, set())
+                self.assertEqual({path for path in skipped
+                                  if not classify.is_doc(path) or path.startswith(directories)}, set())
+
+    def test_a_pattern_after_a_blank_line_is_read_too(self):
+        rules = self.repo / 'rules.yml'
+        rules.write_text('env:\n  CI_SOURCES: |\n    /*\n\n    !/lever/README.md\n\njobs:\n')
+        self.assertEqual(ci_sources(rules), '/*\n\n!/lever/README.md\n')
+
+    def test_every_checkout_leaves_out_the_same_unused_files(self):
+        sources = ['sparse-checkout-cone-mode: false', 'sparse-checkout: ${{ env.CI_SOURCES }}']
+        narrower = {(WORKFLOW, 'hone'): ['sparse-checkout: hone'],
+                    (HARNESSES_WORKFLOW, 'report'): ['sparse-checkout: .github/workflows']}
+        for workflow in (WORKFLOW, COMPOSITOR_WORKFLOW, HARNESSES_WORKFLOW):
+            self.assertEqual(ci_sources(workflow), ci_sources(WORKFLOW), workflow.name)
+            jobs = re.split(r'\n  ([\w-]+):\n', workflow.read_text().partition('\njobs:')[2])
+            for job, text in zip(jobs[1::2], jobs[2::2]):
+                for step in text.split('\n      - ')[1:]:
+                    if 'uses: actions/checkout@' in step:
+                        with self.subTest(workflow=workflow.name, job=job):
+                            chosen = [line.strip() for line in step.splitlines() if 'sparse-checkout' in line]
+                            self.assertEqual(chosen, narrower.get((workflow, job), sources))
 
     def test_an_icon_credit_alone_checks_the_catalog(self):
         head = self.commit({'libs/crowbar-ui/assets/icons/README.md': 'missing credit\n'})

@@ -5089,6 +5089,12 @@ If Depot stops taking jobs, its legs wait in the queue and `CI passed` waits wit
 them. Set `CI_DEPOT` to `off`, cancel the run and choose *Re-run all jobs*.
 Rerunning only the failed jobs keeps the old runners.
 
+Jobs that build or check CrowbarOS leave design archives and captures out of
+their checkouts. The patterns are `CI_SOURCES`, which `ci.yml`, `compositor.yml`
+and `harnesses.yml` each state, since a called workflow does not see its
+caller's environment. A test in `Workflow` keeps the copies the same and fails
+when they leave out a file a build or a test is known to read.
+
 [`prune_builds.py`](../.github/workflows/prune_builds.py) removes the builds that CI's
 own commands no longer use before `main` saves a cache.
 
