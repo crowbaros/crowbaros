@@ -906,7 +906,7 @@ impl AgentController {
                 shares,
                 images,
                 documents,
-                delegate: send_delegate,
+                delegate: send_delegate.map(Box::new),
             }
         };
         let effect = self.dispatch(cmd, grants_before_send, route_via_share_worker);
