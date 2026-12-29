@@ -1,14 +1,47 @@
-use super::turns::{RequestTarget, TurnDispatch, Waiting, WorkingTurn};
-use super::wire::{Broadcast, RequestOutcome, ThreadChange, error_outcome, ok_reply, thread_updated};
-use super::{HarnessKey, Service};
 use crate::log::Log;
-use crate::store::NewRequest;
-use crowbar_protocol::lever::{CHOOSE_ACCESS, ErrorCode, RequestState, TurnOrigin, full_mode_name};
+use crate::service::turns::{RequestTarget, TurnDispatch, Waiting, WorkingTurn};
+use crate::service::wire::{Broadcast, RequestOutcome, ThreadChange, error_outcome, ok_reply, thread_updated};
+use crate::service::{HarnessKey, Service};
+use crowbar_protocol::lever::{CHOOSE_ACCESS, ErrorCode, RequestState};
 
 const REMEMBER: &str = "remember-";
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct HeldAccess {
+    folder: Option<crate::project::FolderFingerprint>,
+    wait_spec: Option<String>,
+    check_launch: bool,
+    first: bool,
+    handoff: bool,
+    pending_move: Option<crate::service::turns::PendingMoveCommit>,
+    had_share: bool,
+    from_person: bool,
+    model: Option<String>,
+    effort: Option<String>,
+    switches: crowbar_protocol::lever::Switches,
+}
+
+impl WorkingTurn {
+    pub(in crate::service) fn access_binding(&self) -> Result<String, String> {
+        let held = HeldAccess {
+            folder: self.folder,
+            wait_spec: self.wait_spec.clone(),
+            check_launch: self.launch.is_some(),
+            first: self.launch.as_ref().is_some_and(|launch| launch.session.is_some()),
+            handoff: self.task_context == Some(crate::service::turns::TaskContext::Handoff),
+            pending_move: self.move_commit.clone().filter(|pending| !pending.committed),
+            had_share: self.share_prompt.is_some() || !self.share_images.is_empty() || !self.share_audits.is_empty(),
+            from_person: self.from_person,
+            model: self.desired_model.clone(),
+            effort: self.desired_effort.clone(),
+            switches: self.desired_switches.clone(),
+        };
+        serde_json::to_string(&held).map_err(|e| e.to_string())
+    }
+}
+
 impl Service {
-    pub(super) fn handle_remember_mode(
+    pub(in crate::service) fn handle_remember_mode(
         &mut self,
         instance: &str,
         cwd: Option<&str>,
@@ -57,8 +90,11 @@ impl Service {
         Ok(self.instances_broadcast())
     }
 
-    pub(super) fn restore_access_choices(&mut self) {
-        for (thread, turn) in self.recorded().held_access().unwrap_or_default() {
+    pub(in crate::service) fn restore_access_choices(&mut self) {
+        for (thread, turn, binding) in self.recorded().held_access().unwrap_or_default() {
+            let Ok(held) = serde_json::from_str::<HeldAccess>(&binding) else {
+                continue;
+            };
             let Ok(Some(meta)) = self.recorded().meta(&thread) else {
                 continue;
             };
@@ -75,14 +111,48 @@ impl Service {
             };
             let mut active = WorkingTurn::harness(turn, meta.clone(), TurnDispatch::ChoosingAccess);
             active.message = message.message;
-            active.from_person = message.origin.is_none();
-            active.desired_model.clone_from(&meta.model);
-            active.desired_effort.clone_from(&meta.effort);
-            active.desired_switches.clone_from(&meta.switches);
+            active.from_person = held.from_person;
+            active.folder = held.folder;
+            active.wait_spec = held.wait_spec;
+            active.desired_model = held.model.or_else(|| meta.model.clone());
+            active.desired_effort = held.effort;
+            active.desired_switches = held.switches;
+            if held.handoff {
+                active.task_context = Some(crate::service::turns::TaskContext::Handoff);
+                active.handoff_pending = true;
+            }
+            if let Some(mut pending) = held.pending_move {
+                active.existing_session_id = if pending.shared_resume {
+                    pending.old_session_id.clone()
+                } else {
+                    None
+                };
+                pending.ready_session = None;
+                pending.confirmed_access = None;
+                active.move_commit = Some(pending);
+            }
+            if held.check_launch {
+                active.launch = Some(Box::new(crate::service::turns::LaunchStart {
+                    independent: false,
+                    project_baseline: None,
+                    instance: meta.harness_instance.clone(),
+                    cwd: active.cwd.clone(),
+                    session: held.first.then(|| crate::harness::LaunchSession {
+                        mode: active.mode.clone(),
+                        model: active.desired_model.clone().unwrap_or_default(),
+                        effort: active.desired_effort.clone(),
+                        configured_access: false,
+                    }),
+                    fingerprint: active.folder,
+                    revision: self.project_revision(),
+                }));
+            }
             active.user_images = message.images;
             active.user_documents = message.documents;
             active.delegate = message.delegate;
-            if let Some(kind) = meta.effective_handoff_kind() {
+            if !crate::handoff::is_harness_slash_command(&active.message)
+                && let Some(kind) = meta.effective_handoff_kind()
+            {
                 active.handoff_prompt = self.render_handoff_for_turn(
                     &thread,
                     turn,
@@ -91,7 +161,7 @@ impl Service {
                     kind,
                     meta.handoff_from_harness.as_deref(),
                 );
-                active.handoff_pending = active.handoff_prompt.is_some();
+                active.handoff_pending |= active.handoff_prompt.is_some();
             }
             self.turns.begin_working_turn(thread.clone(), active);
             self.turns.hold_request(
@@ -106,93 +176,7 @@ impl Service {
         }
     }
 
-    pub(super) fn choose_access(&mut self, thread: &str, turn: u64, reason: &str, log: &mut Log) -> Vec<Broadcast> {
-        let reason = if super::requests::can_record_scope(reason) {
-            self.secret_files().redact(thread, reason).into_owned()
-        } else {
-            crowbar_protocol::lever::HARNESS_WITHOUT_AUTO.to_owned()
-        };
-        let Some(active) = self.turns.working_turn(thread).filter(|a| a.turn == turn) else {
-            return Vec::new();
-        };
-        if matches!(active.dispatch, TurnDispatch::ChoosingAccess) {
-            return Vec::new();
-        }
-        let reminder = !active.from_person
-            && self
-                .recorded()
-                .thread_turns(thread, turn, turn)
-                .ok()
-                .flatten()
-                .is_some_and(|saved| saved.turns.first().is_some_and(|t| t.origin == Some(TurnOrigin::Wait)));
-        if active.launch.is_some()
-            || active.delivery.is_some()
-            || active.task_context.is_some()
-            || active.recovery.is_some()
-            || !active.from_person && !reminder
-        {
-            return self.fail_turn(thread, turn, reason, log);
-        }
-        let Ok(Some(meta)) = self.recorded().meta(thread) else {
-            return self.fail_turn(thread, turn, "Could not read the thread’s access.", log);
-        };
-        let instance = &meta.harness_instance;
-        let catalog = self.model_catalog(instance, &self.models_dir(instance, Some(&meta.cwd)));
-        let modes = catalog.filter(|c| !c.modes.is_empty()).map_or_else(
-            || self.instance_known_modes(instance).to_vec(),
-            |c| c.modes.iter().map(String::as_str).collect(),
-        );
-        let offered: Vec<_> = modes
-            .into_iter()
-            .filter(|mode| {
-                *mode != "auto"
-                    && self.check_mode(Some(instance), Some(&meta.cwd), mode).is_ok()
-                    && !self.side_exceeds_parent(thread, mode)
-                    && !catalog.is_some_and(|c| c.forbidden.iter().any(|id| id == mode))
-            })
-            .collect();
-        let mut answers: Vec<_> = offered
-            .iter()
-            .map(|mode| (mode.to_string(), full_mode_name(mode)))
-            .collect();
-        answers.extend(offered.iter().map(|mode| {
-            (
-                format!("{REMEMBER}{mode}"),
-                format!("{} · remember", full_mode_name(mode)),
-            )
-        }));
-        let detail = if answers.is_empty() {
-            format!("{reason}\nNo other modes are available. Stop to keep the message in this thread.")
-        } else {
-            format!(
-                "{reason}\nYour message is waiting. Remember applies to new threads on {}.",
-                meta.harness_name
-            )
-        };
-        let request = NewRequest {
-            thread_id: thread,
-            turn_number: turn,
-            act: None,
-            subagent: None,
-            kind: CHOOSE_ACCESS,
-            title: "Choose access",
-            detail: Some(&detail),
-            path: None,
-            answers: &answers,
-            questions: &[],
-        };
-        match self.record().request_waits(&request, RequestTarget::Access, log) {
-            Ok(event) => {
-                if let Some(active) = self.turns.working_turn_mut(thread) {
-                    active.dispatch = TurnDispatch::ChoosingAccess;
-                }
-                vec![event]
-            }
-            Err((_, error)) => self.fail_turn(thread, turn, error, log),
-        }
-    }
-
-    pub(super) fn answer_access(
+    pub(in crate::service) fn answer_access(
         &mut self,
         thread: &str,
         turn: u64,
@@ -202,8 +186,8 @@ impl Service {
     ) -> RequestOutcome {
         let Some(active) = self
             .turns
-            .working_turn(thread)
-            .filter(|a| a.turn == turn && matches!(a.dispatch, TurnDispatch::ChoosingAccess) && a.stop_asked.is_none())
+            .working_prompt(thread, turn)
+            .filter(|a| matches!(a.dispatch, TurnDispatch::ChoosingAccess) && a.stop_asked.is_none())
         else {
             return error_outcome(ErrorCode::NoRequest, "That request no longer waits.");
         };
@@ -250,11 +234,30 @@ impl Service {
                 ..Default::default()
             },
         ));
+        let behind_report = self.turns.harness_turn(thread).is_some();
         broadcasts.extend(self.stop_incompatible_delegates(thread, mode, log));
         broadcasts.extend(self.stop_images_on_mode_change(thread, mode, log));
-        if let Some(active) = self.turns.working_turn_mut(thread) {
-            active.mode = mode.to_owned();
-            active.dispatch = TurnDispatch::WaitingForInit;
+        if let Some(active) = self.turns.working_prompt_mut(thread, turn) {
+            if let Some(session) = active.launch.as_mut().and_then(|launch| launch.session.as_mut()) {
+                mode.clone_into(&mut session.mode);
+                session.configured_access = false;
+            }
+            if let Some(pending) = active.move_commit.as_mut().filter(|pending| !pending.committed) {
+                pending.mode_changed_to = Some(mode.to_owned());
+            }
+            mode.clone_into(&mut active.mode);
+            active.dispatch = if behind_report {
+                TurnDispatch::WaitingForReport
+            } else {
+                TurnDispatch::WaitingForInit
+            };
+        }
+        if behind_report {
+            return RequestOutcome {
+                reply: Some(ok_reply()),
+                subscribe: None,
+                broadcasts,
+            };
         }
         if let Err(error) = self.ensure_harness(HarnessKey::Thread(thread.to_owned()), instance, log) {
             broadcasts.extend(self.fail_turn(thread, turn, error, log));

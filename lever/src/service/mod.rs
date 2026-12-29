@@ -2,7 +2,6 @@
 //! harness processes and control groups, active turns across
 //! concurrent threads, discovery, catalog caching, and Lever's wire messages.
 
-mod access_choice;
 mod action_worker;
 mod capabilities;
 mod captures;
@@ -1959,9 +1958,20 @@ impl Service {
         broadcasts
     }
 
+    fn await_auto(
+        &mut self,
+        peer_id: u64,
+        bridge: bool,
+        prompts: Vec<(String, u64)>,
+        outcome: wire::RequestOutcome,
+    ) -> wire::RequestOutcome {
+        self.peers.await_auto(peer_id, bridge, prompts, outcome)
+    }
+
     /// Drains any deferred peer replies queued by a request handler (such as
     /// `answer-share` or `stop` unblocking a paused MCP tool peer).
     fn drain_peer_replies(&mut self) -> Vec<wire::PeerReply> {
+        self.peers.settle_auto_receipts(&self.turns, &self.store);
         self.peers.take_replies()
     }
 

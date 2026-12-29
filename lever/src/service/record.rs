@@ -2303,7 +2303,7 @@ impl<'a> Recorded<'a> {
         self.turns.comparing_turn(thread_id, turn)
     }
 
-    pub(super) fn held_access(&self) -> Result<Vec<(String, u64)>, String> {
+    pub(super) fn held_access(&self) -> Result<Vec<(String, u64, String)>, String> {
         self.store.held_access()
     }
 
@@ -4763,7 +4763,15 @@ impl<'a> Recorder<'a> {
         show: impl FnOnce(&mut RequestRecord),
         log: &mut Log,
     ) -> Option<(String, Broadcast)> {
-        match self.store.insert_request(request, unix_now()) {
+        let inserted = if matches!(target, super::turns::RequestTarget::Access) {
+            self.turns
+                .working_prompt(request.thread_id, request.turn_number)?
+                .access_binding()
+                .and_then(|binding| self.store.insert_waiting_request(request, unix_now(), Some(&binding)))
+        } else {
+            self.store.insert_request(request, unix_now())
+        };
+        match inserted {
             Ok(mut record) => {
                 show(&mut record);
                 let id = record.id.clone();

@@ -500,7 +500,14 @@ impl Service {
         let outcome = self
             .finish_launch_check(peer, launch, folders, result, log)
             .unwrap_or_else(|err| err);
-        respond(outcome, bridge)
+        let mut prompts = Vec::new();
+        if let Some(WireReply::ThreadLaunched(receipt)) = outcome.reply.as_ref().and_then(|reply| reply.as_reply())
+            && receipt.mode == "auto"
+            && let Some(turn) = receipt.turn
+        {
+            prompts.push((receipt.thread_id.clone(), turn));
+        }
+        self.await_auto(peer, bridge, prompts, respond(outcome, bridge))
     }
 
     fn finish_launch_check(

@@ -2,6 +2,7 @@ use super::*;
 use crate::factory::ProductionHarnessFactory;
 use crate::harness::{EffortOption, HarnessConfig, ModelOption};
 use crate::store::Store;
+use crowbar_protocol::lever::HarnessKind;
 use std::time::Duration;
 
 #[test]

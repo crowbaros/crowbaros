@@ -1434,8 +1434,7 @@ impl AgentState {
         self.settings_error = status.settings_error;
         changed |= self.apply_new_thread_defaults(&status.new_thread, &status.last_pick);
         if self
-            .default_instance
-            .as_ref()
+            .inherited_instance(None)
             .is_some_and(|id| status.new_thread.remembered_modes.contains_key(id))
         {
             self.default_mode = Some(status.new_thread.start_mode(None).to_owned());
@@ -1734,6 +1733,9 @@ impl AgentState {
             return Some(format!(
                 "Model {model} is unavailable in this folder. Choose another Model or change the destination."
             ));
+        }
+        if let Some(reason) = self.access_problem() {
+            return Some(reason.to_owned());
         }
         if let Some(mode) = self.pending_mode.as_deref().or_else(|| self.project_mode()) {
             if !self.picker_modes().contains(&mode) {

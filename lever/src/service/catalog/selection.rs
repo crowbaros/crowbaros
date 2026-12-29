@@ -2,9 +2,9 @@
 mod tests;
 
 use super::probes::Probe;
-use super::{AccessMode, ErrorCode, HarnessKey, ModelCatalog, RequestOutcome, Service, error_outcome, harness};
+use super::{ErrorCode, HarnessKey, ModelCatalog, RequestOutcome, Service, error_outcome};
 use crate::log::Log;
-use crowbar_protocol::lever::HarnessKind;
+pub(super) use crate::service::instance_resolve::permits_mode;
 use std::task::Poll;
 
 pub(in super::super) struct CatalogChoice {
@@ -18,10 +18,6 @@ pub(in super::super) struct CatalogChoice {
     read_efforts: bool,
     probe_efforts: bool,
     waiting: Option<Probe>,
-}
-
-pub(super) fn permits_mode(kind: HarnessKind, mode: &str) -> bool {
-    harness::is_mode(mode) && kind.configured_access() == AccessMode::parse(mode).is_some() && kind.permits_mode(mode)
 }
 
 pub(super) fn hint<'a>(ids: impl Iterator<Item = &'a str>) -> String {

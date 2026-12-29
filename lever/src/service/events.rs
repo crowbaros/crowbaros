@@ -1499,6 +1499,7 @@ impl Service {
             // Ignore mode reports while a Lever-requested mode change is still settling.
             let settling_mode = self.catalog.has_mode_in_flight(thread_id);
             if mode != "auto"
+                && self.turns.working_turn(thread_id).is_none()
                 && self
                     .recorded()
                     .meta(thread_id)
@@ -1581,9 +1582,8 @@ impl Service {
         self.catalog.mode_settled(thread_id);
         match turn {
             Some(turn) => Effects {
-                broadcasts: if self.turns.working_turn(thread_id).is_some_and(|active| {
-                    active.turn == turn
-                        && active.mode == "auto"
+                broadcasts: if self.turns.working_prompt(thread_id, turn).is_some_and(|active| {
+                    active.mode == "auto"
                         && matches!(
                             active.dispatch,
                             TurnDispatch::WaitingForMode | TurnDispatch::ChoosingAccess

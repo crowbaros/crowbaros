@@ -836,6 +836,10 @@ pub(crate) fn show_request(
                 }
             }
             let answers = answers_of(request);
+            if request.kind == crowbar_protocol::lever::CHOOSE_ACCESS && answers.is_empty() {
+                eprintln!("  Stop with crowbar-agent --stop {}", plain(thread));
+                return Ok(());
+            }
             if asking {
                 if request.kind == "question" && !request.questions.is_empty() {
                     let q = &request.questions[0];

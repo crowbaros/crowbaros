@@ -3000,6 +3000,13 @@ impl Store {
             if changed != 1 {
                 return Err("This message no longer needs an access choice.".into());
             }
+            self.conn
+                .execute(
+                    "UPDATE goal_turns SET wake_mode=?3 WHERE thread=?1 AND turn=?2 AND wake_wait IS NOT NULL
+                 AND wake_mode='auto' AND NOT dispatch_attempted AND wake_hold IS NULL",
+                    params![thread, turn as i64, mode],
+                )
+                .map_err(|e| format!("could not choose access for the reminder: {e}"))?;
             self.keep_chosen_mode(thread, mode, now)?;
             self.end_request(
                 request,

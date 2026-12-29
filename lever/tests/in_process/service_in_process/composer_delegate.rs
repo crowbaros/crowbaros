@@ -1839,3 +1839,61 @@ fn unavailable_auto_never_turns_into_a_read_only_delegation() {
             .any(|c| matches!(c, RecordedCall::SendPrompt { .. }))
     );
 }
+
+#[test]
+fn a_delegate_waits_for_auto_and_returns_the_late_refusal() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db_path) = build_with_config(
+        &dir,
+        full_capabilities(),
+        None,
+        HarnessConfig {
+            kind: HarnessKind::ClaudeCode,
+            ..fake_config()
+        },
+    );
+    let sent = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({"op":"send","text":"Review","mode":"auto"}),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let thread = sent["thread"].as_str().unwrap().to_owned();
+    let mut catalog = multi_model_catalog(&[("main", "Main"), ("other", "Other")], "main");
+    catalog.modes.push("auto".into());
+    catalog.efforts.insert(
+        "other".into(),
+        vec![EffortOption {
+            id: "high".into(),
+            name: "High".into(),
+        }],
+    );
+    handle.set_session_mode("main", "auto");
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    handle.push_event(HarnessEvent::SessionReady {
+        thread_id: thread.clone(),
+        session_id: "main".into(),
+        afresh: false,
+        catalog: Some(catalog),
+        current_model: Some("main".into()),
+    });
+    svc.on_harness_readable(&mut log);
+    let (auth, _) = mcp_credentials(&handle, &thread);
+    drive_turn_prompt(&mut svc, &handle, &mut log, &thread, 1);
+    let call = delegate_call(
+        &auth,
+        "check",
+        json!([{"instance":"fake","model":"other","effort":"high","brief":"Review the report."}]),
+    );
+    let outcome = svc.handle_request(2, false, true, &call, &mut log);
+    assert!(outcome.reply.is_none(), "{:?}", outcome.reply);
+    let db = rusqlite::Connection::open(db_path).unwrap();
+    let reply = access_choice::refuse_start(&mut svc, &handle, &mut log, &db, 2, "other");
+    assert_eq!(reply["ok"], false, "{reply}");
+}

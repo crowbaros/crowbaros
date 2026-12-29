@@ -28,12 +28,71 @@ pub(super) struct PeerState {
     fleet: crate::fleet::Fleet,
     linked: fleet::Projects,
     task_contacts: HashMap<u64, fleet::TaskContact>,
+    awaiting_auto: Vec<AutoReceipt>,
     pending_replies: Vec<wire::PeerReply>,
     pending_broadcasts: Vec<wire::Broadcast>,
     request_sender: Option<RequestSender>,
     request_process: Option<PeerProcess>,
     /// The `seq` of the last event Lever sent.
     event_seq: std::cell::Cell<u64>,
+}
+
+struct AutoReceipt {
+    reply: wire::PeerReply,
+    bridge: bool,
+    prompts: Vec<(String, u64)>,
+}
+
+impl PeerState {
+    pub(super) fn await_auto(
+        &mut self,
+        peer_id: u64,
+        bridge: bool,
+        prompts: Vec<(String, u64)>,
+        mut outcome: wire::RequestOutcome,
+    ) -> wire::RequestOutcome {
+        if !prompts.is_empty()
+            && let Some(message) = outcome.reply.take()
+        {
+            self.awaiting_auto.push(AutoReceipt {
+                reply: wire::PeerReply {
+                    peer_id,
+                    message,
+                    subscribe: outcome.subscribe.take(),
+                },
+                bridge,
+                prompts,
+            });
+        }
+        outcome
+    }
+
+    pub(super) fn settle_auto_receipts(&mut self, turns: &super::turns::TurnTracker, store: &crate::store::Store) {
+        for mut held in std::mem::take(&mut self.awaiting_auto) {
+            let mut refusal = None;
+            held.prompts
+                .retain(|(thread, turn)| match turns.working_prompt(thread, *turn) {
+                    Some(active) => !matches!(active.dispatch, super::turns::TurnDispatch::PromptInFlight { .. }),
+                    None => {
+                        if let Err(reason) = store.auto_dispatch(thread, *turn) {
+                            refusal = Some(reason);
+                        }
+                        false
+                    }
+                });
+            if let Some(reason) = refusal {
+                held.reply.message = if held.bridge {
+                    wire::mcp_result(false, reason, None)
+                } else {
+                    wire::error_reply(ErrorCode::Refused, &reason)
+                };
+            } else if !held.prompts.is_empty() {
+                self.awaiting_auto.push(held);
+                continue;
+            }
+            self.keep_reply(held.reply);
+        }
+    }
 }
 
 impl PeerState {
@@ -919,6 +978,7 @@ impl Service {
     /// An in-flight `session/set_config_option` RPC keeps its thread locked
     /// until the harness answers, with `peer_id` cleared so no reply is sent.
     pub fn on_peer_gone(&mut self, peer_id: u64) {
+        self.peers.awaiting_auto.retain(|held| held.reply.peer_id != peer_id);
         self.peers.fleet.disconnect(peer_id);
         self.peers.linked.remove(peer_id);
         self.peers.task_contacts.remove(&peer_id);

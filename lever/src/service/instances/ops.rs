@@ -626,6 +626,21 @@ impl Service {
                 "Choose a starting mode available on the harness.",
             );
         }
+        for (id, mode) in &nt.remembered_modes {
+            let Some(instance) = next.instance(id) else {
+                return error_outcome(ErrorCode::NoInstance, "Choose a harness in Lever Settings.");
+            };
+            if mode == "auto"
+                || !crowbar_protocol::lever::is_known_mode(mode)
+                || !instance.kind.permits_mode(mode)
+                || instance.kind.configured_access() != crowbar_protocol::lever::AccessMode::parse(mode).is_some()
+            {
+                return error_outcome(
+                    ErrorCode::InvalidMode,
+                    "Choose access offered by this harness instance.",
+                );
+            }
+        }
         next.new_thread = nt.clone();
         if let Err(err) = self.instances.settings.save(next) {
             return error_outcome(ErrorCode::StorageError, &err);

@@ -1886,6 +1886,15 @@ impl Store {
 
     /// Keeps a request that waits for the person, and gives it Lever's ID.
     pub fn insert_request(&self, request: &NewRequest<'_>, now: i64) -> Result<RequestRecord, String> {
+        self.insert_waiting_request(request, now, None)
+    }
+
+    pub(crate) fn insert_waiting_request(
+        &self,
+        request: &NewRequest<'_>,
+        now: i64,
+        binding: Option<&str>,
+    ) -> Result<RequestRecord, String> {
         let all = self
             .conn
             .unchecked_transaction()
@@ -1957,6 +1966,14 @@ impl Store {
                 ],
             )
             .map_err(|e| format!("could not insert request: {e}"))?;
+        if let Some(binding) = binding {
+            self.conn
+                .execute(
+                    "INSERT INTO meta(key,value) VALUES('held_access:'||?1,?2)",
+                    params![id, binding],
+                )
+                .map_err(|e| format!("could not keep the message: {e}"))?;
+        }
         self.touch_thread(request.thread_id, now)?;
         all.commit().map_err(|e| format!("could not keep a request: {e}"))?;
         Ok(RequestRecord {
@@ -2129,12 +2146,12 @@ impl Store {
             .map_err(|e| format!("could not read request row: {e}"))
     }
 
-    pub(crate) fn held_access(&self) -> Result<Vec<(String, u64)>, String> {
+    pub(crate) fn held_access(&self) -> Result<Vec<(String, u64, String)>, String> {
         self.conn
-            .prepare("SELECT thread_id,turn_number FROM held_access")
+            .prepare("SELECT thread_id,turn_number,binding FROM held_access")
             .and_then(|mut query| {
                 query
-                    .query_map([], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as u64)))?
+                    .query_map([], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as u64, row.get(2)?)))?
                     .collect()
             })
             .map_err(|e| format!("could not read pending access choices: {e}"))

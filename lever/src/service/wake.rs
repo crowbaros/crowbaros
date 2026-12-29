@@ -639,15 +639,15 @@ impl Service {
         if prepared.is_some() && !(valid && self.is_preparing(&check.request)) {
             return None;
         }
+        let agent_call = check.caller.is_some();
         let mut outcome = match &check.caller {
             Some(_) => {
-                let outcome = if valid {
+                if valid {
                     let agent = self.agent_of(thread);
                     self.launch_group(peer, check, agent, result, log)
                 } else {
                     stale_caller()
-                };
-                self.receipt_reply(outcome)
+                }
             }
             None => self.launch_group(peer, check, DelegateRequester::Person, result, log),
         };
@@ -657,7 +657,11 @@ impl Service {
         if let Some(request) = prepared.filter(|_| outcome.reply.is_some()) {
             self.end_prepared(&request);
         }
-        Some(outcome)
+        Some(if agent_call {
+            self.receipt_reply(peer, outcome)
+        } else {
+            outcome
+        })
     }
 
     pub fn shutdown(mut self, log: &mut Log) -> Result<(), String> {

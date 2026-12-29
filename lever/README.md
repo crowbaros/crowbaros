@@ -343,7 +343,10 @@ Harness instances are never passed on Lever's command line.
   `ask-first` is offered. Only a choice marked **remember**, such as
   `remember-ask-first`, also applies to new threads on this instance.
   Clear it on the harness's Setup page in Lever Settings.
-  The message waits through a Lever restart. Stop withdraws the request.
+  The message waits through a Lever restart. Clipboard and visual Shares
+  stay in memory. If Lever restarts before sending one, the message stays
+  unsent and the thread asks you to attach the Share again.
+  Stop withdraws the request.
   A reminder waits with the same mark. A launch or delegate that cannot
   get Auto stops with the reason. See the
   [Auto compatibility checks](../docs/development/lever-access-2026-12-28.md).

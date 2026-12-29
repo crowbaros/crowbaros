@@ -420,7 +420,89 @@ fn hidden_choice(
     Ok(HiddenChoice::Refused)
 }
 
-fn check_start_choices(lever: &mut Connection, offer: &Offer, selection: &Selection<'_>) -> Result<Option<Ended>> {
+fn auto_problem(offer: &Offer, model: Option<&str>) -> Option<&'static str> {
+    if !offer.modes.is_empty() && !offer.modes.iter().any(|mode| mode.id == "auto") {
+        return Some(crowbar_protocol::lever::HARNESS_WITHOUT_AUTO);
+    }
+    let model = model.or(offer.default_model.as_deref())?;
+    offer
+        .models
+        .iter()
+        .any(|m| m.id == model && m.auto_unavailable)
+        .then_some(crowbar_protocol::lever::MODEL_WITHOUT_AUTO)
+}
+
+fn choose_start_access(
+    lever: &mut Connection,
+    offer: &Offer,
+    selection: &mut Selection<'_>,
+    interactive: bool,
+    reason: &str,
+) -> Result<Option<Ended>> {
+    let options: Vec<_> = crowbar_protocol::lever::CANONICAL_MODES
+        .into_iter()
+        .filter(|(id, _)| *id != "auto" && offer.modes.iter().any(|m| m.id == *id))
+        .collect();
+    eprintln!("{reason}");
+    for (id, label) in &options {
+        eprintln!("  {id}  {label}");
+    }
+    if !interactive || options.is_empty() {
+        eprintln!("Choose an available mode with --mode.");
+        return Ok(Some(Ended::Failed));
+    }
+    eprintln!("For new threads on this harness too, type remember- before the mode.");
+    loop {
+        eprint!("Mode: ");
+        let _ = stderr().flush();
+        let line = match lever.next(Typing::Wanted)? {
+            Happening::Line(line) => line,
+            Happening::EndOfInput | Happening::Interrupt => return Ok(Some(Ended::Stopped)),
+            Happening::Server(_) => continue,
+        };
+        let typed = line.trim();
+        let save = typed.strip_prefix("remember-");
+        let Some(&(mode, _)) = options.iter().find(|(id, _)| *id == save.unwrap_or(typed)) else {
+            continue;
+        };
+        if save.is_some() {
+            let Some(instance) = offer.instance.as_ref() else {
+                return Ok(Some(Ended::Failed));
+            };
+            let reply = lever.request(&ClientRequest::RememberMode {
+                instance: instance.clone(),
+                cwd: Some(crate::connection::current_cwd()?),
+                model: selection
+                    .model
+                    .map(str::to_string)
+                    .or_else(|| selection.project.as_ref()?.model.clone()),
+                mode: mode.to_owned(),
+            })?;
+            if refused(&reply).is_some() || !matches!(reply, Reply::Ok) {
+                return Ok(Some(Ended::Failed));
+            }
+        }
+        selection.mode = Some(mode);
+        return Ok(None);
+    }
+}
+
+fn check_start_choices(
+    lever: &mut Connection,
+    offer: &Offer,
+    selection: &mut Selection<'_>,
+    interactive: bool,
+) -> Result<Option<Ended>> {
+    if selection.mode == Some("auto")
+        && let Some(reason) = auto_problem(
+            offer,
+            selection
+                .model
+                .or_else(|| selection.project.as_deref()?.model.as_deref()),
+        )
+    {
+        return choose_start_access(lever, offer, selection, interactive, reason);
+    }
     let has_modes = offer.modes.iter().any(|m| AccessMode::parse(&m.id).is_some());
     let project = selection.project.as_deref();
     if !has_modes && project.is_none_or(|start| start.effort.is_none()) {
@@ -477,16 +559,16 @@ pub(crate) fn ensure_model_choice(
     };
     selection.project = Some(Box::new(project_start));
     if !offer.supported || !offer.models.is_empty() {
-        return check_start_choices(lever, &offer, selection);
+        return check_start_choices(lever, &offer, selection, interactive);
     }
     let target = empty_catalog_target(lever, offer.instance.as_deref().or(instance))?;
     match hidden_choice(lever, &offer, target.as_ref(), selection)? {
-        HiddenChoice::Selected => return check_start_choices(lever, &offer, selection),
+        HiddenChoice::Selected => return check_start_choices(lever, &offer, selection, interactive),
         HiddenChoice::Refused => return Ok(Some(Ended::Failed)),
         HiddenChoice::Empty => {}
     }
     if single && target.as_ref().is_some_and(|i| !i.kind.configured_access()) {
-        return check_start_choices(lever, &offer, selection);
+        return check_start_choices(lever, &offer, selection, interactive);
     }
     let hint = crowbar_protocol::lever::model_setup_hint(target.as_ref());
     let Some(target) = target.filter(|i| interactive && i.can_enable_free_models()) else {
@@ -571,11 +653,11 @@ pub(crate) fn ensure_model_choice(
             return Ok(Some(Ended::Failed));
         }
         if !offer.models.is_empty() {
-            return check_start_choices(lever, &offer, selection);
+            return check_start_choices(lever, &offer, selection, interactive);
         }
         let target = empty_catalog_target(lever, offer.instance.as_deref())?;
         match hidden_choice(lever, &offer, target.as_ref(), selection)? {
-            HiddenChoice::Selected => return check_start_choices(lever, &offer, selection),
+            HiddenChoice::Selected => return check_start_choices(lever, &offer, selection, interactive),
             HiddenChoice::Refused => return Ok(Some(Ended::Failed)),
             HiddenChoice::Empty => {}
         }
@@ -616,6 +698,21 @@ mod tests {
             models: InstanceModelsConfig::default(),
             watch_paths: vec![],
         }
+    }
+
+    #[test]
+    fn terminal_checks_auto_on_the_selected_model_before_taking_a_message() {
+        let offer: Offer = serde_json::from_value(serde_json::json!({
+            "models":[{"id":"one"},{"id":"two","auto_unavailable":true}],
+            "modes":[{"id":"auto","name":"Auto"},{"id":"plan","name":"Plan"}],
+            "default":"one","supported":true
+        }))
+        .unwrap();
+        assert_eq!(auto_problem(&offer, Some("one")), None);
+        assert_eq!(
+            auto_problem(&offer, Some("two")),
+            Some(crowbar_protocol::lever::MODEL_WITHOUT_AUTO)
+        );
     }
 
     #[test]

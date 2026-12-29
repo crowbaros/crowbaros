@@ -1,6 +1,7 @@
 //! Peer request routing (`status`, `list`, `resume`, `watch`, `send`) and
 //! decomposed turn-initiation flow.
 
+mod access_choice;
 mod conversation;
 mod launch;
 

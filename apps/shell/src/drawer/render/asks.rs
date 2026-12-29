@@ -1341,6 +1341,7 @@ impl AgentSurface {
                     "fetch" => "Allow this request?",
                     "plan" => "Approve this plan?",
                     "question" => "Question",
+                    crowbar_protocol::lever::CHOOSE_ACCESS => "Choose access",
                     _ => "Allow this action?",
                 };
                 let label = request_card_heading(request, subagent_title.as_deref(), question, false);

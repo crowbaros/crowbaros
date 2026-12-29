@@ -14,6 +14,12 @@ use crowbar_protocol::lever::{
     ProjectDelegation,
 };
 
+pub(super) fn permits_mode(kind: HarnessKind, mode: &str) -> bool {
+    crate::harness::is_mode(mode)
+        && kind.configured_access() == crowbar_protocol::lever::AccessMode::parse(mode).is_some()
+        && kind.permits_mode(mode)
+}
+
 impl Service {
     pub(super) fn refuse_if_settings_error(&self, is_person: bool) -> Option<RequestOutcome> {
         self.instances.settings_error().map(|err| {
@@ -238,6 +244,19 @@ impl Service {
             .instances_matching_continuation_key(key)
             .into_iter()
             .find(|id| self.resolve_runnable_instance(id, true, None).is_ok())
+    }
+
+    /// The working directory whose Models a thread in `cwd` on `instance_id`
+    /// is offered: `cwd` itself when the instance's harness reads its Models
+    /// per directory, and otherwise, or with none, the person's home.
+    pub(super) fn models_dir(&self, instance_id: &str, cwd: Option<&str>) -> String {
+        let follows = self
+            .instance_config(instance_id)
+            .is_some_and(|inst| factory::describe(inst.kind).models_follow_cwd);
+        match cwd.filter(|c| follows && !c.is_empty()) {
+            Some(cwd) => cwd.to_string(),
+            None => super::wire::default_cwd(),
+        }
     }
 
     /// Static fallback list of modes known to `instance_id`'s adapter kind.

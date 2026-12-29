@@ -1086,3 +1086,33 @@ fn the_model_can_rule_out_auto_before_any_message_is_recorded_or_launched() {
             .any(|c| matches!(c, RecordedCall::SendPrompt { .. }))
     );
 }
+
+#[test]
+fn a_launch_waits_for_auto_and_returns_the_late_refusal() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db_path) = build_service(&dir, full_capabilities(), None);
+    let book = TempDir::new();
+    register(&mut svc, &mut log, &book);
+    let cwd = book.0.to_str().unwrap();
+    let mut catalog = neon();
+    catalog.modes.push("auto".into());
+    catalog.efforts.insert("org/neon-8".into(), levels("high"));
+    let idle = svc.wait_poll_fds().len();
+    let models = json!({"op":"models","instance":"fake","cwd":cwd});
+    assert!(svc.handle_request(2, true, false, &models, &mut log).reply.is_none());
+    finish_checks(&mut svc, &mut log, idle);
+    handle.push_event(HarnessEvent::Initialized);
+    assert!(svc.on_harness_readable(&mut log).replies.is_empty());
+    finish_checks(&mut svc, &mut log, idle);
+    handle.push_event(HarnessEvent::ModelsProbed {
+        cwd: cwd.into(),
+        result: Ok(catalog),
+    });
+    project_replies(&mut svc, &mut log, 1);
+    let call = json!({"op":"launch-thread","instance":"fake","message":"Inspect","cwd":cwd,"model":"org/neon-8","mode":"auto"});
+    let pending = svc.handle_request(4, true, false, &call, &mut log);
+    assert!(pending.reply.is_none(), "{:?}", pending.reply);
+    let db = rusqlite::Connection::open(db_path).unwrap();
+    let reply = access_choice::refuse_start(&mut svc, &handle, &mut log, &db, 4, "org/neon-8");
+    assert_eq!(reply["code"], "refused", "{reply}");
+}

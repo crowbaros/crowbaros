@@ -285,7 +285,10 @@ impl NewThreadStart {
 
 fn project_mode_fits(mode: &str, limit: &str) -> bool {
     match (mode, limit) {
-        ("ask-first", "ask-first" | "full-access") | ("full-access", "full-access") => true,
+        ("ask-first", "ask-first" | "accept-edits" | "full-access")
+        | ("accept-edits", "accept-edits")
+        | ("plan", "plan")
+        | ("full-access", "full-access") => true,
         _ => AccessMode::parse(mode)
             .zip(AccessMode::parse(limit))
             .is_some_and(|(mode, limit)| mode.within(limit)),
@@ -565,6 +568,9 @@ mod tests {
         ];
         let allowed_non_structured = [
             ("ask-first", "ask-first"),
+            ("ask-first", "accept-edits"),
+            ("accept-edits", "accept-edits"),
+            ("plan", "plan"),
             ("ask-first", "full-access"),
             ("full-access", "full-access"),
         ];

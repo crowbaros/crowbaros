@@ -1,5 +1,6 @@
 //! Active turn state, dispatch, Stop handling, update routing, and activity tracking.
 
+mod access;
 mod changes;
 mod instructions;
 mod launches;
@@ -91,7 +92,7 @@ pub(super) enum TurnDispatch {
 
 /// Cross-harness move metadata carried by a working turn until its new session
 /// is established and committed atomically.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct PendingMoveCommit {
     pub(super) from_instance: String,
     pub(super) from_harness_name: String,
@@ -115,6 +116,7 @@ pub(super) struct PendingMoveCommit {
 }
 
 pub(super) struct LaunchStart {
+    pub(super) independent: bool,
     pub(super) project_baseline: Option<String>,
     pub(super) instance: String,
     pub(super) cwd: String,
@@ -1970,6 +1972,17 @@ impl TurnTracker {
         let active = self.working_turn(thread)?;
         let prompt = active.waiting_prompt().unwrap_or(active);
         (prompt.turn == turn).then_some(prompt)
+    }
+
+    pub(super) fn working_prompt_mut(&mut self, thread: &str, turn: u64) -> Option<&mut WorkingTurn> {
+        let active = self.working_turn_mut(thread)?;
+        if active.turn == turn {
+            return Some(active);
+        }
+        let TurnDispatch::HarnessStarted { waiting, .. } = &mut active.dispatch else {
+            return None;
+        };
+        waiting.as_deref_mut().filter(|p| p.turn == turn)
     }
 
     fn withdraw_waiting_prompt(&mut self, thread: &str, turn: Option<u64>) -> Option<Box<WorkingTurn>> {
@@ -4321,6 +4334,7 @@ impl Service {
             if !matches!(
                 prompt.dispatch,
                 TurnDispatch::PromptInFlight { .. }
+                    | TurnDispatch::ChoosingAccess
                     | TurnDispatch::WaitingForMode
                     | TurnDispatch::WaitingForEffort
                     | TurnDispatch::WaitingForSwitches

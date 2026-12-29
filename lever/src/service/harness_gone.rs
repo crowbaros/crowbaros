@@ -107,10 +107,7 @@ impl Service {
             };
         };
 
-        let choosing = self
-            .turns
-            .working_turn(tid)
-            .is_some_and(|a| matches!(a.dispatch, super::turns::TurnDispatch::ChoosingAccess));
+        let choosing = self.choosing_access(tid);
         let mut broadcasts = self.withdraw_requests(
             |w| w.thread_id == tid && w.target != super::turns::RequestTarget::Access,
             log,

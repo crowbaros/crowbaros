@@ -235,7 +235,7 @@ impl Service {
         };
         if giving.mode == "auto"
             && giving.limited.is_none()
-            && !asked.is_some_and(|access| access.limited())
+            && !asked.is_some_and(DelegateAccess::limited)
             && same_harness(giving.instance, inst)
             && let Some(reason) = self.auto_unavailable(&inst.id, &parent.cwd, Some(&choice.model))
         {
@@ -294,6 +294,11 @@ impl Service {
                     }
                     None => mode,
                 };
+                if mode == "auto"
+                    && let Some(reason) = self.auto_unavailable(&inst.id, &parent.cwd, Some(&choice.model))
+                {
+                    return Err(Refusal::Access(reason.to_owned()));
+                }
                 takes_files(choice, mode_can_write(&mode))?;
                 Given::Parent(mode)
             }

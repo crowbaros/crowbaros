@@ -171,6 +171,196 @@ fn a_reminder_rechecks_auto_even_when_it_was_already_on_and_marks_the_thread_wai
 }
 
 #[test]
+fn remembered_modes_are_validated_before_saving_settings() {
+    let dir = TempDir::new();
+    let (mut svc, _, mut log, _) = build_service(&dir, full_capabilities(), None);
+    for (id, mode, code) in [
+        ("fake", "auto", "invalid-mode"),
+        ("fake", "unknown", "invalid-mode"),
+        ("missing", "plan", "no-instance"),
+    ] {
+        let reply = request(
+            &mut svc,
+            &mut log,
+            json!({"op":"set-new-thread","new_thread":{"remembered_modes":{(id):mode}}}),
+        );
+        assert_eq!(reply["code"], code, "{reply}");
+        assert!(svc.settings_snapshot().new_thread.remembered_modes.is_empty());
+    }
+}
+
+#[test]
+fn a_share_that_cannot_survive_restart_is_never_silently_omitted() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    let text = "contents of a private clipboard";
+    fulcrum.set_clipboard(
+        json!({"reply":"clipboard","empty":false,"mime":"text/plain","text":text,"bytes":text.len(),"truncated":false}),
+    );
+    fulcrum.grant("pending:abc123", "once");
+    let (mut svc, handle, mut log, path) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    let sent = svc
+        .handle_request(
+            1,
+            false,
+            false,
+            &json!({
+                "op":"send","text":"Summarize my clipboard","mode":"auto",
+                "shares":[{"kind":"clipboard","scope":"once","share_thread":"pending:abc123"}]
+            }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    let thread = sent["thread"].as_str().unwrap_or_else(|| panic!("{sent}"));
+    drive_init_and_session(&mut svc, &handle, &mut log, thread, "session", "ask-first");
+    handle.push_event(HarnessEvent::ModeSetFailed {
+        thread_id: thread.into(),
+        turn: Some(1),
+        message: "Auto disabled".into(),
+    });
+    svc.on_harness_readable(&mut log);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let held: String = db
+        .query_row("SELECT value FROM meta WHERE key GLOB 'held_access:*'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert!(!held.contains(text));
+    drop(svc);
+    let (mut svc, handle, mut log, _) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    let resumed = request(&mut svc, &mut log, json!({"op":"resume","thread":thread}));
+    assert_eq!(resumed["turns"][0]["state"], "failed", "{resumed}");
+    assert!(
+        resumed["turns"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("Attach your Share again")
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM meta WHERE key GLOB 'held_access:*'", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert!(handle.calls().is_empty());
+}
+
+#[test]
+fn losing_auto_after_a_live_model_change_holds_only_the_new_message() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let sent = request(&mut svc, &mut log, json!({"op":"send","text":"First","mode":"auto"}));
+    let thread = sent["thread"].as_str().unwrap();
+    drive_init_and_session(&mut svc, &handle, &mut log, thread, "s", "auto");
+    composer_delegate::drive_turn_prompt(&mut svc, &handle, &mut log, thread, 1);
+    finish_turn(&mut svc, &handle, &mut log, thread, 1);
+    svc.on_wake(&mut log);
+    handle.set_session_model("s", "acme/a");
+    handle.push_event(HarnessEvent::CatalogUpdated {
+        thread_id: thread.into(),
+        catalog: Some(offer()),
+        current_model: Some("acme/a".into()),
+        current_mode: None,
+        effort_changed: false,
+    });
+    svc.on_harness_readable(&mut log);
+    let sent = request(&mut svc, &mut log, json!({"op":"send","thread":thread,"text":"Second"}));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    handle.push_event(HarnessEvent::ModeSetFailed {
+        thread_id: thread.into(),
+        turn: Some(2),
+        message: "Auto unavailable with the new Model".into(),
+    });
+    let effects = svc.on_harness_readable(&mut log);
+    assert!(effects.broadcasts.iter().any(|b| b.message["kind"] == "choose-access"));
+    assert!(
+        !handle
+            .calls()
+            .iter()
+            .any(|c| matches!(c, RecordedCall::SendPrompt { turn: 2, .. }))
+    );
+}
+
+pub(super) fn refuse_start(
+    svc: &mut Service,
+    handle: &FakeHarnessHandle,
+    log: &mut Log,
+    db: &rusqlite::Connection,
+    peer: u64,
+    model: &str,
+) -> serde_json::Value {
+    let deadline = std::time::Instant::now() + LIMIT;
+    let thread = loop {
+        for reply in svc.on_wake(log).replies {
+            assert_ne!(reply.peer_id, peer, "{}", reply.message);
+        }
+        if let Ok(thread)=db.query_row("SELECT thread_id FROM turns WHERE origin='assignment' OR thread_id IN (SELECT thread FROM thread_launches)",[],|r|r.get::<_,String>(0)) {
+            break thread;
+        }
+        assert!(std::time::Instant::now() < deadline, "the harness did not start");
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    drive_harness_start(svc, log, &thread);
+    handle.set_session_mode("new", "ask-first");
+    handle.set_session_effort(
+        "new",
+        EffortSelector {
+            current: "high".into(),
+            options: vec![EffortOption {
+                id: "high".into(),
+                name: "High".into(),
+            }],
+        },
+    );
+    handle.buffer_events(&thread, [HarnessEvent::Initialized]);
+    svc.on_harness_readable(log);
+    let mut catalog = one_model_catalog(model);
+    catalog.modes = vec!["ask-first".into(), "auto".into()];
+    handle.buffer_events(
+        &thread,
+        [HarnessEvent::SessionReady {
+            thread_id: thread.clone(),
+            session_id: "new".into(),
+            afresh: false,
+            catalog: Some(catalog),
+            current_model: Some(model.into()),
+        }],
+    );
+    svc.on_harness_readable(log);
+    assert!(
+        handle.calls().iter().any(
+            |call| matches!(call,RecordedCall::SetSessionMode{thread_id,mode,..} if thread_id==&thread && mode=="auto")
+        ),
+        "{:?}",
+        handle.calls()
+    );
+    handle.buffer_events(
+        &thread,
+        [HarnessEvent::ModeSetFailed {
+            thread_id: thread.clone(),
+            turn: Some(1),
+            message: "Auto disabled by settings.".into(),
+        }],
+    );
+    let effects = svc.on_harness_readable(log);
+    let reply = effects
+        .replies
+        .into_iter()
+        .find(|r| r.peer_id == peer)
+        .map(|r| r.message)
+        .unwrap_or_else(|| project_reply(svc, log, peer));
+    assert!(reply.to_string().contains("Auto disabled by settings."), "{reply}");
+    assert!(
+        !handle
+            .calls()
+            .iter()
+            .any(|c| matches!(c,RecordedCall::SendPrompt{thread_id,..} if thread_id==&thread))
+    );
+    reply
+}
+
+#[test]
 fn stop_withdraws_the_choice_and_restart_never_sends_the_message() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);

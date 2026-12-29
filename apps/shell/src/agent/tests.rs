@@ -10738,6 +10738,7 @@ fn a_model_that_loses_auto_requires_a_pick_and_remembers_it_only_on_request() {
         }),
         true,
     );
+    state.choose_destination(None);
     state.pick_instance_model("work", "acme/small");
     let mut catalog = offer();
     catalog.instance = Some("work".into());
@@ -10761,6 +10762,10 @@ fn a_model_that_loses_auto_requires_a_pick_and_remembers_it_only_on_request() {
         Some(crowbar_protocol::lever::MODEL_WITHOUT_AUTO)
     );
     assert!(state.needs_access_choice(false));
+    assert_eq!(
+        state.draft_problem().as_deref(),
+        Some(crowbar_protocol::lever::MODEL_WITHOUT_AUTO)
+    );
     assert_eq!(state.picker_modes(), ["ask-first", "plan"]);
     assert!(state.remembered_choice("auto").is_none());
     assert!(state.remembered_choice("full-access").is_none());

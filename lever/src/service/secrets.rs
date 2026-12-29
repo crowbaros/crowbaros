@@ -21,6 +21,10 @@ use std::time::Duration;
 const MIN_REDACT_BYTES: usize = 6;
 const TTL: Duration = Duration::from_secs(SECRET_FILE_TTL_SECONDS);
 
+pub(super) fn can_record_scope(text: &str) -> bool {
+    !crate::store::contains_base64_png_payload(text) && crate::fulcrum::strip_share_fences(text) == text
+}
+
 pub(super) fn boottime() -> Duration {
     rustix::time::clock_gettime(rustix::time::ClockId::Boottime)
         .try_into()

@@ -1,6 +1,7 @@
 //! Permission Request lifecycle (recording, answering, and withdrawal).
 
 use super::Service;
+pub(super) use super::secrets::can_record_scope;
 use super::wire::{Effects, RequestOutcome, error_outcome, error_reply, ok_reply};
 use crate::log::Log;
 use crate::store::{ActPatch, NewRequest, SubagentActPatch};
@@ -20,10 +21,6 @@ pub(super) struct RecordedRequest<'a> {
     pub(super) path: Option<&'a str>,
     pub(super) answers: &'a [(String, String)],
     pub(super) questions: &'a [RequestQuestion],
-}
-
-pub(super) fn can_record_scope(text: &str) -> bool {
-    !crate::store::contains_base64_png_payload(text) && crate::fulcrum::strip_share_fences(text) == text
 }
 
 pub(super) fn public_scope(secrets: &super::secrets::Secrets, thread: &str, value: &Value) -> bool {

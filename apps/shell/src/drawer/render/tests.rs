@@ -12339,6 +12339,16 @@ fn choose_access_accepts_only_the_keyed_mode_in_light_and_dark(cx: &mut gpui::Te
         win.simulate_resize(size(px(440.), px(800.)));
         win.run_until_parked();
         win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let labels: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        assert!(labels.iter().any(|s| s.contains("Choose access")), "{labels:?}");
+        assert!(!labels.iter().any(|s| s.contains("Allow this action?")), "{labels:?}");
+        win.run_until_parked();
+        win.update(gpui::Window::simulate_next_frame);
         win.simulate_keystrokes("alt-2");
         win.run_until_parked();
         model.read_with(win, |m, _| {
