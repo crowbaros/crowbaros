@@ -892,6 +892,12 @@ impl TitleBy {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GoalDelivery {
+    ThisTurn,
+    Deferred,
+}
+
 /// Why a thread's next fresh harness session must receive a `<thread-history>` handoff.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandoffKind {

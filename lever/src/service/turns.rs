@@ -156,6 +156,7 @@ pub(super) struct WorkingTurn {
     pub(super) launch: Option<Box<LaunchStart>>,
     pub(super) turn: u64,
     pub(super) message: String,
+    pub(super) harness_command: bool,
     pub(super) from_person: bool,
     pub(super) given_by_person: bool,
     /// Bounded prior thread history handed to a fresh session when the thread
@@ -246,6 +247,7 @@ impl WorkingTurn {
         Self {
             turn,
             message: String::new(),
+            harness_command: false,
             recovery: None,
             wait_spec: None,
             delivery: None,
@@ -2177,6 +2179,7 @@ impl Service {
             thread.into(),
             WorkingTurn {
                 message: COMPACT.into(),
+                harness_command: true,
                 ..WorkingTurn::harness(turn, meta, dispatch)
             },
         );
@@ -3050,7 +3053,13 @@ impl Service {
                 error: None,
             },
         };
-        let goal_handoff = active.task_context == Some(TaskContext::Handoff) && active.from_person;
+        let goal_handoff = (active.task_context == Some(TaskContext::Handoff) && active.from_person).then_some(
+            if active.harness_command {
+                crate::store::GoalDelivery::Deferred
+            } else {
+                crate::store::GoalDelivery::ThisTurn
+            },
+        );
         match self
             .record()
             .commit_thread_move(thread_id, &commit_payload, goal_handoff)

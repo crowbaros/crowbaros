@@ -664,6 +664,85 @@ fn shared_continuation_key_falls_back_to_handoff_when_resume_fails_or_starts_afr
 }
 
 #[test]
+fn inline_commands_defer_history_on_a_move_and_on_fresh_session_retry() {
+    for (shared, load_error) in [(false, false), (true, true), (true, false)] {
+        let dir = TempDir::new();
+        let log = dir.0.join("destination.log");
+        let first = dir.0.join("first");
+        let next = if shared { first.clone() } else { dir.0.join("next") };
+        let source = write_named_script(
+            &dir.0,
+            "source.json",
+            &json!({
+                "session_prefix":"previous-", "modes":true,
+                "models":[{"id":"first","name":"First"}], "default_model":"first",
+                "commands":[{"name":"source-only","description":"Source command"}],
+                "turns":[{"steps":[{"kind":"text","text":"Save the introduction."}]}]
+            }),
+        );
+        let mut script = json!({
+            "session_prefix":"fresh-", "modes":true, "load_session":load_error,
+            "models":[{"id":"next","name":"Next"}], "default_model":"next",
+            "commands":[{"name":"review","description":"Review changes"}],
+            "turns":[
+                {"steps":[{"kind":"text","text":"Reviewed."}]},
+                {"steps":[{"kind":"text","text":"Continued."}]},
+                {"steps":[{"kind":"text","text":"Finished."}]}
+            ]
+        });
+        if load_error {
+            script["load_session_error"] = json!({"code":-32000,"message":"Session missing"});
+        }
+        let destination = write_named_script(&dir.0, "destination.json", &script);
+        let (_, lever) = start_with_settings(
+            &dir.0,
+            &json!({
+                "version":1,
+                "instances":[
+                    opencode_instance("one","One",&first,&source,None,None,json!({})),
+                    opencode_instance("two","Two",&next,&destination,Some(&log),None,json!({}))
+                ]
+            }),
+            &[],
+        );
+        let mut peer = handshake(&lever.person);
+        wait_for_instances(&mut peer, |r| {
+            r["instances"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().filter(|i| i["state"] == "signed-in").count() == 2)
+        });
+        let (thread, turn) = send_req(&mut peer, &json!({"op":"send","instance":"one","text":"Read this"}));
+        assert_eq!(
+            text_of(&turn_events(&mut peer, &thread, turn)),
+            "Save the introduction."
+        );
+        assert_eq!(
+            set_model_req(&mut peer, &thread, Some("two"), "next")["reply"],
+            "model-set"
+        );
+        write_frame(&mut peer, &json!({"op":"commands","thread":thread})).unwrap();
+        assert_eq!(read_reply(&mut peer)["commands"][0]["name"], "review");
+        let command = "  Please run\n\t/review src/main.rs before lunch  ";
+        for (text, answer) in [
+            (command, "Reviewed."),
+            ("Read /tmp/foo and mention /source-only", "Continued."),
+            ("Finish", "Finished."),
+        ] {
+            let (_, turn) = send_req(&mut peer, &json!({"op":"send","thread":thread,"text":text}));
+            assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), answer);
+        }
+        let messages = stub_prompts(&log);
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[0], command, "shared={shared}, load_error={load_error}");
+        assert_eq!(resume(&mut peer, &thread)["turns"][1]["message"], command);
+        assert!(messages[1].contains("<thread-history>") && messages[1].contains("Save the introduction."));
+        assert!(messages[1].ends_with("Read /tmp/foo and mention /source-only"));
+        assert_eq!(messages[2], "Finish");
+        assert_eq!(rpc_loads(&log).len(), usize::from(load_error));
+    }
+}
+
+#[test]
 fn cancel_pending_move_restores_mode_and_effort_and_retarget_commits_single_move() {
     let dir = TempDir::new();
     let log_a = dir.0.join("a.log");

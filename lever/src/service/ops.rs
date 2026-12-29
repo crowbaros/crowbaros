@@ -4397,9 +4397,7 @@ impl Service {
             }
             return self.fail_turn(thread, turn, &message, log);
         }
-        let tasks = if active.task_context == Some(TaskContext::Handoff)
-            && !handoff::is_harness_slash_command(&active.message)
-        {
+        let tasks = if active.task_context == Some(TaskContext::Handoff) && !active.harness_command {
             match self.task_handoff(thread, turn, &folder.cwd) {
                 Ok(context) => context,
                 Err(message) => return self.fail_turn(thread, turn, &message, log),
@@ -5078,7 +5076,9 @@ impl Service {
             ));
         }
 
-        let is_slash = handoff::is_harness_slash_command(&request.text);
+        let session = target.move_commit.is_none().then_some(target.thread_id.as_str());
+        let commands = self.catalog.offered_commands(session, &target.instance_id);
+        let is_slash = crowbar_protocol::lever::has_harness_command(&request.text, commands);
         let defer_goals = target.needs_handoff
             && !origin.is_person_message()
             && self.recorded().has_open_goals(&target.thread_id).unwrap_or(true);
@@ -5177,6 +5177,7 @@ impl Service {
                 launch,
                 turn,
                 message: request.text.clone(),
+                harness_command: is_slash,
                 from_person: origin.is_person_message(),
                 given_by_person,
                 wait_spec: match origin {

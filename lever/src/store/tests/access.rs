@@ -344,7 +344,7 @@ impl Run {
             },
         };
         self.store
-            .commit_move_with_access(id, &commit, confirmed, false, 21)
+            .commit_move_with_access(id, &commit, confirmed, None, 21)
             .unwrap();
         mode.clone_into(&mut thread.mode);
         thread.picked = named.is_some() && confirmed.is_none();

@@ -4139,7 +4139,7 @@ impl<'a> Recorder<'a> {
         &mut self,
         thread_id: &str,
         commit: &CommitThreadMove<'_>,
-        goal_handoff: bool,
+        goal_handoff: Option<crate::store::GoalDelivery>,
     ) -> Result<ThreadMoveRecord, String> {
         let configured = self
             .turns

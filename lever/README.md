@@ -1467,10 +1467,19 @@ ACP today:
   switches its turn would run with.
 - **Slash commands.** Lever keeps the slash commands each thread's session
   last named in an `available_commands_update`, and those of the session it
-  opens to read the harness's Models. They are the harness's own, and the
-  person sends one as a message that begins with `/` and its name. Lever does
-  nothing with such a message but send it: the harness takes it for a slash
-  command or for words.
+  opens to read the harness's Models. A command the harness offers can be
+  a whole word anywhere in the message, including on a later line. Lever
+  sends the entire message, such as `Please run /review src/main.rs`, and
+  the harness decides how to interpret it. A name starts with an ASCII
+  letter or digit and can also contain `_`, `-`, `:` and `.`. Spaces, tabs,
+  line breaks and other whitespace separate words. Paths like `/tmp/foo`,
+  URLs, `//comment` and `a/b` stay ordinary text.
+  Lever keeps a fresh session's `<thread-history>` for the next ordinary
+  message, including when a failed resume requires a retry. It also waits
+  for a leading command the harness hasn't listed, or a possible command
+  before the harness has reported its list. Mentions of drawer commands
+  such as `Please /stop` stay ordinary text. The drawer handles its own
+  actions when the person chooses one or types it as a standalone command.
 - **Steering.** A person can send another message while a turn works. It shows
   in the thread as soon as Lever has saved it. When the harness takes it into
   the turn, Lever records the message at the place the answer had reached.

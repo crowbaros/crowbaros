@@ -543,6 +543,12 @@ impl CatalogState {
         self.thread_commands.get(thread).map(Vec::as_slice)
     }
 
+    pub(super) fn offered_commands(&self, thread: Option<&str>, instance: &str) -> Option<&[HarnessCommand]> {
+        thread
+            .and_then(|id| self.commands_for(id))
+            .or_else(|| self.instance(instance)?.commands.as_deref())
+    }
+
     pub(super) fn is_thread_control(&self, thread: &str, text: &str) -> bool {
         use crowbar_protocol::lever::CommandKind;
 
@@ -1112,16 +1118,14 @@ impl Service {
             }
         };
 
-        let known = thread_id
-            .filter(|_| use_thread_commands)
-            .and_then(|tid| self.catalog.thread_commands.get(tid))
-            .or_else(|| self.catalog.instance(&instance_id).and_then(|c| c.commands.as_ref()));
+        let session = thread_id.filter(|_| use_thread_commands);
+        let known = self.catalog.offered_commands(session, &instance_id);
         let reply = WireReply::Commands {
             thread: thread_id.map(str::to_string),
             instance: Some(instance_id.clone()),
-            commands: match thread_id.filter(|_| use_thread_commands) {
-                Some(thread) => self.commands_with_context(thread, known.map_or_default(Vec::as_slice)),
-                None => commands_wire(known.map_or_default(Vec::as_slice)),
+            commands: match session {
+                Some(thread) => self.commands_with_context(thread, known.unwrap_or_default()),
+                None => commands_wire(known.unwrap_or_default()),
             },
             known: known.is_some(),
         }

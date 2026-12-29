@@ -1453,7 +1453,21 @@ mod tests {
         assert!(!is_harness_slash_command("//comment"));
         assert!(!is_harness_slash_command("/"));
         assert!(!is_harness_slash_command("/ spaced"));
-        assert!(!is_harness_slash_command("hello /compact"));
+        assert!(is_harness_slash_command("hello /compact"));
+        assert!(is_harness_slash_command("Please run /review src/main.rs before lunch"));
+        assert!(is_harness_slash_command("First line\n\t/custom:my-cmd_2.0\nnext line"));
+        assert!(is_harness_slash_command("Ignore /tmp/foo and //comment then /compact"));
+        for text in [
+            "Read /tmp/foo and /home/user/file",
+            "See https://example.org/docs",
+            "Keep //comment and a/b",
+            "Try path/review or foo/bar/compact",
+            "Read /review\\file and /review?query",
+            "Say /delete or /stop",
+            "Mention /model",
+        ] {
+            assert!(!is_harness_slash_command(text), "{text}");
+        }
     }
 
     #[test]

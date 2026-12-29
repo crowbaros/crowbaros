@@ -1711,7 +1711,7 @@ impl Store {
         commit: &CommitThreadMove<'_>,
         now: i64,
     ) -> Result<ThreadMoveRecord, String> {
-        self.commit_move_with_access(thread_id, commit, None, false, now)
+        self.commit_move_with_access(thread_id, commit, None, None, now)
     }
 
     pub(crate) fn commit_move_with_access(
@@ -1719,7 +1719,7 @@ impl Store {
         thread_id: &str,
         commit: &CommitThreadMove<'_>,
         configured: Option<&str>,
-        goal_handoff: bool,
+        goal_handoff: Option<GoalDelivery>,
         now: i64,
     ) -> Result<ThreadMoveRecord, String> {
         self.all_or_none("commit thread move", || {
@@ -1827,8 +1827,10 @@ impl Store {
                 };
 
             let movement = self.upsert_thread_move_unguarded(thread_id, &commit.move_record, now)?;
-            if goal_handoff && self.has_open_goals(thread_id).map_err(|error| error.message().to_owned())? {
-                self.stage_goal_move(thread_id, &movement.id, commit.new_session_id)?;
+            if let Some(delivery) = goal_handoff
+                && self.has_open_goals(thread_id).map_err(|error| error.message().to_owned())?
+            {
+                self.stage_goal_move(thread_id, &movement.id, commit.new_session_id, delivery)?;
             }
             self.conn
                 .execute(
