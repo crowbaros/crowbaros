@@ -112,7 +112,12 @@ impl Pages {
     }
 
     pub(super) fn accept(&mut self, mut list: Value, id: &Value) -> Result<Option<Value>> {
-        if list["jsonrpc"] != "2.0" || list.get("id") != Some(id) || list.get("error").is_some() {
+        if list["jsonrpc"] != "2.0" || list.get("id") != Some(id) {
+            return Err(PROTOCOL);
+        }
+        if let Some(error) = list.get("error")
+            && !(self.changed && !self.cursors.is_empty() && error["code"] == -32602)
+        {
             return Err("The server could not list its tools. Check its permissions.");
         }
         if self.changed {
@@ -196,8 +201,11 @@ mod tests {
         assert!(pages.accept(stale.clone(), &json!(2)).is_err());
         pages.changed = true;
         assert!(pages.accept(stale.clone(), &json!(3)).is_err());
+        let denied = json!({"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Permission denied"}});
+        assert!(pages.accept(denied, &json!(2)).is_err());
         assert_eq!(pages.accept(stale.clone(), &json!(2)).unwrap(), Some(json!({})));
         assert_eq!(pages.tools.len(), 0);
+        assert!(pages.accept(stale.clone(), &json!(2)).is_err());
         assert_eq!(pages.accept(first, &json!(1)).unwrap(), more);
         pages.changed = true;
         assert!(pages.accept(stale, &json!(2)).is_err());
