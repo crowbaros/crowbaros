@@ -27,10 +27,10 @@ pub(in crate::store) fn prepare(db: &Connection) -> rusqlite::Result<()> {
                                WHERE turn_id=t.id AND thought=''),'')
                     || ifnull((SELECT text FROM pending_text WHERE turn_id=t.id AND thought=''),'')
                 ELSE answer END AS reply,
-                octet_length(answer)
-                    + ifnull((SELECT max(bytes) FROM text_parts WHERE turn_id=t.id AND thought=''),0)
+                octet_length(answer) + CASE WHEN state='working' THEN
+                    ifnull((SELECT max(bytes) FROM text_parts WHERE turn_id=t.id AND thought=''),0)
                     + ifnull((SELECT octet_length(text) FROM pending_text WHERE turn_id=t.id AND thought=''),0)
-                AS reply_bytes
+                ELSE 0 END AS reply_bytes
             FROM turns t;
          CREATE TEMP VIEW live_thoughts AS
             SELECT h.*, CASE WHEN t.state='working' THEN h.text

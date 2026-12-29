@@ -587,10 +587,10 @@ impl Store {
         now: i64,
     ) -> Result<&'static str, String> {
         let safe_chunk = super::strip_base64_png_payloads(chunk);
-        let (id, first, begins_anew): (i64, bool, bool) = self
+        let (id, direct, begins_anew): (i64, bool, bool) = self
             .conn
             .prepare_cached(
-                "SELECT t.id, octet_length(t.answer)=0, CASE WHEN octet_length(t.answer)>0 AND EXISTS (
+                "SELECT t.id, t.state<>'working' OR octet_length(t.answer)=0, CASE WHEN octet_length(t.answer)>0 AND EXISTS (
                      SELECT 1 FROM acts a WHERE a.thread_id=t.thread_id AND a.turn_number=t.turn_number
                          AND a.at=t.reply_bytes
                      UNION ALL
@@ -605,23 +605,22 @@ impl Store {
                 })
             })
             .map_err(|e| format!("could not read where the answer stands: {e}"))?;
-        if first {
-            self.save_text(Some(thread_id))?;
-            self.conn
-                .execute(
-                    "UPDATE turns SET answer=?1 WHERE id=?2",
-                    params![safe_chunk.as_ref(), id],
-                )
-                .map_err(|e| format!("could not begin answer: {e}"))?;
-            self.touch_thread(thread_id, now)?;
-            return Ok("");
-        }
         let lead = if begins_anew && !safe_chunk.starts_with(ANSWER_BREAK) {
             ANSWER_BREAK
         } else {
             ""
         };
-        if lead.is_empty() {
+        if direct {
+            self.all_or_none("append answer", || {
+                self.conn
+                    .execute(
+                        "UPDATE turns SET answer=answer||?1||?2 WHERE id=?3",
+                        params![lead, safe_chunk.as_ref(), id],
+                    )
+                    .map_err(|e| format!("could not append answer: {e}"))?;
+                self.touch_thread(thread_id, now)
+            })?;
+        } else if lead.is_empty() {
             self.conn.gather_text(id, "", &safe_chunk, now)?;
         } else {
             self.conn.gather_text(id, "", &format!("{lead}{safe_chunk}"), now)?;
@@ -1170,10 +1169,10 @@ impl Store {
     ) -> Result<(String, u64, u64, bool), String> {
         let safe_chunk = super::strip_base64_png_payloads(chunk);
         if let Some(hid) = harness_thought_id
-            && let Some((id, at, seq, turn_id)) = self
+            && let Some((id, at, seq, turn_id, working)) = self
                 .conn
                 .prepare_cached(
-                    "SELECT h.id,h.at,h.seq,t.id FROM thoughts h JOIN turns t USING(thread_id,turn_number)
+                    "SELECT h.id,h.at,h.seq,t.id,t.state='working' FROM thoughts h JOIN turns t USING(thread_id,turn_number)
                  WHERE h.thread_id=?1 AND h.turn_number=?2 AND h.harness_thought_id=?3",
                 )
                 .and_then(|mut statement| {
@@ -1184,13 +1183,26 @@ impl Store {
                                 row.get::<_, i64>(1)? as u64,
                                 row.get::<_, i64>(2)? as u64,
                                 row.get(3)?,
+                                row.get::<_, bool>(4)?,
                             ))
                         })
                         .optional()
                 })
                 .map_err(|e| format!("could not query thought: {e}"))?
         {
-            self.conn.gather_text(turn_id, &id, &safe_chunk, now)?;
+            if working {
+                self.conn.gather_text(turn_id, &id, &safe_chunk, now)?;
+            } else {
+                self.all_or_none("append thought", || {
+                    self.conn
+                        .execute(
+                            "UPDATE thoughts SET text=text||?1 WHERE id=?2",
+                            params![safe_chunk.as_ref(), id],
+                        )
+                        .map_err(|e| format!("could not append thought: {e}"))?;
+                    self.touch_thread(thread_id, now)
+                })?;
+            }
             return Ok((id, at, seq, false));
         }
         let seq = self.next_activity_seq(thread_id)?;

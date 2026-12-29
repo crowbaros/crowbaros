@@ -10718,6 +10718,10 @@ do not push that deadline back. A batch that reaches 8 KiB is saved early.
 Lever saves the words so far before an act, a question, a Stop or the end
 of a turn, including when the harness exits.
 
+Batching covers a turn's answer and thoughts. Lever saves each piece of
+a subagent's separate message as it comes. Words that arrive after a
+turn ends go straight into its saved answer or thought.
+
 If Lever itself is killed, the last unsaved batch can be lost. With the
 event loop running and the database accepting writes, that is at most
 about 50 ms of text. Lever appends each saved batch to `text_parts` and
