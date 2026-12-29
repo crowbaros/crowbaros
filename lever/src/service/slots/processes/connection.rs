@@ -4,7 +4,7 @@ use crate::sys;
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 const MAX_CONNECTIONS: usize = 8;
 const MAX_FILES: usize = 256;
 const MAX_TABLE_BYTES: u64 = 256 * 1024;
+const SNAPSHOT_BUDGET: Duration = Duration::from_secs(1);
 const RECHECK_BUDGET: Duration = Duration::from_millis(15);
 const MAX_ADDRESS_BYTES: u64 = 16 * 1024;
 
@@ -168,16 +169,50 @@ impl Connection {
     }
 }
 
-impl Connections {
-    fn established(files: &HashMap<u64, PathBuf>) -> Option<Vec<Connection>> {
-        let deadline = Instant::now() + RECHECK_BUDGET;
-        let mut sockets = Vec::new();
-        for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
-            Connection::read_table(fs::File::open(table).ok()?, files, &mut sockets, deadline)?;
-        }
-        (!sockets.is_empty()).then_some(sockets)
+#[derive(Clone, Copy)]
+enum TableScan {
+    Snapshot,
+    BeforeSend,
+}
+
+impl TableScan {
+    fn established(self, files: &HashMap<u64, PathBuf>) -> Option<Vec<Connection>> {
+        self.read(files, Instant::now(), |path| fs::File::open(path))
     }
 
+    fn read<R: Read>(
+        self,
+        files: &HashMap<u64, PathBuf>,
+        started: Instant,
+        open: impl Fn(&str) -> io::Result<R>,
+    ) -> Option<Vec<Connection>> {
+        let deadline = started
+            + match self {
+                Self::Snapshot => SNAPSHOT_BUDGET,
+                Self::BeforeSend => RECHECK_BUDGET,
+            };
+        let mut sockets = Vec::new();
+        Connection::read_table(open("/proc/net/tcp").ok()?, files, &mut sockets, deadline)?;
+        match open("/proc/net/tcp6") {
+            Ok(table) => Connection::read_table(table, files, &mut sockets, deadline)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let mut disabled = String::new();
+                open("/sys/module/ipv6/parameters/disable")
+                    .ok()?
+                    .take(3)
+                    .read_to_string(&mut disabled)
+                    .ok()?;
+                if disabled != "1\n" {
+                    return None;
+                }
+            }
+            Err(_) => return None,
+        }
+        (!sockets.is_empty() && Instant::now() < deadline).then_some(sockets)
+    }
+}
+
+impl Connections {
     pub(super) fn capture(pid: u32) -> Option<Self> {
         let owner = ProcessId {
             pid,
@@ -188,7 +223,7 @@ impl Connections {
         if files.is_empty() {
             return None;
         }
-        let sockets = Self::established(&files)?;
+        let sockets = TableScan::Snapshot.established(&files)?;
         for socket in &sockets {
             if route::lookup(socket.local, None) != Some(Route::Local)
                 || !matches!(route::lookup(socket.peer, Some(socket.local)), Some(Route::Found(_)))
@@ -225,7 +260,7 @@ impl Connections {
     pub(super) fn lost(&self, pid: u32, started: u64) -> bool {
         self.owner == ProcessId { pid, started }
             && self.routes_lost(route::lookup, || {
-                let sockets = Self::established(&self.files)?;
+                let sockets = TableScan::BeforeSend.established(&self.files)?;
                 let files = socket_files(pid)?;
                 same_network(pid)?;
                 (sys::start_time(pid) == Some(started) && self.same_connections(&files, &sockets)).then_some(sockets)
@@ -341,6 +376,56 @@ mod tests {
             read(&format!("{header}{}", row.repeat(MAX_CONNECTIONS + 1)), later),
             None
         );
+    }
+
+    const TCP: &[u8] = b"sl local_address rem_address st\n0: 020200C0:3039 010200C0:01BB 01 0:0 0:0 0 1 0 1\n";
+
+    #[test]
+    fn a_preempted_worker_can_finish_the_snapshot_without_extending_the_send_deadline() {
+        let files = HashMap::from([(1, PathBuf::from("fd"))]);
+        let open = |path: &str| match path {
+            "/proc/net/tcp" => Ok(TCP),
+            "/proc/net/tcp6" => Ok(b"sl local_address rem_address st\n".as_slice()),
+            _ => panic!("unexpected file"),
+        };
+        let delayed = Instant::now() - Duration::from_millis(20);
+        assert!(TableScan::BeforeSend.read(&files, delayed, open).is_none());
+        assert_eq!(
+            TableScan::Snapshot.read(&files, delayed, open).map(|s| s.len()),
+            Some(1)
+        );
+        let expired = Instant::now() - Duration::from_secs(1);
+        assert!(TableScan::Snapshot.read(&files, expired, open).is_none());
+    }
+
+    #[test]
+    fn a_missing_tcp6_table_requires_proof_that_ipv6_was_disabled_at_boot() {
+        use io::ErrorKind::{NotFound, PermissionDenied};
+
+        let files = HashMap::from([(1, PathBuf::from("fd"))]);
+        for scan in [TableScan::Snapshot, TableScan::BeforeSend] {
+            for (error, disable, accept) in [
+                (NotFound, None, false),
+                (NotFound, Some("0\n"), false),
+                (NotFound, Some("1"), false),
+                (NotFound, Some("1\n0\n"), false),
+                (PermissionDenied, Some("1\n"), false),
+                (NotFound, Some("1\n"), true),
+            ] {
+                let open = |path: &str| match path {
+                    "/proc/net/tcp" => Ok(TCP),
+                    "/proc/net/tcp6" => Err(io::Error::from(error)),
+                    "/sys/module/ipv6/parameters/disable" => disable.map(str::as_bytes).ok_or_else(|| NotFound.into()),
+                    _ => panic!("unexpected file"),
+                };
+                let start = Instant::now() + Duration::from_secs(10);
+                assert_eq!(
+                    scan.read(&files, start, open).is_some(),
+                    accept,
+                    "{error:?} {disable:?}"
+                );
+            }
+        }
     }
 
     #[test]

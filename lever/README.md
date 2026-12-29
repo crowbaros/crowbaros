@@ -660,15 +660,24 @@ same ordinary child, Lever asks Linux about each remote connection the
 harness held while idle. It restarts the harness only when every
 established connection has lost its route out or its local address for
 replies, and each peer has a replacement route from a different address.
-Lever checks the live endpoints again before it stops the harness.
-It keeps the harness if any connection survives, a new one appears,
-work is still underway or the evidence is incomplete. It never resends
-a message for a network change.
+For a display or window Share, Lever checks whether the harness is
+idle again after the capture finishes. It verifies the live endpoints
+before stopping the harness. It keeps the harness if any connection
+survives, a new one appears, work is still underway or the evidence
+is incomplete. It never resends a message for a network change.
+
+Lever checks up to eight established remote connections and 256 file
+descriptors. Reading both TCP tables together gets one second in the
+background and 15 ms at each check before a send. Lever checks the
+clock between rows and rejects tables larger than 256 KiB. If the IPv6
+table is missing, Lever checks IPv4 alone only when Linux confirms
+`ipv6.disable=1`.
 
 A VPN or split route can leave the old address and route usable as far
 as Linux can tell while dropping packets elsewhere. Lever cannot detect
 that loss. The harness may still wait for the connection to time out.
-See the [timings](../docs/development/lever-network-changes-2026-12-29.md)
+See the [first measurements](../docs/development/lever-network-changes-2026-12-29.md),
+the [follow-up with multiple peers and split routes](../docs/development/lever-idle-connections-2026-12-29.md)
 and [how to repeat the check](../lab/void/README.md#time-a-message-after-a-network-change).
 
 On the surface socket, `{"op":"drawer-thread","thread":"t-..."}` tells Lever
