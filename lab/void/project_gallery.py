@@ -84,7 +84,7 @@ def display(log):
 
 def older_threads_visible(before, after, width):
     edge = width if width == 360 else 288
-    controls = slice((edge - 36) * 3, (edge - 4) * 3)
+    controls = slice((edge - 25) * 3, (edge - 14) * 3)
     titles = slice(40 * 3, (edge - 80) * 3)
 
     def has_ink(line):
@@ -106,13 +106,15 @@ def older_threads_visible(before, after, width):
     scroll = old[-1] - new[-4] if old else 0
     if scroll < 0 or any(a - b not in (0, scroll) for a, b in zip(old, new[:-3], strict=True)):
         return False
-    if any(b - a != 30 for a, b in pairwise(new[-4:])):
+    spacing = {b - a for a, b in pairwise(new[-4:])}
+    if spacing not in ({30}, {46}):
         return False
     for center in new[-3:]:
-        if center < 9 or center + scroll + 9 > len(before):
+        if center < 9 or center + 9 > len(after):
             return False
         label = [r[titles] for r in after[center - 9:center + 9]]
-        previous = [r[titles] for r in before[center + scroll - 9:center + scroll + 9]]
+        reference = center + scroll if center + scroll + 9 <= len(before) else center
+        previous = [r[titles] for r in before[reference - 9:reference + 9]]
         if sum(map(has_ink, label)) < 5 or not frames_differ(previous, label):
             return False
     return True
@@ -191,7 +193,9 @@ def exercise(*args):
         run('wtype', '-s', '200', '-k', 'Escape', '-s', '120', '-k', 'Escape', '-s', '120',
             '-k', 'Menu', '-s', '100', '-k', 'Return')
         capture(7, 'focused')
-        run('wtype', '-s', '200', '-k', 'End', '-s', '120', '-k', 'Return')
+        run('wtype', '-s', '200', '-k', 'End')
+        capture(None, 'show-more', channels=300)
+        run('wtype', '-k', 'Return')
         capture(8, 'older')
         run('wtype', '-s', '200', '-k', 'Home', '-s', '120', '-k', 'F2', '-s', '150',
             '-d', '45', 'Second edition', '-s', '300')

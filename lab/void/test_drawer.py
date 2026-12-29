@@ -36,6 +36,8 @@ class ProjectGallery(unittest.TestCase):
             project_gallery.exercise()
         self.assertEqual(steps['project-menu'][-1], 'F10')
         self.assertEqual(steps['icons'], ['Down'] * 5 + ['Right'])
+        self.assertEqual(steps['show-more'], ['End'])
+        self.assertEqual(steps['older'], ['Return'])
 
     def test_missing_tools_stop_the_gallery_before_build_and_give_the_setup_commands(self):
         tools = ('sway', 'swaymsg', 'wtype', 'grim')
@@ -240,6 +242,28 @@ class ProjectGallery(unittest.TestCase):
             ('still', None), ('still-focus', 'video-0'), ('no-still', None), ('no-still-focus', 'video-0'),
             ('long-name', None), ('failed', None),
         ])
+
+    def test_large_text_paging_scrolls_the_last_label_in_from_below_the_window(self):
+        blank = bytes(760 * 3)
+        ink = bytes([255]) * 3
+
+        def rows(centers):
+            lines = [blank] * 400
+            for center in centers:
+                for y in range(center - 3, center + 3):
+                    line = bytearray(blank)
+                    line[264 * 3:272 * 3] = ink * 8
+                    if center in (269, 315, 361):
+                        line[48 * 3:96 * 3] = ink * 48
+                    lines[y] = bytes(line)
+            return lines
+
+        before = rows([180, 226, 272, 318])
+        after = rows([85, 131, 177, 223, 269, 315, 361])
+        self.assertTrue(project_gallery.older_threads_visible(before, after, 760))
+        self.assertFalse(project_gallery.older_threads_visible(before, before, 760))
+        after[358:364] = [blank[:264 * 3] + ink * 8 + blank[272 * 3:]] * 6
+        self.assertFalse(project_gallery.older_threads_visible(before, after, 760))
 
     def test_paging_requires_three_new_thread_labels_and_their_detail_controls(self):
         for theme, width in [('light', 360), ('dark', 760), ('light', 1024)]:
