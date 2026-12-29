@@ -450,6 +450,14 @@ impl ThreadActivity {
         show_queued(answer, queued, thread)
     }
 
+    pub(crate) fn retry_command(&self, thread: &str, options: &str) -> String {
+        if self.prompted {
+            format!("/retry{options}")
+        } else {
+            format!("`crowbar-agent retry {}{options}`", plain(thread))
+        }
+    }
+
     pub(crate) fn unanswered(
         &self,
         thread: &str,
@@ -464,22 +472,7 @@ impl ThreadActivity {
             eprintln!("Sign in with `crowbar-agent login --harness {}`.", plain(instance));
         }
         let Some(offer) = offer else { return };
-        if self.prompted {
-            eprintln!("Send it again with /retry.");
-        } else {
-            eprintln!("Send it again with `crowbar-agent retry {}`.", plain(thread));
-        }
-        if let Some(at) = future_reset(failure) {
-            let when = crate::sys::local_stamp(at);
-            if self.prompted {
-                eprintln!("Continue once at {when} with /retry --at-reset.");
-            } else {
-                eprintln!(
-                    "Continue once at {when} with `crowbar-agent retry {} --at-reset`.",
-                    plain(thread)
-                );
-            }
-        }
+        eprintln!("Send it again with {}.", self.retry_command(thread, ""));
         if let Some(says) = offer.leaves_out() {
             eprintln!("{says}");
         }

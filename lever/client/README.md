@@ -1007,17 +1007,22 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   of an assignment. The client then says why, and what lets it go.
 - **At a usage limit.** The client shows the account's reset in local
   time when the harness reports it. Choose `retry THREAD --at-reset`
-  to send once at that time. `crowbar-agent waits` shows the pending
-  retry and `crowbar-agent end-wait W` cancels it. Stop holds the retry,
+  to send once at that time. When a retry is pending the client shows
+  how to cancel it. `crowbar-agent waits` lists the retry and
+  `crowbar-agent end-wait W` cancels it. Stop holds the retry,
   even across a restart. Each refusal needs a fresh choice. Without a
-  reset, you can still retry now. To move the thread, use
-  `retry THREAD --harness ID` with a signed-in instance that offers the
-  same access in this folder. Add `--model M` to choose its Model.
+  reset, you can still retry now. To move the thread, choose one of
+  the signed-in harnesses the client lists for this folder and access.
+  Use `retry THREAD --harness ID`. Add `--model M` to choose its Model.
   The client asks about repeated work first, then asks you to confirm
   the destination. It uses its own plan and resumes the session if the
-  two instances share it. Otherwise it gets a shortened history. A delegate
-  stays on its harness so the parent can follow the work. In line-at-a-time
-  mode, use `/retry --at-reset` or `/retry --harness ID [--model M]`.
+  two instances share it. Otherwise it gets a shortened history.
+  In line-at-a-time mode, use `/retry --at-reset` or
+  `/retry --harness ID [--model M]`. A message that names a delegate
+  needs an ordinary retry to check its folder and access. A child or
+  side thread that depends on a parent stays on its harness. A read-only
+  child keeps its session even after you make it independent. These
+  messages offer only an ordinary retry.
 - **A thread starts with its first message**, in the terminal's current working
   directory. `crowbar-agent` with no argument asks for a line, sends it, writes
   the answer, and asks again. Press Enter to send a line. Ctrl-D on an

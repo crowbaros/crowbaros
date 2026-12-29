@@ -1004,7 +1004,11 @@ impl AgentSurface {
             .read(cx)
             .clone();
         let state = &controller.state;
-        let locked = state.mode_locked();
+        let locked = if controller.picking_retry.is_some() {
+            state.selection_busy()
+        } else {
+            state.mode_locked()
+        };
         let available_modes = state.picker_modes();
         if let Some((id, focus)) = &self.picker_harness.mode_focus
             && (locked || !available_modes.contains(&id.as_str()))

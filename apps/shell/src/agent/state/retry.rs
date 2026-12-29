@@ -18,10 +18,14 @@ impl AgentState {
             .find(|wait| wait.retry_turn == Some(turn))
     }
 
+    pub(crate) fn retry_restriction(&self, turn: &Turn) -> Option<&'static str> {
+        crowbar_protocol::lever::retry_restriction(self.task_parent(), self.side(), turn.delegate.as_ref())
+    }
+
     pub(crate) fn retry_at(&self, turn: u64, now: i64) -> Option<i64> {
         self.limited_turn()
             .filter(|current| {
-                current.turn == turn && self.promotion_source().is_none() && self.retry_wait(turn).is_none()
+                current.turn == turn && self.retry_restriction(current).is_none() && self.retry_wait(turn).is_none()
             })?
             .failure
             .as_ref()?
@@ -33,9 +37,9 @@ impl AgentState {
     }
 
     pub(crate) fn can_offer_retry_in(&self, instance: &HarnessInstanceStatus) -> bool {
-        self.limited_turn().is_some_and(|turn| turn.delegate.is_none())
-            && !self.mode_locked()
-            && self.promotion_source().is_none()
+        self.limited_turn()
+            .is_some_and(|turn| self.retry_restriction(turn).is_none())
+            && !self.selection_busy()
             && self.cwd().is_some()
             && self.thread_instance() != Some(instance.config.id.as_str())
             && self

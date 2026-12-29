@@ -2511,8 +2511,9 @@ exercise the choices and verify which prompts reach the harness.
   question. A message that waits for
   [Retry or another message](../../lever/README.md#sending-a-message-again)
   says so in place of **Queued for a later turn**. The failed turn also says
-  when the result of an assignment waits behind it. **Choose model** opens the picker when the choice is available and
-  applies to the retry.
+  when the result of an assignment waits behind it. **Choose model**
+  opens the ordinary picker when the choice is available and applies
+  to the retry, including at a usage limit.
 - At a usage limit the drawer shows the account's reset in local time
   when the harness reports it. **Continue at** that time sends once.
   The pending retry has **Cancel retry**, survives a restart and stays
@@ -2525,8 +2526,12 @@ exercise the choices and verify which prompts reach the harness.
   you check the destination and Model. The destination uses its own
   plan and resumes the session if the two instances share it. Otherwise
   it gets a shortened history. **Move and retry** sends the unanswered
-  message there once. A delegate stays on its harness so the parent
-  can follow its work.
+  message there once.
+  A message that names a delegate needs **Retry** to check its folder
+  and access again. A child or side thread that depends on its parent
+  stays on its harness so the parent can follow its work. A read-only
+  child keeps its session even after you make it independent. These
+  messages offer only **Retry**.
   Tab reaches these choices. Enter or Space selects one. A question
   takes focus first. Tab reaches its answer and Escape backs out.
   While Lever cannot be reached, work pauses on screen and a waiting

@@ -481,6 +481,10 @@ fn thread_links_read_the_same_as_they_stream_and_when_the_thread_reopens() {
 }
 
 fn resume_for_links(lab: &Lab, turns: Value) -> (Running, UnixStream) {
+    resume_record(lab, json!({"turns":turns}))
+}
+
+fn resume_record(lab: &Lab, mut record: Value) -> (Running, UnixStream) {
     use std::os::unix::net::UnixListener;
 
     let socket = lab.directory.join("runtime/crowbar-lever");
@@ -492,11 +496,10 @@ fn resume_for_links(lab: &Lab, turns: Value) -> (Running, UnixStream) {
     assert_eq!(read_framed(&mut stream), json!({"version":1}));
     write_framed(&mut stream, &json!({"version":1}));
     assert_eq!(read_framed(&mut stream), json!({"op":"resume","thread":"t-1"}));
-    let switches = json!({"deep":false,"fast":true,"ultracode":true});
-    write_framed(
-        &mut stream,
-        &json!({"reply":"resumed","thread":"t-1","switches":switches,"turns":turns}),
-    );
+    record["reply"] = json!("resumed");
+    record["thread"] = json!("t-1");
+    record["switches"] = json!({"deep":false,"fast":true,"ultracode":true});
+    write_framed(&mut stream, &record);
     client.wait_for_err("Switched on: fast, ultracode\n");
     (client, stream)
 }
@@ -1271,21 +1274,60 @@ fn work_lever_hears_of_only_once_asked_to_send_again_still_needs_a_yes() {
     }
 }
 
-fn resume_limit(lab: &Lab, at: Option<i64>, offer: Value, command: &str) -> (Running, UnixStream) {
-    let turns = json!([{
+fn limit_record(at: Option<i64>, offer: Value) -> Value {
+    json!({"reply":"resumed","thread":"t-1","mode":"workspace-write+automatic",
+        "cwd":"/work/Book","instance":"source","turns":[{
         "turn":1,"message":"Find the backup","state":"failed","error":"Limit reached","retry":offer,
         "failure":{"cause":"usage-limit","instance":"source","harness":"Codex","resets_at":at}
-    }]);
-    let (mut client, mut lever) = resume_for_links(lab, turns.clone());
+    }]})
+}
+
+fn limit_harnesses(lever: &mut UnixStream, available: bool) {
+    assert_eq!(read_framed(lever)["op"], "instances");
+    let status = if available { "signed-in" } else { "not-signed-in" };
+    write_framed(
+        lever,
+        &json!({"reply":"instances","instances":[
+            {"kind":"codex","id":"source","name":"Codex","program":"codex","enabled":true,"state":"signed-in"},
+            {"kind":"claude-code","id":"guest","name":"Guest","program":"claude","enabled":true,"state":"not-signed-in"},
+            {"kind":"claude-code","id":"target","name":"Claude Code","program":"claude","enabled":true,"state":status}
+        ]}),
+    );
+    if available {
+        let models = read_framed(lever);
+        assert_eq!(models["op"], "models");
+        assert_eq!(models["cwd"], "/work/Book");
+        assert_eq!(models["instance"], "target");
+        write_framed(
+            lever,
+            &json!({"reply":"models","instance":"target","supported":true,"default":"manual",
+            "models":[{"id":"manual","auto_unavailable":true},{"id":"reader"}],"modes":[{"id":"auto","name":"Auto"}]}),
+        );
+    }
+}
+
+fn resume_limit(lab: &Lab, at: Option<i64>, offer: Value, command: &str) -> (Running, UnixStream) {
+    let record = limit_record(at, offer);
+    let (mut client, mut lever) = resume_record(lab, record.clone());
     client.wait_for_err("Codex has reached a usage limit.");
     client.wait_for_err("Send it again with");
+    if at.is_some() {
+        assert_eq!(read_framed(&mut lever), json!({"op":"waits","thread":"t-1"}));
+        write_framed(&mut lever, &json!({"reply":"waits","waits":[]}));
+    }
+    let available = command.contains("--harness");
+    limit_harnesses(&mut lever, available);
+    if available {
+        client.wait_for_err("crowbar-agent retry t-1 --harness target");
+    }
     writeln!(client.child.stdin.as_mut().unwrap(), "{command}").unwrap();
     assert_eq!(read_framed(&mut lever), json!({"op":"resume","thread":"t-1"}));
-    write_framed(
-        &mut lever,
-        &json!({"reply":"resumed","thread":"t-1","mode":"workspace-write+automatic",
-        "cwd":"/work/Book","instance":"source","turns":turns}),
-    );
+    write_framed(&mut lever, &record);
+    let shown = client.err.lock().unwrap().clone();
+    for hidden in ["--harness source", "--harness guest", "--model manual"] {
+        assert!(!shown.contains(hidden), "{shown}");
+    }
+    assert_eq!(shown.contains("--harness target"), available, "{shown}");
     (client, lever)
 }
 
@@ -1331,22 +1373,7 @@ fn usage_limit_in_the_terminal_asks_about_work_before_a_move_and_only_sends_afte
             json!({"ask":"Retry may repeat that work."}),
             "/retry --harness target",
         );
-        assert_eq!(read_framed(&mut lever)["op"], "instances");
-        write_framed(
-            &mut lever,
-            &json!({"reply":"instances","instances":[
-                {"kind":"claude-code","id":"target","name":"Claude Code","program":"claude","enabled":true,"state":"signed-in"}
-            ]}),
-        );
-        let models = read_framed(&mut lever);
-        assert_eq!(models["op"], "models");
-        assert_eq!(models["cwd"], "/work/Book");
-        assert_eq!(models["instance"], "target");
-        write_framed(
-            &mut lever,
-            &json!({"reply":"models","instance":"target","supported":true,"default":"manual",
-            "models":[{"id":"manual","auto_unavailable":true},{"id":"reader"}],"modes":[{"id":"auto","name":"Auto"}]}),
-        );
+        limit_harnesses(&mut lever, true);
         let mut input = client.child.stdin.take().unwrap();
         client.wait_for_err("Retry may repeat that work.");
         client.wait_for_err("Send the message again? Type yes to confirm: ");
@@ -7201,4 +7228,109 @@ fn terminal_selection_review_and_recovery_work_without_a_display_or_a_goal() {
     assert_eq!(fs::read(alternative.join("text")).unwrap(), b"alternative");
     assert_eq!(fs::read(alternative.join("map.png")).unwrap(), b"\0right");
     assert_ne!(fixture.run(&["integrate", "Book", copy, "--apply", digest]).status, 0);
+}
+
+#[test]
+fn usage_limit_in_the_terminal_keeps_delegation_checks_on_an_ordinary_retry() {
+    let at = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 3600;
+    for blocked in ["parent", "side", "read-only", "delegate", "moved", "pending"] {
+        let lab = Lab::empty();
+        let mut record = limit_record(Some(at as i64), json!({}));
+        let why = match blocked {
+            "parent" | "side" => {
+                if blocked == "parent" {
+                    record["parent"] = json!({"thread":"parent","turn":1,"group":"g","task":"job","access":"parent"});
+                } else {
+                    record["side"] = json!({"thread":"parent","turn":1,"independent":false,"context":"native"});
+                }
+                "This thread stays on its harness so the parent can track its work and access."
+            }
+            "read-only" => {
+                record["parent"] = json!({"thread":"parent","turn":1,"group":"g","task":"job","access":"files-only","independent":true});
+                "This child can only read. Choose Retry to check its original session and access."
+            }
+            "delegate" => {
+                record["turns"][0]["delegate"] =
+                    json!({"access":"commands","instance":"other","model":"reader","effort":"high"});
+                "This message names a delegate. Choose Retry to check its folder and access again."
+            }
+            _ => {
+                if blocked == "pending" {
+                    record["pending_move"] = json!({"from_instance":"target","to_instance":"source"});
+                } else {
+                    record["instance"] = json!("different");
+                }
+                "Choose an unanswered message at the current harness’s usage limit."
+            }
+        };
+        let (mut client, mut lever) = resume_record(&lab, record.clone());
+        client.wait_for_err("Send it again with");
+        for switch in ["--at-reset", "--harness target"] {
+            writeln!(client.child.stdin.as_mut().unwrap(), "/retry {switch}").unwrap();
+            assert_eq!(read_framed(&mut lever), json!({"op":"resume","thread":"t-1"}));
+            write_framed(&mut lever, &record);
+        }
+        drop(client.child.stdin.take());
+        assert_eq!(client.ended(), 0);
+        let text = client.err.lock().unwrap();
+        assert!(
+            !text.contains("Continue once at") && !text.contains("--harness"),
+            "{text}"
+        );
+        assert_eq!(text.matches(why).count(), 3, "{text}");
+    }
+}
+
+#[test]
+fn usage_limit_a_held_retry_in_the_terminal_is_not_offered_twice() {
+    let at = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+        + 3600;
+    let lab = Lab::empty();
+    let mut record = limit_record(Some(at), json!({}));
+    record["side"] = json!({"thread":"parent","turn":1,"independent":true,"context":"native"});
+    let (mut client, mut lever) = resume_record(&lab, record);
+    assert_eq!(read_framed(&mut lever), json!({"op":"waits","thread":"t-1"}));
+    write_framed(
+        &mut lever,
+        &json!({"reply":"waits","waits":[{"thread":"t-1","wait":"w-1","retry_turn":1,
+        "on":"time","what":"Check later","held":"stop","next":at}]}),
+    );
+    limit_harnesses(&mut lever, false);
+    client.wait_for_err("Stop is holding this retry.");
+    client.wait_for_err("crowbar-agent end-wait w-1");
+    drop(client.child.stdin.take());
+    assert_eq!(client.ended(), 1);
+    let shown = client.err.lock().unwrap();
+    assert!(!shown.contains("--at-reset") && !shown.contains("--harness"), "{shown}");
+}
+
+#[test]
+fn usage_limit_the_terminal_checks_the_current_thread_after_a_live_refusal() {
+    let lab = Lab::empty();
+    let (mut client, mut lever) =
+        resume_for_links(&lab, json!([{"turn":1,"state":"working","message":"Find the backup"}]));
+    let record = limit_record(None, json!({}));
+    write_framed(
+        &mut lever,
+        &json!({"event":"failed","thread":"t-1","turn":1,
+        "message":"Limit reached","retry":{},"failure":record["turns"][0]["failure"]}),
+    );
+    assert_eq!(read_framed(&mut lever), json!({"op":"resume","thread":"t-1"}));
+    write_framed(&mut lever, &record);
+    limit_harnesses(&mut lever, true);
+    client.wait_for_err("crowbar-agent retry t-1 --harness target");
+    drop(client.child.stdin.take());
+    assert_eq!(client.ended(), 1);
+    let shown = client.err.lock().unwrap();
+    assert!(
+        shown.contains("Claude Code") && !shown.contains("--at-reset"),
+        "{shown}"
+    );
 }

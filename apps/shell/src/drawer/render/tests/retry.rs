@@ -693,13 +693,17 @@ fn usage_limit_keeps_an_attached_assignment_on_its_harness_and_explains_why(cx: 
     drawer.hear(
         &json!({"reply":"resumed","thread":"child","instance":"work","mode":"workspace-write+automatic",
         "cwd":"/books","parent":{"thread":"parent","turn":1,"group":"g","task":"job","access":"parent"},
-        "turns":[failed(2,limit,json!({}))]}),
+        "turns":[failed(1,limit.clone(),Value::Null), failed(2,limit,json!({}))]}),
     );
     available(&mut drawer, "claude", "Example");
-    assert!(
-        drawer.shows("This assignment stays on its harness so the parent can track its work and access."),
-        "{:?}",
-        drawer.labels()
+    let shown = drawer.labels();
+    assert_eq!(
+        shown
+            .iter()
+            .filter(|label| *label == "This thread stays on its harness so the parent can track its work and access.")
+            .count(),
+        1,
+        "{shown:?}"
     );
     assert!(
         !drawer
@@ -787,4 +791,90 @@ fn usage_limit_filtered_model_picker_never_moves_on_browse_or_search(cx: &mut Te
     drawer.click("cancel-retry");
     assert!(drawer.retries().is_empty());
     assert!(drawer.offers("Retry"));
+}
+
+#[gpui::test]
+fn usage_limit_named_delegate_explains_why_only_an_ordinary_retry_is_available(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 320.);
+    limited(&mut drawer, None, false);
+    let mut limit = cause("usage-limit");
+    limit["resets_at"] = json!(crate::agent::types::unix_now() + 900);
+    let mut turn = failed(1, limit, json!({}));
+    turn["delegate"] = json!({"instance":"claude","model":"example","effort":"high","access":"commands"});
+    drawer.hear(&json!({"reply":"resumed","thread":"parent","instance":"work","mode":"workspace-write+automatic","cwd":"/books","turns":[turn]}));
+    available(&mut drawer, "claude", "Example");
+    let shown = drawer.labels();
+    assert!(
+        !shown
+            .iter()
+            .any(|label| label.starts_with("Continue in") || label.starts_with("Continue at")),
+        "{shown:?}"
+    );
+    assert!(
+        drawer.shows("This message names a delegate. Choose Retry to check its folder and access again."),
+        "{shown:?}"
+    );
+    focus_button(drawer.win, "Retry");
+    press_and_hold(drawer.win, "enter");
+    assert_eq!(
+        drawer.retries(),
+        [(
+            "parent".to_owned(),
+            SendRetry {
+                turn: 1,
+                ..Default::default()
+            }
+        )]
+    );
+}
+
+#[gpui::test]
+fn usage_limit_choose_model_opens_the_ordinary_picker_without_sending(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 320.);
+    limited(&mut drawer, None, false);
+    available(&mut drawer, "work", "Current harness");
+    focus_button(drawer.win, "Choose model");
+    press_and_hold(drawer.win, "space");
+    assert!(drawer.view.read_with(drawer.win, |v, _| v.picker_open));
+    assert!(
+        drawer
+            .model
+            .read_with(drawer.win, |model, _| model.agent.picking_retry().is_none())
+    );
+    assert!(drawer.retries().is_empty());
+}
+
+#[gpui::test]
+fn usage_limit_only_an_independent_child_with_ordinary_access_can_choose_a_new_harness(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 320.);
+    limited(&mut drawer, None, false);
+    drawer.open_child();
+    let mut limit = cause("usage-limit");
+    limit["resets_at"] = json!(crate::agent::types::unix_now() + 900);
+    for access in ["files-only", "parent"] {
+        drawer.hear(&json!({"reply":"resumed","thread":"child","instance":"work","mode":"workspace-write+automatic",
+            "cwd":"/books","parent":{"thread":"parent","turn":1,"group":"g","task":"job","access":access,"independent":true},
+            "turns":[failed(1,limit.clone(),Value::Null), failed(2,limit.clone(),json!({}))]}));
+        available(&mut drawer, "claude", "First Model");
+        available(&mut drawer, "other", "Second Model");
+        let labels = drawer.labels();
+        assert!(drawer.offers("Retry"), "{labels:?}");
+        assert_eq!(
+            labels.iter().any(|label| label.starts_with("Continue at")),
+            access == "parent",
+            "{labels:?}"
+        );
+        assert_eq!(drawer.offers("Continue in…"), access == "parent", "{labels:?}");
+        assert_eq!(
+            drawer.shows("This child can only read. Choose Retry to check its original session and access."),
+            access == "files-only",
+            "{labels:?}"
+        );
+    }
+    focus_button(drawer.win, "Continue in…");
+    press_and_hold(drawer.win, "enter");
+    focus_button_matching(drawer.win, "Second Model", |label| label.starts_with("Second Model"));
+    press_and_hold(drawer.win, "enter");
+    assert!(drawer.offers("Move and retry"), "{:?}", drawer.labels());
+    assert!(drawer.retries().is_empty());
 }

@@ -812,14 +812,14 @@ impl AgentSurface {
             .and_then(TurnFailure::sign_in)
             .filter(|id| controller.state.connected() && controller.state.can_sign_in_to(id))
             .map(str::to_owned);
-        if turn
-            .failure
-            .as_ref()
-            .is_some_and(|f| f.cause == crowbar_protocol::lever::FailureCause::UsageLimit)
-            && (state.promotion_source().is_some() || turn.delegate.is_some())
-        {
-            let text = "This assignment stays on its harness so the parent can track its work and access.";
-            content = content.child(div().id("retry-parent").role(Role::Label).aria_label(text).child(text));
+        if again && let Some(text) = state.limited_turn().and_then(|turn| state.retry_restriction(turn)) {
+            content = content.child(
+                div()
+                    .id(format!("retry-parent:{number}"))
+                    .role(Role::Label)
+                    .aria_label(text)
+                    .child(text),
+            );
         }
         let any = sign_in.is_some() || again || details;
         if let Some(id) = sign_in {

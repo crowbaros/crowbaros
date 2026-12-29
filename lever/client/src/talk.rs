@@ -978,6 +978,7 @@ fn watch(
                     Some(&message),
                     retry.as_ref(),
                 );
+                retry::live_limit_choices(lever, activity, thread, ev_turn, failure.as_ref(), retry.as_ref())?;
                 (ev_turn, Ended::Failed)
             }
             Event::Interrupted {
@@ -992,6 +993,7 @@ fn watch(
                     None => eprintln!("Interrupted."),
                 }
                 activity.unanswered(thread, &TurnState::Interrupted, failure.as_ref(), None, retry.as_ref());
+                retry::live_limit_choices(lever, activity, thread, ev_turn, failure.as_ref(), retry.as_ref())?;
                 (ev_turn, Ended::Failed)
             }
             _ => continue,
@@ -1298,6 +1300,7 @@ fn resume(
             turn.error.as_deref(),
             turn.retry.as_ref(),
         );
+        retry::limit_choices(lever, activity, &resumed)?;
     }
     let last = if matches!(
         newest.map(|turn| &turn.state),
