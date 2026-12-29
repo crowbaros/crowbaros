@@ -57,9 +57,7 @@ impl Service {
             Confirmation::Project(action) if action.is_a_phones() => AnswerPlace::Phone,
             Confirmation::Project(_) => AnswerPlace::Desktop,
             Confirmation::Action(action) => match action.tool.as_str() {
-                mcp::TOOL_SET_WAIT | mcp::TOOL_END_WAIT | mcp::TOOL_CANCEL_TASK | mcp::TOOL_MAKE_PROJECT => {
-                    AnswerPlace::Phone
-                }
+                mcp::TOOL_SET_WAIT | mcp::TOOL_END_WAIT | mcp::TOOL_CANCEL_TASK => AnswerPlace::Phone,
                 _ => AnswerPlace::Desktop,
             },
         })

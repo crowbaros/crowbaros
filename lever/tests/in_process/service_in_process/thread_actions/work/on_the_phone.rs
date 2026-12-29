@@ -141,7 +141,7 @@ fn a_phone_is_asked_what_it_can_show_in_full_and_sees_every_other_question_wait_
         ),
         ("end_wait", json!({"wait":"w-1"}), true),
         ("cancel_task", json!({"task":task}), true),
-        ("make_project", json!({"name":"Pears"}), true),
+        ("make_project", json!({"name":"Pears"}), false),
         (
             "request_secret",
             json!({"label":"Sign in","reason":"Read the report","clientRequestId":"one"}),
