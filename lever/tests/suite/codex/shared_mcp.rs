@@ -97,6 +97,83 @@ fn starts(marker: &Path) -> usize {
         .count()
 }
 
+fn shared_threads(dir: &Path, idle: &str) -> (RunningLever, UnixStream) {
+    let file = dir.join("settings.json");
+    let instance = codex_instance("fixture", "Fixture", dir);
+    let settings = json!({"version":1,"instances":[instance],"new_thread":{}});
+    fs::write(&file, settings.to_string()).unwrap();
+    fs::write(dir.join("call-shared"), "").unwrap();
+    let lever = RunningLever::start_raw(
+        dir,
+        my_uid(),
+        my_uid(),
+        &[
+            "--settings".into(),
+            file.display().to_string(),
+            "--idle-timeout-ms".into(),
+            idle.into(),
+        ],
+        &[],
+    );
+    let mut person = handshake(&lever.person);
+    configure(&mut person, &dir.join("shared"));
+    (lever, person)
+}
+
+fn shared_thread(dir: &Path, person: &mut UnixStream) -> (String, u32) {
+    let marker = dir.join("shared");
+    let count = starts(&marker);
+    let (thread, turn) = send(person, None, "hello");
+    let events = turn_events(person, &thread, turn);
+    assert_eq!(text_of(&events), "answered", "{events:?}");
+    assert_eq!(starts(&marker), count + 1);
+    let pids = fs::read_to_string(marker.with_extension("starts")).unwrap();
+    let pid = pids.lines().last().unwrap().parse().unwrap();
+    assert!(crate::common::alive(pid));
+    (thread, pid)
+}
+
+fn wait_for_shared_exit(pid: u32) {
+    wait_within(std::time::Duration::from_secs(8), "the shared server to stop", || {
+        !crate::common::alive(pid)
+    });
+}
+
+#[test]
+fn shared_mcp_stop_and_archive_end_only_the_selected_threads_server() {
+    let dir = TempDir::new();
+    let (_lever, mut person) = shared_threads(&dir.0, "60000");
+    let (one, first) = shared_thread(&dir.0, &mut person);
+    let (two, second) = shared_thread(&dir.0, &mut person);
+    assert_ne!(first, second);
+    assert!(crate::common::alive(first));
+    assert_eq!(call(&mut person, json!({"op":"stop","thread":one}))["reply"], "ok");
+    wait_for_shared_exit(first);
+    assert!(crate::common::alive(second));
+    assert_eq!(call(&mut person, json!({"op":"archive","thread":two}))["reply"], "ok");
+    wait_for_shared_exit(second);
+}
+
+#[test]
+fn shared_mcp_stop_all_ends_both_servers_between_turns() {
+    let dir = TempDir::new();
+    let (_lever, mut person) = shared_threads(&dir.0, "60000");
+    let (_, first) = shared_thread(&dir.0, &mut person);
+    let (_, second) = shared_thread(&dir.0, &mut person);
+    assert_eq!(call(&mut person, json!({"op":"stop-all"}))["reply"], "ok");
+    wait_for_shared_exit(first);
+    wait_for_shared_exit(second);
+}
+
+#[test]
+fn shared_mcp_idle_timeout_ends_the_server_with_its_harness() {
+    let dir = TempDir::new();
+    let (lever, mut person) = shared_threads(&dir.0, "500");
+    let (thread, pid) = shared_thread(&dir.0, &mut person);
+    wait_for_shared_exit(pid);
+    assert!(lever.log_text().contains(&format!("for {thread} after idle timeout")));
+}
+
 fn discovery(dir: &Path, instance: Value, state: &str, model: Option<&str>) -> String {
     let (_lever, mut person, models) = ready(dir, instance, state);
     let model = model.map_or_else(|| real_claude::large_model(&models), str::to_owned);

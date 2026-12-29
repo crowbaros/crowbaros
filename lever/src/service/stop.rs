@@ -460,7 +460,10 @@ impl Service {
         let mut broadcasts = self.withdraw_messages(thread_id, None, log);
         broadcasts.extend(self.withdraw_stopped_work(thread_id, requested_turn, true, log));
         broadcasts.extend(self.stop_turn(thread_id, requested_turn, true, log));
-        if self.thread_harness(thread_id).is_some_and(Harness::scheduling) || self.stop_process_group(thread_id) {
+        if self.thread_harness(thread_id).is_some_and(Harness::scheduling)
+            || self.threads_with_shared_servers().any(|thread| thread == thread_id)
+            || self.stop_process_group(thread_id)
+        {
             let ended = self.end_thread_processes(thread_id, ProcessEnd::Stop, log);
             self.reply_later_all(ended.replies);
             broadcasts.extend(ended.broadcasts);

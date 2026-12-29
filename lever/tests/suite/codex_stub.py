@@ -55,6 +55,30 @@ if is_limited:
     (home / "review-opened").touch()
 
 
+def ask_shared_server(config):
+    server = next(v for name, v in config.items() if name.startswith("mcp_servers.lever_books_"))
+    child = subprocess.Popen(
+        [server["command"], *server["args"]],
+        env={**os.environ, **server["env"]},
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    )
+
+    def request(method, params, number):
+        print(json.dumps({"jsonrpc": "2.0", "method": method, "params": params, "id": number}),
+              file=child.stdin, flush=True)
+        reply = json.loads(child.stdout.readline())
+        assert reply["id"] == number
+        return reply["result"]
+
+    request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                           "clientInfo": {"name": "fixture", "version": "1"}}, 1)
+    print(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}), file=child.stdin, flush=True)
+    assert request("tools/list", {}, 2)["tools"][0]["name"] == "shared_book"
+    answer = request("tools/call", {"name": "shared_book", "arguments": {}}, 3)
+    assert answer["content"][0]["text"] == "The illustrated fixture"
+    return child
+
+
 def read_lines(path):
     if not path.exists():
         return []
@@ -799,6 +823,8 @@ for line in sys.stdin:
             bridge = params["config"]["mcp_servers.crowbar"]
             assert bridge["env"]["CROWBAR_MCP_SESSION"]
             assert bridge["args"] == ["mcp-bridge"]
+            if (home / "call-shared").exists():
+                shared = ask_shared_server(configured)
         if method == "thread/resume":
             assert params["threadId"] == sid
             if is_limited and (home / "defer-rollout").exists() and not (home / f"{sid}.rollout").exists():

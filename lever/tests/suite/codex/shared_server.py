@@ -6,7 +6,7 @@ import sys
 assert not any(key.startswith("CROWBAR_MCP_") for key in os.environ)
 marker = Path(sys.argv[1])
 with marker.with_suffix(".starts").open("a") as output:
-    print("started", file=output)
+    print(os.getpid(), file=output)
 if marker.name == "keyring":
     assert os.environ.get("KEY") == "fixture-keyring-value"
     assert os.environ["KEY"] not in sys.argv

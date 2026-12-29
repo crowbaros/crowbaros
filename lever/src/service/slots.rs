@@ -1792,6 +1792,13 @@ impl Service {
         slot.processes.checking() && (slot.processes.has_children() || self.unclassified_child(key, slot))
     }
 
+    pub(super) fn threads_with_shared_servers(&self) -> impl Iterator<Item = &str> {
+        self.harnesses.slots.iter().filter_map(|(key, slot)| {
+            let thread = key.thread_id()?;
+            (!slot.shared_mcp_servers.is_empty()).then_some(thread)
+        })
+    }
+
     pub(super) fn threads_with_processes(&self) -> impl Iterator<Item = String> + '_ {
         let active = self.harnesses.slots.iter().filter_map(|(key, slot)| {
             let thread = key.thread_id()?;
