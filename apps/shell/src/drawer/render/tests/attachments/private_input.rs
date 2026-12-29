@@ -177,6 +177,51 @@ fn only_an_explicit_text_choice_puts_a_detected_key_in_the_draft(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn tab_reaches_the_key_choice_before_it_can_indent_a_list_item(cx: &mut TestAppContext) {
+    let (view, win) = composer(cx, 0);
+    let key = format!("ghp_{}", "a".repeat(36));
+    paste(win, "\n- First\n- Second");
+    paste(win, &key);
+    win.simulate_keystrokes("tab");
+    focused(win, "Keep private");
+    win.simulate_keystrokes("escape");
+    frame(win);
+    hidden(&view, win, &key);
+    view.read_with(win, |v, cx| {
+        assert_eq!(v.model.read(cx).agent.current_draft(), "Review \n- First\n- Second");
+    });
+}
+
+#[gpui::test]
+fn stop_while_the_clipboard_is_still_reading_discards_the_unseen_choice(cx: &mut TestAppContext) {
+    let (view, win) = composer(cx, 0);
+    let key = format!("ghp_{}", "a".repeat(36));
+    let pasted = key.clone().into_bytes();
+    win.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            let (owner, _) = v.model.update(cx, |m, _| m.agent.attachment_intake_context());
+            let delay = cx.background_executor().timer(std::time::Duration::from_secs(1));
+            let read = cx.background_executor().spawn(async move {
+                delay.await;
+                Ok(pasted)
+            });
+            v.receive_pasted_text(owner, read, cx);
+            v.dispatch_intent(AgentIntent::StopAllFromMark, w, cx);
+        });
+    });
+    win.executor().advance_clock(std::time::Duration::from_secs(2));
+    frame(win);
+    hidden(&view, win, &key);
+    view.read_with(win, |v, cx| {
+        assert!(v.private_entry().is_none());
+        let snap = v.model.read(cx).agent.render_snapshot();
+        assert_eq!(snap.draft, "Review ");
+        assert!(snap.staged_secrets.is_empty());
+        assert!(snap.intake_progress.is_none());
+    });
+}
+
+#[gpui::test]
 fn stop_retires_an_offer_and_makes_a_staged_secret_require_reentry(cx: &mut TestAppContext) {
     cx.update(crowbar_ui::bind_text_input_keys);
     let (view, win) = composer(cx, 0);

@@ -1538,10 +1538,12 @@ impl Render for AgentSurface {
             .on_action(cx.listener(|this, _: &composer::Right, w, cx| {
                 this.dispatch_intent(AgentIntent::StepProvider(1), w, cx);
             }))
-            .on_action(cx.listener(|this, _: &composer::Take, w, cx| {
+            .capture_action(cx.listener(|this, _: &composer::Take, w, cx| {
                 if this.focus_paste_choice(w, cx) {
-                    return;
+                    cx.stop_propagation();
                 }
+            }))
+            .on_action(cx.listener(|this, _: &composer::Take, w, cx| {
                 if this.has_quote_popover() {
                     this.step_quote_focus(w, cx);
                 } else if !this.activate_share_menu_row(false, w, cx) && !this.reveal_hidden_choice(cx) {
