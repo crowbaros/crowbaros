@@ -337,6 +337,19 @@ impl Store {
             .map_err(failed)
     }
 
+    pub(crate) fn auto_dispatch(&self, thread: &str, turn: u64) -> Result<(), String> {
+        let (sent, reason): (bool, Option<String>) = self
+            .conn
+            .query_row(
+                "SELECT prompted,error FROM turns WHERE thread_id=?1 AND turn_number=?2",
+                params![thread, turn as i64],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|_| "Could not verify that the harness accepted Auto.".to_owned())?;
+        sent.then_some(())
+            .ok_or_else(|| reason.unwrap_or_else(|| "Work stopped before the message was sent.".into()))
+    }
+
     pub(crate) fn prompt_sent(&self, thread: &str, turn: u64) -> Result<(), String> {
         let refresh = self.conn.execute(
             "INSERT OR IGNORE INTO changed_waits SELECT t.id FROM tasks t
@@ -349,6 +362,7 @@ impl Store {
             .execute(
                 "UPDATE turns SET prompted=1 WHERE thread_id=?1 AND turn_number=?2 AND
                  (sent_by IS NOT NULL OR origin='assignment' OR EXISTS(SELECT 1 FROM goal_turns WHERE thread=?1 AND turn=?2)
+                  OR mode='auto' AND turn_number=1 AND EXISTS(SELECT 1 FROM thread_launches WHERE thread=?1)
                   OR from_person AND EXISTS(SELECT 1 FROM goal_handoffs d WHERE d.thread=?1
                             AND (d.delivery_turn=?2 OR d.delivery_turn IS NULL)))",
                 params![thread, turn as i64],

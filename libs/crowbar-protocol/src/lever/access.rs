@@ -1,3 +1,5 @@
+pub const MODEL_WITHOUT_AUTO: &str = "Choose access. This Model doesn’t support Auto.";
+pub const HARNESS_WITHOUT_AUTO: &str = "Choose access. This harness doesn’t offer Auto here.";
 pub const CHOOSE_ACCESS: &str = "choose-access";
 pub const CONFIGURED_ACCESS: &str = "configured";
 

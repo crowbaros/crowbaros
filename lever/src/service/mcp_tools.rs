@@ -672,7 +672,7 @@ impl Service {
         let task = if mcp::is_task_tool(tool) {
             match self.task_call(&owner_tid, &call, approval) {
                 Ok(task) => Some(task),
-                Err(err) => return task_reply(err),
+                Err(err) => return self.receipt_reply(peer_id, err),
             }
         } else {
             None

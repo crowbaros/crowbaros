@@ -1393,7 +1393,7 @@ impl AgentState {
                     && self
                         .pending_mode
                         .as_deref()
-                        .is_some_and(|m| !self.modes.iter().any(|o| o.id == m))
+                        .is_some_and(|m| m != "auto" && !self.modes.iter().any(|o| o.id == m))
                 {
                     self.pending_mode = None;
                 }

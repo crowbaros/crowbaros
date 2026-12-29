@@ -392,6 +392,8 @@ pub struct PromptAttachments<'a> {
 /// One Model option offered by a harness.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelOption {
+    #[serde(default)]
+    pub auto_unavailable: bool,
     pub id: String,
     /// The Model's name, without its provider.
     pub name: String,

@@ -48,9 +48,34 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     )
     .map_err(|e| format!("could not track interrupted reports: {e}"))?;
 
+    conn.execute_batch(
+        "CREATE TEMP TRIGGER access_answered AFTER UPDATE OF state ON main.requests
+         WHEN OLD.kind='choose-access' AND NEW.state<>'waiting' BEGIN
+             DELETE FROM meta WHERE key='held_access:'||OLD.id;
+         END;
+         CREATE TEMP TRIGGER access_removed AFTER DELETE ON main.requests
+         WHEN OLD.kind='choose-access' BEGIN
+             DELETE FROM meta WHERE key='held_access:'||OLD.id;
+         END;
+         CREATE TEMP VIEW held_access AS
+         SELECT t.id AS turn_id, r.id AS request_id, t.thread_id, t.turn_number, m.value AS binding
+         FROM requests r JOIN turns t USING(thread_id,turn_number)
+         JOIN meta m ON m.key='held_access:'||r.id
+         WHERE r.kind='choose-access' AND r.state='waiting' AND t.state='working' AND NOT t.prompted",
+    )
+    .map_err(failed)?;
+    conn.execute(
+        "UPDATE turns SET state='failed',ended_at=?1,
+            error='Lever restarted before sending. Attach your Share again and resend this message.'
+         WHERE id IN (SELECT turn_id FROM held_access WHERE binding->>'$.had_share')",
+        [now],
+    )
+    .map_err(failed)?;
+
     // Recover stale working/waiting rows left behind by an abrupt exit.
     conn.execute(
-        "UPDATE turns SET state = 'interrupted', ended_at = ?1 WHERE state = 'working'",
+        "UPDATE turns SET state = 'interrupted', ended_at = ?1 WHERE state = 'working'
+                 AND id NOT IN (SELECT turn_id FROM held_access)",
         params![now],
     )
     .map_err(|e| format!("could not mark interrupted turns: {e}"))?;
@@ -79,8 +104,12 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
         params![now],
     )
     .map_err(|e| format!("could not recover in-progress compactions: {e}"))?;
-    conn.execute("UPDATE requests SET state = 'withdrawn' WHERE state = 'waiting'", [])
-        .map_err(|e| format!("could not withdraw waiting requests: {e}"))?;
+    conn.execute(
+        "UPDATE requests SET state = 'withdrawn' WHERE state = 'waiting'
+                 AND id NOT IN (SELECT request_id FROM held_access)",
+        [],
+    )
+    .map_err(|e| format!("could not withdraw waiting requests: {e}"))?;
     conn.execute(
         "UPDATE queued SET state = 'uncertain' WHERE state IN ('steering','confirming')",
         [],

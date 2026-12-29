@@ -2548,6 +2548,7 @@ fn a_models_provider_is_its_group_or_what_its_id_says() {
     let (catalog, cid) = extract_model_catalog(&ungrouped, &oc).unwrap();
     assert_eq!(cid, "model");
     let model = |id: &str, name: &str, provider: Option<(&str, &str)>| ModelOption {
+        auto_unavailable: false,
         id: id.into(),
         name: name.into(),
         provider: provider.map(|(id, name)| (id.into(), name.into())),
@@ -2577,11 +2578,13 @@ fn a_models_provider_is_its_group_or_what_its_id_says() {
         catalog.models,
         [
             ModelOption {
+                auto_unavailable: false,
                 id: "m-1".into(),
                 name: "One".into(),
                 provider: Some(("acme".into(), "Acme AI".into())),
             },
             ModelOption {
+                auto_unavailable: false,
                 id: "o/2".into(),
                 name: "Two".into(),
                 provider: Some(("other".into(), "Other".into())),

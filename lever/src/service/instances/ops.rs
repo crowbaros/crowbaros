@@ -284,6 +284,7 @@ impl Service {
         for project in &mut next.project_delegation {
             project.allowed.remove(id);
         }
+        next.new_thread.remembered_modes.remove(id);
         if next.new_thread.instance.as_deref() == Some(id) {
             if next.new_thread.access_for(id).is_some() {
                 next.new_thread.mode = None;
@@ -330,6 +331,7 @@ impl Service {
         }
         let mut next = prev.clone();
         if let Some(pos) = next.instances.iter().position(|i| i.id == id) {
+            next.new_thread.remembered_modes.remove(id);
             next.instances[pos] = default_cfg;
         } else {
             next.instances.push(default_cfg);
@@ -623,6 +625,21 @@ impl Service {
                 ErrorCode::InvalidMode,
                 "Choose a starting mode available on the harness.",
             );
+        }
+        for (id, mode) in &nt.remembered_modes {
+            let Some(instance) = next.instance(id) else {
+                return error_outcome(ErrorCode::NoInstance, "Choose a harness in Lever Settings.");
+            };
+            if mode == "auto"
+                || !crowbar_protocol::lever::is_known_mode(mode)
+                || !instance.kind.permits_mode(mode)
+                || instance.kind.configured_access() != crowbar_protocol::lever::AccessMode::parse(mode).is_some()
+            {
+                return error_outcome(
+                    ErrorCode::InvalidMode,
+                    "Choose access offered by this harness instance.",
+                );
+            }
         }
         next.new_thread = nt.clone();
         if let Err(err) = self.instances.settings.save(next) {

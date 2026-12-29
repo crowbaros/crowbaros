@@ -71,6 +71,7 @@ fn sample_offer() -> Offer {
         ],
         models: vec![
             ModelInfo {
+                auto_unavailable: false,
                 id: "acme/small".into(),
                 name: "Small".into(),
                 provider: Some("acme".into()),
@@ -80,6 +81,7 @@ fn sample_offer() -> Offer {
                 switches: Default::default(),
             },
             ModelInfo {
+                auto_unavailable: false,
                 id: "acme/large".into(),
                 name: "Large".into(),
                 provider: Some("acme".into()),
@@ -89,6 +91,7 @@ fn sample_offer() -> Offer {
                 switches: Default::default(),
             },
             ModelInfo {
+                auto_unavailable: false,
                 id: "beta/pro".into(),
                 name: "Pro".into(),
                 provider: Some("beta".into()),
@@ -4725,6 +4728,7 @@ fn instances_update_invalidates_cached_offers_when_models_config_changes() {
     let _ = ctrl.handle_event(AgentEvent::Offer(Offer {
         instance: Some("second".into()),
         models: vec![ModelInfo {
+            auto_unavailable: false,
             id: "second/a".into(),
             name: "A".into(),
             provider: Some("second".into()),
@@ -5244,6 +5248,7 @@ fn disabling_pending_instance_and_pinning_another_harness_do_not_leak_model_or_e
         delegation: Default::default(),
         instances: vec![make_inst("a", true), make_inst("b", true)],
         new_thread: NewThreadStart {
+            remembered_modes: Default::default(),
             instance: Some("a".into()),
             model: None,
             effort: None,
@@ -5412,6 +5417,7 @@ fn disabling_pinned_harness_clears_its_pinned_model_and_launch_edits_evict_offer
         delegation: Default::default(),
         instances: vec![make_inst("a", true, vec![]), make_inst("b", true, vec![])],
         new_thread: NewThreadStart {
+            remembered_modes: Default::default(),
             instance: Some("a".into()),
             model: Some("a/pinned".into()),
             effort: Some("high".into()),
@@ -5430,6 +5436,7 @@ fn disabling_pinned_harness_clears_its_pinned_model_and_launch_edits_evict_offer
         delegation: Default::default(),
         instances: vec![make_inst("a", false, vec![]), make_inst("b", true, vec![])],
         new_thread: NewThreadStart {
+            remembered_modes: Default::default(),
             instance: Some("a".into()),
             model: Some("a/pinned".into()),
             effort: Some("high".into()),
@@ -5448,6 +5455,7 @@ fn disabling_pinned_harness_clears_its_pinned_model_and_launch_edits_evict_offer
     let _ = ctrl.handle_event(AgentEvent::Offer(Offer {
         instance: Some("b".into()),
         models: vec![ModelInfo {
+            auto_unavailable: false,
             id: "b/old".into(),
             name: "Old".into(),
             provider: Some("b".into()),
@@ -8817,6 +8825,7 @@ fn ambiguous_slash_model_refuses_on_enter_until_user_navigates_menu() {
         turn: 1,
     });
     let shared_model = ModelInfo {
+        auto_unavailable: false,
         id: "shared/opus".into(),
         name: "Shared Opus".into(),
         provider: Some("acme".into()),
@@ -8826,6 +8835,7 @@ fn ambiguous_slash_model_refuses_on_enter_until_user_navigates_menu() {
         switches: Default::default(),
     };
     let gemini_pro = ModelInfo {
+        auto_unavailable: false,
         id: "gemini-pro".into(),
         name: "Gemini Pro".into(),
         provider: Some("acme".into()),
@@ -8835,6 +8845,7 @@ fn ambiguous_slash_model_refuses_on_enter_until_user_navigates_menu() {
         switches: Default::default(),
     };
     let gemini_exact = ModelInfo {
+        auto_unavailable: false,
         id: "gemini".into(),
         name: "Gemini".into(),
         provider: Some("acme".into()),

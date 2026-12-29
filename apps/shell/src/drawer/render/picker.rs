@@ -588,7 +588,8 @@ fn picker_action(button: Stateful<Div>, intent: AgentIntent, cx: &mut Context<Ag
     let activate = move |this: &mut AgentSurface, w: &mut Window, cx: &mut Context<AgentSurface>| {
         if matches!(
             intent,
-            AgentIntent::Pick(Run::Settings) | AgentIntent::Action(ThreadAction::OpenSettings { .. })
+            AgentIntent::Pick(Run::Settings | Run::RememberMode(_))
+                | AgentIntent::Action(ThreadAction::OpenSettings { .. })
         ) {
             this.close_picker(false, w, cx);
         }
@@ -1518,14 +1519,19 @@ impl AgentSurface {
         let mut choice =
             |id: String, control: String, label: String, on: bool, caution: bool, run: Run, cx: &mut Context<Self>| {
                 let ink = if on && caution { p.warning() } else { p.text };
+                let accessible = if matches!(&run, Run::RememberMode(_)) {
+                    format!("Remember {label} for new threads")
+                } else {
+                    label.clone()
+                };
                 let detail = match &run {
-                    Run::PickMode(id) => mode_detail(id),
+                    Run::PickMode(id) | Run::RememberMode(id) => mode_detail(id),
                     _ => None,
                 };
                 div()
                     .id(SharedString::from(id))
                     .role(Role::Button)
-                    .aria_label(label.clone())
+                    .aria_label(accessible)
                     .when_some(detail, |button, text| {
                         let tip = mode_tip(&label, &text);
                         button
@@ -1637,7 +1643,7 @@ impl AgentSurface {
             .items_center()
             .gap(px(2.))
             .child(heading(if on_active { "Mode" } else { "Current mode" }).pb(px(0.)));
-        for id in available_modes {
+        for &id in &available_modes {
             modes = modes.child(choice(
                 format!("picker-mode-{id}"),
                 format!("picker-mode:{id}"),
@@ -1648,6 +1654,31 @@ impl AgentSurface {
                 cx,
             ));
         }
+
+        let remember = state
+            .remember_instance()
+            .filter(|_| !available_modes.is_empty())
+            .and_then(|_| composer_harness(state))
+            .map(|instance| {
+                let mut options = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(2.))
+                    .child(note(format!("Also use for new threads on {}", instance.name)));
+                for id in available_modes {
+                    options = options.child(choice(
+                        format!("picker-remember-{id}"),
+                        format!("picker-remember:{id}"),
+                        agent::mode_name(id, state.modes()),
+                        false,
+                        unrestricted_writes(id),
+                        Run::RememberMode(id.to_owned()),
+                        cx,
+                    ));
+                }
+                options
+            });
 
         let mut switches = Vec::new();
         for shown in shown_switches {
@@ -1831,6 +1862,7 @@ impl AgentSurface {
                         d.when(show_effort, |d| d.child(efforts))
                             .children(switches)
                             .child(modes)
+                            .children(remember)
                             .when_some(mode.as_deref().and_then(mode_detail), |row, description| {
                                 let description = match state.access_source() {
                                     Some(source) => format!("From {}. {description}", source.in_sentence()),

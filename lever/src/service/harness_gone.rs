@@ -107,7 +107,11 @@ impl Service {
             };
         };
 
-        let mut broadcasts = self.withdraw_requests(|w| w.thread_id == tid, log);
+        let choosing = self.choosing_access(tid);
+        let mut broadcasts = self.withdraw_requests(
+            |w| w.thread_id == tid && w.target != super::turns::RequestTarget::Access,
+            log,
+        );
         broadcasts.extend(self.withdraw_waiting_shares(|w| w.thread_id == tid, why));
         self.cancel_terminal_reads(|r| r.thread_id == tid, why, true);
         broadcasts.extend(self.cancel_waits(|t, _, _| t == tid, why, true));
@@ -119,7 +123,7 @@ impl Service {
         replies.extend(untaken.replies);
         broadcasts.extend(untaken.broadcasts);
 
-        if !self.waits_to_start_again(tid) {
+        if !choosing && !self.waits_to_start_again(tid) {
             let starts = by_itself.then(|| self.exited_before_prompt(tid, why, log)).flatten();
             broadcasts.extend(starts.unwrap_or_else(|| self.interrupt_thread(tid, log)));
         }

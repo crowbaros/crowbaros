@@ -113,3 +113,49 @@ fn goal_handoff_stopping_a_fresh_session_before_delivery_preserves_the_account_a
 fn goal_handoff_a_failed_mode_check_in_a_fresh_session_keeps_the_account_until_delivery() {
     missed_account(false);
 }
+
+#[test]
+fn goal_conversation_holds_the_message_when_auto_is_refused() {
+    let mut book = Book::open();
+    let thread = book.idle();
+    book.two_goals(&thread);
+    let mut book = restart(book);
+    let sent = book.call(json!({"op":"send","thread":thread,"text":"First attempt","mode":"auto"}));
+    assert_eq!(sent["turn"], 2, "{sent}");
+    drive_harness_start(&mut book.svc, &mut book.log, &thread);
+    book.harness.set_session_mode("fresh", "plan");
+    book.harness.push_event(HarnessEvent::Initialized);
+    book.svc.on_harness_readable(&mut book.log);
+    book.harness.push_event(HarnessEvent::SessionReady {
+        thread_id: thread.clone(),
+        session_id: "fresh".into(),
+        afresh: true,
+        catalog: None,
+        current_model: None,
+    });
+    book.svc.on_harness_readable(&mut book.log);
+    assert!(
+        book.harness
+            .calls()
+            .iter()
+            .any(|c| matches!(c, RecordedCall::SetSessionMode{turn:Some(2),mode,..} if mode=="auto"))
+    );
+    book.harness.push_event(HarnessEvent::ModeSetFailed {
+        thread_id: thread.clone(),
+        turn: Some(2),
+        message: "Auto disabled by settings".into(),
+    });
+    book.svc.on_harness_readable(&mut book.log);
+    let record = book.call(json!({"op":"resume","thread":thread}));
+    assert_eq!(record["turns"][1]["state"], "working", "{}", record["turns"][1]);
+    assert!(
+        record["turns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|turn| turn["requests"].as_array().is_some_and(|requests| requests
+                .iter()
+                .any(|r| r["kind"] == "choose-access" && r["state"] == "waiting"))),
+        "{record}"
+    );
+}

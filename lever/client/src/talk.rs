@@ -576,6 +576,9 @@ fn watch(
             show_request(&mut answer, &request, thread, true, sub_title)?;
             let req_id = plain(&request.id).into_owned();
             let answers = answers_of(&request);
+            if request.kind == CHOOSE_ACCESS && answers.is_empty() {
+                continue;
+            }
             if let Some(secret) = &request.secret {
                 if let Some(entry) = crate::connection::PrivateInput::open(&secret.fields) {
                     asking = Some(Asking::Private {

@@ -13,7 +13,9 @@ use super::{RequestSender, SendCaller, SendClient, Service};
 use crate::channel::PeerProcess;
 use crate::log::Log;
 use crate::project::FolderJob;
-use crowbar_protocol::lever::{ClientRequest, ErrorCode, Event as WireEvent, GuidanceTarget, TextName};
+use crowbar_protocol::lever::{
+    ClientRequest, DelegateOutcome, ErrorCode, Event as WireEvent, GuidanceTarget, Reply as WireReply, TextName,
+};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -28,12 +30,93 @@ pub(super) struct PeerState {
     fleet: crate::fleet::Fleet,
     linked: fleet::Projects,
     task_contacts: HashMap<u64, fleet::TaskContact>,
+    awaiting_auto: Vec<AutoReceipt>,
     pending_replies: Vec<wire::PeerReply>,
     pending_broadcasts: Vec<wire::Broadcast>,
     request_sender: Option<RequestSender>,
     request_process: Option<PeerProcess>,
     /// The `seq` of the last event Lever sent.
     event_seq: std::cell::Cell<u64>,
+}
+
+struct AutoReceipt {
+    reply: wire::PeerReply,
+    bridge: bool,
+    prompts: Vec<(String, u64)>,
+}
+
+fn refuse_member(message: &mut wire::ReplyFrame, thread: &str, reason: String) -> Option<String> {
+    if let wire::ReplyFrame::Reply(reply) = message
+        && let WireReply::Delegated(receipt) = reply.as_mut()
+        && receipt.tasks.len() > 1
+        && let Some(member) = receipt
+            .tasks
+            .iter_mut()
+            .find(|member| matches!(&member.outcome,DelegateOutcome::Started{child,..} if child==thread))
+    {
+        member.outcome = DelegateOutcome::Refused { refusal: reason };
+        return None;
+    }
+    Some(reason)
+}
+
+impl PeerState {
+    pub(super) fn await_auto(
+        &mut self,
+        peer_id: u64,
+        bridge: bool,
+        prompts: Vec<(String, u64)>,
+        mut outcome: wire::RequestOutcome,
+    ) -> wire::RequestOutcome {
+        if !prompts.is_empty()
+            && let Some(message) = outcome.reply.take()
+        {
+            self.awaiting_auto.push(AutoReceipt {
+                reply: wire::PeerReply {
+                    peer_id,
+                    message,
+                    subscribe: outcome.subscribe.take(),
+                },
+                bridge,
+                prompts,
+            });
+        }
+        outcome
+    }
+
+    pub(super) fn settle_auto_receipts(&mut self, turns: &super::turns::TurnTracker, store: &crate::store::Store) {
+        for mut held in std::mem::take(&mut self.awaiting_auto) {
+            let mut refusal = None;
+            held.prompts
+                .retain(|(thread, turn)| match turns.working_prompt(thread, *turn) {
+                    Some(active) => !matches!(active.dispatch, super::turns::TurnDispatch::PromptInFlight { .. }),
+                    None => {
+                        if let Err(reason) = store.auto_dispatch(thread, *turn) {
+                            refusal = refuse_member(&mut held.reply.message, thread, reason);
+                        }
+                        false
+                    }
+                });
+            if let Some(reason) = refusal {
+                held.reply.message = if held.bridge {
+                    wire::mcp_result(false, reason, None)
+                } else {
+                    wire::error_reply(ErrorCode::Refused, &reason)
+                };
+            } else if !held.prompts.is_empty() {
+                self.awaiting_auto.push(held);
+                continue;
+            } else if held.bridge && matches!(held.reply.message.as_reply(), Some(WireReply::Delegated(_))) {
+                let outcome = super::mcp_tools::task_reply(wire::RequestOutcome {
+                    reply: Some(held.reply.message),
+                    ..Default::default()
+                });
+                let Some(message) = outcome.reply else { continue };
+                held.reply.message = message;
+            }
+            self.keep_reply(held.reply);
+        }
+    }
 }
 
 impl PeerState {
@@ -467,6 +550,7 @@ impl Service {
             && matches!(
                 request,
                 ClientRequest::SetMode { .. }
+                    | ClientRequest::RememberMode { .. }
                     | ClientRequest::SetDefaultMode { .. }
                     | ClientRequest::SetNewThread { .. }
             )
@@ -538,6 +622,12 @@ impl Service {
                 }
                 outcome
             }
+            ClientRequest::RememberMode {
+                instance,
+                cwd,
+                model,
+                mode,
+            } => self.handle_remember_mode(&instance, cwd.as_deref(), model.as_deref(), &mode),
             ClientRequest::SetDefaultMode { mode } => self.handle_set_default_mode(&mode, log),
             ClientRequest::Watch => self.handle_watch(),
             ClientRequest::Status => self.handle_status(is_person),
@@ -921,6 +1011,7 @@ impl Service {
     /// An in-flight `session/set_config_option` RPC keeps its thread locked
     /// until the harness answers, with `peer_id` cleared so no reply is sent.
     pub fn on_peer_gone(&mut self, peer_id: u64) {
+        self.peers.awaiting_auto.retain(|held| held.reply.peer_id != peer_id);
         self.peers.fleet.disconnect(peer_id);
         self.peers.linked.remove(peer_id);
         self.peers.task_contacts.remove(&peer_id);
@@ -1007,5 +1098,46 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
         | "open-generated-image" => !is_person,
         "mcp-list-tools" | "mcp-call" => false,
         _ => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crowbar_protocol::lever::{DelegateAccess, DelegateMember, DelegateReceipt};
+
+    #[test]
+    fn a_late_refusal_keeps_the_other_members_and_their_order() {
+        let receipt = DelegateReceipt {
+            thread: "parent".into(),
+            turn: 1,
+            key: "index".into(),
+            group: "review".into(),
+            tasks: ["a", "b", "c"]
+                .into_iter()
+                .map(|child| DelegateMember {
+                    task: format!("task-{child}"),
+                    outcome: DelegateOutcome::Started {
+                        child: child.into(),
+                        access: DelegateAccess::Parent,
+                        mode: "auto".into(),
+                        why: None,
+                        overlaps: Vec::new(),
+                        copy: None,
+                    },
+                })
+                .collect(),
+        };
+        for rejected in [vec![1], vec![2, 0], vec![0, 1, 2]] {
+            let mut expected = receipt.clone();
+            let mut frame = WireReply::Delegated(receipt.clone()).into();
+            for index in rejected {
+                let thread = ["a", "b", "c"][index];
+                let reason = format!("Auto refused on {thread}");
+                assert_eq!(refuse_member(&mut frame, thread, reason.clone()), None);
+                expected.tasks[index].outcome = DelegateOutcome::Refused { refusal: reason };
+            }
+            assert_eq!(frame.as_reply(), Some(&WireReply::Delegated(expected)));
+        }
     }
 }

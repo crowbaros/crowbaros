@@ -1,6 +1,7 @@
 //! Peer request routing (`status`, `list`, `resume`, `watch`, `send`) and
 //! decomposed turn-initiation flow.
 
+mod access_choice;
 mod conversation;
 mod launch;
 
@@ -3914,6 +3915,13 @@ impl Service {
             None
         };
 
+        if target.mode == "auto"
+            && !matches!(origin, SendOrigin::Wait(_) | SendOrigin::Queued { .. })
+            && let Some(reason) =
+                self.auto_unavailable(&target.instance_id, &target.cwd, target.desired_model.as_deref())
+        {
+            return Err(error_outcome(ErrorCode::InvalidMode, reason));
+        }
         if target.new_thread && request.expected_mode.is_some() {
             if target.mode == CONFIGURED_ACCESS
                 && let Some(mode) = &access
@@ -5204,6 +5212,7 @@ impl Service {
                 desired_switches: target.switches,
                 mode: target.mode,
                 access,
+                auto_verified: false,
                 dispatch: TurnDispatch::WaitingForInit,
                 unsaved: false,
                 stop_asked: None,

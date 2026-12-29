@@ -2303,6 +2303,10 @@ impl<'a> Recorded<'a> {
         self.turns.comparing_turn(thread_id, turn)
     }
 
+    pub(super) fn held_access(&self) -> Result<Vec<(String, u64, String)>, String> {
+        self.store.held_access()
+    }
+
     /// A thread's record with only its turns numbered `first` to `last`.
     pub(super) fn thread_turns(&self, thread_id: &str, first: u64, last: u64) -> Result<Option<ThreadRecord>, String> {
         let mut record = self.store.get_thread_turns(thread_id, first, last)?;
@@ -4788,7 +4792,15 @@ impl<'a> Recorder<'a> {
         show: impl FnOnce(&mut RequestRecord),
         log: &mut Log,
     ) -> Option<(String, Broadcast)> {
-        match self.store.insert_request(request, unix_now()) {
+        let inserted = if matches!(target, super::turns::RequestTarget::Access) {
+            self.turns
+                .working_prompt(request.thread_id, request.turn_number)?
+                .access_binding()
+                .and_then(|binding| self.store.insert_waiting_request(request, unix_now(), Some(&binding)))
+        } else {
+            self.store.insert_request(request, unix_now())
+        };
+        match inserted {
             Ok(mut record) => {
                 show(&mut record);
                 let id = record.id.clone();
@@ -4813,6 +4825,26 @@ impl<'a> Recorder<'a> {
                 None
             }
         }
+    }
+
+    pub(super) fn choose_held_access(
+        &mut self,
+        thread: &str,
+        turn: u64,
+        request: &str,
+        answer: &str,
+        mode: &str,
+    ) -> Result<Broadcast, String> {
+        let record = self
+            .store
+            .choose_held_access(thread, turn, request, answer, mode, unix_now())?;
+        self.turns.take_waiting_request(request);
+        self.turns.heard_from(thread);
+        self.turns.check_row_of(thread);
+        Ok(Broadcast {
+            thread_id: thread.to_owned(),
+            message: request_event(thread, turn, &record),
+        })
     }
 
     /// Ends a request Lever holds, in the record, and tells who watches its

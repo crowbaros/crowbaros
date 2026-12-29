@@ -110,6 +110,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::SetEffort { .. }
         | ClientRequest::SetSwitch { .. }
         | ClientRequest::Commands { .. }
+        | ClientRequest::RememberMode { .. }
         | ClientRequest::SetMode { .. }
         | ClientRequest::SetDefaultMode { .. }
         | ClientRequest::Instances
@@ -687,6 +688,12 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         ClientRequest::SetMode {
             thread: thread(),
             mode: "ask-first".into(),
+        },
+        ClientRequest::RememberMode {
+            instance: "fake".into(),
+            cwd: None,
+            model: None,
+            mode: "plan".into(),
         },
         ClientRequest::SetDefaultMode {
             mode: "ask-first".into(),

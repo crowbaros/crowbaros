@@ -1,5 +1,6 @@
 //! Active turn state, dispatch, Stop handling, update routing, and activity tracking.
 
+mod access;
 mod changes;
 mod instructions;
 mod launches;
@@ -64,6 +65,7 @@ pub(super) enum TurnDispatch {
     WaitingForEffort,
     WaitingForSwitches,
     WaitingForMode,
+    ChoosingAccess,
     WaitingForChanges,
     WaitingForReport,
     /// The prompt is ready, and waits while a subagent of the thread asks:
@@ -90,7 +92,7 @@ pub(super) enum TurnDispatch {
 
 /// Cross-harness move metadata carried by a working turn until its new session
 /// is established and committed atomically.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct PendingMoveCommit {
     pub(super) from_instance: String,
     pub(super) from_harness_name: String,
@@ -114,6 +116,7 @@ pub(super) struct PendingMoveCommit {
 }
 
 pub(super) struct LaunchStart {
+    pub(super) independent: bool,
     pub(super) project_baseline: Option<String>,
     pub(super) instance: String,
     pub(super) cwd: String,
@@ -188,6 +191,7 @@ pub(super) struct WorkingTurn {
     /// The thread's mode, which the session is set to before the prompt.
     pub(super) mode: String,
     pub(super) access: Option<String>,
+    pub(super) auto_verified: bool,
     pub(super) dispatch: TurnDispatch,
     /// Something of this turn did not reach the database.
     pub(super) unsaved: bool,
@@ -255,6 +259,7 @@ impl WorkingTurn {
             desired_switches: Default::default(),
             mode: meta.mode,
             access: None,
+            auto_verified: false,
             dispatch,
             unsaved: false,
             stop_asked: None,
@@ -267,6 +272,7 @@ impl WorkingTurn {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RequestTarget {
+    Access,
     Harness(u64),
     Bridge(u64),
 }
@@ -1970,6 +1976,17 @@ impl TurnTracker {
         (prompt.turn == turn).then_some(prompt)
     }
 
+    pub(super) fn working_prompt_mut(&mut self, thread: &str, turn: u64) -> Option<&mut WorkingTurn> {
+        let active = self.working_turn_mut(thread)?;
+        if active.turn == turn {
+            return Some(active);
+        }
+        let TurnDispatch::HarnessStarted { waiting, .. } = &mut active.dispatch else {
+            return None;
+        };
+        waiting.as_deref_mut().filter(|p| p.turn == turn)
+    }
+
     fn withdraw_waiting_prompt(&mut self, thread: &str, turn: Option<u64>) -> Option<Box<WorkingTurn>> {
         let mut prompt = self.working_turn_mut(thread)?.take_waiting_prompt(turn)?;
         if let Some(delivery) = prompt.delivery.as_mut() {
@@ -2046,7 +2063,11 @@ impl TurnTracker {
         };
         if active.stop_asked.is_some()
             || !open_acts.is_empty()
-            || self.has_waiting_request(thread_id)
+            || self
+                .waiting
+                .values()
+                .any(|request| request.thread_id == thread_id && request.target != RequestTarget::Access)
+            || self.shares.waiting_shares().any(|share| share.thread_id == thread_id)
             || self.has_work_beside_a_turn(thread_id)
         {
             return None;
@@ -2380,7 +2401,9 @@ impl Service {
             });
         }
 
-        while let Some(active) = self.turns.take_working_turn(tid) {
+        while !self.choosing_access(tid)
+            && let Some(active) = self.turns.take_working_turn(tid)
+        {
             let sender = self.unprompted_sender(&active);
             broadcasts.extend(self.tell_side(sender, log));
             let state = if active.stop_asked.is_some() {
@@ -2876,6 +2899,7 @@ impl Service {
                 ended
             }
             TurnDispatch::WaitingForInit
+            | TurnDispatch::ChoosingAccess
             | TurnDispatch::WaitingToStartAgain { .. }
             | TurnDispatch::WaitingForPromptAccess { .. }
             | TurnDispatch::ReadyForFolderCheck
@@ -3074,6 +3098,13 @@ impl Service {
     }
 
     pub(super) fn dispatch_turn(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
+        if self
+            .turns
+            .working_turn(thread_id)
+            .is_some_and(|a| matches!(a.dispatch, TurnDispatch::ChoosingAccess))
+        {
+            return Vec::new();
+        }
         if self.turns.session_reset_pending(thread_id) {
             let blocked = self.turns.has_work_beside_a_turn(thread_id)
                 || self.turns.has_waiting_request(thread_id)
@@ -3121,6 +3152,7 @@ impl Service {
                     harness.set_session_model(thread_id, Some(turn), &session_id, &model);
                 }
                 if let Some(active) = self.turns.working_turn_mut(thread_id) {
+                    active.auto_verified = false;
                     active.dispatch = TurnDispatch::WaitingForModel;
                     active.model_before_switch = current_model;
                 }
@@ -3257,6 +3289,13 @@ impl Service {
     /// thread's mode, when the harness has modes and it is in another, and
     /// then the prompt is sent.
     pub(super) fn continue_turn(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
+        if self
+            .turns
+            .working_turn(thread_id)
+            .is_some_and(|a| matches!(a.dispatch, TurnDispatch::ChoosingAccess))
+        {
+            return Vec::new();
+        }
         if self.limited_slot(thread_id).is_some() {
             if let Some(active) = self.turns.working_turn_mut(thread_id)
                 && matches!(
@@ -3306,6 +3345,7 @@ impl Service {
                     harness.set_session_effort(thread_id, turn, &session_id, effort);
                 }
                 if let Some(active) = self.turns.working_turn_mut(thread_id) {
+                    active.auto_verified = false;
                     active.dispatch = TurnDispatch::WaitingForEffort;
                 }
                 return Vec::new();
@@ -3318,18 +3358,40 @@ impl Service {
         {
             harness.set_session_switches(thread_id, turn, &session_id, &wanted);
             if let Some(active) = self.turns.working_turn_mut(thread_id) {
+                active.auto_verified = false;
                 active.dispatch = TurnDispatch::WaitingForSwitches;
             }
             return Vec::new();
         }
-        let needs_mode = self.thread_harness(thread_id).is_some_and(|h| {
-            h.capabilities().supports_modes && h.session_current_mode(&session_id) != Some(mode.as_str())
-        });
+        let mut verify_auto = false;
+        if mode == "auto" {
+            let Some(active) = self.turns.working_turn(thread_id) else {
+                return Vec::new();
+            };
+            let key = HarnessKey::Thread(thread_id.to_owned());
+            if let Some(instance) = self.slot_instance_id(&key)
+                && let Some(reason) = self.auto_unavailable(&instance, &active.cwd, active.desired_model.as_deref())
+            {
+                return self.choose_access(thread_id, turn, reason, log);
+            }
+            if self
+                .thread_harness(thread_id)
+                .is_none_or(|h| !h.capabilities().supports_modes)
+            {
+                return self.choose_access(thread_id, turn, crowbar_protocol::lever::HARNESS_WITHOUT_AUTO, log);
+            }
+            verify_auto = !active.auto_verified;
+        }
+        let needs_mode = verify_auto
+            || self.thread_harness(thread_id).is_some_and(|h| {
+                h.capabilities().supports_modes && h.session_current_mode(&session_id) != Some(mode.as_str())
+            });
         if needs_mode {
             if let Some(harness) = self.thread_harness_mut(thread_id) {
                 harness.set_session_mode(thread_id, Some(turn), &session_id, &mode);
             }
             if let Some(active) = self.turns.working_turn_mut(thread_id) {
+                active.auto_verified = false;
                 active.dispatch = TurnDispatch::WaitingForMode;
             }
             return Vec::new();
@@ -4089,6 +4151,7 @@ impl Service {
             && !matches!(
                 active.dispatch,
                 TurnDispatch::WaitingForMode
+                    | TurnDispatch::ChoosingAccess
                     | TurnDispatch::WaitingForEffort
                     | TurnDispatch::WaitingForSwitches
                     | TurnDispatch::WaitingForModel
@@ -4103,6 +4166,8 @@ impl Service {
         {
             return false;
         }
+        let awaiting_access =
+            !in_flight && (matches!(active.dispatch, TurnDispatch::ChoosingAccess) || active.mode == "auto");
         let scoped = |turn| {
             !matches!(
                 self.recorded().goal_turn(thread, turn),
@@ -4110,9 +4175,10 @@ impl Service {
             )
         };
         match source {
-            OwnTurnSource::Scheduled => in_flight || scoped(active.turn),
-            OwnTurnSource::Report { turn, reference } => {
-                !reference.is_empty() && *turn < active.turn && (in_flight || scoped(*turn) || scoped(active.turn))
+            OwnTurnSource::Scheduled => true,
+            OwnTurnSource::Report { turn, reference } => !reference.is_empty() && *turn != active.turn,
+            OwnTurnSource::Callback if awaiting_access => {
+                self.turns.had_subagent(thread) || self.harness_ends_its_own_turns(thread)
             }
             OwnTurnSource::Callback => {
                 !in_flight
@@ -4136,6 +4202,9 @@ impl Service {
         log: &mut Log,
     ) -> Option<u64> {
         let separate_prompt = opens && self.report_precedes_prompt(thread_id, &source);
+        if !separate_prompt && self.choosing_access(thread_id) {
+            return None;
+        }
         // If harness starts speaking before a subagent-held prompt dispatches (without prior speech), fail unsent turn so it becomes its own turn.
         if opens
             && !separate_prompt
@@ -4210,7 +4279,7 @@ impl Service {
                 return self.turn_for_update(thread_id);
             }
         };
-        let separate = ends_its_own_turns || !matches!(source, OwnTurnSource::Callback);
+        let separate = separate_prompt || ends_its_own_turns || !matches!(source, OwnTurnSource::Callback);
         let (origin, report) = match source {
             OwnTurnSource::Scheduled => (None, None),
             OwnTurnSource::Report { turn, reference }
@@ -4277,6 +4346,7 @@ impl Service {
             if !matches!(
                 prompt.dispatch,
                 TurnDispatch::PromptInFlight { .. }
+                    | TurnDispatch::ChoosingAccess
                     | TurnDispatch::WaitingForMode
                     | TurnDispatch::WaitingForEffort
                     | TurnDispatch::WaitingForSwitches
@@ -4333,6 +4403,7 @@ impl Service {
         for id in ids {
             if let Some((tid, target)) = self.turns.waiting_request(&id).map(|w| (w.thread_id.clone(), w.target)) {
                 match target {
+                    RequestTarget::Access => {}
                     RequestTarget::Harness(handle) => {
                         if let Some(harness) = self.thread_harness_mut(&tid) {
                             harness.answer_permission(handle, None);

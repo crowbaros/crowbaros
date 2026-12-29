@@ -1093,6 +1093,7 @@ impl Service {
                     harness.set_session_model(thread_id, Some(turn), session_id, &model);
                 }
                 if let Some(active) = self.turns.working_turn_mut(thread_id) {
+                    active.auto_verified = false;
                     active.dispatch = TurnDispatch::WaitingForModel;
                     active.model_before_switch.clone_from(&current_model);
                 }
@@ -1495,6 +1496,17 @@ impl Service {
             });
             // Ignore mode reports while a Lever-requested mode change is still settling.
             let settling_mode = self.catalog.has_mode_in_flight(thread_id);
+            if mode != "auto"
+                && self.turns.working_turn(thread_id).is_none()
+                && self
+                    .recorded()
+                    .meta(thread_id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|meta| meta.mode == "auto")
+            {
+                return effects;
+            }
             if prompt_sent && !settling_mode && !self.side_exceeds_parent(thread_id, &mode) {
                 effects
                     .broadcasts
@@ -1547,11 +1559,10 @@ impl Service {
 
     fn on_mode_set(&mut self, thread_id: &str, turn: Option<u64>, log: &mut Log) -> Effects {
         if let Some(turn) = turn
-            && self
-                .turns
-                .working_prompt(thread_id, turn)
-                .is_some_and(|a| matches!(a.dispatch, TurnDispatch::WaitingForMode))
+            && let Some(active) = self.turns.working_prompt_mut(thread_id, turn)
+            && matches!(active.dispatch, TurnDispatch::WaitingForMode)
         {
+            active.auto_verified = active.mode == "auto";
             return Effects {
                 broadcasts: self.continue_after_setting(thread_id, log),
                 replies: Vec::new(),
@@ -1568,7 +1579,17 @@ impl Service {
         self.catalog.mode_settled(thread_id);
         match turn {
             Some(turn) => Effects {
-                broadcasts: self.fail_turn(thread_id, turn, message.to_owned(), log),
+                broadcasts: if self.turns.working_prompt(thread_id, turn).is_some_and(|active| {
+                    active.mode == "auto"
+                        && matches!(
+                            active.dispatch,
+                            TurnDispatch::WaitingForMode | TurnDispatch::ChoosingAccess
+                        )
+                }) {
+                    self.choose_access(thread_id, turn, message, log)
+                } else {
+                    self.fail_turn(thread_id, turn, message.to_owned(), log)
+                },
                 replies: Vec::new(),
             },
             None => self.finish_set_mode(thread_id, Some(message), log),

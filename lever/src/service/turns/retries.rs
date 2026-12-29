@@ -237,6 +237,7 @@ impl Service {
         let due = Instant::now() + wait_before(self.turns.start_again_after.unwrap_or(START_AGAIN_AFTER), start);
         if let Some(active) = self.turns.working_turn_mut(thread) {
             active.dispatch = TurnDispatch::WaitingToStartAgain { due };
+            active.auto_verified = false;
             active.model_before_switch = None;
             active.heard_before_prompt = false;
             active.instructions = SessionStart::default();

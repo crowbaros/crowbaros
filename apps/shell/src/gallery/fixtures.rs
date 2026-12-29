@@ -40,6 +40,7 @@ pub(super) fn connected(resumed: Option<ResumedThread>) -> AgentEvent {
 
 pub(super) fn model(id: &str, name: &str, provider: &str, provider_name: &str) -> ModelInfo {
     ModelInfo {
+        auto_unavailable: false,
         id: id.into(),
         name: name.into(),
         provider: Some(provider.into()),

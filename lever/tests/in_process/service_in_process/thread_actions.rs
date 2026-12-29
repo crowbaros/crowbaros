@@ -94,6 +94,13 @@ impl Pair {
             assert_eq!(reply["reply"], "sent", "{reply}");
             let thread = reply["thread"].as_str().unwrap().to_owned();
             drive_init_and_session(service, &harness, log, &thread, session, mode);
+            if mode == "auto" {
+                harness.push_event(HarnessEvent::ModeSet {
+                    thread_id: thread.clone(),
+                    turn: Some(1),
+                });
+                service.on_harness_readable(log);
+            }
             wait_for_project_prompt(service, &harness, log, &thread, 1);
             thread
         };
@@ -360,6 +367,7 @@ fn a_send_request_names_the_switches_it_would_run_with() {
         description: String::new(),
     };
     catalog.models.push(ModelOption {
+        auto_unavailable: false,
         id: "beta".into(),
         name: "Beta".into(),
         provider: None,

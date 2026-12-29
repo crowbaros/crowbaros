@@ -327,36 +327,25 @@ fn check_project_effort(
     lever: &mut Connection,
     offer: &Offer,
     project: &ProjectStart,
-    requested: Option<&str>,
-    snapshot: &InstancesSnapshot,
+    model: Option<&str>,
+    default_instance: Option<&str>,
 ) -> Result<bool> {
     let Some(effort) = &project.effort else { return Ok(true) };
     let Some(instance) = offer
         .instance
         .as_deref()
-        .filter(|id| project.applies_to(id, snapshot.default_instance()))
+        .filter(|id| project.applies_to(id, default_instance))
     else {
         return Ok(true);
     };
-    if requested.is_some() && project.model.is_some() && requested != project.model.as_deref() {
+    if project.model.is_some() && model != project.model.as_deref() {
         return Ok(true);
     }
-    let model = if let Some(id) = requested.or(project.model.as_deref()) {
-        Some(id.to_string())
-    } else {
-        let defaults = StartDefaults {
-            project,
-            default_instance: snapshot.default_instance(),
-            settings: &snapshot.new_thread,
-            last: &snapshot.last_pick,
-        };
-        defaults.model_in(instance, Some(offer)).map(|(id, _)| id.to_string())
-    };
     if let Some(model) = model {
         let reply = lever.request(&ClientRequest::Efforts {
             cwd: Some(crate::connection::current_cwd()?),
             instance: Some(instance.to_string()),
-            model: model.clone(),
+            model: model.to_string(),
         })?;
         if refused(&reply).is_some() {
             return Ok(false);
@@ -381,7 +370,7 @@ fn check_project_effort(
 
 enum HiddenChoice {
     Empty,
-    Selected,
+    Selected(Offer),
     Refused,
 }
 
@@ -411,7 +400,7 @@ fn hidden_choice(
         return Ok(HiddenChoice::Refused);
     };
     if checked.models.iter().any(|m| m.id == model) {
-        return Ok(HiddenChoice::Selected);
+        return Ok(HiddenChoice::Selected(checked));
     }
     eprintln!(
         "crowbar-agent: Model {} is unavailable in this folder. Choose another Model or check Lever Settings.",
@@ -420,25 +409,139 @@ fn hidden_choice(
     Ok(HiddenChoice::Refused)
 }
 
-fn check_start_choices(lever: &mut Connection, offer: &Offer, selection: &Selection<'_>) -> Result<Option<Ended>> {
+fn auto_problem(offer: &Offer, model: Option<&str>) -> Option<&'static str> {
+    if !offer.modes.is_empty() && !offer.modes.iter().any(|mode| mode.id == "auto") {
+        return Some(crowbar_protocol::lever::HARNESS_WITHOUT_AUTO);
+    }
+    let model = model.or(offer.default_model.as_deref())?;
+    offer
+        .models
+        .iter()
+        .any(|m| m.id == model && m.auto_unavailable)
+        .then_some(crowbar_protocol::lever::MODEL_WITHOUT_AUTO)
+}
+
+fn choose_start_access(
+    lever: &mut Connection,
+    offer: &Offer,
+    selected: &mut Option<&str>,
+    model: Option<&str>,
+    interactive: bool,
+    reason: &str,
+) -> Result<Option<Ended>> {
+    let options: Vec<_> = crowbar_protocol::lever::CANONICAL_MODES
+        .into_iter()
+        .filter(|(id, _)| *id != "auto" && offer.modes.iter().any(|m| m.id == *id))
+        .collect();
+    eprintln!("{reason}");
+    for (id, label) in &options {
+        eprintln!("  {id}  {label}");
+    }
+    if options.is_empty() {
+        eprintln!("This harness offers no other modes. Choose another harness or Model.");
+        return Ok(Some(Ended::Failed));
+    }
+    if !interactive {
+        eprintln!("Choose an available mode with --mode.");
+        return Ok(Some(Ended::Failed));
+    }
+    eprintln!("For new threads on this harness too, type remember- before the mode.");
+    loop {
+        eprint!("Mode: ");
+        let _ = stderr().flush();
+        let line = match lever.next(Typing::Wanted)? {
+            Happening::Line(line) => line,
+            Happening::EndOfInput | Happening::Interrupt => return Ok(Some(Ended::Stopped)),
+            Happening::Server(_) => continue,
+        };
+        let typed = line.trim();
+        let save = typed.strip_prefix("remember-");
+        let Some(&(mode, _)) = options.iter().find(|(id, _)| *id == save.unwrap_or(typed)) else {
+            continue;
+        };
+        if save.is_some() {
+            let Some(instance) = offer.instance.as_ref() else {
+                return Ok(Some(Ended::Failed));
+            };
+            let reply = lever.request(&ClientRequest::RememberMode {
+                instance: instance.clone(),
+                cwd: Some(crate::connection::current_cwd()?),
+                model: model.map(str::to_owned),
+                mode: mode.to_owned(),
+            })?;
+            if refused(&reply).is_some() || !matches!(reply, Reply::Ok) {
+                return Ok(Some(Ended::Failed));
+            }
+        }
+        *selected = Some(mode);
+        return Ok(None);
+    }
+}
+
+fn check_start_choices(
+    lever: &mut Connection,
+    offer: &Offer,
+    selection: &mut Selection<'_>,
+    interactive: bool,
+) -> Result<Option<Ended>> {
+    let empty = ProjectStart::default();
+    let project = selection.project.as_deref().unwrap_or(&empty);
     let has_modes = offer.modes.iter().any(|m| AccessMode::parse(&m.id).is_some());
-    let project = selection.project.as_deref();
-    if !has_modes && project.is_none_or(|start| start.effort.is_none()) {
+    let missing = |id: &str| !offer.models.iter().any(|m| m.id == id);
+    let check_auto = selection.mode.is_none_or(|m| m == "auto")
+        && (offer.models.iter().any(|m| m.auto_unavailable)
+            || (!offer.modes.is_empty() && !offer.modes.iter().any(|m| m.id == "auto"))
+            || selection.model.is_some_and(missing)
+            || project.model.as_deref().is_some_and(missing)
+            || offer.default_model.as_deref().is_some_and(missing));
+    if !has_modes && !check_auto && project.effort.is_none() {
         return Ok(None);
     }
     let Reply::Instances(snapshot) = lever.request(&ClientRequest::Instances)? else {
         return Ok(Some(Ended::Failed));
     };
-    if let Some(project) = project
-        && !check_project_effort(lever, offer, project, selection.model, &snapshot)?
-    {
+    let defaults = StartDefaults {
+        project,
+        default_instance: snapshot.default_instance(),
+        settings: &snapshot.new_thread,
+        last: &snapshot.last_pick,
+    };
+    let model = selection.model.or_else(|| {
+        let id = offer.instance.as_deref()?;
+        defaults.model_in(id, Some(offer)).map(|(model, _)| model)
+    });
+    let mode = selection.mode.or_else(|| {
+        let instance = snapshot
+            .instances
+            .iter()
+            .find(|i| Some(&i.config.id) == offer.instance.as_ref())?;
+        defaults.mode(instance, None).map(|(mode, _)| mode)
+    });
+    if mode == Some("auto") {
+        let complete;
+        let checked = if model.is_some_and(missing) {
+            let Some(all) = complete_offer(lever, offer, project)? else {
+                return Ok(Some(Ended::Failed));
+            };
+            complete = all;
+            &complete
+        } else {
+            offer
+        };
+        if let Some(reason) = auto_problem(checked, model)
+            && let Some(ended) = choose_start_access(lever, checked, &mut selection.mode, model, interactive, reason)?
+        {
+            return Ok(Some(ended));
+        }
+    }
+    if !check_project_effort(lever, offer, project, model, defaults.default_instance)? {
         return Ok(Some(Ended::Failed));
     }
     if has_modes {
         let project_mode = offer
             .instance
             .as_deref()
-            .and_then(|id| project?.mode_for(id, snapshot.default_instance()));
+            .and_then(|id| project.mode_for(id, defaults.default_instance));
         if selection.mode.is_none() && project_mode.is_some_and(|mode| !check_project_mode(offer, &snapshot, mode)) {
             return Ok(Some(Ended::Failed));
         }
@@ -477,16 +580,16 @@ pub(crate) fn ensure_model_choice(
     };
     selection.project = Some(Box::new(project_start));
     if !offer.supported || !offer.models.is_empty() {
-        return check_start_choices(lever, &offer, selection);
+        return check_start_choices(lever, &offer, selection, interactive);
     }
     let target = empty_catalog_target(lever, offer.instance.as_deref().or(instance))?;
     match hidden_choice(lever, &offer, target.as_ref(), selection)? {
-        HiddenChoice::Selected => return check_start_choices(lever, &offer, selection),
+        HiddenChoice::Selected(checked) => return check_start_choices(lever, &checked, selection, interactive),
         HiddenChoice::Refused => return Ok(Some(Ended::Failed)),
         HiddenChoice::Empty => {}
     }
     if single && target.as_ref().is_some_and(|i| !i.kind.configured_access()) {
-        return check_start_choices(lever, &offer, selection);
+        return check_start_choices(lever, &offer, selection, interactive);
     }
     let hint = crowbar_protocol::lever::model_setup_hint(target.as_ref());
     let Some(target) = target.filter(|i| interactive && i.can_enable_free_models()) else {
@@ -571,11 +674,11 @@ pub(crate) fn ensure_model_choice(
             return Ok(Some(Ended::Failed));
         }
         if !offer.models.is_empty() {
-            return check_start_choices(lever, &offer, selection);
+            return check_start_choices(lever, &offer, selection, interactive);
         }
         let target = empty_catalog_target(lever, offer.instance.as_deref())?;
         match hidden_choice(lever, &offer, target.as_ref(), selection)? {
-            HiddenChoice::Selected => return check_start_choices(lever, &offer, selection),
+            HiddenChoice::Selected(checked) => return check_start_choices(lever, &checked, selection, interactive),
             HiddenChoice::Refused => return Ok(Some(Ended::Failed)),
             HiddenChoice::Empty => {}
         }
@@ -616,6 +719,21 @@ mod tests {
             models: InstanceModelsConfig::default(),
             watch_paths: vec![],
         }
+    }
+
+    #[test]
+    fn terminal_checks_auto_on_the_selected_model_before_taking_a_message() {
+        let offer: Offer = serde_json::from_value(serde_json::json!({
+            "models":[{"id":"one"},{"id":"two","auto_unavailable":true}],
+            "modes":[{"id":"auto","name":"Auto"},{"id":"plan","name":"Plan"}],
+            "default":"one","supported":true
+        }))
+        .unwrap();
+        assert_eq!(auto_problem(&offer, Some("one")), None);
+        assert_eq!(
+            auto_problem(&offer, Some("two")),
+            Some(crowbar_protocol::lever::MODEL_WITHOUT_AUTO)
+        );
     }
 
     #[test]

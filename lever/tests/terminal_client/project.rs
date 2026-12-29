@@ -267,6 +267,92 @@ fn project_connection(lab: &Lab, args: &[&str]) -> (Running, UnixStream) {
     (client, connection)
 }
 
+#[test]
+fn the_terminal_checks_inherited_auto_before_taking_a_message() {
+    for (project, remembered) in [
+        (json!({"mode":"auto","model":"reader"}), "plan"),
+        (json!({"instance":"other","mode":"plan","model":"writer"}), "auto"),
+    ] {
+        let lab = Lab::empty();
+        let (mut client, mut connection) = project_connection(&lab, &[]);
+        assert_eq!(read_framed(&mut connection)["op"], "models");
+        writeln!(client.child.stdin.as_mut().unwrap(), "Check the references").unwrap();
+        write_framed(
+            &mut connection,
+            &json!({"reply":"models","instance":"fixture","supported":true,"project_start":project,
+                "default":"writer","models":[{"id":"writer"},{"id":"reader","auto_unavailable":true}],
+                "modes":[{"id":"auto","name":"Auto"},{"id":"plan","name":"Plan"}]}),
+        );
+        assert_eq!(read_framed(&mut connection)["op"], "instances");
+        write_framed(
+            &mut connection,
+            &json!({"reply":"instances","instances":[
+                {"kind":"claude-code","id":"fixture","name":"Fixture","program":"harness","enabled":true,"state":"signed-in"}
+            ],"new_thread":{"remembered_modes":{"fixture":remembered}},"last_pick":{"instance":"fixture","model":"reader"}}),
+        );
+        client.wait_for_err("Choose an available mode with --mode.");
+        assert_eq!(client.ended(), 1);
+        let err = client.err.lock().unwrap();
+        assert!(err.contains(crowbar_protocol::lever::MODEL_WITHOUT_AUTO), "{err}");
+        assert!(err.contains("plan  Plan"), "{err}");
+    }
+}
+
+#[test]
+fn the_terminal_checks_auto_only_on_the_effective_model_when_models_are_hidden() {
+    for (args, project, default, blocked) in [
+        (&["--model", "reader"][..], json!({}), "writer", true),
+        (&[][..], json!({"model":"reader"}), "writer", true),
+        (&[][..], json!({}), "reader", true),
+        (&[][..], json!({}), "writer", false),
+    ] {
+        let lab = Lab::empty();
+        let (mut client, mut connection) = project_connection(&lab, args);
+        assert_eq!(read_framed(&mut connection)["op"], "models");
+        writeln!(client.child.stdin.take().unwrap(), "Check the references").unwrap();
+        let mut offer = json!({"reply":"models","instance":"fixture","supported":true,"project_start":project,
+            "default":default,"models":[{"id":"writer"}],
+            "modes":[{"id":"auto","name":"Auto"},{"id":"plan","name":"Plan"}]});
+        if !blocked || default == "reader" {
+            offer["models"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":"other","auto_unavailable":true}));
+        }
+        write_framed(&mut connection, &offer);
+        let request = read_framed(&mut connection);
+        assert_eq!(request["op"], "instances", "{request}");
+        write_framed(
+            &mut connection,
+            &json!({"reply":"instances","instances":[
+                {"kind":"claude-code","id":"fixture","name":"Fixture","program":"harness","enabled":true,
+                 "state":"signed-in","models":{"hidden":["reader"]}}
+            ],"new_thread":{"remembered_modes":{"fixture":"auto"}},"last_pick":{"instance":"fixture","model":"reader"}}),
+        );
+        let request = read_framed(&mut connection);
+        if blocked {
+            assert_eq!(request["op"], "models", "{request}");
+            assert_eq!(request["include_hidden"], true, "{request}");
+            offer["models"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":"reader","auto_unavailable":true}));
+            write_framed(&mut connection, &offer);
+            client.wait_for_err("Choose an available mode with --mode.");
+            assert_eq!(client.ended(), 1);
+            let err = client.err.lock().unwrap();
+            assert!(err.contains(crowbar_protocol::lever::MODEL_WITHOUT_AUTO), "{err}");
+        } else {
+            assert_eq!(request["op"], "send", "{request}");
+            assert_eq!(request["text"], "Check the references");
+            assert!(request.get("model").is_none(), "{request}");
+            write_framed(&mut connection, &json!({"reply":"sent","thread":"t-1","turn":1}));
+            write_framed(&mut connection, &json!({"event":"done","thread":"t-1","turn":1}));
+            assert_eq!(client.ended(), 0);
+        }
+    }
+}
+
 fn project_list(connection: &mut UnixStream, threads: Value) {
     for (op, reply) in [
         (

@@ -1983,6 +1983,13 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
             if matches!(turn_case, 4..=7) {
                 assert_eq!(read_framed(&mut stream)["op"], "models");
                 write_framed(&mut stream, &reply_models);
+                assert_eq!(read_framed(&mut stream)["op"], "instances");
+                write_framed(
+                    &mut stream,
+                    &json!({"reply":"instances","instances":[
+                        {"kind":"opencode","id":"opencode","name":"OpenCode","program":"opencode","enabled":true,"state":"ready"}
+                    ]}),
+                );
             }
             let req = read_framed(&mut stream);
             let op = req["op"].as_str().expect("op").to_string();

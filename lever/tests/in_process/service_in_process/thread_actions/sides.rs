@@ -2034,3 +2034,22 @@ fn a_wider_mode_chosen_for_a_move_gives_side_nothing_until_the_parent_has_moved(
         assert_eq!(watched.beside.mode(), side, "{change:?}");
     }
 }
+
+#[test]
+fn auto_parent_that_tightens_stops_its_side() {
+    let mut beside = Beside::new("auto");
+    beside.pair.harness.take_calls();
+    beside.run_parent(2);
+    beside.change_parent("plan");
+    let calls = beside.pair.harness.take_calls();
+    let cancelled = calls
+        .iter()
+        .any(|c| matches!(c, RecordedCall::CancelSession { session_id } if session_id == "aside"));
+    let parent = beside.parent.clone();
+    let shown = beside.person(json!({"op":"resume","thread":parent}))["mode"].clone();
+    assert!(
+        cancelled && shown == "plan",
+        "side cancelled={cancelled} parent shown as {shown} side mode={}",
+        beside.mode()
+    );
+}

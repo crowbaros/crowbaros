@@ -410,6 +410,7 @@ impl LeverSettingsState {
             rule.allowed.remove(id);
         }
         self.offers.remove(id);
+        snapshot.new_thread.remembered_modes.remove(id);
         if snapshot.new_thread.instance.as_deref() == Some(id) {
             snapshot.new_thread.instance = None;
             snapshot.new_thread.model = None;
@@ -720,6 +721,11 @@ impl LeverSettingsState {
         let mut next = self.instances.new_thread.clone();
         next.mode = mode;
         self.save_new_thread(next, backend)
+    }
+
+    pub(crate) fn clear_remembered_mode(&mut self, id: &str, backend: &dyn LeverBackend) -> bool {
+        let mut next = self.instances.new_thread.clone();
+        next.remembered_modes.remove(id).is_some() && self.save_new_thread(next, backend)
     }
 
     fn save_new_thread(&mut self, next: NewThreadStart, backend: &dyn LeverBackend) -> bool {

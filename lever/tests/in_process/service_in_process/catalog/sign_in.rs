@@ -152,6 +152,7 @@ impl Rig {
                     switches: Default::default(),
                     supported: true,
                     models: vec![ModelOption {
+                        auto_unavailable: false,
                         id: model.into(),
                         name: "Gemini 4 Neon".into(),
                         provider: None,

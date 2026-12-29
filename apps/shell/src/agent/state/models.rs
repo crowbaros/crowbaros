@@ -55,13 +55,13 @@ impl AgentState {
     }
 
     pub(crate) fn picker_modes(&self) -> Vec<&str> {
-        if self.modes.is_empty() && !self.configured_access(self.active_instance()) {
+        if self.modes.is_empty() && !self.configured_access(self.active_instance()) && self.access_problem().is_none() {
             STARTING_MODES.into_iter().filter(|id| self.permits_mode(id)).collect()
         } else {
             self.modes
                 .iter()
                 .map(|m| m.id.as_str())
-                .filter(|id| self.permits_mode(id))
+                .filter(|id| self.permits_mode(id) && (*id != "auto" || self.auto_unavailable().is_none()))
                 .collect()
         }
     }
@@ -276,7 +276,63 @@ impl AgentState {
         name
     }
 
+    pub(crate) fn auto_unavailable(&self) -> Option<&'static str> {
+        if !self.offer_known || self.offer_instance.as_deref() != self.active_instance() {
+            return None;
+        }
+        if !self.modes.is_empty() && !self.modes.iter().any(|mode| mode.id == "auto") {
+            return Some(crowbar_protocol::lever::HARNESS_WITHOUT_AUTO);
+        }
+        let selected = self.shown_model()?;
+        self.active_models()?
+            .iter()
+            .any(|model| model.id == selected && model.auto_unavailable)
+            .then_some(crowbar_protocol::lever::MODEL_WITHOUT_AUTO)
+    }
+
+    fn remembered_mode(&self) -> Option<&str> {
+        if self.thread.is_some() || self.pending_mode().is_some() || self.project_mode().is_some() {
+            return None;
+        }
+        self.new_thread
+            .settings
+            .remembered_modes
+            .get(self.active_instance()?)
+            .map(String::as_str)
+    }
+
+    pub(crate) fn access_problem(&self) -> Option<&'static str> {
+        if self.selected_mode().as_deref() == Some("auto") {
+            return self.auto_unavailable();
+        }
+        let mode = self.remembered_mode()?;
+        (!self.permits_mode(mode)
+            || self.offer_known
+                && self.offer_instance.as_deref() == self.active_instance()
+                && !self.modes.is_empty()
+                && !self.modes.iter().any(|offered| offered.id == mode))
+        .then_some("Choose access. This harness no longer offers the remembered mode.")
+    }
+
+    pub(crate) fn remember_instance(&self) -> Option<&str> {
+        if self.mode_locked() || self.selected_mode().as_deref() != Some("auto") || self.auto_unavailable().is_none() {
+            return None;
+        }
+        self.active_instance()
+    }
+
+    pub(crate) fn remembered_choice(&self, mode: &str) -> Option<&str> {
+        self.remember_instance().filter(|_| self.picker_modes().contains(&mode))
+    }
+
     pub(crate) fn shown_mode(&self) -> Option<String> {
+        if self.access_problem().is_some() {
+            return Some(crowbar_protocol::lever::CHOOSE_ACCESS.to_owned());
+        }
+        self.selected_mode()
+    }
+
+    fn selected_mode(&self) -> Option<String> {
         if self.thread.is_some() {
             self.mode.clone()
         } else if self.configured_access(self.active_instance()) {
@@ -293,6 +349,9 @@ impl AgentState {
                             .find(|i| Some(i.config.id.as_str()) == self.active_instance())
                     {
                         return start.mode(instance, None).map(|(id, _)| id.to_owned());
+                    }
+                    if let Some(mode) = self.remembered_mode() {
+                        return Some(mode.to_owned());
                     }
                     self.default_mode
                         .as_deref()
@@ -517,7 +576,7 @@ impl AgentState {
                 && self
                     .pending_mode
                     .as_deref()
-                    .is_some_and(|m| !self.modes.iter().any(|o| o.id == m))
+                    .is_some_and(|m| m != "auto" && !self.modes.iter().any(|o| o.id == m))
             {
                 self.pending_mode = None;
             }
@@ -739,7 +798,11 @@ impl AgentState {
 
     /// The person picked a mode for the thread.
     pub(crate) fn pick_mode(&mut self, mode: &str) -> ModePick {
-        if self.mode_locked() || !self.permits_mode(mode) {
+        if self.mode_locked()
+            || !self.permits_mode(mode)
+            || mode == "auto" && self.auto_unavailable().is_some()
+            || self.access_problem().is_some() && !self.picker_modes().contains(&mode)
+        {
             return ModePick::Refused;
         }
         match &self.thread {

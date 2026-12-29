@@ -1,6 +1,7 @@
 //! Fast in-process `Service` integration tests exercising Lever's core logic
 //! directly against `FakeHarness` and real SQLite (`Store`) in milliseconds.
 
+mod access_choice;
 mod bridge_reviews;
 mod catalog;
 mod changes;
@@ -96,6 +97,17 @@ fn build_with_stop_timeout(
     config: HarnessConfig,
     stop_timeout: Duration,
 ) -> (Service, FakeHarnessHandle, Log, PathBuf) {
+    build_with_timeouts(dir, caps, discoverer, config, stop_timeout, DEFAULT_WAKE_QUIET)
+}
+
+fn build_with_timeouts(
+    dir: &TempDir,
+    caps: HarnessCapabilities,
+    discoverer: Option<Box<dyn SessionDiscoverer>>,
+    config: HarnessConfig,
+    stop_timeout: Duration,
+    wake_quiet: Duration,
+) -> (Service, FakeHarnessHandle, Log, PathBuf) {
     let db_path = dir.0.join("lever.db");
     let log_path = dir.0.join("lever.log");
     let tool_sock = dir.0.join("tool.sock");
@@ -111,7 +123,7 @@ fn build_with_stop_timeout(
         tool_sock,
         DEFAULT_IDLE_TIMEOUT,
         stop_timeout,
-        DEFAULT_WAKE_QUIET,
+        wake_quiet,
         DEFAULT_DISCOVERY_DEBOUNCE,
     );
     (svc, handle, log, db_path)
@@ -701,11 +713,13 @@ fn in_process_models_efforts_modes_and_commands_catalog_flow() {
         supported: true,
         models: vec![
             ModelOption {
+                auto_unavailable: false,
                 id: "acme/fast".into(),
                 name: "Fast".into(),
                 provider: Some(("acme".into(), "Acme".into())),
             },
             ModelOption {
+                auto_unavailable: false,
                 id: "acme/deep".into(),
                 name: "Deep".into(),
                 provider: Some(("acme".into(), "Acme".into())),
@@ -1438,11 +1452,13 @@ fn in_process_mode_and_model_set_failures_preserve_prior_session_state() {
             supported: true,
             models: vec![
                 ModelOption {
+                    auto_unavailable: false,
                     id: "acme/a".into(),
                     name: "A".into(),
                     provider: None,
                 },
                 ModelOption {
+                    auto_unavailable: false,
                     id: "acme/b".into(),
                     name: "B".into(),
                     provider: None,
@@ -1624,6 +1640,7 @@ fn in_process_first_send_fails_cleanly_when_harness_cannot_honor_thread_mode() {
             switches: Default::default(),
             supported: true,
             models: vec![ModelOption {
+                auto_unavailable: false,
                 id: "acme/a".into(),
                 name: "A".into(),
                 provider: None,
@@ -14081,6 +14098,7 @@ fn one_model_catalog(id: &str) -> ModelCatalog {
         switches: Default::default(),
         supported: true,
         models: vec![ModelOption {
+            auto_unavailable: false,
             id: id.into(),
             name: id.into(),
             provider: None,

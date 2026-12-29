@@ -122,10 +122,36 @@ pub(in super::super) fn task_reply(mut outcome: RequestOutcome) -> RequestOutcom
 }
 
 impl Service {
-    pub(in super::super) fn receipt_reply(&self, mut outcome: RequestOutcome) -> RequestOutcome {
+    pub(in super::super) fn receipt_reply(&mut self, peer: u64, mut outcome: RequestOutcome) -> RequestOutcome {
+        let mut prompts = Vec::new();
         if let Some(WireReply::Delegated(receipt)) = outcome.reply.as_ref().and_then(ReplyFrame::as_reply) {
             let mut receipt = receipt.clone();
+            let mut members = None;
             for member in &mut receipt.tasks {
+                if let DelegateOutcome::Started { child, mode, .. } = &member.outcome
+                    && mode == "auto"
+                {
+                    let group = members.get_or_insert_with(|| {
+                        self.recorded()
+                            .group_tasks(&receipt.thread, &receipt.group)
+                            .unwrap_or_default()
+                    });
+                    let Some(turn) = group
+                        .iter()
+                        .find(|task| task.id == member.task)
+                        .and_then(|task| task.child.as_ref())
+                        .filter(|bound| bound.thread == *child)
+                        .map(|child| child.turn)
+                    else {
+                        outcome.reply = Some(mcp_result(
+                            false,
+                            "Could not verify that the delegate accepted Auto.".into(),
+                            None,
+                        ));
+                        return outcome;
+                    };
+                    prompts.push((child.clone(), turn));
+                }
                 if let DelegateOutcome::Refused { refusal } = &mut member.outcome
                     && refusal == DelegateStatus::CatalogUnknown.label()
                 {
@@ -134,7 +160,12 @@ impl Service {
             }
             outcome.reply = Some(WireReply::Delegated(receipt).into());
         }
-        task_reply(outcome)
+        if prompts.is_empty() {
+            task_reply(outcome)
+        } else {
+            outcome.subscribe = None;
+            self.await_auto(peer, true, prompts, outcome)
+        }
     }
 
     pub(in super::super) fn targets_reply(&self, thread: &str, mut outcome: RequestOutcome) -> RequestOutcome {
@@ -536,6 +567,6 @@ impl Service {
                 },
             ),
         };
-        self.receipt_reply(outcome)
+        self.receipt_reply(peer, outcome)
     }
 }

@@ -7,6 +7,7 @@ fn multi_model_catalog(models: &[(&str, &str)], default: &str) -> ModelCatalog {
         models: models
             .iter()
             .map(|(id, name)| ModelOption {
+                auto_unavailable: false,
                 id: (*id).into(),
                 name: (*name).into(),
                 provider: None,
@@ -1775,4 +1776,153 @@ fn a_queued_target_whose_access_changed_is_dropped_with_the_reason() {
     assert!(record.contains("This target’s access changed."), "{record}");
     assert_eq!(turn_count(&parent.db, &parent.thread), 2);
     parent.svc.shutdown(&mut parent.log).unwrap();
+}
+
+#[test]
+fn unavailable_auto_never_turns_into_a_read_only_delegation() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db_path) = build_with_config(
+        &dir,
+        full_capabilities(),
+        None,
+        HarnessConfig {
+            kind: HarnessKind::ClaudeCode,
+            ..fake_config()
+        },
+    );
+    let sent = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({"op":"send","text":"Review","mode":"auto"}),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let thread = sent["thread"].as_str().unwrap().to_owned();
+    let mut catalog = multi_model_catalog(&[("main", "Main"), ("other", "Other")], "main");
+    catalog.modes.push("auto".into());
+    catalog.models[1].auto_unavailable = true;
+    handle.set_session_mode("main", "auto");
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    handle.push_event(HarnessEvent::SessionReady {
+        thread_id: thread.clone(),
+        session_id: "main".into(),
+        afresh: false,
+        catalog: Some(catalog),
+        current_model: Some("main".into()),
+    });
+    svc.on_harness_readable(&mut log);
+    let (auth, _) = mcp_credentials(&handle, &thread);
+    drive_turn_prompt(&mut svc, &handle, &mut log, &thread, 1);
+    let call = delegate_call(
+        &auth,
+        "check",
+        json!([{"instance":"fake","model":"other","effort":"high","brief":"Review the report."}]),
+    );
+    let denied = svc
+        .handle_request(2, false, true, &call, &mut log)
+        .reply
+        .unwrap_or_else(|| project_reply(&mut svc, &mut log, 2));
+    assert_eq!(denied["ok"], false, "{denied}");
+    assert!(
+        denied.to_string().contains(crowbar_protocol::lever::MODEL_WITHOUT_AUTO),
+        "{denied}"
+    );
+    let db = rusqlite::Connection::open(&db_path).unwrap();
+    assert_eq!(task_count(&db), 0);
+    assert!(
+        !handle
+            .calls()
+            .iter()
+            .any(|c| matches!(c, RecordedCall::SendPrompt { .. }))
+    );
+}
+
+#[test]
+fn a_delegate_waits_for_auto_and_returns_the_late_refusal() {
+    delegate_refusal(false);
+}
+
+#[test]
+fn a_delegate_rechecks_auto_when_the_harness_exits_after_accepting_it() {
+    delegate_refusal(true);
+}
+
+fn delegate_refusal(retry: bool) {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db_path) = build_with_config(
+        &dir,
+        full_capabilities(),
+        None,
+        HarnessConfig {
+            kind: HarnessKind::ClaudeCode,
+            ..fake_config()
+        },
+    );
+    let sent = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({"op":"send","text":"Review","mode":"auto"}),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let thread = sent["thread"].as_str().unwrap().to_owned();
+    let mut catalog = multi_model_catalog(&[("main", "Main"), ("other", "Other")], "main");
+    catalog.modes.push("auto".into());
+    catalog.efforts.insert(
+        "other".into(),
+        vec![EffortOption {
+            id: "high".into(),
+            name: "High".into(),
+        }],
+    );
+    handle.set_session_mode("main", "auto");
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    handle.push_event(HarnessEvent::SessionReady {
+        thread_id: thread.clone(),
+        session_id: "main".into(),
+        afresh: false,
+        catalog: Some(catalog),
+        current_model: Some("main".into()),
+    });
+    svc.on_harness_readable(&mut log);
+    let (auth, _) = mcp_credentials(&handle, &thread);
+    drive_turn_prompt(&mut svc, &handle, &mut log, &thread, 1);
+    let call = delegate_call(
+        &auth,
+        "check",
+        json!([{"instance":"fake","model":"other","effort":"high","brief":"Review the report."}]),
+    );
+    let outcome = svc.handle_request(2, false, true, &call, &mut log);
+    assert!(outcome.reply.is_none(), "{:?}", outcome.reply);
+    let card = outcome
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "request")
+        .unwrap();
+    let approve = json!({"op":"answer","thread":thread,"request":card.message["request"],"answer":"once"});
+    let answer = svc.handle_request(1, true, false, &approve, &mut log).reply.unwrap();
+    assert_eq!(answer["reply"], "ok", "{answer}");
+    let db = rusqlite::Connection::open(db_path).unwrap();
+    let reply = access_choice::refuse_start(&mut svc, &handle, &mut log, &db, 2, "other", retry);
+    assert_eq!(reply["ok"], false, "{reply}");
+    let replay = svc
+        .handle_request(3, false, true, &call, &mut log)
+        .reply
+        .unwrap_or_else(|| project_reply(&mut svc, &mut log, 3));
+    assert_eq!(replay, reply);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM tasks", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
 }

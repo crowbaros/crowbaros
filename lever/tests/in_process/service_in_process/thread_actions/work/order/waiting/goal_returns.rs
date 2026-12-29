@@ -264,6 +264,72 @@ fn goal_continuation_a_live_file_hold_survives_a_failed_write() {
 }
 
 #[test]
+fn a_goal_reminder_keeps_its_access_choice_and_folder_checks_after_restart() {
+    for (copy, changed) in [(false, false), (true, false), (false, true)] {
+        let keyring = MemoryKeyring::unlocked();
+        let (mut work, thread) = event_in(&keyring, false, copy);
+        work.pair
+            .db
+            .execute("UPDATE threads SET mode='auto' WHERE id=?1", [&thread])
+            .unwrap();
+        work.pair
+            .db
+            .execute("UPDATE goal_wakes SET mode='auto' WHERE wait_id IS NOT NULL", [])
+            .unwrap();
+        set_lock(&mut work, &keyring, false);
+        work.rows_until(|w| w.pair.count("goal_turns WHERE wake_wait IS NOT NULL") == 1);
+        open_on(&mut work, &thread, &thread, "auto", MODEL);
+        work.pair.selected(HarnessEvent::ModeSetFailed {
+            thread_id: thread.clone(),
+            turn: Some(3),
+            message: "Auto disabled.".into(),
+        });
+        let request = work.text(
+            "SELECT id FROM requests WHERE thread_id=?1 AND kind='choose-access' AND state='waiting'",
+            &thread,
+        );
+        let mut work = work.restart_as(|store, harness, fulcrum, dir, log| {
+            let mut service = serve_two(
+                store,
+                harness,
+                fulcrum.sock.clone(),
+                &dir.0,
+                configured(&dir.0),
+                &keyring,
+            );
+            catalog::settle_instances(&mut service, log);
+            service
+        });
+        if changed {
+            replace_project(&work);
+        }
+        let reply = person(
+            &mut work.pair,
+            &json!({"op":"answer","thread":thread,"request":request,"answer":"plan"}),
+        );
+        assert_eq!(reply["reply"], "ok", "{reply}");
+        open_on(&mut work, &thread, &thread, "plan", MODEL);
+        let prompt = work.prompt_in(&thread, 3);
+        if changed {
+            assert!(prompt.is_none());
+            assert_eq!(
+                work.pair
+                    .count("goal_turns WHERE wake_hold='goal-folder' AND NOT dispatch_attempted"),
+                1
+            );
+        } else {
+            assert!(prompt.is_some());
+            assert_eq!(
+                work.pair
+                    .count("goal_turns WHERE wake_mode='plan' AND dispatch_attempted AND wake_wait IS NOT NULL"),
+                1
+            );
+            done_once(&mut work, &thread);
+        }
+    }
+}
+
+#[test]
 fn goal_continuation_a_keyring_lock_after_claim_stops_the_prompt() {
     let keyring = MemoryKeyring::unlocked();
     let (mut work, thread) = locked_event(&keyring);

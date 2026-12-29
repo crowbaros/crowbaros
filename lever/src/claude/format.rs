@@ -103,6 +103,7 @@ pub(crate) fn parse_initialize_catalog(init: &Value) -> ModelCatalog {
     let mut efforts = HashMap::new();
 
     if let Some(items) = init.get("models").and_then(Value::as_array) {
+        let reports_auto = items.iter().any(|model| model["supportsAutoMode"].is_boolean());
         for item in items {
             let Some(id) = item
                 .get("value")
@@ -145,6 +146,7 @@ pub(crate) fn parse_initialize_catalog(init: &Value) -> ModelCatalog {
             }
             efforts.insert(id.to_string(), opts);
             models.push(ModelOption {
+                auto_unavailable: reports_auto && item["supportsAutoMode"] != true,
                 id: id.to_string(),
                 name,
                 provider: Some(("anthropic".to_string(), "Anthropic".to_string())),

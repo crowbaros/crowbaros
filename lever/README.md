@@ -333,6 +333,23 @@ Harness instances are never passed on Lever's command line.
   [terminal session checks](../docs/development/antigravity-discovery-2026-12-12.md).
   Keep the launch arguments empty or use `acp` with optional `--stdio`,
   `--disable-telemetry` and `--sandbox`. Use **Config folder** for the path.
+- **Choose access.** When the harness or Model cannot use Auto, the
+  message box keeps the draft and shows the reason. Open the mode picker
+  and choose an available mode. If the harness refuses Auto as the turn
+  starts, the thread holds the message and shows the same choice. Use
+  Alt and the number shown on the choice, or type the answer printed by
+  `crowbar-agent`. To answer from another terminal, use
+  `crowbar-agent --resume THREAD --answer REQUEST ask-first` when
+  `ask-first` is offered. Only a choice marked **remember**, such as
+  `remember-ask-first`, also applies to new threads on this instance.
+  Clear it on the harness's Setup page in Lever Settings.
+  The message waits through a Lever restart. Clipboard and visual Shares
+  stay in memory. If Lever restarts before sending one, the message stays
+  unsent and the thread asks you to attach the Share again.
+  Stop withdraws the request.
+  A reminder waits with the same mark. A launch or delegate that cannot
+  get Auto stops with the reason. See the
+  [Auto compatibility checks](../docs/development/lever-access-2026-12-28.md).
 - **Antigravity modes.** Lever shows only recognized modes from the
   session. Ask first maps to `default`, Accept edits to `accept-edits`,
   Auto to `auto` and Plan to `plan`. The CLI enforces its permission settings.

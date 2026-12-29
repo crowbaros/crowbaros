@@ -1033,6 +1033,7 @@ fn sample_snapshot() -> InstancesSnapshot {
             },
         ],
         new_thread: NewThreadStart {
+            remembered_modes: Default::default(),
             instance: Some("opencode".into()),
             model: Some("anthropic/claude-sonnet-4".into()),
             effort: Some("high".into()),
@@ -1095,6 +1096,7 @@ fn claude_switches() -> Vec<SwitchInfo> {
 
 fn claude_code_offer(instance: &str) -> Offer {
     let model = |id: &str, name: &str| ModelInfo {
+        auto_unavailable: false,
         id: id.into(),
         name: name.into(),
         provider: None,
@@ -1139,6 +1141,7 @@ fn sample_offer(instance: &str) -> Offer {
         supported: true,
         models: vec![
             ModelInfo {
+                auto_unavailable: false,
                 id: "anthropic/claude-sonnet-4".into(),
                 name: "Claude Sonnet 4".into(),
                 provider: Some("anthropic".into()),
@@ -1148,6 +1151,7 @@ fn sample_offer(instance: &str) -> Offer {
                 switches: Some(Vec::new()),
             },
             ModelInfo {
+                auto_unavailable: false,
                 id: "openai/gpt-5".into(),
                 name: "GPT-5".into(),
                 provider: Some("openai".into()),
@@ -1157,6 +1161,7 @@ fn sample_offer(instance: &str) -> Offer {
                 switches: Some(Vec::new()),
             },
             ModelInfo {
+                auto_unavailable: false,
                 id: "openai/gpt-4o-mini".into(),
                 name: "GPT-4o mini".into(),
                 provider: Some("openai".into()),
@@ -1166,6 +1171,7 @@ fn sample_offer(instance: &str) -> Offer {
                 switches: Some(Vec::new()),
             },
             ModelInfo {
+                auto_unavailable: false,
                 id: "local/qwen-coder".into(),
                 name: "Qwen Coder (local)".into(),
                 provider: Some("ollama".into()),
@@ -1276,6 +1282,7 @@ pub(crate) fn state_for_scene(scene: &str) -> Result<LeverSettingsState, String>
                     s.apply_snapshot(snapshot);
                     let mut offer = sample_offer("opencode");
                     offer.models.extend((1..=12).map(|i| ModelInfo {
+                        auto_unavailable: false,
                         id: format!("local/research/document-analysis-and-retrieval-{i:02}"),
                         name: format!("Research {i:02} · Document analysis and retrieval"),
                         provider: None,
@@ -1401,6 +1408,7 @@ pub(crate) fn state_for_scene(scene: &str) -> Result<LeverSettingsState, String>
             let mut snapshot = titles_snapshot();
             if scene == "threads-switches" {
                 snapshot.new_thread = NewThreadStart {
+                    remembered_modes: Default::default(),
                     instance: Some("claude-code".into()),
                     model: Some("opus".into()),
                     effort: Some("high".into()),

@@ -902,6 +902,7 @@ impl Service {
         for delegate in service.store.attached_delegates().unwrap_or_default() {
             service.turns.remember_delegate(delegate);
         }
+        service.restore_access_choices();
         service.rearm_queues_after_goal_stop();
         service
     }
@@ -950,7 +951,11 @@ impl Service {
         status.shares.sort_unstable();
         status.shares.dedup();
         for waiting in self.turns.waiting_requests() {
-            if matches!(waiting.target, turns::RequestTarget::Harness(_)) || waiting.record.secret.is_some() {
+            if matches!(
+                waiting.target,
+                turns::RequestTarget::Harness(_) | turns::RequestTarget::Access
+            ) || waiting.record.secret.is_some()
+            {
                 status
                     .prompts
                     .entry(waiting.thread_id.clone())
@@ -1953,9 +1958,20 @@ impl Service {
         broadcasts
     }
 
+    fn await_auto(
+        &mut self,
+        peer_id: u64,
+        bridge: bool,
+        prompts: Vec<(String, u64)>,
+        outcome: wire::RequestOutcome,
+    ) -> wire::RequestOutcome {
+        self.peers.await_auto(peer_id, bridge, prompts, outcome)
+    }
+
     /// Drains any deferred peer replies queued by a request handler (such as
     /// `answer-share` or `stop` unblocking a paused MCP tool peer).
     fn drain_peer_replies(&mut self) -> Vec<wire::PeerReply> {
+        self.peers.settle_auto_receipts(&self.turns, &self.store);
         self.peers.take_replies()
     }
 

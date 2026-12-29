@@ -246,7 +246,7 @@ impl CatalogState {
         self.by_instance.entry(instance_id.to_string()).or_default()
     }
 
-    fn catalog(&self, instance_id: &str, dir: &str) -> Option<&ModelCatalog> {
+    pub(super) fn catalog(&self, instance_id: &str, dir: &str) -> Option<&ModelCatalog> {
         self.instance(instance_id)?.offers.get(dir)?.models()
     }
 
@@ -688,19 +688,6 @@ impl CatalogState {
 }
 
 impl Service {
-    /// The working directory whose Models a thread in `cwd` on `instance_id`
-    /// is offered: `cwd` itself when the instance's harness reads its Models
-    /// per directory, and otherwise, or with none, the person's home.
-    pub(super) fn models_dir(&self, instance_id: &str, cwd: Option<&str>) -> String {
-        let follows = self
-            .instance_config(instance_id)
-            .is_some_and(|inst| factory::describe(inst.kind).models_follow_cwd);
-        match cwd.filter(|c| follows && !c.is_empty()) {
-            Some(cwd) => cwd.to_string(),
-            None => default_cwd(),
-        }
-    }
-
     pub(super) fn forbidden_modes(&self, instance: &str, cwd: &str) -> &[String] {
         self.model_catalog(instance, &self.models_dir(instance, Some(cwd)))
             .map_or(&[], |catalog| &catalog.forbidden)
@@ -1689,6 +1676,9 @@ impl Service {
         if AccessMode::parse(base_mode).is_some() || matches!(base_mode, CONFIGURED_ACCESS | CHOOSE_ACCESS) {
             return (CHOOSE_ACCESS.into(), true);
         }
+        if base_mode == "auto" {
+            return (base_mode.to_owned(), false);
+        }
         if base_mode == crate::harness::STARTING_MODE {
             return (crate::harness::STARTING_MODE.to_string(), false);
         }
@@ -2348,6 +2338,12 @@ impl Service {
             && !catalog.modes.is_empty()
             && !catalog.modes.iter().any(|m| m == mode)
         {
+            if mode == "auto" {
+                return Err(error_outcome(
+                    ErrorCode::InvalidMode,
+                    crowbar_protocol::lever::HARNESS_WITHOUT_AUTO,
+                ));
+            }
             return Err(error_outcome(
                 ErrorCode::InvalidMode,
                 &format!(
@@ -2442,6 +2438,11 @@ impl Service {
         };
         if let Err(outcome) = self.check_mode(Some(&meta.harness_instance), Some(&meta.cwd), mode) {
             return outcome;
+        }
+        if mode == "auto"
+            && let Some(reason) = self.auto_unavailable(&meta.harness_instance, &meta.cwd, meta.model.as_deref())
+        {
+            return error_outcome(ErrorCode::InvalidMode, reason);
         }
         if meta.has_pending_move() {
             if let Err(err) = self.store.choose_thread_mode(thread_id, mode, unix_now()) {

@@ -3088,14 +3088,57 @@ impl Store {
     }
 
     pub(crate) fn choose_thread_mode(&self, thread_id: &str, mode: &str, now: i64) -> Result<(), String> {
-        self.all_or_none("save the chosen mode", || {
-            self.set_thread_mode(thread_id, mode, now)?;
+        self.all_or_none("save the chosen mode", || self.keep_chosen_mode(thread_id, mode, now))
+    }
+
+    pub(crate) fn choose_held_access(
+        &self,
+        thread: &str,
+        turn: u64,
+        request: &str,
+        answer: &str,
+        mode: &str,
+        now: i64,
+    ) -> Result<RequestRecord, String> {
+        self.all_or_none("choose access for the waiting message", || {
+            let changed = self
+                .conn
+                .execute(
+                    "UPDATE turns SET mode=?1 WHERE thread_id=?2 AND turn_number=?3
+                 AND id IN (SELECT turn_id FROM held_access WHERE request_id=?4)",
+                    params![mode, thread, turn as i64, request],
+                )
+                .map_err(|e| e.to_string())?;
+            if changed != 1 {
+                return Err("This message no longer needs an access choice.".into());
+            }
             self.conn
-                .execute("UPDATE threads SET mode_named=1 WHERE id=?1", [thread_id])
-                .map_err(|e| format!("could not keep the chosen mode: {e}"))?;
-            self.forget_side_choice(thread_id)?;
-            self.forget_waiting_modes(thread_id)
+                .execute(
+                    "UPDATE goal_turns SET wake_mode=?3 WHERE thread=?1 AND turn=?2 AND wake_wait IS NOT NULL
+                 AND wake_mode='auto' AND NOT dispatch_attempted AND wake_hold IS NULL",
+                    params![thread, turn as i64, mode],
+                )
+                .map_err(|e| format!("could not choose access for the reminder: {e}"))?;
+            self.keep_chosen_mode(thread, mode, now)?;
+            self.end_request(
+                request,
+                &crowbar_protocol::lever::RequestState::Answered,
+                Some(answer),
+                &Default::default(),
+                now,
+            )?
+            .map(|(_, _, record)| record)
+            .ok_or_else(|| "This message no longer needs an access choice.".into())
         })
+    }
+
+    fn keep_chosen_mode(&self, thread_id: &str, mode: &str, now: i64) -> Result<(), String> {
+        self.set_thread_mode(thread_id, mode, now)?;
+        self.conn
+            .execute("UPDATE threads SET mode_named=1 WHERE id=?1", [thread_id])
+            .map_err(|e| format!("could not keep the chosen mode: {e}"))?;
+        self.forget_side_choice(thread_id)?;
+        self.forget_waiting_modes(thread_id)
     }
 
     fn forget_waiting_modes(&self, thread_id: &str) -> Result<(), String> {

@@ -52,6 +52,7 @@ impl Service {
                     ));
                 }
                 return Ok(Some(Box::new(LaunchStart {
+                    independent: false,
                     project_baseline: None,
                     instance: target.instance_id.clone(),
                     cwd: target.cwd.clone(),
@@ -104,6 +105,7 @@ impl Service {
             None
         };
         Ok(Some(Box::new(LaunchStart {
+            independent: matches!(origin, SendOrigin::Launch { .. }),
             project_baseline,
             instance: target.instance_id.clone(),
             cwd: target.cwd.clone(),

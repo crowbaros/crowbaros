@@ -2274,6 +2274,7 @@ fn parses_requests_modes_and_activity() {
             instance: None,
             supported: true,
             models: vec![ModelInfo {
+                auto_unavailable: false,
                 id: "stub/stub-1".into(),
                 name: "Stub One".into(),
                 provider: None,
@@ -2966,6 +2967,12 @@ fn surface_client_watches_answers_and_sets_modes() {
             .unwrap();
         assert_eq!(
             read_frame(&mut peer).unwrap(),
+            serde_json::json!({"op":"remember-mode","instance":"work","cwd":"/project","model":"a/model","mode":"plan"})
+        );
+        peer.write_all(&encode_frame(&serde_json::json!({ "reply": "ok" })))
+            .unwrap();
+        assert_eq!(
+            read_frame(&mut peer).unwrap(),
             serde_json::json!({ "op": "send", "thread": null, "text": "run it", "mode": "full-access" })
         );
         peer.write_all(&encode_frame(
@@ -3041,6 +3048,12 @@ fn surface_client_watches_answers_and_sets_modes() {
             step = 2;
             assert_eq!(state.pick_mode("full-access"), ModePick::Pending);
             state.set_sending_for_test(true);
+            sender.dispatch(AgentCommand::RememberMode {
+                instance: "work".into(),
+                cwd: Some("/project".into()),
+                model: Some("a/model".into()),
+                mode: "plan".into(),
+            });
             sender.send_message(None, "run it".into(), state.pending_mode().map(str::to_string));
         } else if step == 2 && state.mark() == Mark::Waiting {
             step = 3;
@@ -3386,6 +3399,7 @@ pub(super) fn harness_instance(id: &str, kind: &str, name: &str) -> crowbar_prot
 #[test]
 fn the_picker_starts_with_the_harness_since_two_may_have_models_of_one_provider() {
     let model = |id: &str, name: &str| ModelInfo {
+        auto_unavailable: false,
         id: id.into(),
         name: name.into(),
         provider: Some("anthropic".into()),
@@ -3516,6 +3530,7 @@ fn the_picker_starts_with_the_harness_since_two_may_have_models_of_one_provider(
 
 fn offer() -> Offer {
     let model = |id: &str, name: &str, provider: &str, provider_name: &str| ModelInfo {
+        auto_unavailable: false,
         id: id.into(),
         name: name.into(),
         provider: Some(provider.into()),
@@ -3566,6 +3581,7 @@ fn parses_models_with_their_providers_efforts_and_commands() {
             supported: true,
             models: vec![
                 ModelInfo {
+                    auto_unavailable: false,
                     id: "acme/small".into(),
                     name: "Small".into(),
                     provider: Some("acme".into()),
@@ -3575,6 +3591,7 @@ fn parses_models_with_their_providers_efforts_and_commands() {
                     switches: Default::default(),
                 },
                 ModelInfo {
+                    auto_unavailable: false,
                     id: "plain".into(),
                     name: "Plain".into(),
                     provider: None,
@@ -3843,6 +3860,7 @@ fn how_long_a_turn_worked_reads_as_seconds_minutes_and_hours() {
 fn the_rail_has_each_provider_once_in_the_harness_s_order() {
     let mut models = offer().models;
     models.push(ModelInfo {
+        auto_unavailable: false,
         id: "plain".into(),
         name: "Plain".into(),
         provider: None,
@@ -3872,6 +3890,7 @@ fn a_thread_s_model_keeps_its_name_while_its_harness_s_offer_is_fetched_again() 
     let mut claude = offer();
     claude.instance = Some("claude".into());
     claude.models = vec![ModelInfo {
+        auto_unavailable: false,
         id: "opus".into(),
         name: "Opus 5.5".into(),
         provider: Some("anthropic".into()),
@@ -4799,6 +4818,7 @@ fn instances_snapshot_preserves_local_pick_when_unchanged_and_clears_when_server
         delegation: Default::default(),
         instances: Vec::new(),
         new_thread: crowbar_protocol::lever::NewThreadStart {
+            remembered_modes: Default::default(),
             instance: None,
             model: Some("acme/large".into()),
             effort: Some("high".into()),
@@ -4871,6 +4891,7 @@ fn drawer_scopes_catalog_updates_to_active_instance_and_clears_stale_pick_on_swi
             instance: Some("inst-a".into()),
             supported: true,
             models: vec![ModelInfo {
+                auto_unavailable: false,
                 id: "a/model-1".into(),
                 name: "Model A".into(),
                 provider: Some("a".into()),
@@ -6946,6 +6967,7 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
         AgentEvent::Offer(Offer {
             instance: Some("opencode".into()),
             models: vec![ModelInfo {
+                auto_unavailable: false,
                 id: "gpt-5".into(),
                 name: "GPT-5".into(),
                 provider: Some("OpenAI".into()),
@@ -6977,6 +6999,7 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
         AgentEvent::Offer(Offer {
             instance: Some("claude-code".into()),
             models: vec![ModelInfo {
+                auto_unavailable: false,
                 id: "sonnet".into(),
                 name: "Sonnet".into(),
                 provider: Some("Claude".into()),
@@ -7041,7 +7064,15 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
         }),
         true,
     );
-    assert_eq!(state.pending_mode(), None);
+    assert_eq!(state.pending_mode(), Some("auto"));
+    assert_eq!(
+        state.shown_mode().as_deref(),
+        Some(crowbar_protocol::lever::CHOOSE_ACCESS)
+    );
+    assert_eq!(
+        state.access_problem(),
+        Some(crowbar_protocol::lever::HARNESS_WITHOUT_AUTO)
+    );
 
     state.set_thread_for_test(Some("t-q".into()));
     state.apply(
@@ -7689,6 +7720,7 @@ fn pick_instance_model_does_not_optimistically_mutate_existing_thread_and_isolat
     let mut oc_offer = offer();
     oc_offer.instance = Some("opencode".into());
     oc_offer.models = vec![ModelInfo {
+        auto_unavailable: false,
         id: "shared/model".into(),
         name: "Shared OpenCode".into(),
         provider: Some("shared".into()),
@@ -7700,6 +7732,7 @@ fn pick_instance_model_does_not_optimistically_mutate_existing_thread_and_isolat
     let mut claude_offer = offer();
     claude_offer.instance = Some("claude-code".into());
     claude_offer.models = vec![ModelInfo {
+        auto_unavailable: false,
         id: "shared/model".into(),
         name: "Shared Claude".into(),
         provider: Some("shared".into()),
@@ -10777,4 +10810,135 @@ fn a_cancel_is_repeated_until_lever_takes_it_and_stops_once_the_copy_has_ended()
         "a finished copy was cancelled again"
     );
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_model_that_loses_auto_requires_a_pick_and_remembers_it_only_on_request() {
+    let mut state = AgentState::new(true);
+    state.set_connected_for_test(true);
+    state.apply(
+        AgentEvent::Instances(InstancesSnapshot {
+            instances: vec![
+                harness_instance("work", "claude-code", "Work"),
+                harness_instance("personal", "claude-code", "Personal"),
+            ],
+            ..Default::default()
+        }),
+        true,
+    );
+    state.choose_destination(None);
+    state.pick_instance_model("work", "acme/small");
+    let mut catalog = offer();
+    catalog.instance = Some("work".into());
+    catalog.modes = ["ask-first", "auto", "plan"]
+        .map(|id| ModeInfo {
+            id: id.into(),
+            name: id.into(),
+        })
+        .to_vec();
+    state.apply(AgentEvent::Offer(catalog.clone()), true);
+    assert_eq!(state.pick_mode("auto"), ModePick::Pending);
+    catalog.models[0].auto_unavailable = true;
+    let modes = std::mem::take(&mut catalog.modes);
+    state.apply(AgentEvent::Offer(catalog.clone()), true);
+    assert!(state.picker_modes().is_empty());
+    assert!(state.remembered_choice("ask-first").is_none());
+    catalog.modes = modes;
+    state.apply(AgentEvent::Offer(catalog), true);
+    assert_eq!(
+        state.access_problem(),
+        Some(crowbar_protocol::lever::MODEL_WITHOUT_AUTO)
+    );
+    assert!(state.needs_access_choice(false));
+    assert_eq!(
+        state.draft_problem().as_deref(),
+        Some(crowbar_protocol::lever::MODEL_WITHOUT_AUTO)
+    );
+    assert_eq!(state.picker_modes(), ["ask-first", "plan"]);
+    assert!(state.remembered_choice("auto").is_none());
+    assert!(state.remembered_choice("full-access").is_none());
+    assert_eq!(state.remembered_choice("plan"), Some("work"));
+    assert_eq!(state.pick_mode("ask-first"), ModePick::Pending);
+    assert!(!state.needs_access_choice(false));
+}
+
+#[test]
+fn a_remembered_mode_only_applies_to_its_instance_and_requires_a_new_choice_if_unavailable() {
+    let mut state = AgentState::new(true);
+    state.set_connected_for_test(true);
+    state.set_default_mode_for_test(Some("full-access".into()));
+    let mut snapshot = InstancesSnapshot {
+        instances: vec![
+            harness_instance("personal", "claude-code", "Personal"),
+            harness_instance("work", "claude-code", "Work"),
+        ],
+        ..Default::default()
+    };
+    snapshot
+        .new_thread
+        .remembered_modes
+        .insert("work".into(), "plan".into());
+    state.apply(AgentEvent::Instances(snapshot.clone()), true);
+    state.pick_instance_model("personal", "acme/small");
+    assert_eq!(state.shown_mode().as_deref(), Some("full-access"));
+    state.pick_instance_model("work", "acme/small");
+    assert_eq!(state.shown_mode().as_deref(), Some("plan"));
+    state.apply(
+        AgentEvent::Offer(Offer {
+            instance: Some("work".into()),
+            modes: Vec::new(),
+            ..offer()
+        }),
+        true,
+    );
+    assert!(state.access_problem().is_none());
+    assert!(!state.picker_modes().is_empty());
+    assert_eq!(state.shown_mode().as_deref(), Some("plan"));
+    state.apply(
+        AgentEvent::Offer(Offer {
+            instance: Some("work".into()),
+            modes: vec![ModeInfo {
+                id: "ask-first".into(),
+                name: "Ask first".into(),
+            }],
+            ..offer()
+        }),
+        true,
+    );
+    assert!(state.needs_access_choice(false));
+    assert_eq!(state.picker_modes(), ["ask-first"]);
+    assert_eq!(state.pick_mode("full-access"), ModePick::Refused);
+    assert_eq!(state.pick_mode("ask-first"), ModePick::Pending);
+    assert_eq!(state.shown_mode().as_deref(), Some("ask-first"));
+    state.pick_instance_model("personal", "acme/small");
+    snapshot.new_thread.remembered_modes.clear();
+    state.apply(AgentEvent::Instances(snapshot), true);
+    assert_eq!(state.shown_mode().as_deref(), Some("full-access"));
+}
+
+#[test]
+fn reconnecting_does_not_share_a_remembered_full_access_choice_with_other_instances() {
+    let mut state = AgentState::new(true);
+    let mut status = sample_status(vec!["Work", "Personal"]);
+    status.harness_ids = vec!["work".into(), "personal".into()];
+    status.default_mode = Some("full-access".into());
+    status
+        .new_thread
+        .remembered_modes
+        .insert("work".into(), "full-access".into());
+    state.apply(
+        AgentEvent::Connected {
+            status,
+            resumed: None,
+            preserved_thread: None,
+            resume_error: None,
+        },
+        true,
+    );
+    assert_eq!(state.shown_mode().as_deref(), Some("full-access"));
+    assert_eq!(
+        state.pick_instance_model("personal", "acme/small"),
+        SettingPick::Pending
+    );
+    assert_eq!(state.shown_mode().as_deref(), Some("ask-first"));
 }

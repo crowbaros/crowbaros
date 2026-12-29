@@ -1,6 +1,7 @@
 //! Permission Request lifecycle (recording, answering, and withdrawal).
 
 use super::Service;
+pub(super) use super::secrets::can_record_scope;
 use super::wire::{Effects, RequestOutcome, error_outcome, error_reply, ok_reply};
 use crate::log::Log;
 use crate::store::{ActPatch, NewRequest, SubagentActPatch};
@@ -20,10 +21,6 @@ pub(super) struct RecordedRequest<'a> {
     pub(super) path: Option<&'a str>,
     pub(super) answers: &'a [(String, String)],
     pub(super) questions: &'a [RequestQuestion],
-}
-
-pub(super) fn can_record_scope(text: &str) -> bool {
-    !crate::store::contains_base64_png_payload(text) && crate::fulcrum::strip_share_fences(text) == text
 }
 
 pub(super) fn public_scope(secrets: &super::secrets::Secrets, thread: &str, value: &Value) -> bool {
@@ -110,6 +107,15 @@ impl Service {
             );
         }
         let handle = match waiting.target {
+            super::turns::RequestTarget::Access => {
+                if self.request_from_thread() {
+                    return error_outcome(ErrorCode::Unauthorized, "Only the person can choose access.");
+                }
+                if responses.is_some() || !waiting.record.answers.iter().any(|(offered, _)| offered == answer) {
+                    return error_outcome(ErrorCode::InvalidAnswer, "Choose one of the modes offered here.");
+                }
+                return self.answer_access(thread_id, waiting.turn, request_id, answer, log);
+            }
             super::turns::RequestTarget::Harness(handle) => handle,
             super::turns::RequestTarget::Bridge(peer) => {
                 if self.request_from_thread() {
@@ -400,7 +406,9 @@ impl Service {
             turn_number: recorded_turn,
             act: act.as_deref(),
             subagent: subagent_id.as_deref(),
-            kind: kind.unwrap_or("other"),
+            kind: kind
+                .filter(|id| *id != crowbar_protocol::lever::CHOOSE_ACCESS)
+                .unwrap_or("other"),
             title,
             detail,
             path,

@@ -74,6 +74,7 @@ fn advertised_efforts_include_known_empty_and_need_no_second_probe() {
     let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
     let mut catalog = one_model_catalog("alpha");
     catalog.models.push(ModelOption {
+        auto_unavailable: false,
         id: "beta".into(),
         name: "Beta".into(),
         provider: None,

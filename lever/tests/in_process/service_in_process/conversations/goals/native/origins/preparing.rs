@@ -207,3 +207,275 @@ fn goal_overlap_a_thread_stop_includes_the_prompt_on_the_wire_and_the_report() {
         book.assert_no_work();
     }
 }
+
+#[test]
+fn message_behind_a_report_is_held_when_auto_is_refused() {
+    for (start, report_first) in [
+        (Start::Report(1), true),
+        (Start::Report(1), false),
+        (Start::Report(2), true),
+        (Start::Report(2), false),
+        (Start::Schedule, true),
+        (Start::Schedule, false),
+        (Start::Callback, true),
+        (Start::Callback, false),
+    ] {
+        let scoped = matches!(start, Start::Report(2));
+        let turn = if scoped { 3 } else { 2 };
+        let held = if scoped { 2 } else { 1 };
+        let mut book = Book::open();
+        let thread = book.idle();
+        if scoped {
+            let goals = book.two_goals(&thread);
+            let first = book.goal_work(&thread, &goals[0], "index", "Check references");
+            assert_eq!(book.call_as(TERMINAL, &first)["turn"], 2);
+            wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+            book.harness.set_session_mode("book", "ask-first");
+            finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+            book.harness.take_calls();
+        }
+        let sent = book.call_as(
+            TERMINAL,
+            &json!({"op":"send","thread":thread,"text":"Compare endings","mode":"auto"}),
+        );
+        assert_eq!(sent["turn"], turn, "{sent}");
+        assert!(
+            book.harness
+                .calls()
+                .iter()
+                .any(|c| matches!(c, RecordedCall::SetSessionMode {turn: Some(requested), mode, ..} if *requested == turn && mode == "auto"))
+        );
+        let refuse = |book: &mut Book| {
+            book.harness.push_event(HarnessEvent::ModeSetFailed {
+                thread_id: thread.clone(),
+                turn: Some(turn),
+                message: "Auto disabled by settings".into(),
+            });
+            book.svc.on_harness_readable(&mut book.log);
+        };
+        if !report_first {
+            refuse(&mut book);
+        }
+        begin(&mut book, &thread, start);
+        if report_first {
+            refuse(&mut book);
+        }
+        book.harness.push_event(HarnessEvent::TextChunk {
+            thread_id: thread.clone(),
+            text: "Report.".into(),
+        });
+        book.svc.on_harness_readable(&mut book.log);
+        let record = book.call(json!({"op":"resume","thread":thread}));
+        assert_eq!(record["turns"][held]["answer"], "", "{record}");
+        assert_eq!(record["turns"][held + 1]["answer"], "Report.", "{record}");
+        assert_eq!(record["turns"][held]["state"], "working", "{}", record["turns"][held]);
+        assert!(
+            record["turns"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|turn| turn["requests"].as_array().is_some_and(|requests| requests
+                    .iter()
+                    .any(|r| r["kind"] == "choose-access" && r["state"] == "waiting"))),
+            "{record}"
+        );
+        book.harness.push_event(HarnessEvent::Exited);
+        book.svc.on_harness_readable(&mut book.log);
+        let record = book.call(json!({"op":"resume","thread":thread}));
+        assert_eq!(record["turns"][held]["state"], "working", "{record}");
+        assert_eq!(record["turns"][held]["requests"][0]["state"], "waiting", "{record}");
+        assert_eq!(record["turns"][held + 1]["state"], "interrupted", "{record}");
+    }
+}
+
+#[test]
+fn a_report_during_a_second_auto_check_stays_off_the_unsent_message() {
+    for separate_batches in [false, true] {
+        let mut book = Book::open();
+        let thread = book.idle();
+        book.svc.hold_comparisons_for_test(separate_batches);
+        let sent = book.call_as(
+            TERMINAL,
+            &json!({"op":"send","thread":thread,"text":"Compare endings","mode":"auto"}),
+        );
+        assert_eq!(sent["turn"], 2, "{sent}");
+        book.harness.push_event(HarnessEvent::ModeSet {
+            thread_id: thread.clone(),
+            turn: Some(2),
+        });
+        if separate_batches {
+            book.svc.on_harness_readable(&mut book.log);
+        }
+        book.harness.push_event(HarnessEvent::CatalogUpdated {
+            thread_id: thread.clone(),
+            catalog: None,
+            current_model: None,
+            current_mode: Some("ask-first".into()),
+            effort_changed: false,
+        });
+        book.svc.on_harness_readable(&mut book.log);
+        let checks = |book: &Book| {
+            book.harness
+                .calls()
+                .iter()
+                .filter(|call| {
+                    matches!(call,
+                        RecordedCall::SetSessionMode { turn: Some(2), mode, .. }
+                            if mode == "auto"
+                    )
+                })
+                .count()
+        };
+        assert_eq!(checks(&book), if separate_batches { 1 } else { 2 });
+        begin(&mut book, &thread, Start::Report(1));
+        book.harness.push_event(HarnessEvent::TextChunk {
+            thread_id: thread.clone(),
+            text: "Report.".into(),
+        });
+        book.svc.on_harness_readable(&mut book.log);
+        if separate_batches {
+            book.svc.hold_comparisons_for_test(false);
+            finish(&mut book, &thread, "done");
+            book.svc.on_wake(&mut book.log);
+            assert_eq!(checks(&book), 2);
+        }
+        book.harness.push_event(HarnessEvent::ModeSetFailed {
+            thread_id: thread.clone(),
+            turn: Some(2),
+            message: "Auto disabled by settings".into(),
+        });
+        book.svc.on_harness_readable(&mut book.log);
+        let record = book.call(json!({"op":"resume","thread":thread}));
+        assert_eq!(record["turns"][1]["answer"], "", "{record}");
+        assert_eq!(record["turns"][1]["requests"][0]["kind"], "choose-access", "{record}");
+        assert_eq!(record["turns"][1]["requests"][0]["state"], "waiting", "{record}");
+        assert_eq!(record["turns"][2]["answer"], "Report.", "{record}");
+        book.assert_no_work();
+    }
+}
+
+#[test]
+fn a_running_prompt_that_moves_into_auto_keeps_its_whole_answer() {
+    let mut book = Book::open();
+    let mut message = book.first(1, "Check the index");
+    message["mode"] = json!("plan");
+    let sent = book.call(message);
+    let thread = sent["thread"].as_str().unwrap();
+    drive_init_and_session(&mut book.svc, &book.harness, &mut book.log, thread, "book", "plan");
+    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, thread, 1);
+    book.harness.report_own_turns();
+    book.harness.push_events([
+        HarnessEvent::TextChunk {
+            thread_id: thread.into(),
+            text: "Index ".into(),
+        },
+        HarnessEvent::CatalogUpdated {
+            thread_id: thread.into(),
+            catalog: None,
+            current_model: None,
+            current_mode: Some("auto".into()),
+            effort_changed: false,
+        },
+        HarnessEvent::TextChunk {
+            thread_id: thread.into(),
+            text: "checked.".into(),
+        },
+        HarnessEvent::PromptFinished {
+            thread_id: thread.into(),
+            turn: 1,
+            outcome: TurnOutcome::Done,
+        },
+    ]);
+    book.svc.on_harness_readable(&mut book.log);
+    let record = book.call(json!({"op":"resume","thread":thread}));
+    assert_eq!(record["mode"], "auto", "{record}");
+    assert_eq!(record["turns"].as_array().unwrap().len(), 1, "{record}");
+    assert_eq!(record["turns"][0]["answer"], "Index checked.", "{record}");
+    assert_eq!(record["turns"][0]["state"], "done", "{record}");
+    assert_eq!(record["working"], false, "{record}");
+}
+
+#[test]
+fn a_report_from_a_later_scheduled_turn_keeps_its_reference_before_and_after_a_choice() {
+    for (answered, preparing) in [(false, false), (true, true), (true, false)] {
+        let mut book = Book::open();
+        let thread = book.idle();
+        let mut catalog = one_model_catalog("example");
+        catalog.modes = vec!["ask-first".into(), "auto".into()];
+        book.harness.push_event(HarnessEvent::CatalogUpdated {
+            thread_id: thread.clone(),
+            catalog: Some(catalog),
+            current_model: Some("example".into()),
+            current_mode: Some("ask-first".into()),
+            effort_changed: false,
+        });
+        book.svc.on_harness_readable(&mut book.log);
+        let sent = book.call_as(
+            TERMINAL,
+            &json!({"op":"send","thread":thread,"text":"Compare endings","mode":"auto"}),
+        );
+        assert_eq!(sent["turn"], 2, "{sent}");
+        book.harness.push_event(HarnessEvent::ModeSetFailed {
+            thread_id: thread.clone(),
+            turn: Some(2),
+            message: "Auto disabled by settings".into(),
+        });
+        let held = book.svc.on_harness_readable(&mut book.log);
+        let card = held
+            .broadcasts
+            .iter()
+            .find(|event| event.message["kind"] == "choose-access")
+            .unwrap();
+        begin(&mut book, &thread, Start::Schedule);
+        finish(&mut book, &thread, "done");
+        if answered {
+            book.svc.hold_comparisons_for_test(preparing);
+            let reply = book.call_as(
+                TERMINAL,
+                &json!({"op":"answer","thread":thread,"request":card.message["request"],"answer":"ask-first"}),
+            );
+            assert_eq!(reply["reply"], "ok", "{reply}");
+            if preparing {
+                book.assert_no_work();
+            } else {
+                wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+            }
+        }
+        begin(&mut book, &thread, Start::Report(3));
+        book.harness.push_event(HarnessEvent::TextChunk {
+            thread_id: thread.clone(),
+            text: "Report from the schedule.".into(),
+        });
+        book.svc.on_harness_readable(&mut book.log);
+        let reference: String = book
+            .db
+            .query_row(
+                "SELECT continuation_ref FROM turns WHERE thread_id=?1 AND turn_number=4",
+                [&thread],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(reference, "report-3");
+        finish(&mut book, &thread, "done");
+        let record = book.call(json!({"op":"resume","thread":thread}));
+        assert_eq!(record["turns"][1]["answer"], "", "{record}");
+        assert_eq!(record["turns"][3]["answer"], "Report from the schedule.", "{record}");
+        if preparing {
+            begin(&mut book, &thread, Start::Schedule);
+            finish(&mut book, &thread, "done");
+            origin(&book, &thread, 5, None);
+            book.assert_no_work();
+            book.svc.hold_comparisons_for_test(false);
+            wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+        }
+        if answered {
+            finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+            let record = book.call(json!({"op":"resume","thread":thread}));
+            assert_eq!(record["turns"][1]["answer"], "ok-2", "{record}");
+            assert_eq!(record["working"], false, "{record}");
+        } else {
+            assert_eq!(record["turns"][1]["requests"][0]["state"], "waiting", "{record}");
+            book.assert_no_work();
+        }
+    }
+}

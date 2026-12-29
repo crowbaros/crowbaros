@@ -68,6 +68,7 @@ impl Service {
             self.select_catalog_folder(&instance.id, &cwd, crate::project::FolderFingerprint::checked(checked));
         }
         crate::settings::validate_new_thread(&NewThreadStart {
+            remembered_modes: Default::default(),
             instance: Some(instance.id.clone()),
             model: start.model.clone(),
             effort: start.effort.clone(),

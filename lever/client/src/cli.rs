@@ -2752,6 +2752,7 @@ mod tests {
             read(&["default-start", "--harness", "work", "--model", "m/1"]),
             Ok(Command::DefaultStart {
                 update: Some(NewThreadStart {
+                    remembered_modes: Default::default(),
                     instance: Some("work".into()),
                     model: Some("m/1".into()),
                     effort: None,
@@ -2874,6 +2875,16 @@ mod tests {
                 answer: "once".into(),
             })
         );
+        for mode in ["ask-first", "remember-plan"] {
+            assert_eq!(
+                read(&["--resume", "t-k3f9q2xz", "--answer", "r-1a2b3c4d5e6f", mode]),
+                Ok(Command::Answer {
+                    thread: "t-k3f9q2xz".into(),
+                    request: "r-1a2b3c4d5e6f".into(),
+                    answer: mode.to_owned(),
+                })
+            );
+        }
         assert_eq!(read(&["default-mode"]), Ok(Command::DefaultMode { mode: None }));
         assert_eq!(
             read(&["default-mode", "full-access"]),

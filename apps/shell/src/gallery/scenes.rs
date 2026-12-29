@@ -1353,6 +1353,7 @@ pub(super) fn scene(name: &str) -> Scene {
                             },
                         ],
                         new_thread: crowbar_protocol::lever::NewThreadStart {
+                            remembered_modes: Default::default(),
                             instance: Some("claude-code".into()),
                             model: Some("claude-opus-5-5".into()),
                             effort: None,

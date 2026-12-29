@@ -118,6 +118,7 @@ fn choice_colors(p: Palette, once: bool) -> ChoiceColors {
 
 fn request_kind_label(kind: &str) -> &'static str {
     match kind {
+        crowbar_protocol::lever::CHOOSE_ACCESS => "Choose access",
         "command" => "Run a command",
         "edit" => "Edit a file",
         "delete" => "Delete a file",
@@ -1340,6 +1341,7 @@ impl AgentSurface {
                     "fetch" => "Allow this request?",
                     "plan" => "Approve this plan?",
                     "question" => "Question",
+                    crowbar_protocol::lever::CHOOSE_ACCESS => "Choose access",
                     _ => "Allow this action?",
                 };
                 let label = request_card_heading(request, subagent_title.as_deref(), question, false);

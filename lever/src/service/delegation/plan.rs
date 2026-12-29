@@ -233,6 +233,14 @@ impl Service {
             Some((_, saved)) => Some(continued(saved, choice.access).map_err(denied)?),
             None => choice.access.or(chosen),
         };
+        if giving.mode == "auto"
+            && giving.limited.is_none()
+            && !asked.is_some_and(DelegateAccess::limited)
+            && same_harness(giving.instance, inst)
+            && let Some(reason) = self.auto_unavailable(&inst.id, &parent.cwd, Some(&choice.model))
+        {
+            return Err(Refusal::Access(reason.to_owned()));
+        }
         let offer = self.read_only_offer(inst, &parent.cwd);
         let forbidden = self.forbidden_modes(&inst.id, &parent.cwd);
         let given = give(
@@ -286,6 +294,11 @@ impl Service {
                     }
                     None => mode,
                 };
+                if mode == "auto"
+                    && let Some(reason) = self.auto_unavailable(&inst.id, &parent.cwd, Some(&choice.model))
+                {
+                    return Err(Refusal::Access(reason.to_owned()));
+                }
                 takes_files(choice, mode_can_write(&mode))?;
                 Given::Parent(mode)
             }

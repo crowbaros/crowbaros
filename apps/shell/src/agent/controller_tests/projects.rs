@@ -1281,6 +1281,7 @@ fn settings_event() -> AgentEvent {
             harness_instance("opencode", "opencode", "OpenCode"),
         ],
         new_thread: NewThreadStart {
+            remembered_modes: Default::default(),
             instance: Some("other".into()),
             model: Some("beta/pro".into()),
             mode: Some("full-access".into()),

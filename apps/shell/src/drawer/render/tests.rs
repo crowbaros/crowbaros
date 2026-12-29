@@ -95,6 +95,7 @@ fn the_picker_says_why_a_harness_has_no_models_to_pick() {
 #[test]
 fn a_search_finds_a_model_by_its_name_id_provider_or_harness() {
     let model = agent::types::ModelInfo {
+        auto_unavailable: false,
         id: "anthropic/claude-opus-5-5".into(),
         name: "Opus 5.5".into(),
         provider: Some("anthropic".into()),
@@ -3094,6 +3095,69 @@ fn the_permission_mode_opens_at_the_current_choice_without_changing_the_draft(cx
             );
         });
     }
+}
+
+#[gpui::test]
+fn choose_access_focuses_the_first_offered_mode_without_selecting_it(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Focusable, Role, Toggled, px, size};
+    use serde_json::json;
+
+    cx.update(crate::composer::bind);
+    let (view, win) = picker_for_move(cx);
+    win.simulate_resize(size(px(360.), px(720.)));
+    win.simulate_keystrokes("escape");
+    win.simulate_input("Keep this draft");
+    win.update(|w, cx| {
+        view.read(cx).model.clone().update(cx, |m, _| {
+            m.agent
+                .handle_event(parse_agent_event(&json!({"reply":"mode-set","thread":"parent","mode":"auto"})).unwrap());
+            assert!(m.agent.state().needs_access_choice(false));
+        });
+        w.refresh();
+    });
+    win.run_until_parked();
+    click_drawer_control(&view, win, "mode");
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(tree.nodes.iter().any(|(id, node)| *id == tree.focus
+        && node.label() == Some("Accept edits")
+        && node.toggled() == Some(Toggled::False)));
+    for label in ["Accept edits", "Remember Accept edits for new threads"] {
+        assert_eq!(
+            tree.nodes
+                .iter()
+                .filter(|(_, node)| node.role() == Role::Button && node.label() == Some(label))
+                .count(),
+            1
+        );
+    }
+    win.simulate_keystrokes("escape");
+    view.read_with(win, |v, cx| {
+        assert!(v.model.read(cx).agent.state().needs_access_choice(false));
+    });
+    click_drawer_control(&view, win, "mode");
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    win.simulate_keystrokes("tab tab");
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(id, node)| *id == tree.focus && node.label() == Some("Remember Accept edits for new threads"))
+    );
+    win.simulate_keystrokes("enter");
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    win.update(|w, cx| {
+        let v = view.read(cx);
+        assert!(!v.picker_open);
+        assert!(v.input.focus_handle(cx).is_focused(w));
+        assert_eq!(v.model.read(cx).agent.current_draft(), "Keep this draft");
+    });
 }
 
 #[gpui::test]
@@ -12356,6 +12420,57 @@ fn reference_files_stays_by_the_composer_while_delegates_arrive(cx: &mut gpui::T
             assert_eq!(choice.model, "lamp-0");
             assert_eq!(choice.access, DelegateAccess::CommandsWithScratch);
             assert_eq!(m.agent.current_draft(), "Review ");
+        });
+    }
+}
+
+#[gpui::test]
+fn choose_access_accepts_only_the_keyed_mode_in_light_and_dark(cx: &mut gpui::TestAppContext) {
+    use crate::agent::{PendingAskKind, wire::parse_agent_event};
+    use gpui::{px, size};
+    use serde_json::json;
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    for dark in [false, true] {
+        let model = child_drawer(cx);
+        let theme = crowbar_theme::builtin_themes()
+            .into_iter()
+            .find(|theme| crate::theme::Palette::from_colors(&theme.colors).is_dark() == dark)
+            .unwrap();
+        model.update(cx,|m,_|{
+            m.themes=Some(crate::theme_catalog::showing(&theme));
+            m.agent.handle_event(parse_agent_event(&json!({
+                "reply":"resumed","thread":"parent","working":true,"instance":"work","mode":"auto",
+                "turns":[{"turn":1,"state":"working","message":"Keep this message","requests":[{
+                    "request":"r-choice","kind":"choose-access","title":"Choose access","state":"waiting",
+                    "detail":"Auto disabled by settings.",
+                    "answers":[{"answer":"ask-first","name":"Ask first"},{"answer":"plan","name":"Plan"},{"answer":"remember-ask-first","name":"Ask first · remember"},{"answer":"remember-plan","name":"Plan · remember"}]
+                }]}]
+            })).unwrap());
+        });
+        let (view, win) = cx
+            .add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 440., false, cx));
+        win.simulate_resize(size(px(440.), px(800.)));
+        win.run_until_parked();
+        win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let labels: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        assert!(labels.iter().any(|s| s.contains("Choose access")), "{labels:?}");
+        assert!(!labels.iter().any(|s| s.contains("Allow this action?")), "{labels:?}");
+        win.run_until_parked();
+        win.update(gpui::Window::simulate_next_frame);
+        win.simulate_keystrokes("alt-2");
+        win.run_until_parked();
+        model.read_with(win, |m, _| {
+            let pending = m.agent.pending_ask().unwrap();
+            assert!(
+                matches!(&pending.kind, PendingAskKind::Request { request, sending:Some(label),.. } if request.sending.as_deref()==Some("plan") && label=="Plan"),
+                "{pending:?}"
+            );
         });
     }
 }

@@ -234,6 +234,7 @@ pub(crate) enum Run {
     PickEffort(String),
     PickSwitch { id: String, on: bool },
     PickMode(String),
+    RememberMode(String),
     PickDefaultMode(String),
     SetFreeModels { instance: String, enabled: bool },
     SignIn,
@@ -1140,6 +1141,7 @@ fn modes(query: &str, state: &AgentState, starting: bool) -> Menu {
         .modes()
         .iter()
         .filter(|mode| state.permits_mode(&mode.id))
+        .filter(|mode| mode.id != "auto" || state.auto_unavailable().is_none())
         .filter(|mode| !starting || crowbar_protocol::lever::starting_mode(&mode.id))
         .map(|mode| {
             let name = agent::mode_name(&mode.id, state.modes());
@@ -1327,6 +1329,7 @@ mod tests {
 
     fn model(id: &str, name: &str, provider: &str) -> ModelInfo {
         ModelInfo {
+            auto_unavailable: false,
             id: id.into(),
             name: name.into(),
             provider: Some(provider.into()),
@@ -1927,6 +1930,7 @@ mod tests {
                 supported: true,
                 models: vec![
                     ModelInfo {
+                        auto_unavailable: false,
                         id: "shared/opus".into(),
                         name: "Opus".into(),
                         provider: Some("shared".into()),
@@ -1936,6 +1940,7 @@ mod tests {
                         switches: Default::default(),
                     },
                     ModelInfo {
+                        auto_unavailable: false,
                         id: "ollama/qwen3-coder:30b".into(),
                         name: "Qwen3 Coder 30B".into(),
                         provider: Some("ollama".into()),
@@ -1960,6 +1965,7 @@ mod tests {
                 supported: true,
                 models: vec![
                     ModelInfo {
+                        auto_unavailable: false,
                         id: "shared/opus".into(),
                         name: "Opus".into(),
                         provider: Some("shared".into()),
@@ -1969,6 +1975,7 @@ mod tests {
                         switches: Default::default(),
                     },
                     ModelInfo {
+                        auto_unavailable: false,
                         id: "claude-sonnet-4-6".into(),
                         name: "Claude Sonnet 4.6".into(),
                         provider: Some("anthropic".into()),

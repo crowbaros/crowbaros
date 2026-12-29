@@ -3197,3 +3197,18 @@ fn a_helpers_foreground_bash_can_be_backgrounded_by_claude_but_not_by_lever() {
         assert!(reported(&ended, "done"), "{ended:?}");
     }
 }
+
+#[test]
+fn auto_support_distinguishes_unlisted_models_from_an_older_harness() {
+    let modern = parse_initialize_catalog(&json!({"models":[
+        {"value":"default","supportsAutoMode":true},
+        {"value":"custom"},
+        {"value":"disabled","supportsAutoMode":false}
+    ]}));
+    assert_eq!(
+        modern.models.iter().map(|m| m.auto_unavailable).collect::<Vec<_>>(),
+        [false, true, true]
+    );
+    let legacy = parse_initialize_catalog(&json!({"models":[{"value":"default"}]}));
+    assert!(!legacy.models[0].auto_unavailable);
+}
