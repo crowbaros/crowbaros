@@ -3756,6 +3756,7 @@ fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_fo
                 let mut last = if separate { px(0.) } else { control("mode").right() };
                 for id in [
                     "attach-files",
+                    "attach-menu",
                     "reference-files",
                     "share-clipboard",
                     "share-window",
@@ -3801,9 +3802,10 @@ fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_fo
         win.run_until_parked();
     };
     let widths = [
-        360., 399., 400., 427., 504., 519., 520., 552., 579., 580., 600., 615., 616., 639., 640., 663., 664.,
+        360., 399., 400., 427., 504., 519., 520., 552., 579., 580., 600., 615., 616., 625., 626., 639., 640., 663.,
+        664., 677., 678.,
     ];
-    check(win, &widths, false, false, false, 580.);
+    check(win, &widths, false, false, false, 606.);
     win.simulate_resize(size(px(427.), px(960.)));
     win.run_until_parked();
     let controls = |win: &mut gpui::VisualTestContext| {
@@ -3841,13 +3843,20 @@ fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_fo
         assert_eq!(controls(win), original);
     }
     stage(win, 2);
-    check(win, &[520., 600., 639., 640.], false, false, true, 640.);
+    check(win, &[520., 600., 639., 640., 711., 712.], false, false, true, 666.);
     stage(win, 12);
-    check(win, &[639., 640., 651., 652.], false, false, true, 640.);
+    check(win, &[639., 640., 651., 652., 711., 712.], false, false, true, 666.);
     stage(win, 100);
-    check(win, &[639., 640., 652., 663., 664.], false, false, true, 640.);
+    check(
+        win,
+        &[639., 640., 652., 663., 664., 711., 712.],
+        false,
+        false,
+        true,
+        666.,
+    );
     resume(win, "read-only+automatic", None);
-    check(win, &widths, true, false, false, 616.);
+    check(win, &widths, true, false, false, 642.);
     win.update(|w, cx| {
         view.read(cx).model.clone().update(cx, |m, _| {
             m.agent.handle_event(
@@ -3863,9 +3872,23 @@ fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_fo
         w.refresh();
     });
     win.run_until_parked();
-    check(win, &[600., 639., 640., 663., 664.], true, true, false, 664.);
+    check(
+        win,
+        &[600., 639., 640., 663., 664., 737., 738.],
+        true,
+        true,
+        false,
+        690.,
+    );
     stage(win, 12);
-    check(win, &[663., 664., 723., 724., 735., 736.], true, true, true, 724.);
+    check(
+        win,
+        &[663., 664., 723., 724., 735., 736., 797., 798.],
+        true,
+        true,
+        true,
+        750.,
+    );
     resume(win, "workspace-write+automatic+network+no-tmp", None);
     win.simulate_resize(size(px(360.), px(960.)));
     win.run_until_parked();

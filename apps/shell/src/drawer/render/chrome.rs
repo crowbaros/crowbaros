@@ -2906,7 +2906,7 @@ impl AgentSurface {
             || (lists_threads && available < p.grow(860.))
             || (controller.share_menu.is_some() && !self.picker_open && available < p.grow(640.))
             || (compact && !state.turns().is_empty() && attachments::has_material(controller));
-        let stacked = check_folder || column < 580. + stop_room + quote_room || controller.pending_question.is_some();
+        let stacked = check_folder || column < 606. + stop_room + quote_room || controller.pending_question.is_some();
         let fixed = is_child || state.side_draft().is_some() || state.fixed_harness_problem().is_some();
         let inline_actions = single_line || (tight && stacked && !fixed);
         let inline_settings = inline_actions && controller.pending_question.is_none();
@@ -2945,6 +2945,7 @@ impl AgentSurface {
             .w_full()
             .pl(px(12.))
             .pr(px(8.))
+            .when(check_folder && column < 340., |row| row.px(px(6.)))
             .pb(px(if compact { 4. } else { 8. }))
             .when(inline_actions, |row| row.px(px(6.)).pb(px(2.)))
             .flex();
@@ -3009,6 +3010,7 @@ impl AgentSurface {
                         .flex()
                         .items_center()
                         .justify_between()
+                        .when(check_folder, |row| row.flex_wrap().gap(px(6.)))
                         .when(controller.pending_question.is_some(), |row| {
                             row.flex_wrap().gap_y(px(4.))
                         })

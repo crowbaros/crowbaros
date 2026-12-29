@@ -1463,11 +1463,12 @@ mod tests {
                 "/new",
                 "/launch",
                 "/threads",
+                "/secret",
                 "/review",
                 "/compact"
             ]
         );
-        let review = &menu.items[10];
+        let review = &menu.items[11];
         assert_eq!(
             (review.tag.as_deref(), review.detail.as_str()),
             (Some("OpenCode"), "review changes")
@@ -1480,6 +1481,7 @@ mod tests {
         assert_eq!(menu.items[6].take, Take::Run(Run::Settings));
         assert_eq!(menu.items[7].take, Take::Run(Run::New));
         assert_eq!(menu.items[8].take, Take::Run(Run::Launch(String::new())));
+        assert_eq!(menu.items[10].take, Take::Run(Run::Secret));
         assert_eq!(menu.start(), 0);
     }
 
