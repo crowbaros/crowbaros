@@ -1091,11 +1091,11 @@ mod tests {
             if let Some(inode) = existing {
                 assert_eq!(fs::metadata(&foot).unwrap().ino(), inode);
             }
-            for dir in ["gtk-3.0", "gtk-4.0"] {
-                assert_eq!(
-                    fs::read_to_string(xdg.join(dir).join("colors.css")).unwrap(),
-                    crowbar_theme::render_gtk_css(&active)
-                );
+            for (dir, css) in [
+                ("gtk-3.0", crowbar_theme::render_gtk3_css(&active)),
+                ("gtk-4.0", crowbar_theme::render_gtk4_css(&active)),
+            ] {
+                assert_eq!(fs::read_to_string(xdg.join(dir).join("colors.css")).unwrap(), css);
             }
             assert!(home.folder().join("ghostty.conf").is_file());
             assert_eq!(saved.revision(), revision);

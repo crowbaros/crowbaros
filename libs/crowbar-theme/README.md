@@ -19,7 +19,7 @@ Pure Rust theming library for CrowbarOS with zero GPUI or Wayland dependencies.
 - **Wallpaper** ([`src/wallpaper.rs`](src/wallpaper.rs)) defines bounded RGBA files. The 32-byte header holds an eight-byte signature, two little-endian 32-bit dimensions and a fresh 16-byte revision. A picture over 4096 pixels on an edge or 4,194,304 in all is saved smaller, and the upper half of each dimension then holds its own size (`Info::own_size`), which **Center** uses. Catalog apply uses `CBWPBG02` and Viewer uses `CBWPPH02`. An unmarked `CBWPRG01` image has unknown origin. Viewer can restore the built-in selection through the appearance actions.
 - **[How a wallpaper is shown](#wallpapers)** ([`src/wallpaper/setup.rs`](src/wallpaper/setup.rs)): the fit, dim and tint of every wallpaper, solid colors and gradients of the theme, and the ID of any picture a person can choose.
 - **[Procedural wallpaper](#procedural-wallpaper)** draws bundled artwork at the physical display size with the optional `procedural` feature.
-- **Per-app config renderers** (`src/generators.rs`): `render_ghostty` (`crowbaros/ghostty.conf`), `render_foot_ini` (`foot/theme.ini`), `render_gtk_css` (`gtk-3.0/colors.css`, `gtk-4.0/colors.css`), `fontconfig::render` (`fontconfig/conf.d/60-crowbaros-fonts.conf`), and `render_gtk_settings`, which sets GTK 3's dark preference, `gtk-application-prefer-dark-theme`, in `gtk-3.0/settings.ini` and keeps the person's other GTK settings.
+- **Per-app config renderers** (`src/generators.rs`): `render_ghostty` (`crowbaros/ghostty.conf`), `render_foot_ini` (`foot/theme.ini`), `render_gtk3_css` (`gtk-3.0/colors.css`), `render_gtk4_css` (`gtk-4.0/colors.css`), `fontconfig::render` (`fontconfig/conf.d/60-crowbaros-fonts.conf`), and `render_gtk_settings`, which sets GTK 3's dark preference, `gtk-application-prefer-dark-theme`, in `gtk-3.0/settings.ini` and keeps the person's other GTK settings.
 
 ## Installed originals
 
@@ -405,9 +405,12 @@ contents and inode. An interrupted write can be
 without publishing another choice.
 
 Foot reads `foot/theme.ini`. GTK 3 and GTK 4 import `colors.css` in their
-respective settings directories. The store creates a missing entry file
-without replacing one that appeared during the save. Existing entry files
-stay in the person's control. In GTK 3's `settings.ini`, CrowbarOS manages
+respective settings directories. GTK 4's palette sits in a
+`prefers-color-scheme` rule for the theme's own tone. An app that draws in the
+other tone, because it always does or cannot ask the portal, keeps GTK's own
+colors for that tone in place of a mix of both. The store creates a missing
+entry file without replacing one that appeared during the save. Existing entry
+files stay in the person's control. In GTK 3's `settings.ini`, CrowbarOS manages
 only `gtk-application-prefer-dark-theme` under `[Settings]`. The writer
 syncs a temporary file, then rechecks the original contents and
 permissions immediately before replacement. An intervening edit stops

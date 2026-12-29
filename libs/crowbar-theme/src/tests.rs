@@ -851,10 +851,36 @@ fn a_failed_app_does_not_hide_the_commit_or_skip_other_apps() {
     );
     assert_eq!(
         fs::read_to_string(xdg.join("gtk-4.0/colors.css")).unwrap(),
-        render_gtk_css(&active)
+        render_gtk4_css(&active)
     );
     assert!(warning.contains("saved") && warning.contains("Foot") && warning.contains("GTK 3"));
     assert!(!warning.contains('/') && !warning.contains("Ghostty") && !warning.contains("GTK 4"));
+}
+
+#[test]
+fn a_gtk_4_app_uses_the_palette_only_in_the_tone_of_its_theme() {
+    let fx = TestFixture::new("gtk-tone");
+    let gtk = |version: &str| fs::read_to_string(fx.store.xdg_config_dir().join(version).join("colors.css")).unwrap();
+    for (theme, tone) in [("nullkeel-dark", "dark"), ("nullkeel-light", "light")] {
+        fx.store.apply_theme(theme, None).unwrap();
+        let (header, rule) = gtk("gtk-4.0")
+            .split_once('\n')
+            .map(|(a, b)| (a.to_owned(), b.to_owned()))
+            .unwrap();
+        let palette = rule
+            .strip_prefix(&format!("@media (prefers-color-scheme: {tone}) {{\n"))
+            .and_then(|rest| rest.strip_suffix("}\n"))
+            .unwrap_or_else(|| panic!("{theme}: {rule}"));
+        assert!(
+            palette.lines().all(|line| line.starts_with("@define-color ")),
+            "{palette}"
+        );
+        assert_eq!(
+            gtk("gtk-3.0"),
+            format!("{header}\n{palette}"),
+            "GTK 3 has no media rules"
+        );
+    }
 }
 
 #[test]
