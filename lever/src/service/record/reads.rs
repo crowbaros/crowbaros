@@ -182,7 +182,17 @@ impl Recorder<'_> {
                     && let Some((choice, place)) = record.thread_choice(to)
                     && access.found(to, &place)
                 {
-                    if !access.opened(to) {
+                    let recorded = if ordinary {
+                        access.opened(to)
+                    } else {
+                        self.turns.working_turn(caller).is_some_and(|active| {
+                            active
+                                .reads
+                                .iter()
+                                .any(|read| read.searched && read.target == to && record.places_now(read).is_some())
+                        })
+                    };
+                    if !recorded {
                         receipt = Some((choice, place, ordinary));
                     }
                     return true;
@@ -271,7 +281,25 @@ impl Recorder<'_> {
         if let Some(search) = &mut active.search {
             search.revoke(target);
         }
-        let ended: Vec<_> = active.reads.extract_if(.., |read| read.target == target).collect();
+        self.end_matching_reads(thread, |read| read.target == target)
+    }
+
+    pub(in crate::service) fn end_search(&mut self, thread: &str) -> Vec<Broadcast> {
+        if let Some(search) = self
+            .turns
+            .working_turn_mut(thread)
+            .and_then(|turn| turn.search.as_mut())
+        {
+            search.end();
+        }
+        self.end_matching_reads(thread, |read| read.searched)
+    }
+
+    fn end_matching_reads(&mut self, thread: &str, matches: impl Fn(&ThreadRead) -> bool) -> Vec<Broadcast> {
+        let Some(active) = self.turns.working_turn_mut(thread) else {
+            return Vec::new();
+        };
+        let ended: Vec<_> = active.reads.extract_if(.., |read| matches(read)).collect();
         ended
             .iter()
             .filter_map(|read| {

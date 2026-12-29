@@ -2624,10 +2624,15 @@ impl<'a> Recorder<'a> {
     }
 
     pub(super) fn match_projects(
-        &self,
+        &mut self,
         paths: std::collections::BTreeMap<String, Option<Vec<Folder>>>,
     ) -> Result<bool, ProjectError> {
-        self.store.match_projects(paths)
+        let changed = self.store.match_projects(paths)?;
+        if changed {
+            self.turns
+                .remember_search_matches(|id| Some(self.store.thread_place(id).ok()??.2));
+        }
+        Ok(changed)
     }
 
     pub(super) fn choose_project(

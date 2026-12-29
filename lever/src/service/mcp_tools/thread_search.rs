@@ -2,7 +2,7 @@ use super::super::own_act::OwnAct;
 use super::super::turns::{RequestTarget, SearchHits, SearchPage, SearchRecipient};
 use super::super::{requests, thread_access, wire};
 use super::{Broadcast, Confirmation, Log, McpCall, PeerReply, RequestOutcome, Service, boottime, mcp, mcp_result};
-use crate::store::{NewRequest, Store};
+use crate::store::{NewRequest, Store, ThreadPlace};
 use crowbar_protocol::lever::{ActState, HistoryQuery, RequestState};
 use serde_json::Value;
 use std::os::fd::{AsRawFd, RawFd};
@@ -66,7 +66,7 @@ impl Search {
         };
         service
             .search_recipient(&self.thread, &call)
-            .is_some_and(|(turn, recipient)| self.turn == turn && self.recipient == recipient)
+            .is_some_and(|(turn, recipient, _)| self.turn == turn && self.recipient == recipient)
     }
 
     fn disclosure(&self) -> String {
@@ -82,12 +82,25 @@ impl Search {
 }
 
 impl Service {
-    fn search_recipient(&self, thread: &str, call: &McpCall<'_>) -> Option<(u64, SearchRecipient)> {
+    fn search_recipient(&self, thread: &str, call: &McpCall<'_>) -> Option<(u64, SearchRecipient, ThreadPlace)> {
         call.meta_session
             .filter(|id| !id.is_empty() && *id != mcp::OTHER_AGENT)?;
         let (session, turn, None) = self.request_caller(thread, call).ok()? else {
             return None;
         };
+        let (recipient, place) = self.live_search_recipient(thread, turn)?;
+        if recipient.session != session
+            || self
+                .turns
+                .search_access(thread, turn)
+                .is_some_and(|access| !access.current(&recipient, &place))
+        {
+            return None;
+        }
+        Some((turn, recipient, place))
+    }
+
+    fn live_search_recipient(&self, thread: &str, turn: u64) -> Option<(SearchRecipient, ThreadPlace)> {
         let record = self.recorded();
         let meta = record.meta(thread).ok()??;
         if !record.may_ask_the_person(thread, turn)
@@ -101,6 +114,7 @@ impl Service {
             return None;
         }
         let harness = self.thread_harness(thread)?;
+        let session = harness.session_for_thread(thread)?;
         let instance = self.instance_config(self.ordinary_slot(thread)?)?;
         let confirmation = harness.bridge_requires_confirmation();
         if !instance.enabled
@@ -125,13 +139,44 @@ impl Service {
         let recipient = SearchRecipient {
             session: session.into(),
             full,
+            planning: harness.is_planning(),
+            confirmation,
             mode: meta.mode,
             harness: meta.harness_name,
             reported_model: model,
             selected_model: meta.model,
-            place: record.place_of(thread)?.2,
         };
-        Some((turn, recipient))
+        Some((recipient, record.place_of(thread)?.2))
+    }
+
+    pub(in crate::service) fn recheck_search_recipients(&mut self) -> Vec<Broadcast> {
+        let checks = self
+            .turns
+            .working_turns()
+            .filter_map(|(thread, turn)| {
+                let access = turn.search.as_deref().filter(|access| access.active())?;
+                let place = self
+                    .live_search_recipient(thread, turn.turn)
+                    .filter(|(recipient, place)| access.current(recipient, place))
+                    .map(|(_, place)| place);
+                Some((thread.clone(), place))
+            })
+            .collect::<Vec<_>>();
+        let mut events = Vec::new();
+        for (thread, place) in checks {
+            if let Some(place) = place {
+                if let Some(search) = self
+                    .turns
+                    .working_turn_mut(&thread)
+                    .and_then(|turn| turn.search.as_mut())
+                {
+                    search.remember_place(place);
+                }
+            } else {
+                events.extend(self.record().end_search(&thread));
+            }
+        }
+        events
     }
 
     pub(super) fn can_read_search(&self, thread: &str, turn: u64, call: &McpCall<'_>) -> bool {
@@ -139,7 +184,7 @@ impl Service {
             return false;
         };
         self.search_recipient(thread, call)
-            .is_some_and(|(_, recipient)| access.allows(&recipient))
+            .is_some_and(|(current, recipient, _)| current == turn && access.allows(&recipient))
     }
 
     pub(super) fn search_threads(
@@ -149,10 +194,16 @@ impl Service {
         call: &McpCall<'_>,
         log: &mut Log,
     ) -> RequestOutcome {
-        let Some((turn, recipient)) = self.search_recipient(thread, call) else {
+        let Some((turn, recipient, place)) = self.search_recipient(thread, call) else {
             return refused(RESTRICTED);
         };
-        if self.mcp.confirmations.contains_key(&peer) || self.pending_thread_calls().any(|other| other == peer) {
+        if self.mcp.confirmations.contains_key(&peer)
+            || self.pending_thread_calls().any(|other| other == peer)
+            || self.mcp.confirmations.values().any(|held| {
+                matches!(held,
+                Confirmation::Search(pending) if pending.search.thread == thread && pending.search.turn == turn)
+            })
+        {
             return refused(BUSY);
         }
         let Some((text, limit, token)) = crate::thread_read::parse_search(call.arguments) else {
@@ -194,7 +245,7 @@ impl Service {
             },
             limit,
         };
-        let Some(access) = self.turns.begin_search(thread, turn, &search.recipient) else {
+        let Some(access) = self.turns.begin_search(thread, turn, &search.recipient, place) else {
             return refused(RESTRICTED);
         };
         if access.allows(&search.recipient) {

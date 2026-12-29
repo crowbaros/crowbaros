@@ -556,7 +556,7 @@ pub(crate) fn parse_search(arguments: &Value) -> Option<(&str, usize, Option<&st
     if map
         .keys()
         .any(|key| !matches!(key.as_str(), "search" | "limit" | "cursor" | "include_archived"))
-        || !matches!(map.get("include_archived"), None | Some(Value::Bool(_)))
+        || !matches!(map.get("include_archived"), None | Some(Value::Null | Value::Bool(_)))
         || search.len() > crowbar_protocol::lever::HistoryQuery::MAX_BYTES
         || search.contains(mcp::unsafe_launch_character)
         || search.trim().is_empty()
@@ -565,7 +565,7 @@ pub(crate) fn parse_search(arguments: &Value) -> Option<(&str, usize, Option<&st
     }
     let limit = parse_opt_usize_range(map, "list_threads", "limit", DEFAULT_LIST_LIMIT, 1, MAX_LIST_LIMIT).ok()?;
     let cursor = match map.get("cursor") {
-        None => None,
+        None | Some(Value::Null) => None,
         Some(value) => Some(value.as_str()?),
     };
     Some((search.trim(), limit.min(32), cursor))

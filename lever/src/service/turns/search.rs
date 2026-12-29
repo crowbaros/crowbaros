@@ -14,15 +14,17 @@ pub(in crate::service) enum SearchPage {
 pub(in crate::service) struct SearchRecipient {
     pub(in crate::service) session: String,
     pub(in crate::service) full: bool,
+    pub(in crate::service) planning: bool,
+    pub(in crate::service) confirmation: Option<bool>,
     pub(in crate::service) mode: String,
     pub(in crate::service) harness: String,
     pub(in crate::service) selected_model: Option<String>,
     pub(in crate::service) reported_model: Option<String>,
-    pub(in crate::service) place: ThreadPlace,
 }
 
 pub(in crate::service) struct SearchAccess {
     recipient: SearchRecipient,
+    place: Option<ThreadPlace>,
     allowed: bool,
     found: HashMap<String, ThreadPlace>,
     opened: HashSet<String>,
@@ -31,10 +33,11 @@ pub(in crate::service) struct SearchAccess {
 }
 
 impl SearchAccess {
-    pub(super) fn new(recipient: SearchRecipient) -> Box<Self> {
+    pub(super) fn new(recipient: SearchRecipient, place: ThreadPlace) -> Box<Self> {
         Box::new(Self {
             allowed: recipient.full,
             recipient,
+            place: Some(place),
             found: HashMap::new(),
             opened: HashSet::new(),
             withdrawn: HashSet::new(),
@@ -43,8 +46,39 @@ impl SearchAccess {
     }
 
     pub(super) fn approve(&mut self, recipient: &SearchRecipient) {
-        if self.recipient == *recipient {
+        if self.place.is_some() && self.recipient == *recipient {
             self.allowed = true;
+        }
+    }
+
+    pub(in crate::service) fn active(&self) -> bool {
+        self.place.is_some()
+    }
+
+    pub(in crate::service) fn current(&self, recipient: &SearchRecipient, place: &ThreadPlace) -> bool {
+        self.recipient == *recipient && self.place.as_ref().is_some_and(|before| before.still_holds(place))
+    }
+
+    pub(in crate::service) fn remember_place(&mut self, place: ThreadPlace) {
+        self.place = Some(place);
+    }
+
+    pub(in crate::service) fn end(&mut self) {
+        self.place = None;
+        self.allowed = false;
+        self.found.clear();
+        self.opened.clear();
+        self.cursors.clear();
+    }
+
+    pub(super) fn remember_matches(&mut self, place: &mut impl FnMut(&str) -> Option<ThreadPlace>) {
+        for (target, saved) in &mut self.found {
+            if saved.project.is_none()
+                && let Some(now) = place(target)
+                && saved.still_holds(&now)
+            {
+                *saved = now;
+            }
         }
     }
 

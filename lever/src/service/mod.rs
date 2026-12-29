@@ -2254,11 +2254,13 @@ impl Service {
     }
 
     fn end_lost_reads(&mut self) -> Vec<wire::Broadcast> {
+        let mut events = self.recheck_search_recipients();
         let lost = self.recorded().lost_reads();
         self.record().remember_places();
-        lost.iter()
-            .flat_map(|(thread, target)| self.record().end_reads(thread, target))
-            .collect()
+        for (thread, target) in lost {
+            events.extend(self.record().end_reads(&thread, &target));
+        }
+        events
     }
 
     /// Whether a Share card waits on the person.

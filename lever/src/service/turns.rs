@@ -831,6 +831,7 @@ impl TurnTracker {
         thread: &str,
         turn: u64,
         recipient: &SearchRecipient,
+        place: ThreadPlace,
     ) -> Option<&SearchAccess> {
         let active = self
             .working_turn_mut(thread)
@@ -838,8 +839,16 @@ impl TurnTracker {
         Some(
             active
                 .search
-                .get_or_insert_with(|| SearchAccess::new(recipient.clone())),
+                .get_or_insert_with(|| SearchAccess::new(recipient.clone(), place)),
         )
+    }
+
+    pub(super) fn remember_search_matches(&mut self, mut place: impl FnMut(&str) -> Option<ThreadPlace>) {
+        for active in self.working_turns.values_mut() {
+            if let Some(search) = &mut active.search {
+                search.remember_matches(&mut place);
+            }
+        }
     }
 
     pub(super) fn approve_search(&mut self, thread: &str, turn: u64, recipient: &SearchRecipient) {

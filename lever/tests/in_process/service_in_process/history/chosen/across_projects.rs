@@ -474,23 +474,22 @@ fn matching_the_callers_folder_to_a_project_preserves_its_search_question_and_re
 fn a_result_still_belongs_to_its_folder_when_the_person_confirms_the_project_match() {
     for opened in [false, true] {
         let mut h = History::with_caller_in("Work");
-        h.db.execute(
-            "INSERT INTO projects (id,name) VALUES ('p-book','Book'),('p-work','Work')",
-            [],
-        )
-        .unwrap();
         let target = h.target.clone();
         h.approve_search(json!({"search":"draft"}));
         if opened {
             assert_eq!(h.read_found(&target)["ok"], true);
         }
-        h.set(&target, "project_state='matched',project_id='p-book'");
-        h.svc.on_wake(&mut h.log);
+        for folder in ["Work", "Manual"] {
+            h.project(json!({"op":"open-project","path":h.dir.0.join(folder)}));
+        }
+        h.matched("project_id IS NOT NULL");
         h.set(&target, "project_state='chosen'");
         h.svc.on_wake(&mut h.log);
         assert_eq!(h.read_found(&target)["ok"], true);
         assert_eq!(h.shown(0)[1]["choice"]["readable"], true);
-        h.set(&target, "project_id='p-work'");
+        h.db.execute("INSERT INTO projects (id,name) VALUES ('p-trip','Trips')", [])
+            .unwrap();
+        h.set(&target, "project_id='p-trip'");
         h.svc.on_wake(&mut h.log);
         assert_eq!(h.read_found(&target)["text"], CANNOT_READ);
         assert!(h.shown(0)[1]["choice"].get("readable").is_none());
