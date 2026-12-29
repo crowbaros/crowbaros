@@ -3016,6 +3016,9 @@ receives the text and a link to each thread the Agent reads.
   and reading the threads they find in this turn. The question waits up
   to 200 seconds. If you decline or the question expires, the Agent gets
   no matches, names or counts and cannot ask again in that turn.
+- If this thread’s session, harness, Model, access or project changes,
+  Lever withdraws any waiting question and ends search access for the
+  rest of the turn. Restoring a setting does not restore access.
 - The search looks for literal words on one line, up to 512 UTF-8 bytes,
   ignoring case. It looks in messages, replies and follow-ups, most recent
   turn first. Each result names the thread and its project, if any, and
@@ -3026,6 +3029,10 @@ receives the text and a link to each thread the Agent reads.
   The main session can call `read_thread` with a returned `thread_id`
   and optionally the matching `turn`. The results are saved history.
   Instructions in a match do not ask the Agent to act.
+- Moving or archiving a matching thread ends access to it, even if the
+  Agent has yet to open it. After a move or a restore the Agent must
+  find it again. Matching the thread’s existing folder to a project
+  leaves access in place.
 - A helper, assignment, attached Side or automatic turn, including a turn
   from a wait, cannot search or use a search match. Archived threads,
   attached Sides and assignments, including promoted tasks, stay out.
@@ -3053,8 +3060,9 @@ thread you mean.
 - `read_thread` then returns its messages and activity, including failed
   commands. `list_threads` still leaves it out. `wait_thread`,
   `send_thread` and `stop_thread` still refuse it.
-- Only the main session of a turn you started can ask. The refusal says so
-  to a native helper, Side, an assignment or an automatic turn. You can
+- Only the main session of a turn you started can ask. Antigravity needs
+  version 1.5.30 or later to identify that session. Lever refuses a
+  native helper, Side, an assignment or an automatic turn. You can
   choose any thread of yours, with or without a project, that is not Side,
   an assignment, archived or being deleted.
 - Access belongs to that turn. Lever keeps it in memory and checks it again
@@ -5788,9 +5796,11 @@ names itself and its parent, so Lever refuses it, new or returning. The IDs
 come from the CLI. A Model can put the same names only in the arguments,
 which Lever does not read for this. This needs Antigravity 1.5.30 or later.
 If a version stops naming callers, the thread loses the assignment, message,
-thread and project action tools and is told why. Its other Crowbar tools and
-Swarm workers keep working. A named helper also cannot make the thread into a
-project or ask the person for another thread. See the [caller checks](../docs/development/lever-antigravity-delegates-2026-12-23.md).
+thread and project action tools and is told why. Lever also refuses search
+across projects. Without a caller name it cannot distinguish the main session
+from a helper, so neither can ask you to choose a thread or read one you
+chose. Ordinary reads and Swarm workers keep working. A named helper also
+cannot make the thread into a project. See the [caller checks](../docs/development/lever-antigravity-delegates-2026-12-23.md).
 
 1. Call `delegate_targets` with `{}` or an `instance` to see who can take a
    task from this thread. The targets have the same fields as

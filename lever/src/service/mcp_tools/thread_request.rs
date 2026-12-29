@@ -37,7 +37,11 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         let Ok((session, turn, None)) = self.request_caller(thread, call) else {
-            return refusal(RESTRICTED);
+            return refusal(
+                self.thread_harness(thread)
+                    .and_then(crate::harness::Harness::callers_unknown)
+                    .unwrap_or(RESTRICTED),
+            );
         };
         if !self.recorded().may_ask_the_person(thread, turn) {
             return refusal(RESTRICTED);

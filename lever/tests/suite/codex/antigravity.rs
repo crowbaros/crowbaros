@@ -894,7 +894,13 @@ fn antigravity_a_helper_can_still_read_its_own_thread_by_id() {
 
 #[test]
 fn antigravity_helpers_keep_local_reads_but_never_borrow_a_chosen_thread() {
-    let mut caller = Caller::start("1.6.3", "full-access");
+    for version in ["1.5.30", "1.6.3"] {
+        check_chosen_thread(version);
+    }
+}
+
+fn check_chosen_thread(version: &str) {
+    let mut caller = Caller::start(version, "full-access");
     crate::common::search_target(&caller.lever);
     let target = json!({"thread_id":"t-atlas"});
     let request = caller.request("request_thread", Some(MAIN), &json!({"reason":"Check the draft"}));
@@ -906,12 +912,21 @@ fn antigravity_helpers_keep_local_reads_but_never_borrow_a_chosen_thread() {
     );
     assert_eq!(allowed["reply"], "ok", "{allowed}");
     assert_eq!(read_until(&mut caller.bridge, |v| v.get("ok").is_some())["ok"], true);
-    assert_eq!(caller.call("read_thread", Some(MAIN), &target)["ok"], true);
+    let read = caller.call("read_thread", Some(MAIN), &target);
+    assert_eq!(read["ok"], true, "{version} {read}");
+    assert!(
+        read["text"].as_str().unwrap().contains("north bank"),
+        "{version} {read}"
+    );
     for agent in [None, Some(HELPER), Some("other-agent"), Some("unknown")] {
         let read = caller.call("read_thread", agent, &target);
         assert_eq!(read["ok"], false, "{agent:?}: {read}");
         assert!(!read.to_string().contains("north bank"));
     }
+    assert_eq!(caller.call("delegate_targets", None, &json!({}))["ok"], false);
+    let hidden = caller.call("read_thread", None, &target);
+    assert_eq!(hidden["ok"], false, "{version} {hidden}");
+    assert!(!hidden.to_string().contains("north bank"));
     let db = rusqlite::Connection::open(caller.lever.database()).unwrap();
     db.execute(
         "UPDATE threads SET project_state='chosen',project_id='p-atlas' WHERE id=?1",
@@ -956,11 +971,16 @@ fn antigravity_search_across_projects_requires_the_main_conversation_on_both_cal
 }
 
 #[test]
-fn an_older_antigravity_can_ask_the_person_to_choose_explicitly() {
+fn an_older_antigravity_needs_caller_names_before_it_can_ask_for_a_thread() {
     let mut caller = Caller::start("1.5.29", "full-access");
     let answer = caller.call("request_thread", None, &json!({}));
     assert_eq!(answer["ok"], false);
-    assert!(answer["text"].as_str().unwrap().contains("reason"), "{answer}");
+    let text = answer["text"].as_str().unwrap();
+    assert!(
+        text.contains("does not say which agent") && text.contains("1.5.30"),
+        "{answer}"
+    );
+    assert!(!text.contains("reason"), "{answer}");
 }
 
 #[test]

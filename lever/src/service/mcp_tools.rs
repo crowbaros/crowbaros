@@ -338,7 +338,7 @@ impl Service {
             .flat_map(|peer| match self.mcp.confirmations.get(&peer) {
                 Some(Confirmation::Secret(_)) => self.expire_secret(peer, log),
                 Some(Confirmation::Thread(_)) => self.expire_thread_request(peer, log),
-                Some(Confirmation::Search(_)) => self.expire_search(peer, log),
+                Some(Confirmation::Search(_)) => self.withdraw_search(peer, log),
                 Some(Confirmation::Note(_)) => self.expire_note(peer, log),
                 _ => Vec::new(),
             })
@@ -558,7 +558,7 @@ impl Service {
         }
         let held = self.mcp.confirmations.remove(&peer)?;
         let mut result = match held {
-            Confirmation::Search(pending) => self.answer_search(peer, request_id, *pending, answer == "once"),
+            Confirmation::Search(pending) => self.answer_search(peer, request_id, *pending, answer == "once", log)?,
             Confirmation::Removal(pending) if answer == "once" => self.approve_removal(peer, *pending, log),
             Confirmation::Image(image) if accepted => self.approve_image(peer, request_id, *image, log),
             Confirmation::Project(action) if accepted => self.approve_project_action(peer, *action),

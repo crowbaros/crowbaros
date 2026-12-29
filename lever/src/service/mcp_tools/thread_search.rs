@@ -12,6 +12,8 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 const RESTRICTED: &str = "Only the main session of a turn the person started can search across projects.";
+const CHANGED: &str =
+    "Search across projects ended for this turn because the session, harness, Model, access or project changed.";
 const DECLINED: &str = "Search across projects was not allowed for this turn.";
 const BUSY: &str = "A search is already waiting. Try again when it finishes.";
 const FAILED: &str = "Could not search messages across projects.";
@@ -66,7 +68,7 @@ impl Search {
         };
         service
             .search_recipient(&self.thread, &call)
-            .is_some_and(|(turn, recipient, _)| self.turn == turn && self.recipient == recipient)
+            .is_ok_and(|(turn, recipient, _)| self.turn == turn && self.recipient == recipient)
     }
 
     fn disclosure(&self) -> String {
@@ -82,22 +84,34 @@ impl Search {
 }
 
 impl Service {
-    fn search_recipient(&self, thread: &str, call: &McpCall<'_>) -> Option<(u64, SearchRecipient, ThreadPlace)> {
-        call.meta_session
-            .filter(|id| !id.is_empty() && *id != mcp::OTHER_AGENT)?;
-        let (session, turn, None) = self.request_caller(thread, call).ok()? else {
-            return None;
-        };
-        let (recipient, place) = self.live_search_recipient(thread, turn)?;
-        if recipient.session != session
-            || self
-                .turns
-                .search_access(thread, turn)
-                .is_some_and(|access| !access.current(&recipient, &place))
+    fn search_recipient(
+        &self,
+        thread: &str,
+        call: &McpCall<'_>,
+    ) -> Result<(u64, SearchRecipient, ThreadPlace), &'static str> {
+        if let Some(reason) = self
+            .thread_harness(thread)
+            .and_then(crate::harness::Harness::callers_unknown)
         {
-            return None;
+            return Err(reason);
         }
-        Some((turn, recipient, place))
+        call.meta_session
+            .filter(|id| !id.is_empty() && *id != mcp::OTHER_AGENT)
+            .ok_or(RESTRICTED)?;
+        let Ok((session, turn, None)) = self.request_caller(thread, call) else {
+            return Err(RESTRICTED);
+        };
+        let access = self.turns.search_access(thread, turn);
+        let (recipient, place) =
+            self.live_search_recipient(thread, turn)
+                .ok_or(if access.is_some() { CHANGED } else { RESTRICTED })?;
+        if recipient.session != session {
+            return Err(RESTRICTED);
+        }
+        if access.is_some_and(|access| !access.current(&recipient, &place)) {
+            return Err(CHANGED);
+        }
+        Ok((turn, recipient, place))
     }
 
     fn live_search_recipient(&self, thread: &str, turn: u64) -> Option<(SearchRecipient, ThreadPlace)> {
@@ -179,12 +193,34 @@ impl Service {
         events
     }
 
+    pub(in crate::service) fn withdraw_ended_searches(&mut self, log: &mut Log) -> Vec<Broadcast> {
+        let ended = self
+            .mcp
+            .confirmations
+            .iter()
+            .filter_map(|(&peer, held)| {
+                let Confirmation::Search(pending) = held else {
+                    return None;
+                };
+                let search = &pending.search;
+                self.turns
+                    .search_access(&search.thread, search.turn)
+                    .is_none_or(|access| !access.active())
+                    .then_some(peer)
+            })
+            .collect::<Vec<_>>();
+        ended
+            .into_iter()
+            .flat_map(|peer| self.withdraw_search(peer, log))
+            .collect()
+    }
+
     pub(super) fn can_read_search(&self, thread: &str, turn: u64, call: &McpCall<'_>) -> bool {
         let Some(access) = self.turns.search_access(thread, turn) else {
             return false;
         };
         self.search_recipient(thread, call)
-            .is_some_and(|(current, recipient, _)| current == turn && access.allows(&recipient))
+            .is_ok_and(|(current, recipient, _)| current == turn && access.allows(&recipient))
     }
 
     pub(super) fn search_threads(
@@ -194,8 +230,9 @@ impl Service {
         call: &McpCall<'_>,
         log: &mut Log,
     ) -> RequestOutcome {
-        let Some((turn, recipient, place)) = self.search_recipient(thread, call) else {
-            return refused(RESTRICTED);
+        let (turn, recipient, place) = match self.search_recipient(thread, call) {
+            Ok(current) => current,
+            Err(reason) => return refused(reason),
         };
         if self.mcp.confirmations.contains_key(&peer)
             || self.pending_thread_calls().any(|other| other == peer)
@@ -286,30 +323,48 @@ impl Service {
         }
     }
 
-    pub(super) fn answer_search(&mut self, peer: u64, id: &str, pending: Pending, accepted: bool) -> RequestOutcome {
+    pub(super) fn answer_search(
+        &mut self,
+        peer: u64,
+        id: &str,
+        pending: Pending,
+        accepted: bool,
+        log: &mut Log,
+    ) -> Option<RequestOutcome> {
         if id != pending.id || pending.deadline <= boottime() || !pending.search.current(self) {
-            return refused(RESTRICTED);
+            let events = self.search_withdrawn(peer, &pending, log);
+            self.defer_broadcasts(events);
+            return None;
         }
         if !accepted {
-            return refused(DECLINED);
+            return Some(refused(DECLINED));
         }
         let search = pending.search;
         self.turns
             .approve_search(&search.thread, search.turn, &search.recipient);
-        self.start_search(peer, search, Vec::new())
+        Some(self.start_search(peer, search, Vec::new()))
     }
 
-    pub(super) fn expire_search(&mut self, peer: u64, log: &mut Log) -> Vec<Broadcast> {
+    pub(super) fn withdraw_search(&mut self, peer: u64, log: &mut Log) -> Vec<Broadcast> {
         let Some(Confirmation::Search(pending)) = self.mcp.confirmations.remove(&peer) else {
             return Vec::new();
+        };
+        self.search_withdrawn(peer, &pending, log)
+    }
+
+    fn search_withdrawn(&mut self, peer: u64, pending: &Pending, log: &mut Log) -> Vec<Broadcast> {
+        let (reason, answer) = if pending.deadline <= boottime() {
+            ("Search approval timed out.", Some("timed_out"))
+        } else {
+            (CHANGED, None)
         };
         self.reply_later(PeerReply {
             peer_id: peer,
             subscribe: None,
-            message: mcp_result(false, "Search approval timed out.".into(), None),
+            message: mcp_result(false, reason.into(), None),
         });
         self.record()
-            .request_ended(&pending.id, RequestState::Withdrawn, Some("timed_out"), log)
+            .request_ended(&pending.id, RequestState::Withdrawn, answer, log)
     }
 
     fn start_search(&mut self, peer: u64, search: Search, mut kept: SearchHits) -> RequestOutcome {

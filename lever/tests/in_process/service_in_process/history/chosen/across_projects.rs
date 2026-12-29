@@ -539,7 +539,11 @@ fn losing_the_recipient_permanently_ends_search_but_keeps_independent_reads() {
         }
         h.svc.on_harness_readable(&mut h.log);
         assert_eq!(h.read_found(&target)["ok"], false);
-        h.refused_search(json!({"search":"draft"}));
+        let refusal = h.refused_search(json!({"search":"draft"}));
+        assert!(
+            refusal["text"].as_str().unwrap().contains("changed"),
+            "{change} {refusal}"
+        );
         assert!(h.reads("t-other"));
         let caller = h.caller.clone();
         assert!(h.reads(&caller));
@@ -656,11 +660,15 @@ fn approval_expires_and_cannot_follow_a_model_change_or_a_lost_connection() {
                 h.svc.on_wake(&mut h.log);
             }
             "model" => {
-                h.change_reported_model();
-                h.answer(&request, "once", None);
-                let denied = h.bridge_reply();
+                h.handle.set_session_model("Caller", "changed");
+                let effects = h.svc.on_harness_readable(&mut h.log);
+                assert_eq!(effects.replies.len(), 1);
+                assert_eq!(effects.replies[0].peer_id, 2);
+                let denied = &effects.replies[0].message;
                 assert_eq!(denied["ok"], false);
-                says_nothing_private(&denied, &target);
+                says_nothing_private(denied, &target);
+                assert_eq!(h.answer(&request, "once", None).0["code"], "no-request");
+                assert!(h.svc.take_peer_replies().is_empty());
             }
             _ => {
                 let stop = json!({"op":"stop","thread":h.caller});
@@ -783,17 +791,35 @@ fn moving_then_returning_an_unopened_match_requires_a_fresh_search() {
 fn a_new_model_withdraws_the_waiting_search_question() {
     let mut h = History::start();
     let request = h.search_ask(json!({"search":"draft"}));
+    assert_eq!(h.shown(0)[0]["state"], "waiting");
     h.handle.set_session_model("Caller", "changed");
     let effects = h.svc.on_harness_readable(&mut h.log);
     let shown = h.shown(0);
     let answer = h.answer(&request, "once", None).0;
     assert_eq!(shown[0]["state"], "withdrawn", "{shown} {answer}");
     assert_eq!(answer["code"], "no-request");
-    assert!(effects.broadcasts.iter().any(|event| {
-        event.message["event"] == "request"
-            && event.message["request"] == request
-            && event.message["state"] == "withdrawn"
-    }));
+    let events = effects
+        .broadcasts
+        .iter()
+        .map(|event| &event.message)
+        .filter(|event| event["event"] == "request" && event["request"] == request)
+        .collect::<Vec<_>>();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["state"], shown[0]["state"]);
+    for ended in [events[0], &shown[0]] {
+        assert!(ended["answer"].is_null(), "{ended}");
+        assert_eq!(ended["detail"], shown[0]["detail"]);
+        says_nothing_private(ended, &h.target);
+    }
+    assert_eq!(effects.replies.len(), 1);
+    assert_eq!(effects.replies[0].peer_id, 2);
+    let denied = &effects.replies[0].message;
+    assert_eq!(denied["ok"], false);
+    assert!(denied["text"].as_str().unwrap().contains("changed"), "{denied}");
+    says_nothing_private(denied, &h.target);
+    assert!(h.svc.on_wake(&mut h.log).replies.is_empty());
+    let target = h.target.clone();
+    assert_eq!(h.read_found(&target)["text"], CANNOT_READ);
     h.end();
 }
 
