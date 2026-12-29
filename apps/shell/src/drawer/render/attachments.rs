@@ -13,6 +13,7 @@ pub(super) fn has_material(controller: &AgentRenderSnapshot) -> bool {
     !controller.staged_images.is_empty()
         || controller.staged_goal.is_some()
         || !controller.staged_documents.is_empty()
+        || !controller.staged_secrets.is_empty()
         || controller.staged_delegate.is_some()
         || controller.attachment_notice.is_some()
         || !controller.staged_quotes.is_empty()
@@ -91,7 +92,6 @@ impl Tray<'_, '_> {
                     .px(px(6.))
                     .text_size(p.interface.px(style::SMALL))
                     .text_color(rgb(p.text))
-                    .child("Clear files")
             },
             |b| b.size(px(26.)).child(icon("close", p.muted, 12.)),
         )
@@ -139,6 +139,63 @@ impl Tray<'_, '_> {
                 "Remove goal target".into(),
                 AgentIntent::RemoveStagedGoal,
             ))
+    }
+
+    fn secret(&mut self, secret: &agent::controller::StagedSecret) -> Stateful<Div> {
+        let p = self.palette;
+        let name = secret.name.clone();
+        let label = if secret.missing {
+            format!("{name} · Add again")
+        } else {
+            format!("Secret · {name}")
+        };
+        let mut chip = div()
+            .id(SharedString::from(format!("staged-secret:{}", secret.id)))
+            .role(Role::Group)
+            .aria_label(label.clone())
+            .flex_none()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .pl(px(8.))
+            .pr(px(3.))
+            .py(px(3.))
+            .rounded(px(style::RADIUS_S))
+            .bg(rgb(style::mix(p.surface, p.focus, 0.12)))
+            .text_size(p.interface.px(style::SMALL))
+            .text_color(rgb(p.text))
+            .child(icon("shield", p.muted, 14.).flex_none())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_ellipsis_middle()
+                    .child(style::clipped_text(name.clone().into(), label.into(), p)),
+            );
+        if secret.missing {
+            let restore = self
+                .action(
+                    format!("restore-secret:{}", secret.id),
+                    format!("Add {name} again"),
+                    move |this, w, cx| this.open_secret_form(Some(name.clone()), w, cx),
+                )
+                .flex_none()
+                .px(px(5.))
+                .min_h(px(26.))
+                .text_color(rgb(p.focus))
+                .child("Add again");
+            chip = chip.child(restore);
+        } else {
+            chip = chip.child(div().flex_none().text_color(rgb(p.muted)).child("Secret"));
+        }
+        chip.child(self.remove(
+            format!("remove-secret:{}", secret.id),
+            format!("Remove secret {}", secret.name),
+            AgentIntent::RemoveStagedSecret(secret.id),
+        ))
     }
 
     fn delegate(&mut self, delegate: &TurnDelegate) -> Stateful<Div> {
@@ -293,7 +350,9 @@ impl Tray<'_, '_> {
 
     fn append_files(&mut self, rows: &mut Vec<AnyElement>, controller: &AgentRenderSnapshot) {
         let p = self.palette;
-        let total = controller.staged_images.len() + controller.staged_documents.len();
+        let secrets = !controller.staged_secrets.is_empty();
+        let total =
+            controller.staged_images.len() + controller.staged_documents.len() + controller.staged_secrets.len();
         if total > 1 {
             rows.push(
                 div()
@@ -306,14 +365,24 @@ impl Tray<'_, '_> {
                     .text_size(p.interface.px(style::META))
                     .text_color(rgb(p.muted))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("{total} files"))
-                    .child(self.remove(
-                        "clear-attachments".into(),
-                        "Clear attachments".into(),
-                        AgentIntent::ClearAttachments,
-                    ))
+                    .child(if secrets {
+                        format!("{total} attachments")
+                    } else {
+                        format!("{total} files")
+                    })
+                    .child(
+                        self.remove(
+                            "clear-attachments".into(),
+                            "Clear attachments".into(),
+                            AgentIntent::ClearAttachments,
+                        )
+                        .child(if secrets { "Clear all" } else { "Clear files" }),
+                    )
                     .into_any_element(),
             );
+        }
+        for secret in &controller.staged_secrets {
+            rows.push(self.secret(secret).into_any_element());
         }
         let images = Rc::new(controller.staged_images.clone());
         for (index, img) in images.iter().enumerate() {

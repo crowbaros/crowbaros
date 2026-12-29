@@ -87,6 +87,7 @@ impl CommandSender {
     #[cfg(test)]
     pub(crate) fn send_message(&self, thread: Option<String>, text: String, mode: Option<String>) {
         self.dispatch(AgentCommand::Send {
+            secrets: Default::default(),
             goal: None,
             conversation: None,
             expected_mode: None,
@@ -848,6 +849,7 @@ pub(super) fn start_with_stream_clone(
                     retry,
                     request,
                 } => ClientRequest::Send {
+                    secrets: Default::default(),
                     goal: None,
                     conversation,
                     expected_mode,
@@ -888,6 +890,7 @@ pub(super) fn start_with_stream_clone(
                     shares,
                     images,
                     documents,
+                    secrets,
                     delegate,
                 } => ClientRequest::Send {
                     goal,
@@ -914,6 +917,7 @@ pub(super) fn start_with_stream_clone(
                     shares,
                     images,
                     documents,
+                    secrets,
                     delegate: delegate.map(Box::new),
                 },
                 AgentCommand::ReadAttachment { thread, id } => ClientRequest::ReadAttachment { thread, id },

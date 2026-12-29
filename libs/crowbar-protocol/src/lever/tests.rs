@@ -147,8 +147,25 @@ fn a_goal_and_a_delegate_keep_their_own_fields_on_a_send() {
 }
 
 #[test]
+fn a_private_send_can_include_an_image_and_redacts_its_debug_output() {
+    let wire = json!({
+        "op": "send",
+        "text": "Review this image",
+        "secrets": {"EXAMPLE_KEY": "example-only"},
+        "images": [{"mime_type":"image/png", "data_base64": "A".repeat(600 * 1024)}]
+    });
+    let request = serde_json::from_value::<ClientRequest>(wire).unwrap();
+    let mut frame = Vec::new();
+    request.write_to(&mut frame).unwrap();
+    let received: ClientRequest = crowbar_ipc::frames::read_frame(&mut frame.as_slice(), SURFACE_MAX_FRAME).unwrap();
+    assert_eq!(received, request);
+    assert!(!format!("{received:?}").contains("example-only"));
+}
+
+#[test]
 fn client_request_and_reply_roundtrip() {
     let req = ClientRequest::Send {
+        secrets: Default::default(),
         goal: None,
         conversation: None,
         request: None,
@@ -179,6 +196,7 @@ fn client_request_and_reply_roundtrip() {
     assert_eq!(serde_json::from_value::<ClientRequest>(encoded).unwrap(), req);
 
     let img_req = ClientRequest::Send {
+        secrets: Default::default(),
         goal: None,
         conversation: None,
         request: None,

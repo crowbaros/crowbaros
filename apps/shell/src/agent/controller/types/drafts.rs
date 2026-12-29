@@ -12,6 +12,13 @@ pub(crate) struct RecheckDraft {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SecretLabel {
+    pub(crate) id: u64,
+    pub(crate) name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Submission {
     pub(crate) key: Option<String>,
     pub(crate) owner: String,
@@ -19,6 +26,8 @@ pub(crate) struct Submission {
     pub(crate) quotes: Vec<u64>,
     pub(crate) images: Vec<u64>,
     pub(crate) documents: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) secrets: Vec<u64>,
     #[serde(default)]
     pub(crate) delegate: Option<TurnDelegate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -70,6 +79,8 @@ pub(crate) struct DraftArchive {
     pub(crate) quotes: HashMap<String, Vec<StagedQuote>>,
     pub(crate) images: HashMap<String, Vec<StagedImage>>,
     pub(crate) documents: HashMap<String, Vec<StagedDocument>>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub(crate) secrets: HashMap<String, Vec<SecretLabel>>,
     #[serde(default)]
     pub(crate) delegates: HashMap<String, TurnDelegate>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
@@ -81,6 +92,8 @@ pub(crate) struct DraftArchive {
     pub(crate) last_quote: u64,
     pub(crate) last_image: u64,
     pub(crate) last_document: u64,
+    #[serde(default)]
+    pub(crate) last_secret: u64,
 }
 
 impl DraftArchive {
@@ -89,7 +102,15 @@ impl DraftArchive {
     }
 
     pub(crate) fn valid(&self) -> bool {
-        if [self.last_draft, self.last_quote, self.last_image, self.last_document].contains(&u64::MAX) {
+        if [
+            self.last_draft,
+            self.last_quote,
+            self.last_image,
+            self.last_document,
+            self.last_secret,
+        ]
+        .contains(&u64::MAX)
+        {
             return false;
         }
         let mut linked = HashSet::new();
@@ -191,6 +212,27 @@ impl DraftArchive {
             {
                 return false;
             }
+        }
+        let mut ids = HashSet::new();
+        for (owner, labels) in &self.secrets {
+            let mut names = HashSet::new();
+            if !owners.contains(owner)
+                || labels.is_empty()
+                || !labels.iter().all(|label| {
+                    (1..=self.last_secret).contains(&label.id)
+                        && ids.insert(label.id)
+                        && names.insert(&label.name)
+                        && crowbar_protocol::lever::valid_attached_secret_name(&label.name)
+                        && !crate::agent::private_paste::contains_key(&label.name)
+                })
+            {
+                return false;
+            }
+        }
+        if let Some(sent) = &self.pending
+            && sent.secrets.iter().any(|id| !(1..=self.last_secret).contains(id))
+        {
+            return false;
         }
         let mut quotes = HashSet::new();
         let mut images = HashSet::new();

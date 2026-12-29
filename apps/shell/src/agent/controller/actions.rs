@@ -693,8 +693,10 @@ impl AgentController {
             ThreadAction::UndoMove => self.project.confirm_move(&self.state, true, effects),
             ThreadAction::StartFresh => {
                 if let Some(quote) = self.project.fresh_quote(&self.state) {
-                    let (_, draft) = self.composer.add_quote_to_target(&self.state, quote);
-                    return self.apply_action(ThreadAction::OpenDraft(draft), effects);
+                    match self.composer.add_quote_to_target(&self.state, quote) {
+                        Ok(draft) => return self.apply_action(ThreadAction::OpenDraft(draft), effects),
+                        Err(message) => self.refuse(message.into(), effects),
+                    }
                 }
             }
             ThreadAction::RecoverFolder(path) => {
@@ -2104,7 +2106,7 @@ impl AgentController {
             Some(target) => target,
             None => self.composer.new_draft_in_view(),
         };
-        self.composer.add_quote_to_target(
+        if let Err(message) = self.composer.add_quote_to_target(
             &self.state,
             super::types::NewStagedQuote {
                 target,
@@ -2117,7 +2119,9 @@ impl AgentController {
                 images: Vec::new(),
                 set_sticky: false,
             },
-        );
+        ) {
+            return self.refuse(message.into(), effects);
+        }
         self.asks.sync_composer_placeholder(&self.state, true, effects);
         effects.extend([AgentEffect::Focus(FocusTarget::Composer), AgentEffect::RefreshWindows]);
     }
@@ -2448,7 +2452,9 @@ impl AgentController {
         if self.in_hand.child.repeat.as_ref().is_some_and(|r| r.thread == thread) {
             self.apply_action(ThreadAction::CancelRepeat, effects);
         }
-        self.in_hand.stop(&self.state, &thread, turn);
+        for owner in self.in_hand.stop(&self.state, &thread, turn, turn.is_none()) {
+            self.composer.clear_secret_values(Some(owner));
+        }
         self.send_stop(AgentCommand::Stop { thread, turn }, effects);
     }
 
@@ -2483,8 +2489,9 @@ impl AgentController {
         }
         for task in members.filter(|task| task.active_and_attached()) {
             let Some(child) = &task.child else { continue };
-            self.in_hand.stop(&self.state, &child.thread, Some(child.turn));
-            self.in_hand.stop_below(&self.state, &child.thread);
+            for owner in self.in_hand.stop(&self.state, &child.thread, Some(child.turn), true) {
+                self.composer.clear_secret_values(Some(owner));
+            }
         }
         if self
             .in_hand

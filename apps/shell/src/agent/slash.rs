@@ -30,6 +30,7 @@ pub(crate) enum Own {
     Threads,
     Project,
     Stop,
+    Secret,
     Archive,
     Delete,
     Side,
@@ -38,7 +39,7 @@ pub(crate) enum Own {
 
 impl Own {
     /// Every command of the drawer's, in the order the list has them.
-    pub(crate) const ALL: [Own; 16] = [
+    pub(crate) const ALL: [Own; 17] = [
         Own::Model,
         Own::Effort,
         Own::Mode,
@@ -51,6 +52,7 @@ impl Own {
         Own::Threads,
         Own::Project,
         Own::Stop,
+        Own::Secret,
         Own::Archive,
         Own::Delete,
         Own::Side,
@@ -71,6 +73,7 @@ impl Own {
             Own::Threads => "threads",
             Own::Project => "project",
             Own::Stop => "stop",
+            Own::Secret => "secret",
             Own::Archive => "archive",
             Own::Delete => "delete",
             Own::Side => "side",
@@ -92,6 +95,7 @@ impl Own {
             Own::Threads => "Go to the list of threads",
             Own::Project => "Make this thread a project",
             Own::Stop => "Stop this turn",
+            Own::Secret => "Add a secret",
             Own::Archive => "Stop work and put this thread in Archived",
             Own::Delete => "Delete this thread for good",
             Own::Side | Own::Btw => "Ask or get something done alongside this conversation",
@@ -117,6 +121,7 @@ impl Own {
             Own::FreeModels => state.active_free_models_instance().is_some(),
             Own::SignIn => state.sign_in_instance().is_some(),
             Own::Stop => state.can_stop(),
+            Own::Secret => state.thread_options_available() && !state.takes_text_only(),
             Own::Project if state.in_side() => false,
             Own::Launch => !state.beside_a_parent() && state.task_parent().is_none(),
             Own::Side | Own::Btw => state.side_source().is_some(),
@@ -158,6 +163,7 @@ impl Own {
                     .is_empty()
                     .then(|| format!("{} has no effort levels.", state.model_label(&model)))
             }
+            Own::Secret if !self.offered(state) => Some("Open a message that accepts attachments.".into()),
             Own::Stop if !state.can_stop() => Some("Nothing is working.".into()),
             Own::Project | Own::Archive | Own::Delete if state.thread().is_none() => {
                 Some("This thread has not begun.".into())
@@ -244,6 +250,7 @@ pub(crate) enum Run {
     Threads,
     MakeProject,
     Stop,
+    Secret,
     Archive,
     Delete,
     Side(String),
@@ -704,6 +711,7 @@ pub(super) fn commands(query: &str, state: &AgentState, stale_stop: Option<&str>
                 Own::Threads => Run::Threads,
                 Own::Project => Run::MakeProject,
                 Own::Stop => Run::Stop,
+                Own::Secret => Run::Secret,
                 Own::Archive => Run::Archive,
                 _ => Run::Delete,
             }),
@@ -1266,6 +1274,7 @@ pub(crate) fn resolve(text: &str, state: &AgentState) -> Resolve {
             Own::Threads => Run::Threads,
             Own::Project => Run::MakeProject,
             Own::Stop => Run::Stop,
+            Own::Secret => Run::Secret,
             Own::Archive => Run::Archive,
             _ => Run::Delete,
         });
@@ -1458,11 +1467,12 @@ mod tests {
                 "/new",
                 "/launch",
                 "/threads",
+                "/secret",
                 "/review",
                 "/compact"
             ]
         );
-        let review = &menu.items[10];
+        let review = &menu.items[11];
         assert_eq!(
             (review.tag.as_deref(), review.detail.as_str()),
             (Some("OpenCode"), "review changes")
@@ -1475,6 +1485,7 @@ mod tests {
         assert_eq!(menu.items[6].take, Take::Run(Run::Settings));
         assert_eq!(menu.items[7].take, Take::Run(Run::New));
         assert_eq!(menu.items[8].take, Take::Run(Run::Launch(String::new())));
+        assert_eq!(menu.items[10].take, Take::Run(Run::Secret));
         assert_eq!(menu.start(), 0);
     }
 

@@ -550,6 +550,11 @@ impl TurnTracker {
         self.pending_notices.retain(|notice| notice.thread != thread);
     }
 
+    pub(super) fn change_secret_target(&mut self, thread: &str) {
+        self.secrets.change_target(thread);
+        self.forget_stopped_secrets();
+    }
+
     pub(super) fn retire_secret_files(&mut self, thread: &str) {
         self.secrets.stop(Some(thread));
         self.forget_stopped_secrets();
@@ -3822,6 +3827,13 @@ impl Service {
             let Some(active) = self.turns.working_turn(thread_id) else {
                 return Vec::new();
             };
+            if let Err(reason) = self
+                .turns
+                .secrets()
+                .prompt_ready(thread_id, turn, &active.message, &active.mode)
+            {
+                return self.fail_turn(thread_id, turn, reason, log);
+            }
             (
                 active.turn,
                 active.message.clone(),
@@ -3979,6 +3991,7 @@ impl Service {
             if let Some(request) = background {
                 harness.begin_background_request(request);
             }
+            self.secret_files().prompt_sent(thread_id, turn);
             self.turns.session_ran(thread_id, turn);
             self.record().prompt_sent(thread_id, turn, log);
         }
@@ -4028,7 +4041,8 @@ impl Service {
             passing,
             ours,
         } = failure.into();
-        let message = message.as_str();
+        let message = self.turns.secrets().redact(thread_id, &message);
+        let message = message.as_ref();
         if let Some(waiting) = self.turns.withdraw_waiting_prompt(thread_id, Some(turn)) {
             let sender = self.unprompted_sender(&waiting);
             self.forget_changes(thread_id, turn, log);

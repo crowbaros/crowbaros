@@ -1410,6 +1410,30 @@ most 200 seconds, within the turn. History keeps the request label,
 attribution and outcome. The answer values stay out of the thread record,
 broadcasts and logs. The bridge gets only paths.
 
+The person can also attach a credential to a message with **Add a secret**
+or `/secret`. The drawer saves only public names and attachment IDs with
+a draft. It holds values in wipeable memory until delivery or removal.
+A local check for a [short list of key formats](../apps/shell/README.md)
+keeps a matching paste out of the draft until the person chooses.
+Restarting the shell discards unsent values. Restored chips require a
+new value or removal. Discarding a draft, Stop, archive and deletion clear
+the corresponding values.
+
+The `secrets` field of a person's `send` request travels in a private
+frame. Lever requires writable access. It prepares the files before the
+message or queue entry commits, then passes only the names and paths to
+the record, clients and harness. A rejected write discards the files.
+Lever refuses a send if its text, names or shared clipboard or selection
+repeat an attached value. Stopping a send that awaits a history read or
+a capture discards its values immediately.
+A steered message and a queued message keep the same paths through
+delivery. Taking back the queue entry removes its files. A change of
+Model or harness retires delivered files. A message still waiting for
+its turn or session keeps its own files until dispatch. Lever checks
+the effective access and that the paths still name the files it created.
+If the files are gone, the person must attach the values again in a new
+message. Retry cannot replay a private attachment.
+
 Lever writes one file per supplied field, mode `0600`, under
 `$XDG_RUNTIME_DIR/crowbar-lever/secrets/<thread-id>/` on tmpfs in a
 directory of mode `0700`. It offers no disk fallback. Lever overwrites

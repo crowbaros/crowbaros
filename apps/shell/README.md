@@ -1007,6 +1007,50 @@ exercise the choices and verify which prompts reach the harness.
   The docked drawer steps aside while the picker is active. Canceling
   returns to the draft. A path alone leaves it to the harness to request
   or read the file under the thread's access rules.
+- To share an external credential, open **Attach** beside the paperclip
+  and choose **Add a secret**, or type `/secret` and press Enter.
+  Enter a public name and the value in the masked field. Press Enter
+  to advance, then **Add secret** to attach it. Escape cancels. The chip
+  shows the name. Tab to its remove button to discard the value.
+  Names, including names in messages and thread titles, are public.
+  Keep credentials out of names, commands and message text. The drawer
+  refuses an edit or paste that repeats a staged value in the same
+  draft or a quote comment. Keep the value out of image labels, file
+  names and paths too. If a paste mixes a staged value with other lines,
+  the whole paste stays out of the draft. Words already in other drafts
+  stay in place when you switch threads.
+- The drawer keeps unsent values in memory. Restarting the shell leaves
+  an **Add again** chip for each missing value. Add it again or remove it
+  before sending. Discarding the draft clears the values, even if you
+  undo the discard. Stop, archive and delete clear them too. Stopping a
+  parent also clears the values in each working Side it stops.
+- On send, even in a new thread or a queued or steered message, Lever
+  gives the Agent the name and a temporary file path. The thread needs
+  access that allows edits. Apps on your account can read the file.
+  Stop clears the file, and it expires after about 24 hours. If a queued
+  file is gone, Lever drops that message and explains why. To retry a
+  message with a secret, attach it again in a new message. See
+  [External credentials](../../docs/architecture.md#external-credentials)
+  for the limits of redaction and cleanup.
+- When you paste into a message, the drawer checks locally for GitHub
+  personal access tokens (`ghp_` and `github_pat_`), Google API keys
+  (`AIza`), OpenAI project keys (`sk-proj-`), Anthropic API keys
+  (`sk-ant-api03-`) and Stripe keys (`sk_live_` and `sk_test_`).
+  The check includes keys that the paste completes at the cursor.
+  If a key is complete at the end of the paste, words you type
+  while the clipboard is loading stay in your draft. Replacing a selection
+  in a key checks the whole word, including the part after the selection.
+  It sends nothing to check the text. This short list **cannot find
+  every key**. Use **Add a secret** when you know you have one.
+- The drawer holds a match outside the draft while you keep typing.
+  Tab to **Keep private** to attach each detected key. A line such as
+  `SERVICE_KEY=value` keeps its name and shows `SERVICE_KEY=[private]`.
+  The other lines stay in place. **Fill request** puts a single key into
+  the one empty masked field of an open request for you to review.
+  **Paste as text** puts the original text in the draft, where it can be
+  saved and sent to the Model. Escape dismisses the offer without pasting.
+  A quote comment refuses a paste that looks like a key. Paste it into
+  the message box to choose how to share it.
 - Send waits for that draft's file choices and pastes to finish.
   The drawer returns as soon as Files closes. You can keep typing while
   the files are prepared. Pressing Enter early leaves the draft unsent.

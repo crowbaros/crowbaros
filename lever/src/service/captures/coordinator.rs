@@ -58,6 +58,13 @@ pub(super) struct PendingCapture {
 }
 
 impl PendingCapture {
+    fn cancel(&mut self, reason: &str) {
+        if let PendingCaptureKind::SendAttach { send, .. } = &mut self.kind {
+            send.request.secrets.clear();
+        }
+        self.cancelled_reason = Some(reason.to_owned());
+    }
+
     pub(super) fn thread_id(&self) -> &str {
         match &self.kind {
             PendingCaptureKind::McpShare { thread_id, .. }
@@ -239,7 +246,7 @@ impl CaptureCoordinator {
                 && job.thread_id() == thread_id
                 && turn.is_none_or(|t| job.turn() == Some(t))
             {
-                job.cancelled_reason = Some(reason.to_string());
+                job.cancel(reason);
             }
         }
     }
@@ -255,7 +262,7 @@ impl CaptureCoordinator {
                 && job.thread_id() == thread_id
                 && requested_turn.is_none_or(|t| job.turn().is_none() || job.turn() == Some(t))
             {
-                job.cancelled_reason = Some(reason.to_string());
+                job.cancel(reason);
             }
         }
     }
@@ -273,7 +280,7 @@ impl CaptureCoordinator {
         self.recordings.peer_gone(peer_id, reason);
         for job in self.pending.values_mut() {
             if job.cancelled_reason.is_none() && job.owns_peer(peer_id) {
-                job.cancelled_reason = Some(reason.to_string());
+                job.cancel(reason);
             }
         }
     }
@@ -388,6 +395,48 @@ impl CaptureCoordinator {
             for entry in entries {
                 remove_volatile_capture_entry(&entry);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::service::{SendCaller, SendClient, decode::SendRequest};
+
+    #[test]
+    fn cancellation_drops_attached_values_before_a_delayed_capture_returns() {
+        for action in ["stop", "close", "disconnect"] {
+            let mut captures = CaptureCoordinator::default();
+            let mut request = SendRequest::to_thread("t-1", "Continue").ok().unwrap();
+            request
+                .secrets
+                .insert("Key".into(), crowbar_protocol::lever::SecretValue::new("dummy-only"));
+            captures.hold_send(
+                1,
+                Box::new(CapturedSend {
+                    client: SendClient {
+                        peer_id: 7,
+                        caller: SendCaller::Person,
+                        from_surface: true,
+                    },
+                    thread_id: "t-1".into(),
+                    request,
+                    attached: Default::default(),
+                    refused: None,
+                }),
+            );
+            match action {
+                "stop" => captures.cancel_for_stop("t-1", Some(1), action),
+                "close" => captures.cancel_for_thread("t-1", action),
+                _ => captures.cancel_for_peer(7, action),
+            }
+            let pending = captures.take_pending(1).unwrap();
+            assert_eq!(pending.cancelled_reason.as_deref(), Some(action));
+            let PendingCaptureKind::SendAttach { send, .. } = pending.kind else {
+                unreachable!()
+            };
+            assert!(send.request.secrets.is_empty());
         }
     }
 }

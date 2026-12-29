@@ -215,6 +215,7 @@ fn send_tip(
             (controller.staged_quotes.len(), "quote"),
             (controller.staged_images.len() + quoted_images, "image"),
             (controller.staged_documents.len(), "document"),
+            (controller.staged_secrets.len(), "secret"),
         ] {
             if n > 0 {
                 let _ = write!(tip, " · {n} {what}{}", if n == 1 { "" } else { "s" });
@@ -2711,7 +2712,8 @@ impl AgentSurface {
         let has_message = !controller.draft.trim().is_empty()
             || !controller.staged_quotes.is_empty()
             || !controller.staged_images.is_empty()
-            || !controller.staged_documents.is_empty();
+            || !controller.staged_documents.is_empty()
+            || !controller.staged_secrets.is_empty();
         let blocked = if let Some(reason) = self.quote_send_blocker(cx) {
             Some(reason)
         } else if controller.menu.is_some() {
@@ -2904,7 +2906,7 @@ impl AgentSurface {
             || (lists_threads && available < p.grow(860.))
             || (controller.share_menu.is_some() && !self.picker_open && available < p.grow(640.))
             || (compact && !state.turns().is_empty() && attachments::has_material(controller));
-        let stacked = check_folder || column < 580. + stop_room + quote_room || controller.pending_question.is_some();
+        let stacked = check_folder || column < 606. + stop_room + quote_room || controller.pending_question.is_some();
         let fixed = is_child || state.side_draft().is_some() || state.fixed_harness_problem().is_some();
         let inline_actions = single_line || (tight && stacked && !fixed);
         let inline_settings = inline_actions && controller.pending_question.is_none();
@@ -2925,21 +2927,25 @@ impl AgentSurface {
         } else {
             None
         };
-        let progress = controller.intake_progress.filter(|_| !inline_settings).map(|label| {
-            div()
-                .id("intake-progress")
-                .role(Role::Status)
-                .aria_label(label)
-                .min_w_0()
-                .truncate()
-                .text_size(p.interface.px(style::META))
-                .text_color(rgb(p.muted))
-                .child(label)
-        });
+        let progress = controller
+            .intake_progress
+            .filter(|_| !inline_settings && self.private_entry().is_none())
+            .map(|label| {
+                div()
+                    .id("intake-progress")
+                    .role(Role::Status)
+                    .aria_label(label)
+                    .min_w_0()
+                    .truncate()
+                    .text_size(p.interface.px(style::META))
+                    .text_color(rgb(p.muted))
+                    .child(label)
+            });
         let mut toolbar = div()
             .w_full()
             .pl(px(12.))
             .pr(px(8.))
+            .when(check_folder && column < 360., |row| row.px(px(4.)))
             .pb(px(if compact { 4. } else { 8. }))
             .when(inline_actions, |row| row.px(px(6.)).pb(px(2.)))
             .flex();
@@ -3004,7 +3010,7 @@ impl AgentSurface {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .when(controller.pending_question.is_some(), |row| {
+                        .when(check_folder || controller.pending_question.is_some(), |row| {
                             row.flex_wrap().gap_y(px(4.))
                         })
                         .child(buttons.unwrap_or_else(div))
@@ -3494,6 +3500,14 @@ impl AgentSurface {
                         .when(!reference, |b| b.child(icon("paperclip", p.muted, 15.)))
                         .child(tracked(&self.frame, control.into(), false)),
                 );
+                if !reference
+                    && enabled
+                    && self
+                        .private_entry()
+                        .is_none_or(|entry| matches!(entry.panel, crate::drawer::private_input::Panel::Menu(_)))
+                {
+                    row = row.child(self.attachment_options(p, cx));
+                }
             }
         }
         if let Some(shares) = shares {

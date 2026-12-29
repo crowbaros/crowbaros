@@ -495,3 +495,38 @@ fn a_launch_link_goes_away_when_its_thread_opens_or_leaves_the_list() {
         assert!(ctrl.render_snapshot().launch.is_none());
     }
 }
+
+#[test]
+fn private_draft_refused_launch_restores_its_own_message_after_another_thread_stages_a_value() {
+    let mut ctrl = drawer();
+    let open = |ctrl: &mut AgentController, thread: &str| {
+        act(ctrl, ThreadAction::Open(thread.into()));
+        ctrl.handle_event(
+            parse_agent_event(&json!({
+                "reply":"resumed","thread":thread,"turns":[]
+            }))
+            .unwrap(),
+        );
+        assert_eq!(ctrl.state().thread(), Some(thread));
+    };
+    open(&mut ctrl, "t-source");
+    let command = "/launch Compare staging with production";
+    let launch = select(&mut ctrl, command, None);
+    open(&mut ctrl, "t-other");
+    ctrl.handle_intent(AgentIntent::StageSecrets(
+        [("Service".into(), crowbar_protocol::lever::SecretValue::new("staging"))].into(),
+    ));
+    assert_eq!(ctrl.staged_secrets().len(), 1);
+    open(&mut ctrl, "t-source");
+    let effects = ctrl.handle_event(finish(
+        launch.request_id.as_deref().unwrap(),
+        LaunchOutcome::Refused("Choose a Model.".into()),
+    ));
+    no_start(&effects);
+    assert_eq!(ctrl.current_draft(), command);
+    assert_eq!(ctrl.draft_for("t-source"), Some(command));
+    assert!(ctrl.staged_secrets().is_empty());
+    assert!(effects.iter().any(|effect| matches!(effect,
+        AgentEffect::SaveDrafts(saved) if saved.followups["t-source"] == command
+    )));
+}

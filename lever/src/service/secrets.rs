@@ -1,15 +1,20 @@
 #[cfg(test)]
 mod tests;
 
+use super::wire::{RequestOutcome, error_outcome};
 use crate::mcp::secret::Prompt;
 use crate::store::StreamingPngRedactor;
 use crate::{runtime_dir, sys};
 use crowbar_ipc::secret::Secret;
-use crowbar_protocol::lever::{MAX_SECRET_FIELD_BYTES, SECRET_FILE_TTL_SECONDS, SecretValue, valid_secret_field};
+use crowbar_protocol::lever::{
+    ErrorCode, MAX_SECRET_FIELD_BYTES, SECRET_FILE_TTL_SECONDS, SecretValue, valid_attached_secret_name,
+    valid_secret_field,
+};
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, fstat, fstatfs, openat, statat};
 use serde_json::json;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::fs::File;
 use std::io::Write;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -41,7 +46,19 @@ pub(super) struct Origin {
 struct PrivateFile {
     directory: Arc<OwnedFd>,
     name: String,
+    path: String,
     file: File,
+}
+
+impl PrivateFile {
+    fn ready(&self, text: &str) -> bool {
+        text.lines().any(|line| line == self.path)
+            && fstat(&self.file).is_ok_and(|file| {
+                file.st_size > 0
+                    && statat(rustix::fs::CWD, &self.path, AtFlags::SYMLINK_NOFOLLOW)
+                        .is_ok_and(|entry| entry.st_ino == file.st_ino && entry.st_dev == file.st_dev)
+            })
+    }
 }
 
 fn erase(directory: BorrowedFd<'_>, name: &str, file: &File) {
@@ -80,6 +97,33 @@ fn in_memory(fd: BorrowedFd<'_>) -> bool {
     fstatfs(fd).is_ok_and(|stat| stat.f_type == libc::TMPFS_MAGIC)
 }
 
+fn secret_filename(name: &str) -> bool {
+    name.strip_prefix("secret-")
+        .is_some_and(|suffix| suffix.len() == 32 && suffix.bytes().all(|digit| digit.is_ascii_hexdigit()))
+}
+
+pub(super) fn attached_file(thread: &str, text: &str) -> bool {
+    let mut lines = text.lines().rev();
+    let Some(path) = lines.next().map(Path::new) else {
+        return false;
+    };
+    path.is_absolute()
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(secret_filename)
+        && path
+            .parent()
+            .is_some_and(|dir| dir.ends_with(Path::new("crowbar-lever/secrets").join(thread)))
+        && lines
+            .next()
+            .and_then(|line| line.strip_suffix(" (private file)"))
+            .is_some_and(valid_attached_secret_name)
+}
+
+pub(super) const REENTER: &str =
+    "The private file is no longer available. Add the secret again and send a new message.";
+
 fn sweep(runtime: &Path) {
     let uid = sys::current_uid();
     let Some(root) = runtime_dir::open_verified_lever_subdir(runtime, uid, "secrets", false) else {
@@ -90,10 +134,7 @@ fn sweep(runtime: &Path) {
             continue;
         };
         for name in names(directory.as_fd()) {
-            if !name
-                .strip_prefix("secret-")
-                .is_some_and(|suffix| suffix.len() == 32 && suffix.bytes().all(|digit| digit.is_ascii_hexdigit()))
-            {
+            if !secret_filename(&name) {
                 continue;
             }
             let flags = OFlags::WRONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
@@ -121,12 +162,54 @@ pub(super) enum DeliveryError {
     Unavailable,
 }
 
+pub(super) struct PrivateMessage<'a> {
+    pub(super) text: Cow<'a, str>,
+    delivery: Option<Delivery>,
+}
+
+impl<'a> PrivateMessage<'a> {
+    pub(super) fn plain(text: &'a str) -> Self {
+        Self {
+            text: Cow::Borrowed(text),
+            delivery: None,
+        }
+    }
+}
+
+enum Destination {
+    Queued(String),
+    Steering(String),
+    WaitingForPrompt,
+    Delivered,
+}
+
+impl Destination {
+    fn queue_id(&self) -> Option<&str> {
+        match self {
+            Self::Queued(id) | Self::Steering(id) => Some(id),
+            Self::WaitingForPrompt | Self::Delivered => None,
+        }
+    }
+}
+
 struct Delivery {
     origin: Origin,
+    destination: Destination,
     expires: Duration,
     files: Vec<PrivateFile>,
     patterns: Vec<Secret>,
     retry: Option<(Prompt, Result<String, &'static str>)>,
+}
+
+impl Delivery {
+    fn ready(&self, text: &str) -> bool {
+        self.expires > boottime() && !self.files.is_empty() && self.files.iter().all(|file| file.ready(text))
+    }
+
+    fn retire(&mut self) {
+        self.files.clear();
+        self.retry = None;
+    }
 }
 
 #[derive(Default)]
@@ -164,8 +247,17 @@ impl Secrets {
             if thread.is_none_or(|thread| entry.origin.thread == thread)
                 && turn.is_none_or(|turn| entry.origin.turn == turn)
             {
-                entry.files.clear();
-                entry.retry = None;
+                entry.retire();
+            }
+        }
+    }
+
+    pub(super) fn change_target(&mut self, thread: &str) {
+        for entry in &mut self.active {
+            if entry.origin.thread == thread
+                && matches!(entry.destination, Destination::Delivered | Destination::Steering(_))
+            {
+                entry.retire();
             }
         }
     }
@@ -181,6 +273,9 @@ impl Secrets {
     pub(super) fn end_turn(&mut self, thread: &str, turn: u64) {
         self.active.retain_mut(|entry| {
             if entry.origin.thread == thread && entry.origin.turn == turn {
+                if matches!(entry.destination, Destination::WaitingForPrompt) {
+                    entry.files.clear();
+                }
                 entry.retry = None;
                 return !entry.files.is_empty() || !entry.patterns.is_empty();
             }
@@ -219,6 +314,7 @@ impl Secrets {
         if prompt.key.is_some() {
             self.active.push(Delivery {
                 origin,
+                destination: Destination::Delivered,
                 expires: boottime().saturating_add(TTL),
                 files: Vec::new(),
                 patterns: Vec::new(),
@@ -241,6 +337,29 @@ impl Secrets {
         {
             return Err(DeliveryError::Invalid);
         }
+        let (paths, mut delivery) = self.write_files(origin, &values, |name| {
+            prompt.fields.iter().any(|field| field.name == name && field.secret)
+        })?;
+        let result = if prompt.fields.len() == 1 {
+            paths
+                .into_values()
+                .next()
+                .map_or_else(|| json!({}), |path| json!({"file": path}))
+        } else {
+            json!({"files": paths})
+        }
+        .to_string();
+        delivery.retry = prompt.key.as_ref().map(|_| (prompt.clone(), Ok(result.clone())));
+        self.active.push(delivery);
+        Ok(result)
+    }
+
+    fn write_files(
+        &self,
+        origin: &Origin,
+        values: &BTreeMap<String, SecretValue>,
+        masked: impl Fn(&str) -> bool,
+    ) -> Result<(BTreeMap<String, String>, Delivery), DeliveryError> {
         use DeliveryError::Unavailable;
         let runtime = self.runtime().ok_or(Unavailable)?;
         let (directory, base) = private_directory(&runtime, &origin.thread).ok_or(Unavailable)?;
@@ -260,34 +379,166 @@ impl Secrets {
             let mut private = PrivateFile {
                 directory: directory.clone(),
                 name,
+                path: path.to_owned(),
                 file,
             };
             private.file.write_all(bytes).map_err(|_| Unavailable)?;
-            if bytes.len() >= MIN_REDACT_BYTES && prompt.fields.iter().any(|field| field.name == key && field.secret) {
+            if bytes.len() >= MIN_REDACT_BYTES && masked(key) {
                 let mut pattern = Secret::zeroed(bytes.len());
                 pattern.as_mut_slice().copy_from_slice(bytes);
                 patterns.push(pattern);
             }
-            paths.insert(key, path.to_owned());
+            paths.insert(key.clone(), path.to_owned());
             files.push(private);
         }
-        let result = if prompt.fields.len() == 1 {
-            paths
-                .into_values()
-                .next()
-                .map_or_else(|| json!({}), |path| json!({"file": path}))
-        } else {
-            json!({"files": paths})
+        Ok((
+            paths,
+            Delivery {
+                origin: origin.clone(),
+                destination: Destination::Delivered,
+                expires: boottime().saturating_add(TTL),
+                files,
+                patterns,
+                retry: None,
+            },
+        ))
+    }
+
+    fn check_message_access(mode: &str) -> Result<(), RequestOutcome> {
+        if !super::thread_access::writable_mode(mode) {
+            return Err(error_outcome(
+                ErrorCode::Refused,
+                "Choose access that allows edits before sharing a secret.",
+            ));
         }
-        .to_string();
-        self.active.push(Delivery {
-            origin: origin.clone(),
-            expires: boottime().saturating_add(TTL),
-            files,
-            patterns,
-            retry: prompt.key.as_ref().map(|_| (prompt.clone(), Ok(result.clone()))),
+        Ok(())
+    }
+
+    fn check_message_names(&self, values: &BTreeMap<String, SecretValue>) -> Result<(), RequestOutcome> {
+        if values.keys().any(|name| self.private_on_this_machine(name)) {
+            return Err(error_outcome(
+                ErrorCode::Refused,
+                "Choose public names for your secrets.",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn prepare_message<'a>(
+        &self,
+        thread: &str,
+        mode: &str,
+        text: &'a str,
+        values: &BTreeMap<String, SecretValue>,
+    ) -> Result<PrivateMessage<'a>, RequestOutcome> {
+        if values.is_empty() {
+            return Ok(PrivateMessage::plain(text));
+        }
+        Self::check_message_access(mode)?;
+        self.check_message_names(values)?;
+        let origin = Origin {
+            thread: thread.to_owned(),
+            turn: 0,
+            subagent: None,
+        };
+        let (paths, delivery) = self.write_files(&origin, values, |_| true).map_err(|_| {
+            error_outcome(
+                ErrorCode::StorageError,
+                "Lever could not create private temporary files in the runtime directory.",
+            )
+        })?;
+        let mut message = text.to_owned();
+        for (name, path) in paths {
+            if !message.is_empty() {
+                message.push_str("\n\n");
+            }
+            let _ = write!(message, "{name} (private file)\n{path}");
+        }
+        Ok(PrivateMessage {
+            text: Cow::Owned(message),
+            delivery: Some(delivery),
+        })
+    }
+
+    pub(super) fn accept_message(&mut self, message: &mut PrivateMessage<'_>, turn: u64, queued: Option<&str>) {
+        if let Some(mut delivery) = message.delivery.take() {
+            delivery.origin.turn = turn;
+            delivery.destination = match queued {
+                Some(id) if turn == 0 => Destination::Queued(id.to_owned()),
+                Some(id) => Destination::Steering(id.to_owned()),
+                None => Destination::WaitingForPrompt,
+            };
+            self.active.push(delivery);
+        }
+    }
+
+    pub(super) fn queued_ready(&self, thread: &str, id: &str, text: &str) -> bool {
+        let queued = self.active.iter().find(|entry| {
+            entry.origin.thread == thread && matches!(&entry.destination, Destination::Queued(key) if key == id)
         });
-        Ok(result)
+        queued.map_or_else(|| !attached_file(thread, text), |entry| entry.ready(text))
+    }
+
+    pub(super) fn prompt_ready(&self, thread: &str, turn: u64, text: &str, mode: &str) -> Result<(), &'static str> {
+        let pending = self.active.iter().find(|entry| {
+            entry.origin.thread == thread
+                && entry.origin.turn == turn
+                && matches!(entry.destination, Destination::WaitingForPrompt)
+        });
+        if pending.is_none() && !attached_file(thread, text) {
+            return Ok(());
+        }
+        if !super::thread_access::writable_mode(mode) {
+            return Err("This session only allows reading. Choose access that allows edits and add the secret again.");
+        }
+        pending.filter(|entry| entry.ready(text)).map(|_| ()).ok_or(REENTER)
+    }
+
+    pub(super) fn prompt_sent(&mut self, thread: &str, turn: u64) {
+        for entry in &mut self.active {
+            if entry.origin.thread == thread
+                && entry.origin.turn == turn
+                && matches!(entry.destination, Destination::WaitingForPrompt)
+            {
+                entry.destination = Destination::Delivered;
+            }
+        }
+    }
+
+    pub(super) fn start_queued(&mut self, id: &str, turn: u64) {
+        if let Some(entry) = self.by_queue_id(id) {
+            entry.destination = Destination::WaitingForPrompt;
+            entry.origin.turn = turn;
+        }
+    }
+
+    pub(super) fn settle_steer(&mut self, id: &str, queued: bool) {
+        if let Some(entry) = self.by_queue_id(id) {
+            if queued {
+                entry.destination = Destination::Queued(id.to_owned());
+                entry.origin.turn = 0;
+            } else {
+                entry.retire();
+                entry.destination = Destination::Delivered;
+            }
+        }
+    }
+
+    fn by_queue_id(&mut self, id: &str) -> Option<&mut Delivery> {
+        self.active
+            .iter_mut()
+            .find(|entry| entry.destination.queue_id() == Some(id))
+    }
+
+    pub(super) fn delivered(&mut self, id: &str, turn: u64) {
+        if let Some(entry) = self.by_queue_id(id) {
+            entry.destination = Destination::Delivered;
+            entry.origin.turn = turn;
+        }
+    }
+
+    pub(super) fn discard_queued(&mut self, id: &str) {
+        self.active.retain(|entry| entry.destination.queue_id() != Some(id));
     }
 
     fn patterns<'a>(&'a self, thread: &'a str) -> impl Iterator<Item = &'a [u8]> + Clone {

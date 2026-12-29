@@ -911,3 +911,51 @@ fn quotes_in_a_draft_saved_before_thread_places_load_and_send() {
         "{sent:?}"
     );
 }
+
+#[test]
+fn private_draft_stopping_a_parent_clears_its_working_side_before_confirmation() {
+    use crate::agent::controller::DraftIntake;
+    use crowbar_protocol::lever::SecretValue;
+    let mut ctrl = with_parent(None);
+    list(&mut ctrl, None, &["one"]);
+    act(&mut ctrl, ThreadAction::Open("one".into()));
+    let mut child = aside("one");
+    child["mode"] = json!("ask-first");
+    resume(&mut ctrl, child);
+    receive(
+        &mut ctrl,
+        json!({"reply":"task-parent","thread":"source","parent":parent()}),
+    );
+    let stage = |ctrl: &mut AgentController, value: &str| {
+        ctrl.handle_intent(AgentIntent::StageSecrets(
+            [("Service".into(), SecretValue::new(value))].into(),
+        ));
+        assert_eq!(ctrl.staged_secrets().len(), 1);
+        assert!(!ctrl.staged_secrets()[0].missing);
+    };
+    stage(&mut ctrl, "first-example");
+    let stale = [
+        DraftIntake::PasteText,
+        DraftIntake::SecretForm,
+        DraftIntake::PrivatePaste,
+    ]
+    .map(|kind| ctrl.track_intake("one", kind));
+    assert!(stale.iter().all(|pending| ctrl.accepts_input(pending)));
+    let stop = ctrl.handle_intent(AgentIntent::StopParent {
+        child: "one".into(),
+        parent: "source".into(),
+    });
+    assert!(has_command(&stop, |cmd| matches!(cmd,
+        AgentCommand::Stop { thread, turn: None } if thread == "source"
+    )));
+    assert!(ctrl.staged_secrets()[0].missing);
+    assert!(stale.iter().all(|pending| !ctrl.accepts_input(pending)));
+    stage(&mut ctrl, "fresh-example");
+    let fresh = ctrl.track_intake("one", DraftIntake::SecretForm);
+    ctrl.handle_event(AgentEvent::Stopped {
+        thread: "one".into(),
+        turn: 1,
+    });
+    assert!(!ctrl.staged_secrets()[0].missing);
+    assert!(ctrl.accepts_input(&fresh));
+}

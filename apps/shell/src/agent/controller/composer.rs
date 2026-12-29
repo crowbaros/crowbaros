@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 mod archive;
+mod secrets;
 pub(super) mod work_folders;
 
 use std::collections::{HashMap, HashSet};
@@ -43,6 +44,7 @@ pub(super) struct Composer {
     pub(super) quotes: HashMap<String, Vec<StagedQuote>>,
     pub(super) attached_images: HashMap<String, Vec<StagedImage>>,
     pub(super) attached_documents: HashMap<String, Vec<StagedDocument>>,
+    pub(super) secrets: secrets::AttachedSecrets,
     pub(super) delegates: HashMap<String, TurnDelegate>,
     pub(super) goals: HashMap<String, super::StagedGoal>,
     pub(super) workspaces: HashMap<String, DraftWorkspace>,
@@ -83,6 +85,7 @@ impl Composer {
             quotes: HashMap::new(),
             attached_images: HashMap::new(),
             attached_documents: HashMap::new(),
+            secrets: secrets::AttachedSecrets::default(),
             delegates: HashMap::new(),
             goals: HashMap::new(),
             workspaces: HashMap::new(),
@@ -165,6 +168,8 @@ impl Composer {
     pub(super) fn intake_progress(&self, state: &AgentState) -> Option<&'static str> {
         self.current_intake(state).next().map(|source| match source {
             DraftIntake::PasteText => "Pasting text…",
+            DraftIntake::PrivatePaste => "Choose how to paste the key",
+            DraftIntake::SecretForm => "Finish adding the secret first",
             DraftIntake::Reference => "Inserting paths…",
             DraftIntake::PasteFiles | DraftIntake::Attach => "Preparing files…",
         })
@@ -236,10 +241,84 @@ impl Composer {
         self.attached_documents.get(&key).cloned().unwrap_or_default()
     }
 
+    pub(super) fn attachment_text(&self, key: &str) -> impl Iterator<Item = &str> {
+        let removed = self
+            .removed_quotes
+            .as_ref()
+            .filter(|(owner, _)| owner == key)
+            .into_iter()
+            .flat_map(|(_, quotes)| quotes.iter().map(|(_, quote)| quote));
+        self.quotes
+            .get(key)
+            .into_iter()
+            .flatten()
+            .chain(removed)
+            .flat_map(quote_text)
+            .chain(self.attached_images.get(key).into_iter().flatten().flat_map(image_text))
+            .chain(
+                self.attached_documents
+                    .get(key)
+                    .into_iter()
+                    .flatten()
+                    .flat_map(document_text),
+            )
+            .chain(
+                self.unsent_threads
+                    .iter()
+                    .find(|draft| draft.id == key)
+                    .and_then(|draft| draft.fallback_title.as_deref()),
+            )
+    }
+
+    pub(super) fn stage_secrets(
+        &mut self,
+        state: &AgentState,
+        values: std::collections::BTreeMap<String, crowbar_protocol::lever::SecretValue>,
+    ) {
+        let key = state.thread().map_or_else(|| self.keep_draft_id(), str::to_owned);
+        if key.starts_with(UNSENT_DRAFT_PREFIX) {
+            self.ensure_unsent_row(state, &key, Some("Private input".into()));
+        }
+        self.secrets.stage(key, values);
+    }
+
+    pub(super) fn remove_secret(&mut self, state: &AgentState, id: u64) -> bool {
+        let key = self.active_key(state);
+        let removed = self.secrets.remove(&key, id);
+        if removed {
+            self.prune_unsent_if_empty(&key);
+        }
+        removed
+    }
+
+    pub(super) fn clear_secret_values(&mut self, owner: Option<&str>) {
+        self.pending_intake.retain(|(target, source)| {
+            !matches!(
+                source,
+                DraftIntake::PasteText | DraftIntake::PrivatePaste | DraftIntake::SecretForm
+            ) || owner.is_some_and(|key| target.upgrade().is_some_and(|target| &*target != key))
+        });
+        self.secrets.clear(owner);
+    }
+
+    pub(super) fn take_secret_labels(&mut self, key: &str) -> Vec<super::SecretLabel> {
+        self.clear_secret_values(Some(key));
+        self.secrets.labels.remove(key).unwrap_or_default()
+    }
+
+    pub(super) fn waiting_for_cleared_secret(&self) -> bool {
+        self.waiting_for_save.is_some()
+            && self
+                .submitted
+                .iter()
+                .any(|sent| sent.key.is_some() && self.secrets.missing(&sent.secrets))
+    }
+
     pub(super) fn has_current_attachments(&self, state: &AgentState) -> bool {
         let key = self.active_key(state);
         self.attached_images.get(&key).is_some_and(|list| !list.is_empty())
             || self.attached_documents.get(&key).is_some_and(|list| !list.is_empty())
+            || self.secrets.labels.contains_key(&key)
     }
 
     pub(super) fn current_delegate(&self, state: &AgentState) -> Option<TurnDelegate> {
@@ -436,7 +515,13 @@ impl Composer {
         let mut skipped_doc_cap = SkippedAtLimit::default();
         let mut skipped_dup = 0usize;
 
+        let private = |text: &str| self.secrets.contains_value(&key, text);
+        let mut withheld = false;
         for mut img in images {
+            if image_text(&img).any(private) {
+                withheld = true;
+                continue;
+            }
             if let Some(src) = img.source_path.as_deref()
                 && staged_images.iter().any(|e| e.source_path.as_deref() == Some(src))
             {
@@ -453,6 +538,10 @@ impl Composer {
                 })
             {
                 let renamed = next_auto_clipboard_image_label(&live_image_labels);
+                if private(&renamed) {
+                    withheld = true;
+                    continue;
+                }
                 img.label = Some(renamed);
             }
             if let Some(label) = img.label.clone() {
@@ -465,6 +554,10 @@ impl Composer {
         }
 
         for mut doc in documents {
+            if document_text(&doc).into_iter().any(private) {
+                withheld = true;
+                continue;
+            }
             if staged_docs.iter().any(|e| e.canonical_path == doc.canonical_path) {
                 skipped_dup += 1;
                 continue;
@@ -497,6 +590,9 @@ impl Composer {
             };
         }
 
+        if withheld || notice.as_deref().is_some_and(private) {
+            notice = Some("Skipped a file. Keep the secret out of file names and paths.".into());
+        }
         let fallback_title = staged_images
             .first()
             .and_then(|img| img.label.clone())
@@ -562,12 +658,17 @@ impl Composer {
         let key = self.active_key(state);
         let removed_imgs = self.attached_images.remove(&key).is_some_and(|l| !l.is_empty());
         let removed_docs = self.attached_documents.remove(&key).is_some_and(|l| !l.is_empty());
+        let removed_secrets = self.secrets.labels.contains_key(&key);
+        if removed_secrets {
+            self.secrets.clear(Some(&key));
+            self.secrets.labels.remove(&key);
+        }
         let had_notice = self.notices.visible().is_some();
         self.notices = IntakeNotices::default();
-        if removed_imgs || removed_docs {
+        if removed_imgs || removed_docs || removed_secrets {
             self.prune_unsent_if_empty(&key);
         }
-        removed_imgs || removed_docs || had_notice
+        removed_imgs || removed_docs || removed_secrets || had_notice
     }
 }
 
@@ -593,7 +694,11 @@ impl Composer {
         QuoteTarget::Draft(id)
     }
 
-    pub(super) fn add_quote_to_target(&mut self, state: &AgentState, input: NewStagedQuote) -> (u64, String) {
+    pub(super) fn add_quote_to_target(
+        &mut self,
+        state: &AgentState,
+        input: NewStagedQuote,
+    ) -> Result<String, &'static str> {
         let NewStagedQuote {
             target,
             preview,
@@ -642,8 +747,7 @@ impl Composer {
                 thread.unwrap_or_else(|| self.conversation_draft(&project).id)
             }
         };
-        let fallback_title = quote_fallback_title(&comment, source.as_ref(), &preview, !images.is_empty());
-        self.quotes.entry(key.clone()).or_default().push(StagedQuote {
+        let quote = StagedQuote {
             conversation,
             id,
             preview,
@@ -653,14 +757,24 @@ impl Composer {
             comment,
             source,
             images,
-        });
+        };
+        if quote_text(&quote).any(|text| self.secrets.contains_value(&key, text)) {
+            return Err("Keep the secret out of quotes, comments and file names.");
+        }
+        let fallback_title = quote_fallback_title(
+            &quote.comment,
+            quote.source.as_ref(),
+            &quote.preview,
+            !quote.images.is_empty(),
+        );
+        self.quotes.entry(key.clone()).or_default().push(quote);
         if key.starts_with(UNSENT_DRAFT_PREFIX) {
             self.ensure_unsent_row(state, &key, fallback_title);
         }
         if set_sticky {
             self.sticky_quote_target = Some(key.clone());
         }
-        (id, key)
+        Ok(key)
     }
 }
 
@@ -840,6 +954,7 @@ impl Composer {
         self.quotes.get(key).is_some_and(|q| !q.is_empty())
             || self.attached_images.get(key).is_some_and(|i| !i.is_empty())
             || self.attached_documents.get(key).is_some_and(|d| !d.is_empty())
+            || self.secrets.labels.contains_key(key)
             || self.delegates.contains_key(key)
             || self.waits_in_copy(key)
             || self.pending_owner() == Some(key)
@@ -1021,6 +1136,7 @@ impl Composer {
             quotes: self.quotes.remove(id).unwrap_or_default(),
             images: self.attached_images.remove(id).unwrap_or_default(),
             documents: self.attached_documents.remove(id).unwrap_or_default(),
+            secrets: self.take_secret_labels(id),
             delegate: self.delegates.remove(id),
             workspace: self.workspaces.remove(id),
         };
@@ -1041,6 +1157,9 @@ impl Composer {
         }
         if !draft.documents.is_empty() {
             self.attached_documents.insert(key.clone(), draft.documents);
+        }
+        if !draft.secrets.is_empty() {
+            self.secrets.labels.insert(key.clone(), draft.secrets);
         }
         if let Some(delegate) = draft.delegate {
             self.delegates.insert(key.clone(), delegate);
@@ -1067,6 +1186,7 @@ impl Composer {
         self.quotes.remove(id);
         self.attached_images.remove(id);
         self.attached_documents.remove(id);
+        self.take_secret_labels(id);
         self.delegates.remove(id);
         self.workspaces.remove(id);
         if self.sticky_quote_target.as_deref() == Some(id) {
@@ -1093,6 +1213,7 @@ impl Composer {
         reconcile_quotes_on_sent(&mut self.quotes, &owner, thread, &sent.quotes);
         reconcile_staged_images_on_sent(&mut self.attached_images, &owner, thread, &sent.images);
         reconcile_staged_documents_on_sent(&mut self.attached_documents, &owner, thread, &sent.documents);
+        self.secrets.acknowledge(&owner, thread, &sent.secrets);
         reconcile_staged_delegate_on_sent(&mut self.delegates, &owner, thread, sent.delegate.as_ref());
         if self
             .goals
@@ -1158,8 +1279,12 @@ impl Composer {
     }
 
     pub(super) fn set_composer_text_only(&mut self, text: impl Into<String>, effects: &mut Vec<AgentEffect>) {
-        self.pending_intake
-            .retain(|(_, source)| *source != DraftIntake::PasteText);
+        self.pending_intake.retain(|(_, source)| {
+            !matches!(
+                source,
+                DraftIntake::PasteText | DraftIntake::PrivatePaste | DraftIntake::SecretForm
+            )
+        });
         let text = text.into();
         self.current_draft.clone_from(&text);
         if let Some(prev) = effects
@@ -1181,6 +1306,33 @@ pub(super) fn has_meaningful_draft_text(text: &str) -> bool {
         slash::Typed::Command { name, arg } => !arg.is_empty() && name.eq_ignore_ascii_case(slash::Own::Launch.name()),
         slash::Typed::Name(_) => false,
     }
+}
+
+fn image_text(image: &StagedImage) -> impl Iterator<Item = &str> {
+    [image.label.as_deref(), image.source_path.as_deref()]
+        .into_iter()
+        .flatten()
+}
+
+fn document_text(document: &StagedDocument) -> [&str; 3] {
+    [&document.name, &document.path, &document.canonical_path]
+}
+
+fn quote_text(quote: &StagedQuote) -> impl Iterator<Item = &str> {
+    [quote.preview.as_str(), quote.markdown.as_str(), quote.comment.as_str()]
+        .into_iter()
+        .chain(quote.images.iter().flat_map(image_text))
+        .chain(quote.code_language.as_deref())
+        .chain(quote.source.iter().flat_map(|source| {
+            [
+                source.app_id.as_deref(),
+                source.title.as_deref(),
+                source.url.as_deref(),
+                source.file_path.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+        }))
 }
 
 /// The key a thread's unsent words are kept under: its ID, or nothing for

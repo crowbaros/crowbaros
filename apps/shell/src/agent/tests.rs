@@ -4698,6 +4698,7 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
         effort: None,
     });
     sender.dispatch(AgentCommand::Send {
+        secrets: Default::default(),
         goal: None,
         conversation: None,
         expected_mode: None,

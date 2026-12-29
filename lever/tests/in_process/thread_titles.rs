@@ -284,6 +284,54 @@ fn a_new_threads_first_title_is_written_by_a_model_in_a_run_that_is_no_threads()
 }
 
 #[test]
+fn a_title_or_title_error_cannot_quote_an_attached_value_even_across_the_title_limit() {
+    use std::os::unix::fs::PermissionsExt;
+    const SAMPLE: &str = "example-title-credential";
+    for failed in [false, true] {
+        let runtime = TempDir::mounted();
+        std::fs::set_permissions(&runtime.0, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut rig = rig(HarnessKind::ClaudeCode);
+        rig.svc.set_secret_runtime_dir_for_test(runtime.0.clone());
+        let (sent, _) = rig.ask(json!({
+            "op":"send","mode":"ask-first","text":"","secrets":{"Example key":SAMPLE}
+        }));
+        let thread = sent["thread"].as_str().unwrap();
+        let title = "Example key (private file)";
+        assert_eq!(rig.listed(thread)["title"], title);
+        rig.harness.push_event(HarnessEvent::Initialized);
+        rig.read();
+        let (run, prompt) = rig.open_title_run("s-title");
+        assert!(!prompt.contains(SAMPLE));
+        let said = if failed {
+            rig.harness.push_event(HarnessEvent::PromptFinished {
+                thread_id: run.clone(),
+                turn: 1,
+                outcome: TurnOutcome::Failed(format!("Unable to use {SAMPLE}").into()),
+            });
+            let mut said = rig.read();
+            rig.harness.push_event(HarnessEvent::SessionDeleted {
+                thread_id: run,
+                result: Ok(()),
+            });
+            said.extend(rig.read());
+            said
+        } else {
+            rig.answer_title(&run, &format!("{} {SAMPLE}", "A".repeat(71)))
+        };
+        assert!(!format!("{said:?}").contains(SAMPLE));
+        let row = rig.listed(thread);
+        assert_eq!(row["title"], title);
+        assert!(row.get("titling").is_none());
+        for file in std::fs::read_dir(&rig._dir.0).unwrap().flatten() {
+            if file.file_type().unwrap().is_file() {
+                let bytes = std::fs::read(file.path()).unwrap();
+                assert!(!bytes.windows(SAMPLE.len()).any(|w| w == SAMPLE.as_bytes()));
+            }
+        }
+    }
+}
+
+#[test]
 fn opencode_titles_its_own_sessions_so_lever_asks_for_no_first_title() {
     let mut rig = rig(HarnessKind::OpenCode);
     let thread = rig.thread("tidy my notes", "s-1");

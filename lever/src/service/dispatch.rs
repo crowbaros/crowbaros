@@ -499,6 +499,11 @@ impl Service {
         {
             return error_outcome(ErrorCode::Unauthorized, super::catalog::PERSON_SWITCHES);
         }
+        if matches!(&request, ClientRequest::Send { secrets, .. } if !secrets.is_empty())
+            && !matches!(self.peers.request_sender(), Some(RequestSender::Person))
+        {
+            return error_outcome(ErrorCode::Unauthorized, "Only the person can attach a secret.");
+        }
         if from_thread && matches!(request, ClientRequest::Send { delegate: Some(_), .. }) {
             return error_outcome(
                 ErrorCode::Unauthorized,

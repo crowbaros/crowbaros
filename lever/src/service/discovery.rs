@@ -222,6 +222,7 @@ impl DiscoveryCoordinator {
     pub(super) fn mark_pending_sends_stopped(&mut self, thread_id: &str) {
         for pending in &mut self.pending_sends {
             if pending.thread_id == thread_id {
+                pending.request.secrets.clear();
                 pending.stopped = true;
             }
         }
@@ -1328,6 +1329,28 @@ mod tests {
         fn list_sessions(&self) -> Result<Listing, String> {
             Ok(Listing::default())
         }
+    }
+
+    #[test]
+    fn stop_drops_attached_values_before_a_delayed_history_read_returns() {
+        let mut coordinator = DiscoveryCoordinator::new_empty(DEFAULT_DISCOVERY_DEBOUNCE);
+        let client = crate::service::SendClient {
+            peer_id: 7,
+            caller: crate::service::SendCaller::Person,
+            from_surface: true,
+        };
+        for thread in ["t-1", "t-2"] {
+            let mut request = SendRequest::to_thread(thread, "Continue").ok().unwrap();
+            request
+                .secrets
+                .insert("Key".into(), crowbar_protocol::lever::SecretValue::new("dummy-only"));
+            coordinator.hold_send(client, thread, request);
+        }
+        coordinator.mark_pending_sends_stopped("t-1");
+        let first = coordinator.take_sends_waiting_on("t-1").pop().unwrap();
+        assert!(first.stopped && first.request.secrets.is_empty());
+        let other = coordinator.take_sends_waiting_on("t-2").pop().unwrap();
+        assert!(!other.stopped && other.request.secrets.len() == 1);
     }
 
     #[test]

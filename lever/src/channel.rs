@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 /// Maximum inbound JSON frame length on Lever's sockets (24 MiB), sized to carry
 /// `MAX_SEND_IMAGES` base64-encoded PNG attachments alongside message text.
-pub const SURFACE_MAX_FRAME: usize = 24 * 1024 * 1024;
+pub use wire::SURFACE_MAX_FRAME;
 
 /// No frame Lever sends is longer than this (4 MiB). A message that is goes
 /// in parts, each a frame no longer, which the peer joins.
@@ -847,9 +847,12 @@ impl Peer {
         {
             drop(wire::SecretValue::new(text));
         }
-        if value.get("op").and_then(Value::as_str) == Some("answer-secret")
-            && let Some(fields) = value.get_mut("values").and_then(Value::as_object_mut)
-        {
+        let private = match value["op"].as_str() {
+            Some("answer-secret") => value.get_mut("values"),
+            Some("send") => value.get_mut("secrets"),
+            _ => None,
+        };
+        if let Some(fields) = private.and_then(Value::as_object_mut) {
             for field in fields.values_mut() {
                 if let Value::String(text) = field.take() {
                     drop(wire::SecretValue::new(text));

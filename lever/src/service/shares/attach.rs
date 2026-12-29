@@ -2,11 +2,12 @@ use super::super::Service;
 use super::super::wire::{RequestOutcome, error_outcome, unix_now};
 use crate::fulcrum::{self, ClipboardPayload, FulcrumError, SelectionPayload};
 use crate::harness::PromptImage;
-use crate::log::Log;
 use crowbar_protocol::lever::{
     ErrorCode, SHARE_KIND_CLIPBOARD, SHARE_KIND_DISPLAY, SHARE_KIND_SELECTION, SHARE_KIND_USE_DISPLAY,
-    SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW, SendShare, ShareAudit, share_kind_is_capture, share_kind_is_use,
+    SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW, SecretValue, SendShare, ShareAudit, share_kind_is_capture,
+    share_kind_is_use,
 };
+use std::collections::BTreeMap;
 
 /// An attached PNG image (clipboard image, window capture, or display capture)
 /// held strictly in memory until prompt dispatch (never persisted to SQLite).
@@ -87,7 +88,7 @@ impl Service {
         &mut self,
         thread_id: &str,
         shares: &[SendShare],
-        _log: &mut Log,
+        secrets: &BTreeMap<String, SecretValue>,
     ) -> Result<PreparedAttachedShares, RequestOutcome> {
         let mut out = AttachedSharePayload {
             thread_id: thread_id.to_string(),
@@ -106,6 +107,15 @@ impl Service {
         }
         let now = unix_now();
         let mut blocks = Vec::new();
+        let check = |text: &str| {
+            if secrets.values().any(|value| text.contains(value.as_str())) {
+                return Err(error_outcome(
+                    ErrorCode::Refused,
+                    "The clipboard or selection contains an attached secret. Remove the clipboard share before sending.",
+                ));
+            }
+            Ok(())
+        };
         for share in shares {
             let fulcrum_key = share.share_thread.as_deref().unwrap_or(thread_id).to_string();
             let is_use = share_kind_is_use(&share.kind);
@@ -184,6 +194,7 @@ impl Service {
                             bytes,
                             truncated,
                         } => {
+                            check(&text)?;
                             blocks.push(fulcrum::format_shared_clipboard_text(&text, truncated));
                             out.audits.push(ShareAudit {
                                 kind: SHARE_KIND_CLIPBOARD.to_string(),
@@ -241,6 +252,7 @@ impl Service {
                     }) = read.selection
                         && !text.is_empty()
                     {
+                        check(&text)?;
                         blocks.push(fulcrum::format_shared_selection_text(&text, truncated));
                         out.audits.push(ShareAudit {
                             kind: SHARE_KIND_SELECTION.to_string(),

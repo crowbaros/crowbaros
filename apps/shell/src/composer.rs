@@ -219,6 +219,7 @@ pub(crate) struct Composer {
     pastes: paste::Pastes,
     comment_session: Rc<()>,
     comment_paste_error: Option<PasteFailure>,
+    comment_guard: Option<CommentGuard>,
     whole_paste: bool,
     focus_handle: FocusHandle,
     state: TextBuffer,
@@ -233,6 +234,12 @@ pub(crate) struct Composer {
     is_selecting: bool,
     auto_closed_backtick_at: Option<usize>,
     writing: Writing,
+}
+
+struct CommentGuard {
+    model: WeakEntity<crate::model::Model>,
+    public: String,
+    notice: Option<&'static str>,
 }
 
 impl Composer {
@@ -251,6 +258,7 @@ impl Composer {
             pastes: paste::Pastes::default(),
             comment_session: Rc::default(),
             comment_paste_error: None,
+            comment_guard: None,
             whole_paste: false,
             focus_handle: cx.focus_handle(),
             state: TextBuffer::new_multiline(placeholder, max_len),
@@ -296,14 +304,29 @@ impl Composer {
         );
     }
 
+    pub(crate) fn begin_quote_comment(
+        &mut self,
+        text: String,
+        model: &Entity<crate::model::Model>,
+        cx: &mut Context<Self>,
+    ) {
+        self.begin_comment(text, cx);
+        self.comment_guard = Some(CommentGuard {
+            model: model.downgrade(),
+            public: self.state.text().to_owned(),
+            notice: None,
+        });
+    }
+
     pub(crate) fn begin_comment(&mut self, text: String, cx: &mut Context<Self>) {
+        self.comment_guard = None;
         self.comment_session = Rc::default();
         self.writing = Writing::default();
         self.state.set_text(text);
         self.scroll_y = px(0.);
+        self.after_edit(cx);
         self.writing
             .enable(&self.state, |_| Some(Prose::Markdown), IgnoredWords::default(), cx);
-        self.after_edit(cx);
     }
 
     pub(crate) fn begin_note(&mut self, text: String, cx: &mut Context<Self>) {
@@ -345,17 +368,30 @@ impl Composer {
     pub(crate) fn take_comment(&mut self, cx: &mut Context<Self>) -> String {
         self.comment_session = Rc::default();
         self.comment_paste_error = None;
+        self.comment_guard = None;
         self.writing = Writing::default();
         cx.notify();
         self.state.take_text()
     }
 
     fn edited(&mut self, source: Input, cx: &mut Context<Self>) {
-        self.writing.changed(&self.state, source, cx);
         self.after_edit(cx);
+        self.writing.changed(&self.state, source, cx);
     }
 
     fn after_edit(&mut self, cx: &mut Context<Self>) {
+        if let Some(guard) = &mut self.comment_guard {
+            if let Some(model) = guard.model.upgrade()
+                && let Some(public) = model.read(cx).agent.undo_private_edit(&guard.public, self.state.text())
+            {
+                guard.public = public;
+                self.state.set_text(&guard.public);
+                guard.notice = Some("Keep the secret out of the comment.");
+            } else {
+                guard.notice = None;
+                self.state.text().clone_into(&mut guard.public);
+            }
+        }
         self.comment_paste_error = None;
         self.goal_x = None;
         self.manual_scroll = false;
@@ -368,7 +404,7 @@ impl Composer {
     }
 
     pub(crate) fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        if self.whole_paste {
+        if self.whole_paste || self.comment_guard.is_some() {
             let point = self.paste_point();
             self.comment_paste_error = None;
             if !self.paste_at(point, text, cx) {
@@ -384,7 +420,33 @@ impl Composer {
         self.pastes.begin(&self.state)
     }
 
+    pub(crate) fn preview_paste(&self, point: &PastePoint, text: &str) -> Option<paste::PastePreview> {
+        point.preview(&self.state, text)
+    }
+
+    pub(crate) fn paste_whole_at(&mut self, point: PastePoint, text: &str, cx: &mut Context<Self>) -> bool {
+        !point.exceeds_limit(&self.state, text) && self.paste_at(point, text, cx)
+    }
+
     pub(crate) fn paste_at(&mut self, point: PastePoint, text: &str, cx: &mut Context<Self>) -> bool {
+        if let Some(guard) = &mut self.comment_guard {
+            let Some(preview) = point.preview(&self.state, text) else {
+                return false;
+            };
+            if crate::agent::private_paste::contains_key(text)
+                || crate::agent::private_paste::contains_key(preview.text.as_str())
+                || preview.private_offer().is_some()
+            {
+                guard.notice = Some("This looks like a key. Paste it in the message to choose.");
+                return false;
+            }
+            if let Some(model) = guard.model.upgrade()
+                && model.read(cx).agent.check_public_text(preview.text.as_str()).is_err()
+            {
+                guard.notice = Some("Keep the secret out of the comment.");
+                return false;
+            }
+        }
         if self.whole_paste && point.exceeds_limit(&self.state, text) {
             self.comment_paste_error = Some(PasteFailure::TooLong);
             return false;
@@ -757,7 +819,10 @@ impl Composer {
         if self.pasting_comment() {
             Some("Pasting text…")
         } else {
-            self.comment_paste_error.map(|_| "Paste failed. Try again.")
+            self.comment_guard
+                .as_ref()
+                .and_then(|guard| guard.notice)
+                .or_else(|| self.comment_paste_error.map(|_| "Paste failed. Try again."))
         }
     }
 
