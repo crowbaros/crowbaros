@@ -131,6 +131,7 @@ class Changes(unittest.TestCase):
         outputs = dict(line.split('=', 1) for line in self.output.read_text().splitlines())
         self.interface_legs = [leg['suite'] for leg in json.loads(outputs.pop('interface_legs'))]
         self.rust_legs = json.loads(outputs.pop('rust_legs'))
+        self.sandbox_only = outputs.pop('sandbox_only')
         return outputs
 
     def test_docs_alone_need_no_job(self):
@@ -724,7 +725,7 @@ class Changes(unittest.TestCase):
         job = WORKFLOW.read_text().split('  rust:\n', 1)[1].split('  shell:\n', 1)[0]
         self.assertIn('suite: ${{ fromJSON(needs.changes.outputs.rust_legs) }}', job)
         self.assertIn('fail-fast: false', job)
-        for step, leg in [('Lint', 'Lint'), ('Install nextest', 'Crates'), ('Test', 'Crates')]:
+        for step, leg in [('Lint', 'Lint'), ('Test', 'Crates')]:
             self.assertIn(f"- name: {step}\n        if: matrix.suite == '{leg}'\n", job)
         for step, legs in (('Test Lever', 'Lever'), ('Test Lever on real Codex', 'Codex')):
             self.assertIn(f"- name: {step}\n        if: startsWith(matrix.suite, '{legs}')\n"
@@ -779,6 +780,7 @@ class Changes(unittest.TestCase):
             ('xtask', []),
             ('crowbar-fs xtask', ['crowbar-fs']),
             ('crowbar-lever', []),
+            ('crowbar-lever xtask', []),
             ('crowbar-agent crowbar-lever', ['crowbar-agent']),
             ('crowbar-lever-ui', ['crowbar-lever-ui']),
             ('crowbar-fs crowbar-lever xtask', ['crowbar-fs']),
@@ -794,6 +796,73 @@ class Changes(unittest.TestCase):
                 if args := ''.join(f' -p {package}' for package in tested if package in documented):
                     expected.append(f'test --locked --all-features{args} --doc')
                 self.assertEqual(ran('Test', affected), expected)
+                self.assertEqual(classify.sandbox_only({'rust_packages': affected}, 'pull_request'), not expected)
+
+    def rust_steps(self, suite, event, packages):
+        """The steps one leg of the Rust job runs, from their conditions in ci.yml."""
+        job = WORKFLOW.read_text().split('  rust:\n', 1)[1].split('  shell:\n', 1)[0]
+        values = {'matrix.suite': suite, 'github.event_name': event, 'steps.selection.outputs.packages': packages,
+                  'steps.selection.outputs.save': 'false', 'needs.changes.outputs.sandbox_only': self.sandbox_only}
+
+        def holds(condition):
+            for name, value in values.items():
+                condition = condition.replace(name, repr(value))
+            condition = condition.replace('&&', 'and').replace('||', 'or')
+            return eval(condition, {'__builtins__': {}, 'contains': lambda text, part: part in text,
+                                    'startsWith': str.startswith})
+
+        flag = re.search(r'\n      SANDBOX_ONLY: \$\{\{ (.*) \}\}\n', job)[1]
+        values['env.SANDBOX_ONLY'] = 'true' if holds(flag) else 'false'
+        steps = [step.partition('\n') for step in job.split('\n      - name: ')[1:]]
+        conditions = {name: re.search(r'^        if: (.*)$', body, re.M) for name, _, body in steps}
+        return [name for name, condition in conditions.items() if condition is None or holds(condition[1])]
+
+    def test_crates_sets_up_rust_unless_a_pull_request_leaves_it_only_the_sandbox_check(self):
+        setup = ['Install Rust', 'Restore Cargo cache', 'Prepare GPUI', 'Align file times with cached build',
+                 'Install nextest']
+        alone = 'Test that a downloaded harness runs alone'
+        sandbox = ['Checkout', 'Select Rust packages', 'Prepare tests of system copies and app links', alone, 'Test']
+        lever, xtask = ({f'{crate}/src/main.rs': 'fn main() { loop {} }\n'} for crate in ('lever', 'xtask'))
+        for name, files, light in [
+            ('lever', lever, True),
+            ('xtask', xtask, True),
+            ('both', lever | xtask, True),
+            ('a document Lever reads', {'lever/README.md': 'Lever\n'}, True),
+            ('documents alone', {'docs/VISION.md': 'The vision, amended\n'}, False),
+            ('no crate', {'compositor/src/main.rs': 'fn main() { loop {} }\n'}, False),
+            ("Lever's client", {'lever/client/src/lib.rs': 'pub fn run() {}\n'}, False),
+            ('mixed', lever | {'base/person/src/account.rs': 'pub fn run() {}\n'}, False),
+            ('an unknown file', lever | {'unknown': 'new\n'}, False),
+            ('the workflow', lever | {'.github/workflows/ci.yml': 'name: CI\n'}, False),
+        ]:
+            before = self.git('rev-parse', 'HEAD')
+            head = self.commit(files)
+            for event in ({'base': before, 'head': head}, {'before': before, 'after': head},
+                          {'before': '0' * 40, 'after': head}, {'event': 'schedule', 'after': head}):
+                with self.subTest(name, **event):
+                    packages = self.needs(**event)['rust_packages']
+                    self.assertEqual(self.sandbox_only, 'true' if light and 'head' in event else 'false')
+                    kind = event.get('event', 'pull_request' if 'head' in event else 'push')
+                    ran = {leg: self.rust_steps(leg, kind, packages) for leg in self.rust_legs}
+                    self.assertEqual(sum(steps.count(alone) for steps in ran.values()), 1 if packages else 0)
+                    for leg, steps in ran.items():
+                        if leg == 'Crates' and self.sandbox_only == 'true':
+                            self.assertEqual(steps, sandbox)
+                        else:
+                            needed = setup if leg == 'Crates' else setup[:-1]
+                            self.assertEqual([step for step in steps if step in setup], needed)
+            self.commit({path: 'as before\n' for path in files})
+
+    def test_a_job_that_fails_or_is_cancelled_fails_the_gate(self):
+        job = WORKFLOW.read_text().split('  rust:\n', 1)[1].split('  shell:\n', 1)[0]
+        self.assertNotIn('continue-on-error', job)
+        script = step_script('Every job the change needed passed')
+        for results, passes in [('success success skipped', True), ('success failure skipped', False),
+                                ('failure success', False), ('success cancelled', False)]:
+            with self.subTest(results=results):
+                gate = subprocess.run(['bash', '-e', '-c', script], env=dict(self.env, RESULTS=results),
+                                      capture_output=True)
+                self.assertEqual(gate.returncode == 0, passes)
 
     def test_the_interface_legs_together_test_every_target_of_what_changed(self):
         job = WORKFLOW.read_text().split('  shell:\n', 1)[1].split('  compositor:\n', 1)[0]
