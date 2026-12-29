@@ -739,17 +739,8 @@ fn a_continued_child_resumes_its_session_once_after_losing_an_idle_connection() 
     assert!(working.open(2, "full-access").unwrap().contains("Fix the count"));
     assert_eq!(working.pair.harness.spawns(), starts + 1);
     let calls = working.pair.harness.take_calls();
-    assert_eq!(calls.iter().filter(|c| matches!(c, RecordedCall::Stopped)).count(), 1);
-    assert!(calls.iter().any(|call| matches!(call,
-        RecordedCall::EnsureSession { turn: 2, existing_session_id: Some(id), .. } if id == "child"
-    )));
-    assert_eq!(
-        calls
-            .iter()
-            .filter(|call| matches!(call, RecordedCall::SendPrompt { .. }))
-            .count(),
-        1
-    );
+    let (_, images) = second_prompt(&calls, &child, "child", true);
+    assert!(images.is_empty());
     working.end(&child, 2);
     assert_eq!(working.task(), "done");
 }

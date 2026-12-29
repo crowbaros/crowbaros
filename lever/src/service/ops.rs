@@ -1666,6 +1666,7 @@ impl Service {
             self.drop_thread_capture_sessions(&thread_id);
             err_outcome
         } else {
+            self.refresh_idle_timer(&HarnessKey::Thread(thread_id.clone()));
             let out = self.send_from_client(client, &request, Some(attached), Some(thread_id.clone()), log);
             if out.reply.as_ref().is_some_and(ReplyFrame::is_error) {
                 self.drop_thread_capture_sessions(&thread_id);

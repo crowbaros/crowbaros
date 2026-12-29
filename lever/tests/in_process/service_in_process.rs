@@ -32,7 +32,7 @@ use common::{LIMIT, TempDir};
 use crowbar_lever::discovery::SessionDiscoverer;
 use crowbar_lever::harness::{
     EffortOption, EffortSelector, EffortTarget, ExternalSession, HarnessCapabilities, HarnessCommand, HarnessConfig,
-    HarnessEvent, ImportedTurn, ModelCatalog, ModelOption, SessionHistory, SwitchInfo, TurnOutcome,
+    HarnessEvent, ImportedTurn, ModelCatalog, ModelOption, PromptImage, SessionHistory, SwitchInfo, TurnOutcome,
 };
 use crowbar_lever::log::Log;
 use crowbar_lever::service::{
@@ -5679,11 +5679,57 @@ fn lever_proactively_reconnects_to_fulcrum_after_boot_startup_race() {
     drop(fulcrum);
 }
 
+fn second_prompt<'a>(
+    calls: &'a [RecordedCall],
+    thread: &str,
+    session: &str,
+    resumed: bool,
+) -> (&'a str, &'a [PromptImage]) {
+    let mut steps = calls.iter().filter(|call| {
+        matches!(
+            call,
+            RecordedCall::Stopped
+                | RecordedCall::KilledTree
+                | RecordedCall::CancelSession { .. }
+                | RecordedCall::Spawn { .. }
+                | RecordedCall::EnsureSession { .. }
+                | RecordedCall::SendPrompt { .. }
+        )
+    });
+    if resumed {
+        assert!(matches!(steps.next(), Some(RecordedCall::Stopped)));
+        assert!(matches!(steps.next(), Some(RecordedCall::Spawn { .. })));
+        assert!(matches!(steps.next(), Some(RecordedCall::EnsureSession {
+            thread_id, turn: 2, existing_session_id: Some(id), ..
+        }) if thread_id == thread && id == session));
+    }
+    let Some(RecordedCall::SendPrompt {
+        thread_id,
+        turn,
+        session_id,
+        images,
+        text,
+        ..
+    }) = steps.next()
+    else {
+        panic!("expected a prompt on the original session");
+    };
+    assert_eq!((thread_id.as_str(), *turn, session_id.as_str()), (thread, 2, session));
+    assert!(steps.next().is_none());
+    (text, images)
+}
+
 #[test]
 fn an_idle_session_resumes_once_before_the_next_prompt_with_or_without_a_display_share() {
-    for capture in [false, true] {
+    for (capture, background) in [
+        (None, false),
+        (Some(("display", "Virtual-1")), false),
+        (Some(("window", "0x1")), false),
+        (Some(("display", "Virtual-1")), true),
+    ] {
         let dir = TempDir::new();
         let fulcrum = display_for_wait(&dir);
+        fulcrum.set_window_capture("0x1", json!({"width":80, "height":60, "scale":120}));
         let mut caps = full_capabilities();
         caps.supports_prompt_images = true;
         let (mut svc, handle, mut log, _) = build_service_with_fulcrum(&dir, caps, fulcrum.sock.clone());
@@ -5694,34 +5740,48 @@ fn an_idle_session_resumes_once_before_the_next_prompt_with_or_without_a_display
         assert!(svc.lose_idle_connection_for_test(&thread, "original"));
         handle.take_calls();
         let mut request = json!({"op":"send","thread":thread,"text":"Check the result"});
-        if capture {
-            fulcrum.grant_visual(&thread, "display", "Virtual-1", "once");
-            request["shares"] = json!([{"kind":"display","scope":"once","target":"Virtual-1"}]);
+        if let Some((kind, target)) = capture {
+            fulcrum.grant_visual(&thread, kind, target, "once");
+            request["shares"] = json!([{"kind":kind,"scope":"once","target":target}]);
         }
-        let (sent, _, _) = request_with_capture(&mut svc, 1, false, false, &request, &mut log);
-        assert_eq!(sent.unwrap()["reply"], "sent");
-        drive_harness_start(&mut svc, &mut log, &thread);
-        assert_eq!(handle.spawns(), 2, "display Share: {capture}");
-        drive_init_and_session(&mut svc, &handle, &mut log, &thread, "original", "ask-first");
+        let out = svc.handle_request(1, false, false, &request, &mut log);
+        let sent = if capture.is_some() {
+            assert!(out.reply.is_none());
+            assert_eq!(handle.spawns(), 1);
+            assert!(
+                !handle
+                    .calls()
+                    .iter()
+                    .any(|c| matches!(c, RecordedCall::Stopped | RecordedCall::SendPrompt { .. }))
+            );
+            handle.set_background_work(background);
+            wait_capture(&mut svc, &mut log)
+                .replies
+                .into_iter()
+                .find(|r| r.peer_id == 1)
+                .unwrap()
+                .message
+        } else {
+            out.reply.unwrap()
+        };
+        assert_eq!(sent["reply"], "sent");
+        assert_eq!(sent["turn"], 2);
+        if background {
+            assert_eq!(handle.spawns(), 1);
+        } else {
+            drive_harness_start(&mut svc, &mut log, &thread);
+            assert_eq!(handle.spawns(), 2, "Share: {capture:?}");
+            drive_init_and_session(&mut svc, &handle, &mut log, &thread, "original", "ask-first");
+        }
         let calls = handle.take_calls();
-        assert_eq!(calls.iter().filter(|c| matches!(c, RecordedCall::Stopped)).count(), 1);
-        assert!(calls.iter().any(|call| matches!(call,
-            RecordedCall::EnsureSession { turn: 2, existing_session_id: Some(id), .. } if id == "original"
-        )));
-        let prompts: Vec<_> = calls
-            .iter()
-            .filter_map(|call| match call {
-                RecordedCall::SendPrompt {
-                    turn,
-                    session_id,
-                    images,
-                    text,
-                    ..
-                } => Some((*turn, session_id.as_str(), images.len(), text.as_str())),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(prompts, [(2, "original", usize::from(capture), "Check the result")]);
+        let (text, images) = second_prompt(&calls, &thread, "original", !background);
+        assert_eq!(text, "Check the result");
+        assert_eq!(images.len(), usize::from(capture.is_some()));
+        if let Some((kind, _)) = capture {
+            assert_eq!(images[0].mime_type, "image/png");
+            let dims = if kind == "display" { (1920, 1080) } else { (80, 60) };
+            assert_eq!(decode_png_dims(&images[0].data_base64), dims);
+        }
         svc.shutdown(&mut log).unwrap();
     }
 }

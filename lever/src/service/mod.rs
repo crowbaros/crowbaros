@@ -1245,13 +1245,17 @@ impl Service {
     /// each that something does.
     fn refresh_idle_timers(&mut self) {
         for key in self.harnesses.keys() {
-            let active = self.slot_has_active_work(&key)
-                || self
-                    .harnesses
-                    .harness(&key)
-                    .is_some_and(|h| h.has_background_archive() || h.has_background_work());
-            self.harnesses.note_active(&key, active);
+            self.refresh_idle_timer(&key);
         }
+    }
+
+    fn refresh_idle_timer(&mut self, key: &HarnessKey) {
+        let active = self.slot_has_active_work(key)
+            || self
+                .harnesses
+                .harness(key)
+                .is_some_and(|h| h.has_background_archive() || h.has_background_work());
+        self.harnesses.note_active(key, active);
     }
 
     fn threads_with_unseen_windows(&self) -> BTreeSet<String> {
