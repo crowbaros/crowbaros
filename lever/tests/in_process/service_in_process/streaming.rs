@@ -240,3 +240,51 @@ fn a_refused_full_batch_still_reaches_the_drawer_and_can_finish_complete() {
         assert_eq!(text, format!("Start{full}"));
     }
 }
+
+#[test]
+fn an_unshared_capture_saves_words_that_arrived_while_the_worker_was_busy() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.set_window_capture("0x1", json!({"title":"notes.md","width":1280,"height":800}));
+    let (mut svc, handle, mut log, path) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    let db = rusqlite::Connection::open(path).unwrap();
+    let sent = svc.handle_request(1, false, false, &json!({"op":"send","text":"Look"}), &mut log);
+    let thread = sent.reply.unwrap()["thread"].as_str().unwrap().to_owned();
+    drive_init_and_session(&mut svc, &handle, &mut log, &thread, "session", "ask-first");
+    let (auth, session) = mcp_credentials(&handle, &thread);
+    let capture = svc.handle_request(
+        81,
+        false,
+        true,
+        &json!({"op":"mcp-call","auth":auth,"session":session,"tool":"capture_window","arguments":{"id":"0x1"}}),
+        &mut log,
+    );
+    assert!(capture.reply.is_none());
+    assert!(
+        !capture
+            .broadcasts
+            .iter()
+            .any(|item| item.message["event"] == "share-request")
+    );
+    handle.push_events(["Read", " the notes."].map(|text| HarnessEvent::TextChunk {
+        thread_id: thread.clone(),
+        text: text.into(),
+    }));
+    svc.on_harness_readable(&mut log);
+    let captured = wait_capture(&mut svc, &mut log);
+    assert!(
+        captured
+            .broadcasts
+            .iter()
+            .any(|item| item.message["event"] == "share-request" && item.message["state"] == "waiting")
+    );
+    let saved: String = db
+        .query_row(
+            "SELECT t.answer||ifnull(s.body,'') FROM turns t LEFT JOIN saved_text s
+         ON t.id=s.turn_id AND s.thought='' WHERE t.thread_id=?1",
+            [&thread],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(saved, "Read the notes.");
+}

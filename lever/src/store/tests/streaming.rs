@@ -508,3 +508,46 @@ fn a_piece_larger_than_the_batch_limit_is_saved_whole_or_not_kept_in_memory() {
     );
     discard(store);
 }
+
+#[test]
+fn the_first_answer_saves_the_preceding_thought_before_a_restart() {
+    let store = store_in_temp("stream-first-answer");
+    begin_thread(&store, "t", "Tell me");
+    store.append_thought("t", 1, Some("idea"), "Check", 11).unwrap();
+    store.append_thought("t", 1, Some("idea"), " the menu.", 12).unwrap();
+    store.append_answer("t", 1, "The café", 13).unwrap();
+    let path = store.path().to_owned();
+    drop(store);
+    let store = Store::open(&path, 14).unwrap();
+    let turn = store.get_thread("t").unwrap().unwrap().turns.remove(0);
+    assert_eq!(turn.answer, "The café");
+    assert_eq!(turn.thoughts[0].text, "Check the menu.");
+    assert_eq!(turn.thoughts[0].at, 0);
+    discard(store);
+}
+
+#[test]
+fn an_unwritable_thought_does_not_block_the_first_answer_or_get_lost() {
+    let store = store_in_temp("stream-first-answer-retry");
+    begin_thread(&store, "t", "Tell me");
+    store.append_thought("t", 1, Some("idea"), "Check", 11).unwrap();
+    store.append_thought("t", 1, Some("idea"), " the menu.", 12).unwrap();
+    store
+        .conn
+        .execute_batch("CREATE TEMP TRIGGER refuse BEFORE INSERT ON text_parts BEGIN SELECT RAISE(ABORT,'full'); END;")
+        .unwrap();
+    store.append_answer("t", 1, "The café", 13).unwrap();
+    let turn = store.get_thread("t").unwrap().unwrap().turns.remove(0);
+    assert_eq!(turn.answer, "The café");
+    assert_eq!(turn.thoughts[0].text, "Check the menu.");
+    assert!(store.save_due_text().is_some());
+    store.conn.execute_batch("DROP TRIGGER refuse").unwrap();
+    store.finish_turn("t", 1, &TurnState::Done, None, 14).unwrap();
+    let path = store.path().to_owned();
+    drop(store);
+    let store = Store::open(&path, 15).unwrap();
+    let turn = store.get_thread("t").unwrap().unwrap().turns.remove(0);
+    assert_eq!(turn.answer, "The café");
+    assert_eq!(turn.thoughts[0].text, "Check the menu.");
+    discard(store);
+}
