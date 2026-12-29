@@ -123,6 +123,10 @@ or a thread target to reply or steer. Turn IDs are unsigned 64-bit decimal
 strings. Text offsets and row positions count UTF-8 bytes. Page back with
 `before` and continue reading text at `next_offset` until it is null.
 
+An `error` has a `message` to show the person. It names a folder in the
+person's home from the home, as in `~/Projects/demo`, and never names a path
+from the root of the computer.
+
 Each read reply except `search_results` and `folders` includes the cursor
 through which that result is current. Buffer events during a read. For the records it
 covers, apply only events after its cursor. Keep newer cached records over

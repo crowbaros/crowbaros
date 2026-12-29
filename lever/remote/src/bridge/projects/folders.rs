@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Lookup, Side, refused};
+use super::{Lookup, Side};
 use crate::bridge::{
     ClientRequest as Local, Reply as Received,
-    side::{ask, error},
+    side::{ask, error, refusal},
     wire::Reply,
 };
 use crowbar_fs::new_folder::projects_dir;
@@ -88,7 +88,7 @@ pub(super) fn list(side: &Side, view: &Lookup, path: &str) -> io::Result<Reply> 
     let mut socket = side.connect(side.deadline)?;
     let listing = match place.list(&mut socket, side)? {
         Ok(listing) => listing,
-        Err(other) => return Ok(refused(other, &view.home)),
+        Err(other) => return Ok(refusal(other)),
     };
     if identity.is_none() || listing.identity != identity {
         return Ok(error("This folder changed. Open it again."));
