@@ -117,6 +117,14 @@ impl Contents {
         }
     }
 
+    /// The digest a capture already computed. Text has none until someone hashes it.
+    fn known_digest(&self) -> Option<[u8; 32]> {
+        match self {
+            Self::Binary(digest) | Self::Digest(digest) => Some(*digest),
+            Self::Text(_) | Self::WatcherProbe(_) => None,
+        }
+    }
+
     fn same(&self, other: &Self) -> bool {
         if let (Some(left), Some(right)) = (self.text(), other.text()) {
             std::ptr::eq(left, right) || left == right
@@ -678,7 +686,7 @@ impl<'a> Scan<'a> {
         } else {
             Contents::Binary(digest)
         };
-        if self.holding.large && !self.earlier(path).is_some_and(|earlier| earlier.same(&contents)) {
+        if self.holding.large && self.earlier(path).and_then(Contents::known_digest) != Some(digest) {
             self.snapshot.large.insert(digest, bytes);
         }
         Ok(contents)

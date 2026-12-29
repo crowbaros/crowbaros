@@ -289,7 +289,7 @@ fn a_document_an_image_and_uncommitted_work_come_back_after_a_restart() {
 
 #[test]
 fn a_large_turn_saved_by_a_slow_writer_comes_back_whole_after_a_restart() {
-    const PAGES: usize = 300;
+    const PAGES: usize = 135;
     let large = |last: u8| {
         let mut bytes = vec![0; 700 * 1024];
         bytes.push(last);

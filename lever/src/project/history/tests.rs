@@ -739,6 +739,25 @@ fn a_later_capture_shares_equal_text_and_holds_only_large_contents_that_changed(
     assert!(!unkept.incomplete && unkept.files.len() == after.files.len());
 }
 
+#[test]
+fn an_earlier_text_is_not_hashed_to_see_whether_a_large_file_changed() {
+    let p = Project::new();
+    let page = "page\n".repeat(1_000);
+    p.write("z", &page);
+    let before = p.capture();
+    for number in 0..MAX_TEXT / MAX_TEXT_FILE {
+        p.write(&format!("a/{number:02}"), "x".repeat(MAX_TEXT_FILE));
+    }
+    let holding = Holding {
+        large: true,
+        earlier: Some(&before),
+    };
+    let after = capture_holding(&p.scope, &[], UNHURRIED, holding);
+    let digest = after.files[Path::new("z")].known_digest().unwrap();
+    assert_eq!(after.large[&digest], page.as_bytes());
+    assert!(!changed_paths(&before, &after).contains(Path::new("z")));
+}
+
 mod sharing {
     use super::*;
     use crate::project::recovery::{Ending, Keeper, Start};
@@ -898,7 +917,9 @@ mod sharing {
             let mut plain = p.capture();
             let holding = Holding { large: true, earlier: Some(&before) };
             let mut shared = capture_holding(&p.scope, &[], UNHURRIED, holding);
-            for after in [&mut plain, &mut shared] {
+            let holding = Holding { large: false, earlier: Some(&before) };
+            let mut unkept = capture_holding(&p.scope, &[], UNHURRIED, holding);
+            for after in [&mut plain, &mut shared, &mut unkept] {
                 stop_after(after, stops.1);
             }
 
@@ -910,6 +931,8 @@ mod sharing {
                     .collect()
             };
             prop_assert_eq!(seen(&plain), seen(&shared));
+            prop_assert_eq!(seen(&plain), seen(&unkept));
+            prop_assert!(unkept.large.is_empty());
             prop_assert_eq!(&plain.entries, &shared.entries);
             prop_assert_eq!(&plain.modes, &shared.modes);
             prop_assert_eq!(&plain.folders, &shared.folders);
@@ -918,11 +941,25 @@ mod sharing {
             prop_assert_eq!((&plain.skipped, &plain.ignored), (&shared.skipped, &shared.ignored));
             prop_assert_eq!(plain.is_partial(), shared.is_partial());
 
+            let text_or_digest = |file: &&Contents| !matches!(file, Contents::WatcherProbe(_));
+            let changed = changed_paths(&before, &shared);
+            for (path, file) in before.files.iter().filter(|(_, file)| text_or_digest(file)) {
+                let later = shared.files.get(path).filter(text_or_digest);
+                let edited = later.is_some_and(|later| later.digest() != file.digest());
+                let covered = before.covers(path) && shared.covers(path);
+                prop_assert!(!edited || !covered || changed.contains(path.as_path()), "{path:?} was edited");
+            }
+
             let expected = super::super::compare(&before, &plain, UNHURRIED);
             let found = super::super::compare(&before, &shared, UNHURRIED);
             prop_assert_eq!(&expected.files, &found.files);
             prop_assert_eq!(expected.incomplete, found.incomplete);
             prop_assert_eq!(expected.same_metadata, found.same_metadata);
+            prop_assert_eq!(&super::super::compare(&before, &unkept, UNHURRIED).files, &expected.files);
+            for path in changed_paths(&before, &shared) {
+                let large = shared.files.get(path).and_then(Contents::known_digest);
+                prop_assert!(large.is_none_or(|digest| shared.large.contains_key(&digest)), "{path:?}");
+            }
             for (file, _) in &found.files {
                 let gone = fs::symlink_metadata(p.root.join(&file.path)).is_err();
                 prop_assert!(file.kind != ChangeKind::Deleted || (gone && !shared.stopped));
