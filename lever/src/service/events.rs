@@ -97,6 +97,7 @@ impl Service {
                 session_id,
                 mode,
                 configured,
+                source,
             } => {
                 let mut effects = Effects::default();
                 if key.thread_id() != Some(thread_id.as_str())
@@ -123,12 +124,13 @@ impl Service {
                 }
                 match self
                     .record()
-                    .effective_access(&thread_id, session_id.as_deref(), &mode, &configured)
+                    .effective_access(&thread_id, session_id.as_deref(), &mode, &configured, source)
                 {
                     Ok(true) => effects.broadcasts.push(thread_updated(
                         &thread_id,
                         ThreadChange {
                             mode: Some(mode),
+                            access_source: source,
                             ..ThreadChange::default()
                         },
                     )),

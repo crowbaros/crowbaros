@@ -1185,6 +1185,7 @@ pub struct ThreadRecord {
     pub effort: Option<String>,
     pub switches: Switches,
     pub mode: String,
+    pub access_source: Option<crowbar_protocol::lever::AccessSource>,
     pub started: i64,
     pub updated: i64,
     pub working: bool,

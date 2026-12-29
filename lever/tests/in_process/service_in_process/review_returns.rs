@@ -389,6 +389,7 @@ fn another_sessions_access_event_cannot_change_the_parent_or_stop_its_child() {
     working_parent(&mut svc, &handle, &mut log);
     handle.take_calls();
     handle.push_event(HarnessEvent::AccessChanged {
+        source: None,
         thread_id: "parent".into(),
         session_id: Some("stale".into()),
         mode: "ask-first".into(),

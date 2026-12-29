@@ -24,6 +24,7 @@ pub(super) fn start_delegate(
     drive_init_and_session(&mut svc, &handle, &mut log, parent, "main", "read-only+never");
     wait_for_project_prompt(&mut svc, &handle, &mut log, parent, 1);
     handle.push_event(HarnessEvent::AccessChanged {
+        source: None,
         thread_id: parent.into(),
         session_id: Some("main".into()),
         mode: "read-only+never".into(),

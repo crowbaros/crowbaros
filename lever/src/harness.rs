@@ -808,6 +808,7 @@ pub enum HarnessEvent {
         session_id: Option<String>,
         mode: String,
         configured: String,
+        source: Option<crowbar_protocol::lever::AccessSource>,
     },
     PromptAccessReady {
         thread_id: String,

@@ -160,6 +160,7 @@ pub(super) struct Access {
     copy: Option<InCopy>,
     configured: AccessMode,
     source: Option<AccessSource>,
+    workspace_source: Option<AccessSource>,
     selected: AccessMode,
     requirements: Requirements,
     config: Config,
@@ -176,7 +177,9 @@ fn access_source(origins: &Value, writes: WriteScope) -> Option<AccessSource> {
         let name = &origin["name"];
         source = Some(match name["type"].as_str() {
             Some("user") if name["profile"].is_null() => source.unwrap_or(AccessSource::User),
-            Some("user") => source.filter(|s| *s == AccessSource::Project).unwrap_or(AccessSource::Profile),
+            Some("user") => source
+                .filter(|s| *s == AccessSource::Project)
+                .unwrap_or(AccessSource::Profile),
             Some("project") => AccessSource::Project,
             Some("sessionFlags") => continue,
             _ => return Some(AccessSource::Managed),
@@ -222,7 +225,8 @@ impl Access {
             cwd: String::new(),
             copy: None,
             configured,
-            source: access_source(&result["origins"], writes),
+            source: access_source(&result["origins"], WriteScope::ReadOnly),
+            workspace_source: access_source(&result["origins"], WriteScope::Workspace),
             selected: configured,
             requirements: Requirements::default(),
             config,
@@ -276,7 +280,18 @@ impl Access {
     }
 
     pub(super) fn source(&self) -> Option<AccessSource> {
-        self.source.filter(|_| self.requirements.permits(self.configured))
+        let source = if self.configured.writes == WriteScope::Workspace {
+            self.workspace_source
+        } else {
+            self.source
+        };
+        source.filter(|_| self.requirements.permits(self.configured))
+    }
+
+    pub(super) fn selected_source(&self, requested: &str) -> Option<AccessSource> {
+        self.source().filter(|_| {
+            self.selected == self.configured && (requested == CONFIGURED_ACCESS || requested == self.configured_id())
+        })
     }
 
     pub(super) fn modes(&self) -> Vec<String> {

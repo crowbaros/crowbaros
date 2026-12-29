@@ -39,7 +39,7 @@ impl AccessSource {
         match self {
             Self::User => "config.toml",
             Self::Project => "Project config.toml",
-            Self::Profile => "Profile in config.toml",
+            Self::Profile => "Codex profile",
             Self::Managed => "Managed settings",
         }
     }

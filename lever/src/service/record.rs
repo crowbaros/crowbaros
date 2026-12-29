@@ -4174,6 +4174,7 @@ impl<'a> Recorder<'a> {
         session: Option<&str>,
         mode: &str,
         configured: &str,
+        source: Option<crowbar_protocol::lever::AccessSource>,
     ) -> Result<bool, String> {
         let Some(active) = self.turns.working_turn_mut(thread_id) else {
             let Some(meta) = self.store.thread_meta(thread_id)? else {
@@ -4197,7 +4198,10 @@ impl<'a> Recorder<'a> {
         }
         self.store
             .set_effective_access(thread_id, Some(active.turn), mode, configured, &active.cwd, session)?;
-        let changed = active.mode != mode;
+        if let Some(source) = source {
+            self.store.record_access_source(thread_id, source)?;
+        }
+        let changed = active.mode != mode || source.is_some();
         active.mode = mode.to_string();
         active.access = Some(format!("{configured}/{mode}"));
         Ok(changed)

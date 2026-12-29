@@ -39,7 +39,7 @@ use super::records::*;
 use crate::harness::{ImportedAct, SessionHistory, Switches};
 use crate::sys;
 use crowbar_protocol::lever::{
-    AccessMode, ActState, DelegateAccess, HarnessKind, NotePlace, SubagentState, TaskChild, TaskCopy, TaskHistory,
+    AccessMode, AccessSource, ActState, DelegateAccess, HarnessKind, NotePlace, SubagentState, TaskChild, TaskCopy, TaskHistory,
     TaskParent, TaskPrerequisite, TaskState, TaskSummary, ThreadState, TurnOrigin, TurnState,
 };
 use returns::Arrival;
@@ -2854,6 +2854,25 @@ impl Store {
         })
     }
 
+    pub(crate) fn record_access_source(&self, thread: &str, source: AccessSource) -> Result<(), String> {
+        let value = serde_json::to_string(&source).map_err(|e| e.to_string())?;
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO meta(key,value) VALUES ('access_source:'||?1,?2)",
+                params![thread, value],
+            )
+            .map(|_| ())
+            .map_err(|e| format!("could not save the source of thread access: {e}"))
+    }
+
+    fn access_source(&self, thread: &str) -> Result<Option<AccessSource>, String> {
+        let saved = self.conn
+            .query_row("SELECT value FROM meta WHERE key='access_source:'||?1", [thread], |row| row.get::<_, String>(0))
+            .optional()
+            .map_err(|e| format!("could not read the source of thread access: {e}"))?;
+        saved.map(|value| serde_json::from_str(&value).map_err(|e| e.to_string())).transpose()
+    }
+
     pub(crate) fn access_config(&self, thread_id: &str) -> Result<Option<(String, String)>, String> {
         self.session_access(thread_id, false)
     }
@@ -3977,6 +3996,7 @@ impl Store {
             turn.state == TurnState::Working || turn.subagents.iter().any(|s| s.state == SubagentState::Working)
         });
         Ok(Some(ThreadRecord {
+            access_source: self.access_source(thread_id)?,
             needs_history: header.needs_history,
             copy: header.copy,
             project: header.project,

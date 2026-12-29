@@ -433,6 +433,7 @@ fn a_first_message_in_a_copy_waits_for_the_models_its_delegate_offers_there() {
         let thread = reply["thread"].as_str().unwrap().to_owned();
         desk.start(&thread, "s-parent", "unrestricted");
         desk.harness.push_event(HarnessEvent::AccessChanged {
+            source: None,
             thread_id: thread.clone(),
             session_id: Some("s-parent".into()),
             mode: "unrestricted".into(),
