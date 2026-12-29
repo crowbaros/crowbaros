@@ -102,6 +102,7 @@ pub(super) fn check(program: &str, args: &[String], values: &Values, deadline: I
     let (mut process, mut output) = start(cmd)?;
     sys::set_nonblocking(output.get_ref().as_raw_fd()).map_err(|_| FAILED)?;
     let mut input = process.child().stdin.take().ok_or(FAILED)?;
+    sys::set_nonblocking(input.as_raw_fd()).map_err(|_| FAILED)?;
     check_exchange(|request| {
         send(&mut input, &request)?;
         match request.get("id") {

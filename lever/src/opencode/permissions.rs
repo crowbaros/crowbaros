@@ -278,11 +278,12 @@ pub(crate) fn build_harness_env_with_mcp<'a>(
         })
         .cloned()
         .collect();
+    let servers = mcp_servers.into_iter().collect::<Vec<_>>();
     let mut config = opencode_config(
         existing_config_content,
         person,
         extra,
-        mcp_servers,
+        servers.iter().copied(),
         background_compaction,
     );
     if let Some(path) = instructions {
@@ -290,7 +291,7 @@ pub(crate) fn build_harness_env_with_mcp<'a>(
         files.push(json!(path));
         config["instructions"] = files.into();
     }
-    let content = config_for_spawn(config, &mut env_set)?;
+    let content = config_for_spawn(config, &mut env_set, &servers)?;
     env_set.push(("OPENCODE_CONFIG_CONTENT".to_string(), content));
     let mut env_remove = Vec::new();
     if free_hosted_models {
@@ -308,6 +309,7 @@ const MAX_CONFIG_BYTES: usize = MAX_ENV_ENTRY - "OPENCODE_CONFIG_CONTENT=\0".len
 pub(super) fn config_for_spawn(
     mut config: Value,
     env: &mut Vec<(String, String)>,
+    registrations: &[&McpServerSpec],
 ) -> Result<String, crate::harness::HarnessSpawnError> {
     let content = config.to_string();
     if content.len() <= MAX_CONFIG_BYTES {
@@ -336,14 +338,15 @@ pub(super) fn config_for_spawn(
             split(rules);
         }
     }
-    if let Some(servers) = config.get_mut("mcp").and_then(Value::as_object_mut) {
-        for entry in servers.values_mut() {
-            if let Some(setup) = entry
-                .get_mut("environment")
+    for spec in registrations {
+        if spec.name != mcp::MCP_SERVER_NAME
+            && let Some(setup) = config
+                .get_mut("mcp")
+                .and_then(|servers| servers.get_mut(&spec.name))
+                .and_then(|entry| entry.get_mut("environment"))
                 .and_then(|env| env.get_mut(crate::shared_mcp::ENV_SETUP))
-            {
-                split(setup);
-            }
+        {
+            split(setup);
         }
     }
     let mut content = config.to_string();

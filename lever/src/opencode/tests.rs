@@ -4444,7 +4444,10 @@ fn shared_mcp_tools_keep_their_native_permissions_and_skip_the_bridge_session_ke
         action_permissions: Vec::new(),
     };
     let rule = format!("{}*", shared.name);
-    let original = json!({"type":"remote","url":"https://example.org/books"});
+    let original = json!({
+        "type":"local","command":["book-server"],
+        "environment":{"CROWBAR_MCP_SERVER":"native-entry-stays-inline"}
+    });
     let person = json!({"mcp":{"books":original},"permission":{&rule:"deny"}}).to_string();
     for count in [1, 16] {
         let copies = (0..count)
@@ -4457,6 +4460,10 @@ fn shared_mcp_tools_keep_their_native_permissions_and_skip_the_bridge_session_ke
             .collect::<Vec<_>>();
         let servers = std::iter::once(&bridge).chain(&copies);
         let (env, _) = build_harness_env_with_mcp(&[], Some(&person), &[], false, None, servers, None).unwrap();
+        assert!(
+            env.iter()
+                .any(|(key, value)| key == "OPENCODE_CONFIG_CONTENT" && value.contains("native-entry-stays-inline"))
+        );
         let config: Value = serde_json::from_str(&expanded_config(&env)).unwrap();
         assert_eq!(config["permission"][&rule], "deny");
         assert_eq!(config["mcp"]["books"], original);

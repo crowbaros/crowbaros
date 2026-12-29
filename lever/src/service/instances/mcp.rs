@@ -26,7 +26,7 @@ pub(in crate::service) enum McpOperation {
 }
 
 enum Answer {
-    Reply(Box<Reply>),
+    Reply(ReplyFrame),
     Preview(McpPreview, Lease),
     Save(Change),
 }
@@ -93,17 +93,16 @@ fn perform(
                     server,
                 })
                 .collect();
-            Ok(Answer::Reply(Box::new(Reply::McpServers(McpSnapshot {
-                servers,
-                harnesses,
-            }))))
+            Ok(Answer::Reply(
+                Reply::McpServers(McpSnapshot { servers, harnesses }).into(),
+            ))
         }
         McpOperation::Check(server) => {
             if !servers.contains(&server) {
                 return Err(STALE);
             }
             let tools = check(&server, keys)?;
-            Ok(Answer::Reply(Box::new(Reply::McpServerChecked { tools })))
+            Ok(Answer::Reply(Reply::McpServerChecked { tools }.into()))
         }
         McpOperation::Change(edit) => Change::prepare(servers, *edit, keys).map(Answer::Save),
     }
@@ -187,7 +186,7 @@ impl InstanceCoordinator {
             }
             Err(TryRecvError::Disconnected) => error_reply(ErrorCode::HarnessError, FAILED),
             Ok(Err(reason)) => error_reply(ErrorCode::Refused, reason),
-            Ok(Ok(Answer::Reply(reply))) => (*reply).into(),
+            Ok(Ok(Answer::Reply(reply))) => reply,
             Ok(Ok(Answer::Preview(preview, lease))) => {
                 if pending.peer.is_some() {
                     self.mcp_preview = Some(lease);
@@ -197,22 +196,27 @@ impl InstanceCoordinator {
             Ok(Ok(Answer::Save(mut change))) => {
                 let message = self.commit_mcp(&pending.before, &mut change);
                 let committed = !message.is_error();
-                let keys = self.keyring();
-                if let Ok(result) = start_worker(pending.wake.clone(), move || {
-                    change.cleanup(committed, keys.as_ref())?;
-                    Ok(Answer::Reply(Box::new(Reply::Ok)))
-                }) {
-                    if committed {
+                if change.needs_cleanup(committed) {
+                    let keys = self.keyring();
+                    let failure = if committed {
+                        "Saved. Check the keyring. Lever could not remove the old MCP server values."
+                    } else {
+                        "Not saved. Check the keyring. Lever could not remove the new MCP server values."
+                    };
+                    if let Ok(result) = start_worker(pending.wake.clone(), move || {
+                        let reply = match change.cleanup(committed, keys.as_ref()) {
+                            Ok(()) => message,
+                            Err(_) => error_reply(ErrorCode::KeyringError, failure),
+                        };
+                        Ok(Answer::Reply(reply))
+                    }) {
                         pending.result = result;
                         self.mcp = Some(pending);
                         return effects;
                     }
-                    message
+                    error_reply(ErrorCode::KeyringError, failure)
                 } else {
-                    error_reply(
-                        ErrorCode::KeyringError,
-                        "Refresh the server list. Lever could not remove unused keyring entries.",
-                    )
+                    message
                 }
             }
         };

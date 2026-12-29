@@ -67,6 +67,14 @@ pub(crate) fn mcp_request(
     if let Some(message) = result.reply {
         return message;
     }
+    mcp_reply(service, log, peer)
+}
+
+pub(crate) fn mcp_reply(
+    service: &mut crowbar_lever::service::Service,
+    log: &mut crowbar_lever::log::Log,
+    peer: u64,
+) -> serde_json::Value {
     let deadline = std::time::Instant::now() + LIMIT;
     while std::time::Instant::now() < deadline {
         if let Some(reply) = service
@@ -79,5 +87,5 @@ pub(crate) fn mcp_request(
         }
         std::thread::sleep(Duration::from_millis(1));
     }
-    panic!("no reply to {}", request["op"]);
+    panic!("no reply to an MCP server request");
 }

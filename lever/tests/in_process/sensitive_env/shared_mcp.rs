@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{LeverSettings, MemoryKeyring, TempDir, bytes_contain, make_service, wait_for_probe};
-use crate::common::mcp_request;
+use crate::common::{LIMIT, mcp_reply, mcp_request};
 use crowbar_fs::inotify::Inotify;
 use crowbar_protocol::lever::{
     ANTIGRAVITY_INSTANCE_ID, CLAUDE_CODE_INSTANCE_ID, CODEX_INSTANCE_ID, OPENCODE_INSTANCE_ID,
@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 fn profiles(dir: &Path) -> LeverSettings {
     let mut settings = LeverSettings::default();
@@ -36,6 +37,37 @@ fn choose(preview: &Value, choices: &[(usize, &str)]) -> Value {
         .map(|(index, name)| json!({"index":index, "name":name}))
         .collect();
     json!({"op":"import-mcp-servers", "preview":preview["id"], "selected": rows})
+}
+
+#[test]
+fn shared_mcp_a_concurrent_edit_waits_for_rollback_and_reports_a_late_keyring_lock() {
+    for locked in [false, true] {
+        let dir = TempDir::new();
+        let keys = MemoryKeyring::unlocked();
+        let (mut service, mut log, _, path, ..) = make_service(&dir, Some(profiles(&dir.0)), Arc::clone(&keys));
+        wait_for_probe(&mut service, &mut log);
+        let request = json!({"op":"change-mcp-servers","action":"save","setup":{
+            "name":"books","target":{"transport":"command","program":"books"},
+            "enabled":true, "variables":["KEY"]
+        },"values":{"KEY":"example-staged"}});
+        let peer = 345;
+        let outcome = service.handle_request(peer, true, false, &request, &mut log);
+        assert!(outcome.reply.is_none());
+        let deadline = Instant::now() + LIMIT;
+        let staged = || keys.holds_value(r#"{"KEY":"example-staged"}"#);
+        while !staged() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        fs::write(&path, b"{}").unwrap();
+        keys.set_locked(locked);
+        let reply = mcp_reply(&mut service, &mut log, peer);
+        assert_eq!(reply["code"], if locked { "keyring-error" } else { "refused" });
+        assert!(!reply.to_string().contains("example-staged"));
+        assert_eq!(staged(), locked);
+        assert_eq!(fs::read(&path).unwrap(), b"{}");
+        service.shutdown(&mut log).unwrap();
+    }
 }
 
 #[test]

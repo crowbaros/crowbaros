@@ -180,7 +180,12 @@ for line in sys.stdin:
     if method == "initialize":
         result = {"capabilities":{"tools":{}},"protocolVersion":"2025-06-18"}
     elif method == "tools/list":
-        result = {"tools":[{"name":"read","inputSchema":{"type":"object"}}]}
+        if message["id"] == 2:
+            assert message["params"] == {}
+            result = {"tools":[{"name":"read","inputSchema":{"type":"object"}}],"nextCursor":"page2"}
+        else:
+            assert message["id"] == 3 and message["params"] == {"cursor":"page2"}
+            result = {"tools":[{"name":"list","inputSchema":{"type":"object"}}]}
     else: raise ValueError(method)
     print(json.dumps({"jsonrpc":"2.0","id":message["id"],"result":result}),flush=True)
 "#,
@@ -193,7 +198,7 @@ for line in sys.stdin:
     };
     let keys = MemoryKeyring::unlocked();
     let server = save(keys.as_ref(), configured, "private-example");
-    assert_eq!(check(&server, keys.as_ref()), Ok(1));
+    assert_eq!(check(&server, keys.as_ref()), Ok(2));
     std::fs::write(&file, "import os; print(os.environ['KEY'],flush=True)").unwrap();
     assert_eq!(check(&server, keys.as_ref()), Err(PROTOCOL));
     let deadline = Instant::now() + Duration::from_millis(75);
@@ -202,6 +207,24 @@ for line in sys.stdin:
         local::check("python3", &[file.display().to_string()], &Values::new(), deadline),
         Err(TIMEOUT)
     );
+}
+
+#[test]
+fn shared_mcp_check_stops_on_a_repeated_cursor_without_echoing_it() {
+    let mut requests = 0;
+    let result = check_exchange(|request| {
+        requests += 1;
+        let result = match request["method"].as_str().unwrap() {
+            "initialize" => json!({"protocolVersion":"2025-06-18", "capabilities":{"tools":{}}}),
+            "notifications/initialized" => return Ok(Value::Null),
+            "tools/list" => json!({"tools":[], "nextCursor":"private-example"}),
+            _ => panic!("unexpected MCP request"),
+        };
+        Ok(json!({"jsonrpc":"2.0","id":request["id"],"result":result}))
+    });
+    assert_eq!(requests, 4);
+    let reason = result.unwrap_err();
+    assert!(reason.contains("repeated") && !reason.contains("private-example"));
 }
 
 #[test]
@@ -268,11 +291,23 @@ fn shared_mcp_http_negotiates_a_session_and_lists_tools_over_events() {
 
 #[test]
 fn shared_mcp_exact_values_and_bearer_tokens_are_hidden_in_nested_output() {
-    let values = [("Authorization".into(), "Bearer example-private".into())].into();
-    let mut message =
-        json!({"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"Bearer example-private and example-private"}]}});
+    let values = [
+        ("Access".into(), "example".into()),
+        ("Authorization".into(), "Bearer example-private".into()),
+        ("Page".into(), "2".into()),
+    ]
+    .into();
+    let mut message = json!({"jsonrpc":"2.0","id":1,"result":{
+        "content":[{"text":"Bearer example-private and example-private"}],
+        "structuredContent":{"jsonrpc":"example-private","protocolVersion":"example-private"}
+    }});
     redact(&mut message, &values);
+    assert_eq!(message["jsonrpc"], "2.0");
     assert_eq!(message["result"]["content"][0]["text"], "[redacted] and [redacted]");
+    assert_eq!(
+        message["result"]["structuredContent"],
+        json!({"jsonrpc":"[redacted]","protocolVersion":"[redacted]"})
+    );
 }
 
 #[test]

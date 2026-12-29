@@ -168,10 +168,17 @@ impl Change {
         Ok(())
     }
 
+    fn unused(&self, committed: bool) -> &[String] {
+        if committed { &self.retired } else { &self.stored }
+    }
+
+    pub(crate) fn needs_cleanup(&self, committed: bool) -> bool {
+        !self.unused(committed).is_empty()
+    }
+
     pub(crate) fn cleanup(&self, committed: bool, keyring: &dyn Keyring) -> Result<()> {
-        let keys = if committed { &self.retired } else { &self.stored };
         let mut result = Ok(());
-        for id in keys {
+        for id in self.unused(committed) {
             if keyring.remove_instance(id).is_err() {
                 result = Err("Check the keyring. An unused set of MCP server variables could not be removed.");
             }
