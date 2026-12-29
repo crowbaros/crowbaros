@@ -435,6 +435,10 @@ impl AgentController {
         self.fetches.checking_start()
     }
 
+    pub(super) fn checking_commands(&self) -> bool {
+        self.fetches.checking_commands()
+    }
+
     pub(super) fn send(&mut self, effects: &mut Vec<AgentEffect>) {
         if self.composer.intake_progress(&self.state).is_some() {
             return;

@@ -325,7 +325,7 @@ impl AgentController {
             checking_evidence: self.in_hand.child.checking,
             draft: self.composer.current_draft.clone(),
             checking_start: self.checking_start(),
-            checking_commands: self.fetches.checking_commands(),
+            checking_commands: self.checking_commands(),
             checking_receipt: self.composer.checking_receipt,
             retryable_receipt: self.composer.retryable_receipt(&self.state).map(str::to_owned),
             receipt_elsewhere: self.composer.receipt_for_other_draft(&self.state),
