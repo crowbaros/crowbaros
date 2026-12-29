@@ -55,7 +55,7 @@ struct ManagedHarness {
     harness: Box<dyn Harness>,
     generation: u64,
     idle_since: Option<Instant>,
-    quiet_before_attachment: Option<Instant>,
+    attachment_quiet_since: Option<Instant>,
     context: LiveContext,
     given: Option<super::turns::Given>,
     goals_omitted_for: Option<String>,
@@ -392,22 +392,22 @@ impl HarnessSlots {
                 }
             } else {
                 slot.idle_since = None;
-                slot.quiet_before_attachment = None;
+                slot.attachment_quiet_since = None;
             }
         }
     }
 
     pub(super) fn hold_for_attachment(&mut self, key: &HarnessKey) {
-        if let Some(slot) = self.slots.get_mut(key)
-            && let Some(since) = slot.idle_since.take()
-        {
-            slot.quiet_before_attachment.get_or_insert(since);
+        if let Some(slot) = self.slots.get_mut(key) {
+            let idle = slot.idle_since.take();
+            slot.attachment_quiet_since
+                .get_or_insert_with(|| idle.unwrap_or_else(Instant::now));
         }
     }
 
     pub(super) fn quiet_for(&self, key: &HarnessKey) -> Option<Duration> {
         let slot = self.slots.get(key)?;
-        Some(slot.quiet_before_attachment.or(slot.idle_since)?.elapsed())
+        Some(slot.attachment_quiet_since.or(slot.idle_since)?.elapsed())
     }
 
     /// Takes why a slot's harness is to be stopped once the event in hand
@@ -1914,9 +1914,10 @@ impl Service {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub fn advance_idle_for_test(&mut self, thread: &str, elapsed: Duration) -> Option<()> {
+    pub fn advance_quiet_for_test(&mut self, thread: &str, elapsed: Duration) -> Option<()> {
         let key = HarnessKey::Thread(thread.into());
-        let since = self.harnesses.slots.get_mut(&key)?.idle_since.as_mut()?;
+        let slot = self.harnesses.slots.get_mut(&key)?;
+        let since = slot.attachment_quiet_since.as_mut().or(slot.idle_since.as_mut())?;
         *since = since.checked_sub(elapsed)?;
         Some(())
     }
@@ -2216,7 +2217,7 @@ impl Service {
                 harness,
                 generation,
                 idle_since: None,
-                quiet_before_attachment: None,
+                attachment_quiet_since: None,
                 context: Default::default(),
                 given: None,
                 goals_omitted_for: None,
@@ -2975,7 +2976,7 @@ mod tests {
             harness: Box::new(harness),
             generation: 1,
             idle_since: None,
-            quiet_before_attachment: None,
+            attachment_quiet_since: None,
             context: LiveContext::default(),
             given: None,
             goals_omitted_for: None,
@@ -3034,6 +3035,12 @@ mod tests {
                     .idle_since
                     .is_some_and(|since| since > before)
             );
+            service.harnesses.note_active(&key, true);
+            assert!(service.harnesses.quiet_for(&key).is_none());
+            service.harnesses.hold_for_attachment(&key);
+            assert!(service.harnesses.quiet_for(&key).is_some());
+            assert!(service.slot_idle_remaining(&key).is_none());
+            assert!(!service.slot_report_wait(&key).unwrap().is_zero());
         }
         std::fs::remove_dir_all(dir).unwrap();
     }

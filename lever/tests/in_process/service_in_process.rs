@@ -5788,7 +5788,12 @@ fn an_idle_session_resumes_once_before_the_next_prompt_with_or_without_a_display
 
 #[test]
 fn a_share_preserves_only_uninterrupted_quiet_time_after_a_subagent_finishes() {
-    for (idle, work_during_capture, resume) in [(1, false, false), (30, true, false), (30, false, true)] {
+    for (idle, quiet_after_work, resume) in [
+        (1, None, false),
+        (30, Some(0), false),
+        (30, Some(11), true),
+        (30, None, true),
+    ] {
         let dir = TempDir::new();
         let fulcrum = display_for_wait(&dir);
         let mut caps = full_capabilities();
@@ -5801,7 +5806,7 @@ fn a_share_preserves_only_uninterrupted_quiet_time_after_a_subagent_finishes() {
         svc.on_harness_readable(&mut log);
         finish_turn(&mut svc, &handle, &mut log, &thread, 1);
         assert!(!svc.lose_idle_connection_for_test(&thread, "original"));
-        svc.advance_idle_for_test(&thread, Duration::from_secs(idle)).unwrap();
+        svc.advance_quiet_for_test(&thread, Duration::from_secs(idle)).unwrap();
         assert_eq!(svc.lose_idle_connection_for_test(&thread, "original"), idle == 30);
         handle.take_calls();
         fulcrum.grant_visual(&thread, "display", "Virtual-1", "once");
@@ -5809,11 +5814,15 @@ fn a_share_preserves_only_uninterrupted_quiet_time_after_a_subagent_finishes() {
             "shares":[{"kind":"display","scope":"once","target":"Virtual-1"}]});
         assert!(svc.handle_request(1, false, false, &request, &mut log).reply.is_none());
         assert!(!svc.lose_idle_connection_for_test(&thread, "original"));
-        if work_during_capture {
+        if let Some(seconds) = quiet_after_work {
             handle.set_background_work(true);
             svc.on_harness_readable(&mut log);
             handle.set_background_work(false);
             svc.on_harness_readable(&mut log);
+            svc.advance_quiet_for_test(&thread, Duration::from_secs(seconds))
+                .unwrap();
+            svc.on_harness_readable(&mut log);
+            assert!(!svc.lose_idle_connection_for_test(&thread, "original"));
         }
         let effects = wait_capture(&mut svc, &mut log);
         let sent = &effects.replies.iter().find(|r| r.peer_id == 1).unwrap().message;
@@ -5823,7 +5832,7 @@ fn a_share_preserves_only_uninterrupted_quiet_time_after_a_subagent_finishes() {
         assert_eq!(
             handle.spawns(),
             if resume { 2 } else { 1 },
-            "idle {idle}, work during capture {work_during_capture}"
+            "idle {idle}, quiet after work during capture {quiet_after_work:?}"
         );
         if resume {
             drive_init_and_session(&mut svc, &handle, &mut log, &thread, "original", "ask-first");
