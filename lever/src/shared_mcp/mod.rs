@@ -29,7 +29,7 @@ use tools::Tools;
 pub(crate) use validation::validate_servers;
 
 pub(crate) const ENV_SETUP: &str = "CROWBAR_MCP_SERVER";
-pub const RUN_SERVER: &str = "mcp-server";
+pub const RUN_SERVER: &str = crate::sys::MCP_SERVER_ARG;
 const INVALID: &str = "Check the MCP server settings.";
 const FAILED: &str = "The server stopped responding. Check its command or address.";
 const PROTOCOL: &str = "The server did not answer in MCP format. Check the command or address.";

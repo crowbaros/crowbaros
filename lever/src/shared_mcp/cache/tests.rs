@@ -99,7 +99,12 @@ fn shared_mcp_cache_fits_guidance_beside_a_full_tool_list() {
     let dir = tempfile::tempdir().unwrap();
     let cache = ToolCache::for_settings(Some(&dir.path().join("settings")));
     let keys = MemoryKeyring::unlocked();
-    let server = save(keys.as_ref(), command(&dir.path().join("books.py")), None, "dummy-private-key");
+    let server = save(
+        keys.as_ref(),
+        command(&dir.path().join("books.py")),
+        None,
+        "dummy-private-key",
+    );
     cache.reserve(&server).unwrap();
     let mut tools = tools::list(|request| {
         Ok(json!({"jsonrpc":"2.0","id":request["id"],"result":{"tools":[{
@@ -123,7 +128,11 @@ fn shared_mcp_cache_backs_off_if_the_discovered_list_cannot_be_published() {
     let file = cache.path.as_ref().unwrap().join(name(&server).unwrap());
     let content = fs::read_to_string(&source).unwrap();
     let unlink = format!("Path({}).unlink()\n", serde_json::to_string(&file).unwrap());
-    fs::write(&source, content.replace("key = os.environ", &(unlink + "key = os.environ"))).unwrap();
+    fs::write(
+        &source,
+        content.replace("key = os.environ", &(unlink + "key = os.environ")),
+    )
+    .unwrap();
     assert_eq!(cache.check(&server, keys.as_ref()), Err(WRITE_FAILED));
     cache.refresh(&server, keys.as_ref(), &AtomicBool::new(false));
     assert_eq!(fs::read_to_string(source.with_extension("starts")).unwrap(), "start\n");

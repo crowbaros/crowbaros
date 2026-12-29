@@ -24,7 +24,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 const ENV_CACHE: &str = "CROWBAR_MCP_TOOLS";
 const AGE: Duration = Duration::from_secs(24 * 60 * 60);
-const LIMIT: u64 = tools::MAX_BYTES as u64 + 1024;
+const LIMIT: u64 = tools::MAX_BYTES as u64 + super::MAX_MESSAGE + 1024;
 const WRITE_FAILED: &str =
     "Lever could not save the tool list. Check permission to write Lever settings and try again.";
 pub(super) const UNAVAILABLE: &str =
@@ -204,14 +204,17 @@ impl ToolCache {
         if cancelled.load(Ordering::Acquire) || Instant::now() >= deadline {
             return Err(super::TIMEOUT);
         }
-        let result = discover(server, &values, deadline);
+        let mut result = discover(server, &values, deadline);
         if publish {
             let file = name(server)?;
             let mut updates = self.updates.lock().map_err(|_| WRITE_FAILED)?;
             if !cancelled.load(Ordering::Acquire) {
-                if let Ok(tools) = &result {
+                result = result.and_then(|tools| {
+                    session.save(&tools)?;
+                    Ok(tools)
+                });
+                if result.is_ok() {
                     updates.failures.remove(&file);
-                    session.save(tools)?;
                 } else {
                     updates.failures.insert(
                         file,

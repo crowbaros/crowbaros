@@ -654,7 +654,7 @@ pub(crate) struct CommandArguments {
 
 pub(crate) fn command_arguments(pid: u32) -> CommandArguments {
     let raw = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-    let shared_server = matches_helper(&raw, &["crowbar-lever", crate::shared_mcp::RUN_SERVER]);
+    let shared_server = matches_helper(&raw, &["crowbar-lever", super::MCP_SERVER_ARG]);
     CommandArguments { raw, shared_server }
 }
 
