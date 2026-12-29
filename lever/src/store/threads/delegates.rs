@@ -1454,7 +1454,7 @@ impl Store {
         let failed = |e| format!("could not read the results: {e}");
         let mut statement = self
             .conn
-            .prepare(&format!(
+            .prepare_cached(&format!(
                 "SELECT g.parent_thread,{TASK_COLUMNS},{RESULT_COLUMNS},(SELECT max(id) FROM goal_note_inputs WHERE turn_id=c.id) AS answer_input,
                     CASE WHEN t.id IN (SELECT task FROM fleet_outbox) THEN
                         (SELECT substr(CAST(answer AS BLOB),?5+1,?3) FROM fleet_outbox WHERE task=t.id)
