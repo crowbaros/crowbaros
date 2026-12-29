@@ -431,6 +431,8 @@ class Changes(unittest.TestCase):
 
     def test_ci_checkout_keeps_sources_and_the_artwork_and_documents_they_read(self):
         files = subprocess.check_output(['git', 'ls-files', '-z'], cwd=REPO_ROOT)
+        index = subprocess.check_output(['git', 'ls-files', '-t', '-z'], cwd=REPO_ROOT).split(b'\0')
+        absent = {entry[2:] for entry in index if entry.startswith(b'S ')}
         required = set(classify.DOCS_TESTS_READ) | set(classify.EMBEDDED_READERS)
         directories = (*classify.TEST_READ_PREFIXES, b'compositor/', b'lever/',
                        b'docs/branding/crowbaros-brand-kit/wallpapers/')
@@ -442,6 +444,8 @@ class Changes(unittest.TestCase):
                                       cwd=REPO_ROOT, input=files, check=True, capture_output=True).stdout
                 skipped = set(files.split(b'\0')) - set(kept.split(b'\0'))
                 self.assertTrue(skipped)
+                if absent or os.environ.get('GITHUB_ACTIONS') == 'true':
+                    self.assertEqual(skipped, absent)
                 self.assertEqual(skipped & required, set())
                 self.assertEqual({path for path in skipped
                                   if not classify.is_doc(path) or path.startswith(directories)}, set())
