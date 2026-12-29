@@ -370,7 +370,7 @@ fn check_project_effort(
 
 enum HiddenChoice {
     Empty,
-    Selected,
+    Selected(Offer),
     Refused,
 }
 
@@ -400,7 +400,7 @@ fn hidden_choice(
         return Ok(HiddenChoice::Refused);
     };
     if checked.models.iter().any(|m| m.id == model) {
-        return Ok(HiddenChoice::Selected);
+        return Ok(HiddenChoice::Selected(checked));
     }
     eprintln!(
         "crowbar-agent: Model {} is unavailable in this folder. Choose another Model or check Lever Settings.",
@@ -484,12 +484,16 @@ fn check_start_choices(
     selection: &mut Selection<'_>,
     interactive: bool,
 ) -> Result<Option<Ended>> {
-    let has_modes = offer.modes.iter().any(|m| AccessMode::parse(&m.id).is_some());
-    let check_auto = selection.mode.is_none_or(|m| m == "auto")
-        && (offer.models.iter().any(|m| m.auto_unavailable)
-            || (!offer.modes.is_empty() && !offer.modes.iter().any(|m| m.id == "auto")));
     let empty = ProjectStart::default();
     let project = selection.project.as_deref().unwrap_or(&empty);
+    let has_modes = offer.modes.iter().any(|m| AccessMode::parse(&m.id).is_some());
+    let missing = |id: &str| !offer.models.iter().any(|m| m.id == id);
+    let check_auto = selection.mode.is_none_or(|m| m == "auto")
+        && (offer.models.iter().any(|m| m.auto_unavailable)
+            || (!offer.modes.is_empty() && !offer.modes.iter().any(|m| m.id == "auto"))
+            || selection.model.is_some_and(missing)
+            || project.model.as_deref().is_some_and(missing)
+            || offer.default_model.as_deref().is_some_and(missing));
     if !has_modes && !check_auto && project.effort.is_none() {
         return Ok(None);
     }
@@ -513,11 +517,22 @@ fn check_start_choices(
             .find(|i| Some(&i.config.id) == offer.instance.as_ref())?;
         defaults.mode(instance, None).map(|(mode, _)| mode)
     });
-    if mode == Some("auto")
-        && let Some(reason) = auto_problem(offer, model)
-        && let Some(ended) = choose_start_access(lever, offer, &mut selection.mode, model, interactive, reason)?
-    {
-        return Ok(Some(ended));
+    if mode == Some("auto") {
+        let complete;
+        let checked = if model.is_some_and(missing) {
+            let Some(all) = complete_offer(lever, offer, project)? else {
+                return Ok(Some(Ended::Failed));
+            };
+            complete = all;
+            &complete
+        } else {
+            offer
+        };
+        if let Some(reason) = auto_problem(checked, model)
+            && let Some(ended) = choose_start_access(lever, checked, &mut selection.mode, model, interactive, reason)?
+        {
+            return Ok(Some(ended));
+        }
     }
     if !check_project_effort(lever, offer, project, model, defaults.default_instance)? {
         return Ok(Some(Ended::Failed));
@@ -569,7 +584,7 @@ pub(crate) fn ensure_model_choice(
     }
     let target = empty_catalog_target(lever, offer.instance.as_deref().or(instance))?;
     match hidden_choice(lever, &offer, target.as_ref(), selection)? {
-        HiddenChoice::Selected => return check_start_choices(lever, &offer, selection, interactive),
+        HiddenChoice::Selected(checked) => return check_start_choices(lever, &checked, selection, interactive),
         HiddenChoice::Refused => return Ok(Some(Ended::Failed)),
         HiddenChoice::Empty => {}
     }
@@ -663,7 +678,7 @@ pub(crate) fn ensure_model_choice(
         }
         let target = empty_catalog_target(lever, offer.instance.as_deref())?;
         match hidden_choice(lever, &offer, target.as_ref(), selection)? {
-            HiddenChoice::Selected => return check_start_choices(lever, &offer, selection, interactive),
+            HiddenChoice::Selected(checked) => return check_start_choices(lever, &checked, selection, interactive),
             HiddenChoice::Refused => return Ok(Some(Ended::Failed)),
             HiddenChoice::Empty => {}
         }
