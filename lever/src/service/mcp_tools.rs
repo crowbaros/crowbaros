@@ -36,6 +36,7 @@ use crate::mcp::{self, McpServerSpec};
 use crate::project::ProjectTarget;
 use crate::sys;
 use crowbar_protocol::lever::{ErrorCode, ProjectCapabilityRule, Reply as WireReply};
+pub(super) use decisions::AnswerPlace;
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};

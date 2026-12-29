@@ -113,8 +113,36 @@ times out after ten seconds without progress.
 The worker refreshes pending prompts, desktop waits and the harness
 instances that are on at least once a second while idle. It rechecks the
 prompt before forwarding an answer.
-Only harness prompts and third-party secret requests have answer IDs.
-Show a desktop wait as **Waiting on desktop**.
+Harness prompts and third-party secret requests have answer IDs. So do the
+questions from Lever's own tools that a phone can show in full:
+
+- send a message to another thread, or stop one
+- start an independent thread, or prepare a copy for one
+- search across projects
+- change a project's name, icon or pin, or run a saved action
+- remove a task's copies
+- generate an image
+- set or end a wait, or stop a task
+
+The rest can be answered only on the desktop. Root asks and shares are
+Fulcrum's. The drawer alone answers these questions from Lever's own tools.
+It shows more than the phone can, or a phone may not decide the matter:
+
+- give work to another thread, where the drawer warns what a Model receives
+- start a thread whose new copy runs setup, which trusts its commands
+- change a project's saved actions, or run one to check an integration
+- make a project, whose folder can be hidden or outside the home
+- choose a thread the Agent may read
+- keep a note, which the person can edit first
+- visit a child's window, bring it over, or return from it
+- a system action, where the drawer hides private fields
+- anything a subagent asks for except a secret, since the drawer names the
+  subagent and the phone cannot
+
+Lever decides which is which, and keeps a kind it does not know on the
+desktop. Show a desktop wait as **Waiting on desktop**. A question from
+Lever's own tools comes as `window_share`.
+
 A thread's switches and suggestion come with its turns. The bridge knows
 them for each thread it has read since it connected, and Lever then reports
 every change. The `failure` in a turn's details holds Lever's own sentence

@@ -146,7 +146,7 @@ pub(crate) fn thread(
     if status.roots.contains(&summary.thread) {
         desktop_waiting.push(wire::DesktopWait::RootAsk);
     }
-    if status.shares.contains(&summary.thread) {
+    if status.shares.contains(&summary.thread) || status.desktop.contains(&summary.thread) {
         desktop_waiting.push(wire::DesktopWait::WindowShare);
     }
     let pending = status

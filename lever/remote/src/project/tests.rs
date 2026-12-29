@@ -34,6 +34,17 @@ fn only_the_threads_current_prompts_have_answer_ids() {
     assert!(matches!(&item.pending[..], [
         Prompt::Permission{id: p,answers,..}, Prompt::Questions{id: q,questions}, Prompt::Secret{id: s,fields,..}
     ] if p == "a" && q == "q" && s == "s" && answers[0].label == "Allow once" && questions[0].id == "one" && fields[0].name == "otp"));
+    for shares in [vec![], vec!["t1".to_owned()]] {
+        let asks = local::RemoteStatus {
+            shares,
+            desktop: vec!["t1".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            thread(&summary, &asks, None).desktop_waiting,
+            [DesktopWait::WindowShare]
+        );
+    }
     let clear = thread(&summary, &local::RemoteStatus::default(), None);
     assert!(clear.pending.is_empty() && clear.desktop_waiting.is_empty());
 }

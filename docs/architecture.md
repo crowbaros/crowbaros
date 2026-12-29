@@ -3931,9 +3931,9 @@ client lives in a separate repository.
   connections stay in memory. Revoking a device closes its connections
   without disturbing another device or waiting for its next request.
 - **Agent isolation and desktop trust boundary.** Lever's person-only
-  `remote-status` read identifies pending harness prompts, secret requests
-  and the threads waiting on Fulcrum or a share. A desktop wait carries
-  no answer ID. The local Unix control socket checks the person's UID
+  `remote-status` read identifies the prompts a phone can answer and the
+  threads waiting on Fulcrum, a share or a question from one of Lever's own
+  tools that only the drawer can answer. A desktop wait carries no answer ID. The local Unix control socket checks the person's UID
   with `SO_PEERCRED` and refuses callers inside Lever's control group or
   the buses', as `crowbar-recorder` does. If the peer cannot be identified
   the service closes the connection before reading a command.

@@ -59,7 +59,10 @@ CrowbarOS already enforces strict boundaries that remote access must preserve:
 - **R04. Person-account authority only; Fulcrum stays desktop-only.** Keep v1
   strictly inside Lever's person-account authority. Fulcrum root asks and
   desktop window shares remain desktop-only and display read-only as
-  *"Waiting on desktop"* on the phone. The person's CrowbarOS login/root
+  *"Waiting on desktop"* on the phone. So does a question from one of Lever's
+  own tools that the phone cannot show in full or may not decide
+  ([which ones](../../lever/remote/README.md)). The phone answers the others.
+  The person's CrowbarOS login/root
   password never travels through Lever or `crowbar-remote`.
 
 ## Protocol, authentication and trust
@@ -151,8 +154,8 @@ CrowbarOS already enforces strict boundaries that remote access must preserve:
   resolution bi-directionally across multiple concurrent remote clients.
 - **R16. Locked desktop works; sleep policy stays with Studio Settings.**
   Lever continues operating while the CrowbarOS desktop is locked, so remote
-  control works normally when the person walks away (only Fulcrum root asks
-  and desktop shares wait for unlock). Leave idle suspend policy to Studio
+  control works normally when the person walks away (only Fulcrum root asks,
+  desktop shares and the questions the drawer alone can answer wait for unlock). Leave idle suspend policy to Studio
   Settings and show a clear unreachable/asleep state on the phone when the
   machine stops answering.
 - **R17. Paid Apple Developer signing with Personal Team fallback and standard

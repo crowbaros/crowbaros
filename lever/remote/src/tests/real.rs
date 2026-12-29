@@ -9,6 +9,7 @@ mod details;
 mod diffs;
 mod history;
 mod projects;
+mod questions;
 mod threads;
 
 use super::*;

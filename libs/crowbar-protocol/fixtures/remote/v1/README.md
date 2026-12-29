@@ -141,10 +141,13 @@ truncated texts available through `read_text`. Preserve subagent item
 order and count only messages for a subagent message index.
 
 Image IDs refer to records in the named thread. The bridge checks membership
-and bounds the response before returning base64 data. Only pending harness
-prompts accept answers. The bridge checks the prompt's type and thread.
-Desktop waits have no answer ID. Changes to pending prompts, unread state
-and desktop waits travel with the updated thread.
+and bounds the response before returning base64 data. Only the prompts in
+`pending` accept answers. They come from a harness or from
+[Lever's own tools](../../../../../lever/remote/README.md). The bridge checks
+the prompt's type and thread. Desktop waits have no answer ID. `root_ask` is
+an act as root. `window_share` is a share, or a question from one of Lever's
+own tools that only the drawer can answer. Changes to pending prompts, unread
+state and desktop waits travel with the updated thread.
 
 ## Commands and single stops
 

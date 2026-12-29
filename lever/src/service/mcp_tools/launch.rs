@@ -82,6 +82,10 @@ impl PendingLaunch {
         matches!(self.workspace, Workspace::Create(_))
     }
 
+    pub(super) fn runs_setup(&self) -> bool {
+        self.setup.is_some()
+    }
+
     fn join_copy(&mut self, service: &mut Service, peer: u64) -> Result<bool, RequestOutcome> {
         let caller = self.source.as_ref().map(|s| s.thread.as_str());
         match service.join_launch_copy(

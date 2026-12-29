@@ -628,7 +628,7 @@ use catalog::CatalogState;
 use discovery::DiscoveryCoordinator;
 use fulcrum_link::FulcrumLink;
 use journal::WriteBehindJournal;
-use mcp_tools::McpTools;
+use mcp_tools::{AnswerPlace, McpTools};
 use record::{Recorded, Recorder};
 use share_audit_state::CaptureId;
 use share_cards::ShareCards;
@@ -951,18 +951,27 @@ impl Service {
         status.shares.sort_unstable();
         status.shares.dedup();
         for waiting in self.turns.waiting_requests() {
-            if matches!(
-                waiting.target,
-                turns::RequestTarget::Harness(_) | turns::RequestTarget::Access
-            ) || waiting.record.secret.is_some()
-            {
-                status
+            let place = match waiting.target {
+                turns::RequestTarget::Harness(_)
+                | turns::RequestTarget::Access
+                | turns::RequestTarget::DeferredSecret => Some(AnswerPlace::Phone),
+                turns::RequestTarget::Bridge(peer) => self.answer_place(peer).map(|place| {
+                    let unnamed = waiting.record.subagent.is_some() && waiting.record.secret.is_none();
+                    if unnamed { AnswerPlace::Desktop } else { place }
+                }),
+            };
+            match place {
+                Some(AnswerPlace::Phone) => status
                     .prompts
                     .entry(waiting.thread_id.clone())
                     .or_default()
-                    .push(wire::request_wire(&waiting.record));
+                    .push(wire::request_wire(&waiting.record)),
+                Some(AnswerPlace::Desktop) => status.desktop.push(waiting.thread_id.clone()),
+                None => {}
             }
         }
+        status.desktop.sort_unstable();
+        status.desktop.dedup();
         for prompts in status.prompts.values_mut() {
             prompts.sort_unstable_by(|a, b| a.id.cmp(&b.id));
         }
