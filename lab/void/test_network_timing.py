@@ -70,8 +70,11 @@ class NetworkTiming(unittest.TestCase):
         first = lab.Delivery(0, object(), links[0][1], "websocket", False)
         second = first._replace(index=1)
         new = second._replace(connection=object(), source=links[1][1], first_answer=True)
-        for case, expected, starts in [("partial", second, 1), ("survives", second, 1), ("command", second, 1),
-                                       ("offline", second, 1), ("route", new, 2), ("address", new, 2)]:
+        preserved = ("idle", "partial", "survives", "command", "offline", "child-survives", "mixed", "joined")
+        replaced = ("route", "address", "split", "split-source", "child-route", "peers", "closed")
+        self.assertEqual(set(lab.TRIALS["codex"]), set(preserved + replaced))
+        for case in preserved + replaced:
+            expected, starts = (second, 1) if case in preserved else (new, 2)
             with self.subTest(case=case):
                 lab.check_delivery("codex", case, [first, expected], starts, links)
                 with self.assertRaises(RuntimeError):

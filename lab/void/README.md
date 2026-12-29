@@ -279,6 +279,28 @@ Codex over HTTP opens a fresh connection itself. The check counts each
 question at the Model, looks for the first answer on a new connection
 and reads both exchanges back from Lever.
 
+Use `--case split` and `--case split-source` to remove the address and
+replace the default route with a route to the Model. Linux has no route
+to the old address in the first case. In the second it prefers a different
+source for that address than for the Model. With `--ipv6`, both cases
+check that Linux can still route a packet from the old address.
+
+For `--case child-route` and `--case child-survives`, a parent gives both
+questions to the same ordinary child. The times cover each assignment
+through the child's saved answer. Only loss of the route should start a
+second harness for that child.
+
+Four Codex checks give the first thread process a second TCP socket.
+The launcher passes a copy to the check before it runs Codex. For an
+open peer the check closes its copy and verifies that Codex still holds
+the connection.
+
+- `peers` cuts the routes to both peers. `closed` closes the extra peer
+  before cutting the route to the Model. Both should restart the harness.
+- `mixed` keeps a route to the second peer. `joined` connects the idle
+  socket to that peer over the new link just before the next send. Both
+  should keep the harness until the Model's route returns.
+
 Two controls keep work running in the isolated home. `--case command`
 starts a background command in each program and `--case scheduled`
 asks Claude Code for a session job. The check cuts the route before the

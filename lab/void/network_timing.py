@@ -18,9 +18,12 @@ import threading
 import time
 from typing import NamedTuple
 
-CASES = ("idle", "survives", "address", "route")
-TRIALS = {"claude": (*CASES, "offline", "scheduled", "command"),
-          "codex": (*CASES, "partial", "offline", "command"),
+REMOVED = ("address", "split", "split-source")
+CASES = ("idle", "survives", *REMOVED, "route")
+CHILD = ("child-route", "child-survives")
+PEERS = ("peers", "joined", "closed", "mixed")
+TRIALS = {"claude": (*CASES, "offline", "scheduled", "command", *CHILD),
+          "codex": (*CASES, *PEERS, "partial", "offline", "command", *CHILD),
           "codex-http": CASES}
 PROMPTS = ("First question.", "Second question.")
 ANSWERS = ("First answer.", "Second answer.")
@@ -212,7 +215,7 @@ class Network:
             args = (*args, "nodad")
         subprocess.run(["ip", *family, *args], check=True)
 
-    def open(self):
+    def open(self, extra=False):
         os.unshare(os.CLONE_NEWNET)
         with open("/proc/self/ns/net") as client:
             os.unshare(os.CLONE_NEWNET)
@@ -224,6 +227,13 @@ class Network:
                 self.ip("addr", "add", gateway + self.prefix, "dev", f"peer{n}")
                 self.ip("link", "set", f"peer{n}", "up")
             server = (IPv6Server if self.ipv6 else ThreadingHTTPServer)((self.model, 0), Model)
+            if extra:
+                other = "2001:db8:3::2" if self.ipv6 else "203.0.113.2"
+                self.ip("addr", "add", other, "dev", "lo")
+                self.listener = socket.socket(server.address_family)
+                self.listener.bind((other, 0))
+                self.listener.listen()
+                self.listener.settimeout(3)
             os.setns(client.fileno(), os.CLONE_NEWNET)
         self.ip("link", "set", "lo", "up")
         for n, (_, address) in enumerate(self.links):
@@ -237,7 +247,7 @@ class Network:
 
     def check_route(self, connection, available):
         source, port, *_ = connection.getpeername()
-        route = subprocess.run(["ip", self.family, "route", "get", self.model, "from", source,
+        route = subprocess.run(["ip", self.family, "route", "get", connection.getsockname()[0], "from", source,
                                 "ipproto", str(socket.IPPROTO_TCP), "sport", str(port),
                                 "dport", str(connection.getsockname()[1])], capture_output=True)
         if route.returncode != (0 if available else 2):
@@ -247,7 +257,10 @@ class Network:
         first = server.calls[0].connection
         if established(first):
             self.check_route(first, True)
-        if case != "idle":
+        if case in ("split", "split-source"):
+            self.ip("route", "add", self.model, "via", self.links[1][0])
+            self.ip("route", "del", "default")
+        elif case != "idle":
             self.ip("route", "replace", "default", "via", self.links[1][0])
         if case in ("survives", "partial"):
             self.ip("rule", "add", "from", self.links[0][1], "table", "100")
@@ -260,11 +273,23 @@ class Network:
             self.ip("rule", "add", "from", self.links[0][1], "ipproto", str(socket.IPPROTO_TCP),
                     "sport", str(spare[0].getpeername()[1]), "blackhole")
             self.check_route(spare[0], False)
-        if case == "address":
+        if case in REMOVED:
             self.ip("addr", "del", self.links[0][1] + self.prefix, "dev", "path0")
+            if case == "split-source":
+                other = "2001:db8:1::3" if self.ipv6 else "192.0.2.3"
+                self.ip("addr", "add", other + self.prefix, "dev", "path0")
             old = json.loads(subprocess.check_output(["ip", "-j", self.family, "addr", "show", "dev", "path0"]))
             if any(info["local"] == self.links[0][1] for link in old for info in link["addr_info"]):
                 raise RuntimeError("the old source address is still assigned")
+            if case in ("split", "split-source"):
+                if self.ipv6 and established(first):
+                    self.check_route(first, True)
+                route = subprocess.run(["ip", "-j", self.family, "route", "get", self.links[0][1]],
+                                       capture_output=True)
+                if case == "split" and route.returncode != 2:
+                    raise RuntimeError("expected no route to the old source")
+                if case == "split-source" and json.loads(route.stdout)[0]["prefsrc"] != other:
+                    raise RuntimeError("expected a different preferred source for the old address")
         if case in ("route", "offline"):
             self.ip("rule", "add", "from", self.links[0][1], "blackhole")
         if case == "offline":
@@ -273,7 +298,7 @@ class Network:
             if subprocess.run(["ip", self.family, "route", "get", self.model], capture_output=True).returncode != 2:
                 raise RuntimeError("a new route is still available")
             return
-        if established(first) and case != "address":
+        if established(first) and case not in REMOVED:
             self.check_route(first, case != "route")
         probe = HTTPConnection(self.model, server.server_port, timeout=2)
         try:
@@ -286,7 +311,7 @@ class Network:
     def restore_route(self, server, thread):
         time.sleep(.75)
         if starts(thread) != 1 or len(server.calls) != 1:
-            raise RuntimeError("Lever replaced the harness or a send bypassed the outage")
+            raise RuntimeError(f"expected an outage, got {starts(thread)} starts and {len(server.calls)} deliveries")
         self.ip("route", "replace", "default", "via", self.links[0][0])
         self.ip("rule", "del", "from", self.links[0][1], "blackhole")
         self.check_route(server.calls[0].connection, True)
@@ -296,9 +321,9 @@ def established(connection):
     return connection.fileno() >= 0 and connection.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 1) == b"\x01"
 
 
-def configure(harness, url):
+def configure(harness, url, program_override=None):
     claude = harness == "claude"
-    program = "/tools/claude" if claude else "/tools/codex"
+    program = program_override or ("/tools/claude" if claude else "/tools/codex")
     home = Path("/home/check")
     profile = home / "profile"
     profile.mkdir()
@@ -369,8 +394,8 @@ def turn(stream, thread, index, model, *, mode=None, restore=None):
     options = {"thread": thread} if thread else {"instance": "real", "model": model, "cwd": "/home/check/project"}
     if mode:
         options["mode"] = mode
-    sent = ask(stream, op="send", text=PROMPTS[index], **options)
-    if sent["reply"] != "sent" or sent["turn"] != index + 1 or (thread and sent["thread"] != thread):
+    sent = ask(stream, op="send", text="Parent question." if index is None else PROMPTS[index], **options)
+    if sent["reply"] != "sent" or sent["turn"] != (2 if thread else 1) or (thread and sent["thread"] != thread):
         raise RuntimeError(str(sent))
     if restore:
         restore()
@@ -384,9 +409,28 @@ def turn(stream, thread, index, model, *, mode=None, restore=None):
         if frame["event"] in ("failed", "interrupted", "stopped"):
             raise RuntimeError(str(frame))
         if frame["event"] == "done":
-            if answer != ANSWERS[index]:
+            if answer != ("Network check" if index is None else ANSWERS[index]):
                 raise RuntimeError(f"unexpected answer {answer}")
             return sent["thread"]
+
+
+def assign(stream, parent, model, thread=None):
+    index = int(thread is not None)
+    access = {"continue_child": thread} if thread else {"access": "parent"}
+    assignment = dict(instance="real", model=model, effort="high", brief=PROMPTS[index], **access)
+    receipt = ask(stream, op="delegate", thread=parent, turn=1, key=str(index), assignments=[assignment])
+    child = receipt["tasks"][0]["child"]
+    if receipt["reply"] != "delegated" or (thread and child != thread):
+        raise RuntimeError("expected an assignment on the same child")
+    while True:
+        rows = ask(stream, op="resume", thread=child)["turns"]
+        if rows and rows[-1]["state"] in ("failed", "interrupted", "stopped"):
+            raise RuntimeError("the child did not finish the assignment")
+        if len(rows) == index + 1 and rows[-1]["state"] == "done":
+            if rows[-1]["answer"] != ANSWERS[index]:
+                raise RuntimeError("the child did not answer its assignment")
+            return child
+        time.sleep(.01)
 
 
 def expire(*_):
@@ -421,7 +465,7 @@ def verify_history(history):
 
 def check_delivery(harness, case, calls, launches, links):
     persistent = harness != "codex-http"
-    reconnect = persistent and case in ("address", "route")
+    reconnect = persistent and case in (*REMOVED, "route", "child-route", "peers", "closed")
     if [call.index for call in calls] != [0, 1]:
         raise RuntimeError("the Model must receive each question once and in order")
     if launches != 1 + reconnect:
@@ -440,14 +484,66 @@ def check_delivery(harness, case, calls, launches, links):
         raise RuntimeError("unexpected transport")
 
 
+def prepare_peer(network, case):
+    controller = socket.socket(socket.AF_UNIX)
+    controller.bind("/home/check/control")
+    controller.listen()
+    controller.settimeout(3)
+    wrapper = Path("/home/check/launch")
+    wrapper.write_text(f"""#!/usr/bin/python3
+import os, socket, sys
+if "app-server" in sys.argv and os.path.exists("/home/check/armed"):
+    os.unlink("/home/check/armed")
+    other = socket.socket({int(network.listener.family)})
+    if {case != "joined"}:
+        other.connect({network.listener.getsockname()!r})
+    other.set_inheritable(True)
+    with socket.socket(socket.AF_UNIX) as control:
+        control.connect("/home/check/control")
+        socket.send_fds(control, [b"peer"], [other.fileno()])
+os.execv("/tools/codex", ["/tools/codex", *sys.argv[1:]])
+""")
+    wrapper.chmod(0o700)
+    return controller, str(wrapper)
+
+
+def change_peer(network, case, server, controller):
+    with controller.accept()[0] as control:
+        _, fds, _, _ = socket.recv_fds(control, 4, 1)
+    with socket.socket(fileno=fds[0]) as extra:
+        extra.settimeout(3)
+        if case == "joined":
+            network.change("route", server)
+            extra.connect(network.listener.getsockname())
+        peer = network.listener.accept()[0]
+        network.check_route(peer, True)
+        if case == "closed":
+            peer.close()
+            if extra.recv(1):
+                raise RuntimeError("the second peer did not close")
+    if case != "closed":
+        time.sleep(.1)
+        if not established(peer):
+            raise RuntimeError("Codex did not keep the second socket")
+    if case != "joined":
+        network.change("route", server)
+    if case == "mixed":
+        network.ip("rule", "add", "to", peer.getsockname()[0], "table", "100")
+        network.ip("route", "add", "default", "via", network.links[0][0], "table", "100")
+    if case != "closed":
+        network.check_route(peer, case != "peers")
+    return peer
+
+
 def measure(harness, case, idle, limit, family):
     signal.signal(signal.SIGALRM, expire)
     signal.alarm(45)
     network = Network(family == "6")
-    server = network.open()
+    server = network.open(case in PEERS)
     server.work = work_for(harness, case)
     host = f"[{network.model}]" if network.ipv6 else network.model
-    version = configure(harness, f"http://{host}:{server.server_port}")
+    controller, override = prepare_peer(network, case) if case in PEERS else (None, None)
+    version = configure(harness, f"http://{host}:{server.server_port}", override)
     uid = str(os.getuid())
     command = ["setpriv", "--inh-caps=-all", "--ambient-caps=-all", "--no-new-privs", "/tools/crowbar-lever",
                "--settings", "/home/check/settings", "--state", "/home/check/state",
@@ -457,16 +553,25 @@ def measure(harness, case, idle, limit, family):
     with subprocess.Popen(command) as child, socket.socket(socket.AF_UNIX) as peer:
         try:
             stream, model = start(peer, child)
-            mode = ("full-access" if harness == "claude" else "unrestricted") if server.work else None
+            if controller:
+                Path("armed").touch()
+            mode = "full-access" if harness == "claude" else "unrestricted"
+            parent = turn(stream, None, None, model, mode=mode) if case in CHILD else None
             began = time.monotonic()
-            thread = turn(stream, None, 0, model, mode=mode)
+            if parent:
+                thread = assign(stream, parent, model)
+            else:
+                thread = turn(stream, None, 0, model, mode=mode if server.work else None)
             startup = time.monotonic() - began
             signal.alarm(0)
             time.sleep(idle)
             if len(server.calls) != 1 or starts(thread) != 1:
                 raise RuntimeError("expected one first question and one thread harness")
             active = active_work(stream, thread, case) if server.work else None
-            network.change("route" if server.work else case, server)
+            if controller:
+                other = change_peer(network, case, server, controller)
+            else:
+                network.change("route" if server.work else case.removeprefix("child-"), server)
             first = server.calls[0].connection
             held = established(first)
             if held != (harness != "codex-http"):
@@ -474,9 +579,12 @@ def measure(harness, case, idle, limit, family):
             signal.alarm(limit)
             began = time.monotonic()
             try:
-                outage = server.work or case == "offline"
+                outage = server.work or case in ("offline", "joined", "mixed")
                 restore = (lambda: network.restore_route(server, thread)) if outage else None
-                turn(stream, thread, 1, model, restore=restore)
+                if parent:
+                    assign(stream, parent, model, thread)
+                else:
+                    turn(stream, thread, 1, model, restore=restore)
                 answered = True
             except TimeoutError:
                 answered = False
@@ -486,6 +594,8 @@ def measure(harness, case, idle, limit, family):
             if answered:
                 signal.alarm(10)
                 verify_history(ask(stream, op="resume", thread=thread))
+                if case in ("joined", "mixed") and not established(other):
+                    raise RuntimeError("the surviving peer disconnected")
                 if server.work and active_work(stream, thread, case) != active:
                     raise RuntimeError("the original job or command did not survive")
                 signal.alarm(0)
@@ -526,7 +636,7 @@ def main():
     parser = argparse.ArgumentParser(description="Time Lever sends to an isolated scripted Model.")
     parser.add_argument("--harness", choices=TRIALS)
     parser.add_argument("--ipv6", action="store_true", help="use IPv6 for both links and the Model")
-    parser.add_argument("--case", choices=(*CASES, "partial", "offline", "scheduled", "command"), action="append")
+    parser.add_argument("--case", choices=sorted(set().union(*TRIALS.values())), action="append")
     parser.add_argument("--idle", type=float, default=2, help="seconds to leave the thread idle")
     parser.add_argument("--limit", type=int, default=20, help="seconds to wait for the next answer")
     parser.add_argument("--runs", type=int, default=1)
