@@ -690,6 +690,105 @@ enum GoalRetry {
     AfterStop,
     InCopy,
     Denied,
+    Fresh,
+    Handoff,
+    Confirm,
+    ReadNote,
+}
+
+fn goal_session(book: &mut Book, thread: &str, session: &str, afresh: bool, offer: bool) {
+    drive_harness_start(&mut book.svc, &mut book.log, thread);
+    book.harness.set_session_mode(session, "ask-first");
+    book.harness.push_event(HarnessEvent::Initialized);
+    book.svc.on_harness_readable(&mut book.log);
+    let catalog = offer.then(|| {
+        let mut catalog = one_model_catalog("writer");
+        catalog.modes = vec!["ask-first".into()];
+        catalog.efforts.insert(
+            "writer".into(),
+            vec![EffortOption {
+                id: "high".into(),
+                name: "High".into(),
+            }],
+        );
+        catalog
+    });
+    book.harness.push_event(HarnessEvent::SessionReady {
+        thread_id: thread.into(),
+        session_id: session.into(),
+        afresh,
+        catalog,
+        current_model: None,
+    });
+    book.svc.on_harness_readable(&mut book.log);
+}
+
+fn confirm_retry_goal(book: &mut Book, thread: &str, goal: &str) {
+    let peer = thread_process(&mut book.svc, &mut book.log, &book.state, thread);
+    book.harness.set_process(thread, peer);
+    let (auth, session) = mcp_credentials(&book.harness, thread);
+    let call = json!({"op":"mcp-call","auth":auth,"session":session,"meta_session":"book",
+        "tool":"delegate","arguments":{"key":"review",
+            "assignments":[{"instance":"fake","model":"writer","effort":"high","brief":"Check the index."}]}});
+    let asked = book
+        .svc
+        .handle_request_from(40, false, true, Some(peer), &call, &mut book.log);
+    assert!(asked.reply.is_none(), "{:?}", asked.reply);
+    let request = &asked
+        .broadcasts
+        .iter()
+        .find(|event| event.message["event"] == "request")
+        .unwrap()
+        .message;
+    assert!(
+        request.to_string().contains(&format!("Goal {goal} · Revision 1")),
+        "{request}"
+    );
+    let page = book.call(book.goals(thread));
+    assert_eq!(
+        page["status"][goal]["requests"][0]["request"], request["request"],
+        "{page}"
+    );
+    let correct = book.change(
+        thread,
+        3,
+        json!({"kind":"correct","goal":goal,"expected_revision":1,"text":"Leave the index alone."}),
+    );
+    let changed = book.svc.handle_request(DRAWER, false, false, &correct, &mut book.log);
+    let saved = changed.reply.unwrap();
+    assert_eq!(saved["reply"], "goal-changed", "{saved}");
+    assert!(
+        changed
+            .broadcasts
+            .iter()
+            .any(|event| event.message["request"] == request["request"] && event.message["state"] == "withdrawn"),
+        "{:?}",
+        changed
+            .broadcasts
+            .iter()
+            .map(|event| &event.message)
+            .collect::<Vec<_>>()
+    );
+    let late = book.call(json!({"op":"answer","thread":thread,"request":request["request"],"answer":"once"}));
+    assert_eq!(late["reply"], "error", "{late}");
+    assert_eq!(book.harness.spawns(), 1);
+}
+
+fn retry_read_note(book: &mut Book, thread: &str) -> Value {
+    let text = "Use the short index.";
+    let kept = book.call(json!({"op":"keep-note","project":book.project,"draft":{"kind":"fact","text":text}}));
+    assert_eq!(kept["reply"], "note-kept", "{kept}");
+    let (auth, session) = mcp_credentials(&book.harness, thread);
+    let request = json!({"op":"mcp-call","auth":auth,"session":session,"tool":"find_notes","arguments":{}});
+    let found = book
+        .svc
+        .handle_request(33, false, true, &request, &mut book.log)
+        .reply
+        .unwrap();
+    assert_eq!(found["ok"], true, "{found}");
+    let notes: Value = serde_json::from_str(found["text"].as_str().unwrap()).unwrap();
+    assert_eq!(notes["notes"][0]["text"], text);
+    kept["note"]["note"].clone()
 }
 
 fn check_goal_retry(case: GoalRetry) {
@@ -701,7 +800,7 @@ fn check_goal_retry(case: GoalRetry) {
         GoalRetry::InCopy => book.start_in_copy(first),
         _ => (book.finish_first(first), json!({"type":"root","folder":book.folder})),
     };
-    let [goal, _] = book.two_goals(&thread);
+    let [goal, other] = book.two_goals(&thread);
     let mut book = reopen_for_goal_retry(book);
     let message = "Look for the backup";
     let mut work = book.goal_work(&thread, &goal, "read-index", message);
@@ -711,16 +810,14 @@ fn check_goal_retry(case: GoalRetry) {
     let at = unix_now() + 3600;
     let failure = account_limit(Some(at));
     let prompted = !matches!(case, GoalRetry::Session);
+    let mut read_note = None;
+    let pending = matches!(case, GoalRetry::Handoff);
     if prompted {
-        drive_init_and_session(
-            &mut book.svc,
-            &book.harness,
-            &mut book.log,
-            &thread,
-            "book",
-            "ask-first",
-        );
+        goal_session(&mut book, &thread, if pending { "new" } else { "book" }, pending, false);
         wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+        if matches!(case, GoalRetry::ReadNote) {
+            read_note = Some(retry_read_note(&mut book, &thread));
+        }
         if matches!(case, GoalRetry::Denied) {
             book.harness.push_event(command_request(&thread, 17));
             let asked = book
@@ -759,11 +856,35 @@ fn check_goal_retry(case: GoalRetry) {
         )
         .unwrap();
     assert_eq!(was_prompted, prompted);
+    let needs_handoff = |book: &Book| {
+        book.db
+            .query_row("SELECT needs_handoff FROM threads WHERE id=?1", [&thread], |row| {
+                row.get::<_, bool>(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(needs_handoff(&book), pending);
     let mut request = at_reset(&thread, 2, at);
     request["retry"]["repeat"] = json!(true);
     let scheduled = book.call_as(TERMINAL, &request);
-    assert_eq!(scheduled["reply"], "ok", "{scheduled}");
     let waits = json!({"op":"waits","thread":thread});
+    if matches!(case, GoalRetry::Denied) {
+        assert_eq!(scheduled["code"], "refused", "{scheduled}");
+        assert!(
+            scheduled["message"]
+                .as_str()
+                .unwrap()
+                .contains("You declined a request."),
+            "{scheduled}"
+        );
+        assert_eq!(book.call(waits)["waits"], json!([]));
+        return;
+    }
+    assert_eq!(scheduled["reply"], "ok", "{scheduled}");
+    if let Some(note) = read_note {
+        let forgotten = book.call(json!({"op":"forget-note","project":book.project,"note":note,"expected_revision":1}));
+        assert_eq!(forgotten["reply"], "note-forgotten", "{forgotten}");
+    }
     if matches!(case, GoalRetry::AfterStop) {
         assert_eq!(book.call(json!({"op":"stop","thread":thread}))["reply"], "ok");
         let held = book.call(waits.clone())["waits"][0].clone();
@@ -775,20 +896,15 @@ fn check_goal_retry(case: GoalRetry) {
     drop(reset_passed(&book.state));
     let mut book = reopen_for_goal_retry(book);
     book.svc.on_wake(&mut book.log);
-    let pending = book.call(waits.clone());
-    if matches!(case, GoalRetry::Denied) {
-        assert_eq!(pending["waits"][0]["held"], "goal-denied", "{pending}");
-        book.assert_no_work();
-        return;
-    }
-    assert!(pending["waits"][0]["held"].is_null(), "{pending}");
-    drive_init_and_session(
-        &mut book.svc,
-        &book.harness,
-        &mut book.log,
+    let waiting = book.call(waits.clone());
+    assert!(waiting["waits"][0]["held"].is_null(), "{waiting}");
+    let fresh = matches!(case, GoalRetry::Fresh);
+    goal_session(
+        &mut book,
         &thread,
-        "book",
-        "ask-first",
+        if fresh || pending { "new" } else { "book" },
+        fresh,
+        matches!(case, GoalRetry::Confirm),
     );
     wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
     book.svc.on_wake(&mut book.log);
@@ -815,6 +931,40 @@ fn check_goal_retry(case: GoalRetry) {
             )
             .unwrap()
     );
+    if fresh || pending {
+        let sibling = other["goal"].as_str().unwrap();
+        assert!(
+            calls.iter().any(|call| matches!(call,
+                RecordedCall::SendPrompt { turn:3, context:Some(context),.. } if context.contains(sibling)
+            )),
+            "{calls:?}"
+        );
+        finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
+        assert!(!needs_handoff(&book));
+    }
+    if matches!(case, GoalRetry::Confirm) {
+        confirm_retry_goal(&mut book, &thread, goal["goal"].as_str().unwrap());
+    }
+}
+
+#[test]
+fn usage_limit_reset_preserves_chosen_goal_on_delegation_and_withdraws_it_after_a_correction() {
+    check_goal_retry(GoalRetry::Confirm);
+}
+
+#[test]
+fn usage_limit_reset_delivers_all_open_goals_to_a_fresh_session() {
+    check_goal_retry(GoalRetry::Fresh);
+}
+
+#[test]
+fn usage_limit_reset_delivers_a_pending_goal_handoff_when_the_session_resumes() {
+    check_goal_retry(GoalRetry::Handoff);
+}
+
+#[test]
+fn usage_limit_reset_never_treats_the_retry_label_as_a_plan_using_a_forgotten_note() {
+    check_goal_retry(GoalRetry::ReadNote);
 }
 
 #[test]
@@ -838,7 +988,7 @@ fn usage_limit_reset_delivers_goal_instructions_after_session_start_failed() {
 }
 
 #[test]
-fn usage_limit_reset_keeps_a_goal_on_hold_after_the_person_denied_a_request() {
+fn usage_limit_reset_refuses_to_schedule_a_goal_after_the_person_denied_a_request() {
     check_goal_retry(GoalRetry::Denied);
 }
 

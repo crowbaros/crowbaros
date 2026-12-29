@@ -1069,6 +1069,11 @@ pub(super) fn at_reset(thread: &str, turn: u64, at: i64) -> Value {
 
 pub(super) fn reset_passed(dir: &TempDir) -> rusqlite::Connection {
     let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
+    make_retry_due(&db);
+    db
+}
+
+pub(super) fn make_retry_due(db: &rusqlite::Connection) {
     let due = unix_now() - 1;
     assert_eq!(
         db.execute(
@@ -1090,7 +1095,6 @@ pub(super) fn reset_passed(dir: &TempDir) -> rusqlite::Connection {
         .unwrap(),
         1
     );
-    db
 }
 
 #[test]
@@ -1237,7 +1241,7 @@ fn usage_limit_rescheduled_after_idle_stop_allows_approval_without_granting_pers
         "ok"
     );
     assert_eq!(rig.ask(PERSON, &request)["reply"], "ok");
-    let db = reset_passed(&dir);
+    drop(reset_passed(&dir));
     rig.wake();
     drive_init_and_session(&mut rig.svc, &rig.handle, &mut rig.log, &thread, "s-1", "ask-first");
     assert_eq!(rig.prompts(), [(2, "Check the index".to_owned())]);
@@ -1273,12 +1277,17 @@ fn usage_limit_rescheduled_after_idle_stop_allows_approval_without_granting_pers
     let answer = json!({"op":"answer","thread":thread,"request":asked["request"],"answer":"once"});
     assert_eq!(rig.ask(PERSON, &answer)["reply"], "ok");
     assert_eq!(permission_answers(&rig.handle), [(13, Some("once".into()))]);
-    let held: bool = db
-        .query_row("SELECT waits_stopped FROM threads WHERE id=?1", [&thread], |row| {
-            row.get(0)
-        })
+    let wait = json!({"op":"mcp-call","auth":auth,"session":session,"tool":"set_wait",
+        "arguments":{"on":"time","at":unix_now()+7200,"note":"Check for updates."}});
+    let kept = rig
+        .svc
+        .handle_request(4, false, true, &wait, &mut rig.log)
+        .reply
         .unwrap();
-    assert!(held);
+    assert_eq!(kept["ok"], true, "{kept}");
+    let listed = rig.ask(PERSON, &json!({"op":"waits","thread":thread}));
+    assert_eq!(listed["waits"][0]["note"], "Check for updates.", "{listed}");
+    assert!(listed["waits"][0]["held"].is_null(), "{listed}");
 }
 
 #[test]
@@ -1433,12 +1442,14 @@ fn usage_limit_a_fresh_reset_choice_leaves_the_threads_other_work_stopped() {
     finish_turn(&mut rig.svc, &rig.handle, &mut rig.log, &thread, 2);
     rig.wake();
     assert_eq!(rig.ask(PERSON, &waits)["waits"], held);
-    let stopped: bool = db
-        .query_row("SELECT waits_stopped FROM threads WHERE id=?1", [&thread], |row| {
-            row.get(0)
-        })
+    let retained: bool = db
+        .query_row(
+            "SELECT held='stop' AND pending IS NULL FROM waits WHERE thread_id=?1",
+            [&thread],
+            |row| row.get(0),
+        )
         .unwrap();
-    assert!(stopped);
+    assert!(retained);
     drop(rig);
     let mut rig = Rig::reopen(&dir, &thread);
     rig.wake();

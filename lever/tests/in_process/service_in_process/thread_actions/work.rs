@@ -385,6 +385,76 @@ impl Working {
 }
 
 #[test]
+fn usage_limit_a_retry_after_stop_gets_new_delegates_reports_and_leaves_old_groups_stopped() {
+    use crate::service_in_process::retry::{account_limit, at_reset, make_retry_due};
+    let mut work = Working::new("full-access");
+    let (thread, old) = (work.parent.clone(), work.child.clone());
+    work.end(&old, 1);
+    let at = unix_now() + 3600;
+    work.pair.selected(HarnessEvent::PromptFinished {
+        thread_id: thread.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Failed(account_limit(Some(at))),
+    });
+    work.settle(&thread);
+    assert_eq!(work.state(&thread), "failed");
+    let stopped = person(&mut work.pair, &json!({"op":"stop","thread":thread}));
+    assert_eq!(stopped["reply"], "ok", "{stopped}");
+    let group = "SELECT delivery FROM task_groups WHERE parent_thread=?1 AND parent_turn=1";
+    assert_eq!(work.text(group, &thread), "suppressed");
+    let mut choose = at_reset(&thread, 1, at);
+    choose["retry"]["repeat"] = json!(true);
+    let scheduled = person(&mut work.pair, &choose);
+    assert_eq!(scheduled["reply"], "ok", "{scheduled}");
+    let mut work = work.restart();
+    offer_models(&mut work.pair, "fake");
+    make_retry_due(&work.pair.db);
+    let pair = &mut work.pair;
+    drive_init_and_session(
+        &mut pair.service,
+        &pair.harness,
+        &mut pair.log,
+        &thread,
+        "main",
+        "full-access",
+    );
+    (pair.auth, pair.token) = mcp_credentials(&pair.harness, &thread);
+    pair.harness.set_process(&thread, pair.peer);
+    assert!(work.prompt_in(&thread, 2).unwrap().contains("Index"));
+    let call = give(&work.pair, "two", None);
+    let child = accepted(&work.pair.response(&call));
+    assert_ne!(child, old);
+    assert_eq!(
+        work.text(
+            "SELECT delivery FROM task_groups WHERE parent_thread=?1 AND parent_turn=2",
+            &thread
+        ),
+        "collecting"
+    );
+    work.child = child.clone();
+    assert!(work.open(1, "full-access").is_some());
+    work.end(&thread, 2);
+    work.pair.harness.push_event(HarnessEvent::TextChunk {
+        thread_id: child.clone(),
+        text: "Found the new index.".into(),
+    });
+    work.end(&child, 1);
+    let report = work.prompt_in(&thread, 3).unwrap();
+    assert!(
+        report.contains("Results for turn 2.") && report.contains("Found the new index."),
+        "{report}"
+    );
+    assert_eq!(work.text(group, &thread), "suppressed");
+    assert_eq!(
+        work.text(
+            "SELECT delivery FROM task_groups WHERE parent_thread=?1 AND parent_turn=2",
+            &thread
+        ),
+        "delivered"
+    );
+}
+
+#[test]
 fn a_child_works_with_its_parents_access_and_its_answer_comes_back_once() {
     let mut pair = parent("full-access");
     let targets = pair.response(&tool(&pair, "main", "delegate_targets", json!({})));
