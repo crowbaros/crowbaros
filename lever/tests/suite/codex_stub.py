@@ -495,6 +495,8 @@ for line in sys.stdin:
         settings.update({edit["keyPath"]: edit["value"] for edit in params["edits"]})
         (home / "configured").write_text(json.dumps(settings))
         result = {"status": "ok", "version": hashlib.sha256((home / "configured").read_bytes()).hexdigest()}
+        if (home / "lost-reply").exists():
+            sys.exit(0)
         if (home / "delay-write").exists():
             time.sleep(3.1)
     elif method == "config/read":

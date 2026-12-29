@@ -210,7 +210,7 @@ const AT_WORK: &str = "NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t
           AND q.state IN ('queued','steering','confirming')))";
 
 const ACCESS_THREADS: &str = "WITH saved AS (
-    SELECT t.id,t.baseline_instance,t.mode,t.baseline,t.archived,coalesce(t.access_cwd,t.cwd) AS folder
+    SELECT t.id,t.baseline_instance,t.mode,t.baseline,t.cwd AS folder
     FROM threads t LEFT JOIN project_copies c ON c.id=coalesce(t.copy_id,CASE WHEN instr(t.cwd,'/copies/c-') THEN
         (SELECT id FROM project_copies WHERE json_extract(setup,'$')='removed'
          AND (t.cwd=details->>'$.working.path' OR instr(t.cwd,(details->>'$.working.path')||'/')=1)) END)
@@ -2913,17 +2913,15 @@ impl Store {
     pub(crate) fn instance_access_folders(&self, instance: &str) -> Result<Vec<crate::harness::AccessFolder>, String> {
         let mut query = self
             .conn
-            .prepare(&format!(
-                "{ACCESS_THREADS} SELECT folder, min(archived) FROM saved GROUP BY folder"
-            ))
+            .prepare(&format!("{ACCESS_THREADS} SELECT DISTINCT folder FROM saved"))
             .map_err(|e| e.to_string())?;
         let rows = query
             .query_map([serde_json::json!([instance]).to_string()], |row| {
-                Ok((row.get::<_, String>(0)?, row.get(1)?))
+                row.get::<_, String>(0)
             })
             .map_err(|e| e.to_string())?;
         rows.map(|row| {
-            let (folder, archived) = row.map_err(|e| e.to_string())?;
+            let folder = row.map_err(|e| e.to_string())?;
             let source = match self.delegates_copy(&folder).map_err(|e| e.message().to_owned())? {
                 Some(copy) => {
                     let below = std::path::Path::new(&folder)
@@ -2940,11 +2938,7 @@ impl Store {
                 }
                 None => folder.clone(),
             };
-            Ok(crate::harness::AccessFolder {
-                folder,
-                source,
-                archived,
-            })
+            Ok(crate::harness::AccessFolder { folder, source })
         })
         .collect()
     }

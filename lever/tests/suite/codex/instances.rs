@@ -1078,37 +1078,51 @@ fn a_project_keeps_its_sandbox_and_an_existing_thread_keeps_its_explicit_mode() 
 #[test]
 fn a_delayed_save_reply_rechecks_the_file_and_keeps_existing_threads() {
     use std::fs;
-    let dir = TempDir::new();
-    for (name, contents) in [
-        ("config.toml", ""),
-        ("requirements", "null"),
-        (
-            "configured",
-            r#"{"sandbox_mode":"workspace-write","approvals_reviewer":"user"}"#,
-        ),
-        ("access-source", r#"{"type":"user"}"#),
-        ("delay-write", ""),
-    ] {
-        fs::write(dir.0.join(name), contents).unwrap();
+    for reply in ["delay-write", "lost-reply"] {
+        let dir = TempDir::new();
+        for (name, contents) in [
+            ("config.toml", ""),
+            ("requirements", "null"),
+            (
+                "configured",
+                r#"{"sandbox_mode":"workspace-write","approvals_reviewer":"user"}"#,
+            ),
+            ("access-source", r#"{"type":"user"}"#),
+            (reply, ""),
+        ] {
+            fs::write(dir.0.join(name), contents).unwrap();
+        }
+        let mut other = codex_instance("other", "Other", &dir.0);
+        other["enabled"] = json!(false);
+        other["sensitive_env"] = json!(["CODEX_HOME"]);
+        let mut spare = codex_instance("spare", "Spare", &dir.0);
+        spare["sensitive_env"] = json!(["HOME"]);
+        let lever = start_with_instances(&dir.0, vec![other, spare]);
+        let mut peer = handshake(&lever.person);
+        peer.set_read_timeout(Some(real_client::PATIENCE)).unwrap();
+        let (thread, first) = send(&mut peer, None, "hello");
+        assert_eq!(turn_events(&mut peer, &thread, first).last().unwrap()["event"], "done");
+        assert_eq!(resume(&mut peer, &thread)["mode"], "workspace-write");
+        let settings = call(&mut peer, json!({"op":"instance-access","id":"fixture"}));
+        let save = json!({"op":"instance-access","id":"fixture","change":{"choice":"ask-first","version":settings["version"]}});
+        if reply == "delay-write" {
+            fs::write(dir.0.join("fail-after-save"), "").unwrap();
+        }
+        let current = call(&mut peer, save);
+        if reply == "delay-write" {
+            assert!(
+                current["message"].as_str().unwrap().contains("Codex saved access"),
+                "{current}"
+            );
+            fs::remove_file(dir.0.join("fail-after-save")).unwrap();
+        } else {
+            assert_eq!(current["mode"], "read-only", "{current}");
+            assert_eq!(current["conflict"], true);
+        }
+        let (_, second) = send(&mut peer, Some(&thread), "again");
+        assert_eq!(turn_events(&mut peer, &thread, second).last().unwrap()["event"], "done");
+        assert_eq!(resume(&mut peer, &thread)["mode"], "workspace-write");
     }
-    let mut other = codex_instance("other", "Other", &dir.0);
-    other["enabled"] = json!(false);
-    other["sensitive_env"] = json!(["CODEX_HOME"]);
-    let lever = start_with_instances(&dir.0, vec![other]);
-    let mut peer = handshake(&lever.person);
-    peer.set_read_timeout(Some(real_client::PATIENCE)).unwrap();
-    let (thread, first) = send(&mut peer, None, "hello");
-    assert_eq!(turn_events(&mut peer, &thread, first).last().unwrap()["event"], "done");
-    assert_eq!(resume(&mut peer, &thread)["mode"], "workspace-write");
-    let settings = call(&mut peer, json!({"op":"instance-access","id":"fixture"}));
-    let save =
-        json!({"op":"instance-access","id":"fixture","change":{"choice":"ask-first","version":settings["version"]}});
-    let current = call(&mut peer, save);
-    assert_eq!(current["mode"], "read-only", "{current}");
-    assert_eq!(current["conflict"], true);
-    let (_, second) = send(&mut peer, Some(&thread), "again");
-    assert_eq!(turn_events(&mut peer, &thread, second).last().unwrap()["event"], "done");
-    assert_eq!(resume(&mut peer, &thread)["mode"], "workspace-write");
 }
 
 #[test]
@@ -1166,6 +1180,21 @@ fn a_saved_change_preserves_older_threads_and_another_instances_own_profile() {
     assert_eq!(refused["reply"], "error", "{refused}");
     assert!(!dir.0.join("batch").exists());
     fs::rename(dir.0.join("away"), &work).unwrap();
+    let archive = |peer: &mut UnixStream, archived| {
+        for thread in [&original, &profiled] {
+            let response = call(peer, json!({"op":"archive","thread":thread,"archived":archived}));
+            assert_eq!(response["reply"], "archived", "{response}");
+        }
+    };
+    archive(&mut peer, true);
+    fs::rename(&work, dir.0.join("away")).unwrap();
+    let refused = call(&mut peer, save.clone());
+    assert!(
+        refused["message"].as_str().unwrap().contains("Restore access"),
+        "{refused}"
+    );
+    assert!(!dir.0.join("batch").exists());
+    fs::rename(dir.0.join("away"), &work).unwrap();
     fs::write(dir.0.join("fail-after-save"), "").unwrap();
     let saved = call(&mut peer, save);
     assert!(
@@ -1173,29 +1202,10 @@ fn a_saved_change_preserves_older_threads_and_another_instances_own_profile() {
         "{saved}"
     );
     fs::remove_file(dir.0.join("fail-after-save")).unwrap();
+    archive(&mut peer, false);
     message(&mut peer, "other", Some(&profiled), "unrestricted+on-request");
     message(&mut peer, "fixture", Some(&original), "workspace-write");
-    let newest = message(&mut peer, "fixture", None, "read-only");
-    for thread in [&original, &profiled, &newest] {
-        assert_eq!(
-            call(&mut peer, json!({"op":"archive","thread":thread,"archived":true}))["reply"],
-            "archived"
-        );
-    }
-    fs::rename(&work, dir.0.join("away")).unwrap();
-    let settings = call(&mut peer, json!({"op":"instance-access","id":"fixture"}));
-    let saved = call(
-        &mut peer,
-        json!({"op":"instance-access","id":"fixture","change":{"choice":"full-access","version":settings["version"]}}),
-    );
-    assert!(
-        saved["message"].as_str().unwrap().contains("Codex saved access"),
-        "{saved}"
-    );
-    assert_eq!(
-        call(&mut peer, json!({"op":"instance-access","id":"fixture"}))["mode"],
-        "unrestricted"
-    );
+    message(&mut peer, "fixture", None, "read-only");
 }
 
 #[test]

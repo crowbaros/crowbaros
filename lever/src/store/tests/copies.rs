@@ -1108,6 +1108,37 @@ mod removal {
     }
 
     #[test]
+    fn access_follows_the_new_working_folder_after_moving_out_of_a_removed_copy() {
+        let copies = Copies::new("copies-access-move");
+        let task = attached(&copies, "c-original", "a");
+        let store = &copies.tree.store;
+        copies.tree.end("a", &TurnState::Done);
+        let target = ReviewCopies::Group { group: task.group };
+        let plan = store.removal_plan(target, None).unwrap();
+        let cwd = &plan.review.copies[0].copy.working.path;
+        begin_thread(store, "b", "Other");
+        copies.tree.end("b", &TurnState::Done);
+        store.conn.execute(
+            "UPDATE threads SET cwd='/work',access_cwd=?1,baseline_instance='one',baseline='workspace-write',mode='workspace-write' WHERE id='b'",
+            [cwd],
+        ).unwrap();
+        let intent = store.begin_removal(&plan, None, &["seal".into()]).unwrap();
+        store.settle_removals(&intent, &[Outcome::Removed]).unwrap();
+        let folders = store.instance_access_folders("one").unwrap();
+        assert_eq!(folders.len(), 1);
+        assert_eq!(folders[0].folder, "/work");
+        assert_eq!(folders[0].source, "/work");
+        store
+            .conn
+            .execute_batch("UPDATE threads SET access_cwd=cwd, cwd='/renamed' WHERE id='b'")
+            .unwrap();
+        let folders = store.instance_access_folders("one").unwrap();
+        assert_eq!(folders[0].folder, "/renamed");
+        assert_eq!(folders[0].source, "/renamed");
+        copies.tree.close();
+    }
+
+    #[test]
     fn access_saves_leave_removed_copies_and_their_subfolder_history_alone() {
         let copies = Copies::new("copies-access");
         let task = attached(&copies, "c-access", "a");

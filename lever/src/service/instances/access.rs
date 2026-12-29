@@ -3,7 +3,9 @@ use super::super::wire::{Effects, PeerReply, RequestOutcome, error_outcome, erro
 use crate::log::Log;
 use crate::{factory, settings};
 use crowbar_protocol::lever::{AccessChange, ErrorCode, HarnessInstanceConfig, Reply};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::{Duration, Instant};
 
 const FAILED: &str = "Lever couldn’t check access. Try again.";
 
@@ -16,6 +18,49 @@ type Answer = Result<
     &'static str,
 >;
 
+const TOO_LONG: &str = "Checking the private harness folder took too long. Try again.";
+
+fn private_folders(instance: &HarnessInstanceConfig) -> Vec<String> {
+    let variables = factory::describe(instance.kind).person_settings_variables;
+    instance
+        .sensitive_env
+        .iter()
+        .filter(|key| variables.contains(&key.as_str()))
+        .cloned()
+        .collect()
+}
+
+fn read_folders(
+    keys: Arc<dyn crate::keyring::Keyring>,
+    instance: String,
+    names: Vec<String>,
+    deadline: Instant,
+    wake: crate::sys::WakeSender,
+) -> Result<Vec<(String, crowbar_protocol::lever::SecretValue)>, &'static str> {
+    if Instant::now() >= deadline {
+        return Err(TOO_LONG);
+    }
+    super::start_worker(wake, move || {
+        if Instant::now() >= deadline {
+            return Err(TOO_LONG);
+        }
+        let secrets = keys
+            .read_env(&instance, &names)
+            .map_err(|_| "Unlock the keyring and try again.")?;
+        if names.iter().any(|key| {
+            !secrets
+                .iter()
+                .any(|(name, value)| name == key && !value.as_str().trim().is_empty())
+        }) {
+            return Err("Set the private harness folder before changing access.");
+        }
+        Ok(secrets)
+    })
+    .map_err(|_| FAILED)?
+    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+    .map_err(|_| TOO_LONG)?
+}
+
 pub(super) struct Pending {
     peer: u64,
     result: Receiver<Answer>,
@@ -27,7 +72,9 @@ pub(in super::super) fn handle_instance_access(
     id: String,
     change: Option<AccessChange>,
 ) -> RequestOutcome {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(13);
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(13);
+    let check_by = started + Duration::from_secs(7);
     if service.instances.access.is_some() {
         return error_outcome(ErrorCode::Working, "Lever is checking access. Try again in a moment.");
     }
@@ -70,31 +117,14 @@ pub(in super::super) fn handle_instance_access(
     }
     let current = service.instances.settings.check_on_worker();
     let keys = service.instances.keyring();
-    let Ok(result) = super::start_worker(wake, move || {
-        let resolve = |instance: &HarnessInstanceConfig| {
-            let private: Vec<_> = instance
-                .sensitive_env
-                .iter()
-                .filter(|key| {
-                    factory::describe(instance.kind)
-                        .person_settings_variables
-                        .contains(&key.as_str())
-                })
-                .cloned()
-                .collect();
+    let Ok(result) = super::start_worker(wake.clone(), move || {
+        let resolve = |instance: &HarnessInstanceConfig| -> Result<_, &'static str> {
+            let private = private_folders(instance);
             let secrets = if private.is_empty() {
                 Vec::new()
             } else {
-                keys.read_env(&instance.id, &private)
-                    .map_err(|_| "Unlock the keyring and try again.")?
+                read_folders(keys.clone(), instance.id.clone(), private, check_by, wake.clone())?
             };
-            if private.iter().any(|key| {
-                !secrets
-                    .iter()
-                    .any(|(name, value)| name == key && !value.as_str().trim().is_empty())
-            }) {
-                return Err("Set the private harness folder before changing access.");
-            }
             Ok(settings::to_harness_config_with_secrets(instance, &secrets))
         };
         let config = resolve(&instance)?;
@@ -109,17 +139,17 @@ pub(in super::super) fn handle_instance_access(
         let mut ids = vec![id.clone()];
         let mut affected = Vec::new();
         for (candidate, folders) in targets {
+            if Instant::now() >= check_by {
+                return Err("Checking access took too long. Try again.");
+            }
             let other = if candidate.id == id {
                 config.clone()
             } else {
-                let other = match resolve(&candidate) {
-                    Ok(other) => other,
-                    Err(_) if folders.is_empty() => {
-                        ids.push(candidate.id);
-                        continue;
-                    }
-                    Err(message) => return Err(message),
-                };
+                if folders.is_empty() && !private_folders(&candidate).is_empty() {
+                    ids.push(candidate.id);
+                    continue;
+                }
+                let other = resolve(&candidate)?;
                 if home.is_none() || folder(&other) != home {
                     continue;
                 }
@@ -192,4 +222,26 @@ pub(in super::super) fn collect_instance_access(service: &mut Service, log: &mut
         subscribe: None,
     });
     effects
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_folder_checks_stop_at_the_deadline_even_with_a_stalled_keyring() {
+        let keys = crate::keyring::MemoryKeyring::unlocked();
+        let (release, gate) = std::sync::mpsc::channel();
+        keys.delay_next_read(gate);
+        let wake = crate::sys::WakePipe::new().unwrap();
+        let result = read_folders(
+            keys,
+            "work".into(),
+            vec!["HOME".into()],
+            Instant::now() + Duration::from_millis(50),
+            wake.sender(),
+        );
+        assert!(matches!(result, Err(TOO_LONG)));
+        drop(release);
+    }
 }

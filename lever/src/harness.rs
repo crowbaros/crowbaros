@@ -1673,7 +1673,6 @@ pub struct AccountProbe {
 pub(crate) struct AccessFolder {
     pub folder: String,
     pub source: String,
-    pub archived: bool,
 }
 
 pub(crate) struct AccessTarget {

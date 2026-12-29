@@ -216,7 +216,7 @@ pub(crate) fn instance_access(
     file_version(&path)?;
     let store = configured_store(config).map_err(|_| UNREADABLE)?;
     let check_by = if change.is_some() {
-        deadline - Duration::from_secs(6)
+        deadline.checked_sub(Duration::from_secs(6)).ok_or(UNREADABLE)?
     } else {
         deadline
     };
@@ -258,21 +258,13 @@ pub(crate) fn instance_access(
             )?;
             &mut other
         };
-        'folders: for crate::harness::AccessFolder {
-            folder,
-            source,
-            archived,
-        } in target.folders
-        {
+        for crate::harness::AccessFolder { folder, source } in target.folders {
             for dir in [&folder, &source] {
-                match std::fs::metadata(dir) {
-                    Ok(meta)
-                        if meta.is_dir()
-                            && std::fs::read_dir(dir).is_ok()
-                            && Path::new(dir).join(".git").try_exists().is_ok()
-                            && Path::new(dir).join(".codex/config.toml").try_exists().is_ok() => {}
-                    Err(error) if archived && error.kind() == std::io::ErrorKind::NotFound => continue 'folders,
-                    _ => return Err(FOLDERS),
+                if std::fs::read_dir(dir).is_err()
+                    || Path::new(dir).join(".git").try_exists().is_err()
+                    || Path::new(dir).join(".codex/config.toml").try_exists().is_err()
+                {
+                    return Err(FOLDERS);
                 }
             }
             let layer = reader
@@ -291,6 +283,7 @@ pub(crate) fn instance_access(
         return Err(CHANGED);
     }
     if file_version(&path)? != before.file {
+        probe.set_deadline(deadline);
         let mut latest = read(&mut probe, &path, &store, cwd)?;
         latest.settings.conflict = true;
         return Ok((Ok(latest.settings), None));
@@ -299,7 +292,7 @@ pub(crate) fn instance_access(
     if Instant::now() >= check_by {
         return Err("Checking access took too long. Try again.");
     }
-    probe.set_deadline(Instant::now() + Duration::from_secs(3));
+    probe.set_deadline(deadline.checked_sub(Duration::from_secs(2)).ok_or(NOT_SAVED)?);
     let written = probe.request("config/batchWrite", params);
     let saved = written.as_ref().is_ok_and(|r| r["status"] == "ok");
     let uncertain = written
