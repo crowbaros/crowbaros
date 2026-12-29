@@ -13,11 +13,12 @@ import time
 import unittest
 from unittest import mock
 
-BASE = Path(__file__).resolve().parent
-sys.path.insert(0, str(BASE))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import capacity
 import outputs
+
+BASE = Path(__file__).resolve().parent
 
 
 class Fixture(unittest.TestCase):
@@ -131,6 +132,24 @@ class Release(Fixture):
         self.assertEqual(self.records.read(identifier)['programs'], ['client', 'server'])
         self.assertEqual([name for name, _ in outputs.release(self.records, identifier, remove=True).kept], ['debug/letter'])
         self.assertEqual((self.folder / 'debug/letter').read_text(), 'letter')
+
+    def test_a_folder_mounted_inside_is_kept_on_the_same_filesystem_too(self):
+        identifier = self.build()
+        outside, inside = self.root / 'personal', self.folder / 'debug/build/app-1/out'
+        outside.mkdir()
+        (outside / 'letter').write_text('mine')
+        namespace = ['unshare', '--user', '--map-root-user', '--mount']
+        if subprocess.run([*namespace, 'true'], capture_output=True).returncode:
+            self.skipTest('needs a user namespace')
+        code = ('import outputs, sys\nplan = outputs.release(outputs.Records(), sys.argv[1], remove=True)\n'
+                'print(plan.kept)\n')
+        done = subprocess.run([*namespace, 'sh', '-c', 'mount --bind "$1" "$2" && exec "$3" -c "$4" "$5"', 'sh',
+                               outside, inside, sys.executable, code, identifier], capture_output=True, text=True,
+                              env=dict(os.environ, PYTHONPATH=str(BASE)))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual((outside / 'letter').read_text(), 'mine')
+        self.assertIn("('debug/build', 'another folder is mounted in it')", done.stdout)
+        self.assertFalse((self.folder / 'debug/deps').exists())
 
     def test_links_are_removed_and_never_followed(self):
         identifier = self.build()

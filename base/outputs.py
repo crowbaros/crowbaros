@@ -356,28 +356,36 @@ def _is_empty(parent, name, info):
         return all(_is_empty(handle, *entry) for entry in _entries(handle))
 
 
-def _measure(parent, name, device):
+def _mount(handle):
+    """The mount an open folder is on. A folder mounted from the same filesystem has the same device."""
+    for line in Path(f"/proc/self/fdinfo/{handle}").read_text().splitlines():
+        if line.startswith("mnt_id:"):
+            return int(line.split()[1])
+    raise Keep("its mount is unknown")
+
+
+def _measure(parent, name, mount):
     """Every file below an entry. Raises `Keep` for anything Cargo would not have put there."""
     info = os.stat(name, dir_fd=parent, follow_symlinks=False)
     if not _is_ours(info):
         raise Keep("someone else owns part of it")
-    if info.st_dev != device:
-        raise Keep("another filesystem is mounted in it")
     if not stat.S_ISDIR(info.st_mode):
         return {(info.st_dev, info.st_ino): (info.st_blocks * 512, info.st_nlink, [name])}
     files = {(info.st_dev, info.st_ino): (info.st_blocks * 512, 0, [name])}
     with _folder(name, parent) as handle:
+        if _mount(handle) != mount or os.fstat(handle).st_dev != os.fstat(parent).st_dev:
+            raise Keep("another folder is mounted in it")
         for below, _ in _entries(handle):
             if below in (MARKER, ".git"):
                 raise Keep("it holds a checkout or another build's output")
-            for key, (size, links, names) in _measure(handle, below, device).items():
+            for key, (size, links, names) in _measure(handle, below, mount).items():
                 files.setdefault(key, (size, links, []))[2].extend(names)
     return files
 
 
 def _survey(handle, record):
     """Sort an output's entries into what Cargo wrote and what stays."""
-    device = os.fstat(handle).st_dev
+    mount = _mount(handle)
     plan = Plan()
 
     def add(parent, folder, name, wanted):
@@ -386,7 +394,7 @@ def _survey(handle, record):
             plan.kept.append((label, "it is not known to be Cargo's"))
             return
         try:
-            plan.parts.append(Part(parent, name, _measure(folder, name, device)))
+            plan.parts.append(Part(parent, name, _measure(folder, name, mount)))
         except Keep as reason:
             plan.kept.append((label, str(reason)))
 
@@ -410,7 +418,7 @@ def _survey(handle, record):
         if not stat.S_ISDIR(info.st_mode):
             add((), handle, name, name in CARGO_FILES and stat.S_ISREG(info.st_mode))
         elif name == TRASH + record["id"]:
-            plan.parts.append(Part((), name, _measure(handle, name, device)))
+            plan.parts.append(Part((), name, _measure(handle, name, mount)))
         else:
             with _folder(name, handle) as folder:
                 if _is_profile(folder):
@@ -552,7 +560,7 @@ def release(records, identifier, remove=False, before_delete=lambda: None):
         if remove:
             _set_aside(record, handle, plan)
             before_delete()
-            _delete(handle, TRASH + record["id"], os.fstat(handle).st_dev)
+            _delete(handle, TRASH + record["id"], _mount(handle))
             _finish(records, record, handle, plan)
         return plan
 
@@ -590,16 +598,16 @@ def _put_back(handle, aside, part, name):
             os.rename(name, part.name, src_dir_fd=aside, dst_dir_fd=folder)
 
 
-def _delete(parent, name, device):
+def _delete(parent, name, mount):
     """Delete a folder's contents and the folder, through handles that follow no link."""
     with _folder(name, parent) as handle:
         info = os.fstat(handle)
-        if info.st_dev != device or not _is_ours(info):
-            raise Keep("another filesystem or owner is in it")
+        if _mount(handle) != mount or info.st_dev != os.fstat(parent).st_dev or not _is_ours(info):
+            raise Keep("another mount or owner is in it")
         os.fchmod(handle, 0o700)
         for below, detail in _entries(handle):
             if stat.S_ISDIR(detail.st_mode):
-                _delete(handle, below, device)
+                _delete(handle, below, mount)
             else:
                 os.unlink(below, dir_fd=handle)
     os.rmdir(name, dir_fd=parent)
@@ -651,7 +659,7 @@ def show(records):
 
 def release_all(records, identifiers, remove):
     """Release each named output, print what happened, and return the exit code."""
-    failed = False
+    failed = offered = False
     for identifier in dict.fromkeys(identifiers):
         try:
             plan = release(records, identifier, remove)
@@ -664,12 +672,13 @@ def release_all(records, identifiers, remove):
             print(f"{identifier}: kept, {getattr(reason, 'strerror', None) or reason}")
             failed = True
             continue
+        offered = offered or not remove
         shared = f", {_gib(plan.linked())} of it in files with another name elsewhere" if plan.linked() else ""
         print(f"{identifier}: {'removed' if remove else 'would remove'} "
               f"{len(plan.parts)} entries holding {_gib(plan.allocated())}{shared}")
         for name, reason in plan.kept:
             print(f"  keeps {name}: {reason}")
-    if not remove:
+    if offered:
         print("Nothing was removed. Add --remove to remove it. Copies that share disk space free less.")
     return 1 if failed else 0
 
