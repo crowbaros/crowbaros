@@ -45,6 +45,7 @@ fn provide(secrets: &mut Secrets, thread: &str, text: &str) -> PathBuf {
             &origin(thread),
             &prompt(),
             BTreeMap::from([("item".into(), SecretValue::new(text))]),
+            "r-live",
             None,
         )
         .unwrap();
@@ -87,10 +88,12 @@ fn expiry_clears_the_file_and_retry_without_inheriting_across_threads_or_turns()
     assert!(secrets.private_on_this_machine("Value: example-value"));
     assert!(secrets.private_on_this_machine(path.to_str().unwrap()));
     assert!(!secrets.private_on_this_machine("ordinary answer"));
+    secrets.bind(&origin("t-first"), &prompt(), "r-live", CallReply::Provided);
     secrets.expire(deadline);
     erased(&path, reader, 13);
     assert!(secrets.next_expiry().is_none());
-    assert!(secrets.retry(&origin("t-first"), &prompt()).is_none());
+    let retry = secrets.retry(&origin("t-first"), &prompt()).unwrap();
+    assert!(retry.unwrap_err().contains("erased"));
     assert_eq!(secrets.redact("t-first", "example-value"), "example-value");
 }
 
@@ -130,11 +133,13 @@ fn visible_fields_leave_ordinary_output_intact_and_a_skipped_single_field_has_no
     prompt.fields[0].optional = true;
     let original = origin("t-1");
     let values = BTreeMap::from([("item".into(), SecretValue::new("example-user"))]);
-    let reply = secrets.provide(&original, &prompt, values, None).unwrap();
+    let reply = secrets.provide(&original, &prompt, values, "r-live", None).unwrap();
     let path: serde_json::Value = serde_json::from_str(&reply).unwrap();
     assert!(path["file"].is_string());
     assert_eq!(secrets.redact("t-1", "/home/example-user"), "/home/example-user");
-    let skipped = secrets.provide(&origin("t-2"), &prompt, BTreeMap::new(), None).unwrap();
+    let skipped = secrets
+        .provide(&origin("t-2"), &prompt, BTreeMap::new(), "r-empty", None)
+        .unwrap();
     assert_eq!(skipped, "{}");
 }
 
@@ -210,7 +215,7 @@ fn only_the_first_matching_steer_reply_can_release_one_follow_up_even_with_no_fi
                 cwd: "/tmp".into(),
             };
             secrets
-                .provide(&origin, &prompt, BTreeMap::new(), Some(("r-1", recipient)))
+                .provide(&origin, &prompt, BTreeMap::new(), "r-1", Some(recipient))
                 .unwrap();
             secrets.end_turn("t-1", 1);
             secrets.forget_stopped(|_| false);
@@ -271,7 +276,7 @@ fn retiring_an_unanswered_steer_wipes_files_and_prevents_retries_only_in_the_rec
         };
         let values = BTreeMap::from([("item".into(), SecretValue::new("example-value"))]);
         let result = secrets
-            .provide(&source, &prompt, values, Some(("r-1", recipient)))
+            .provide(&source, &prompt, values, "r-1", Some(recipient))
             .unwrap();
         let path: serde_json::Value = serde_json::from_str(&result).unwrap();
         let path = Path::new(path["file"].as_str().unwrap());

@@ -109,10 +109,20 @@ fn a_retired_late_path_cannot_be_used_as_a_new_private_label() {
 
 #[test]
 fn a_retry_after_the_model_changes_reports_that_the_files_were_erased() {
-    for late in [false, true] {
-        let mut s = Session::new("ask-first");
-        let path = if late {
-            let event = s.deferred();
+    for kind in ["live", "late", "joined"] {
+        let (mut s, deferred) = match kind {
+            "joined" => {
+                let (s, event) = reuse_in_a_later_turn();
+                (s, Some(event))
+            }
+            "late" => {
+                let mut s = Session::new("ask-first");
+                let event = s.deferred();
+                (s, Some(event))
+            }
+            _ => (Session::new("ask-first"), None),
+        };
+        let path = if let Some(event) = deferred {
             s.fill(&event);
             s.handle.push_event(HarnessEvent::SteerAnswered {
                 steer: s.steers()[0].0,

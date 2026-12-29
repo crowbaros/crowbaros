@@ -450,8 +450,11 @@ impl Service {
                     ..missing()
                 };
             }
-            let follow_up = peer.is_none().then(|| (request, held.recipient.clone()));
-            match self.secret_files().provide(&origin, &prompt, values, follow_up) {
+            let follow_up = peer.is_none().then(|| held.recipient.clone());
+            match self
+                .secret_files()
+                .provide(&origin, &prompt, values, request, follow_up)
+            {
                 Ok(paths) => Ok(paths),
                 Err(DeliveryError::Invalid) => {
                     return error_outcome_for_request(
