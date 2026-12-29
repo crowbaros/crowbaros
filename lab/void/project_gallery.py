@@ -387,7 +387,7 @@ def main(argv=None):
     elif options.viewed_images:
         prefix, check, steps = 'viewed-images', viewed_images, 14
     elif options.quoted_images:
-        prefix, check, steps = 'quoted-images', quoted_images, 8
+        prefix, check, steps = 'quoted-images', quoted_images, 7
     elif options.videos:
         prefix, check, steps = 'videos', videos, 6
     else:

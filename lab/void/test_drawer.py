@@ -163,6 +163,27 @@ class ProjectGallery(unittest.TestCase):
             ('unavailable', '1', 2, 0), ('subagent', None, None, 0),
         ])
 
+    def test_quote_capture_numbers_continue_across_layouts_and_themes(self):
+        numbers = []
+
+        def gallery_scene(scene, *args):
+            start = args[-1]
+
+            def capture(number, name, **options):
+                if number is not None:
+                    numbers.append(start + number)
+
+            context = MagicMock()
+            context.__enter__.return_value = Mock(), capture, 0, 0
+            return context
+
+        with (patch.object(project_gallery.shutil, 'which', return_value='tool'),
+              patch.object(project_gallery, 'build'), patch.object(project_gallery, 'display'),
+              patch.object(project_gallery, 'Path'), patch.object(project_gallery, 'gallery_scene', gallery_scene),
+              redirect_stdout(io.StringIO())):
+            project_gallery.main(['--quoted-images'])
+        self.assertEqual(numbers, list(range(1, 43)))
+
     def test_quoted_image_captures_reach_quote_from_the_thumbnail_at_every_width(self):
         thread = ['reply-menu', 'copy-reply']
         scenes = {
@@ -261,6 +282,9 @@ class ProjectGallery(unittest.TestCase):
             return lines
 
         before = rows([180, 226, 272, 318])
+        focus_corner = blank[:280 * 3] + ink * 3 + blank[283 * 3:]
+        before[342:347] = [focus_corner] * 5
+        before[381:385] = [focus_corner] * 4
         after = rows([85, 131, 177, 223, 269, 315, 361])
         self.assertTrue(project_gallery.older_threads_visible(before, after, 760))
         self.assertFalse(project_gallery.older_threads_visible(before, before, 760))

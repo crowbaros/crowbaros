@@ -1113,7 +1113,8 @@ class SetupHelpers(unittest.TestCase):
         def install(argv, *, cwd, snapshot_label):
             self.assertEqual(argv[-2], "_setup-root")
             self.assertTrue(snapshot_label)
-            crowbar_dev.run_setup_root(argv[-1])
+            with patch.object(Path, "is_file", return_value=True):
+                crowbar_dev.run_setup_root(argv[-1])
 
         with (patch.object(crowbar_dev, "elevate_command", side_effect=install),
               patch.object(crowbar_dev, "install_packages") as packages,
