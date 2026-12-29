@@ -362,5 +362,6 @@ fn shared_mcp_a_list_already_offered_survives_removal_for_that_adapter_only() {
         .unwrap();
     let reply: Value = serde_json::from_slice(&output).unwrap();
     assert_eq!(reply["result"]["tools"][0]["name"], "read");
-    assert_eq!(live.save(&live.load().unwrap()), Err(WRITE_FAILED));
+    let tools = live.load().unwrap().clone();
+    assert_eq!(live.save(&tools), Err(WRITE_FAILED));
 }

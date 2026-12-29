@@ -193,7 +193,7 @@ impl View<'_, '_> {
                 },
             ))
             .child(self.note(
-                "Leave this off to start the server when the Agent first calls a tool. Lever connects separately to list tools when you save an enabled server and to keep the list up to date.",
+                "With this off, the first tool call starts the server. Lever connects separately when you save an enabled server and to refresh its tool list.",
             ))
             .child(self.heading("Where to share"))
             .child(

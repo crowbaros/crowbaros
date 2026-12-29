@@ -286,14 +286,15 @@ pub(super) struct SessionCache {
 }
 
 impl SessionCache {
-    pub(super) fn load(&self) -> Result<Tools> {
-        self.cache
-            .load(&self.server)
-            .or_else(|reason| self.snapshot.clone().ok_or(reason))
+    pub(super) fn load(&mut self) -> Result<&Tools> {
+        if let Ok(tools) = self.cache.load(&self.server) {
+            self.snapshot = Some(tools);
+        }
+        self.snapshot.as_ref().ok_or(UNAVAILABLE)
     }
 
-    pub(super) fn remember(&mut self, tools: Tools) {
-        self.snapshot = Some(tools);
+    pub(super) fn release_snapshot(&mut self) {
+        self.snapshot = None;
     }
 
     pub(super) fn connected(&mut self, values: &Values) {

@@ -52,41 +52,61 @@ impl Waiting {
                         "protocolVersion":version, "capabilities":{"tools":{"listChanged":true}},
                         "serverInfo":{"name":server.setup.name,"version":"1"}
                     }});
-                    if let Ok(tools) = cache.load() {
-                        if let Some(instructions) = tools.instructions.as_deref() {
-                            reply["result"]["instructions"] = json!(instructions);
-                        }
-                        cache.remember(tools);
+                    if let Ok(tools) = cache.load()
+                        && let Some(instructions) = tools.instructions.as_deref()
+                    {
+                        reply["result"]["instructions"] = json!(instructions);
                     }
                     self.hello = Some(request);
                     reply
                 }
                 Some("ping") => super::server_answer(&request),
                 _ if self.hello.is_none() => error(id, -32002, "Initialize this MCP server first."),
-                Some("tools/list") => match cache.load() {
-                    Ok(tools) => {
-                        let reply = tools.reply(&request);
-                        self.listed = Some(tools.fingerprint()?);
-                        cache.remember(tools);
-                        reply
+                _ => {
+                    if let Some(first) = standby(cache, request, &mut self.listed, output)? {
+                        return Ok(Some(Opening {
+                            hello: self.hello.clone().ok_or(PROTOCOL)?,
+                            first,
+                            listed: self.listed,
+                            deadline: Instant::now() + CHECK_TIME,
+                        }));
                     }
-                    Err(reason) => error(id, -32000, reason),
-                },
-                Some("tools/call") if request["params"]["name"].as_str().is_some_and(|name| !name.is_empty()) => {
-                    return Ok(Some(Opening {
-                        hello: self.hello.clone().ok_or(PROTOCOL)?,
-                        first: request,
-                        listed: self.listed,
-                        deadline: Instant::now() + CHECK_TIME,
-                    }));
+                    continue;
                 }
-                Some("tools/call") => error(id, -32602, "Choose a tool from the server’s list."),
-                _ => error(id, -32601, "This server offers tools only."),
             };
             send(output, &reply)?;
         }
         Ok(None)
     }
+}
+
+fn standby(
+    cache: &mut SessionCache,
+    request: Value,
+    listed: &mut Option<[u8; 32]>,
+    output: &mut impl Write,
+) -> Result<Option<Value>> {
+    let Some(id) = request.get("id") else { return Ok(None) };
+    if request["jsonrpc"] != "2.0" || !(id.is_string() || id.is_number()) {
+        return Err(PROTOCOL);
+    }
+    let reply = match request["method"].as_str() {
+        Some("ping") => super::server_answer(&request),
+        Some("tools/list") => match cache.load() {
+            Ok(tools) => {
+                *listed = Some(tools.fingerprint()?);
+                tools.reply(&request)
+            }
+            Err(reason) => error(id, -32000, reason),
+        },
+        Some("tools/call") if request["params"]["name"].as_str().is_some_and(|name| !name.is_empty()) => {
+            return Ok(Some(request));
+        }
+        Some("tools/call") => error(id, -32602, "Choose a tool from the server’s list."),
+        _ => error(id, -32601, "This server offers tools only."),
+    };
+    send(output, &reply)?;
+    Ok(None)
 }
 
 pub(super) enum Event<T, C> {
@@ -174,34 +194,10 @@ impl<T: Send + 'static, C: Send + 'static> Inbox<T, C> {
                 Event::Server(_) => return Err(PROTOCOL),
             };
             let Some(request) = request else { return Ok(None) };
-            if let Some(call) = self.standby(request, listed, output)? {
+            if let Some(call) = standby(&mut self.list.cache, request, listed, output)? {
                 return Ok(Some(call));
             }
         }
-    }
-
-    fn standby(&self, request: Value, listed: &mut Option<[u8; 32]>, output: &mut impl Write) -> Result<Option<Value>> {
-        let Some(id) = request.get("id") else { return Ok(None) };
-        if request["jsonrpc"] != "2.0" || !(id.is_string() || id.is_number()) {
-            return Err(PROTOCOL);
-        }
-        let reply = match request["method"].as_str() {
-            Some("ping") => super::server_answer(&request),
-            Some("tools/list") => match self.list.cache.load() {
-                Ok(tools) => {
-                    *listed = Some(tools.fingerprint()?);
-                    tools.reply(&request)
-                }
-                Err(reason) => error(id, -32000, reason),
-            },
-            Some("tools/call") if request["params"]["name"].as_str().is_some_and(|name| !name.is_empty()) => {
-                return Ok(Some(request));
-            }
-            Some("tools/call") => error(id, -32602, "Choose a tool from the server’s list."),
-            _ => error(id, -32601, "This server offers tools only."),
-        };
-        send(output, &reply)?;
-        Ok(None)
     }
 
     fn open(
@@ -236,7 +232,7 @@ impl<T: Send + 'static, C: Send + 'static> Inbox<T, C> {
                         if self.queued.is_empty() {
                             return Ok(Attempt::Retry);
                         }
-                    } else if let Some(call) = self.standby(request, &mut listed, output)? {
+                    } else if let Some(call) = standby(&mut self.list.cache, request, &mut listed, output)? {
                         if self.queued.len() >= STARTING_LIMIT {
                             send(output, &error(&call["id"], -32000, TOO_MANY))?;
                         } else {
@@ -307,6 +303,7 @@ impl LiveList {
             tools.instructions.clone_from(&previous.instructions);
         }
         if self.current.as_ref() != Some(&tools) {
+            self.cache.release_snapshot();
             let _ = self.cache.save(&tools);
             self.current = Some(tools);
             if notify {
