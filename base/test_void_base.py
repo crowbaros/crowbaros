@@ -3717,6 +3717,59 @@ class PortalChecks(unittest.TestCase):
                               capture_output=True, text=True, check=True).stdout
         self.assertEqual(keys.split(), boot_checks.PORTAL_GTK_KEYS)
 
+    def guest_reads_of(self, settings):
+        types = {int: 'uint32 {}', float: 'double {:g}', str: 'string "{}"'}
+        replies = {}
+        for asked in ('', boot_checks.PORTAL_GTK_SETTINGS):
+            lines = ['method return time=1 sender=:1.9 -> destination=:1.8 serial=7 reply_serial=2', '   array [']
+            for namespace, keys in settings.items():
+                if asked in ('', namespace):
+                    lines += ['      dict entry(', f'         string "{namespace}"', '         array [']
+                    for key, value in keys.items():
+                        lines += ['            dict entry(', f'               string "{key}"',
+                                  f'               variant {" " * 24}{types[type(value)].format(value)}',
+                                  '            )']
+                    lines += ['         ]', '      )']
+            replies[asked] = '\n'.join([*lines, '   ]'])
+        send = ('dbus-send() { for asked; do :; done; case $asked in '
+                + ''.join(f"array:string:{asked}) printf '%s\\n' {shlex.quote(reply)};; "
+                          for asked, reply in replies.items())
+                + '*) exit 1;; esac; }; ')
+        return subprocess.run(['sh', '-c', send + boot_checks.PORTAL_SETTINGS_IN_GUEST],
+                              capture_output=True, text=True, check=True).stdout
+
+    def test_the_boot_check_accepts_the_settings_the_portal_serves_and_no_others(self):
+        command, ok, _ = self.checks[self.APPEARANCE]
+        self.assertIn(boot_checks.PORTAL_SETTINGS_IN_GUEST, command)
+        served = json.loads((rootfs.HERE / 'checks/portal_settings.json').read_text())
+        appearance, gtk = boot_checks.PORTAL_APPEARANCE_SETTINGS, boot_checks.PORTAL_GTK_SETTINGS
+        rest = ''.join(line for line in self.good_appearance().splitlines(keepends=True)
+                       if not line.startswith(('namespaces ', 'gtk-keys ')))
+
+        def accepted(settings):
+            return ok(rest + self.guest_reads_of(settings))
+
+        self.assertTrue(accepted(served), self.guest_reads_of(served))
+        self.assertTrue(accepted({space: dict(reversed(keys.items())) for space, keys in reversed(served.items())}))
+        refused = {
+            'the appearance alone': {appearance: served[appearance]},
+            'the text scaling factor without the fonts': {
+                **served, gtk: {'text-scaling-factor': served[gtk]['text-scaling-factor']}},
+            'a GTK theme': {**served, gtk: {**served[gtk], 'gtk-theme': 'Adwaita'}},
+            'a third namespace': {**served, 'org.gnome.desktop.wm.preferences': {'button-layout': ':close'}},
+            "GTK's backend in place of ours": {
+                appearance: {'color-scheme': 0},
+                gtk: {**served[gtk], 'cursor-theme': 'Adwaita', 'gtk-theme': 'Adwaita', 'icon-theme': 'Adwaita'},
+                'org.gnome.desktop.a11y.interface': {'high-contrast': 0}},
+            'nothing': {},
+            **{f'no {space}': {other: keys for other, keys in served.items() if other != space} for space in served},
+            **{f'no {key}': {**served, gtk: {other: value for other, value in served[gtk].items() if other != key}}
+               for key in served[gtk]},
+        }
+        for name, settings in refused.items():
+            with self.subTest(name):
+                self.assertFalse(accepted(settings), self.guest_reads_of(settings))
+
     def test_a_service_s_bus_is_read_without_the_id_the_bus_adds(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = subprocess.run(

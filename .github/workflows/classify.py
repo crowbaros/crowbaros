@@ -104,6 +104,7 @@ CONTRACT_READERS = {
 EMBEDDED_READERS = {
     b"DESIGN.md": ("crowbar-theme",),
     b"LICENSE": ("crowbar-theme",),
+    b"base/checks/portal_settings.json": ("crowbar-portal",),
     b"base/desktop/foot.ini": ("crowbar-theme",),
     b"base/desktop/ghostty/config": ("crowbar-theme",),
     b"base/desktop/ghostty/ghostty.conf": ("crowbar-theme",),

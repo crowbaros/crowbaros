@@ -389,6 +389,19 @@ class Changes(unittest.TestCase):
                 selected = set(needs['rust_packages'].split()) | set(needs['interface_packages'].split())
                 self.assertLessEqual(set(readers), selected)
 
+    def test_the_portals_settings_run_the_test_at_each_end(self):
+        for path, ends in {
+            'base/checks/portal_settings.json': ('true', True),
+            'base/portal/src/settings.rs': ('false', True),
+            'libs/crowbar-theme/src/generators.rs': ('false', True),
+            'base/boot_checks.py': ('true', False),
+        }.items():
+            with self.subTest(path=path):
+                before = self.git('rev-parse', 'HEAD')
+                head = self.commit({path: 'changed\n'})
+                needs = self.needs(base=before, head=head)
+                self.assertEqual((needs['lab_scripts'], 'crowbar-portal' in needs['rust_packages'].split()), ends)
+
     def test_a_shell_wallpaper_runs_the_theme_validator_and_shell(self):
         head = self.commit({'apps/shell/assets/wallpaper.png': 'artwork\n'})
         needs = self.needs(base=self.first, head=head)

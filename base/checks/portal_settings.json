@@ -1,0 +1,11 @@
+{
+  "org.freedesktop.appearance": {
+    "color-scheme": 1,
+    "contrast": 0
+  },
+  "org.gnome.desktop.interface": {
+    "font-name": "M+ 1p (Display) v2.0, 11",
+    "monospace-font-name": "Source_Code-Pro 3, 11",
+    "text-scaling-factor": 1.0
+  }
+}
