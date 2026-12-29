@@ -95,6 +95,25 @@ fn session_replies(cache: &ToolCache, server: &SharedMcpServer) -> Vec<Value> {
 }
 
 #[test]
+fn shared_mcp_cache_uses_the_same_settings_directory_through_aliases() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    fs::create_dir_all(real.join("child")).unwrap();
+    let link = dir.path().join("alias");
+    symlink(&real, &link).unwrap();
+    let keys = MemoryKeyring::unlocked();
+    let server = save(keys.as_ref(), command(&real.join("books.py")), None, "dummy-key");
+    let direct = ToolCache::for_settings(Some(&real.join("settings")));
+    for parent in [real.join("child/.."), link] {
+        let cache = ToolCache::for_settings(Some(&parent.join("settings")));
+        cache.reserve(&server).unwrap();
+        cache.session(&server, &Values::new()).save(&Tools::default()).unwrap();
+        assert_eq!(cache.path, direct.path);
+        assert_eq!(direct.load(&server).unwrap().len(), 0);
+    }
+}
+
+#[test]
 fn shared_mcp_cache_fits_guidance_beside_a_full_tool_list() {
     let dir = tempfile::tempdir().unwrap();
     let cache = ToolCache::for_settings(Some(&dir.path().join("settings")));

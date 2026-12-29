@@ -111,8 +111,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(404)
                 return
             name = "next" if seen else "check"
-            result = {"tools": [tool("renewed" if len(list_requests) == 5 else name)]}
+            result = {"tools": [tool("renewed" if len(list_requests) in (5, 6) else name)]}
             reply = {"jsonrpc": "2.0", "id": request["id"], "result": result}
+            if len(list_requests) == 6:
+                data = f"data: {json.dumps(changed())}\n\ndata: {json.dumps(reply)}\n\n"
+                self.reply(200, data.encode(), "text/event-stream")
+                return
             self.reply(200, json.dumps(reply).encode())
             return
         assert method == "tools/call"
@@ -437,6 +441,12 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
                 send(20, "tools/list")
                 assert receive()["result"]["tools"] == [tool("renewed")]
                 assert len(list_requests) == 5 and seen == [2, 17, 19] and initialized == 2
+                send(21, "tools/call", name="renewed")
+                replies = [receive(), receive()]
+                assert changed() in replies and any(r.get("id") == 21 and "result" in r for r in replies), replies
+                send(22, "tools/list")
+                assert receive()["result"]["tools"] == [tool("next")]
+                assert len(list_requests) == 7 and seen == [2, 17, 19, 21] and initialized == 2
             elif case == "invalid":
                 assert hello["id"] == 1 and "error" in hello and "MCP" in hello["error"]["message"]
                 assert child.wait(timeout=4) != 0
