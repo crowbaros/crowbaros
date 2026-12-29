@@ -2,10 +2,12 @@
 
 mod commands;
 mod details;
+mod history;
 mod keep;
 
 pub use commands::{Command, CommandKind};
 pub use details::ThreadDetails;
+pub use history::{ForkSource, MessagePart, SearchCursor, SearchMatch, ThreadHistory};
 
 use super::{Cursor, Scope, Secret};
 use serde::{Deserialize, Serialize};
@@ -115,6 +117,40 @@ pub enum Request {
         thread: String,
         group: String,
     },
+    Search {
+        text: String,
+        project: Option<String>,
+        #[serde(default, deserialize_with = "super::optional_record")]
+        cursor: Option<SearchCursor>,
+    },
+    Delete {
+        thread: String,
+    },
+    RegenerateTitle {
+        thread: String,
+    },
+    Finish {
+        thread: String,
+        /// The count in [`ThreadHistory::turns`] that the person saw.
+        turns: u32,
+        finished: bool,
+    },
+    Fork {
+        thread: String,
+        /// Made by the client. The same key gives the same fork again.
+        key: String,
+        turn: TurnId,
+        #[serde(deserialize_with = "super::object")]
+        part: MessagePart,
+        /// Leave this message out, and what follows it.
+        before: bool,
+    },
+    Retry {
+        thread: String,
+        turn: TurnId,
+        /// The person read [`Reply::ConfirmRetry`] and chose to go on.
+        repeat: bool,
+    },
 }
 
 impl Request {
@@ -127,7 +163,8 @@ impl Request {
             | Self::ReadText { .. }
             | Self::TurnChanges { .. }
             | Self::ReadImage { .. }
-            | Self::Commands { .. } => Scope::LeverRead,
+            | Self::Commands { .. }
+            | Self::Search { .. } => Scope::LeverRead,
             Self::Send { .. }
             | Self::Stop { .. }
             | Self::Answer { .. }
@@ -141,7 +178,12 @@ impl Request {
             | Self::Unqueue { .. }
             | Self::StopCommand { .. }
             | Self::WithdrawTask { .. }
-            | Self::StopGroup { .. } => Scope::LeverOperate,
+            | Self::StopGroup { .. }
+            | Self::Delete { .. }
+            | Self::RegenerateTitle { .. }
+            | Self::Finish { .. }
+            | Self::Fork { .. }
+            | Self::Retry { .. } => Scope::LeverOperate,
             Self::AnswerSecret { .. } => Scope::LeverSecrets,
         }
     }
@@ -261,6 +303,26 @@ pub enum Reply {
         known: bool,
         more: bool,
     },
+    SearchResults {
+        #[serde(deserialize_with = "super::records")]
+        matches: Vec<SearchMatch>,
+        #[serde(default, deserialize_with = "super::optional_record")]
+        next: Option<SearchCursor>,
+    },
+    Deleted {
+        thread: String,
+        /// What of the thread could not be deleted.
+        warning: Option<String>,
+    },
+    Forked {
+        thread: String,
+        /// The thread it came from works in a copy of its project. The fork does not.
+        left_copy: bool,
+    },
+    /// Nothing was sent, because some work may happen twice.
+    ConfirmRetry {
+        ask: String,
+    },
 }
 
 /// Each update replaces its named record except for answer deltas, which append.
@@ -359,6 +421,12 @@ pub struct Thread {
         skip_serializing_if = "Option::is_none"
     )]
     pub details: Option<ThreadDetails>,
+    #[serde(
+        default,
+        deserialize_with = "super::optional_record",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub history: Option<ThreadHistory>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

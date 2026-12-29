@@ -3,6 +3,7 @@
 mod choices;
 mod commands;
 mod events;
+mod history;
 mod requests;
 mod side;
 #[cfg(test)]
@@ -93,12 +94,16 @@ pub(crate) fn start(path: PathBuf, mut stream: Stream) -> io::Result<Bridge> {
 
 struct Pools {
     models: side::Pool,
+    searches: side::Pool,
+    deletes: side::Pool,
 }
 
 impl Pools {
     fn new(path: &Path) -> Self {
         Self {
             models: side::Pool::new(path, 2, "The model list is busy. Try again."),
+            searches: side::Pool::new(path, 2, "Search is busy. Try again."),
+            deletes: side::Pool::new(path, 2, "Lever is deleting other threads. Try again."),
         }
     }
 }
@@ -229,6 +234,18 @@ impl Session<'_> {
                     Some(cwd) => choices::choices(&side, cwd, cursor),
                     None => Ok(side::error("This working folder is unavailable.")),
                 });
+                None
+            }
+            wire::Request::Search { text, project, cursor } => {
+                let (text, project, cursor) = (text.clone(), project.clone(), *cursor);
+                pools
+                    .searches
+                    .start(call, move |side| history::search(&side, text, project, cursor));
+                None
+            }
+            wire::Request::Delete { thread } => {
+                let thread = thread.clone();
+                pools.deletes.start(call, move |side| history::delete(&side, thread));
                 None
             }
             _ => Some(call),

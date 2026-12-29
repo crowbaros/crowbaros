@@ -878,8 +878,7 @@ impl Peer {
                 }
             }
             None => {
-                if !self.channel.is_person
-                    && !self.channel.is_tool
+                if !self.channel.is_tool
                     && value["op"] == "search-history"
                     && let Some(request) = value["request"].as_u64()
                 {

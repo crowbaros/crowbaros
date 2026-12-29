@@ -2,6 +2,7 @@
 
 pub(crate) mod client;
 mod commands;
+mod history;
 pub(crate) mod person;
 
 use super::*;
@@ -263,7 +264,7 @@ fn only_authorized_person_operations_reach_lever_and_private_answers_stay_out_of
         assert_eq!(phone.lever(body)["type"], "ok");
         assert_eq!(host.person.action(&op)["thread"], "t");
     }
-    for kind in ["answer_share", "root_ask", "grant_window", "delete"] {
+    for kind in ["answer_share", "root_ask", "grant_window", "answer_closing"] {
         phone.refused(json!({"type":kind,"thread":"t"}), 400);
     }
     for prompt in ["private", "root", "window"] {

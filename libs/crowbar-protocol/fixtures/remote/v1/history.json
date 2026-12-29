@@ -1,0 +1,43 @@
+{
+  "requests": {
+    "lever:read": [
+      {"type":"search","text":"drawing","project":null,"cursor":null},
+      {"type":"search","text":"drawing","project":"p1","cursor":{"record":"41","part":0}}
+    ],
+    "lever:operate": [
+      {"type":"delete","thread":"t1"},
+      {"type":"regenerate_title","thread":"t1"},
+      {"type":"finish","thread":"t1","turns":3,"finished":true},
+      {"type":"finish","thread":"t1","turns":3,"finished":false},
+      {"type":"fork","thread":"t1","key":"0123456789abcdef0123456789abcdef","turn":"2","part":{"type":"message"},"before":true},
+      {"type":"fork","thread":"t1","key":"1123456789abcdef0123456789abcdef","turn":"2","part":{"type":"reply"},"before":false},
+      {"type":"fork","thread":"t1","key":"2123456789abcdef0123456789abcdef","turn":"2","part":{"type":"steer","index":0},"before":false},
+      {"type":"retry","thread":"t1","turn":"3","repeat":false},
+      {"type":"retry","thread":"t1","turn":"3","repeat":true}
+    ]
+  },
+  "replies": [
+    {"type":"search_results","matches":[
+      {"thread":"t1","project":"p1","turn":"2","part":{"type":"message"},"offset":18,"excerpt":"…Include a drawing of the library"},
+      {"thread":"t1","project":"p1","turn":"2","part":{"type":"reply"},"offset":0,"excerpt":"Drawing it now"},
+      {"thread":"t2","project":null,"turn":"1","part":{"type":"steer","index":0},"offset":6,"excerpt":"Add a drawing"}
+    ],"next":{"record":"41","part":0}},
+    {"type":"search_results","matches":[],"next":null},
+    {"type":"deleted","thread":"t1","warning":null},
+    {"type":"deleted","thread":"t1","warning":"This thread's harness is off or removed; its session copy may remain."},
+    {"type":"forked","thread":"t3","left_copy":true},
+    {"type":"confirm_retry","ask":"Work of this turn may happen twice. Send it again?"},
+    {"type":"threads","cursor":{"epoch":"1123456789abcdef0123456789abcdef","sequence":"7"},"threads":[
+      {"id":"t3","title":"Fork · Library","updated":"1800000000","order":null,"project":"p1","instance":"h1","model":"m1","effort":"high","mode":"ask",
+       "archived":false,"unread":false,"working":false,"pending":[],"desktop_waiting":[],
+       "history":{"turns":2,"closing":false,"fork_of":{"thread":"t1","turn":"2"}}}
+    ]}
+  ],
+  "events": [
+    {"type":"threads","threads":[
+      {"id":"t1","title":"Library","updated":"1800000000","order":null,"project":"p1","instance":"h1","model":"m1","effort":"high","mode":"ask",
+       "archived":false,"unread":false,"working":false,"pending":[],"desktop_waiting":[],
+       "history":{"turns":3,"closing":true,"fork_of":null}}
+    ],"removed":["t2"]}
+  ]
+}

@@ -117,6 +117,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::CheckInstances { .. }
         | ClientRequest::SetLastPick { .. }
         | ClientRequest::Waits { .. }
+        | ClientRequest::SearchHistory(_)
         | ClientRequest::Guidance(_)
         | ClientRequest::EndWait { .. } => SURFACE_AND_PERSON,
         ClientRequest::AddInstance { .. }
@@ -161,7 +162,6 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::OpenVideo(_)
         | ClientRequest::ResolveDraft { .. }
         | ClientRequest::Notified { .. }
-        | ClientRequest::SearchHistory(_)
         | ClientRequest::OpenHistory { .. }
         | ClientRequest::OpenGoalSource(_)
         | ClientRequest::OpenRequest { .. }

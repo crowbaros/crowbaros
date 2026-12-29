@@ -8,6 +8,9 @@ impl Thread {
         if !features.contains(Feature::Details) {
             self.details = None;
         }
+        if !features.contains(Feature::History) {
+            self.history = None;
+        }
     }
 }
 

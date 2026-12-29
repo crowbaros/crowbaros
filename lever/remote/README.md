@@ -94,6 +94,9 @@ watches project and thread lists, and follows active turns. Up to two model
 lookups can use separate checked connections so a slow harness leaves
 Stop available. A lookup divides its time among the remaining harnesses.
 If one times out, the reply includes the models and efforts that arrived.
+Two searches and two deletes can run beside them the same way. The host
+asks Lever for a delete once and never repeats it. Lever goes on with a
+delete whose reply comes too late.
 
 The worker groups thought, command output and subagent text fragments
 for up to 250 ms. A turn ending triggers an immediate refresh. A write

@@ -66,6 +66,7 @@ Each feature has a file of examples in the form of `lever.json`:
 | --- | --- |
 | [`details`](details.json) | `details` on a thread: whether it is `finished`, and whether a Model is writing its title (`titling`) |
 | [`commands`](commands.json) | The [commands](#commands-and-single-stops) a harness offers, `commands_changed`, `background` on work, and requests to take back a message or a task and to stop one command or a group |
+| [`history`](history.json) | `history` on a thread: how many `turns` it has, whether it waits for its windows to close (`closing`), and the thread and turn it was forked from (`fork_of`). Its file also shows search, delete, a new title, finish, fork and retry |
 
 Key client state by `machine.id`, a generated 128-bit value written as
 32 lowercase hexadecimal digits. The bridge persists it across restarts.
@@ -79,11 +80,11 @@ or a thread target to reply or steer. Turn IDs are unsigned 64-bit decimal
 strings. Text offsets and row positions count UTF-8 bytes. Page back with
 `before` and continue reading text at `next_offset` until it is null.
 
-Each read reply includes the cursor through which that result is current.
-Buffer events during a read. For the records it covers, apply only events
-after its cursor. Keep newer cached records over a stale reply. A partial
-read never advances the whole stream's cursor or skips unrelated events.
-Resync on an epoch mismatch.
+Each read reply except `search_results` includes the cursor through which
+that result is current. Buffer events during a read. For the records it
+covers, apply only events after its cursor. Keep newer cached records over
+a stale reply. A partial read never advances the whole stream's cursor or
+skips unrelated events. Resync on an epoch mismatch.
 
 Show newest threads first. Compare `updated` (Unix seconds), then `order`,
 both in descending numeric order with null last. Both are signed decimal
@@ -111,8 +112,9 @@ arguments. The other kinds with `/` must be the whole message: `compact`,
 The list leaves out names that Lever keeps for the desktop, and `more` says
 that it was cut at 1,024.
 
-With `known` false the harness has yet to answer. Ask again once a second
-for at most ten seconds, then show what the last reply listed. Asking can
+With `known` false the harness has yet to answer, or it answered that it has
+no commands and only Lever's own is listed. Ask again once a second for at
+most ten seconds, then show what the last reply listed. Asking can
 start the harness, so never ask without a limit. `commands_changed` names a thread whose list is
 out of date. It covers working threads and those read with `turns`. Counts of
 tokens and limits in a description change without it, and so do the commands
@@ -136,6 +138,49 @@ that is already stopped, and repeating `stop_group` after an error is safe.
 A harness's own subagent has no stop of its own. Stop its background commands
 one at a time, or `stop` the turn. A task that has started is a thread, which
 `stop` takes by its own thread and turn.
+
+### Search and thread actions
+
+`search` finds text in messages, answers and steers of threads that are not
+archived. It takes up to 512 bytes and leaves out thread titles and project
+names, which the client has. A page holds up to 32 matches, newest turn
+first. For the next page send the same `text` and `project` with `next` as
+the `cursor`. That cursor is a place in the results. Search replies carry
+no stream cursor and change no cached record. To open a match, ask for
+`turns` with `before` one above its turn, and `read_text` from its `offset`
+when the text is cut. A steer has its text in the turn's rows.
+
+`delete` cannot be undone. Lever refuses it while the thread works or has
+attached children. **Waiting on desktop** means the thread's windows must
+close first. `closing` shows that wait, also for an archive. Sending the
+thread a message ends the wait and keeps the thread. Unarchiving it does
+the same for a delete, but not for an archive that a phone asked for. When
+the harness takes long, the reply is an error that says Lever is still
+deleting. An error that says Lever did not take the request means nothing
+began. The thread is gone when its ID arrives in `removed`. Show a
+`warning` to the person.
+
+`regenerate_title` answers `ok` once Lever has accepted the request. The
+title follows with the thread. If `titling` ends and the title is the same,
+the Model may have failed or chosen the same words.
+
+`finish` marks a thread finished, or active again. Send the `turns` the
+person saw. Lever refuses the request when the count has changed or the
+thread is already in that state.
+
+`fork` starts a thread from one saved message. Make a new `key` of 1 to 128
+bytes for each fork and send the same key again after a lost reply, which
+gives the same fork. With `before` the fork leaves that message out, so the
+client can put its text in the composer. A true `left_copy` means that the
+source works in a copy of its project and the fork starts in the original
+folder. Tell the person when the reply first comes: a repeated request
+finds the same fork, but `left_copy` goes by the source as it is then,
+which may have left its copy or be deleted.
+
+`retry` sends the message of the thread's newest turn again after it failed
+or was interrupted. `confirm_retry` means nothing was sent, because work may
+happen twice. Show `ask` to the person and send the request with `repeat`
+only if they agree. To continue instead, `send` an ordinary message.
 
 ## Reconnecting
 

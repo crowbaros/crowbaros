@@ -90,11 +90,14 @@ CrowbarOS already enforces strict boundaries that remote access must preserve:
 - **R08. Explicit capability scopes.** Enforce per-route and per-operation
   scopes from day one:
   - `lever:read`: inspect projects, threads, turns, `ReadText`, `TurnChanges`,
-    read-only images, activity and the commands a harness offers.
+    read-only images, activity and the commands a harness offers, and search
+    saved messages.
   - `lever:operate`: start threads, send, steer, stop a turn, a background
     command or a group of tasks, take back a queued message or a task that
     waits to start, answer harness questions/permissions, update
-    Model/effort/mode, rename, archive and sync `Seen`/unread state.
+    Model/effort/mode, rename, archive and sync `Seen`/unread state, delete or
+    finish a thread, ask for a new title, fork from a message and retry a
+    failed turn.
   - `lever:secrets`: submit third-party `AnswerSecret` values.
   - `remote:manage`: list and revoke paired devices (never exposing raw
     secrets).
@@ -202,9 +205,11 @@ CrowbarOS already enforces strict boundaries that remote access must preserve:
 
   Desktop Settings UI follows in v1.1.
   [Tracker #2107](https://github.com/crowbaros/crowbaros/issues/2107) then
-  extends the host toward desktop parity, one feature at a time. Deferred
-  from v1: sending file/image
-  attachments, interactive code diffs, destructive thread deletion,
-  Fork/Side/Branch, creating or browsing new project folders, worktree copies,
-  council setup, undo/rollback, Lever Settings, background push, unified
+  extends the host toward desktop parity, one feature at a time. History
+  search, thread deletion and Fork are part of it. A thread whose windows are
+  still open is deleted only once they close, and the choice to end them stays
+  on the desktop. Deferred from v1: sending file/image attachments, interactive
+  code diffs, Side conversations, creating or browsing new project folders,
+  worktree copies, council setup, undo/rollback, Lever Settings, background
+  push, unified
   multi-machine fleet aggregation and `/api/v1/system/*` OS controls.

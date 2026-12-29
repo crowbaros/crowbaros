@@ -26,8 +26,9 @@ fn results(request: u64) -> ReplyFrame {
 
 #[test]
 fn a_search_reply_never_releases_an_unrelated_deferred_request() {
-    for search_first in [false, true] {
+    for (search_first, is_person) in [(false, false), (false, true), (true, false), (true, true)] {
         let (mut peer, mut client, mut dispatcher) = surface(30);
+        peer.channel.is_person = is_person;
         let (mut log, dir) = test_log("deferred-search");
         let requests = [search(1), search(2), json!({"op":"models"}), json!({"op":"status"})];
         let batch: Vec<_> = requests.iter().flat_map(frames::encode_frame).collect();

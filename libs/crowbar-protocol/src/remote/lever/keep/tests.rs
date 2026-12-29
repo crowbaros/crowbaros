@@ -16,6 +16,10 @@ const FEATURES: [(Feature, &str); Feature::ALL.len()] = [
         Feature::Commands,
         include_str!("../../../../fixtures/remote/v1/commands.json"),
     ),
+    (
+        Feature::History,
+        include_str!("../../../../fixtures/remote/v1/history.json"),
+    ),
 ];
 
 #[derive(Debug, Serialize, Deserialize)]
