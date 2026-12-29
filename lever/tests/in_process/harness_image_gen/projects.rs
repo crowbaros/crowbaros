@@ -311,6 +311,7 @@ fn the_ephemeral_harness_rechecks_the_project_and_verified_model_before_sending_
                     default_model: Some("gemini-4-neon".into()),
                     modes: Vec::new(),
                     forbidden: Vec::new(),
+                    access_source: None,
                 }),
             });
             rig.read_replies();

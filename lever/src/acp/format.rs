@@ -432,6 +432,7 @@ pub(crate) fn extract_model_catalog(
             default_model,
             modes: Vec::new(),
             forbidden: Vec::new(),
+            access_source: None,
         },
         opt.id.0.as_ref().to_string(),
     ))

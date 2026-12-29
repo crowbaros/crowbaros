@@ -225,6 +225,7 @@ impl AcpHarness {
                         default_model: None,
                         modes: Vec::new(),
                         forbidden: Vec::new(),
+                        access_source: None,
                     })
                 } else {
                     Err(self.redact_for_thread(None, &raw_msg))
@@ -434,6 +435,7 @@ impl AcpHarness {
                             default_model: None,
                             modes: Vec::new(),
                             forbidden: Vec::new(),
+                            access_source: None,
                         },
                         None,
                     ),

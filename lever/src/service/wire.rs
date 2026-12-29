@@ -540,6 +540,7 @@ fn offer_from_catalog(
         default_model: catalog.default_model.clone(),
         free_hosted_models,
         modes,
+        access_source: catalog.access_source,
         steering,
     }
 }

@@ -1,6 +1,6 @@
 use super::copies::InCopy;
 use crate::harness::{Failure, GIVEN, kept_access};
-use crowbar_protocol::lever::{AccessMode, CONFIGURED_ACCESS, Review, WriteScope};
+use crowbar_protocol::lever::{AccessMode, AccessSource, CONFIGURED_ACCESS, Review, WriteScope};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -159,9 +159,30 @@ pub(super) struct Access {
     cwd: String,
     copy: Option<InCopy>,
     configured: AccessMode,
+    source: Option<AccessSource>,
     selected: AccessMode,
     requirements: Requirements,
     config: Config,
+}
+
+fn access_source(origins: &Value, writes: WriteScope) -> Option<AccessSource> {
+    let mut source = None;
+    for (key, origin) in origins.as_object()? {
+        if !matches!(key.as_str(), "sandbox_mode" | "approval_policy" | "approvals_reviewer")
+            && !(writes == WriteScope::Workspace && key.starts_with("sandbox_workspace_write."))
+        {
+            continue;
+        }
+        let name = &origin["name"];
+        source = Some(match name["type"].as_str() {
+            Some("user") if name["profile"].is_null() => source.unwrap_or(AccessSource::User),
+            Some("user") => source.filter(|s| *s == AccessSource::Project).unwrap_or(AccessSource::Profile),
+            Some("project") => AccessSource::Project,
+            Some("sessionFlags") => continue,
+            _ => return Some(AccessSource::Managed),
+        });
+    }
+    source
 }
 
 impl Access {
@@ -201,6 +222,7 @@ impl Access {
             cwd: String::new(),
             copy: None,
             configured,
+            source: access_source(&result["origins"], writes),
             selected: configured,
             requirements: Requirements::default(),
             config,
@@ -253,12 +275,17 @@ impl Access {
         Ok(())
     }
 
+    pub(super) fn source(&self) -> Option<AccessSource> {
+        self.source.filter(|_| self.requirements.permits(self.configured))
+    }
+
     pub(super) fn modes(&self) -> Vec<String> {
         let mut modes = Vec::new();
         for id in [
             self.configured_id(),
             "read-only".into(),
             "workspace-write".into(),
+            AccessMode::AUTO.id(),
             "unrestricted".into(),
         ] {
             if !modes.contains(&id) && AccessMode::parse(&id).is_some_and(|m| self.requirements.permits(m)) {
@@ -514,7 +541,7 @@ mod tests {
             access
                 .limit(&json!({"requirements":{"allowedApprovalsReviewers":[reviewer]}}))
                 .unwrap();
-            assert_eq!(access.modes(), ["read-only+automatic"]);
+            assert_eq!(access.modes(), ["read-only+automatic", "workspace-write+automatic"]);
             let selected = access.select("configured", "/work").unwrap();
             let mut result = json!({"thread":{"cwd":"/work"}});
             selected.apply_thread(&mut result);

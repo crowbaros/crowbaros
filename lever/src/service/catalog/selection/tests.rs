@@ -27,6 +27,7 @@ fn catalog(level: Option<&str>) -> ModelCatalog {
         default_model: Some("neon".into()),
         modes: vec!["plan".into()],
         forbidden: Vec::new(),
+        access_source: None,
         efforts: [(
             "neon".into(),
             level

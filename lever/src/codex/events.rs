@@ -293,7 +293,7 @@ impl Codex {
                 let params = p
                     .copies
                     .holding(&p.cwd)
-                    .map_or_else(|| json!({"cwd":p.cwd}), |copy| copy.query());
+                    .map_or_else(|| json!({"cwd":p.cwd,"includeLayers":true}), |copy| copy.query());
                 self.call("config/read", params, Pending::Config);
             }
             Pending::Config => {

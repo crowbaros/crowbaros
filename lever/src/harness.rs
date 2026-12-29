@@ -506,6 +506,8 @@ pub struct ModelCatalog {
     pub modes: Vec<String>,
     /// Lever's modes that a policy on this machine forbids the harness.
     pub forbidden: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_source: Option<crowbar_protocol::lever::AccessSource>,
 }
 
 /// How a prompt turn ended.

@@ -1199,6 +1199,7 @@ impl Service {
                 default_model: None,
                 modes: Vec::new(),
                 forbidden: Vec::new(),
+                access_source: None,
             };
             let instance = self.slot_instance_id(&HarnessKey::Thread(thread_id.to_string()));
             if let Some(id) = instance.as_deref()

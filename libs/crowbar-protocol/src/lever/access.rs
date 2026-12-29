@@ -25,7 +25,36 @@ pub struct AccessMode {
     pub exclude_tmpdir: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AccessSource {
+    User,
+    Project,
+    Profile,
+    Managed,
+}
+
+impl AccessSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::User => "config.toml",
+            Self::Project => "Project config.toml",
+            Self::Profile => "Profile in config.toml",
+            Self::Managed => "Managed settings",
+        }
+    }
+}
+
 impl AccessMode {
+    pub const AUTO: Self = Self {
+        writes: WriteScope::Workspace,
+        review: Review::OnRequest,
+        automatic: true,
+        network: false,
+        exclude_tmp: false,
+        exclude_tmpdir: false,
+    };
+
     pub fn parse(id: &str) -> Option<Self> {
         let mut words = id.split('+');
         let writes = match words.next()? {
@@ -88,6 +117,9 @@ impl AccessMode {
     }
 
     pub fn label(self) -> &'static str {
+        if self == Self::AUTO {
+            return "Auto";
+        }
         match self.writes {
             WriteScope::ReadOnly => "Read only",
             WriteScope::Workspace => "Workspace write",
@@ -106,7 +138,7 @@ impl AccessMode {
         }
         if self.review == Review::Never && self.writes != WriteScope::Unrestricted {
             name.push_str(" · no requests");
-        } else if self.automatic {
+        } else if self.automatic && self != Self::AUTO {
             name.push_str(" · auto review");
         } else if self.review == Review::Untrusted {
             name.push_str(" · untrusted commands");
@@ -136,7 +168,7 @@ impl AccessMode {
         });
         text.push_str(match (self.review, self.automatic) {
             (Review::Never, _) => "No sandbox requests.",
-            (_, true) => "Requests go to automatic review.",
+            (_, true) => "Codex reviews requests for more access.",
             (Review::Untrusted, _) => "Asks for commands it does not trust.",
             (Review::OnRequest, _) => "Can ask you for more access.",
         });
@@ -361,6 +393,17 @@ pub(super) mod tests {
         ] {
             assert_eq!(AccessMode::parse(id), None, "{id}");
         }
+    }
+
+    #[test]
+    fn only_the_standard_reviewed_workspace_is_auto() {
+        for (mode, id) in canonical_modes() {
+            let auto = id == "workspace-write+automatic";
+            assert_eq!(mode.label() == "Auto", auto, "{id}");
+            assert_eq!(mode.display_name() == "Auto", auto, "{id}");
+        }
+        assert_eq!(AccessMode::AUTO.description(),
+            "Can run commands and write in the workspace and /tmp and $TMPDIR. Network restricted. Codex reviews requests for more access.");
     }
 
     #[test]
