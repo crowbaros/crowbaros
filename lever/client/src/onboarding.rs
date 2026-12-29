@@ -327,36 +327,25 @@ fn check_project_effort(
     lever: &mut Connection,
     offer: &Offer,
     project: &ProjectStart,
-    requested: Option<&str>,
-    snapshot: &InstancesSnapshot,
+    model: Option<&str>,
+    default_instance: Option<&str>,
 ) -> Result<bool> {
     let Some(effort) = &project.effort else { return Ok(true) };
     let Some(instance) = offer
         .instance
         .as_deref()
-        .filter(|id| project.applies_to(id, snapshot.default_instance()))
+        .filter(|id| project.applies_to(id, default_instance))
     else {
         return Ok(true);
     };
-    if requested.is_some() && project.model.is_some() && requested != project.model.as_deref() {
+    if project.model.is_some() && model != project.model.as_deref() {
         return Ok(true);
     }
-    let model = if let Some(id) = requested.or(project.model.as_deref()) {
-        Some(id.to_string())
-    } else {
-        let defaults = StartDefaults {
-            project,
-            default_instance: snapshot.default_instance(),
-            settings: &snapshot.new_thread,
-            last: &snapshot.last_pick,
-        };
-        defaults.model_in(instance, Some(offer)).map(|(id, _)| id.to_string())
-    };
     if let Some(model) = model {
         let reply = lever.request(&ClientRequest::Efforts {
             cwd: Some(crate::connection::current_cwd()?),
             instance: Some(instance.to_string()),
-            model: model.clone(),
+            model: model.to_string(),
         })?;
         if refused(&reply).is_some() {
             return Ok(false);
@@ -435,7 +424,8 @@ fn auto_problem(offer: &Offer, model: Option<&str>) -> Option<&'static str> {
 fn choose_start_access(
     lever: &mut Connection,
     offer: &Offer,
-    selection: &mut Selection<'_>,
+    selected: &mut Option<&str>,
+    model: Option<&str>,
     interactive: bool,
     reason: &str,
 ) -> Result<Option<Ended>> {
@@ -476,17 +466,14 @@ fn choose_start_access(
             let reply = lever.request(&ClientRequest::RememberMode {
                 instance: instance.clone(),
                 cwd: Some(crate::connection::current_cwd()?),
-                model: selection
-                    .model
-                    .map(str::to_string)
-                    .or_else(|| selection.project.as_ref()?.model.clone()),
+                model: model.map(str::to_owned),
                 mode: mode.to_owned(),
             })?;
             if refused(&reply).is_some() || !matches!(reply, Reply::Ok) {
                 return Ok(Some(Ended::Failed));
             }
         }
-        selection.mode = Some(mode);
+        *selected = Some(mode);
         return Ok(None);
     }
 }
@@ -497,35 +484,49 @@ fn check_start_choices(
     selection: &mut Selection<'_>,
     interactive: bool,
 ) -> Result<Option<Ended>> {
-    if selection.mode == Some("auto")
-        && let Some(reason) = auto_problem(
-            offer,
-            selection
-                .model
-                .or_else(|| selection.project.as_deref()?.model.as_deref()),
-        )
-        && let Some(ended) = choose_start_access(lever, offer, selection, interactive, reason)?
-    {
-        return Ok(Some(ended));
-    }
     let has_modes = offer.modes.iter().any(|m| AccessMode::parse(&m.id).is_some());
-    let project = selection.project.as_deref();
-    if !has_modes && project.is_none_or(|start| start.effort.is_none()) {
+    let check_auto = selection.mode.is_none_or(|m| m == "auto")
+        && (offer.models.iter().any(|m| m.auto_unavailable)
+            || (!offer.modes.is_empty() && !offer.modes.iter().any(|m| m.id == "auto")));
+    let empty = ProjectStart::default();
+    let project = selection.project.as_deref().unwrap_or(&empty);
+    if !has_modes && !check_auto && project.effort.is_none() {
         return Ok(None);
     }
     let Reply::Instances(snapshot) = lever.request(&ClientRequest::Instances)? else {
         return Ok(Some(Ended::Failed));
     };
-    if let Some(project) = project
-        && !check_project_effort(lever, offer, project, selection.model, &snapshot)?
+    let defaults = StartDefaults {
+        project,
+        default_instance: snapshot.default_instance(),
+        settings: &snapshot.new_thread,
+        last: &snapshot.last_pick,
+    };
+    let model = selection.model.or_else(|| {
+        let id = offer.instance.as_deref()?;
+        defaults.model_in(id, Some(offer)).map(|(model, _)| model)
+    });
+    let mode = selection.mode.or_else(|| {
+        let instance = snapshot
+            .instances
+            .iter()
+            .find(|i| Some(&i.config.id) == offer.instance.as_ref())?;
+        defaults.mode(instance, None).map(|(mode, _)| mode)
+    });
+    if mode == Some("auto")
+        && let Some(reason) = auto_problem(offer, model)
+        && let Some(ended) = choose_start_access(lever, offer, &mut selection.mode, model, interactive, reason)?
     {
+        return Ok(Some(ended));
+    }
+    if !check_project_effort(lever, offer, project, model, defaults.default_instance)? {
         return Ok(Some(Ended::Failed));
     }
     if has_modes {
         let project_mode = offer
             .instance
             .as_deref()
-            .and_then(|id| project?.mode_for(id, snapshot.default_instance()));
+            .and_then(|id| project.mode_for(id, defaults.default_instance));
         if selection.mode.is_none() && project_mode.is_some_and(|mode| !check_project_mode(offer, &snapshot, mode)) {
             return Ok(Some(Ended::Failed));
         }
