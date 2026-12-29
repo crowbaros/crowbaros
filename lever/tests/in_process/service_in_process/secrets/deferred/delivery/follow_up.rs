@@ -222,6 +222,40 @@ fn a_refused_follow_up_keeps_earlier_closures_even_behind_a_report() {
 }
 
 #[test]
+fn a_resumed_session_waits_for_commands_before_sending_private_outcomes() {
+    let mut s = Session::new("ask-first");
+    let request = s.deferred();
+    s.finish();
+    s.service.shutdown(&mut s.log).unwrap();
+    (s.service, s.handle, s.log, _) = build_service(&s.dir, full_capabilities(), None);
+    let message = "Please run /review src/main.rs";
+    let reply = s.send(json!({"op":"send","thread":s.thread,"text":message}));
+    assert_eq!(reply["turn"], 2);
+    let model = s.resume()["model"].as_str().map(str::to_owned);
+    s.establish_session("main", model);
+    s.handle.push_event(HarnessEvent::Commands {
+        thread_id: Some(s.thread.clone()),
+        commands: vec![HarnessCommand {
+            kind: Default::default(),
+            name: "review".into(),
+            description: "Review".into(),
+            hint: None,
+        }],
+    });
+    s.service.on_harness_readable(&mut s.log);
+    wait_for_project_prompt(&mut s.service, &s.handle, &mut s.log, &s.thread, 2);
+    assert!(s.handle.calls().iter().any(|call| matches!(call,
+        RecordedCall::SendPrompt { turn: 2, text, context: None, .. } if text == message)));
+    s.finish_prompt(2, TurnOutcome::Done);
+    let context = s.person_message(3);
+    assert!(context.contains("restarted"));
+    assert!(context.contains(request["request"].as_str().unwrap()));
+    s.finish_prompt(3, TurnOutcome::Done);
+    assert!(!s.person_message(4).contains("private requests"));
+    s.check_request_storage();
+}
+
+#[test]
 fn advertised_commands_defer_private_outcomes_until_the_next_ordinary_prompt() {
     let mut s = Session::new("ask-first");
     let request = s.deferred();
