@@ -398,8 +398,8 @@ fn full_state() -> AgentState {
         },
         server_last_pick: wire(json!({ "instance": "opencode", "model": "m-2", "effort": "low" })),
         enabled_instance_ids: vec!["opencode".into()],
-        pending_sign_in: Vec::new(),
         instances: super::InstanceCatalog {
+            pending_sign_in: Vec::new(),
             items: wire(json!([{
                 "id": "opencode",
                 "kind": "opencode",

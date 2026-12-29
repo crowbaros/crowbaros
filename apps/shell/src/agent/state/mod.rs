@@ -248,6 +248,7 @@ struct DelegateTargetsCache {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct InstanceCatalog {
     items: Vec<HarnessInstanceStatus>,
+    pending_sign_in: Vec<String>,
     known: bool,
     delegate_targets: DelegateTargetsCache,
 }
@@ -259,8 +260,23 @@ impl InstanceCatalog {
 
     fn reset(&mut self) {
         self.items.clear();
+        self.pending_sign_in.clear();
         self.known = false;
         self.clear_delegate_targets();
+    }
+
+    fn checking_sign_in(&self) -> bool {
+        !self.pending_sign_in.is_empty()
+    }
+
+    fn checking(&self, id: &str) -> bool {
+        self.pending_sign_in.iter().any(|pending| pending == id)
+    }
+
+    fn update_sign_in(&mut self, pending: Vec<String>) -> bool {
+        let changed = self.pending_sign_in != pending;
+        self.pending_sign_in = pending;
+        changed
     }
 
     fn update(&mut self, items: Vec<HarnessInstanceStatus>) {
@@ -451,8 +467,6 @@ pub(crate) struct AgentState {
     /// Enabled harness instance IDs in Lever's configured order.
     #[serde(skip)]
     enabled_instance_ids: Vec<String>,
-    #[serde(skip)]
-    pending_sign_in: Vec<String>,
     /// Full harness instances from Lever's last `instances` snapshot/event.
     #[serde(skip)]
     instances: InstanceCatalog,
@@ -884,12 +898,8 @@ impl AgentState {
         self.connected && self.threads.is_empty() && (self.no_harness || !self.models_chosen)
     }
 
-    fn checking_sign_in(&self) -> bool {
-        !self.pending_sign_in.is_empty()
-    }
-
     pub(crate) fn setup_progress(&self) -> Option<&'static str> {
-        (self.new_thread_needs_setup() && self.checking_sign_in()).then_some("Checking sign-in…")
+        (self.new_thread_needs_setup() && self.instances.checking_sign_in()).then_some("Checking sign-in…")
     }
 
     pub(crate) fn new_thread_instance_unusable(&self) -> Option<InstanceUnusable> {
@@ -900,7 +910,7 @@ impl AgentState {
     }
 
     fn target_problem(&self, target: &str, has_models: impl FnOnce() -> bool) -> Option<InstanceUnusable> {
-        if self.pending_sign_in.iter().any(|id| id == target) {
+        if self.instances.checking(target) {
             return (!has_models()).then(|| InstanceUnusable::CheckingSignIn {
                 name: self.enabled_harness_name(target).unwrap_or(target).to_owned(),
             });
@@ -980,7 +990,7 @@ impl AgentState {
 
     pub(crate) fn no_harness_signed_in(&self) -> Option<&HarnessInstanceStatus> {
         let enabled = self.enabled_instances();
-        if self.checking_sign_in() || enabled.iter().any(|instance| self.unusable(instance).is_none()) {
+        if self.instances.checking_sign_in() || enabled.iter().any(|instance| self.unusable(instance).is_none()) {
             return None;
         }
         let signed_out = || enabled.iter().filter(|instance| self.signs_in(instance));
@@ -1024,9 +1034,7 @@ impl AgentState {
             return Some(InstanceUnusable::NoInstanceOn);
         }
         let target_id = self.active_instance()?;
-        if self.pending_sign_in.iter().any(|id| id == target_id)
-            || self.instances.iter().any(|i| i.config.id == target_id)
-        {
+        if self.instances.checking(target_id) || self.instances.iter().any(|i| i.config.id == target_id) {
             return self.target_problem(target_id, || {
                 self.confirmed_hidden_model().is_some()
                     || self.offer_models(target_id).is_some_and(|models| !models.is_empty())
@@ -1454,7 +1462,6 @@ impl AgentState {
         let mut changed = self.lever_version != lever_version
             || self.harness_started != status.harness_started
             || self.harnesses != status.harnesses
-            || self.pending_sign_in != status.pending_sign_in
             || free_changed
             || self.models_chosen != status.models_chosen
             || self.no_harness != no_harness
@@ -1466,7 +1473,7 @@ impl AgentState {
         self.harness_started = status.harness_started;
         self.harnesses = status.harnesses;
         self.enabled_instance_ids = status.harness_ids;
-        self.pending_sign_in = status.pending_sign_in;
+        changed |= self.instances.update_sign_in(status.pending_sign_in);
         self.models_chosen = status.models_chosen;
         self.no_harness = no_harness;
         self.settings_error = status.settings_error;

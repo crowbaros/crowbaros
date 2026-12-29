@@ -482,7 +482,6 @@ impl AgentState {
                 self.harness_started = false;
                 self.harnesses.clear();
                 self.enabled_instance_ids.clear();
-                self.pending_sign_in.clear();
                 self.instances.reset();
                 self.instance_offers.clear();
                 if !self.destination_chosen() {
@@ -1724,13 +1723,11 @@ impl AgentState {
                     .filter(|i| i.config.enabled && i.state == InstanceState::CheckingSignIn)
                     .map(|i| i.config.id.clone())
                     .collect();
-                let keep_choice =
-                    self.models_chosen && pending_sign_in.iter().any(|id| self.pending_sign_in.contains(id));
+                let keep_choice = self.models_chosen && pending_sign_in.iter().any(|id| self.instances.checking(id));
                 let no_harness = enabled_names.is_empty();
                 let mut changed = !self.instances.known()
                     || self.harnesses != enabled_names
                     || self.enabled_instance_ids != enabled_ids
-                    || self.pending_sign_in != pending_sign_in
                     || self.instances.as_slice() != snapshot.instances.as_slice()
                     || self.no_harness != no_harness
                     || self.new_thread.settings != snapshot.new_thread
@@ -1778,7 +1775,7 @@ impl AgentState {
                 }
                 self.harnesses = enabled_names;
                 self.enabled_instance_ids.clone_from(&enabled_ids);
-                self.pending_sign_in = pending_sign_in;
+                changed |= self.instances.update_sign_in(pending_sign_in);
                 self.instances.update(snapshot.instances.clone());
                 if !self.destination_chosen()
                     && let Some(ref pending) = self.pending_instance
