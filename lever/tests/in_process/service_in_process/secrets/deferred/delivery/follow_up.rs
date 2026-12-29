@@ -135,7 +135,8 @@ fn once_the_follow_up_runs_a_failure_or_an_access_change_cannot_undo_delivery() 
 
 #[test]
 fn a_refused_follow_up_keeps_earlier_closures_even_behind_a_report() {
-    for behind_report in [true, false] {
+    for source in ["unattributed", "report", "foreground"] {
+        let behind_report = source == "report";
         let mut s = Session::new("ask-first");
         let first = s.deferred();
         s.call["arguments"]["clientRequestId"] = json!("second");
@@ -148,8 +149,16 @@ fn a_refused_follow_up_keeps_earlier_closures_even_behind_a_report() {
         let path = s.private_file(&prompt, &second);
         let reader = File::open(&path).unwrap();
         assert!(prompt.contains(first["request"].as_str().unwrap()));
+        s.handle.report_own_turns();
+        if source == "unattributed" {
+            s.handle.push_event(HarnessEvent::TextChunk {
+                thread_id: s.thread.clone(),
+                text: "Back.".into(),
+            });
+            s.service.on_harness_readable(&mut s.log);
+            assert_eq!(s.resume()["turns"][0]["requests"][1]["answer"], "delivering");
+        }
         if behind_report {
-            s.handle.report_own_turns();
             s.handle.push_events([
                 HarnessEvent::OwnTurnBegan {
                     thread_id: s.thread.clone(),
@@ -234,6 +243,9 @@ fn only_the_receiving_prompt_can_acknowledge_delivery_and_does_so_once() {
     for event in ["accepted", "bound", "done", "act"] {
         let mut s = Session::new("ask-first");
         let (request, path) = s.dispatch_private_prompt();
+        if event != "act" {
+            s.handle.report_own_turns();
+        }
         let thread = s.thread.clone();
         s.handle.push_event(HarnessEvent::PromptAccepted {
             thread_id: thread.clone(),

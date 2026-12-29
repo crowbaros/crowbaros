@@ -122,6 +122,43 @@ fn a_failed_start_drops_the_launch_choices_before_the_session_is_used_again() {
 }
 
 #[test]
+fn only_an_explicit_start_refusal_rules_out_prompt_delivery() {
+    let mut codex = test_codex("cat > /dev/null", None);
+    codex.protocol.turn = Some(1);
+    for (code, result, refused) in [
+        (-32600, Value::Null, true),
+        (-32601, Value::Null, true),
+        (-32602, Value::Null, true),
+        (-32603, Value::Null, false),
+        (-32602, json!({"turn":{"id":"sent"}}), false),
+    ] {
+        let error = json!({"code":code,"message":"Could not start."});
+        let failure = codex.reply(1, Pending::Turn(1), result, Some(error)).unwrap_err();
+        assert_eq!(failure.prompt_refused, refused, "{code}");
+    }
+    codex.protocol.turn_id = Some("started".into());
+    let error = json!({"code":-32602,"message":"Could not start."});
+    let failure = codex.reply(1, Pending::Turn(1), Value::Null, Some(error)).unwrap_err();
+    assert!(!failure.prompt_refused);
+    finish_departing(Box::new(codex).stop());
+}
+
+#[test]
+fn a_prompt_that_fails_its_last_check_never_reaches_codex() {
+    let mut codex = test_codex("cat > /dev/null", None);
+    for checked in [1, 2] {
+        codex.protocol.checked_prompt = Some(("session".into(), PromptCheck { turn: checked }));
+        codex.send_prompt("t-1", 1, "session", None, PromptAttachments::default(), "Pair device");
+        assert!(matches!(
+            codex.protocol.events.pop(),
+            Some(Event::PromptFinished { turn: 1, outcome: TurnOutcome::Failed(failure), .. }) if failure.prompt_refused
+        ));
+        assert!(codex.protocol.pending.is_empty());
+    }
+    finish_departing(Box::new(codex).stop());
+}
+
+#[test]
 fn losing_the_turn_withdraws_an_unanswered_request_once() {
     let mut p = Protocol {
         turn: Some(1),

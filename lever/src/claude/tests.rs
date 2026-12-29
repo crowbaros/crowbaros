@@ -2737,7 +2737,11 @@ fn a_message_claude_code_lets_go_ends_its_turn_once_and_the_run_goes_on_in_its_o
             send(&mut harness, 2)
         } else {
             let uuid = send(&mut harness, 2);
-            heard(&mut harness, init());
+            assert!(heard(&mut harness, init()).is_empty());
+            assert!(matches!(
+                heard(&mut harness, spoken()).as_slice(),
+                [HarnessEvent::TextChunk { .. }]
+            ));
             uuid
         };
         let events = heard(&mut harness, lifecycle(&uuid, state));

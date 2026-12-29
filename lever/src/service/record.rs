@@ -4682,9 +4682,6 @@ impl<'a> Recorder<'a> {
     /// earlier failed move marker once the handoff succeeds.
     pub(super) fn handoff_delivered(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
-        if let Some(turn) = self.turns.working_turn_number(thread_id) {
-            self.private_prompt_accepted(thread_id, turn, log);
-        }
         if let Some(active) = self.turns.working_turn_mut(thread_id)
             && active.handoff_pending
             && matches!(active.dispatch, TurnDispatch::PromptInFlight { .. })

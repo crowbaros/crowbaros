@@ -621,7 +621,11 @@ impl Protocol {
                 thread_id,
                 message: failure.message,
             },
-            Some(Work::Send { .. }) | None => {
+            Some(Work::Send { .. }) => {
+                self.finish(TurnOutcome::Failed(failure.refused_prompt()));
+                return;
+            }
+            None => {
                 self.finish(TurnOutcome::Failed(failure));
                 return;
             }
@@ -1331,7 +1335,7 @@ impl Harness for Codex {
             p.fail("The checked session changed before sending.");
         } else if p.limited.is_some() || matches {
             if let Err(message) = self.submit() {
-                self.protocol.fail(message);
+                self.protocol.fail(message.refused_prompt());
             }
         } else {
             self.config();

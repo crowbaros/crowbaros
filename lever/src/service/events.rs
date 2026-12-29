@@ -350,7 +350,7 @@ impl Service {
             } => {
                 let mut handoff_broadcasts = Vec::new();
                 if harness_subagent_id.is_none() && !self.turns.deleting(&thread_id) {
-                    handoff_broadcasts = self.record().handoff_delivered(&thread_id, log);
+                    handoff_broadcasts = self.prompt_activity(&thread_id, log);
                 }
                 let mut effects = self.record_request(
                     super::requests::RecordedRequest {
@@ -2082,12 +2082,25 @@ impl Service {
         }
     }
 
+    pub(super) fn activity_can_confirm_prompt(&self, thread: &str) -> bool {
+        self.recorded().private_prompt_pending(thread) && !self.harness_ends_its_own_turns(thread)
+    }
+
+    fn prompt_activity(&mut self, thread: &str, log: &mut Log) -> Vec<Broadcast> {
+        if self.activity_can_confirm_prompt(thread)
+            && let Some(turn) = self.turns.working_turn_number(thread)
+        {
+            self.record().private_prompt_accepted(thread, turn, log);
+        }
+        self.record().handoff_delivered(thread, log)
+    }
+
     fn on_text_chunk(&mut self, thread_id: &str, text: &str, log: &mut Log) -> Effects {
         let mut broadcasts = Vec::new();
         let Some(turn) = self.turn_for_session_update(thread_id, true, &mut broadcasts, log) else {
             return Effects::default();
         };
-        broadcasts.extend(self.record().handoff_delivered(thread_id, log));
+        broadcasts.extend(self.prompt_activity(thread_id, log));
         broadcasts.extend(self.record().answer_text(thread_id, turn, text, log));
         Effects {
             broadcasts,
@@ -2109,7 +2122,7 @@ impl Service {
         let Some(turn) = self.turn_for_session_update(thread_id, true, &mut broadcasts, log) else {
             return Effects::default();
         };
-        broadcasts.extend(self.record().handoff_delivered(thread_id, log));
+        broadcasts.extend(self.prompt_activity(thread_id, log));
         broadcasts.extend(
             self.record()
                 .thought_text(thread_id, turn, harness_thought_id, text, log),
@@ -2225,7 +2238,7 @@ impl Service {
             let Some(turn) = self.turn_for_session_update(thread_id, is_new, &mut broadcasts, log) else {
                 return Effects::default();
             };
-            broadcasts.extend(self.record().handoff_delivered(thread_id, log));
+            broadcasts.extend(self.prompt_activity(thread_id, log));
             broadcasts.extend(self.record().break_thought(thread_id, turn, log));
             turn
         };

@@ -1422,10 +1422,11 @@ thread is free. Lever records submission, then marks delivery in progress
 before sending paths. A retry returns `submitted` while delivery is
 pending. The harness can confirm a follow-up by accepting the prompt,
 answering, taking an action, calling a tool or finishing successfully.
-Work on a separate report does not count. Once the harness takes the
-prompt, the same key returns `provided` without paths. The Agent can
-ask for a correction with a fresh key in that turn. A later failure
-does not reverse the delivery.
+A harness that can run its own turns must confirm the prompt by its
+turn number. Unattributed output can belong to a background report.
+Once the harness takes the prompt, the same key returns `provided`
+without paths. The Agent can ask for a correction with a fresh key
+in that turn. A later failure does not reverse the delivery.
 
 A follow-up that cannot start or that the harness explicitly refuses
 is undelivered. If a steer or a sent prompt ends without confirmation,

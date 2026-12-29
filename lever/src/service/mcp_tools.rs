@@ -645,7 +645,7 @@ impl Service {
             return mcp_error(&reason);
         }
 
-        if self.recorded().private_prompt_pending(&owner_tid)
+        if self.activity_can_confirm_prompt(&owner_tid)
             && let Ok((_, turn, _)) = self.request_caller(&owner_tid, &call)
         {
             self.record().private_prompt_accepted(&owner_tid, turn, log);

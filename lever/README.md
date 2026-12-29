@@ -10481,9 +10481,10 @@ in a resumed thread. The person's messages omit it.
   explicitly refused is `undelivered`. If the harness may have taken
   the input, Lever reports `uncertain` and never sends the files again.
   Lever clears only the closure reasons included in a prompt the harness
-  accepts. A separate report leaves them pending. An interrupted turn
-  can still have an open card with a `secret` descriptor. After
-  reconnecting, offer the form only when Lever confirms it is still open.
+  accepts. Background output from Claude Code leaves them pending until
+  it confirms the prompt. An interrupted turn can still have an open
+  card with a `secret` descriptor. After reconnecting, offer the form
+  only when Lever confirms it is still open.
 
   ```json
   {"event":"request","thread":"t-01a2b3c4d5e6","turn":1,"request":"r-01a2b3c4d5e6","act":"act-01a2b3c4d5e6","kind":"command","title":"echo hi","detail":"echo hi","answers":[{"answer":"once","name":"Allow once"},{"answer":"always","name":"Always allow"},{"answer":"no","name":"Reject"}],"state":"waiting"}
