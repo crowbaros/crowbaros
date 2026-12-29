@@ -91,6 +91,14 @@ def reply(request):
     if CODE_MODE == bool(request.get("tools")):
         return message("Codex did not offer its tools in the wanted style.")
     outputs = [item for item in request["input"] if item.get("type") in OUTPUTS]
+    if CALLS == "github":
+        from github_wait import step
+        call, answer = step("codex", request, [said(item) for item in outputs], list(names(request.get("tools", []))))
+        if not call:
+            return message(answer)
+        return {"type": "function_call", "id": call["id"], "call_id": call["id"],
+                "namespace": "mcp__crowbar" if call["name"] == "set_wait" else None,
+                "name": call["name"], "arguments": json.dumps(call["arguments"])}
     beside = re.search(r"alongside thread (t-\w+)", json.dumps(request["input"]))
     delegate = "<delegated-task>" in json.dumps(request["input"])
     calls = [call for call in CALLS if (beside or not call.get("side")) and (delegate or not call.get("delegate"))]
