@@ -5,6 +5,46 @@ fn promote(receipt: &Value) -> Value {
     json!({"op":"promote","thread":receipt["tasks"][0]["child"],"task":receipt["tasks"][0]["task"]})
 }
 
+#[test]
+fn usage_limit_home_child_can_schedule_a_retry_while_the_promoted_session_is_open() {
+    let dir = TempDir::new();
+    let home = dir.0.join("lever-home");
+    let project = dir.0.join("Book");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::create_dir(&project).unwrap();
+    let (lever, mut peer, parent) = delegate_parent_in(&dir.0, Vec::new(), &home);
+    let opened = call(&mut peer, json!({"op":"open-project","path":project}));
+    assert_eq!(opened["reply"], "project-saved", "{opened}");
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, &parent);
+    let mut task = limited_task(&parent, "count", "Count the entries.");
+    task["assignments"][0]["access"] = json!("parent");
+    let receipt = call(&mut peer, task);
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
+    assert_eq!(task_ended(&mut watcher, &receipt)["state"], "done");
+    assert_eq!(call(&mut peer, promote(&receipt))["reply"], "ok");
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 3600;
+    let error = json!({"message":"Try later","codexErrorInfo":"usageLimitExceeded"});
+    let limits = json!({"primary":{"usedPercent":100,"resetsAt":at}});
+    std::fs::write(dir.0.join("turn-error"), error.to_string()).unwrap();
+    std::fs::write(dir.0.join("turn-limits"), limits.to_string()).unwrap();
+    let turn = follow_up(&mut peer, child, "refused by the Model");
+    turn_events(&mut peer, child, turn);
+    let record = resume(&mut peer, child);
+    assert_eq!(record["cwd"], json!(home));
+    assert_eq!(record["turns"][1]["failure"]["resets_at"], at, "{record}");
+    let retry = json!({"op":"send","thread":child,"retry":{"turn":turn,"at":at,"repeat":true}});
+    let scheduled = call(&mut peer, retry);
+    assert_eq!(scheduled["reply"], "ok", "{scheduled}");
+    let waits = call(&mut peer, json!({"op":"waits","thread":child}));
+    assert_eq!(waits["waits"][0]["retry_turn"], turn, "{waits}");
+}
+
 fn release(dir: &Path, index: u64) {
     std::fs::write(dir.join(format!("release-{index}")), "").unwrap();
 }

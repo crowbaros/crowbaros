@@ -388,6 +388,51 @@ fn side_refuses_stale_choices_extra_authority_and_non_surface_launches() {
     assert_eq!(resume(&mut drawer, &child)["turns"].as_array().unwrap().len(), 1);
 }
 
+fn side_at_home(dir: &Path) -> (RunningLever, UnixStream, String) {
+    let home = dir.join("lever-home");
+    let project = dir.join("Book");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::create_dir(&project).unwrap();
+    std::fs::write(dir.join("with-forks"), "").unwrap();
+    let (lever, mut person, parent) = delegate_parent_in(dir, Vec::new(), &home);
+    let rule = json!({"folder":project,"image_generation":{"mode":"off"}});
+    let saved = call(
+        &mut person,
+        json!({"op":"set-project-capabilities","expected":[],"projects":[rule]}),
+    );
+    assert_eq!(saved["reply"], "capability-status", "{saved}");
+    let mut drawer = handshake(&lever.surface);
+    let mut ask = request(&parent, 1, "Why?");
+    ask["source"]["cwd"] = json!(home);
+    let sent = call(&mut drawer, ask);
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let child = sent["thread"].as_str().unwrap().to_owned();
+    let events = turn_events(&mut drawer, &child, 1);
+    assert_eq!(text_of(&events), "answered", "{events:?}");
+    (lever, drawer, child)
+}
+
+#[test]
+fn a_home_side_accepts_a_follow_up_with_an_image_rule_in_another_folder() {
+    let dir = TempDir::new();
+    let (_lever, mut drawer, child) = side_at_home(&dir.0);
+    let sent = call(&mut drawer, json!({"op":"send","thread":child,"text":"Follow up"}));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    assert_eq!(text_of(&turn_events(&mut drawer, &child, 2)), "answered");
+}
+
+#[test]
+fn a_home_side_checks_image_rules_against_the_live_session() {
+    let dir = TempDir::new();
+    let (lever, _drawer, child) = side_at_home(&dir.0);
+    let mut person = handshake(&lever.person);
+    let query = json!({"op":"project-capability-status","scope":{"thread":child},"instance":"fixture"});
+    let route = call(&mut person, query);
+    assert_eq!(route["reply"], "project-capability-status", "{route}");
+    assert_eq!(route["folder"], json!(dir.0.join("lever-home")));
+    assert_eq!(route["inherited"], json!([]));
+}
+
 #[test]
 fn a_project_side_stays_in_the_chosen_folder_and_has_no_task_return() {
     let dir = TempDir::new();
