@@ -195,7 +195,7 @@ def exercise(*args):
         capture(7, 'focused')
         run('wtype', '-s', '200', '-k', 'End')
         capture(None, 'show-more', channels=300)
-        run('wtype', '-k', 'Return')
+        run('wtype', '-s', '200', '-k', 'Return')
         capture(8, 'older')
         run('wtype', '-s', '200', '-k', 'Home', '-s', '120', '-k', 'F2', '-s', '150',
             '-d', '45', 'Second edition', '-s', '300')

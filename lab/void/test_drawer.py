@@ -19,12 +19,14 @@ from scenarios import agent_threads, drawer
 
 
 class ProjectGallery(unittest.TestCase):
-    def test_project_gallery_opens_change_icon_from_the_project_menu(self):
+    def test_project_gallery_opens_change_icon_and_waits_for_show_more_before_paging(self):
         keys = []
         steps = {}
 
         def run(tool, *args):
             if tool == 'wtype':
+                if 'show-more' in steps and 'older' not in steps:
+                    self.assertEqual(args[:2], ('-s', '200'))
                 keys.extend(key for flag, key in pairwise(args) if flag == '-k')
 
         def capture(number, name, **options):
