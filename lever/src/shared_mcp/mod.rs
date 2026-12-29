@@ -112,7 +112,9 @@ fn start_exchange(hello: Value, mut exchange: impl FnMut(Value) -> Result<Value>
         return Err("This MCP server does not offer tools.");
     }
     exchange(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))?;
-    tools::list(exchange)
+    let mut tools = tools::list(exchange)?;
+    tools.instructions = hello["result"]["instructions"].as_str().map(str::to_owned);
+    Ok(tools)
 }
 
 fn discover(server: &SharedMcpServer, values: &Values, deadline: Instant) -> Result<Tools> {
@@ -134,37 +136,36 @@ pub fn run() -> Result<()> {
     if !server.setup.enabled {
         return Err("This server is turned off. Turn it on in Settings to use it.");
     }
-    let cache = ToolCache::from_env();
+    let mut values = secrets::read(&server, &SecretServiceKeyring);
+    let mut cache = ToolCache::from_env().session(&server, values.as_ref().unwrap_or(&Values::new()));
     let opening = if server.setup.start_with_session {
         None
     } else {
-        let Some(opening) = session::wait(
-            &server,
-            &cache,
-            &mut std::io::stdin().lock(),
-            &mut std::io::stdout().lock(),
-        )?
-        else {
-            return Ok(());
-        };
-        Some(opening)
-    };
-    let values = match secrets::read(&server, &SecretServiceKeyring) {
-        Ok(values) => values,
-        Err(reason) => {
-            if let Some(opening) = opening {
-                opening.fail(reason)?;
+        let mut waiting = session::Waiting::default();
+        loop {
+            let Some(opening) = waiting.wait(
+                &server,
+                &mut cache,
+                &mut std::io::stdin().lock(),
+                &mut std::io::stdout().lock(),
+            )?
+            else {
+                return Ok(());
+            };
+            if values.is_err() {
+                values = secrets::read(&server, &SecretServiceKeyring);
             }
-            return Err(reason);
+            if let Err(reason) = &values {
+                opening.fail(reason)?;
+            } else if Instant::now() >= opening.deadline {
+                opening.fail(TIMEOUT)?;
+            } else {
+                break Some(opening);
+            }
         }
     };
-    let cache = cache.session(&server, &values);
-    if let Some(opening) = &opening
-        && Instant::now() >= opening.deadline
-    {
-        opening.fail(TIMEOUT)?;
-        return Err(TIMEOUT);
-    }
+    let values = values?;
+    cache.connected(&values);
     match &server.setup.target {
         McpTarget::Command { program, args } => local::serve(program, args, values, opening, cache),
         McpTarget::Http { address } => http::Client::new(address, &values).serve(opening, cache),

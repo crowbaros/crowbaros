@@ -75,7 +75,13 @@ fn session_replies(cache: &ToolCache, server: &SharedMcpServer) -> Vec<Value> {
     }
     let mut output = Vec::new();
     assert!(
-        session::wait(server, cache, &mut Cursor::new(messages), &mut output)
+        session::Waiting::default()
+            .wait(
+                server,
+                &mut cache.session(server, &Values::new()),
+                &mut Cursor::new(messages),
+                &mut output
+            )
             .unwrap()
             .is_none()
     );
@@ -155,7 +161,7 @@ fn shared_mcp_only_discovery_needs_the_keyring_and_neither_lists_nor_probes_star
     assert!(list(&cache, &server)["error"].is_object());
     assert!(!starts.exists());
     cache.refresh(&server, keys.as_ref(), &AtomicBool::new(false));
-    let file = cache.0.as_ref().unwrap().join(name(&server).unwrap());
+    let file = cache.path.as_ref().unwrap().join(name(&server).unwrap());
     let bytes = fs::read_to_string(&file).unwrap();
     assert!(!bytes.contains("dummy-private-key") && !bytes.contains("omit-me"));
     assert_eq!(fs::metadata(&file).unwrap().mode() & 0o777, 0o600);
@@ -196,7 +202,7 @@ fn shared_mcp_cancelling_a_refresh_during_a_keyring_read_skips_startup_and_publi
     let cache = ToolCache::for_settings(Some(&dir.path().join("settings")));
     let keys = MemoryKeyring::unlocked();
     let server = save(keys.as_ref(), command(&source), None, "dummy-private-key");
-    let file = cache.0.as_ref().unwrap().join(name(&server).unwrap());
+    let file = cache.path.as_ref().unwrap().join(name(&server).unwrap());
     let cancelled = AtomicBool::new(false);
     let (release, gate) = std::sync::mpsc::channel();
     keys.delay_next_read(gate);
@@ -232,7 +238,7 @@ fn shared_mcp_rechecks_an_expired_list_and_a_replaced_program_independently_of_l
     fs::rename(&replacement, &source).unwrap();
     cache.refresh(&server, keys.as_ref(), &AtomicBool::new(false));
     assert_eq!(list(&cache, &server)["result"]["tools"][0]["name"], "new");
-    let file = cache.0.as_ref().unwrap().join(name(&server).unwrap());
+    let file = cache.path.as_ref().unwrap().join(name(&server).unwrap());
     let mut saved = cache.read(&server).unwrap();
     saved.checked = SystemTime::now().checked_sub(AGE).unwrap();
     fs::write(&file, serde_json::to_vec(&saved).unwrap()).unwrap();
@@ -262,7 +268,7 @@ fn shared_mcp_rejects_corrupt_oversized_replayed_and_nonprivate_cache_entries() 
     cache.reserve(&server).unwrap();
     let session = cache.session(&server, &Values::new());
     session.save(&Tools::default()).unwrap();
-    let folder = cache.0.as_ref().unwrap();
+    let folder = cache.path.as_ref().unwrap();
     let file = folder.join(name(&server).unwrap());
     let original = fs::read(&file).unwrap();
     assert_eq!(cache.load(&server).unwrap().len(), 0);
@@ -272,7 +278,7 @@ fn shared_mcp_rejects_corrupt_oversized_replayed_and_nonprivate_cache_entries() 
     fs::write(&file, b"{").unwrap();
     assert_eq!(cache.load(&server), Err(UNAVAILABLE));
     let mut doc: Value = serde_json::from_slice(&original).unwrap();
-    doc["tools"] = json!([{"name":"bad"}]);
+    doc["tools"]["definitions"] = json!([{"name":"bad"}]);
     fs::write(&file, doc.to_string()).unwrap();
     assert_eq!(cache.load(&server), Err(UNAVAILABLE));
     fs::File::create(&file).unwrap().set_len(LIMIT + 1).unwrap();

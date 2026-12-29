@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    CHECK_TIME, FAILED, PROTOCOL, Result, SharedMcpServer, TIMEOUT, ToolCache, Tools, cache::SessionCache, error,
-    read_message, send, tools,
+    CHECK_TIME, FAILED, PROTOCOL, Result, SharedMcpServer, TIMEOUT, Tools, cache::SessionCache, error, read_message,
+    send, tools,
 };
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -26,53 +26,67 @@ impl Opening {
     }
 }
 
-pub(super) fn wait(
-    server: &SharedMcpServer,
-    cache: &ToolCache,
-    input: &mut impl BufRead,
-    output: &mut impl Write,
-) -> Result<Option<Opening>> {
-    let mut hello = None;
-    let mut listed = None;
-    while let Some(request) = read_message(input)? {
-        let Some(id) = request.get("id") else { continue };
-        if request["jsonrpc"] != "2.0" || !(id.is_string() || id.is_number()) {
-            return Err(PROTOCOL);
-        }
-        let reply = match request["method"].as_str() {
-            Some("initialize") => {
-                let version = request["params"]["protocolVersion"].as_str().ok_or(PROTOCOL)?;
-                let reply = json!({"jsonrpc":"2.0","id":id,"result":{
-                    "protocolVersion":version, "capabilities":{"tools":{"listChanged":true}},
-                    "serverInfo":{"name":server.setup.name,"version":"1"}
-                }});
-                hello = Some(request);
-                reply
+#[derive(Default)]
+pub(super) struct Waiting {
+    hello: Option<Value>,
+    listed: Option<[u8; 32]>,
+}
+
+impl Waiting {
+    pub(super) fn wait(
+        &mut self,
+        server: &SharedMcpServer,
+        cache: &mut SessionCache,
+        input: &mut impl BufRead,
+        output: &mut impl Write,
+    ) -> Result<Option<Opening>> {
+        while let Some(request) = read_message(input)? {
+            let Some(id) = request.get("id") else { continue };
+            if request["jsonrpc"] != "2.0" || !(id.is_string() || id.is_number()) {
+                return Err(PROTOCOL);
             }
-            Some("ping") => super::server_answer(&request),
-            _ if hello.is_none() => error(id, -32002, "Initialize this MCP server first."),
-            Some("tools/list") => match cache.load(server) {
-                Ok(tools) => {
-                    let reply = tools.reply(&request);
-                    listed = Some(tools.fingerprint()?);
+            let reply = match request["method"].as_str() {
+                Some("initialize") => {
+                    let version = request["params"]["protocolVersion"].as_str().ok_or(PROTOCOL)?;
+                    let mut reply = json!({"jsonrpc":"2.0","id":id,"result":{
+                        "protocolVersion":version, "capabilities":{"tools":{"listChanged":true}},
+                        "serverInfo":{"name":server.setup.name,"version":"1"}
+                    }});
+                    if let Ok(tools) = cache.load() {
+                        if let Some(instructions) = tools.instructions.as_deref() {
+                            reply["result"]["instructions"] = json!(instructions);
+                        }
+                        cache.remember(tools);
+                    }
+                    self.hello = Some(request);
                     reply
                 }
-                Err(reason) => error(id, -32000, reason),
-            },
-            Some("tools/call") if request["params"]["name"].as_str().is_some_and(|name| !name.is_empty()) => {
-                return Ok(Some(Opening {
-                    hello: hello.ok_or(PROTOCOL)?,
-                    first: request,
-                    listed,
-                    deadline: Instant::now() + CHECK_TIME,
-                }));
-            }
-            Some("tools/call") => error(id, -32602, "Choose a tool from the server’s list."),
-            _ => error(id, -32601, "This server offers tools only."),
-        };
-        send(output, &reply)?;
+                Some("ping") => super::server_answer(&request),
+                _ if self.hello.is_none() => error(id, -32002, "Initialize this MCP server first."),
+                Some("tools/list") => match cache.load() {
+                    Ok(tools) => {
+                        let reply = tools.reply(&request);
+                        self.listed = Some(tools.fingerprint()?);
+                        cache.remember(tools);
+                        reply
+                    }
+                    Err(reason) => error(id, -32000, reason),
+                },
+                Some("tools/call") if request["params"]["name"].as_str().is_some_and(|name| !name.is_empty()) => {
+                    return Ok(Some(Opening {
+                        hello: self.hello.clone().ok_or(PROTOCOL)?,
+                        first: request,
+                        listed: self.listed,
+                        deadline: Instant::now() + CHECK_TIME,
+                    }));
+                }
+                Some("tools/call") => error(id, -32602, "Choose a tool from the server’s list."),
+                _ => error(id, -32601, "This server offers tools only."),
+            };
+            send(output, &reply)?;
+        }
+        Ok(None)
     }
-    Ok(None)
 }
 
 pub(super) enum Event<T, C> {
@@ -178,7 +192,10 @@ pub(super) struct LiveList {
 }
 
 impl LiveList {
-    pub(super) fn update(&mut self, tools: Tools, notify: bool, output: &mut impl Write) -> Result<()> {
+    pub(super) fn update(&mut self, mut tools: Tools, notify: bool, output: &mut impl Write) -> Result<()> {
+        if let Some(previous) = &self.current {
+            tools.instructions.clone_from(&previous.instructions);
+        }
         let _ = self.cache.save(&tools);
         self.current = Some(tools);
         if notify {
@@ -203,7 +220,7 @@ impl LiveList {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shared_mcp::Values;
+    use crate::shared_mcp::{ToolCache, Values};
     use std::time::Duration;
 
     fn opening() -> Opening {

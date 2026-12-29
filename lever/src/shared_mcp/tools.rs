@@ -14,36 +14,41 @@ pub(super) const CHANGED: &str = "notifications/tools/list_changed";
 pub(super) const MISSING: &str = "This server no longer offers that tool. List its tools again and choose another.";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub(super) struct Tools(Vec<Value>);
+#[serde(deny_unknown_fields)]
+pub(super) struct Tools {
+    definitions: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) instructions: Option<String>,
+}
 
 impl Tools {
     pub(super) fn fingerprint(&self) -> Result<[u8; 32]> {
         let mut hash = Sha256::new();
-        serde_json::to_writer(&mut hash, self).map_err(|_| PROTOCOL)?;
+        serde_json::to_writer(&mut hash, &self.definitions).map_err(|_| PROTOCOL)?;
         Ok(hash.finalize().into())
     }
 
     pub(super) fn len(&self) -> usize {
-        self.0.len()
+        self.definitions.len()
     }
 
     pub(super) fn contains(&self, name: &Value) -> bool {
-        self.0.iter().any(|tool| &tool["name"] == name)
+        self.definitions.iter().any(|tool| &tool["name"] == name)
     }
 
     pub(super) fn reply(&self, request: &Value) -> Value {
         if !request["params"]["cursor"].is_null() {
             return error(&request["id"], -32602, "List the tools again without a cursor.");
         }
-        json!({"jsonrpc":"2.0","id":request["id"],"result":{"tools":self.0}})
+        json!({"jsonrpc":"2.0","id":request["id"],"result":{"tools":self.definitions}})
     }
 
     pub(super) fn validate(self) -> Result<Self> {
         let mut pages = Pages::default();
-        for tool in self.0 {
+        for tool in self.definitions {
             pages.add(tool)?;
         }
+        pages.tools.instructions = self.instructions;
         Ok(pages.tools)
     }
 }
@@ -58,6 +63,13 @@ pub(super) struct Pages {
 
 impl Pages {
     fn add(&mut self, mut tool: Value) -> Result<()> {
+        tool.as_object_mut().ok_or(INCOMPLETE)?.retain(|key, value| {
+            !value.is_null()
+                && matches!(
+                    key.as_str(),
+                    "name" | "title" | "description" | "inputSchema" | "outputSchema" | "annotations"
+                )
+        });
         let name = tool["name"].as_str().ok_or(INCOMPLETE)?;
         if name.is_empty()
             || name.len() > 256
@@ -72,17 +84,11 @@ impl Pages {
         {
             return Err(INCOMPLETE);
         }
-        tool.as_object_mut().ok_or(INCOMPLETE)?.retain(|key, _| {
-            matches!(
-                key.as_str(),
-                "name" | "title" | "description" | "inputSchema" | "outputSchema" | "annotations"
-            )
-        });
         self.bytes += serde_json::to_vec(&tool).map_err(|_| PROTOCOL)?.len() + 1;
         if self.bytes + 1 > MAX_BYTES || self.tools.len() >= MAX_TOOLS {
             return Err(TOO_LARGE);
         }
-        self.tools.0.push(tool);
+        self.tools.definitions.push(tool);
         Ok(())
     }
 
@@ -167,7 +173,9 @@ mod tests {
     #[test]
     fn shared_mcp_empty_optional_fields_do_not_hide_valid_tools() {
         let mut pages = Pages::default();
-        pages.add(json!({"name":"read","inputSchema":{},"annotations":null,"description":null,"outputSchema":null})).unwrap();
+        pages
+            .add(json!({"name":"read","inputSchema":{},"annotations":null,"description":null,"outputSchema":null}))
+            .unwrap();
         let reply = pages.tools.reply(&json!({"id":2}));
         assert_eq!(reply["result"]["tools"], json!([{"name":"read","inputSchema":{}}]));
     }

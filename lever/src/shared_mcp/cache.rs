@@ -10,7 +10,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use rustix::fs::{Mode, OFlags, RenameFlags, mkdirat, openat, renameat_with};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::Read;
@@ -19,6 +19,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 const ENV_CACHE: &str = "CROWBAR_MCP_TOOLS";
@@ -30,7 +31,15 @@ pub(super) const UNAVAILABLE: &str =
     "Lever has no saved tools for this server. Check the server in Settings and try again.";
 
 #[derive(Clone, Default)]
-pub(crate) struct ToolCache(Option<PathBuf>);
+pub(crate) struct ToolCache {
+    path: Option<PathBuf>,
+    failures: Arc<Mutex<HashMap<String, Failure>>>,
+}
+
+struct Failure {
+    program: String,
+    when: Instant,
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -80,15 +89,16 @@ impl Saved {
 
 impl ToolCache {
     pub(crate) fn for_settings(settings: Option<&Path>) -> Self {
-        Self(
-            settings
+        Self {
+            path: settings
                 .and_then(|p| std::path::absolute(p).ok())
                 .map(|p| p.with_added_extension("mcp-tools")),
-        )
+            ..Self::default()
+        }
     }
 
     pub(crate) fn register(&self, spec: &mut crate::mcp::McpServerSpec) {
-        if let Some(path) = &self.0 {
+        if let Some(path) = &self.path {
             spec.env
                 .push((ENV_CACHE.into(), STANDARD.encode(path.as_os_str().as_bytes())));
         }
@@ -98,14 +108,16 @@ impl ToolCache {
         let path = std::env::var(ENV_CACHE)
             .ok()
             .and_then(|text| STANDARD.decode(text).ok());
-        Self(
-            path.as_deref()
+        Self {
+            path: path
+                .as_deref()
                 .and_then(|p| runtime_dir::normalize_abs_dir(Path::new(OsStr::from_bytes(p)))),
-        )
+            ..Self::default()
+        }
     }
 
     fn dir(&self, create: bool) -> Option<OwnedFd> {
-        let path = self.0.as_ref()?;
+        let path = self.path.as_ref()?;
         let uid = sys::current_uid();
         let parent = runtime_dir::open_verified_root_dir(path.parent()?, Some(uid))?;
         let component = path.file_name()?.to_str()?;
@@ -150,6 +162,7 @@ impl ToolCache {
             cache: self.clone(),
             server: server.clone(),
             program: stamp(server, values),
+            snapshot: None,
         }
     }
 
@@ -173,7 +186,7 @@ impl ToolCache {
         cancelled: &AtomicBool,
     ) -> Result<usize> {
         let deadline = Instant::now() + CHECK_TIME;
-        let publish = self.0.is_some() && server.setup.enabled;
+        let publish = self.path.is_some() && server.setup.enabled && !server.setup.start_with_session;
         if publish {
             self.reserve(server)?;
         }
@@ -182,15 +195,35 @@ impl ToolCache {
         if cancelled.load(Ordering::Acquire) || Instant::now() >= deadline {
             return Err(super::TIMEOUT);
         }
-        let tools = discover(server, &values, deadline)?;
+        let result = discover(server, &values, deadline);
         if publish && !cancelled.load(Ordering::Acquire) {
-            session.save(&tools)?;
+            let file = name(server)?;
+            if let Ok(mut failures) = self.failures.lock() {
+                if result.is_err() {
+                    failures.insert(
+                        file,
+                        Failure {
+                            program: session.program.clone(),
+                            when: Instant::now(),
+                        },
+                    );
+                } else {
+                    failures.remove(&file);
+                }
+            }
+            if let Ok(tools) = &result {
+                session.save(tools)?;
+            }
         }
-        Ok(tools.len())
+        result.map(|tools| tools.len())
     }
 
     pub(crate) fn refresh(&self, server: &SharedMcpServer, keys: &dyn Keyring, cancelled: &AtomicBool) {
-        if !server.setup.enabled || self.0.is_none() || cancelled.load(Ordering::Acquire) {
+        if !server.setup.enabled
+            || server.setup.start_with_session
+            || self.path.is_none()
+            || cancelled.load(Ordering::Acquire)
+        {
             return;
         }
         let values = if server.setup.variables.iter().any(|name| name == "PATH") {
@@ -201,18 +234,31 @@ impl ToolCache {
         } else {
             Values::new()
         };
-        if !self.read(server).is_some_and(|saved| saved.fresh(server, &values)) && !cancelled.load(Ordering::Acquire) {
-            let _ = self.discover_if_current(server, keys, cancelled);
+        if self.read(server).is_some_and(|saved| saved.fresh(server, &values)) || cancelled.load(Ordering::Acquire) {
+            return;
         }
+        let program = stamp(server, &values);
+        if let Ok(file) = name(server)
+            && let Ok(failures) = self.failures.lock()
+            && failures
+                .get(&file)
+                .is_some_and(|f| f.program == program && f.when.elapsed() < AGE)
+        {
+            return;
+        }
+        let _ = self.discover_if_current(server, keys, cancelled);
     }
 
     pub(crate) fn retain(&self, servers: &[SharedMcpServer]) {
         let Some(dir) = self.dir(false) else { return };
         let files: HashSet<_> = servers
             .iter()
-            .filter(|s| s.setup.enabled)
+            .filter(|s| s.setup.enabled && !s.setup.start_with_session)
             .filter_map(|s| name(s).ok())
             .collect();
+        if let Ok(mut failures) = self.failures.lock() {
+            failures.retain(|name, _| files.contains(name));
+        }
         runtime_dir::sweep_regular_files_at(dir.as_fd(), sys::current_uid(), |file| {
             file.strip_suffix(b".json")
                 .is_some_and(|s| s.len() == 64 && s.iter().all(u8::is_ascii_hexdigit))
@@ -225,9 +271,24 @@ pub(super) struct SessionCache {
     cache: ToolCache,
     server: SharedMcpServer,
     program: String,
+    snapshot: Option<Tools>,
 }
 
 impl SessionCache {
+    pub(super) fn load(&self) -> Result<Tools> {
+        self.cache
+            .load(&self.server)
+            .or_else(|reason| self.snapshot.clone().ok_or(reason))
+    }
+
+    pub(super) fn remember(&mut self, tools: Tools) {
+        self.snapshot = Some(tools);
+    }
+
+    pub(super) fn connected(&mut self, values: &Values) {
+        self.program = stamp(&self.server, values);
+    }
+
     pub(super) fn save(&self, tools: &Tools) -> Result<()> {
         let saved = Saved {
             setup: name(&self.server)?,

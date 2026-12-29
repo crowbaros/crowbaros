@@ -304,7 +304,14 @@ fn shared_mcp_http_negotiates_a_session_and_lists_tools_over_events() {
     let mut messages = Vec::new();
     send(&mut messages, &initialize()).unwrap();
     let mut output = Vec::new();
-    session::wait(&server, &cache, &mut &messages[..], &mut output).unwrap();
+    session::Waiting::default()
+        .wait(
+            &server,
+            &mut cache.session(&server, &Values::new()),
+            &mut &messages[..],
+            &mut output,
+        )
+        .unwrap();
     let response: Value = serde_json::from_slice(&output).unwrap();
     assert_eq!(response["result"]["instructions"], "Read [redacted]");
 }

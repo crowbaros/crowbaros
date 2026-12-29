@@ -202,7 +202,7 @@ impl InstanceCoordinator {
             &settings.settings().providers,
         );
         Self {
-            mcp_refresh: mcp::Refresh::new(&settings.settings().mcp_servers),
+            mcp_refresh: mcp::Refresh::new(&settings.settings().mcp_servers, settings.path()),
             settings,
             #[cfg(any(test, feature = "test-support"))]
             store_home_for_test,

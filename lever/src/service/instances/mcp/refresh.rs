@@ -22,13 +22,18 @@ impl Drop for Active {
 pub(in crate::service::instances) struct Refresh {
     next: Option<Instant>,
     running: Option<Active>,
+    cache: ToolCache,
 }
 
 impl Refresh {
-    pub(in crate::service::instances) fn new(servers: &[SharedMcpServer]) -> Self {
+    pub(in crate::service::instances) fn new(servers: &[SharedMcpServer], path: Option<&std::path::Path>) -> Self {
         Self {
-            next: servers.iter().any(|server| server.setup.enabled).then(Instant::now),
+            next: servers
+                .iter()
+                .any(|server| server.setup.enabled && !server.setup.start_with_session)
+                .then(Instant::now),
             running: None,
+            cache: ToolCache::for_settings(path),
         }
     }
 
@@ -54,7 +59,7 @@ impl Refresh {
 
 impl InstanceCoordinator {
     pub(in crate::service) fn mcp_cache(&self) -> ToolCache {
-        ToolCache::for_settings(self.settings.path())
+        self.mcp_refresh.cache.clone()
     }
 
     pub(in crate::service::instances) fn refresh_mcp_tools(&mut self) {
@@ -78,7 +83,10 @@ impl InstanceCoordinator {
             return;
         }
         let servers = self.settings().mcp_servers.clone();
-        if servers.iter().any(|server| server.setup.enabled) {
+        if servers
+            .iter()
+            .any(|server| server.setup.enabled && !server.setup.start_with_session)
+        {
             self.mcp_refresh.next = Some(Instant::now() + INTERVAL);
         }
         if self.settings.error().is_some() || !self.settings.backing_file_unchanged() {

@@ -311,17 +311,23 @@ fn real_secret_service_keeps_values_out_of_a_codex_thread() {
         call(&mut person, json!({"op":"check-mcp-server","server":server}))["tools"],
         1
     );
-    let first = call(&mut person, json!({"op":"send","cwd":dir.0,"instance":"real","model":CODE_MODE,
-        "mode":"unrestricted","text":"Which speed?"}));
+    let first = call(
+        &mut person,
+        json!({"op":"send","cwd":dir.0,"instance":"real","model":CODE_MODE,
+        "mode":"unrestricted","text":"Which speed?"}),
+    );
     let thread = first["thread"].as_str().unwrap();
-    assert_eq!(turn_events(&mut person,thread,1).last().unwrap()["event"], "done");
+    assert_eq!(turn_events(&mut person, thread, 1).last().unwrap()["event"], "done");
     assert!(!dir.0.join("called").exists());
     assert_eq!(starts(&dir.0.join("keyring")), 2);
     let remove = json!({"op":"change-mcp-servers","action":"remove","expected":server});
     assert_eq!(call(&mut person, remove)["reply"], "ok");
-    let sent = call(&mut person, json!({"op":"send","thread":thread,"text":"Make the calls"}));
-    assert_eq!(sent["reply"],"sent");
-    let events = turn_events(&mut person,thread,2);
+    let sent = call(
+        &mut person,
+        json!({"op":"send","thread":thread,"text":"Make the calls"}),
+    );
+    assert_eq!(sent["reply"], "sent");
+    let events = turn_events(&mut person, thread, 2);
     assert!(!serde_json::to_string(&events).unwrap().contains(private));
     assert!(text_of(&events).contains("The illustrated fixture [redacted]"));
     assert!(!fs::read_to_string(&file).unwrap().contains(private));

@@ -147,7 +147,7 @@ impl InstanceCoordinator {
             .collect();
         let saved = match &operation {
             McpOperation::Change(edit) => match edit.as_ref() {
-                McpChange::Save { setup, .. } if setup.enabled => Some(setup.name.clone()),
+                McpChange::Save { setup, .. } if setup.enabled && !setup.start_with_session => Some(setup.name.clone()),
                 _ => None,
             },
             _ => None,
