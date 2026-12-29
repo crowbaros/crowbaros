@@ -197,7 +197,8 @@ impl Definition {
 
     fn candidate(self, name: &str) -> Result<Candidate> {
         if validation::private(name)
-            || super::super::credentials(&self.values).any(|value| super::super::exposes(name, value))
+            || (name.contains([' ', '.'])
+                && super::super::credentials(&self.values).any(|value| super::super::exposes(name, value)))
             || name.len() > 64
             || name
                 .chars()

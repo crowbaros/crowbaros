@@ -304,8 +304,8 @@ fn shared_mcp_review_two_import_shows_public_packages_and_hides_unknown_argument
         ("python3", vec!["/opt/books.py"], vec!["/opt/other.py"]),
     ] {
         let mut catalog = Catalog::default();
-        for args in [left, right] {
-            let mut args = args;
+        for args in [&left, &right] {
+            let mut args = args.clone();
             args.extend(["--folder", "/private/example", "--other=hidden-value"]);
             let doc = json!({"servers":{"Basic Memory":{"command":program,"args":args}}});
             catalog.source("Source".into()).servers(&doc, "servers", |entry| {
@@ -319,6 +319,18 @@ fn shared_mcp_review_two_import_shows_public_packages_and_hides_unknown_argument
             rows.iter().all(|row| row.selectable && row.name == "Basic-Memory"),
             "{program}"
         );
+        for (row, args) in rows.iter().zip([left, right]) {
+            let expected = match program {
+                "npx" => args[1],
+                "docker" => args[2],
+                "node" | "python3" => args[0].rsplit('/').next().unwrap(),
+                _ => args[0],
+            };
+            assert!(
+                row.detail.contains(expected) && row.detail.contains("--folder"),
+                "{program}"
+            );
+        }
         assert_ne!(rows[0].detail, rows[1].detail, "{program}");
         let text = serde_json::to_string(&preview).unwrap();
         for part in ["/opt/", "/private/example", "hidden-value"] {
@@ -338,6 +350,9 @@ fn shared_mcp_review_two_rejects_password_flags_before_preview_or_storage() {
         "--license-key",
         "--app-key",
         "--jwt",
+        "--password-hash",
+        "--session-key-data",
+        "--http-header-value",
     ] {
         let inspect = || {
             let mut catalog = Catalog::default();
@@ -359,4 +374,15 @@ fn shared_mcp_review_two_rejects_password_flags_before_preview_or_storage() {
         };
         assert!(inspect().apply(&lease, choice, vec![], keys.as_ref()).is_err());
     }
+}
+
+#[test]
+fn shared_mcp_import_keeps_basic_credentials_out_of_renamed_servers() {
+    use base64::Engine;
+    let mut catalog = Catalog::default();
+    let name = format!("Basic {}", super::super::STANDARD.encode("dummy:sample"));
+    add(&mut catalog, "Source", &name, "example-private", true);
+    let (preview, _) = catalog.preview().unwrap();
+    assert!(!preview.entries[0].selectable);
+    assert!(!serde_json::to_string(&preview).unwrap().contains(&name));
 }

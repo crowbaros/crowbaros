@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: MIT
 
+mod launcher;
+mod setting;
+
 use super::{Result, Values};
+use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
 use crowbar_protocol::lever::{
     MAX_MCP_ARGUMENTS, MAX_MCP_SERVERS, MAX_MCP_VARIABLES, McpSetup, McpTarget, SharedMcpServer, check_base_url,
     is_valid_instance_id,
 };
+pub(super) use launcher::summary;
+use setting::Setting;
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -13,84 +19,78 @@ const MAX_SETUP_BYTES: usize = 16 * 1024;
 
 pub(super) fn private(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    let field = text
-        .trim_start_matches('-')
-        .split(['=', ':', ' '])
-        .next()
-        .unwrap_or_default();
-    private_field(field)
-        || (lower.starts_with('-') && field.eq_ignore_ascii_case("key"))
-        || lower.contains("://")
+    lower.contains("://")
         || credential_marker(&lower)
+        || text.split_once(' ').is_some_and(|(scheme, value)| {
+            scheme.eq_ignore_ascii_case("basic")
+                && STANDARD_NO_PAD
+                    .decode(value.trim().trim_end_matches('='))
+                    .is_ok_and(|decoded| zeroize::Zeroizing::new(decoded).contains(&b':'))
+        })
 }
 
 fn private_field(field: &str) -> bool {
-    let mut normalized = String::with_capacity(field.len());
-    let mut previous = false;
-    for ch in field.chars() {
-        if ch == '_' || (ch.is_ascii_uppercase() && previous) {
-            normalized.push('-');
-        }
-        if ch != '_' {
-            normalized.push(ch.to_ascii_lowercase());
-        }
-        previous = ch.is_ascii_lowercase() || ch.is_ascii_digit();
-    }
-    let words: Vec<_> = normalized.split('-').collect();
-    field.eq_ignore_ascii_case("pat")
-        || words.iter().any(|word| {
-            matches!(
-                *word,
-                "authorization"
-                    | "auth"
-                    | "header"
-                    | "headers"
-                    | "cookie"
-                    | "password"
-                    | "passwd"
-                    | "secret"
-                    | "token"
-                    | "apikey"
-                    | "credential"
-                    | "credentials"
-                    | "pat"
-                    | "bearer"
-                    | "accesskey"
-                    | "privatekey"
-            )
-        })
-        || words
-            .windows(2)
-            .any(|pair| matches!(pair, ["api" | "access" | "private" | "client", "key"]))
-        || [
-            "accesstoken",
-            "githubtoken",
-            "clientsecret",
-            "authtoken",
-            "refreshtoken",
-            "bearertoken",
-        ]
+    let normalized = field.to_ascii_lowercase().replace(['-', '_'], "");
+    let label = ["file", "value", "path", "env", "variable"]
         .iter()
-        .any(|suffix| normalized.ends_with(suffix))
+        .find_map(|postfix| normalized.strip_suffix(postfix))
+        .unwrap_or(&normalized);
+    [
+        "authorization",
+        "auth",
+        "header",
+        "headers",
+        "cookie",
+        "password",
+        "passwd",
+        "pass",
+        "passphrase",
+        "pwd",
+        "secret",
+        "secrets",
+        "token",
+        "tokens",
+        "credential",
+        "credentials",
+        "pat",
+        "bearer",
+        "key",
+        "jwt",
+    ]
+    .iter()
+    .any(|ending| label.ends_with(ending))
 }
 
 pub(super) fn sensitive_variable(key: &str, value: &str) -> bool {
-    private_field(key)
-        || key.split(['-', '_']).any(|part| part.eq_ignore_ascii_case("key"))
-        || credential_marker(&value.to_ascii_lowercase())
+    Setting::classify(key, value).is_none()
+}
+
+fn private_argument(arg: &str) -> bool {
+    if arg == "--no-auth" {
+        return false;
+    }
+    let flag = arg.starts_with('-');
+    let mut words = arg.split(['=', ':', ' ']).peekable();
+    while let Some(word) = words.next() {
+        if (word.starts_with('-') || words.peek().is_some())
+            && !matches!(word, "--token-limit" | "--header-row")
+            && (private_field(word) || word.split(['-', '_']).any(private_field))
+        {
+            return true;
+        }
+    }
+    private(arg)
+        || arg.starts_with("-H")
+        || arg.split_once('=').is_some_and(|(_, value)| value.starts_with("-H"))
+        || arg.to_ascii_lowercase().contains("basic ")
+        || (flag && (arg.starts_with("-u") || arg.starts_with("--user=")) && arg.contains(':'))
 }
 
 fn private_arguments(args: &[String]) -> bool {
-    args.iter().any(|arg| {
-        private(arg)
-            || arg.starts_with("-H")
-            || ((arg.starts_with("-u") || arg.starts_with("--user=")) && arg.contains(':'))
-            || arg
-                .split_once('=')
-                .is_some_and(|(_, value)| value.starts_with("-H") || private(value))
-    }) || args
-        .windows(2)
-        .any(|pair| matches!(pair[0].as_str(), "-u" | "--user") && pair[1].contains(':'))
+    args.iter().any(|arg| private_argument(arg))
+        || args
+            .windows(2)
+            .any(|pair| matches!(pair[0].as_str(), "-u" | "--user") && pair[1].contains(':'))
 }
 
 fn private_path(path: &str) -> bool {
@@ -113,7 +113,6 @@ fn credential_marker(lower: &str) -> bool {
         })
         || lower.contains("-----begin ")
         || lower.contains("bearer ")
-        || lower.contains("basic ")
         || lower
             .split(|c: char| !c.is_ascii_alphanumeric())
             .any(|part| part.len() >= 32 && part.bytes().any(|b| b.is_ascii_digit()))
@@ -211,42 +210,27 @@ pub(super) fn validate_setup(setup: &McpSetup) -> Result<()> {
     Ok(())
 }
 
-fn public_argument(key: &str, value: &str, program: &str, args: &[String], index: usize) -> bool {
-    let arg = &args[index];
-    match (key, value) {
-        ("MCP_TRANSPORT", "stdio") => arg == "stdio" && index > 0 && args[index - 1] == "--transport",
-        ("DEBUG", "0" | "1") => {
-            Path::new(program).file_name().is_some_and(|name| name == "npx")
-                && args[..index].iter().all(|arg| matches!(arg.as_str(), "-y" | "--yes"))
-                && arg.rsplit_once('@').is_some_and(|(package, version)| {
-                    version == value
-                        && package.starts_with(|c: char| c.is_ascii_lowercase())
-                        && package
-                            .bytes()
-                            .all(|b| b.is_ascii_lowercase() || matches!(b, b'-' | b'_'))
-                })
-        }
-        _ => false,
-    }
-}
-
 pub(super) fn validate_values(setup: &McpSetup, values: &Values) -> Result<()> {
     if !setup.variables.iter().eq(values.keys()) {
         return Err("Enter a value for each variable or header.");
     }
     for (key, value) in values {
+        let setting = if matches!(setup.target, McpTarget::Command { .. }) {
+            Setting::classify(key, value.as_str())
+        } else {
+            None
+        };
         for secret in super::credential_parts(key, value.as_str()) {
             let exposed = |field: &String| super::exposes(field, secret);
-            if exposed(&setup.name)
+            if (exposed(&setup.name) && !(setting == Some(Setting::Name) && setup.name == secret))
                 || setup.variables.iter().any(exposed)
                 || match &setup.target {
                     McpTarget::Http { address } => exposed(address),
                     McpTarget::Command { program, args } => {
                         exposed(program)
-                            || args
-                                .iter()
-                                .enumerate()
-                                .any(|(i, arg)| exposed(arg) && !public_argument(key, value.as_str(), program, args, i))
+                            || args.iter().enumerate().any(|(i, arg)| {
+                                exposed(arg) && !setting.is_some_and(|kind| kind.permits(secret, program, args, i))
+                            })
                     }
                 }
             {

@@ -16,7 +16,7 @@ use crowbar_protocol::lever::{
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::fmt::Write;
 use std::time::{Duration, Instant};
 
 pub(crate) const EXPIRED: &str = "This preview changed or expired. Cancel and choose Import again.";
@@ -27,30 +27,6 @@ const MAX_INPUT_BYTES: usize = 8 * 1024 * 1024;
 struct Candidate {
     setup: McpSetup,
     values: Values,
-}
-
-fn package(program: &str, args: &[String]) -> Option<String> {
-    if program != "npx" {
-        return None;
-    }
-    let argument = args.iter().find(|word| !matches!(word.as_str(), "-y" | "--yes"))?;
-    let scoped = argument.strip_prefix('@').unwrap_or(argument);
-    let (name, version) = scoped.split_once('@').unwrap_or((scoped, ""));
-    if argument.len() > 96
-        || argument.starts_with('-')
-        || validation::private(argument)
-        || !name.split('/').all(|part| {
-            !part.is_empty()
-                && part
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.'))
-        })
-        || name.matches('/').count() != usize::from(argument.starts_with('@'))
-        || !(version == "latest" || version.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
-    {
-        return None;
-    }
-    Some(argument.clone())
 }
 
 fn endpoint(address: &str) -> String {
@@ -108,13 +84,9 @@ impl Candidate {
     fn detail(&self) -> String {
         let target = match &self.setup.target {
             McpTarget::Command { program, args } => {
-                let name = Path::new(program)
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("Program");
+                let label = validation::summary(program, args);
                 let count = args.len();
                 let noun = if count == 1 { "argument" } else { "arguments" };
-                let label = package(name, args).map_or_else(|| name.to_owned(), |package| format!("{name} {package}"));
                 format!("{label} · {count} {noun}")
             }
             McpTarget::Http { address } => endpoint(address),
@@ -215,7 +187,15 @@ impl Catalog {
                     }
                     return;
                 }
-                (candidate.detail(), Some(candidate))
+                let mut detail = candidate.detail();
+                if self
+                    .entries
+                    .iter()
+                    .any(|entry| entry.public.name == public_name && entry.public.detail == detail)
+                {
+                    let _ = write!(detail, " · Entry {}", self.inspected);
+                }
+                (detail, Some(candidate))
             }
             Err(reason) => (reason.to_owned(), None),
         };
