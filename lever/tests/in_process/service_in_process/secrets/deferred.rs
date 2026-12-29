@@ -205,6 +205,29 @@ fn a_late_answer_starts_one_turn_in_the_requesting_thread_and_keeps_only_a_publi
 }
 
 #[test]
+fn a_rejected_private_follow_up_does_not_leave_a_provided_receipt() {
+    let mut s = Session::new("ask-first");
+    let event = s.deferred();
+    s.finish();
+    s.fill(&event);
+    s.handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: s.thread.clone(),
+        turn: 2,
+        outcome: TurnOutcome::Failed("The harness refused the prompt.".into()),
+    });
+    let effects = s.service.on_harness_readable(&mut s.log);
+    s.service.on_wake(&mut s.log);
+    assert!(
+        effects
+            .broadcasts
+            .iter()
+            .any(|broadcast| broadcast.message["event"] == "request")
+    );
+    assert_eq!(s.resume()["turns"][0]["requests"][0]["answer"], "undelivered");
+    s.check_request_storage();
+}
+
+#[test]
 fn a_card_still_open_in_a_later_turn_absorbs_retries_by_id_or_by_form() {
     let mut s = Session::new("ask-first");
     let event = s.deferred();

@@ -1098,6 +1098,10 @@ pub enum HarnessEvent {
         steer: u64,
         taken: Result<(), String>,
     },
+    SteerUnconfirmed {
+        steer: u64,
+        taken: bool,
+    },
     SteerUncertain {
         steer: u64,
     },

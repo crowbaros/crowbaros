@@ -213,6 +213,46 @@ fn a_harness_echoing_the_late_file_across_chunks_leaves_neither_path_nor_value()
 }
 
 #[test]
+fn a_permission_request_may_show_a_masked_late_file_path() {
+    let mut s = Session::new("ask-first");
+    let event = s.deferred();
+    s.fill(&event);
+    let (_, context) = s.steers().pop().unwrap();
+    let path = s.private_file(&context, &event);
+    let handle = 901;
+    s.handle.push_event(HarnessEvent::PermissionRequested {
+        thread_id: s.thread.clone(),
+        harness_subagent_id: None,
+        subagent_title: None,
+        handle,
+        harness_call_id: "call-private-file".into(),
+        kind: Some("other".into()),
+        title: "Read private input".into(),
+        detail: Some(format!("pair-tool < {}", path.display())),
+        path: None,
+        answers: vec![("once".into(), "Allow once".into()), ("no".into(), "Decline".into())],
+        questions: Vec::new(),
+    });
+    let effects = s.service.on_harness_readable(&mut s.log);
+    let request = effects
+        .broadcasts
+        .iter()
+        .find(|broadcast| broadcast.message["event"] == "request")
+        .map(|broadcast| broadcast.message.clone())
+        .expect("permission card");
+    assert!(!request.to_string().contains(path.to_str().unwrap()));
+    assert!(request.to_string().contains("[redacted]"));
+    let answered = s.send(json!({
+        "op":"answer",
+        "thread":s.thread,
+        "request":request["request"],
+        "answer":"once"
+    }));
+    assert_eq!(answered["reply"], "ok");
+    s.check_request_storage();
+}
+
+#[test]
 fn the_same_form_in_a_later_turn_receives_status_while_the_answer_waits_for_delivery() {
     let mut s = Session::new("ask-first");
     let event = s.deferred();
@@ -261,9 +301,6 @@ fn an_interrupted_live_call_is_reported_once() {
 fn a_live_bridge_that_disconnects_before_the_deadline_leaves_a_reason() {
     let mut s = Session::new("ask-first");
     let event = s.ask();
-    s.call["arguments"]["clientRequestId"] = json!("joined");
-    let joined = s.service.handle_request(4, false, true, &s.call, &mut s.log);
-    assert_pending(&joined.reply.unwrap(), &event);
     s.service.on_peer_gone(2);
     s.wake();
     let retry = s.service.handle_request(5, false, true, &s.call, &mut s.log);
@@ -681,11 +718,23 @@ fn only_the_requesting_live_call_can_replay_private_paths() {
     let mut s = Session::new("ask-first");
     let event = s.ask();
     let original = s.call.clone();
-    s.use_helper();
-    let again = s.service.handle_request(4, false, true, &s.call, &mut s.log);
-    assert_pending(&again.reply.unwrap(), &event);
     let result = s.answer(&event, json!({"secret":SAMPLE}), "provided");
     assert!(result.to_string().contains("/secrets/"));
+    s.use_helper();
+    let helper_call = s.call.clone();
+    let again = s.service.handle_request(4, false, true, &helper_call, &mut s.log);
+    let helper_event = again
+        .broadcasts
+        .iter()
+        .find(|broadcast| broadcast.message["event"] == "request")
+        .map(|broadcast| broadcast.message.clone())
+        .expect("helper gets a new card after the original was answered");
+    assert_ne!(helper_event["request"], event["request"]);
+    let declined = json!({"op":"answer-secret","thread":s.thread,"request":helper_event["request"],"values":null});
+    let _ = s
+        .service
+        .handle_thread_request(3, true, &s.thread, &declined, &mut s.log);
+    s.call = original.clone();
     let mut echo = s.call.clone();
     echo["arguments"]["clientRequestId"] = json!("echo");
     echo["arguments"]["label"] = json!(s.only_file());
@@ -699,7 +748,6 @@ fn only_the_requesting_live_call_can_replay_private_paths() {
             .unwrap(),
         result
     );
-    assert_status(&mut s, &event, "provided");
     s.check_request_storage();
 }
 

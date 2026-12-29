@@ -4829,11 +4829,21 @@ impl<'a> Recorder<'a> {
             && [Some(request.title), request.detail, request.path]
                 .into_iter()
                 .flatten()
-                .any(|text| self.turns.secrets().redact(request.thread_id, text) != text)
+                .any(|text| self.turns.secrets().redact_values(request.thread_id, text) != text)
         {
             return Err((ErrorCode::Refused, "The action cannot be shown for confirmation."));
         }
-        self.hold_request(request, target, |_| {}, log)
+        let secrets = self.turns.secrets();
+        let title = secrets.redact(request.thread_id, request.title);
+        let detail = request.detail.map(|text| secrets.redact(request.thread_id, text));
+        let path = request.path.map(|text| secrets.redact(request.thread_id, text));
+        let safe = NewRequest {
+            title: title.as_ref(),
+            detail: detail.as_deref(),
+            path: path.as_deref(),
+            ..*request
+        };
+        self.hold_request(&safe, target, |_| {}, log)
             .map(|(_, event)| event)
             .ok_or((ErrorCode::StorageError, "Could not record the request."))
     }

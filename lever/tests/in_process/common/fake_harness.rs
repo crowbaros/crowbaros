@@ -575,9 +575,9 @@ impl FakeHarness {
                     || self.owner.as_deref() == Some(thread_id.as_str())
                     || self.owner.is_none()
             }
-            HarnessEvent::SteerAnswered { steer, .. } | HarnessEvent::SteerUncertain { steer } => {
-                self.active_steers.contains(steer)
-            }
+            HarnessEvent::SteerAnswered { steer, .. }
+            | HarnessEvent::SteerUnconfirmed { steer, .. }
+            | HarnessEvent::SteerUncertain { steer } => self.active_steers.contains(steer),
             HarnessEvent::PermissionWithdrawn { handle } => self.active_permissions.contains(handle),
             HarnessEvent::SessionReady { thread_id, .. }
             | HarnessEvent::AccessChanged { thread_id, .. }
@@ -752,7 +752,10 @@ impl Harness for FakeHarness {
             g.events = kept;
         }
         for event in &taken {
-            if let HarnessEvent::SteerAnswered { steer, .. } | HarnessEvent::SteerUncertain { steer } = event {
+            if let HarnessEvent::SteerAnswered { steer, .. }
+            | HarnessEvent::SteerUnconfirmed { steer, .. }
+            | HarnessEvent::SteerUncertain { steer } = event
+            {
                 self.active_steers.remove(steer);
             }
         }

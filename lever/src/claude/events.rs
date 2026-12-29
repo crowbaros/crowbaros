@@ -769,22 +769,27 @@ impl ClaudeHarness {
                     let stopped =
                         self.stop_requested || matches!(self.deferred_turn_finish, Some((_, _, TurnOutcome::Stopped)));
                     let confirmed_cancelled = ok && body.get("cancelled").and_then(Value::as_bool) == Some(true);
-                    let taken = if confirmed_cancelled {
+                    if confirmed_cancelled {
                         let msg = if stopped {
                             "Stopped before the message was taken."
                         } else {
                             "The turn ended before the message was taken."
                         };
-                        Err(msg.to_string())
+                        events.push(HarnessEvent::SteerAnswered {
+                            steer: steer.steer_id,
+                            taken: Err(msg.to_string()),
+                        });
                     } else if stopped {
-                        Err("Stopped before the message was taken.".to_string())
+                        events.push(HarnessEvent::SteerAnswered {
+                            steer: steer.steer_id,
+                            taken: Err("Stopped before the message was taken.".to_string()),
+                        });
                     } else {
-                        Err("Claude Code did not confirm whether the message was taken.".to_string())
-                    };
-                    events.push(HarnessEvent::SteerAnswered {
-                        steer: steer.steer_id,
-                        taken,
-                    });
+                        events.push(HarnessEvent::SteerUnconfirmed {
+                            steer: steer.steer_id,
+                            taken: true,
+                        });
+                    }
                 }
                 self.flush_deferred_turn_finish(events);
             }

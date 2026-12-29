@@ -3972,9 +3972,6 @@ impl Service {
             if let Some(request) = background {
                 harness.begin_background_request(request);
             }
-            if let Some(request) = private_input {
-                self.secret_files().finish_input(&request, "provided");
-            }
             if private_outcomes.is_some() {
                 self.record().clear_private_outcomes(thread_id, log);
             }

@@ -200,6 +200,22 @@ impl Service {
                 }
                 self.steer_answered(steer, taken, std::time::Instant::now(), log)
             }
+            HarnessEvent::SteerUnconfirmed { steer, taken } => {
+                if self.secret_files().input_steer_answered(steer, InputReply::Uncertain) {
+                    return Effects::default();
+                }
+                if let Some(notice) = self.turns.take_notice(steer) {
+                    return self.notice_answered(&notice, taken, log);
+                }
+                self.steer_answered(
+                    steer,
+                    taken
+                        .then_some(())
+                        .ok_or_else(|| "The harness did not take the message.".to_string()),
+                    std::time::Instant::now(),
+                    log,
+                )
+            }
             HarnessEvent::SteerUncertain { steer } => {
                 if self.secret_files().input_steer_answered(steer, InputReply::Uncertain) {
                     return Effects::default();
@@ -2315,6 +2331,16 @@ impl Service {
         }
         if !matches!(outcome, TurnOutcome::Done) || self.recorded().stop_stands(thread_id) {
             self.cancel_compaction(&key);
+        }
+        if let Some(request) = self
+            .turns
+            .working_turn(thread_id)
+            .and_then(|active| active.private_input.clone())
+        {
+            let reason = matches!(&outcome, TurnOutcome::Done)
+                .then_some("provided")
+                .unwrap_or("undelivered");
+            self.secret_files().finish_input(&request, reason);
         }
         let taken = self.turns.take_working_turn(thread_id);
         let unsaved = taken.as_ref().is_some_and(|active| active.unsaved);

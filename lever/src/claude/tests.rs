@@ -1594,10 +1594,7 @@ fn cancel_async_message_distinguishes_confirmed_cancel_stop_and_unconfirmed() {
     );
     assert!(matches!(
         ev2.first(),
-        Some(HarnessEvent::SteerAnswered {
-            steer: 7,
-            taken: Ok(())
-        })
+        Some(HarnessEvent::SteerUnconfirmed { steer: 7, taken: true })
     ));
 
     let mut h3 = make_harness(TurnOutcome::Done);
@@ -1611,10 +1608,7 @@ fn cancel_async_message_distinguishes_confirmed_cancel_stop_and_unconfirmed() {
     );
     assert!(matches!(
         ev3.first(),
-        Some(HarnessEvent::SteerAnswered {
-            steer: 7,
-            taken: Ok(())
-        })
+        Some(HarnessEvent::SteerUnconfirmed { steer: 7, taken: true })
     ));
 
     let mut h4 = make_harness(TurnOutcome::Stopped);

@@ -2180,7 +2180,7 @@ impl Store {
             .query_row(
                 "UPDATE requests SET state=?3,answer=?4 WHERE id=?1 AND kind=?2 AND state='answered'
                  AND ((answer='submitted' AND ?4 NOT IN ('provided','submitted','uncertain'))
-                   OR (answer='delivering' AND ?4 IN ('provided','submitted','uncertain')))
+                   OR (answer='delivering' AND ?4 IN ('provided','submitted','uncertain','undelivered')))
                  RETURNING thread_id",
                 params![request, crate::mcp::TOOL_REQUEST_SECRET, state.as_str(), answer],
                 |row| row.get(0),

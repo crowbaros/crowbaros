@@ -1456,6 +1456,7 @@ fn private_delivery_records_only_one_final_outcome_even_if_recovery_runs_again()
         (&["delivering"], Some("uncertain")),
         (&["delivering", "submitted"], Some("restarted")),
         (&["delivering", "submitted", "delivering", "provided"], None),
+        (&["delivering", "undelivered"], Some("undelivered")),
         (&["undelivered"], Some("undelivered")),
         (&["delivering", "uncertain"], Some("uncertain")),
     ] {
@@ -1481,7 +1482,6 @@ fn private_delivery_records_only_one_final_outcome_even_if_recovery_runs_again()
                     "model_changed",
                     "session_changed",
                     "goal_changed",
-                    "undelivered",
                 ] {
                     assert!(store.private_delivery(&id, unsent).unwrap().is_none());
                 }

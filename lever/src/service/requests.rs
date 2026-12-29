@@ -24,7 +24,7 @@ pub(super) struct RecordedRequest<'a> {
 }
 
 pub(super) fn public_scope(secrets: &super::secrets::Secrets, thread: &str, value: &Value) -> bool {
-    public_fields(value, &|text| secrets.redact(thread, text) == text)
+    public_fields(value, &|text| secrets.redact_values(thread, text) == text)
 }
 
 pub(super) fn task_scope(secrets: &super::secrets::Secrets, thread: &str, value: &Value) -> bool {

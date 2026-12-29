@@ -224,9 +224,6 @@ fn private_fields_reach_only_the_requesting_bridge_and_only_the_first_answer_win
     assert_eq!(s.resume()["turns"][0]["requests"][0]["secret"], event["secret"]);
     let pending = s.send(json!({"op":"remote-status"}));
     assert_eq!(pending["prompts"][&s.thread][0]["secret"], event["secret"]);
-    let again = s.service.handle_request(4, false, true, &s.call, &mut s.log);
-    deferred::assert_pending(&again.reply.unwrap(), &event);
-    assert!(again.broadcasts.is_empty());
     let ordinary = s.send(json!({"op":"answer","thread":s.thread,"request":request,"answer":"yes"}));
     assert_eq!(ordinary["code"], "invalid-answer");
     let decline = json!({"op":"answer-secret","thread":s.thread,"request":request,"values":null});

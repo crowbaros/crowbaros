@@ -231,6 +231,7 @@ pub(super) enum DeliveryError {
 
 struct Delivery {
     origin: Origin,
+    request: Option<String>,
     expires: Duration,
     files: Vec<PrivateFile>,
     patterns: Vec<Secret>,
@@ -296,15 +297,9 @@ impl Secrets {
             .active
             .iter()
             .filter(|entry| matches(entry) && entry.follow_up.is_none() && !entry.files.is_empty())
-            .map(|entry| entry.origin.clone())
+            .filter_map(|entry| entry.request.clone())
             .collect();
-        for origin in &erased {
-            for key in self.bindings.iter_mut().filter(|key| key.caller == *origin) {
-                if matches!(key.reply, CallReply::Provided) {
-                    key.reply = CallReply::Refused("The private files were erased. Ask again with a new request ID.");
-                }
-            }
-        }
+        self.mark_erased_bindings(&erased);
         for entry in &mut self.active {
             if matches(entry) {
                 entry.files.clear();
@@ -353,8 +348,23 @@ impl Secrets {
     }
 
     pub(super) fn expire(&mut self, now: Duration) {
+        let erased: Vec<_> = self
+            .active
+            .iter()
+            .filter(|entry| entry.expires <= now && !entry.files.is_empty())
+            .filter_map(|entry| entry.request.clone())
+            .collect();
         self.close_inputs(|entry| entry.expires <= now, "timed_out");
+        self.mark_erased_bindings(&erased);
         self.active.retain(|entry| entry.expires > now);
+    }
+
+    fn mark_erased_bindings(&mut self, requests: &[String]) {
+        for key in self.bindings.iter_mut().filter(|key| requests.contains(&key.request)) {
+            if matches!(key.reply, CallReply::Provided) {
+                key.reply = CallReply::Refused("The private files were erased. Ask again with a new request ID.");
+            }
+        }
     }
 
     pub(super) fn next_expiry(&self) -> Option<Duration> {
@@ -508,6 +518,7 @@ impl Secrets {
         let retry = (follow_up.is_none() && prompt.key.is_some()).then(|| (prompt.clone(), result.clone()));
         self.active.push(Delivery {
             origin: origin.clone(),
+            request: follow_up.as_ref().map(|input| input.request.clone()),
             expires: boottime().saturating_add(TTL),
             files,
             patterns,
@@ -703,6 +714,13 @@ impl Secrets {
             return Cow::Borrowed(text);
         }
         Cow::Owned(redact(text, self.output_patterns(thread), false, &[]).0)
+    }
+
+    pub(super) fn redact_values<'t>(&self, thread: &str, text: &'t str) -> Cow<'t, str> {
+        if self.patterns(thread).next().is_none() {
+            return Cow::Borrowed(text);
+        }
+        Cow::Owned(redact(text, self.patterns(thread), false, &[]).0)
     }
 
     pub(super) fn names_private_file(&self, thread: &str, text: &str) -> bool {
