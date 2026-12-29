@@ -11,6 +11,7 @@ fn a_completed_command_cannot_restore_a_late_path_or_value_to_the_main_or_helper
     let output = format!("Output {path} {SAMPLE}");
     let (first, second) = output.split_at(output.find("/secrets/").unwrap() + 4);
     let thread = s.thread.clone();
+    s.handle.register_subagent("child", None);
     s.handle.push_events([
         HarnessEvent::SteerAnswered { steer, taken: Ok(()) },
         HarnessEvent::Act {
@@ -51,6 +52,14 @@ fn a_completed_command_cannot_restore_a_late_path_or_value_to_the_main_or_helper
             state: Some("done".into()),
             detail: Some(output),
         },
+        HarnessEvent::SubagentUpdated {
+            thread_id: s.thread.clone(),
+            harness_subagent_id: "child".into(),
+            title: Some(format!("Read {path}")),
+            state: Some("failed".into()),
+            error: Some(format!("Failure {SAMPLE}")),
+            launch: None,
+        },
     ]);
     let events = s.service.on_harness_readable(&mut s.log).broadcasts;
     for message in events.iter().map(|b| &b.message) {
@@ -71,6 +80,8 @@ fn a_completed_command_cannot_restore_a_late_path_or_value_to_the_main_or_helper
         assert_eq!(act["title"], "Read [redacted]");
         assert_eq!(act["detail"], "Output [redacted] [redacted]");
     }
+    assert_eq!(turn["subagents"][0]["title"], "Read [redacted]");
+    assert_eq!(turn["subagents"][0]["error"], "Failure [redacted]");
     assert!(!history.to_string().contains(path));
     assert_private(&history);
     s.check_request_storage();
