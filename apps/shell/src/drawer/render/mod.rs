@@ -353,6 +353,9 @@ impl Render for AgentSurface {
         self.scroll.stops.retain_visible(window);
         if (self.stop_focus().focused(window).is_some()
             || self
+                .retry_question_focus()
+                .is_some_and(|handle| handle.is_focused(window))
+            || self
                 .scroll
                 .task_decision
                 .as_ref()

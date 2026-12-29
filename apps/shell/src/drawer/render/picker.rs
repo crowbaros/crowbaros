@@ -1187,7 +1187,7 @@ impl AgentSurface {
                         let Run::PickInstanceModel { instance, model } = run else {
                             return button;
                         };
-                        let Some(destination) = state.retry_destination(&instance, Some(&model)) else {
+                        let Some(destination) = state.retry_choice(instance, model) else {
                             return button;
                         };
                         AgentIntent::Action(ThreadAction::RetryChoice(
@@ -1484,13 +1484,11 @@ impl AgentSurface {
             for (inst, offer) in groups {
                 let of = inst.map(|inst| inst.config.id.as_str());
                 let source = inst.map(harness_name);
-                let hits: Vec<_> = offer
-                    .iter()
-                    .filter(|m| {
-                        retry.is_none() || inst.is_some_and(|h| state.retry_models(h).any(|model| model.id == m.id))
-                    })
-                    .filter(|m| model_matches(m, source.as_deref(), &query))
-                    .collect();
+                let matches = |m: &&agent::types::ModelInfo| model_matches(m, source.as_deref(), &query);
+                let hits: Vec<_> = match (retry, inst) {
+                    (Some(_), Some(instance)) => state.retry_models(instance).filter(matches).collect(),
+                    _ => offer.iter().filter(matches).collect(),
+                };
                 if hits.is_empty() {
                     continue;
                 }

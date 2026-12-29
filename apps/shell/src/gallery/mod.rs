@@ -227,6 +227,7 @@ pub(crate) const SCENES: &[&str] = &[
     "failed-ask",
     "failed-queued",
     "failed-sign-in",
+    "failed-limit",
     "signed-out",
     "offline",
     "project",
@@ -928,6 +929,12 @@ mod tests {
                 "follow-up-runs-on" => assert!(state.current_turn().is_none() && state.can_stop(), "{name}"),
                 "follow-up-list" => assert!(state.sending() && state.list_view() && !state.is_busy(), "{name}"),
                 "failed-ask" => assert!(controller.confirming_retry(), "{name}"),
+                "failed-limit" => {
+                    assert!(state.retry_at(1, crate::agent::types::unix_now()).is_some(), "{name}");
+                    let options = state.retry_harnesses();
+                    assert_eq!(options.len(), 1, "{name}");
+                    assert_eq!(options[0].config.id, "opencode", "{name}");
+                }
                 "failed-queued" => {
                     assert!(state.queue_waits_for_person() && state.result_waits_behind(1), "{name}");
                 }

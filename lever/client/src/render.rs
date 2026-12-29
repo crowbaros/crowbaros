@@ -409,17 +409,22 @@ struct SubagentAnswer {
     body: String,
 }
 
-pub(crate) fn future_reset(failure: Option<&TurnFailure>) -> Option<i64> {
-    let now = std::time::SystemTime::now()
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .ok()?;
-    failure?.reset_after(now.as_secs() as i64)
+        .map_or(i64::MAX, |now| now.as_secs() as i64)
+}
+
+pub(crate) fn future_reset(failure: Option<&TurnFailure>) -> Option<i64> {
+    failure?.reset_after(unix_now())
 }
 
 pub(crate) fn no_answer(failure: Option<&TurnFailure>, message: Option<&str>) -> String {
     let message = message.map(str::trim).filter(|text| !text.is_empty());
     let reason = failure
-        .and_then(|failure| failure.reason_with_reset(failure.resets_at.map(crate::sys::local_stamp)))
+        .and_then(|failure| {
+            failure.reason_with_reset(failure.resets_at.map(crate::sys::local_stamp).as_deref(), unix_now())
+        })
         .filter(|_| !message.is_some_and(is_instance_sign_in_hint));
     match (reason, message) {
         (Some(reason), Some(message)) => format!("{} ({})", plain(&reason), plain(message)),

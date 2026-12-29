@@ -141,9 +141,10 @@ impl Unfolded {
         }
     }
 
-    pub(super) fn asking_retry(&self, state: &AgentState) -> Option<u64> {
+    pub(super) fn asking_retry(&self, state: &AgentState) -> Option<(u64, &RetryChoice)> {
         let retry = self.retry.as_ref()?;
-        (retry.stage == RetryStage::Ask && state.retry_offer(retry.turn)?.ask.is_some()).then_some(retry.turn)
+        (retry.stage == RetryStage::Ask && state.retry_offer(retry.turn)?.ask.is_some())
+            .then_some((retry.turn, &retry.choice))
     }
 
     pub(super) fn confirming_move(&self, state: &AgentState) -> Option<&crowbar_protocol::lever::RetryMove> {

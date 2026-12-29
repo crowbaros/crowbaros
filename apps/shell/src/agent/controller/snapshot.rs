@@ -27,7 +27,7 @@ pub(crate) struct AgentRenderSnapshot {
     pub(crate) task_evidence: Option<std::sync::Arc<crowbar_protocol::lever::DelegateEvidence>>,
     pub(crate) task_details: bool,
     pub(crate) repeat_assignment: Option<crowbar_protocol::lever::RecoverTasks>,
-    pub(crate) asking_retry: Option<u64>,
+    pub(crate) asking_retry: Option<(u64, RetryChoice)>,
     pub(crate) retry_move: Option<crowbar_protocol::lever::RetryMove>,
     pub(crate) picking_retry: Option<u64>,
     pub(crate) recovering_group: Option<String>,
@@ -319,7 +319,10 @@ impl AgentController {
             task_evidence: self.in_hand.child.evidence.clone(),
             task_details: self.in_hand.child.details,
             repeat_assignment: self.in_hand.child.repeat.clone(),
-            asking_retry: self.unfolded.asking_retry(&self.state),
+            asking_retry: self
+                .unfolded
+                .asking_retry(&self.state)
+                .map(|(turn, choice)| (turn, choice.clone())),
             retry_move: self.unfolded.confirming_move(&self.state).cloned(),
             picking_retry: self.picking_retry(),
             recovering_group: self

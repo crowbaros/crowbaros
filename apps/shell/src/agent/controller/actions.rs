@@ -2525,18 +2525,16 @@ impl AgentController {
         } else {
             None
         };
+        let scheduled = retry.at.is_some();
         let command = AgentCommand::Retry {
             expected_mode: conversation.as_ref().and_then(|_| self.state.shown_mode()),
             conversation,
             workspace,
-            request: retry.at.is_none().then(|| self.state.begin_sending(&message, None)),
+            request: (!scheduled).then(|| self.state.begin_sending(&message, None)),
             thread,
             retry,
         };
-        if matches!(
-            self.unfolded.retry.as_ref().map(|pending| &pending.choice),
-            Some(RetryChoice::At(_))
-        ) {
+        if scheduled {
             effects.push(AgentEffect::SendLeverCommand(command));
         } else {
             effects.push(self.dispatch(command, Vec::new(), false));

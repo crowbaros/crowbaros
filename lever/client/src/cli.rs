@@ -1,4 +1,5 @@
 use crate::commands::{AddHarnessArgs, GenerateImageArgs, SetHarnessArgs};
+use crate::talk::retry::{RetryChoice, retry_choice};
 use crowbar_protocol::lever::{
     Assignment, CheckWorkFolder, CopyStart, DelegateAccess, DelegateRequest, HarnessKind, LaunchCopy, LaunchThread,
     LaunchWorkspace, MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, NewThreadStart, PreviewRecoveryPoint, RecoveryAction,
@@ -162,30 +163,6 @@ Use the mode ID shown by `crowbar-agent modes` for the selected harness.
 A command of the harness's is sent as a request that begins
 with / and its name. Ctrl-C stops the turn the Agent is working on. Ctrl-D
 leaves.";
-
-#[derive(Debug, PartialEq)]
-pub(crate) enum RetryChoice {
-    Now,
-    AtReset,
-    Harness { instance: String, model: Option<String> },
-}
-
-pub(crate) fn retry_choice(args: &[&str]) -> Option<RetryChoice> {
-    let valid = |id: &str| !id.trim().is_empty() && !id.starts_with('-');
-    match args {
-        [] => Some(RetryChoice::Now),
-        ["--at-reset"] => Some(RetryChoice::AtReset),
-        ["--harness", instance, rest @ ..] if valid(instance) => Some(RetryChoice::Harness {
-            instance: (*instance).to_owned(),
-            model: match rest {
-                [] => None,
-                ["--model", model] if valid(model) => Some((*model).to_owned()),
-                _ => return None,
-            },
-        }),
-        _ => None,
-    }
-}
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Command {

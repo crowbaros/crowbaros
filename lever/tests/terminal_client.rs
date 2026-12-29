@@ -1311,6 +1311,7 @@ fn usage_limit_in_the_terminal_schedules_only_the_time_the_harness_reported() {
         } else {
             client.wait_for_err("There is no upcoming reset time");
             assert!(!client.err.lock().unwrap().contains("Continue once at"));
+            assert_eq!(client.err.lock().unwrap().contains("reset was due at"), at.is_some());
         }
         drop(client.child.stdin.take());
         assert_eq!(client.ended(), 0);
@@ -1352,7 +1353,7 @@ fn usage_limit_in_the_terminal_asks_about_work_before_a_move_and_only_sends_afte
         assert!(!client.err.lock().unwrap().contains("shortened history"));
         writeln!(input, "{}", if repeat { "yes" } else { "no" }).unwrap();
         if repeat {
-            client.wait_for_err("gets a shortened history and uses its own plan.");
+            client.wait_for_err("Claude Code (target) gets a shortened history and uses its own plan.");
             client.wait_for_err("and retry with reader? Type yes to confirm: ");
             writeln!(input, "{}", if confirm { "yes" } else { "no" }).unwrap();
         }

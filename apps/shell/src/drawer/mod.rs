@@ -646,6 +646,10 @@ impl AgentSurface {
         self.scroll.decision.as_ref()
     }
 
+    fn retry_question_focus(&self) -> Option<&FocusHandle> {
+        self.scroll.retry_question.as_ref()
+    }
+
     fn task_decision_anchor(&self, turn: u64) -> (Option<&FocusHandle>, Canvas<()>) {
         (
             self.scroll.task_decision.as_ref(),
@@ -1956,6 +1960,13 @@ impl AgentSurface {
                             if self.model.read(cx).agent.state().list_view()
                                 && (self.navigation().focused(window).is_some()
                                     || self.editing_thread_list(window, cx)) => {}
+                        FocusTarget::Surface if self.model.read(cx).agent.confirming_retry() => {
+                            let handle = self
+                                .scroll
+                                .retry_question
+                                .get_or_insert_with(|| cx.focus_handle().tab_stop(true));
+                            window.focus(handle, cx);
+                        }
                         FocusTarget::Surface => window.focus(&self.focus, cx),
                         FocusTarget::List => {
                             window.focus(&self.focus, cx);
@@ -2467,7 +2478,9 @@ impl AgentSurface {
         self.picker_open = false;
         self.picker_closed = from_outside.then(std::time::Instant::now);
         self.dispatch_intent(AgentIntent::PickerClosed, window, cx);
-        window.focus(&self.input.focus_handle(cx), cx);
+        if !self.model.read(cx).agent.confirming_retry() {
+            window.focus(&self.input.focus_handle(cx), cx);
+        }
         cx.notify();
     }
 

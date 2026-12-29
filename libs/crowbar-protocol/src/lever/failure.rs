@@ -53,14 +53,13 @@ impl TurnFailure {
             .filter(|at| self.cause == FailureCause::UsageLimit && *at > now)
     }
 
-    pub fn reason_with_reset(&self, local: Option<String>) -> Option<String> {
-        let mut reason = self.reason()?;
-        if self.cause == FailureCause::UsageLimit
-            && let Some(time) = local
-        {
-            reason.push_str(&format!(" It resets at {time}."));
-        }
-        Some(reason)
+    pub fn reason_with_reset(&self, local: Option<&str>, now: i64) -> Option<String> {
+        let reason = self.reason()?;
+        Some(match (&self.cause, self.resets_at, local) {
+            (FailureCause::UsageLimit, Some(at), Some(time)) if at > now => format!("{reason} It resets at {time}."),
+            (FailureCause::UsageLimit, Some(_), Some(time)) => format!("{reason} Its reset was due at {time}."),
+            _ => reason,
+        })
     }
 
     /// Whether the next message would meet the same trouble. Lever then keeps
