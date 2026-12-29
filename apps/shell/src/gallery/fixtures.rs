@@ -594,6 +594,7 @@ pub(super) fn trouble_thread() -> ResumedThread {
     first.retry = Some(RetryOffer {
         ask: Some("This turn ran “sv status backup”. Retry may repeat that work.".into()),
         leaves_out_shares: false,
+        reset_hold: None,
     });
     first.acts = vec![act(
         "a1",
@@ -1443,6 +1444,7 @@ pub(super) fn holds_messages(turn: &mut Turn) {
     turn.retry = Some(RetryOffer {
         ask: None,
         leaves_out_shares: true,
+        reset_hold: None,
     });
     turn.queued = vec![Queued {
         id: "q1".into(),

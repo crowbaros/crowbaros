@@ -39,9 +39,9 @@ use crowbar_protocol::lever::{
 };
 use crowbar_protocol::lever::{
     ChangeGoal, ChooseForkCopy, CopyFolder, CopyUser, CreateProjectCopy, DelegateOutcome, DelegateReceipt,
-    EarlierLaunch, ForkOrigin, ForkThread, GoalActor, GoalChanged, GoalPage, GoalWork, IntegrationGoal, LaunchThread,
-    LaunchWorkspace, ProjectCopies, ProjectCopy, ProjectGoals, ProjectStart, ProjectSummary, ReviewCopies,
-    SetProjectStart,
+    EarlierLaunch, ForkOrigin, ForkThread, GoalActor, GoalChanged, GoalHold, GoalPage, GoalWork, IntegrationGoal,
+    LaunchThread, LaunchWorkspace, ProjectCopies, ProjectCopy, ProjectGoals, ProjectStart, ProjectSummary,
+    ReviewCopies, SetProjectStart,
 };
 use crowbar_protocol::lever::{
     CompactionState, Event as WireEvent, HistoryLink, HistoryPage, HistoryPassage, ParentActivity, PendingRequest,
@@ -583,6 +583,14 @@ impl<'a> Recorded<'a> {
                  If exit status is unknown, read the current result again before deciding. \
                  Honor any request for review before publication. Leave the specific blocker and remaining work if you cannot safely continue.\n{current}"
         )))
+    }
+
+    pub(super) fn goal_reset_hold(&self, thread: &str, turn: u64) -> Option<GoalHold> {
+        match self.store.goal_request_declined(thread, turn) {
+            Ok(false) => None,
+            Ok(true) => Some(GoalHold::Declined),
+            Err(_) => Some(GoalHold::Other),
+        }
     }
 
     pub(super) fn goal_turn(&self, thread: &str, turn: u64) -> Result<crate::store::GoalTurn, String> {

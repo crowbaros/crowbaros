@@ -190,6 +190,8 @@ pub(super) fn limit_choices(lever: &mut Connection, activity: &ThreadActivity, r
                 "{status} Cancel it with `crowbar-agent end-wait {}`.",
                 plain(&wait.wait)
             );
+        } else if let Some(hold) = turn.retry.as_ref().and_then(|offer| offer.reset_hold) {
+            eprintln!("{}", hold.reason());
         } else if let Some(at) = crate::render::future_reset(Some(failure)) {
             let when = crate::sys::local_stamp(at);
             let command = activity.retry_command(thread, " --at-reset");
@@ -251,6 +253,10 @@ pub(super) fn retry_in(
                     eprintln!("There is no upcoming reset time for this message. You can retry now.");
                     return Ok(Ended::Refused);
                 };
+                if let Some(hold) = offer.reset_hold {
+                    eprintln!("{}", hold.reason());
+                    return Ok(Ended::Refused);
+                }
                 next.at = Some(at);
             }
             RetryChoice::Harness { instance, model } => {

@@ -118,7 +118,17 @@ impl Recorded<'_> {
         {
             return None;
         }
-        retry_offer(thread, turn, self.comparing_turn(&thread.id, turn.turn))
+        let mut offer = retry_offer(thread, turn, self.comparing_turn(&thread.id, turn.turn))?;
+        if goal == crate::store::GoalTurn::Open
+            && turn
+                .failure
+                .as_ref()
+                .and_then(|failure| failure.reset_after(super::wire::unix_now()))
+                .is_some()
+        {
+            offer.reset_hold = self.goal_reset_hold(&thread.id, turn.turn);
+        }
+        Some(offer)
     }
 
     fn newest_turn(&self, thread: &str, turn: u64) -> bool {
@@ -155,6 +165,11 @@ impl Recorded<'_> {
         {
             return refused(reason);
         }
+        if retry.at.is_some()
+            && let Some(hold) = offer.reset_hold
+        {
+            return refused(hold.reason());
+        }
         let checking = self.comparing_turn(thread, retry.turn).then(|| STILL_CHECKING.into());
         match offer.ask.or(checking) {
             Some(ask) if !retry.repeat => Err(error_outcome(ErrorCode::MayRepeat, &ask)),
@@ -175,6 +190,7 @@ fn retry_offer(thread: &ThreadRecord, turn: &TurnRecord, comparing: bool) -> Opt
     (ended && retryable && sent && !assigned && !inherited).then(|| RetryOffer {
         ask: ask_first(turn, comparing),
         leaves_out_shares: !turn.shares.is_empty(),
+        reset_hold: None,
     })
 }
 

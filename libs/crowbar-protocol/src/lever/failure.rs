@@ -93,6 +93,9 @@ pub struct RetryOffer {
     /// The message had Shares, which are never sent again.
     #[serde(default, skip_serializing_if = "super::serde_helpers::is_false")]
     pub leaves_out_shares: bool,
+    /// A goal decision that prevents an automatic retry at the reset time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_hold: Option<super::GoalHold>,
 }
 
 impl RetryOffer {

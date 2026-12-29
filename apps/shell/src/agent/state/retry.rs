@@ -30,7 +30,10 @@ impl AgentState {
     pub(crate) fn retry_at(&self, turn: u64, now: i64) -> Option<i64> {
         self.limited_turn()
             .filter(|current| {
-                current.turn == turn && self.retry_restriction(current).is_none() && self.retry_wait(turn).is_none()
+                current.turn == turn
+                    && self.retry_restriction(current).is_none()
+                    && current.retry.as_ref().is_some_and(|offer| offer.reset_hold.is_none())
+                    && self.retry_wait(turn).is_none()
             })?
             .failure
             .as_ref()?

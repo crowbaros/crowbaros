@@ -864,6 +864,14 @@ impl AgentSurface {
                     p,
                     cx,
                 ));
+            } else if let Some(hold) = state.limited_turn().and_then(|turn| turn.retry.as_ref()?.reset_hold) {
+                content = content.child(
+                    div()
+                        .id("retry-goal-hold")
+                        .role(Role::Label)
+                        .aria_label(hold.reason())
+                        .child(hold.reason()),
+                );
             } else if let Some(at) = state.retry_at(number, view.now)
                 && let Some(time) = reset
             {
