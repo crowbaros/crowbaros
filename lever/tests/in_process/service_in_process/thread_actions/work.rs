@@ -727,6 +727,34 @@ fn stop_on_the_parent_the_child_or_everything_ends_the_work() {
 }
 
 #[test]
+fn a_continued_child_resumes_its_session_once_after_losing_an_idle_connection() {
+    let mut working = Working::new("full-access");
+    let child = working.child.clone();
+    working.end(&child, 1);
+    assert!(working.pair.service.lose_idle_connection_for_test(&child, "child"));
+    let starts = working.pair.harness.spawns();
+    working.pair.harness.take_calls();
+    let again = give(&working.pair, "again", Some(&child));
+    assert_eq!(accepted(&working.pair.response(&again)), child);
+    assert!(working.open(2, "full-access").unwrap().contains("Fix the count"));
+    assert_eq!(working.pair.harness.spawns(), starts + 1);
+    let calls = working.pair.harness.take_calls();
+    assert_eq!(calls.iter().filter(|c| matches!(c, RecordedCall::Stopped)).count(), 1);
+    assert!(calls.iter().any(|call| matches!(call,
+        RecordedCall::EnsureSession { turn: 2, existing_session_id: Some(id), .. } if id == "child"
+    )));
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| matches!(call, RecordedCall::SendPrompt { .. }))
+            .count(),
+        1
+    );
+    working.end(&child, 2);
+    assert_eq!(working.task(), "done");
+}
+
+#[test]
 fn a_correction_goes_to_the_same_child_and_never_turns_a_reader_into_a_writer() {
     let mut working = Working::new("full-access");
     let child = working.child.clone();
