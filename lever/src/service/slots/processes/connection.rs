@@ -29,8 +29,8 @@ fn endpoint(field: &str) -> Option<SocketAddr> {
         8 => IpAddr::V4(Ipv4Addr::from(word(address)?)),
         32 if address.is_ascii() => {
             let mut bytes = [0u8; 16];
-            for (index, chunk) in bytes.chunks_exact_mut(4).enumerate() {
-                chunk.copy_from_slice(&word(&address[index * 8..index * 8 + 8])?);
+            for (index, chunk) in bytes.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                *chunk = word(&address[index * 8..index * 8 + 8])?;
             }
             IpAddr::V6(Ipv6Addr::from(bytes)).to_canonical()
         }
@@ -157,8 +157,10 @@ mod tests {
             IpAddr::V6(v6) => v6.octets().to_vec(),
         };
         let ip: String = bytes
-            .chunks_exact(4)
-            .map(|word| format!("{:08X}", u32::from_ne_bytes(word.try_into().unwrap())))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|word| format!("{:08X}", u32::from_ne_bytes(*word)))
             .collect();
         format!("{ip}:{port:04X}")
     }
