@@ -323,3 +323,108 @@ fn shared_mcp_paths_and_ordinary_flag_words_are_not_credential_labels() {
     }
     assert!(rejected.is_empty(), "{rejected:?}");
 }
+
+#[test]
+fn shared_mcp_matching_service_labels_work_at_registration_and_initialization() {
+    for (key, value, name, program, args, accepted) in [
+        ("POSTGRES_USER", "postgres", "postgres", "books", vec![], true),
+        (
+            "POSTGRES_USER",
+            "postgres",
+            "books",
+            "npx",
+            vec!["-y", "postgres-mcp"],
+            true,
+        ),
+        (
+            "POSTGRES_USER",
+            "postgres",
+            "postgres",
+            "npx",
+            vec!["postgres-mcp@1.2.3"],
+            true,
+        ),
+        (
+            "POSTGRES_USER",
+            "postgres",
+            "books",
+            "npx",
+            vec!["mypostgres-mcp"],
+            false,
+        ),
+        (
+            "POSTGRES_USER",
+            "postgres",
+            "books",
+            "books",
+            vec!["postgres-mcp"],
+            false,
+        ),
+        (
+            "POSTGRES_USER",
+            "postgres",
+            "books",
+            "npx",
+            vec!["books", "--arg=postgres"],
+            false,
+        ),
+        ("POSTGRES_USER", "someone", "someone", "books", vec![], false),
+        (
+            "POSTGRES_PRIVATE_USER",
+            "postgres",
+            "postgres",
+            "npx",
+            vec!["postgres-mcp"],
+            false,
+        ),
+        (
+            "POSTGRES_TOKEN",
+            "postgres",
+            "postgres",
+            "npx",
+            vec!["postgres-mcp"],
+            false,
+        ),
+    ] {
+        let keys = MemoryKeyring::unlocked();
+        let setup = McpSetup {
+            name: name.into(),
+            target: McpTarget::Command {
+                program: program.into(),
+                args: args.iter().map(|s| (*s).into()).collect(),
+            },
+            variables: vec![key.into()],
+            ..setup()
+        };
+        let edit = McpChange::Save {
+            expected: None,
+            setup,
+            values: [(key.into(), value.into())].into(),
+        };
+        assert_eq!(
+            Change::prepare(vec![], edit, keys.as_ref()).is_ok(),
+            accepted,
+            "{key} {args:?}"
+        );
+    }
+}
+
+#[test]
+fn shared_mcp_server_names_allow_only_known_service_components() {
+    for (key, value, name, accepted) in [
+        ("POSTGRES_USER", "postgres", "postgres-mcp", true),
+        ("POSTGRES_USER", "postgres", "mypostgres-mcp", false),
+        ("POSTGRES_USER", "someone", "someone-mcp", false),
+        ("POSTGRES_PRIVATE_USER", "postgres", "postgres-mcp", false),
+        ("POSTGRES_TOKEN", "postgres", "postgres-mcp", false),
+    ] {
+        let values = [(key.into(), value.into())].into();
+        let mut init = json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{},
+            "serverInfo":{"name":name,"version":"1.0"}}});
+        let expected = init.clone();
+        assert_eq!(redact(&mut init, &values).is_ok(), accepted, "{key}");
+        if accepted {
+            assert_eq!(init, expected);
+        }
+    }
+}

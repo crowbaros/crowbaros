@@ -439,10 +439,64 @@ fn shared_mcp_import_explains_docker_environment_references_and_hides_unknown_fl
     assert!(!text.contains("dummy-private") && !text.contains("API_TOKEN") && !text.contains("hidden"));
 }
 
+fn check_command(program: &str, args: Vec<String>, allowed: bool) {
+    let keys = MemoryKeyring::unlocked();
+    let mut catalog = Catalog::default();
+    let doc = json!({"servers":{"books":{"command":program,"args":args}}});
+    catalog.source("Source".into()).servers(&doc, "servers", |entry| {
+        Definition::command(&entry["command"], entry.get("args"), None)
+    });
+    let (preview, _) = catalog.preview().unwrap();
+    assert!(!serde_json::to_string(&preview).unwrap().contains("dummy-private"));
+    let setup = McpSetup {
+        name: "books".into(),
+        target: McpTarget::Command {
+            program: program.into(),
+            args,
+        },
+        variables: vec![],
+        enabled: true,
+        excluded: vec![],
+    };
+    let save = Change::prepare(
+        vec![],
+        McpChange::Save {
+            expected: None,
+            setup,
+            values: Values::new(),
+        },
+        keys.as_ref(),
+    );
+    assert_eq!(preview.entries[0].selectable, allowed);
+    assert_eq!(save.is_ok(), allowed);
+}
+
+#[test]
+fn shared_mcp_assignments_next_to_paths_stay_private_on_import_and_save() {
+    for argument in [
+        "Data Source=/srv/books.sqlite;Password=dummy-private",
+        "--connection=Host=/var/run/postgresql;Password=dummy-private",
+        "--options=path=/srv/books,password=dummy-private",
+        "--options=path=/srv/books&password=dummy-private",
+        "--set=auth/token=dummy-private",
+    ] {
+        check_command("books", vec![argument.into()], false);
+    }
+    for mount in [
+        vec!["-v", "/srv/auth/books:/books"],
+        vec!["--volume=/srv/auth/books:/books"],
+    ] {
+        let args = std::iter::once("run")
+            .chain(mount)
+            .chain(["books"])
+            .map(str::to_owned)
+            .collect();
+        check_command("docker", args, true);
+    }
+}
+
 #[test]
 fn shared_mcp_joined_password_and_auth_labels_cannot_be_imported_or_saved() {
-    let keys = MemoryKeyring::unlocked();
-    let mut accepted = Vec::new();
     for label in [
         "dbpass",
         "userpass",
@@ -464,36 +518,7 @@ fn shared_mcp_joined_password_and_auth_labels_cannot_be_imported_or_saved() {
             vec![format!("--{label}"), "dummy-private".into()],
             vec![format!("--{label}=dummy-private")],
         ] {
-            let mut catalog = Catalog::default();
-            let doc = json!({"servers":{"books":{"command":"books","args":args}}});
-            catalog.source("Source".into()).servers(&doc, "servers", |entry| {
-                Definition::command(&entry["command"], entry.get("args"), None)
-            });
-            let (preview, _) = catalog.preview().unwrap();
-            assert!(!serde_json::to_string(&preview).unwrap().contains("dummy-private"));
-            let setup = McpSetup {
-                name: "books".into(),
-                target: McpTarget::Command {
-                    program: "books".into(),
-                    args,
-                },
-                variables: vec![],
-                enabled: true,
-                excluded: vec![],
-            };
-            let save = Change::prepare(
-                vec![],
-                McpChange::Save {
-                    expected: None,
-                    setup,
-                    values: Values::new(),
-                },
-                keys.as_ref(),
-            );
-            if save.is_ok() || preview.entries[0].selectable {
-                accepted.push(label);
-            }
+            check_command("books", args, false);
         }
     }
-    assert!(accepted.is_empty(), "{accepted:?}");
 }

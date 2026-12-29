@@ -271,3 +271,135 @@ fn shared_mcp_short_toolset_words_leave_unrelated_names_usable() {
         }
     }
 }
+
+#[test]
+fn shared_mcp_json_masks_field_names_in_place() {
+    for (key, value, http, text) in [
+        ("X-MCP-Toolsets", "issues", true, r#"{"issues":[],"totalCount":0}"#),
+        ("X-MCP-Toolsets", "repos", true, r#"{"login":"a","repos_url":"u"}"#),
+        ("POSTGRES_USER", "postgres", false, r#"{"postgres":{"size":1}}"#),
+        ("ROOT", "/srv/library", false, r#"{"/srv/library/a.md":"text"}"#),
+    ] {
+        let values = [(key.into(), value.into())].into();
+        assert_eq!(
+            text_result(&values, text, http).unwrap(),
+            text.replace(value, "[redacted]")
+        );
+    }
+}
+
+#[test]
+fn shared_mcp_json_rejects_only_new_collisions_in_the_same_object() {
+    let values = [
+        ("KEY".into(), "dummy-private".into()),
+        ("TOKEN".into(), "other-private".into()),
+    ]
+    .into();
+    for text in [
+        r#"{"dummy-private":1,"other-private":2}"#,
+        r#"{"[redacted]":1,"dummy-private":2}"#,
+        r#"{"dummy-private":1,"\u005bredacted]":2}"#,
+        r#"{"dummy-private":{"x":[]}, "outer":{}, "other-private":2}"#,
+    ] {
+        assert!(text_result(&values, text, false).is_err());
+    }
+    for text in [
+        r#"{"dummy-private":1, "dummy-private":2}"#,
+        r#"{"dummy-private":{"other-private":2}}"#,
+        r#"[{"dummy-private":"}"},{"other-private":"{"}]"#,
+        r#"{"x": {"dummy-private":1}, "y":{"[redacted]":2}}"#,
+    ] {
+        let expected = text
+            .replace("dummy-private", "[redacted]")
+            .replace("other-private", "[redacted]");
+        assert_eq!(text_result(&values, text, false).unwrap(), expected);
+    }
+    let text = r#"{"\u0064ummy-private": 1, "dummy-private": 2}"#;
+    assert_eq!(
+        text_result(&values, text, false).unwrap(),
+        r#"{"[redacted]": 1, "[redacted]": 2}"#
+    );
+}
+
+#[test]
+fn shared_mcp_json_escapes_are_not_exposed_setting_values() {
+    for (key, value, text) in [
+        ("LOG_LEVEL", "INFO", r#"{"snippet":"cut \ud83d"}"#),
+        ("TAX_YEAR", "2026", r#"{"title":"More\u2026"}"#),
+    ] {
+        let values = [(key.into(), value.into())].into();
+        assert_eq!(text_result(&values, text, false).as_deref(), Ok(text));
+    }
+}
+
+#[test]
+fn shared_mcp_schema_constraints_allow_matching_numbers_and_booleans() {
+    for (key, value, constraint) in [
+        (
+            "VERBOSE",
+            "0",
+            json!({"type":"number","exclusiveMinimum":0,"multipleOf":1}),
+        ),
+        ("VERBOSE", "1", json!({"type":"integer","multipleOf":1})),
+        (
+            "ANONYMIZED_TELEMETRY",
+            "false",
+            json!({"type":"string","nullable":false,"deprecated":false}),
+        ),
+        ("MAX_LENGTH", "50", json!({"type":"string","pattern":"^[a-z]{1,50}$"})),
+        ("READ_ONLY", "true", json!({"type":"string","enum":["true","false"]})),
+    ] {
+        let values = [(key.into(), value.into())].into();
+        let mut reply = json!({"jsonrpc":"2.0","id":7,"result":{"tools":[{
+            "name":"books","inputSchema":{"type":"object","properties":{"choice":constraint}}
+        }]}});
+        let expected = reply.clone();
+        assert_eq!(redact(&mut reply, &values), Ok(()), "{key}");
+        assert_eq!(reply, expected);
+    }
+}
+
+#[test]
+fn shared_mcp_camel_case_credentials_are_never_treated_as_limits_or_switches() {
+    let mut leaked=Vec::new();
+    for (key,value,http) in [
+        ("X-MCP-AuthOnly","true",true),
+        ("X-MCP-SecretOnly","true",true),
+        ("X-MCP-KeyOnly","true",true),
+        ("X-MCP-PrivateOnly","true",true),
+        ("X-MCP-PasswordLess","true",true),
+        ("apiKeyMax_limit","10",false),
+        ("secretFlag_max","10",false),
+    ] {
+        let values=[(key.into(),value.into())].into();
+        let mut reply=json!({"jsonrpc":"2.0","id":1,"result":{"contents":[{"blob":STANDARD.encode(value)}]}});
+        let data=if http {masking::redact_http(&mut reply,&values)} else {redact(&mut reply,&values)};
+        if data.is_ok() || text_result(&values,&format!(r#"{{"value":{value}}}"#),http).is_ok() {
+            leaked.push(key);
+        }
+    }
+    assert!(leaked.is_empty(),"{leaked:?}");
+}
+
+#[test]
+fn shared_mcp_switches_and_limits_can_be_part_of_public_fields_and_schemas() {
+    for (key,value,field,http) in [
+        ("HEADLESS","true","is_true",false),
+        ("READ_ONLY","true","truetype",false),
+        ("USE_COLOR","false","false_positives",false),
+        ("REQUEST_TIMEOUT","1000","port_10000",false),
+        ("X-MCP-Readonly","true","is_true",true),
+        ("MAX_RESULTS","10","10",false),
+    ] {
+        let values=[(key.into(),value.into())].into();
+        let text=format!(r#"{{"{field}":{value}}}"#);
+        assert_eq!(text_result(&values,&text,http).as_deref(),Ok(text.as_str()),"{key}");
+        let mut reply=json!({"jsonrpc":"2.0","id":7,"result":{"tools":[{
+            "name":"books","inputSchema":{"type":"object","properties":{(field):{"enum":[value,"other"]}},"required":[field]}
+        }]}});
+        let expected=reply.clone();
+        let result=if http {masking::redact_http(&mut reply,&values)} else {redact(&mut reply,&values)};
+        assert_eq!(result,Ok(()),"{key}");
+        assert_eq!(reply,expected);
+    }
+}
