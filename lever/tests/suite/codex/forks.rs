@@ -33,6 +33,18 @@ fn read_lines(dir: &Path, name: &str) -> Vec<String> {
 }
 
 #[test]
+fn codex_source_follows_the_inherited_mode_into_a_fork() {
+    let dir = TempDir::new();
+    instances::replace(&dir.0, "configured", &json!({"sandbox_mode":"read-only"}));
+    let (_lever, mut peer, source) = setup(&dir.0);
+    let child = fork(&mut peer, &source, "inherit");
+    assert_eq!(resume(&mut peer, &child)["access_source"], "user");
+    let (_, turn) = send(&mut peer, Some(&child), "continue");
+    assert_eq!(text_of(&turn_events(&mut peer, &child, turn)), "answered");
+    assert_eq!(resume(&mut peer, &child)["access_source"], "user");
+}
+
+#[test]
 fn native_fork_proves_the_pinned_prefix_and_resumes_without_a_second_handoff() {
     let dir = TempDir::new();
     let (lever, mut peer, source) = setup(&dir.0);

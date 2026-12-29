@@ -1386,6 +1386,9 @@ pub enum ThreadProject {
     Matched(Vec<String>),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct InheritedAccess(pub(crate) Option<crowbar_protocol::lever::AccessSource>);
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SavedAccess {
     pub(crate) named: bool,

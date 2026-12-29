@@ -39,8 +39,8 @@ use super::records::*;
 use crate::harness::{ImportedAct, SessionHistory, Switches};
 use crate::sys;
 use crowbar_protocol::lever::{
-    AccessMode, AccessSource, ActState, DelegateAccess, HarnessKind, NotePlace, SubagentState, TaskChild, TaskCopy,
-    TaskHistory, TaskParent, TaskPrerequisite, TaskState, TaskSummary, ThreadState, TurnOrigin, TurnState,
+    AccessMode, ActState, DelegateAccess, HarnessKind, NotePlace, SubagentState, TaskChild, TaskCopy, TaskHistory,
+    TaskParent, TaskPrerequisite, TaskState, TaskSummary, ThreadState, TurnOrigin, TurnState,
 };
 use returns::Arrival;
 use rusqlite::{OptionalExtension, params, params_from_iter, types::Value as SqlValue};
@@ -2854,7 +2854,7 @@ impl Store {
         })
     }
 
-    fn record_access_source(&self, thread: &str, source: AccessSource) -> Result<(), String> {
+    fn record_access_source(&self, thread: &str, source: InheritedAccess) -> Result<(), String> {
         let value = serde_json::to_string(&source).map_err(|e| e.to_string())?;
         self.conn
             .execute(
@@ -2865,7 +2865,7 @@ impl Store {
             .map_err(|e| format!("could not save the source of thread access: {e}"))
     }
 
-    pub(crate) fn access_source(&self, thread: &str) -> Result<Option<AccessSource>, String> {
+    pub(crate) fn inherited_access(&self, thread: &str) -> Result<Option<InheritedAccess>, String> {
         let saved = self
             .conn
             .query_row(
@@ -2950,7 +2950,7 @@ impl Store {
         &self,
         thread_id: &str,
         turn: Option<u64>,
-        (mode, source): (&str, Option<AccessSource>),
+        (mode, source): (&str, Option<InheritedAccess>),
         configured: &str,
         cwd: &str,
         session: Option<&str>,
@@ -4010,7 +4010,7 @@ impl Store {
             turn.state == TurnState::Working || turn.subagents.iter().any(|s| s.state == SubagentState::Working)
         });
         Ok(Some(ThreadRecord {
-            access_source: self.access_source(thread_id)?,
+            access_source: self.inherited_access(thread_id)?.and_then(|access| access.0),
             needs_history: header.needs_history,
             copy: header.copy,
             project: header.project,

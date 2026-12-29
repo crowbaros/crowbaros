@@ -32,6 +32,7 @@ pub enum AccessSource {
     Project,
     Profile,
     Managed,
+    ManagedAndFile,
     UserAndProject,
     UserAndProfile,
     ProfileAndProject,
@@ -45,6 +46,7 @@ impl AccessSource {
             Self::Project => "Project config.toml",
             Self::Profile => "Codex profile",
             Self::Managed => "Managed settings",
+            Self::ManagedAndFile => "Managed settings and config.toml",
             Self::UserAndProject => "User and project config.toml",
             Self::UserAndProfile => "config.toml and Codex profile",
             Self::ProfileAndProject => "Codex profile and project config.toml",
@@ -57,8 +59,11 @@ impl AccessSource {
             Self::Project => "the project’s config.toml",
             Self::Profile => "a Codex profile",
             Self::Managed => "managed settings",
+            Self::ManagedAndFile => "managed settings and config.toml",
             Self::UserAndProject => "your config.toml and the project’s",
             Self::UserProfileAndProject => "your config.toml, the project’s and a Codex profile",
+            Self::UserAndProfile => "your config.toml and a Codex profile",
+            Self::ProfileAndProject => "a Codex profile and the project’s config.toml",
             _ => self.label(),
         }
     }

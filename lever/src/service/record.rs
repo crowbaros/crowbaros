@@ -4199,25 +4199,32 @@ impl<'a> Recorder<'a> {
                 .map(|sid| (sid.to_owned(), configured.to_owned()));
             return Ok(None);
         }
-        let previous = self.store.access_source(thread_id)?;
-        let first = active.access.as_deref().is_some_and(|id| {
-            id == crowbar_protocol::lever::CONFIGURED_ACCESS || crowbar_protocol::lever::AccessMode::parse(id).is_some()
-        });
-        let source = source.filter(|_| mode == configured && (first || previous.is_some() || active.mode != mode));
+        let previous = self.store.inherited_access(thread_id)?;
+        let first = active
+            .launch
+            .as_ref()
+            .and_then(|start| start.session.as_ref())
+            .is_some_and(|start| start.configured_access)
+            || active.access.as_deref().is_some_and(|id| {
+                id == crowbar_protocol::lever::CONFIGURED_ACCESS
+                    || crowbar_protocol::lever::AccessMode::parse(id).is_some()
+            });
+        let inherited = (mode == configured && (first || previous.is_some() || active.mode != mode))
+            .then_some(crate::store::InheritedAccess(source));
         self.store.set_effective_access(
             thread_id,
             Some(active.turn),
-            (mode, source),
+            (mode, inherited),
             configured,
             &active.cwd,
             session,
         )?;
-        let changed = active.mode != mode || previous != source || first;
+        let changed = active.mode != mode || previous != inherited || first;
         active.mode = mode.to_string();
         active.access = Some(format!("{configured}/{mode}"));
         Ok(changed.then(|| ThreadChange {
             mode: Some(mode.to_owned()),
-            access_source: source,
+            access_source: inherited.and_then(|access| access.0),
             ..ThreadChange::default()
         }))
     }

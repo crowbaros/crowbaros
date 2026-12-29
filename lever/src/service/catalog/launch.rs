@@ -155,16 +155,16 @@ impl LaunchSelection {
             &candidates[0]
         };
         let offered = catalog(instance)?;
+        let choices = service.first_choices(instance, cwd, defaults, StartRequest::Launch(args))?;
         let baseline = offered
             .initial_mode()
-            .or(args.mode.as_ref().filter(|id| offered.modes.contains(id)))
+            .or_else(|| offered.modes.iter().find(|id| **id == choices.mode))
             .ok_or_else(|| {
                 error_outcome(
                     ErrorCode::InvalidMode,
                     "The harness cannot confirm access for this launch. Choose another harness.",
                 )
             })?;
-        let choices = service.first_choices(instance, cwd, defaults, StartRequest::Launch(args))?;
         let model = choices.model.or_else(|| offered.default_model.clone()).ok_or_else(|| {
             error_outcome(
                 ErrorCode::InvalidModel,

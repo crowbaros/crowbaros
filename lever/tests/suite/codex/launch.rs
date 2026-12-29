@@ -152,6 +152,38 @@ fn replace_idle_destination(away: bool) {
 }
 
 #[test]
+fn codex_source_on_launch_follows_the_file_or_a_saved_mode_even_under_a_single_mode_policy() {
+    let dir = TempDir::new();
+    let configured =
+        json!({"sandbox_mode":"danger-full-access","approval_policy":"never","approvals_reviewer":"auto_review"});
+    instances::replace(&dir.0, "configured", &configured);
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let launch = || request(json!({"plain_talk":true,"instance":"fixture","message":"hello"}));
+    let receipt = call(&mut peer, launch());
+    assert_eq!(receipt["reply"], "thread-launched", "{receipt}");
+    let record = finished(&mut peer, receipt["thread_id"].as_str().unwrap());
+    assert_eq!(record["access_source"], "user", "{record}");
+    instances::replace(
+        &dir.0,
+        "requirements",
+        &json!({"allowedSandboxModes":["workspace-write"],
+        "allowedApprovalPolicies":["on-request"],"allowedApprovalsReviewers":["auto_review"]}),
+    );
+    let auto = "workspace-write+automatic";
+    let saved = call(
+        &mut peer,
+        json!({"op":"set-new-thread","new_thread":{"instance":"fixture","mode":auto}}),
+    );
+    assert_eq!(saved["reply"], "new-thread", "{saved}");
+    let picked = call(&mut peer, launch());
+    assert_eq!(picked["reply"], "thread-launched", "{picked}");
+    let record = finished(&mut peer, picked["thread_id"].as_str().unwrap());
+    assert_eq!(record["mode"], auto, "{record}");
+    assert!(record.get("access_source").is_none());
+}
+
+#[test]
 fn person_launches_an_idle_project_and_a_fresh_plain_turn_once_across_restart() {
     let dir = TempDir::new();
     let home = dir.0.join("lever-home");

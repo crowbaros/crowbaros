@@ -167,6 +167,7 @@ pub(super) struct Access {
 }
 
 fn access_source(origins: &Value, writes: WriteScope) -> Option<AccessSource> {
+    let mut managed = false;
     let mut user = false;
     let mut project = false;
     let mut profile = false;
@@ -182,8 +183,15 @@ fn access_source(origins: &Value, writes: WriteScope) -> Option<AccessSource> {
             Some("user") => profile = true,
             Some("project") => project = true,
             Some("sessionFlags" | "packagedDefaults") => continue,
-            _ => return Some(AccessSource::Managed),
+            _ => managed = true,
         }
+    }
+    if managed {
+        return Some(if user || project || profile {
+            AccessSource::ManagedAndFile
+        } else {
+            AccessSource::Managed
+        });
     }
     match (user, project, profile) {
         (false, false, false) => None,
@@ -318,8 +326,8 @@ impl Access {
             self.configured_id(),
             "read-only".into(),
             "workspace-write".into(),
-            "unrestricted".into(),
             AccessMode::AUTO.id(),
+            "unrestricted".into(),
         ] {
             if !modes.contains(&id) && AccessMode::parse(&id).is_some_and(|m| self.requirements.permits(m)) {
                 modes.push(id);
@@ -718,6 +726,12 @@ mod tests {
         assert_eq!(
             Access::read(&mixed).unwrap().source(),
             Some(AccessSource::UserAndProject)
+        );
+        let policy = json!({"config":{"sandbox_mode":"workspace-write","approval_policy":"on-request"},
+            "origins":{"sandbox_mode":{"name":{"type":"user"}},"approval_policy":{"name":{"type":"system"}}}});
+        assert_eq!(
+            Access::read(&policy).unwrap().source(),
+            Some(AccessSource::ManagedAndFile)
         );
         let defaults = json!({"config":{"sandbox_mode":"read-only"},
             "origins":{"sandbox_mode":{"name":{"type":"packagedDefaults"}}}});
