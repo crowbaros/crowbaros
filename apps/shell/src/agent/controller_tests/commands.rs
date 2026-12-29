@@ -450,6 +450,60 @@ fn pasted_inline_commands_on_a_resumed_thread_never_send_a_quote_before_the_cata
 }
 
 #[test]
+fn a_command_first_offered_at_session_start_keeps_the_whole_pasted_draft() {
+    let mut ctrl = controller_with_two_threads();
+    ctrl.handle_event(AgentEvent::Commands {
+        thread: Some("t-1".into()),
+        instance: None,
+        commands: Vec::new(),
+        known: true,
+    });
+    let draft = "  Please /compact before lunch  ";
+    let mut effects = ctrl.handle_intent(AgentIntent::DraftChanged(draft.into()));
+    effects.extend(ctrl.handle_intent(AgentIntent::Enter));
+    assert!(!has_command(&effects, |cmd| matches!(
+        cmd,
+        AgentCommand::FetchCommands { .. }
+    )));
+    assert!(
+        has_command(
+            &effects,
+            |cmd| matches!(cmd, AgentCommand::Send { text, .. } if text == draft)
+        ),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn a_failed_command_read_leaves_the_pasted_draft_ready_to_retry() {
+    let mut ctrl = resumed_with_quote();
+    let draft = "Please /compact before lunch";
+    ctrl.handle_intent(AgentIntent::DraftChanged(draft.into()));
+    ctrl.handle_intent(AgentIntent::Enter);
+    assert!(ctrl.render_snapshot().checking_commands);
+    ctrl.handle_event(AgentEvent::Error {
+        code: "harness".into(),
+        message: "The harness did not answer.".into(),
+        request: None,
+    });
+    assert!(!ctrl.render_snapshot().checking_commands);
+    assert_eq!(ctrl.current_draft(), draft);
+    let retry = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(has_command(&retry, |cmd| matches!(
+        cmd,
+        AgentCommand::FetchCommands { .. }
+    )));
+    let effects = ctrl.handle_event(command_reply("t-1"));
+    assert!(
+        has_command(
+            &effects,
+            |cmd| matches!(cmd, AgentCommand::Send { text, .. } if text == draft)
+        ),
+        "{effects:?}"
+    );
+}
+
+#[test]
 fn a_catalog_reply_cannot_send_an_edited_draft() {
     let mut ctrl = resumed_with_quote();
     ctrl.handle_intent(AgentIntent::DraftChanged("Please /compact now".into()));
