@@ -471,7 +471,7 @@ fn vendor_app_save_input_schema() -> Value {
                     },
                     "start": {
                         "type": "object",
-                        "description": "For deb with desktop only. Use a launcher from /usr/local/lib/crowbaros/start.",
+                        "description": "For appimage, or deb with desktop. Launcher in /usr/local/lib/crowbaros/start.",
                         "properties": {
                             "with": { "type": "string", "description": "Launcher program name." },
                             "actions": {

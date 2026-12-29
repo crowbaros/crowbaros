@@ -58,6 +58,27 @@ fn the_tool_budget_rejects_one_oversized_action_even_with_room_in_the_list() {
 }
 
 #[test]
+fn app_icons_require_an_installed_pack_and_start_covers_both_launcher_formats() {
+    let set = descriptor_for(ActionId::AppearanceSet);
+    let save = descriptor_for(ActionId::VendorAppsSave);
+    for (field, terms) in [
+        (
+            &set.input_schema["properties"]["icons"]["properties"]["apps"],
+            ["own", "installed", "icon-packs list"],
+        ),
+        (
+            &save.input_schema["properties"]["recipe"]["properties"]["start"],
+            ["appimage", "deb with desktop", "/usr/local/lib/crowbaros/start"],
+        ),
+    ] {
+        let advice = field["description"].as_str().unwrap();
+        for term in terms {
+            assert!(advice.contains(term), "{term}: {advice}");
+        }
+    }
+}
+
+#[test]
 fn what_lever_tells_the_agent_of_a_display_mode_says_it_reverts_and_what_saves_it() {
     let configure = descriptor_for(ActionId::DisplaysConfigure).summary;
     for part in ["on its own", "15 seconds", "displays keep", "person first", "same turn"] {
