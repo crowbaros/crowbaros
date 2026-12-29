@@ -4738,6 +4738,11 @@ its one reader of Rust source ([`xtask/src/source.rs`](../xtask/src/source.rs)).
 | [`frames/`](../compositor/tests/fixtures/frames/README.md) | The bytes of two frames | `crowbar-ipc` |
 | [`thread-cgroup/`](../compositor/tests/fixtures/thread-cgroup/README.md) | What `/proc/<pid>/cgroup` can hold, and the thread each names | `crowbar-ipc` |
 
+The boot check runs only on `main`, so what the portal serves is held to it by
+one more file, [`portal_settings.json`](../base/checks/portal_settings.json),
+which a test in [`crowbar-portal`](../base/portal/README.md) and one of Base's
+Python tests both read on a pull request.
+
 ### The CI classifier
 
 Every run checks the [workflow tests](../.github/workflows/test_ci.py) in
@@ -4902,8 +4907,8 @@ own room, and work started inside a reservation shares it.
   that asked during a build starts on the first check with room. If the work
   already running gives back enough memory within T seconds, the bound is
   T plus one half-second poll, apart from scheduling, taking the lock and
-  reading the machine. No queued build can extend that wait. There is no
-  time limit on a running command.
+  reading the machine. No queued build can extend that wait. A running
+  command has no time limit unless it was given a `--deadline`.
 - **Outside work.** When only outside work is in the way, the first request
   starts after a minute, with one job for a build unless given a count.
   A guest inside a reservation skips the queue and its parent's reservation
@@ -4916,6 +4921,39 @@ own room, and work started inside a reservation shares it.
 `CROWBAR_CAPACITY=off` turns reservations off, and GitHub's runners never use
 them. Each person's work is shared among that person's checkouts. Anyone else's
 counts only through the memory it takes.
+
+`--deadline SECONDS` limits the command itself and ends everything it started.
+Use it for a check that may hang, such as a negative control, which runs a test
+with its fix taken out to see it fail:
+
+```sh
+python3 base/capacity.py run -- cargo test --locked -p <package> --no-run
+python3 base/capacity.py run --deadline 60 -- cargo test --locked -p <package> <test>
+```
+
+- **Clock.** It starts once there is room and covers all the command does,
+  compiling too, so build first.
+- **What it owns.** The command starts in a control group of its own
+  ([`base/owned.py`](../base/owned.py)). A child stays in it after `setsid`, a
+  double fork or the death of its parent. No process is found by its name, and
+  no process outside the group is signalled. Work the command hands to a service
+  that already runs, such as systemd or a container daemon, is outside, and so is
+  a process that moves itself to another group.
+- **Stopping.** At the deadline the command gets `SIGTERM`. A hang-up, an
+  interrupt or a `SIGTERM` to `capacity.py` reaches it as usual. When the command
+  ends, for any reason, or 5 seconds after it was asked to stop, the kernel kills
+  the whole group. The room and the temporary directory are kept until the group
+  is empty. `SIGKILL` to `capacity.py` itself cannot be handled, so then the
+  command runs on.
+- **Result.** A timeout exits with 124, whatever the command returned, and never
+  shows that a negative control found its defect. For that, look for the test's
+  own failure: 101 from Cargo, which a build error returns too, and the expected
+  assertion in the output. The last line gives the command's own exit code, the
+  processes killed and remaining, and the processor time of them all. The
+  command's output is passed through untouched above it.
+- **Where it works.** It needs Linux 5.14 and a control group the person may
+  divide, as a desktop session has. An SSH session or a container often has none.
+  The command is then not started, and the exit code is 75.
 
 A test run also gets a temporary directory of its own, checked before anything is
 compiled: a short path, free space and inodes, quotas, and real socket and SQLite
@@ -4946,6 +4984,12 @@ Rust or restoring the build cache.
 | `Apps` | The tests of every app but the shell and Viewer |
 | `Shell`, `Viewer` | The tests of that one app |
 | `Desktop` | The saved appearance and spelling checks |
+
+Every leg installs the libraries GPUI links. Only `Viewer` also installs the
+PDF, picture and video tools, since no other app names them. When the code of
+another app names one, `test_ci.py` fails until the legs that run that app
+install it. It reads the apps' own code. A shared library that starts a tool, or
+the one Viewer test `Desktop` runs, shows only in that leg's tests.
 
 `Shell` and `Viewer` run on [Depot](https://depot.dev), without a cache, for a
 pull request from this repository while the repository variable `CI_DEPOT` is
