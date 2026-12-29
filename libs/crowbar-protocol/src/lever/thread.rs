@@ -68,6 +68,23 @@ pub struct TaskParent {
     pub task: String,
 }
 
+/// Why only an ordinary Retry is available for a message at a usage limit.
+pub fn retry_restriction(
+    parent: Option<&TaskParent>,
+    side: Option<&SideOrigin>,
+    delegate: Option<&TurnDelegate>,
+) -> Option<&'static str> {
+    if parent.is_some_and(|parent| !parent.independent) || side.is_some_and(|side| !side.independent) {
+        Some("This thread stays on its harness so the parent can track its work and access.")
+    } else if parent.is_some_and(|parent| parent.access.limited()) {
+        Some("This child can only read. Choose Retry to check its original session and access.")
+    } else if delegate.is_some() {
+        Some("This message names a delegate. Choose Retry to check its folder and access again.")
+    } else {
+        None
+    }
+}
+
 impl TaskParent {
     /// What to tell the person before the child becomes independent.
     /// `gave_work` says whether delegates of its own are attached to it.

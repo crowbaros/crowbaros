@@ -13,23 +13,6 @@ pub const CONTINUE_MESSAGE: &str =
 /// reach the parent, whose newest turn waits for a retry.
 pub const RESULT_WAITS: &str = "The result of an assignment waits. It follows once you retry or send another message.";
 
-/// Why only an ordinary Retry is available for a message at a usage limit.
-pub fn retry_restriction(
-    parent: Option<&super::TaskParent>,
-    side: Option<&super::SideOrigin>,
-    delegate: Option<&super::TurnDelegate>,
-) -> Option<&'static str> {
-    if parent.is_some_and(|parent| !parent.independent) || side.is_some_and(|side| !side.independent) {
-        Some("This thread stays on its harness so the parent can track its work and access.")
-    } else if parent.is_some_and(|parent| parent.access.limited()) {
-        Some("This child can only read. Choose Retry to check its original session and access.")
-    } else if delegate.is_some() {
-        Some("This message names a delegate. Choose Retry to check its folder and access again.")
-    } else {
-        None
-    }
-}
-
 /// Why a turn was not answered, with the harness it ran on. The harness is
 /// kept with the turn, since the thread can move to another one later.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
