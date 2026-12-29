@@ -152,6 +152,8 @@ fn advance(departures: &mut Vec<Departure>, now: Instant) -> Vec<Departed> {
 #[derive(Default)]
 pub(super) struct HarnessSlots {
     slots: BTreeMap<HarnessKey, ManagedHarness>,
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) lost_connection_for_test: Option<HarnessKey>,
     session_clock: super::later::SessionClock,
     departures: Vec<Departure>,
     held: BTreeMap<String, Held>,
@@ -1904,6 +1906,10 @@ impl Service {
         let Some(slot) = self.resumable_idle_slot(key, instance, session) else {
             return false;
         };
+        #[cfg(any(test, feature = "test-support"))]
+        if self.harnesses.lost_connection_for_test.as_ref() == Some(key) {
+            return true;
+        }
         let (Some(pid), Some(started)) = (slot.harness.pid(), slot.harness.start_time()) else {
             return false;
         };

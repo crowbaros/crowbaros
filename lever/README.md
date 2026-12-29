@@ -279,12 +279,12 @@ Harness instances are never passed on Lever's command line.
     or disabled auto-compaction in Claude prevents an automatic request.
     Lever checks for pending work and a matching thread, session, Model and
     turn before sending `/compact` alone. It never starts a harness to do
-    this. If the thread is busy when the timer expires, Lever skips that
-    attempt. Stop cancels a pending request or stops one in progress. A new
-    message during compaction waits for it to finish. Before scheduling
-    another compaction on that session, Lever waits for a usage report
-    below the threshold. Lever records the attempt with the session in
-    SQLite so this hold survives a restart.
+    this. If the thread is busy or Lever can tell that its idle connection
+    is lost, it skips that attempt. Stop cancels a pending request or
+    stops one in progress. A new message during compaction waits for it
+    to finish. Before scheduling another compaction on that session,
+    Lever waits for a usage report below the threshold. Lever records
+    the attempt with the session in SQLite so this hold survives a restart.
 - **Antigravity.** Select Antigravity in Lever Settings. If you already have
   `agy`, set the program path if needed and switch the instance on. Otherwise
   choose **Install** and confirm the download. The
@@ -654,14 +654,20 @@ Changing the view leaves the clock
 where it was. On the next message Lever starts a fresh harness if needed
 and picks the session up again via `session/load`.
 
-Claude Code and Codex can keep TCP connections open between turns. On
-the next message, Lever asks Linux about the routes for the harness's
-own connections. It restarts an idle harness if a new connection would
-use a different source address and every connection to the same peer
-has lost its route out or its local address for replies. Lever leaves
-the harness running if any connection survives, the process has several
-peers, work is still underway or the result is uncertain. It decides
-before sending the message and never resends it for a network change.
+Claude Code and Codex can keep TCP connections open between turns.
+Before sending the next message, including another assignment to the
+same ordinary child, Lever asks Linux about each remote connection the
+harness held while idle. It restarts the harness only when every
+established connection has lost its route out or its local address for
+replies, and each peer has a replacement route from a different address.
+Lever checks the live endpoints again before it stops the harness.
+It keeps the harness if any connection survives, a new one appears,
+work is still underway or the evidence is incomplete. It never resends
+a message for a network change.
+
+A VPN or split route can leave the old address and route usable as far
+as Linux can tell while dropping packets elsewhere. Lever cannot detect
+that loss. The harness may still wait for the connection to time out.
 See the [timings](../docs/development/lever-network-changes-2026-12-29.md)
 and [how to repeat the check](../lab/void/README.md#time-a-message-after-a-network-change).
 

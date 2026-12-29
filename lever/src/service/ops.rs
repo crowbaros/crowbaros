@@ -388,9 +388,10 @@ impl<'a> RecordedTurn<'a> {
                 request,
                 access: Some(target.mode.clone()),
                 begun: None,
+                reconnect: target.existing_session_id.is_some()
+                    && matches!(origin, SendOrigin::Assignment(DelegateAccess::Parent)),
                 target,
                 attached: AttachedSharePayload::default(),
-                reconnect: false,
                 pre_resolved_cfg: None,
                 images: Vec::new(),
                 documents: Vec::new(),
