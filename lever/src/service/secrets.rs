@@ -88,15 +88,22 @@ enum Route {
     Ready,
     Steering { steer: u64, turn: u64 },
     AfterTurn,
-    Starting,
+    Starting { turn: u64 },
     Dispatched { turn: u64 },
 }
 
 impl Route {
-    fn receiving_turn(self) -> Option<u64> {
+    fn target_turn(self) -> Option<u64> {
+        match self {
+            Self::Starting { turn } => Some(turn),
+            _ => self.dispatched_turn(),
+        }
+    }
+
+    fn dispatched_turn(self) -> Option<u64> {
         match self {
             Self::Steering { turn, .. } | Self::Dispatched { turn } => Some(turn),
-            Self::Ready | Self::AfterTurn | Self::Starting => None,
+            Self::Ready | Self::AfterTurn | Self::Starting { .. } => None,
         }
     }
 }
@@ -301,7 +308,7 @@ impl Secrets {
             thread.is_none_or(|thread| entry.origin.thread == thread)
                 && turn.is_none_or(|turn| {
                     entry.origin.turn == turn
-                        || entry.follow_up.as_ref().and_then(|input| input.route.receiving_turn()) == Some(turn)
+                        || entry.follow_up.as_ref().and_then(|input| input.route.target_turn()) == Some(turn)
                 })
         };
         self.close_inputs(matches, reason);
@@ -565,12 +572,10 @@ impl Secrets {
     pub(super) fn input_in_progress(&self, thread: &str) -> bool {
         self.active.iter().any(|entry| {
             entry.origin.thread == thread
-                && entry.follow_up.as_ref().is_some_and(|input| {
-                    matches!(
-                        input.route,
-                        Route::Starting | Route::Steering { .. } | Route::Dispatched { .. }
-                    )
-                })
+                && entry
+                    .follow_up
+                    .as_ref()
+                    .is_some_and(|input| input.route.target_turn().is_some())
         })
     }
 
@@ -597,11 +602,11 @@ impl Secrets {
             .find(|entry| entry.request == request && entry.follow_up.is_some())
     }
 
-    pub(super) fn start_input(&mut self, request: &str) {
+    pub(super) fn start_input(&mut self, request: &str, turn: u64) {
         if let Some(input) = self.delivery(request).and_then(|entry| entry.follow_up.as_mut())
             && matches!(input.route, Route::Ready | Route::AfterTurn)
         {
-            input.route = Route::Starting;
+            input.route = Route::Starting { turn };
         }
     }
 
@@ -622,7 +627,7 @@ impl Secrets {
     pub(super) fn input_context(&mut self, request: &str) -> Option<(Origin, Recipient, String)> {
         let entry = self.delivery(request)?;
         let input = entry.follow_up.as_ref()?;
-        (entry.expires > boottime() && input.route.receiving_turn().is_none())
+        (entry.expires > boottime() && input.route.dispatched_turn().is_none())
             .then(|| (entry.origin.clone(), input.recipient.clone(), input.context.clone()))
     }
 
@@ -638,7 +643,7 @@ impl Secrets {
             CallReply::Provided
         } else {
             entry.files.clear();
-            if let Some(turn) = input.route.receiving_turn()
+            if let Some(turn) = input.route.dispatched_turn()
                 && reason != "undelivered"
             {
                 let origin = entry.origin.clone();

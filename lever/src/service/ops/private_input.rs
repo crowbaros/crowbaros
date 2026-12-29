@@ -144,8 +144,8 @@ impl Service {
             let result = self.send_message(origin, &request, None, None, log);
             events.extend(result.broadcasts);
             let reply = result.reply.as_ref();
-            if reply.and_then(ReplyFrame::sent_turn).is_some() {
-                self.secret_files().start_input(&input.request);
+            if let Some(turn) = reply.and_then(ReplyFrame::sent_turn) {
+                self.secret_files().start_input(&input.request, turn);
             } else if !instance_unavailable(reply)
                 && !matches!(
                     reply.and_then(ReplyFrame::refusal_code),

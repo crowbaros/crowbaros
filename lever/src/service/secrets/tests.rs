@@ -231,7 +231,7 @@ fn only_the_first_matching_steer_reply_can_release_one_follow_up_even_with_no_fi
                 let pending = secrets.pending_inputs();
                 assert_eq!(pending.len(), 1);
                 assert!(!pending[0].can_steer);
-                secrets.start_input("r-1");
+                secrets.start_input("r-1", 2);
                 assert_eq!(secrets.input_context("r-1").unwrap().2, context);
                 secrets.finish_input("r-1", "provided");
             }
@@ -291,7 +291,7 @@ fn retiring_unconfirmed_input_wipes_files_and_prevents_retries_only_in_the_recei
                 assert!(secrets.steer_input("r-1", 7, 2).is_some());
             } else {
                 secrets.dispatch_input("r-1", 2);
-                secrets.start_input("r-1");
+                secrets.start_input("r-1", 2);
                 assert!(secrets.input_context("r-1").is_none());
                 assert!(secrets.pending_inputs().is_empty());
             }

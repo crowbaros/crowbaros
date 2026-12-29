@@ -1439,8 +1439,10 @@ thread record, broadcasts and logs.
 
 Decline, Stop, archive, deletion, expiry, a change of recipient and a
 restart close the card. Stopping current work closes every card in the
-thread. A Stop scoped to an older turn affects only that turn. History
-keeps the request label, attribution and outcome. Lever tells the thread
+thread. A Stop scoped to an older turn affects only that turn. Stopping
+a follow-up while it waits behind a report closes unsent input as
+`stopped` and leaves the report running. History keeps the request
+label, attribution and outcome. Lever tells the thread
 on its next prompt why input was unavailable or delivery was uncertain.
 Only when the harness takes that prompt does Lever clear the outcomes
 it included. A refusal leaves them for the next prompt. Restart closes

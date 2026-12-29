@@ -11,6 +11,18 @@ impl Session {
         (event, path)
     }
 
+    fn prepare_private_prompt(&mut self) -> (Value, PathBuf) {
+        let request = self.deferred();
+        self.handle.report_own_turns();
+        self.handle.set_session_mode("main", "plan");
+        self.finish();
+        self.fill(&request);
+        assert!(self.handle.calls().iter().any(|call| matches!(call,
+            RecordedCall::SetSessionMode { turn: Some(2), mode, .. } if mode == "ask-first")));
+        assert_eq!(self.resume()["turns"][0]["requests"][0]["answer"], "submitted");
+        (request, self.only_file())
+    }
+
     fn finish_prompt(&mut self, turn: u64, outcome: TurnOutcome) {
         self.handle.push_event(HarnessEvent::PromptFinished {
             thread_id: self.thread.clone(),
@@ -296,5 +308,116 @@ fn only_the_receiving_prompt_can_acknowledge_delivery_and_does_so_once() {
         assert_eq!(s.resume()["turns"][0]["requests"][0]["answer"], "provided");
         assert!(path.is_file());
         s.check_request_storage();
+    }
+}
+
+#[test]
+fn stopping_an_unsent_private_prompt_behind_a_report_spares_the_report() {
+    let mut s = Session::new("ask-first");
+    let (request, path) = s.prepare_private_prompt();
+    let reader = File::open(&path).unwrap();
+    s.handle.push_event(HarnessEvent::OwnTurnBegan {
+        thread_id: s.thread.clone(),
+        message: String::new(),
+        source: crowbar_lever::harness::OwnTurnSource::Report {
+            turn: 1,
+            reference: "report-1".into(),
+        },
+    });
+    s.service.on_harness_readable(&mut s.log);
+    let history = s.resume();
+    assert_eq!(history["turns"][2]["origin"], "harness");
+    assert_eq!(history["turns"][0]["requests"][0]["answer"], "submitted");
+    assert_eq!(s.send(json!({"op":"stop","thread":s.thread,"turn":2}))["reply"], "ok");
+    let history = s.resume();
+    assert_eq!(history["turns"][2]["state"], "working");
+    assert_eq!(history["turns"][1]["state"], "stopped");
+    assert_eq!(history["turns"][0]["requests"][0]["answer"], "stopped");
+    assert_erased(&path, reader);
+    s.handle.set_session_mode("main", "ask-first");
+    s.handle.push_events([
+        HarnessEvent::ModeSet {
+            thread_id: s.thread.clone(),
+            turn: Some(2),
+        },
+        HarnessEvent::OwnTurnFinished {
+            thread_id: s.thread.clone(),
+            outcome: TurnOutcome::Done,
+        },
+    ]);
+    s.service.on_harness_readable(&mut s.log);
+    s.wake();
+    assert_eq!(s.resume()["turns"][2]["state"], "done");
+    assert!(
+        !s.handle
+            .calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::SendPrompt { turn: 2, .. }))
+    );
+    s.later_result(&request, 4, "stopped");
+}
+
+#[test]
+fn archiving_a_thread_or_its_project_retires_private_input_before_interrupting_work() {
+    for project in [false, true] {
+        for stage in ["starting", "dispatched", "steering", "live", "accepted"] {
+            let mut s = Session::new("ask-first");
+            let path = match stage {
+                "live" => s.supply(),
+                "starting" => s.prepare_private_prompt().1,
+                "steering" => {
+                    let request = s.deferred();
+                    s.fill(&request);
+                    assert_eq!(s.steers().len(), 1);
+                    s.only_file()
+                }
+                _ => {
+                    let (_, path) = s.dispatch_private_prompt();
+                    if stage == "accepted" {
+                        s.handle.push_event(HarnessEvent::PromptAccepted {
+                            thread_id: s.thread.clone(),
+                            turn: 2,
+                        });
+                        s.service.on_harness_readable(&mut s.log);
+                    }
+                    path
+                }
+            };
+            let reader = File::open(&path).unwrap();
+            if project {
+                let db = rusqlite::Connection::open(s.dir.0.join("lever.db")).unwrap();
+                db.execute_batch(
+                    "INSERT INTO projects(id,name) VALUES ('p-one','One');
+                     INSERT INTO project_folders(project,path,identity,main) VALUES ('p-one','/one','one',1);
+                     UPDATE threads SET project_id='p-one',project_state='chosen';",
+                )
+                .unwrap();
+                let preview = s.send(json!({"op":"preview-project-archive","project":"p-one"}));
+                assert_eq!(preview["threads"], 1, "{preview}");
+                let reply = s.send(json!({"op":"archive-project","project":"p-one","revision":preview["revision"]}));
+                assert_eq!(reply["reply"], "project-archived", "{reply}");
+            } else {
+                assert_eq!(s.send(json!({"op":"archive","thread":s.thread}))["reply"], "archived");
+            }
+            assert_erased(&path, reader);
+            let history = s.resume();
+            let expected = match stage {
+                "live" | "accepted" => "provided",
+                "starting" => "archived",
+                _ => "uncertain",
+            };
+            assert_eq!(
+                history["turns"][0]["requests"][0]["answer"], expected,
+                "{project} {stage}"
+            );
+            if expected == "uncertain" {
+                let notes = history["turns"][0]["notes"].to_string();
+                assert!(
+                    notes.contains("Archived") && notes.contains("couldn’t confirm"),
+                    "{project} {stage} {notes}"
+                );
+            }
+            s.check_request_storage();
+        }
     }
 }
