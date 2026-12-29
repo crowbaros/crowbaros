@@ -251,6 +251,32 @@ With the drawer closed, the terminal tries the ambiguous name and launches
 in Garden twice with one key. Check for one new thread, the same link on
 both attempts, and focus in the same terminal.
 
+### Time a message after a network change
+
+Run [network_timing.py](network_timing.py) with a built Lever and the native
+Claude Code and Codex executables. It needs Linux with unprivileged user
+and network namespaces, Python 3.12 or later, bubblewrap, util-linux and
+iproute2. It opens no guest and needs no account.
+
+```sh
+lab/void/network_timing.py --lever target/debug/crowbar-lever \
+    --claude "$CROWBAR_CLAUDE" --codex "$CROWBAR_CODEX" --runs 3
+```
+
+Each trial runs Lever with an empty home and a scripted Model across two
+private links. Only the disposable namespaces get new addresses or routes.
+The check times each send on Lever's person socket through the end of its
+answer. Compare `elapsed_ms` after two idle seconds with `startup_ms` for
+the first send. A timeout fails the check. Set `--limit 150` to observe a
+long stall or `--case route` to try just the loss of the old route.
+
+Claude Code and Codex over WebSocket should keep their connection while
+idle and when a changed default route still carries it. Codex should also
+keep it when only its spare WebSocket loses its route. Removing the old
+address or blocking its route should start one replacement harness.
+Codex over HTTP opens a fresh connection itself. The check counts each
+question at the Model and reads both exchanges back from Lever.
+
 ### Review a drawer change
 
 ```sh
