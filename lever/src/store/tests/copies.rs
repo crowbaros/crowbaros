@@ -1016,6 +1016,7 @@ fn what_changed_in_a_copy_is_the_childs_work_only_while_no_other_thread_was_ther
 }
 
 mod removal {
+    use super::super::lookups::{bounded, steps};
     use super::*;
     use crate::project::copies::removal::Outcome;
     use crowbar_protocol::lever::{COPY_REMOVED, ReviewCopies};
@@ -1086,6 +1087,33 @@ mod removal {
         assert!(saved.copy.unwrap().made.unwrap().copy_removed);
         assert!(store.copy_plan(&copies.unheld("c-note").0).is_err());
         copies.tree.close();
+    }
+
+    #[test]
+    fn finding_a_background_command_before_a_removal_takes_the_same_steps_in_a_long_thread() {
+        let measured = |acts: i64| {
+            let copies = Copies::new("copies-long");
+            let task = attached(&copies, "c-long", "a");
+            let store = &copies.tree.store;
+            copies.tree.end("a", &TurnState::Done);
+            store
+                .conn
+                .execute_batch(&format!(
+                    "INSERT INTO turns (thread_id,turn_number,message,state,created_at,ended_at) VALUES ('a',2,'Next','done',1,2);
+                     INSERT INTO acts (id,thread_id,turn_number,harness_call_id,kind,title,state,seq)
+                     VALUES ('first','a',1,'last','execute','Run','background',1);
+                     WITH RECURSIVE n(n) AS (SELECT 2 UNION ALL SELECT n+1 FROM n WHERE n<{acts})
+                     INSERT INTO acts (id,thread_id,turn_number,harness_call_id,kind,title,state,seq)
+                     SELECT 'act-'||n,'a',2,'call-'||n,'read','Read','done',n FROM n;"
+                ))
+                .unwrap();
+            let target = ReviewCopies::Group { group: task.group };
+            let (steps, plan) = steps(store, || store.removal_plan(target, None).unwrap());
+            assert!(plan.review.copies[0].blocked.as_ref().unwrap().contains("command"));
+            copies.tree.close();
+            steps
+        };
+        bounded("background command", measured(500), measured(5000));
     }
 
     #[test]

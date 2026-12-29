@@ -1,7 +1,7 @@
 //! SQLite schema definition and startup crash recovery.
 
 use super::threads::{ATTACHED_BRANCH, UNSETTLED_ASSIGNMENT_WORK, waiting_for_delegates};
-use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
@@ -18,6 +18,31 @@ fn create_if_empty(conn: &Connection) -> rusqlite::Result<()> {
         tx.execute_batch(SCHEMA)?;
     }
     tx.commit()
+}
+
+fn create_lookups(conn: &Connection) -> rusqlite::Result<()> {
+    let create = || {
+        let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+        tx.execute_batch(LOOKUPS)?;
+        tx.commit()
+    };
+    match create() {
+        Err(error) if error.sqlite_error_code() == Some(ErrorCode::DiskFull) => {
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
+            Ok(())
+        }
+        made => made,
+    }
+}
+
+/// Whether every index in [`LOOKUPS`] is there. A disk too full for them
+/// leaves the database without them until the next start.
+pub(super) fn has_lookups(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT count(*) = ?2 FROM main.sqlite_master WHERE type = 'index' AND instr(?1, ' EXISTS ' || name || ' ON ')",
+        params![LOOKUPS, LOOKUPS.matches("CREATE INDEX ").count() as i64],
+        |row| row.get(0),
+    )
 }
 
 pub(super) fn withdraw_all_waiting(conn: &Connection) -> Result<(), String> {
@@ -42,6 +67,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     )
     .map_err(failed)?;
     create_if_empty(conn).map_err(failed)?;
+    create_lookups(conn).map_err(failed)?;
     super::connection::text::prepare(conn).map_err(failed)?;
 
     conn.execute_batch(&format!(
@@ -625,6 +651,20 @@ pub(super) fn recover_tasks(conn: &Connection, now: i64) -> Result<(), String> {
     .map_err(failed)?;
     tx.commit().map_err(failed)
 }
+
+/// Indexes that only make reads faster. They are outside [`SCHEMA`], so adding
+/// one keeps the database's name and its history. An index whose definition
+/// changes needs a new name, and the one it replaces a `DROP INDEX IF EXISTS`.
+pub(super) const LOOKUPS: &str = "
+CREATE INDEX IF NOT EXISTS acts_by_call ON acts(thread_id, harness_call_id, seq) WHERE harness_call_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS acts_by_seq ON acts(thread_id, seq) WHERE seq > 0;
+CREATE INDEX IF NOT EXISTS thoughts_by_seq ON thoughts(thread_id, seq) WHERE seq > 0;
+CREATE INDEX IF NOT EXISTS compactions_by_seq ON compactions(thread_id, seq) WHERE seq > 0;
+CREATE INDEX IF NOT EXISTS subagents_by_seq ON subagents(thread_id, seq) WHERE seq > 0;
+CREATE INDEX IF NOT EXISTS steers_by_seq ON steers(thread_id, seq) WHERE seq > 0;
+CREATE INDEX IF NOT EXISTS notes_by_seq ON notes(thread_id, activity_seq) WHERE activity_seq > 0;
+CREATE INDEX IF NOT EXISTS threads_by_session ON threads(harness_session_id);
+";
 
 pub(super) const SCHEMA: &str = "
 CREATE TABLE meta (

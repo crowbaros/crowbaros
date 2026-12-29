@@ -14,7 +14,7 @@ mod project_queue;
 const LIMITED: DelegateAccess = DelegateAccess::Commands;
 const PARENT: DelegateAccess = DelegateAccess::Parent;
 
-fn folder() -> CheckedFolder {
+pub(super) fn folder() -> CheckedFolder {
     CheckedFolder {
         cwd: "/tmp".into(),
         identity: "folder".into(),
@@ -29,7 +29,7 @@ fn started(child: &str, access: DelegateAccess) -> DelegatePlan {
     }
 }
 
-fn request(parent: &str, key: &str, report: &TaskReport, orders: &[&[u32]]) -> DelegateGroup {
+pub(super) fn request(parent: &str, key: &str, report: &TaskReport, orders: &[&[u32]]) -> DelegateGroup {
     let mut request = task();
     request.thread = parent.into();
     request.key = key.into();
@@ -46,7 +46,7 @@ fn request(parent: &str, key: &str, report: &TaskReport, orders: &[&[u32]]) -> D
 
 const LESS: &str = "This task gets less than was chosen.";
 
-fn plans(request: &DelegateGroup, access: DelegateAccess) -> Vec<DelegatePlan> {
+pub(super) fn plans(request: &DelegateGroup, access: DelegateAccess) -> Vec<DelegatePlan> {
     let plan = |(index, choice): (usize, &crowbar_protocol::lever::Assignment)| {
         let plan = started(&format!("{}-{}", request.key, index + 1), access);
         if choice.after.is_empty() {
@@ -73,7 +73,7 @@ fn give(
     store.begin_group(request, &folder(), &plans(request, access), admission(true, 12))
 }
 
-fn end(store: &Store, task: &TaskSummary, state: &TurnState, now: i64) -> Option<FinishedTask> {
+pub(super) fn end(store: &Store, task: &TaskSummary, state: &TurnState, now: i64) -> Option<FinishedTask> {
     let child = task.child.as_ref().filter(|_| task.state == TaskState::Working)?;
     store.finish_turn(&child.thread, child.turn, state, None, now).unwrap();
     store.finish_task(&child.thread, child.turn, now).unwrap().finished()

@@ -4213,6 +4213,15 @@ record.
   every work folder stay. A session its harness still lists can come back as a
   new thread, without its project or the access it had. What it buys: the schema
   is one statement of what is there, and no reader has to know an earlier one.
+  An index that only makes reads faster goes in `LOOKUPS` beside the schema.
+  Lever adds it when it opens the database, and the name stays the same. A
+  unique index is a rule about what may be saved, so it goes in the schema.
+  Every write to the table pays for an index, so measure both before adding
+  one. SQLite can also choose a new index for a read that was better without
+  it. `acts(thread_id, seq)` would make a read of one turn go through the whole
+  thread, so that index has `WHERE seq > 0`, and only a query that says the
+  same can use it. No read may need one of these indexes to be right, because
+  Lever opens the database without them when the disk is too full.
 - **Some outside programs are driven by reading what they print.** XBPS's
   tools, `wpctl`, `pw-mon`, and `sv status` have no interface but their
   text, so one module reads each. `crowbar_actions::software` holds XBPS's

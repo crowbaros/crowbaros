@@ -573,6 +573,10 @@ impl Store {
         &self.path
     }
 
+    pub(crate) fn has_lookups(&self) -> Result<bool, String> {
+        schema::has_lookups(&self.conn).map_err(|e| format!("could not check the lookup indexes: {e}"))
+    }
+
     /// Opens or creates the SQLite database at `path` in WAL mode with
     /// person-only (`0600`) permissions on the database and its sidecar files.
     /// Any turn left in `working` state by a prior Lever process is marked

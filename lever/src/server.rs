@@ -651,6 +651,12 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
     }
 
     let store = Store::open(&database_in(&options.state), unix_now())?;
+    if !store.has_lookups()? {
+        let _ = log.write(
+            Event::Error,
+            "the disk is too full for the database's lookup indexes, so long threads are slower until Lever starts with more room",
+        );
+    }
 
     let person_channel = Channel {
         peer: "the person",
