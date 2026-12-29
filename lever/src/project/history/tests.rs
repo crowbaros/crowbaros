@@ -201,6 +201,28 @@ fn real_content_at_a_watcher_probe_path_still_counts_as_an_edit() {
     }
 }
 
+fn scan_with_no_text_left<'a>(p: &'a Project, holding: Holding<'a>) -> Scan<'a> {
+    Scan {
+        holding,
+        scope: &p.scope,
+        registered: &[],
+        others: HashSet::new(),
+        base: &p.root,
+        track_project: true,
+        snapshot: Snapshot::default(),
+        tracked: BTreeSet::new(),
+        tracked_root: PathBuf::new(),
+        ignores: Ignores::default(),
+        entries: 0,
+        paths: 0,
+        read: 0,
+        hashed: 0,
+        hash_left: UNHURRIED.hash,
+        text: MAX_TEXT,
+        deadline: Instant::now() + UNHURRIED.capture,
+    }
+}
+
 #[test]
 fn a_full_text_budget_does_not_turn_watcher_activity_into_a_change() {
     let p = Project::new();
@@ -208,25 +230,7 @@ fn a_full_text_budget_does_not_turn_watcher_activity_into_a_change() {
     let mut before = Snapshot::default();
     for state in ["", "0", "1"] {
         p.write(&path, state);
-        let mut scan = Scan {
-            holding: ALL,
-            scope: &p.scope,
-            registered: &[],
-            others: HashSet::new(),
-            base: &p.root,
-            track_project: true,
-            snapshot: Snapshot::default(),
-            tracked: BTreeSet::new(),
-            tracked_root: PathBuf::new(),
-            ignores: Ignores::default(),
-            entries: 0,
-            paths: 0,
-            read: 0,
-            hashed: 0,
-            hash_left: UNHURRIED.hash,
-            text: MAX_TEXT,
-            deadline: Instant::now() + UNHURRIED.capture,
-        };
+        let mut scan = scan_with_no_text_left(&p, ALL);
         scan.folder(&p.root, &p.scope.folders[0]).unwrap();
         assert_eq!(scan.read, state.len());
         assert_eq!(scan.text, MAX_TEXT);
@@ -742,20 +746,18 @@ fn a_later_capture_shares_equal_text_and_holds_only_large_contents_that_changed(
 #[test]
 fn an_earlier_text_is_not_hashed_to_see_whether_a_large_file_changed() {
     let p = Project::new();
-    let page = "page\n".repeat(1_000);
-    p.write("z", &page);
+    p.write("page", "page\n");
     let before = p.capture();
-    for number in 0..MAX_TEXT / MAX_TEXT_FILE {
-        p.write(&format!("a/{number:02}"), "x".repeat(MAX_TEXT_FILE));
-    }
     let holding = Holding {
         large: true,
         earlier: Some(&before),
     };
-    let after = capture_holding(&p.scope, &[], UNHURRIED, holding);
-    let digest = after.files[Path::new("z")].known_digest().unwrap();
-    assert_eq!(after.large[&digest], page.as_bytes());
-    assert!(!changed_paths(&before, &after).contains(Path::new("z")));
+    let mut scan = scan_with_no_text_left(&p, holding);
+    scan.folder(&p.root, &p.scope.folders[0]).unwrap();
+    let after = scan.snapshot;
+    let digest = after.files[Path::new("page")].known_digest().unwrap();
+    assert_eq!(after.large[&digest], b"page\n");
+    assert!(changed_paths(&before, &after).is_empty());
 }
 
 mod sharing {
