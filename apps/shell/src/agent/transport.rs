@@ -1657,9 +1657,9 @@ fn connect_and_bootstrap(
         }
     }
 
-    if let Err(e) = stream.write_frame_before(&ClientRequest::Watch, deadline) {
-        log::warn!("Asking Lever to watch threads: {}", frame_error_to_anyhow(e));
-    }
+    stream
+        .write_frame_before(&ClientRequest::Watch, deadline)
+        .map_err(|e| BootstrapError::Fatal(frame_error_to_anyhow(e)))?;
 
     let stream = stream.into_inner();
     stream
