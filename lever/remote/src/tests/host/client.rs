@@ -2,7 +2,7 @@
 
 use super::*;
 use async_tungstenite::tungstenite::{
-    Message,
+    Error, Message,
     protocol::{Role, WebSocket},
 };
 use crowbar_protocol::remote::{Frame, Resume};
@@ -123,8 +123,12 @@ pub(crate) struct Socket(WebSocket<TcpStream>);
 
 impl Socket {
     pub(crate) fn read(&mut self) -> Frame {
-        let text = self.0.read().unwrap().into_text().unwrap();
-        decode(text.as_bytes()).unwrap()
+        self.try_read().unwrap()
+    }
+
+    pub(crate) fn try_read(&mut self) -> Result<Frame, Error> {
+        let text = self.0.read()?.into_text()?;
+        Ok(decode(text.as_bytes()).unwrap())
     }
 
     pub(crate) fn snapshot(&mut self) -> (Cursor, Value) {

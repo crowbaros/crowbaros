@@ -950,15 +950,19 @@ class Changes(unittest.TestCase):
                 result = subprocess.run(['bash', '-e', '-c', cargo + script], cwd=REPO_ROOT, capture_output=True,
                                         env=dict(os.environ, RUNNER_TEMP=temp))
                 self.assertEqual(result.returncode == 0, passes, result.stderr)
-        tests = 0
-        for source in (REPO_ROOT / 'lever/remote/src').rglob('*.rs'):
-            text = source.read_text()
-            for name in re.findall(r'#\[ignore[^\n]*\]\n\s*fn (\w+)', text):
-                self.assertTrue(name.startswith('real_lever'), name)
-                tests += 1
-            for variable in re.findall(r'program\("(\w+)"\)', text):
-                self.assertIn(f' {variable}="$PWD/target/debug/', script)
-        self.assertTrue(tests)
+        tests = REPO_ROOT / 'lever/remote/src/tests'
+        rig = (tests / 'real.rs').read_text()
+        variables = re.findall(r'program\("(\w+)"\)', rig)
+        self.assertTrue(variables)
+        for variable in variables:
+            self.assertIn(f' {variable}="$PWD/target/debug/', script)
+        files = sorted((tests / 'real').rglob('*.rs'))
+        self.assertEqual(sorted(re.findall(r'^mod (\w+);$', rig, re.M)), [path.stem for path in files])
+        for path in files:
+            text = path.read_text()
+            names = re.findall(r'#\[test\]\n#\[ignore[^\n]*\]\nfn (real_lever\w*)\(', text)
+            self.assertTrue(names, path)
+            self.assertEqual(len(names), text.count('#[test]'), path)
 
     def test_a_job_that_fails_or_is_cancelled_fails_the_gate(self):
         job = WORKFLOW.read_text().split('  rust:\n', 1)[1].split('  shell:\n', 1)[0]

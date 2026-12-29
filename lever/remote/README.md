@@ -178,6 +178,7 @@ python3 base/capacity.py run -- cargo build --locked --all-features --profile te
 ```
 
 CI runs them when Lever, this service or the protocol they share changes.
-To add one, put a file under [`src/tests/real/`](src/tests/real/threads.rs).
+To add one, put a file under [`src/tests/real/`](src/tests/real/threads.rs)
+and name it with a `mod` line in `real.rs`.
 `RealLever::start` in [`real.rs`](src/tests/real.rs) takes the
 [stub harness's script](../examples/crowbar-stub-harness/script.rs).

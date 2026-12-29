@@ -187,8 +187,10 @@ impl View {
             if let Some(found) = ready(&self.snapshot) {
                 return found;
             }
-            assert!(Instant::now() < deadline, "the phone still shows {:?}", self.snapshot);
-            match self.socket.read() {
+            let shown = &self.snapshot;
+            assert!(Instant::now() < deadline, "the phone still shows {shown:?}");
+            let frame = self.socket.try_read();
+            match frame.unwrap_or_else(|error| panic!("{error}, and the phone still shows {shown:?}")) {
                 Frame::Event { event, .. } => stream::apply(&mut self.snapshot, &event).unwrap(),
                 Frame::Resync { snapshot, .. } => self.snapshot = snapshot,
             }
