@@ -231,16 +231,27 @@ Check and live sessions apply the same rules to server replies. Lever
 discards standard error and masks saved values in prose. A recognized
 setting such as `LOG_LEVEL=INFO` matches a whole word. It can still
 appear in a tool name, a schema choice or a structured result. Lever
-preserves those choices and switches such as `DEBUG=1` in JSON text.
+preserves those choices in JSON text. It checks the original text and
+decoded strings for private values. It replaces only affected strings,
+leaving other tokens, number formats and spacing intact. If a private
+value crosses JSON fields, Lever refuses the result.
 
 Lever treats unknown values, paths and HTTP headers as private. It
 masks a folder even inside a longer file path. In text, values shorter
-than four bytes match as whole words. A simple toolset name from
-`X-MCP-Toolsets` can be part of a tool name such as `list_issues`.
-The header stays private in setup and returned data. Lever leaves
-binary content intact or refuses the result if it cannot check it
-safely. It checks the base64 text and the decoded bytes for private
-values. Even a short private value can match by chance.
+than four bytes match as whole words. A tool name can include a
+toolset from `X-MCP-Toolsets`, as in `list_pull_requests`. A user
+label that the variable name itself supplies, as in
+`POSTGRES_USER=postgres`, can appear in `postgres_query`. Lever
+requires a complete name component and still hides those values in
+returned data.
+
+Lever recognizes boolean switches and short numeric limits by their
+option names and values. A setting such as `MAX_RESULTS=10` or
+`X-MCP-Readonly` set to `true` can match a JSON number or boolean, or
+bytes in an image. Credentials and unknown values keep the stricter
+check. Lever checks base64 text and the decoded bytes for these
+values. It forwards binary content intact or refuses the result.
+Even a short private value can match by chance.
 
 Lever drops a private schema default. A private value in a required
 identifier, choice or resource address can make a reply unsafe to
@@ -264,8 +275,8 @@ Check what happened before deciding whether to try again.
 Only use servers you trust. A server can use a value outside Lever or
 encode it in a form Lever cannot recognize. Keep credentials out of
 arguments and URL paths. Lever refuses recognizable credentials there,
-including common password, token and key flags in names such as
-`--password-hash` or `--sessionKeyData`. It cannot tell every
+including common password, token and key flags such as
+`--dbpass`, `--password-hash` and `--sessionKeyData`. It cannot tell every
 unlabelled credential from an ordinary argument. It also refuses to copy
 a saved value into public settings unless the use is clear, such as
 `MCP_TRANSPORT=stdio` with `--transport=stdio`, a matching log level

@@ -179,3 +179,41 @@ fn shared_mcp_toolset_components_require_boundaries_around_the_entire_name() {
         }
     }
 }
+
+#[test]
+fn shared_mcp_typed_limits_are_distinct_from_credentials_and_untrusted_schema_names() {
+    for (key, value, allowed) in [
+        ("MAX_RESULTS", json!(10), true),
+        ("READ_ONLY", json!(true), true),
+        ("API_KEY", json!(10), false),
+        ("UNLABELED", json!(true), false),
+    ] {
+        let values = [(key.into(), value.to_string().into())].into();
+        let mut reply = json!({"jsonrpc":"2.0","id":7,"result":{"structuredContent":{"value":value}}});
+        let original = reply.clone();
+        assert_eq!(redact(&mut reply, &values).is_ok(), allowed, "{key}");
+        if allowed {
+            assert_eq!(reply, original);
+        }
+    }
+    let values = [("CUSTOM".into(), "dummy-private".into())].into();
+    let mut result = json!({"jsonrpc":"2.0","id":7,"result":{"tools":[{
+        "name":"books","inputSchema":{"$schema":"https://json-schema.org/dummy-private/schema"}
+    }]}});
+    assert!(redact(&mut result, &values).is_err());
+}
+
+proptest! {
+    #[test]
+    fn shared_mcp_json_changes_only_the_string_that_contains_a_credential(
+        spaces in "[ \\t\\n]{0,12}",
+        digits in "[1-9][0-9]{20,60}",
+        word in "[a-z]{5,20}"
+    ) {
+        let secret=format!("sample-{word}");
+        let values=[("API_KEY".into(),secret.clone().into())].into();
+        let document=format!(r#"{{"v":{spaces}{digits},"v":{spaces}["\\d+","{secret}",1.00]}}"#);
+        let expected=document.replace(&secret,"[redacted]");
+        prop_assert_eq!(text_result(&values,&document,false).unwrap(),expected);
+    }
+}
