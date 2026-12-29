@@ -735,23 +735,16 @@ class Deadlines(Room):
         deadline = capacity.Deadline(60, None)
 
         def suspended(signals, seconds):
-            self.assertLessEqual(seconds, capacity.LONGEST_WAIT)
             deadline.ends = time.monotonic()
             return mock.Mock(si_signo=signal.SIGSYS)
         with mock.patch.object(signal, 'sigtimedwait', suspended):
             self.assertIsNone(deadline.next_signal({signal.SIGCHLD}))
 
-    def test_a_long_deadline_is_waited_for_in_parts(self):
-        waits = []
-        deadline = capacity.Deadline(1e12, None)
-
-        def nothing(signals, seconds):
-            waits.append(seconds)
-            return None if len(waits) == 1 else mock.sentinel.sent
-        with mock.patch.object(signal, 'sigtimedwait', nothing):
-            self.assertIs(deadline.next_signal({signal.SIGCHLD}), mock.sentinel.sent)
-        self.assertEqual(waits, [capacity.LONGEST_WAIT] * 2)
-        self.finish(self.start('--deadline', '1e12', command=['true']), 0, [])
+    def test_a_deadline_longer_than_a_week_is_refused(self):
+        self.finish(self.start('--deadline', '604800', command=['true']), 0, [])
+        child = self.start('--deadline', '604801', command=['true'])
+        self.assertIn('at most 604800, a week', child.communicate(timeout=30)[1])
+        self.assertEqual(child.returncode, 2)
 
     def test_a_timeout_keeps_its_status_through_a_late_signal_and_a_closed_pipe(self):
         code = ('import capacity, os, owned, signal, sys\n'
@@ -761,10 +754,16 @@ class Deadlines(Room):
                 '    return empty(group, say)\n'
                 'if sys.argv[1] == "signal":\n'
                 '    owned.Group.empty = stopped\n'
+                'release = capacity.Reservation.release\n'
+                'def interrupted(room):\n'
+                '    os.kill(os.getpid(), signal.SIGTERM)\n'
+                '    release(room)\n'
+                'if sys.argv[1] == "release":\n'
+                '    capacity.Reservation.release = interrupted\n'
                 'sys.exit(capacity.run(["sleep", "30"], "build", seconds=0.5))\n')
         self.folder.chmod(0o700)
         env = dict(os.environ, CROWBAR_CAPACITY_DIR=str(self.folder), PYTHONPATH=str(SCRIPT.parent))
-        for case in ('signal', 'pipe'):
+        for case in ('signal', 'release', 'pipe'):
             with self.subTest(case):
                 child = subprocess.Popen([sys.executable, '-c', code, case], env=env, stderr=subprocess.PIPE)
                 self.addCleanup(child.stderr.close)

@@ -42,7 +42,7 @@ POLL = 0.5
 GAVE_UP = 75
 TIMED_OUT = 124
 GRACE = 5
-LONGEST_WAIT = 86400
+LONGEST_DEADLINE = 7 * 86400
 FROM_KERNEL = 0x80
 SAME_CHECKOUT = "this checkout already runs a guest"
 REQUEST = re.compile(r"[0-9]{12,}-[0-9]+\.request")
@@ -524,11 +524,8 @@ class Deadline:
 
         A signal is trusted only before that: Python returns an arbitrary one
         when this process was suspended until the wait was over."""
-        while (left := self.ends - time.monotonic()) > 0:
-            sent = signal.sigtimedwait(signals, min(left, LONGEST_WAIT))
-            if sent and time.monotonic() < self.ends:
-                return sent
-        return None
+        sent = signal.sigtimedwait(signals, max(0, self.ends - time.monotonic()))
+        return sent if time.monotonic() < self.ends else None
 
     def stop(self, status):
         """Give the command `GRACE` seconds to end. The run then has `status`."""
@@ -629,10 +626,19 @@ def run_all(commands, kind, *, jobs=None, memory=None, wait=None, scratch_bytes=
     for number in signals:
         signal.signal(number, stop)
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    group = deadline = mask = None
+
+    def settle():
+        """Let signals in again once everything is given back. None that came late replaces a timeout."""
+        while deadline and deadline.stopped == TIMED_OUT and signal.sigtimedwait(signals, 0):
+            pass
+        if mask is not None:
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+
     with contextlib.ExitStack() as stack:
         extra = {}
-        group = deadline = None
         if seconds:
+            stack.callback(settle)
             group = stack.enter_context(owned.group(next(_cgroups(Path("/proc"), Path("/sys/fs/cgroup")), None)))
         if scratch_bytes:
             folder = stack.enter_context(scratch.scratch(scratch_bytes))
@@ -653,9 +659,8 @@ def run_all(commands, kind, *, jobs=None, memory=None, wait=None, scratch_bytes=
         finally:
             if deadline:
                 deadline.close()
-                while deadline.stopped == TIMED_OUT and signal.sigtimedwait(signals, 0):
-                    pass
-            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+            else:
+                signal.pthread_sigmask(signal.SIG_SETMASK, mask)
 
 
 def command(kind, *words):
@@ -685,6 +690,13 @@ def _positive(text):
     return value
 
 
+def _deadline(text):
+    value = _positive(text)
+    if value > LONGEST_DEADLINE:
+        raise argparse.ArgumentTypeError(f"it must be at most {LONGEST_DEADLINE}, a week")
+    return value
+
+
 def _count(text):
     value = int(text)
     if value < 1:
@@ -701,7 +713,7 @@ def main(argv=None):
     runner.add_argument("--jobs", type=_count, help="use exactly this many jobs")
     runner.add_argument("--memory", type=_positive, metavar="GIB", help="reserve this much memory")
     runner.add_argument("--wait", type=_positive, metavar="SECONDS", help=f"give up after this long, with exit {GAVE_UP}")
-    runner.add_argument("--deadline", type=_positive, metavar="SECONDS",
+    runner.add_argument("--deadline", type=_deadline, metavar="SECONDS",
                         help="once there is room, let the command run this long, then end every process it "
                              f"started, with exit {TIMED_OUT}")
     runner.add_argument("--scratch", type=_positive, metavar="GIB",
