@@ -1,6 +1,6 @@
 use super::{heard, idle_claude, init, lifecycle, send};
 use crate::claude::ClaudeHarness;
-use crate::harness::{Harness, HarnessEvent, OwnTurnSource};
+use crate::harness::{Harness, HarnessEvent, OwnTurnSource, TurnOutcome};
 use jiff::Timestamp;
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -407,6 +407,71 @@ fn only_owned_schedule_requests_can_wait_for_acknowledgment() {
         h.retiring_after_move();
         heard(&mut h, event("main"));
         assert!(h.schedule.hooks.is_empty(), "{name} after a project move");
+    }
+}
+
+#[test]
+fn a_wakeup_result_cannot_finish_an_unstarted_command() {
+    for identity in ["other", "missing", "list", "conflict"] {
+        let mut h = idle_claude();
+        let command = send(&mut h, 2);
+        let mut start = lifecycle("other", "started");
+        start["wakeup_source"] = json!("loop_wakeup");
+        start["scheduled_for"] = json!(Timestamp::now().as_millisecond());
+        heard(&mut h, start);
+        heard(&mut h, hook("other", "UserPromptSubmit", "Wake up", Value::Null));
+        assert!(heard(&mut h, init()).is_empty());
+        let mut result = json!({"type":"result","session_id":"s","subtype":"success","is_error":false});
+        match identity {
+            "other" => result["user_message_uuid"] = json!("other"),
+            "list" => result["user_message_uuids"] = json!(["other"]),
+            "conflict" => {
+                result["user_message_uuid"] = json!(command);
+                result["user_message_uuids"] = json!(["other"]);
+            }
+            _ => {}
+        }
+        let events = heard(&mut h, result);
+        assert!(events.is_empty(), "{identity}: {events:?}");
+        let events = heard(&mut h, lifecycle(&command, "refused"));
+        assert!(
+            matches!(events.as_slice(), [
+                HarnessEvent::PromptFinished { turn: 2, outcome: TurnOutcome::Failed(failure), .. }
+            ] if failure.prompt_refused),
+            "{identity}: {events:?}"
+        );
+    }
+}
+
+#[test]
+fn a_prompt_result_can_finish_without_a_start_event() {
+    for identity in ["single", "list", "after-wakeup", "ordinary"] {
+        let mut h = idle_claude();
+        let command = send(&mut h, 2);
+        let mut result = json!({"type":"result","session_id":"s","subtype":"success","is_error":false});
+        if identity != "ordinary" {
+            assert!(heard(&mut h, init()).is_empty());
+            if identity == "after-wakeup" {
+                assert!(heard(&mut h, result.clone()).is_empty());
+            }
+            if identity == "list" {
+                result["user_message_uuids"] = json!([command]);
+            } else {
+                result["user_message_uuid"] = json!(command);
+            }
+        }
+        let events = heard(&mut h, result);
+        assert!(
+            matches!(
+                events.as_slice(),
+                [HarnessEvent::PromptFinished {
+                    turn: 2,
+                    outcome: TurnOutcome::Done,
+                    ..
+                }]
+            ),
+            "{identity}: {events:?}"
+        );
     }
 }
 

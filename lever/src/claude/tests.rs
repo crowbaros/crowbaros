@@ -1599,10 +1599,7 @@ fn cancel_async_message_distinguishes_confirmed_cancel_stop_and_unconfirmed() {
     );
     assert!(matches!(
         ev2.first(),
-        Some(HarnessEvent::SteerAnswered {
-            steer: 7,
-            taken: Ok(())
-        })
+        Some(HarnessEvent::SteerUnconfirmed { steer: 7, taken: true })
     ));
 
     let mut h3 = make_harness(TurnOutcome::Done);
@@ -1616,10 +1613,7 @@ fn cancel_async_message_distinguishes_confirmed_cancel_stop_and_unconfirmed() {
     );
     assert!(matches!(
         ev3.first(),
-        Some(HarnessEvent::SteerAnswered {
-            steer: 7,
-            taken: Ok(())
-        })
+        Some(HarnessEvent::SteerUnconfirmed { steer: 7, taken: true })
     ));
 
     let mut h4 = make_harness(TurnOutcome::Stopped);
@@ -2756,7 +2750,11 @@ fn a_message_claude_code_lets_go_ends_its_turn_once_and_the_run_goes_on_in_its_o
             send(&mut harness, 2)
         } else {
             let uuid = send(&mut harness, 2);
-            heard(&mut harness, init());
+            assert!(heard(&mut harness, init()).is_empty());
+            assert!(matches!(
+                heard(&mut harness, spoken()).as_slice(),
+                [HarnessEvent::TextChunk { .. }]
+            ));
             uuid
         };
         let events = heard(&mut harness, lifecycle(&uuid, state));
@@ -2764,7 +2762,7 @@ fn a_message_claude_code_lets_go_ends_its_turn_once_and_the_run_goes_on_in_its_o
             matches!(events.as_slice(), [
                 HarnessEvent::PromptFinished { turn: 2, outcome: TurnOutcome::Failed(failure), .. },
                 HarnessEvent::OwnTurnBegan { .. },
-            ] if failure.message == "Full."),
+            ] if failure.message == "Full." && failure.prompt_refused),
             "{events:?}"
         );
         assert!(heard(&mut harness, lifecycle(&uuid, state)).is_empty());

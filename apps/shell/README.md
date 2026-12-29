@@ -1489,8 +1489,15 @@ exercise the choices and verify which prompts reach the harness.
   In a tall drawer, **Review** (`review-request`) beside the waiting status
   unfolds the request and puts the keyboard on its heading. It leaves the
   draft and every choice untouched.
-  For an external credential, the drawer shows who asked, the reason and
-  how long the temporary files can last. Other apps on your account can
+  For an external credential, the drawer shows who asked, the reason,
+  when the card closes and how long the temporary files can last.
+  The card stays open for up to an hour, even after the Agent finishes
+  its turn or the turn is interrupted. If you submit it later, the Agent
+  can continue in this thread. **Submitted** means Lever has your answer.
+  **Provided** means Lever passed it to the Agent. If delivery is
+  unconfirmed, check with the Agent before trying again.
+  Stop, archive, deletion, changing the Model or access, or restarting
+  Lever closes the card. Other apps on your account can
   read those files. **Open** names the sign-in host
   and opens it in your default browser. Check the host before signing in.
   A private field hides what you type. Use its eye button to check it.

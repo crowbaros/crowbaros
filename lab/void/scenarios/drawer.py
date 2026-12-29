@@ -21,8 +21,9 @@ PRIVATE_REQUESTS = [
         'label': 'Pairing code', 'reason': 'Pair the reading tablet.', 'placeholder': 'Code on the tablet'}},
      'after_tool': 'The tablet is still unpaired.'},
     {'match': 'Check the sample deadline', 'tool_call': {'name': 'crowbar_request_secret', 'arguments': {
-        'label': 'Reading list code', 'reason': 'Verify the reading list.', 'timeoutMs': 15000}},
-     'after_tool': 'The code expired.'},
+        'label': 'Reading list code', 'reason': 'Verify the reading list.', 'timeoutMs': 1000}},
+     'after_tool': 'The code request is still open.'},
+    {'match': 'Private input provided for turn 1.', 'reply': 'The reading list is ready.'},
 ]
 
 
@@ -990,7 +991,16 @@ def exercise_private_requests(stub, terminal):
     thread, request = open_request(PRIVATE_REQUESTS[2])
     click('secret-field:' + request + ':0')
     session.type(PRIVATE_INPUTS[1])
-    settled(thread, request, 'timed_out', '36-timed-out', interrupted=True)
+    session.wait('the private request stays open after the tool and the first turn finish',
+                 lambda: (v := session.agent_view()) and v['state']['turns'][0]['state']['kind'] == 'done'
+                 and stub.control(v, 'secret-submit:' + request) and waiting_links(v), timeout=45)
+    frame(session, '36-still-open', min_canvas=0.24)
+    session.key('ret')
+    session.wait('submitting late starts one follow-up turn',
+                 lambda: (turns := session.agent_view()['state']['turns']) and len(turns) == 2
+                 and turns[1]['state']['kind'] == 'done' and 'The reading list is ready.' in turns[1]['answer'],
+                 timeout=45)
+    settled(thread, request, 'provided', '36a-provided')
     click('close')
     session.wait('the terminal regains focus after private input',
                  lambda: not session.agent_view()['drawer_up'] and session.snapshot()['active']['address'] == terminal)

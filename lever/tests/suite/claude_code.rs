@@ -3786,3 +3786,83 @@ fn search_with_claude(mode: &str) {
         "t-atlas"
     );
 }
+
+#[test]
+fn claude_private_steer_is_unconfirmed_on_exit() {
+    unconfirmed_private_steer(true);
+}
+
+#[test]
+fn claude_private_steer_is_unconfirmed_when_cancellation_is_not_confirmed() {
+    unconfirmed_private_steer(false);
+}
+
+fn unconfirmed_private_steer(exit: bool) {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let dir = TempDir::new();
+    let runtime = TempDir(Path::new("/dev/shm").join(dir.0.file_name().unwrap()));
+    std::fs::DirBuilder::new().mode(0o700).create(&runtime.0).unwrap();
+    let finish = if exit {
+        json!({"step":"exit_mid_turn"})
+    } else {
+        json!({"step":"text","text":"Finishing."})
+    };
+    let config = json!({"version":"2.1.345", "rules":[{"contains":"Pair the tablet","steps":[
+        {"step":"call_mcp","id":"pair","server":"crowbar","tool":"request_secret",
+         "arguments":{"label":"Pairing code","reason":"Connect the tablet","timeoutMs":25}},
+        {"step":"text","text":"Waiting for input."},
+        {"step":"await_steer","acknowledge":false,"timeout_ms":15000},finish
+    ]}]});
+    let (lever, mut peer) = configured_parent_in(
+        &dir.0,
+        config,
+        &dir.0,
+        &[],
+        &[("XDG_RUNTIME_DIR", runtime.0.to_str().unwrap())],
+    );
+    let mut person = handshake(&lever.person);
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","instance":"claude-code","mode":"ask-first","text":"Pair the tablet"}),
+    );
+    assert_eq!(sent["reply"], "sent");
+    let thread = sent["thread"].as_str().unwrap();
+    peer.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    let card = read_until(&mut peer, |v| {
+        v["event"] == "request" || matches!(v["event"].as_str(), Some("done" | "failed"))
+    });
+    assert_eq!(card["kind"], "request_secret");
+    let ready = read_until(&mut peer, |v| {
+        matches!(v["event"].as_str(), Some("text" | "done" | "failed"))
+    });
+    assert_eq!(ready["event"], "text");
+    let sample = "example-tablet-code";
+    let answer = call(
+        &mut person,
+        json!({"op":"answer-secret", "thread":thread, "request":card["request"],
+        "values":{"secret":sample}}),
+    );
+    assert_eq!(answer["reply"], "ok");
+    let mut history = Value::Null;
+    common::wait_until("the private steer to settle", || {
+        history = resume(&mut person, thread);
+        let outcome = &history["turns"][0]["requests"][0]["answer"];
+        history["turns"].as_array().unwrap().len() > 1
+            || !matches!(outcome.as_str(), Some("submitted" | "delivering") | None)
+    });
+    assert_eq!(history["turns"][0]["requests"][0]["answer"], "uncertain");
+    assert_eq!(history["turns"].as_array().unwrap().len(), 1);
+    let log = live_log_entries(&dir.0.join("log"));
+    assert_eq!(log.iter().filter(|entry| entry["event"] == "steer_queued").count(), 1);
+    if !exit {
+        assert!(
+            log.iter()
+                .any(|entry| entry["event"] == "cancel_async_message" && entry["cancelled"] == false)
+        );
+    }
+    let files = runtime.0.join("crowbar-lever/secrets").join(thread);
+    assert!(std::fs::read_dir(files).unwrap().next().is_none());
+    let messages = format!("{} {}", history, lever.log_text());
+    assert!(!messages.contains(sample) && !messages.contains("crowbar-lever/secrets/"));
+}

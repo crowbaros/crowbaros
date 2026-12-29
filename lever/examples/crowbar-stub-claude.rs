@@ -123,6 +123,8 @@ enum Step {
     },
     #[serde(rename = "await_steer")]
     AwaitSteer {
+        #[serde(default = "yes")]
+        acknowledge: bool,
         #[serde(default = "default_steer_timeout")]
         timeout_ms: u64,
         #[serde(default = "default_steer_prefix")]
@@ -1308,6 +1310,7 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 message(&user_msg);
             }
             Step::AwaitSteer {
+                acknowledge,
                 timeout_ms,
                 reply_prefix,
             } => {
@@ -1338,6 +1341,9 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                             "state": "queued",
                         }),
                     );
+                    if !acknowledge {
+                        continue;
+                    }
                     callback(ctx, "UserPromptSubmit", json!({}));
                     emit(
                         out,

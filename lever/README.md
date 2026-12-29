@@ -9950,6 +9950,8 @@ began), and the messages that wait behind it or for its harness, that a Stop
 dropped, or whose delivery is uncertain (`"queued":[...]`, each with Lever's
 `queued` ID, its `text`, and a `state`
 of `queued`, `steering`, `confirming`, `dropped`, or `uncertain`).
+A turn begun for private input carries `"origin":"private-input"` and a
+message naming the turn that asked for it.
 A turn the harness began itself carries `"origin":"harness"`. Its `message`
 is `Claude Code started a scheduled turn` for a scheduled job, `/compact`
 for an idle compaction and empty for a background report.
@@ -10662,6 +10664,9 @@ in a resumed thread. The person's messages omit it.
   A turn returning [results](#what-a-report-holds) carries `"origin":"task-result"`
   and the message Lever prepared from the assigned turn.
 
+  A turn begun for a late answer to `request_secret` carries
+  `"origin":"private-input"`. Its `text` names the turn that asked for it.
+
   A turn the harness began itself carries `"origin":"harness"`. Its `text`
   is `Claude Code started a scheduled turn` for a scheduled job, `/compact`
   for an idle compaction and empty for a background report, including one
@@ -10837,9 +10842,38 @@ in a resumed thread. The person's messages omit it.
   match arrives already `answered`, with the same `choice` and no answer
   to give. A `keep_note` request has the suggested
   `note` (`kind`, `text`, `source`) while it waits. `state` is `waiting`,
-  `answered` (with `answer`), or `withdrawn`. A `request_secret`,
-  `request_thread`, `list_threads` or `keep_note` request that waited too long is `withdrawn` with the
-  `answer` `timed_out`:
+  `answered` (with `answer`), or `withdrawn`. A `request_thread`, `list_threads` or `keep_note`
+  request that waited too long is `withdrawn` with the `answer` `timed_out`.
+
+  A [private request](../docs/architecture.md#external-credentials)
+  (`request_secret`) carries `secret.expires_at` in Unix seconds while
+  waiting. The card lasts up to one hour. The tool waits 180 seconds by
+  default, at most 200 seconds, then returns `status` `pending`, `request`,
+  `label` and `expires_at`. The same form in that thread and goal returns
+  the open card without extending it. A `clientRequestId` identifies one
+  form per caller and turn, even when that caller joined an existing
+  request. Joining ends a live wait early and both callers get `pending`.
+  A late answer goes to the working turn when possible, otherwise
+  to one follow-up turn. The harness gets the paths
+  in `input.file` or `input.files`. A retry gets `status` `submitted`
+  until delivery. After delivery the same key gets `provided` without
+  paths. The Agent can ask for a correction with a new key or no key
+  as soon as the harness takes the follow-up prompt.
+
+  An answered card can show `submitted` or `delivering` until the handoff.
+  Keep watching for the follow-up or a final receipt. `provided` confirms
+  delivery and `declined` records a refusal. A withdrawn card names the
+  reason in `answer` (`timed_out`, `stopped`, `archived`, `deleted`,
+  `restarted`, `interrupted`, `access_changed`, `model_changed`,
+  `session_changed`, `folder_changed`, `goal_changed`, `unavailable`,
+  `undelivered` or `uncertain`). A follow-up that cannot start or is
+  explicitly refused is `undelivered`. If the harness may have taken
+  the input, Lever reports `uncertain` and never sends the files again.
+  Lever clears only the closure reasons included in a prompt the harness
+  accepts. Background output from Claude Code leaves them pending until
+  it confirms the prompt. An interrupted turn can still have an open
+  card with a `secret` descriptor. After reconnecting, offer the form
+  only when Lever confirms it is still open.
 
   ```json
   {"event":"request","thread":"t-01a2b3c4d5e6","turn":1,"request":"r-01a2b3c4d5e6","act":"act-01a2b3c4d5e6","kind":"command","title":"echo hi","detail":"echo hi","answers":[{"answer":"once","name":"Allow once"},{"answer":"always","name":"Always allow"},{"answer":"no","name":"Reject"}],"state":"waiting"}

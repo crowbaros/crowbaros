@@ -972,7 +972,7 @@ fn turn_from_wire(mut t: TurnWire) -> Turn {
         retry: t.retry,
         started: t.started,
         ended: t.ended,
-        from_harness: t.origin == Some(TurnOrigin::Harness),
+        from_harness: matches!(t.origin, Some(TurnOrigin::Harness | TurnOrigin::PrivateInput)),
         from_wait: t.origin == Some(TurnOrigin::Wait),
         from_task: t.origin == Some(TurnOrigin::TaskResult),
         assignment: t.origin.as_ref().is_some_and(TurnOrigin::is_assignment),

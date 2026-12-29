@@ -45,6 +45,8 @@ fn provide(secrets: &mut Secrets, thread: &str, text: &str) -> PathBuf {
             &origin(thread),
             &prompt(),
             BTreeMap::from([("item".into(), SecretValue::new(text))]),
+            "r-live",
+            None,
         )
         .unwrap();
     let reply: serde_json::Value = serde_json::from_str(&path).unwrap();
@@ -86,10 +88,12 @@ fn expiry_clears_the_file_and_retry_without_inheriting_across_threads_or_turns()
     assert!(secrets.private_on_this_machine("Value: example-value"));
     assert!(secrets.private_on_this_machine(path.to_str().unwrap()));
     assert!(!secrets.private_on_this_machine("ordinary answer"));
+    secrets.bind(&origin("t-first"), &prompt(), "r-live", CallReply::Provided);
     secrets.expire(deadline);
     erased(&path, reader, 13);
     assert!(secrets.next_expiry().is_none());
-    assert!(secrets.retry(&origin("t-first"), &prompt()).is_none());
+    let retry = secrets.retry(&origin("t-first"), &prompt()).unwrap();
+    assert!(retry.unwrap_err().contains("erased"));
     assert_eq!(secrets.redact("t-first", "example-value"), "example-value");
 }
 
@@ -161,11 +165,13 @@ fn visible_fields_leave_ordinary_output_intact_and_a_skipped_single_field_has_no
     prompt.fields[0].optional = true;
     let original = origin("t-1");
     let values = BTreeMap::from([("item".into(), SecretValue::new("example-user"))]);
-    let reply = secrets.provide(&original, &prompt, values).unwrap();
+    let reply = secrets.provide(&original, &prompt, values, "r-live", None).unwrap();
     let path: serde_json::Value = serde_json::from_str(&reply).unwrap();
     assert!(path["file"].is_string());
     assert_eq!(secrets.redact("t-1", "/home/example-user"), "/home/example-user");
-    let skipped = secrets.provide(&origin("t-2"), &prompt, BTreeMap::new()).unwrap();
+    let skipped = secrets
+        .provide(&origin("t-2"), &prompt, BTreeMap::new(), "r-empty", None)
+        .unwrap();
     assert_eq!(skipped, "{}");
 }
 
@@ -224,6 +230,62 @@ fn every_utf8_chunk_boundary_preserves_public_text_and_hides_the_longest_active_
 }
 
 #[test]
+fn only_the_first_matching_steer_reply_can_release_one_follow_up_even_with_no_file() {
+    let runtime = Runtime::new();
+    let mut prompt = prompt();
+    prompt.fields[0].optional = true;
+    let replies = [InputReply::Refused, InputReply::Taken, InputReply::Uncertain];
+    for reply in replies {
+        for repeated in replies {
+            let mut secrets = runtime.secrets();
+            let origin = origin("t-1");
+            let recipient = Recipient {
+                instance: "example".into(),
+                session: Some("main".into()),
+                model: None,
+                mode: "ask-first".into(),
+                cwd: "/tmp".into(),
+            };
+            secrets
+                .provide(&origin, &prompt, BTreeMap::new(), "r-1", Some(recipient))
+                .unwrap();
+            secrets.end_turn("t-1", 1);
+            secrets.forget_stopped(|_| false);
+            assert_eq!(secrets.pending_inputs().len(), 1);
+            let context = secrets.steer_input("r-1", 5, 2).unwrap();
+            assert!(secrets.steer_input("r-1", 6, 2).is_none());
+            assert!(!secrets.input_steer_answered(6, repeated));
+            assert!(secrets.pending_inputs().is_empty());
+            assert!(secrets.input_steer_answered(5, reply));
+            assert!(!secrets.input_steer_answered(5, repeated));
+            assert!(secrets.steer_input("r-1", 7, 2).is_none());
+            if matches!(reply, InputReply::Refused) {
+                let pending = secrets.pending_inputs();
+                assert_eq!(pending.len(), 1);
+                assert!(!pending[0].can_steer);
+                secrets.start_input("r-1", 2);
+                assert_eq!(secrets.input_context("r-1").unwrap().2, context);
+                secrets.finish_input("r-1", "provided");
+            }
+            assert!(secrets.pending_inputs().is_empty());
+            assert!(secrets.input_context("r-1").is_none());
+            let expected = if matches!(reply, InputReply::Uncertain) {
+                "uncertain"
+            } else {
+                "provided"
+            };
+            if matches!(reply, InputReply::Refused) {
+                assert_eq!(secrets.next_receipt().unwrap().outcome, "submitted");
+            }
+            let receipt = secrets.next_receipt().unwrap();
+            assert_eq!(receipt.request, "r-1");
+            assert_eq!(receipt.outcome, expected);
+            assert!(secrets.next_receipt().is_none());
+        }
+    }
+}
+
+#[test]
 fn private_attachment_names_exclude_values_and_filenames_on_other_threads() {
     let runtime = Runtime::new();
     let mut secrets = runtime.secrets();
@@ -250,13 +312,13 @@ fn a_queued_secret_is_bound_to_one_record_and_must_still_be_live_at_dispatch() {
         let reader = File::open(&path).unwrap();
         secrets.accept_message(&mut message, 0, Some("q-1"));
         let expiry = secrets.active[0].expires;
-        secrets.change_target("t-1");
+        secrets.change_target("t-1", "session_changed");
         assert!(secrets.queued_ready("t-1", "q-1", &text));
         assert!(!secrets.queued_ready("t-1", "q-2", &text));
         assert!(!secrets.queued_ready("t-1", "q-1", "Check"));
         assert!(!secrets.queued_ready("t-1", "q-1", &format!("{text}-changed")));
         secrets.start_queued("q-1", 2);
-        secrets.change_target("t-1");
+        secrets.change_target("t-1", "session_changed");
         secrets.discard_queued("q-1");
         assert!(secrets.prompt_ready("t-1", 2, &text, "workspace-write").is_ok());
         assert!(secrets.prompt_ready("t-1", 3, &text, "workspace-write").is_err());
@@ -296,4 +358,76 @@ fn only_the_private_file_footer_of_this_thread_requires_a_live_delivery() {
     assert!(!attached_file("t-one", &format!("{attached}\nAn example")));
     assert!(!attached_file("t-one", &attached.replace("/secrets/", "/other/")));
     assert!(!attached_file("t-one", &attached.replace("secret-", "report-")));
+}
+
+#[test]
+fn retiring_unconfirmed_input_wipes_files_and_prevents_retries_only_in_the_receiving_turn() {
+    let runtime = Runtime::new();
+    for steer in [true, false] {
+        for reason in [
+            "stopped",
+            "archived",
+            "timed_out",
+            "model_changed",
+            "access_changed",
+            "session_changed",
+            "folder_changed",
+            "goal_changed",
+            "deleted",
+        ] {
+            let mut secrets = runtime.secrets();
+            let source = origin("t-sign-in");
+            let mut prompt = prompt();
+            let recipient = Recipient {
+                instance: "example".into(),
+                session: Some("main".into()),
+                model: None,
+                mode: "ask-first".into(),
+                cwd: "/tmp".into(),
+            };
+            let values = BTreeMap::from([("item".into(), SecretValue::new("example-value"))]);
+            let result = secrets
+                .provide(&source, &prompt, values, "r-1", Some(recipient))
+                .unwrap();
+            let path: serde_json::Value = serde_json::from_str(&result).unwrap();
+            let path = Path::new(path["file"].as_str().unwrap());
+            let reader = File::open(path).unwrap();
+            secrets.end_turn(&source.thread, 1);
+            assert!(!secrets.input_in_progress(&source.thread));
+            if steer {
+                assert!(secrets.steer_input("r-1", 7, 2).is_some());
+            } else {
+                secrets.dispatch_input("r-1", 2);
+                secrets.start_input("r-1", 2);
+                assert!(secrets.input_context("r-1").is_none());
+                assert!(secrets.pending_inputs().is_empty());
+            }
+            assert!(secrets.input_in_progress(&source.thread));
+            if reason == "timed_out" {
+                secrets.expire(secrets.active[0].expires);
+            } else if reason == "stopped" {
+                secrets.stop_turn(Some(&source.thread), Some(2));
+            } else {
+                secrets.retire(Some(&source.thread), None, reason);
+            }
+            erased(path, reader, 13);
+            assert!(!secrets.input_in_progress(&source.thread));
+            assert!(!secrets.awaiting_input_delivery(&source.thread));
+            assert!(!secrets.input_steer_answered(7, InputReply::Taken));
+            assert!(!secrets.input_steer_answered(7, InputReply::Refused));
+            let receipt = secrets.next_receipt().unwrap();
+            assert_eq!(receipt.outcome, "uncertain");
+            assert_eq!(receipt.unconfirmed.unwrap().1, reason);
+            assert!(secrets.next_receipt().is_none());
+            prompt.key = None;
+            let target = Origin {
+                turn: 2,
+                ..source.clone()
+            };
+            assert_eq!(secrets.retry(&target, &prompt), Some(Err(UNCONFIRMED)));
+            assert!(secrets.retry(&source, &prompt).is_none());
+            secrets.end_turn(&target.thread, target.turn);
+            assert!(secrets.retry(&target, &prompt).is_none());
+        }
+    }
 }

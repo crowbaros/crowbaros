@@ -755,7 +755,7 @@ impl Service {
             .insert(id.to_owned(), Instant::now() + START_RETRY);
     }
 
-    fn ready_for_machine_turn(&self, thread_id: &str, retry: bool) -> bool {
+    pub(super) fn ready_for_machine_turn(&self, thread_id: &str, retry: bool) -> bool {
         (if retry {
             self.free_for_retry(thread_id)
         } else {

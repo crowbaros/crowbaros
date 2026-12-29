@@ -110,11 +110,12 @@ impl Service {
         }
         let turn = self.turn_for_subagent(thread_id, harness_subagent_id)?;
         self.record().heard_of_subagent_session(thread_id, harness_subagent_id);
+        let title = title.map(|value| self.redact_private(thread_id, value));
         let patch = SubagentPatch {
             thread_id,
             turn_number: turn,
             harness_session_id: harness_subagent_id,
-            title,
+            title: title.as_deref(),
             origin: call.map_or(SubagentOrigin::Update, SubagentOrigin::Call),
             state: None,
             error: None,
@@ -278,14 +279,16 @@ impl Service {
             other => other,
         };
         let now = unix_now();
+        let title = title.map(|value| self.redact_private(thread_id, value));
+        let error = error.map(|value| self.redact_private(thread_id, value));
         let patch = SubagentPatch {
             thread_id,
             turn_number: turn,
             harness_session_id: harness_subagent_id,
-            title,
+            title: title.as_deref(),
             origin,
             state: effective_state.clone(),
-            error,
+            error: error.as_deref(),
         };
         let mut broadcasts = Vec::new();
         let saved = self.record().subagent(&patch, now);
@@ -316,7 +319,7 @@ impl Service {
                 } && let Some(sub_id) = existing_id
                     && let Some(active) = self.record().subagent_let_go(&sub_id)
                 {
-                    let err_owned = error.map(str::to_string);
+                    let err_owned = error.as_deref().map(str::to_string);
                     self.record().keep_subagent_end(
                         &active.thread_id,
                         &active.subagent_id,
@@ -334,6 +337,7 @@ impl Service {
                     let synthetic = SubagentRecord {
                         id: active.subagent_id,
                         title: title
+                            .as_deref()
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
                             .map(str::to_string)

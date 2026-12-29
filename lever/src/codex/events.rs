@@ -157,16 +157,10 @@ impl Codex {
                             taken: Err(Ability::Steering.missing()),
                         }
                     }
-                    Some(err)
-                        if result.is_null()
-                            && matches!(err["code"].as_i64(), Some(-32602..=-32600))
-                            && err["message"].is_string() =>
-                    {
-                        Event::SteerAnswered {
-                            steer,
-                            taken: Err("Codex refused to steer this turn.".into()),
-                        }
-                    }
+                    Some(err) if invalid_request(&result, &err) => Event::SteerAnswered {
+                        steer,
+                        taken: Err("Codex refused to steer this turn.".into()),
+                    },
                     _ => Event::SteerUncertain { steer },
                 };
                 self.protocol.events.push(event);
@@ -199,6 +193,8 @@ impl Codex {
             _ => {}
         }
         if let Some(error) = error {
+            let prompt_refused =
+                matches!(task, Pending::Turn(_)) && self.protocol.turn_id.is_none() && invalid_request(&result, &error);
             let without_fork = matches!(task, Pending::ForkScope | Pending::ForkTurns)
                 || matches!(task, Pending::Open)
                     && self.protocol.fork.is_some()
@@ -230,7 +226,10 @@ impl Codex {
                     _ => Ability::Requests,
                 };
                 self.protocol.lose(ability);
-                return Err(ability.missing().into());
+                return Err(Failure {
+                    prompt_refused,
+                    ..ability.missing().into()
+                });
             }
             let msg = error["message"].as_str().unwrap_or_default();
             if matches!(task, Pending::Open) && msg.contains("already has an active writer") {
@@ -244,7 +243,10 @@ impl Codex {
                 self.protocol.offer_recovery();
                 return Ok(());
             }
-            return Err("Codex refused the operation. Check this instance’s sign-in, settings and version. No message was retried.".into());
+            return Err(Failure {
+                prompt_refused,
+                .."Codex refused the operation. Check this instance’s sign-in, settings and version. No message was retried.".into()
+            });
         }
         if !result.is_object() {
             return Err("Codex returned a malformed response.".into());
@@ -1455,7 +1457,7 @@ impl Codex {
                 p.mode = selected.id();
                 p.access = Some(selected);
                 if matches!(p.work, Some(Work::Send { .. })) {
-                    self.submit()?;
+                    self.submit().map_err(Failure::refused_prompt)?;
                 } else if p.loading.is_some() {
                     self.scope();
                 } else if let Some(fork) = &p.fork
@@ -1874,6 +1876,10 @@ fn unsupported(error: &Value) -> bool {
             .is_some_and(|m| m.starts_with("Invalid request: ")),
         _ => false,
     }
+}
+
+fn invalid_request(result: &Value, error: &Value) -> bool {
+    result.is_null() && matches!(error["code"].as_i64(), Some(-32602..=-32600)) && error["message"].is_string()
 }
 
 fn join_text_parts(value: &Value) -> String {

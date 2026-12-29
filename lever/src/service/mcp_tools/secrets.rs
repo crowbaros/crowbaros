@@ -1,4 +1,4 @@
-use super::super::secrets::{DeliveryError, Origin, boottime};
+use super::super::secrets::{CallReply, DeliveryError, Origin, Recipient, boottime, submitted};
 use super::super::turns::RequestTarget;
 use super::super::wire::{ReplyFrame, error_outcome_for_request, ok_reply, unix_now};
 use super::super::{requests, thread_access};
@@ -6,19 +6,35 @@ use super::{Broadcast, Confirmation, Log, McpCall, PeerReply, RequestOutcome, Se
 use crate::mcp::secret::Prompt;
 use crate::store::{NewRequest, RequestRecord};
 use crowbar_protocol::lever::{ErrorCode, RequestState, SECRET_FILE_TTL_SECONDS, SecretRequest, SecretValue};
+use serde_json::json;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-const DECLINED: &str = "The person declined the request.";
-const TIMED_OUT: &str = "The request timed out.";
+const CARD_LIFETIME: Duration = Duration::from_secs(60 * 60);
+const UNAVAILABLE: &str = "Lever could not create private temporary files in the runtime directory.";
 const RESTRICTED: &str = "Only a current writable turn or its native subagent can ask for a credential.";
 
 pub(super) struct PendingSecret {
-    id: String,
+    pub(super) id: String,
     origin: Origin,
     session: String,
     prompt: Prompt,
+    recipient: Recipient,
     pub(super) deadline: Duration,
+    pub(super) expires: Duration,
+    expires_at: i64,
+}
+
+impl PendingSecret {
+    fn open(&self) -> String {
+        json!({
+            "status": "pending",
+            "request": self.id,
+            "label": self.prompt.label,
+            "expires_at": self.expires_at,
+            "message": "The private request is still open. Finish this turn and do not ask again while it is open. Lever will tell this thread when the person provides the input."
+        }).to_string()
+    }
 }
 
 fn bridge_reply(result: Result<String, &str>) -> ReplyFrame {
@@ -36,11 +52,50 @@ fn immediate(result: Result<String, &str>) -> RequestOutcome {
 }
 
 impl Service {
-    fn pending_secrets(&self) -> impl Iterator<Item = (u64, &PendingSecret)> {
-        self.mcp.confirmations.iter().filter_map(|(&peer, held)| match held {
-            Confirmation::Secret(pending) => Some((peer, pending.as_ref())),
+    fn pending_secrets(&self) -> impl Iterator<Item = &PendingSecret> {
+        self.mcp
+            .confirmations
+            .values()
+            .filter_map(|held| match held {
+                Confirmation::Secret(pending) => Some(pending.as_ref()),
+                _ => None,
+            })
+            .chain(self.mcp.deferred_secrets.values().map(Box::as_ref))
+    }
+
+    pub(in crate::service) fn has_private_work(&self, thread: &str) -> bool {
+        self.pending_secrets().any(|held| held.origin.thread == thread)
+            || self.turns.secrets().awaiting_input_delivery(thread)
+    }
+
+    pub(in crate::service) fn learn_private_model(&mut self, thread: &str, model: &str) {
+        for confirmation in self.mcp.confirmations.values_mut() {
+            if let Confirmation::Secret(held) = confirmation
+                && held.origin.thread == thread
+            {
+                held.recipient.learn_model(model);
+            }
+        }
+        for held in self
+            .mcp
+            .deferred_secrets
+            .values_mut()
+            .filter(|held| held.origin.thread == thread)
+        {
+            held.recipient.learn_model(model);
+        }
+        self.secret_files().learn_model(thread, model);
+    }
+
+    fn private_request(&self, request: &str) -> Option<(Option<u64>, &PendingSecret)> {
+        match self.recorded().waiting_request(request)?.target {
+            RequestTarget::Bridge(peer) => match self.mcp.confirmations.get(&peer)? {
+                Confirmation::Secret(pending) if pending.id == request => Some((Some(peer), pending)),
+                _ => None,
+            },
+            RequestTarget::DeferredSecret => Some((None, self.mcp.deferred_secrets.get(request)?)),
             _ => None,
-        })
+        }
     }
 
     pub(super) fn request_caller<'a>(
@@ -97,22 +152,49 @@ impl Service {
         };
         let session = session.to_owned();
         let origin = Origin { thread, turn, subagent };
-        self.secret_files().expire(boottime());
-        if let Some(prior) = self.secret_files().retry(&origin, &prompt) {
+        let now = boottime();
+        self.secret_files().expire(now);
+        let expired = self.expire_private_requests(now, log);
+        self.defer_broadcasts(expired);
+        let stale = self.check_private_recipients(Some(&origin.thread), log);
+        self.defer_broadcasts(stale);
+        if let Some(prior) = self.turns.secrets().retry(&origin, &prompt) {
             return immediate(prior);
         }
-        if self.mcp.confirmations.contains_key(&peer)
-            || self.pending_thread_calls().any(|other| other == peer)
-            || prompt.key.is_some()
-                && self
-                    .pending_secrets()
-                    .any(|(_, held)| held.origin == origin && held.prompt.key == prompt.key)
-        {
+        if self.mcp.confirmations.contains_key(&peer) || self.pending_thread_calls().any(|other| other == peer) {
             return immediate(Err("This request is already waiting."));
         }
-        if !requests::public_scope(self.secret_files(), &origin.thread, call.arguments) {
+        if !requests::task_scope(self.secret_files(), &origin.thread, call.arguments) {
             return immediate(Err("Use public labels and instructions without private data."));
         }
+        if let Some(id) = self.turns.secrets().submitted(&origin.thread, &prompt, |source| {
+            self.same_input_goal(&origin.thread, source, turn)
+        }) {
+            self.secret_files().bind(&origin, &prompt, &id, CallReply::Submitted);
+            return immediate(Ok(submitted(&id, &prompt)));
+        }
+        let open = self
+            .pending_secrets()
+            .find(|held| {
+                held.origin.thread == origin.thread
+                    && held.prompt.same_form(&prompt)
+                    && self.same_input_goal(&origin.thread, held.origin.turn, turn)
+            })
+            .map(|held| (held.id.clone(), held.open()));
+        if let Some((id, status)) = open {
+            let live_peer = self.mcp.confirmations.iter().find_map(|(peer, held)| match held {
+                Confirmation::Secret(pending) if pending.id == id => Some(*peer),
+                _ => None,
+            });
+            if let Some(peer) = live_peer {
+                self.defer_secret(peer);
+            }
+            self.secret_files().bind(&origin, &prompt, &id, CallReply::Open);
+            return immediate(Ok(status));
+        }
+        let Ok(Some(meta)) = self.recorded().meta(&origin.thread) else {
+            return immediate(Err(RESTRICTED));
+        };
         let request = NewRequest {
             thread_id: &origin.thread,
             turn_number: turn,
@@ -125,12 +207,13 @@ impl Service {
             answers: &[],
             questions: &[],
         };
-        let deadline = boottime().saturating_add(prompt.timeout);
+        let deadline = now.saturating_add(prompt.timeout);
+        let expires_at = unix_now() + CARD_LIFETIME.as_secs() as i64;
         let descriptor = SecretRequest {
             reason: prompt.reason.clone(),
             url: prompt.url.clone(),
             fields: prompt.fields.clone(),
-            expires_at: unix_now() + prompt.timeout.as_millis().div_ceil(1000) as i64,
+            expires_at,
             ttl_seconds: SECRET_FILE_TTL_SECONDS,
         };
         let show = |record: &mut RequestRecord| record.secret = Some(descriptor);
@@ -140,6 +223,7 @@ impl Service {
         else {
             return immediate(Err("Could not record the request."));
         };
+        self.secret_files().bind(&origin, &prompt, &id, CallReply::Open);
         self.mcp.confirmations.insert(
             peer,
             Confirmation::Secret(Box::new(PendingSecret {
@@ -147,7 +231,10 @@ impl Service {
                 origin,
                 session,
                 prompt,
+                recipient: Recipient::new(meta),
                 deadline,
+                expires: now.saturating_add(CARD_LIFETIME),
+                expires_at,
             })),
         );
         RequestOutcome {
@@ -156,29 +243,169 @@ impl Service {
         }
     }
 
-    pub(super) fn expire_secret(&mut self, peer: u64, log: &mut Log) -> Vec<Broadcast> {
-        self.finish_secret(peer, Err(TIMED_OUT), log)
+    pub(in crate::service) fn detach_expired_secret_call(&mut self, peer: u64) -> Option<PeerReply> {
+        if matches!(self.mcp.confirmations.get(&peer), Some(Confirmation::Secret(held)) if held.deadline <= boottime())
+        {
+            return self.detach_secret(peer);
+        }
+        None
     }
 
-    fn finish_secret(&mut self, peer: u64, result: Result<String, &'static str>, log: &mut Log) -> Vec<Broadcast> {
-        let Some(Confirmation::Secret(held)) = self.mcp.confirmations.remove(&peer) else {
-            return Vec::new();
-        };
-        let (state, answer) = match &result {
-            Ok(_) => (RequestState::Answered, Some("provided")),
-            Err(TIMED_OUT) => (RequestState::Withdrawn, Some("timed_out")),
-            Err(DECLINED) => (RequestState::Answered, Some("declined")),
-            Err(_) => (RequestState::Withdrawn, None),
-        };
-        if let Err(message) = &result {
-            self.secret_files().refuse(held.origin, held.prompt, message);
+    pub(super) fn defer_secret(&mut self, peer: u64) {
+        if let Some(reply) = self.detach_secret(peer) {
+            self.reply_later(reply);
         }
-        self.reply_later(PeerReply {
+    }
+
+    fn detach_secret(&mut self, peer: u64) -> Option<PeerReply> {
+        let Some(Confirmation::Secret(held)) = self.mcp.confirmations.remove(&peer) else {
+            return None;
+        };
+        self.record().defer_private_request(&held.id);
+        let reply = PeerReply {
             peer_id: peer,
             subscribe: None,
-            message: bridge_reply(result),
+            message: bridge_reply(Ok(held.open())),
+        };
+        self.mcp.deferred_secrets.insert(held.id.clone(), held);
+        Some(reply)
+    }
+
+    pub(super) fn expire_private_requests(&mut self, now: Duration, log: &mut Log) -> Vec<Broadcast> {
+        let expired: Vec<_> = self
+            .pending_secrets()
+            .filter(|held| held.expires <= now)
+            .map(|held| held.id.clone())
+            .collect();
+        expired
+            .into_iter()
+            .flat_map(|id| self.finish_secret(&id, Err("timed_out"), log))
+            .collect()
+    }
+
+    pub(in crate::service) fn close_private_requests(
+        &mut self,
+        thread: &str,
+        turn: Option<u64>,
+        why: &'static str,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        let requests: Vec<_> = self
+            .pending_secrets()
+            .filter(|held| held.origin.thread == thread && turn.is_none_or(|turn| held.origin.turn == turn))
+            .map(|held| held.id.clone())
+            .collect();
+        requests
+            .into_iter()
+            .flat_map(|id| self.finish_secret(&id, Err(why), log))
+            .collect()
+    }
+
+    fn finish_secret(&mut self, request: &str, result: Result<String, &'static str>, log: &mut Log) -> Vec<Broadcast> {
+        let Some((peer, _)) = self.private_request(request) else {
+            return Vec::new();
+        };
+        let (state, answer) = match result {
+            Ok(_) if peer.is_none() => (RequestState::Answered, "submitted"),
+            Ok(_) => (RequestState::Answered, "provided"),
+            Err("declined") => (RequestState::Answered, "declined"),
+            Err(why) => (RequestState::Withdrawn, why),
+        };
+        if let Some(peer) = peer {
+            self.mcp.confirmations.remove(&peer);
+        } else {
+            self.mcp.deferred_secrets.remove(request);
+        }
+        let reply = result.map_err(|why| match why {
+            "declined" => "The person declined the request.",
+            "timed_out" => "The private request expired.",
+            "access_changed" | "model_changed" | "session_changed" | "folder_changed" | "goal_changed" => RESTRICTED,
+            "unavailable" => UNAVAILABLE,
+            "archived" => "The thread was archived.",
+            "deleted" => "The thread was deleted.",
+            "interrupted" => "The private request was interrupted.",
+            _ => "The request was stopped.",
         });
-        self.record().request_ended(&held.id, state, answer, log)
+        self.secret_files().answer_calls(
+            request,
+            match &reply {
+                Err(message) => CallReply::Refused(message),
+                Ok(_) if peer.is_none() => CallReply::Submitted,
+                Ok(_) => CallReply::Provided,
+            },
+        );
+        if let Some(peer) = peer {
+            self.reply_later(PeerReply {
+                peer_id: peer,
+                subscribe: None,
+                message: bridge_reply(reply),
+            });
+        }
+        self.record().request_ended(request, state, Some(answer), log)
+    }
+
+    pub(in crate::service) fn private_recipient_change(
+        &self,
+        origin: &Origin,
+        recipient: &Recipient,
+    ) -> Option<&'static str> {
+        let thread = &origin.thread;
+        let record = self.recorded();
+        if record.being_deleted(thread) {
+            return Some("deleted");
+        }
+        match record.archived(thread) {
+            Ok(true) => return Some("archived"),
+            Err(_) => return Some("unavailable"),
+            Ok(false) => {}
+        }
+        if self.machine_turns_stopped(thread) {
+            return Some("stopped");
+        }
+        match record.goal_turn(thread, origin.turn) {
+            Ok(crate::store::GoalTurn::Open | crate::store::GoalTurn::Unscoped) => {}
+            Ok(crate::store::GoalTurn::Closed) => return Some("goal_changed"),
+            Err(_) => return Some("unavailable"),
+        }
+        let Ok(Some(meta)) = record.meta(thread) else {
+            return Some("unavailable");
+        };
+        recipient.changed(&meta).or_else(|| {
+            (self.restricted_bridge(thread) || !thread_access::writable_mode(&meta.mode)).then_some("access_changed")
+        })
+    }
+
+    pub(in crate::service) fn check_private_recipients(
+        &mut self,
+        thread: Option<&str>,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        let in_scope = |origin: &Origin| thread.is_none_or(|id| origin.thread == id);
+        let stale: Vec<_> = self
+            .pending_secrets()
+            .filter(|held| in_scope(&held.origin))
+            .filter_map(|held| {
+                self.private_recipient_change(&held.origin, &held.recipient)
+                    .map(|why| (held.id.clone(), why))
+            })
+            .collect();
+        let invalid: Vec<_> = self
+            .turns
+            .secrets()
+            .recipients()
+            .filter(|(_, origin, _)| in_scope(origin))
+            .filter_map(|(id, origin, recipient)| {
+                self.private_recipient_change(origin, recipient)
+                    .map(|why| (id.to_owned(), why))
+            })
+            .collect();
+        for (id, why) in invalid {
+            self.secret_files().finish_input(&id, why);
+        }
+        stale
+            .into_iter()
+            .flat_map(|(id, why)| self.finish_secret(&id, Err(why), log))
+            .collect()
     }
 
     pub(in crate::service) fn handle_secret_answer(
@@ -189,43 +416,49 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         let missing = || error_outcome_for_request(ErrorCode::NoRequest, "That request no longer waits.", request);
-        let Some(waiting) = self
-            .recorded()
-            .waiting_request(request)
-            .filter(|w| w.thread_id == thread && w.record.secret.is_some())
-        else {
+        let Some((peer, held)) = self.private_request(request) else {
             return missing();
         };
-        let RequestTarget::Bridge(peer) = waiting.target else {
-            return missing();
-        };
-        let Some(Confirmation::Secret(held)) = self.mcp.confirmations.get(&peer) else {
-            return missing();
-        };
-        if held.id != request || held.origin.thread != thread || self.request_from_thread() {
+        if held.origin.thread != thread || self.request_from_thread() {
             return missing();
         }
-        if boottime() >= held.deadline {
+        let now = boottime();
+        if now >= held.expires {
             return RequestOutcome {
-                broadcasts: self.finish_secret(peer, Err(TIMED_OUT), log),
+                broadcasts: self.finish_secret(request, Err("timed_out"), log),
                 ..missing()
             };
         }
+        if let Some(peer) = peer
+            && now >= held.deadline
+        {
+            self.defer_secret(peer);
+        }
         let outcome = if let Some(values) = values {
+            let Some((peer, held)) = self.private_request(request) else {
+                return missing();
+            };
             let origin = held.origin.clone();
             let prompt = held.prompt.clone();
-            if self
-                .recorded()
-                .history_turn(thread, &held.session, origin.subagent.is_some())
-                != Some((origin.turn, origin.subagent.clone()))
-                || thread_access::writable_turn(self, thread, origin.turn).is_none()
+            let stale = self.private_recipient_change(&origin, &held.recipient);
+            if stale.is_some()
+                || peer.is_some()
+                    && (self
+                        .recorded()
+                        .history_turn(thread, &held.session, origin.subagent.is_some())
+                        != Some((origin.turn, origin.subagent.clone()))
+                        || thread_access::writable_turn(self, thread, origin.turn).is_none())
             {
                 return RequestOutcome {
-                    broadcasts: self.finish_secret(peer, Err(RESTRICTED), log),
+                    broadcasts: self.finish_secret(request, Err(stale.unwrap_or("interrupted")), log),
                     ..missing()
                 };
             }
-            match self.secret_files().provide(&origin, &prompt, values) {
+            let follow_up = peer.is_none().then(|| held.recipient.clone());
+            match self
+                .secret_files()
+                .provide(&origin, &prompt, values, request, follow_up)
+            {
                 Ok(paths) => Ok(paths),
                 Err(DeliveryError::Invalid) => {
                     return error_outcome_for_request(
@@ -235,20 +468,19 @@ impl Service {
                     );
                 }
                 Err(DeliveryError::Unavailable) => {
-                    let message = "Lever could not create private temporary files in the runtime directory.";
                     return RequestOutcome {
-                        broadcasts: self.finish_secret(peer, Err(message), log),
-                        ..error_outcome_for_request(ErrorCode::StorageError, message, request)
+                        broadcasts: self.finish_secret(request, Err("unavailable"), log),
+                        ..error_outcome_for_request(ErrorCode::StorageError, UNAVAILABLE, request)
                     };
                 }
             }
         } else {
-            Err(DECLINED)
+            Err("declined")
         };
         RequestOutcome {
             reply: Some(ok_reply()),
             subscribe: None,
-            broadcasts: self.finish_secret(peer, outcome, log),
+            broadcasts: self.finish_secret(request, outcome, log),
         }
     }
 }

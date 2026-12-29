@@ -655,9 +655,9 @@ impl Harness for ClaudeHarness {
         if eof && self.transport.is_some() && !retried_during_messages {
             self.caller.close();
             for steer in std::mem::take(&mut self.pending_steers) {
-                events.push(HarnessEvent::SteerAnswered {
+                events.push(HarnessEvent::SteerUnconfirmed {
                     steer: steer.steer_id,
-                    taken: Err("Claude Code exited before the message was taken.".to_string()),
+                    taken: false,
                 });
             }
             self.flush_deferred_turn_finish(&mut events);

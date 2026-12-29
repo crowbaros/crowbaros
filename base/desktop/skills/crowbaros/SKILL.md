@@ -15,7 +15,8 @@ the software guide. Editing a project's dependency list needs no OS guide.
 
 Use `request_secret` for a passphrase, token or code for an external
 service. When they keep it in 1Password, read the Software guide first. Keep it
-out of chat. Read the System guide for file delivery.
+out of chat. If the result is `pending`, finish your turn and do not ask
+again while the card is open. Read the System guide for file delivery.
 Never request the person's local CrowbarOS password. For local root
 acts use `run_as_root` or `run_as_root_in_order` and let Fulcrum ask.
 

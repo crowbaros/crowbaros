@@ -52,6 +52,7 @@ impl<'a> Recorded<'a> {
             }
             let request = &waiting.record;
             return match request.kind.as_str() {
+                crate::mcp::TOOL_REQUEST_SECRET => DecisionReason::PrivateInput,
                 "question" => DecisionReason::Question,
                 "command" => DecisionReason::Command,
                 "edit" => DecisionReason::Edit,

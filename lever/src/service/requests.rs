@@ -24,7 +24,7 @@ pub(super) struct RecordedRequest<'a> {
 }
 
 pub(super) fn public_scope(secrets: &super::secrets::Secrets, thread: &str, value: &Value) -> bool {
-    public_fields(value, &|text| secrets.redact(thread, text) == text)
+    public_fields(value, &|text| secrets.redact_values(thread, text) == text)
 }
 
 pub(super) fn task_scope(secrets: &super::secrets::Secrets, thread: &str, value: &Value) -> bool {
@@ -107,6 +107,7 @@ impl Service {
             );
         }
         let handle = match waiting.target {
+            super::turns::RequestTarget::DeferredSecret => return no_request(),
             super::turns::RequestTarget::Access => {
                 if self.request_from_thread() {
                     return error_outcome(ErrorCode::Unauthorized, "Only the person can choose access.");
@@ -310,7 +311,12 @@ impl Service {
                 || !public_scope(
                     self.secret_files(),
                     thread_id,
-                    &serde_json::json!([title, detail, path, questions, answers]),
+                    &serde_json::json!([title, detail, path]),
+                )
+                || !task_scope(
+                    self.secret_files(),
+                    thread_id,
+                    &serde_json::json!([kind, questions, answers]),
                 ))
         {
             let reason = if wait {

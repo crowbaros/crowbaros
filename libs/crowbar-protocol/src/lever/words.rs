@@ -203,6 +203,8 @@ wire_word! {
         TaskResult => "task-result",
         /// A task the thread's parent gave it.
         Assignment => "assignment",
+        /// The person answered a private request after its tool call returned.
+        PrivateInput => "private-input",
     }
 }
 

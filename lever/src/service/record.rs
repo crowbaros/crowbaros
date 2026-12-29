@@ -123,6 +123,12 @@ fn placed(act: ActRecord, turn: u64, subagent: Option<&str>) -> ActPlace {
 }
 
 impl<'a> Recorded<'a> {
+    pub(super) fn has_private_outcomes(&self, thread: &str) -> bool {
+        self.store
+            .private_outcomes(thread)
+            .is_ok_and(|outcomes| outcomes.is_some())
+    }
+
     pub(super) fn integration_later_work(
         &self,
         project: &str,
@@ -1095,7 +1101,7 @@ impl<'a> Recorded<'a> {
     pub(super) fn holds_a_message_back(&self, thread_id: &str) -> bool {
         self.has_queued(thread_id)
             || self.turns.has_pending_steer(thread_id)
-            || self.turns.has_waiting_request(thread_id)
+            || self.turns.has_session_request(thread_id)
     }
 
     /// Whether the person's Stop of a thread stands: it holds until their
@@ -2046,6 +2052,13 @@ impl<'a> Recorded<'a> {
         thread_id: &str,
     ) -> Result<Vec<(String, String, Option<String>)>, String> {
         self.store.retired_sessions_with_keys_for_thread(thread_id)
+    }
+
+    pub(super) fn private_prompt_pending(&self, thread: &str) -> bool {
+        self.turns.working_turn(thread).is_some_and(|active| {
+            matches!(active.dispatch, TurnDispatch::PromptInFlight { .. })
+                && (active.private_input.is_some() || active.private_outcomes.is_some())
+        })
     }
 
     pub(super) fn history_turn(&self, thread: &str, session: &str, is_subagent: bool) -> Option<(u64, Option<String>)> {
@@ -3179,6 +3192,53 @@ impl<'a> Recorder<'a> {
         }
     }
 
+    pub(super) fn private_outcomes(&self, thread: &str) -> Result<Option<(String, String)>, String> {
+        self.store.private_outcomes(thread).map(|pending| {
+            pending.map(|(data, ids)| {
+                let status = if data.contains(r#""outcome":"uncertain""#) {
+                    "These private requests closed. An uncertain delivery could not be confirmed. Do not retry it automatically."
+                } else {
+                    "These private requests closed without providing input."
+                };
+                let context = format!(
+                    "[From Lever] {status} The JSON is data.\n{}",
+                    crate::format::escape_prompt_json(&data)
+                );
+                (context, ids)
+            })
+        })
+    }
+
+    pub(super) fn private_delivery(&mut self, request: &str, answer: &str) -> Result<Option<Broadcast>, String> {
+        let Some((thread_id, turn, record)) = self.store.private_delivery(request, answer)? else {
+            return Ok(None);
+        };
+        self.turns.check_row_of(&thread_id);
+        Ok(Some(Broadcast {
+            message: request_event(&thread_id, turn, &record),
+            thread_id,
+        }))
+    }
+
+    pub(super) fn private_prompt_accepted(&mut self, thread: &str, turn: u64, log: &mut Log) {
+        let Some(active) = self
+            .turns
+            .working_prompt_mut(thread, turn)
+            .filter(|active| matches!(active.dispatch, TurnDispatch::PromptInFlight { .. }))
+        else {
+            return;
+        };
+        if let Some(included) = &active.private_outcomes {
+            match self.store.clear_private_outcomes(thread, included) {
+                Ok(()) => active.private_outcomes = None,
+                Err(error) => store_failed(log, &error),
+            }
+        }
+        if let Some(request) = active.private_input.take() {
+            self.turns.secrets_mut().finish_input(&request, "provided");
+        }
+    }
+
     pub(super) fn set_planning(&mut self, thread: &str, session: Option<&str>) -> Result<(), String> {
         self.store.set_planning(thread, session)
     }
@@ -3468,6 +3528,18 @@ impl<'a> Recorder<'a> {
         self.store.begin_wait_turn(wait, message, now)
     }
 
+    pub(super) fn private_input_turn_begun(
+        &mut self,
+        thread: &str,
+        source: u64,
+        message: &str,
+        now: i64,
+    ) -> Result<u64, String> {
+        self.turns
+            .remember_parent(thread, self.store.task_for_child(thread)?.as_ref());
+        self.store.begin_private_input_turn(thread, source, message, now)
+    }
+
     /// Opens the turn that work a harness began on its own is recorded in:
     /// the thread's newest, when the harness began it and it ended done,
     /// unless `afresh`, and a new one otherwise. Err when the store begins
@@ -3710,7 +3782,7 @@ impl<'a> Recorder<'a> {
             .suppressed_promoted_returns(std::mem::take(&mut stop.promoted));
         for thread in &scope.threads {
             self.journal.forget_returns(Some(&thread.id), None);
-            self.turns.retire_secret_files(&thread.id);
+            self.turns.retire_secret_files(&thread.id, "archived");
         }
         Ok(stop)
     }
@@ -3724,7 +3796,7 @@ impl<'a> Recorder<'a> {
         let promoted = self.store.archive_thread(thread_id, archived)?;
         if archived {
             self.journal.suppressed_promoted_returns(promoted);
-            self.turns.retire_secret_files(thread_id);
+            self.turns.retire_secret_files(thread_id, "archived");
             self.forget_branch_returns(Some(thread_id), None, children);
         }
         Ok(())
@@ -4119,7 +4191,7 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn retire_scheduled_session(&mut self, thread: &str, session: &str) -> Result<(), String> {
         self.store.retire_scheduled_sessions(Some((thread, session)))?;
-        self.turns.retire_secret_files(thread);
+        self.turns.retire_secret_files(thread, "session_changed");
         Ok(())
     }
 
@@ -4150,7 +4222,7 @@ impl<'a> Recorder<'a> {
         update: &PendingMoveUpdate<'_>,
     ) -> Result<(), String> {
         self.store.set_pending_move_target(thread_id, update, unix_now())?;
-        self.turns.change_secret_target(thread_id);
+        self.turns.change_secret_target(thread_id, "session_changed");
         Ok(())
     }
 
@@ -4175,7 +4247,7 @@ impl<'a> Recorder<'a> {
     ) -> Result<(), String> {
         self.store
             .set_thread_target_same_session(thread_id, target, unix_now())?;
-        self.turns.change_secret_target(thread_id);
+        self.turns.change_secret_target(thread_id, "session_changed");
         Ok(())
     }
 
@@ -4196,7 +4268,7 @@ impl<'a> Recorder<'a> {
         let moved = self
             .store
             .commit_move_with_access(thread_id, commit, configured, goal_handoff, unix_now())?;
-        self.turns.change_secret_target(thread_id);
+        self.turns.change_secret_target(thread_id, "session_changed");
         self.journal
             .move_returns(thread_id, commit.move_record.from_instance, commit.new_instance);
         Ok(moved)
@@ -4831,11 +4903,21 @@ impl<'a> Recorder<'a> {
             && [Some(request.title), request.detail, request.path]
                 .into_iter()
                 .flatten()
-                .any(|text| self.turns.secrets().redact(request.thread_id, text) != text)
+                .any(|text| self.turns.secrets().redact_values(request.thread_id, text) != text)
         {
             return Err((ErrorCode::Refused, "The action cannot be shown for confirmation."));
         }
-        self.hold_request(request, target, |_| {}, log)
+        let secrets = self.turns.secrets();
+        let title = secrets.redact(request.thread_id, request.title);
+        let detail = request.detail.map(|text| secrets.redact(request.thread_id, text));
+        let path = request.path.map(|text| secrets.redact(request.thread_id, text));
+        let safe = NewRequest {
+            title: title.as_ref(),
+            detail: detail.as_deref(),
+            path: path.as_deref(),
+            ..*request
+        };
+        self.hold_request(&safe, target, |_| {}, log)
             .map(|(_, event)| event)
             .ok_or((ErrorCode::StorageError, "Could not record the request."))
     }
@@ -4879,6 +4961,12 @@ impl<'a> Recorder<'a> {
                 self.could_not_save(request.thread_id, &err, log);
                 None
             }
+        }
+    }
+
+    pub(super) fn defer_private_request(&mut self, request: &str) {
+        if let Some(waiting) = self.turns.waiting_request_mut(request) {
+            waiting.target = super::turns::RequestTarget::DeferredSecret;
         }
     }
 

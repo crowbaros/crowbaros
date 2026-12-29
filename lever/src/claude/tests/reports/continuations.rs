@@ -246,6 +246,24 @@ fn goal_arrival_one_report_may_cover_two_completions_without_holding_the_next_me
 }
 
 #[test]
+fn a_report_leaves_a_refusal_bound_to_the_prompt_it_preceded() {
+    let mut h = waiting();
+    let [notification, submit, begin] = report("draft", "run", "bash", "late");
+    heard(&mut h, notification);
+    let command = send(&mut h, 8);
+    heard(&mut h, submit);
+    assert!(matches!(
+        heard(&mut h, begin).as_slice(),
+        [HarnessEvent::OwnTurnBegan { .. }]
+    ));
+    let refused = heard(&mut h, lifecycle(&command, "refused"));
+    assert!(matches!(refused.as_slice(), [HarnessEvent::PromptFinished {
+        turn: 8, outcome: crate::harness::TurnOutcome::Failed(failure), ..
+    }] if failure.prompt_refused));
+    assert!(heard(&mut h, lifecycle(&command, "refused")).is_empty());
+}
+
+#[test]
 fn goal_delayed_report_cannot_take_a_sent_but_unacknowledged_prompt() {
     let mut h = waiting();
     let [notification, submit, begin] = report("draft", "run", "bash", "late");
@@ -283,7 +301,10 @@ fn goal_delayed_report_cannot_take_a_sent_but_unacknowledged_prompt() {
         matches!(events.as_slice(), [HarnessEvent::OwnTurnFinished { .. }]),
         "{events:?}"
     );
-    heard(&mut h, lifecycle(&command, "started"));
+    assert!(matches!(
+        heard(&mut h, lifecycle(&command, "started")).as_slice(),
+        [HarnessEvent::PromptAccepted { turn: 8, .. }]
+    ));
     heard(&mut h, hook("lever-prompt", "UserPromptSubmit", "next"));
     let mut start = init();
     start["user_message_uuids"] = json!([command]);

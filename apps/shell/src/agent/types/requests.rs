@@ -121,13 +121,7 @@ impl Request {
     /// The name of the answer given, from the answers the request offered.
     pub(crate) fn answer_name(&self, answer: &str) -> String {
         if self.private() {
-            return match answer {
-                "provided" => "Provided",
-                "declined" => "Declined",
-                "timed_out" => "Timed out",
-                _ => "Withdrawn",
-            }
-            .to_owned();
+            return crowbar_protocol::lever::SecretRequest::receipt(Some(answer)).to_owned();
         }
         if self.chooses_thread() {
             return if answer == "no" { "Not allowed" } else { "Allowed" }.to_owned();

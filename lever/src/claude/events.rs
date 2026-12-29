@@ -795,23 +795,27 @@ impl ClaudeHarness {
                     let stopped =
                         self.stop_requested || matches!(self.deferred_turn_finish, Some((_, _, TurnOutcome::Stopped)));
                     let confirmed_cancelled = ok && body.get("cancelled").and_then(Value::as_bool) == Some(true);
-                    let taken = if confirmed_cancelled {
+                    if confirmed_cancelled {
                         let msg = if stopped {
                             "Stopped before the message was taken."
                         } else {
                             "The turn ended before the message was taken."
                         };
-                        Err(msg.to_string())
+                        events.push(HarnessEvent::SteerAnswered {
+                            steer: steer.steer_id,
+                            taken: Err(msg.to_string()),
+                        });
                     } else if stopped {
-                        Err("Stopped before the message was taken.".to_string())
+                        events.push(HarnessEvent::SteerAnswered {
+                            steer: steer.steer_id,
+                            taken: Err("Stopped before the message was taken.".to_string()),
+                        });
                     } else {
-                        // Without cancelled: true on normal completion, assume Claude took the steer so Lever does not replay it.
-                        Ok(())
-                    };
-                    events.push(HarnessEvent::SteerAnswered {
-                        steer: steer.steer_id,
-                        taken,
-                    });
+                        events.push(HarnessEvent::SteerUnconfirmed {
+                            steer: steer.steer_id,
+                            taken: true,
+                        });
+                    }
                 }
                 self.flush_deferred_turn_finish(events);
             }
@@ -1991,6 +1995,14 @@ impl ClaudeHarness {
                     if self.own_turn != OwnTurn::None {
                         self.reset_main_stream();
                     }
+                    if !self.prompt_taken
+                        && let Some((turn, thread_id)) = &self.active_turn
+                    {
+                        events.push(HarnessEvent::PromptAccepted {
+                            thread_id: thread_id.clone(),
+                            turn: *turn,
+                        });
+                    }
                     self.prompt_taken = true;
                     self.own_turn = OwnTurn::None;
                     if let Some(request) = self.pending_prompt.request.take() {
@@ -2217,12 +2229,24 @@ impl ClaudeHarness {
         }
     }
 
+    fn matches_pending_prompt(&self, value: &Value) -> bool {
+        let Some(command) = self.prompt_uuid.as_deref() else {
+            return true;
+        };
+        let id = value.get("user_message_uuid");
+        let ids = value.get("user_message_uuids");
+        if id.is_none() && ids.is_none() {
+            return self.own_turn != OwnTurn::Starting;
+        }
+        id.is_none_or(|id| id == command) && ids.is_none_or(|ids| caller::one_command(ids, command))
+    }
+
     fn handle_result_message(&mut self, value: &Value, events: &mut Vec<HarnessEvent>) {
         self.step_work.step_ended();
         self.reset_main_stream();
         let ends_own_turn = value["origin"]["kind"] == "task-notification"
             || matches!(self.own_turn, OwnTurn::Working | OwnTurn::Abandoned(_));
-        if self.active_turn.is_some() && !self.prompt_taken && ends_own_turn {
+        if self.active_turn.is_some() && !self.prompt_taken && (ends_own_turn || !self.matches_pending_prompt(value)) {
             self.own_turn = OwnTurn::None;
             return;
         }
@@ -2302,7 +2326,9 @@ impl ClaudeHarness {
                 TurnOutcome::Stopped
             } else {
                 let reason = reason.unwrap_or("Claude Code did not take the message.");
-                TurnOutcome::Failed(self.redact_for_thread(Some(&thread_id), reason).into())
+                TurnOutcome::Failed(
+                    crate::harness::Failure::from(self.redact_for_thread(Some(&thread_id), reason)).refused_prompt(),
+                )
             };
             self.pending_prompt = PendingPrompt::default();
             self.prompt_uuid = None;
@@ -2334,7 +2360,8 @@ impl ClaudeHarness {
             let message = self.redact_for_thread(Some(&thread_id), reason);
             TurnOutcome::Failed(
                 self.api_failure
-                    .end(&Value::Null, message, jiff::Timestamp::now().as_second()),
+                    .end(&Value::Null, message, jiff::Timestamp::now().as_second())
+                    .refused_prompt(),
             )
         };
         self.finish_prompt(turn, thread_id, outcome, events);

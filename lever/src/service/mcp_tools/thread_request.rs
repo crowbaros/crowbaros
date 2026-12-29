@@ -54,7 +54,7 @@ impl Service {
         if self.mcp.confirmations.contains_key(&peer) || self.pending_thread_calls().any(|other| other == peer) {
             return refusal("This request is already waiting.");
         }
-        if !requests::public_scope(self.secret_files(), thread, call.arguments) {
+        if !requests::task_scope(self.secret_files(), thread, call.arguments) {
             return refusal("Give a reason and search words without private data.");
         }
         let request = NewRequest {

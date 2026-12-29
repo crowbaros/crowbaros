@@ -749,6 +749,16 @@ pub(crate) fn show_request(
         let label = plain(&request.title);
         if let Some(secret) = &request.secret {
             eprintln!("{tag} {label} · Temporary file · up to 24h · not saved in chat");
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            let minutes = (secret.expires_at.max(0) as u64).saturating_sub(now).div_ceil(60);
+            match minutes {
+                0 => eprintln!("  This request is closing."),
+                1 => eprintln!("  This request closes in 1 minute."),
+                n => eprintln!("  This request closes in {n} minutes."),
+            }
             eprintln!("  {}", plain(&secret.reason));
             if let Some(url) = &secret.url {
                 eprintln!("  {}", plain(url));
@@ -1173,7 +1183,7 @@ pub(crate) fn write_answer(answer: &mut Answer, turn: &TurnWire) -> Result<()> {
 pub(crate) fn message_line(origin: Option<&TurnOrigin>, sender: Option<&MessageSender>, text: &str) -> String {
     let line = match origin {
         Some(TurnOrigin::Harness) if text == "/compact" => "[background compaction]".into(),
-        Some(TurnOrigin::Harness) if !text.is_empty() => format!("[{}]", plain(text)),
+        Some(TurnOrigin::Harness | TurnOrigin::PrivateInput) if !text.is_empty() => format!("[{}]", plain(text)),
         Some(TurnOrigin::Harness) => "[the Agent went on after a subagent reported]".to_string(),
         Some(TurnOrigin::TaskResult) => format!("[{}]", crowbar_protocol::lever::task_result_heading(text)),
         Some(origin) if origin.is_assignment() => format!("[Brief] > {}", message_body(text, sender)),

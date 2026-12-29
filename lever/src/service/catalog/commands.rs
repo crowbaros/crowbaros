@@ -82,14 +82,15 @@ impl Service {
         if let Some(active) = self.turns.working_turn(&thread)
             && !active.harness_command
             && !active.has_quotes
+            && self.catalog.commands_for(&thread).is_none()
+            && has_command_candidate(&active.message)
             && (afresh
                 || active.move_commit.is_some()
                 || active.handoff_pending
                 || active.handoff_prompt.is_some()
                 || active.task_context.is_some()
-                || active.launch.is_some())
-            && self.catalog.commands_for(&thread).is_none()
-            && has_command_candidate(&active.message)
+                || active.launch.is_some()
+                || self.recorded().has_private_outcomes(&thread))
             && let Some(turn) = self.turns.turn_waiting_for_session(&thread)
         {
             self.catalog.command_waits.sessions.insert(

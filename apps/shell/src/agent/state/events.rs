@@ -452,9 +452,12 @@ impl AgentState {
                             }
                             for req in &mut turn.requests {
                                 if req.state == RequestState::Waiting
-                                    && req.subagent.as_ref().is_some_and(|s| gone.contains(s))
+                                    && (req.private() || req.subagent.as_ref().is_some_and(|s| gone.contains(s)))
                                 {
                                     req.state = RequestState::Withdrawn;
+                                    req.secret = None;
+                                    req.sending = None;
+                                    changed = true;
                                 }
                             }
                         }
@@ -683,7 +686,7 @@ impl AgentState {
                     return false;
                 }
                 self.turn_began(turn);
-                let from_harness = origin == Some(TurnOrigin::Harness);
+                let from_harness = matches!(origin, Some(TurnOrigin::Harness | TurnOrigin::PrivateInput));
                 let from_wait = origin == Some(TurnOrigin::Wait);
                 let from_task = origin == Some(TurnOrigin::TaskResult);
                 let assignment = origin.as_ref().is_some_and(TurnOrigin::is_assignment);

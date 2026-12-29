@@ -4,6 +4,7 @@
 
 use super::catalog::{CatalogSource, ProbeAnswer};
 use super::compaction::shows_usage;
+use super::secrets::InputReply;
 use super::slots::Held;
 use super::turns::TurnDispatch;
 use super::wire::{
@@ -107,11 +108,18 @@ impl Service {
                 }
                 self.on_context(key, &session_id, usage)
             }
+            HarnessEvent::PromptAccepted { thread_id, turn } => {
+                self.record().private_prompt_accepted(&thread_id, turn, log);
+                Effects::default()
+            }
             HarnessEvent::TurnBound {
                 thread_id,
                 turn,
                 reference,
             } => {
+                if self.activity_can_confirm_prompt(&thread_id) {
+                    self.record().private_prompt_accepted(&thread_id, turn, log);
+                }
                 if let Err(err) = self.record().bind_turn_reference(&thread_id, turn, &reference) {
                     store_failed(log, &err);
                     self.request_kill_for_thread(&thread_id, "could not save the turn reference");
@@ -228,15 +236,44 @@ impl Service {
             }
             HarnessEvent::SessionDeleted { thread_id, result } => self.finish_delete(&thread_id, result, log),
             HarnessEvent::SteerAnswered { steer, taken } => {
+                let reply = if taken.is_ok() {
+                    InputReply::Taken
+                } else {
+                    InputReply::Refused
+                };
+                if self.secret_files().input_steer_answered(steer, reply) {
+                    return Effects::default();
+                }
                 if let Some(notice) = self.turns.take_notice(steer) {
                     return self.notice_answered(&notice, taken.is_ok(), log);
                 }
                 self.steer_answered(steer, taken, std::time::Instant::now(), log)
             }
-            HarnessEvent::SteerUncertain { steer } => match self.turns.take_notice(steer) {
-                Some(notice) => self.notice_answered(&notice, false, log),
-                None => self.steer_uncertain(steer, log),
-            },
+            HarnessEvent::SteerUnconfirmed { steer, taken } => {
+                if self.secret_files().input_steer_answered(steer, InputReply::Uncertain) {
+                    return Effects::default();
+                }
+                if let Some(notice) = self.turns.take_notice(steer) {
+                    return self.notice_answered(&notice, taken, log);
+                }
+                self.steer_answered(
+                    steer,
+                    taken
+                        .then_some(())
+                        .ok_or_else(|| "The harness did not take the message.".to_string()),
+                    std::time::Instant::now(),
+                    log,
+                )
+            }
+            HarnessEvent::SteerUncertain { steer } => {
+                if self.secret_files().input_steer_answered(steer, InputReply::Uncertain) {
+                    return Effects::default();
+                }
+                match self.turns.take_notice(steer) {
+                    Some(notice) => self.notice_answered(&notice, false, log),
+                    None => self.steer_uncertain(steer, log),
+                }
+            }
             HarnessEvent::Initialized => self.on_initialized(key, log),
             HarnessEvent::InitializeFailed { failure } => self.on_initialize_failed(key, &failure, log),
             HarnessEvent::ModelsProbed { cwd, result } => {
@@ -314,7 +351,7 @@ impl Service {
             } => {
                 let mut handoff_broadcasts = Vec::new();
                 if harness_subagent_id.is_none() && !self.turns.deleting(&thread_id) {
-                    handoff_broadcasts = self.record().handoff_delivered(&thread_id, log);
+                    handoff_broadcasts = self.prompt_activity(&thread_id, log);
                 }
                 let mut effects = self.record_request(
                     super::requests::RecordedRequest {
@@ -1199,7 +1236,7 @@ impl Service {
                     {
                         self.note_provider_models_seen(inst_id, true, log);
                     }
-                    match self.save_model(thread_id, model) {
+                    match self.save_model(thread_id, model, true) {
                         (changes, Ok(())) => effects.broadcasts.extend(changes),
                         (_, Err(err)) => store_failed(log, &err),
                     }
@@ -1373,7 +1410,7 @@ impl Service {
             }
         }
         effects.extend(self.context_model_changed(thread_id));
-        let (changes, saved) = self.save_model(thread_id, model);
+        let (changes, saved) = self.save_model(thread_id, model, false);
         if let Err(err) = saved {
             store_failed(log, &err);
             if let Some(t) = turn {
@@ -1557,7 +1594,7 @@ impl Service {
         if !self.settling(thread_id) && moving.is_none() {
             let mut model_changed = false;
             if let Some(model) = current_model {
-                let (changes, saved) = self.save_model(thread_id, &model);
+                let (changes, saved) = self.save_model(thread_id, &model, false);
                 model_changed = changes.is_some();
                 match saved {
                     Ok(()) => effects.broadcasts.extend(changes),
@@ -2056,12 +2093,21 @@ impl Service {
         }
     }
 
+    fn prompt_activity(&mut self, thread: &str, log: &mut Log) -> Vec<Broadcast> {
+        if self.activity_can_confirm_prompt(thread)
+            && let Some(turn) = self.turns.working_turn_number(thread)
+        {
+            self.record().private_prompt_accepted(thread, turn, log);
+        }
+        self.record().handoff_delivered(thread, log)
+    }
+
     fn on_text_chunk(&mut self, thread_id: &str, text: &str, log: &mut Log) -> Effects {
         let mut broadcasts = Vec::new();
         let Some(turn) = self.turn_for_session_update(thread_id, true, &mut broadcasts, log) else {
             return Effects::default();
         };
-        broadcasts.extend(self.record().handoff_delivered(thread_id, log));
+        broadcasts.extend(self.prompt_activity(thread_id, log));
         broadcasts.extend(self.record().answer_text(thread_id, turn, text, log));
         Effects {
             broadcasts,
@@ -2083,7 +2129,7 @@ impl Service {
         let Some(turn) = self.turn_for_session_update(thread_id, true, &mut broadcasts, log) else {
             return Effects::default();
         };
-        broadcasts.extend(self.record().handoff_delivered(thread_id, log));
+        broadcasts.extend(self.prompt_activity(thread_id, log));
         broadcasts.extend(
             self.record()
                 .thought_text(thread_id, turn, harness_thought_id, text, log),
@@ -2199,7 +2245,7 @@ impl Service {
             let Some(turn) = self.turn_for_session_update(thread_id, is_new, &mut broadcasts, log) else {
                 return Effects::default();
             };
-            broadcasts.extend(self.record().handoff_delivered(thread_id, log));
+            broadcasts.extend(self.prompt_activity(thread_id, log));
             broadcasts.extend(self.record().break_thought(thread_id, turn, log));
             turn
         };
@@ -2305,6 +2351,19 @@ impl Service {
     }
 
     fn on_prompt_finished(&mut self, thread_id: &str, turn: u64, mut outcome: TurnOutcome, log: &mut Log) -> Effects {
+        match &outcome {
+            TurnOutcome::Done => self.record().private_prompt_accepted(thread_id, turn, log),
+            TurnOutcome::Failed(failure) if failure.prompt_refused => {
+                if let Some(request) = self
+                    .turns
+                    .working_prompt_mut(thread_id, turn)
+                    .and_then(|active| active.private_input.take())
+                {
+                    self.secret_files().finish_input(&request, "undelivered");
+                }
+            }
+            _ => {}
+        }
         if self
             .turns
             .working_turn(thread_id)
