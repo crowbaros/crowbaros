@@ -80,6 +80,7 @@ impl Service {
         fds.extend(self.copy_fds());
         fds.extend(self.integration_fds());
         fds.extend(self.removal_fds());
+        fds.extend(self.thread_search_fds());
         if !self.checking_instances() {
             fds.extend(self.catalog_search_fds());
             fds.extend(self.catalog_key_fds());
@@ -506,6 +507,7 @@ impl Service {
             };
             effects.push_outcome(peer_id, outcome);
         }
+        self.advance_thread_searches(&mut effects);
         self.advance_catalog_searches(log, &mut effects.replies);
         self.advance_model_reads(log, &mut effects.replies);
         self.advance_launches(log, &mut effects.replies);
@@ -614,7 +616,7 @@ impl Service {
         self.finish_discussions(&mut effects);
         effects.broadcasts.extend(self.take_deferred_broadcasts());
         self.tell_threads_above(&mut effects.broadcasts, log);
-        effects.broadcasts.extend(self.activity_changed());
+        effects.broadcasts.extend(self.activity_changed(log));
         effects.replies.extend(self.drain_peer_replies());
         self.finish_linked_project_calls(&mut effects);
         self.close_idle_windows(log);

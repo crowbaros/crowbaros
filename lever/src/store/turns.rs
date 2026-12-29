@@ -2108,6 +2108,29 @@ impl Store {
             .map_err(|e| format!("could not encode questions: {e}"))
     }
 
+    pub(crate) fn record_search_read(
+        &self,
+        thread: &str,
+        turn: u64,
+        choice: &ThreadChoice,
+    ) -> Result<RequestRecord, String> {
+        let id = format!("r-{}", sys::random_hex(6));
+        let chosen = serde_json::to_string(choice).map_err(|e| e.to_string())?;
+        self.conn
+            .execute(
+                "INSERT INTO requests(id,thread_id,turn_number,kind,title,answers,state,seq,choice)
+             SELECT ?1,?2,?3,?4,'Read a thread found by search','[]','answered',coalesce(max(seq),0)+1,?5
+               FROM requests WHERE thread_id=?2",
+                params![id, thread, turn as i64, crate::mcp::TOOL_READ_THREAD, chosen],
+            )
+            .map_err(|e| e.to_string())?;
+        self.requests_of(thread, Some(&id))?
+            .into_iter()
+            .next()
+            .map(|(_, record)| record)
+            .ok_or_else(|| "Could not save the thread link.".to_owned())
+    }
+
     pub(crate) fn set_thread_choice(&self, request_id: &str, choice: &ThreadChoice) -> Result<(), String> {
         let choice = serde_json::to_string(choice).map_err(|e| e.to_string())?;
         self.conn

@@ -11,7 +11,7 @@ impl History {
         self.svc.on_harness_readable(&mut self.log);
     }
 
-    fn place(&mut self, project: &Value, cwd: &str) -> Value {
+    pub(super) fn place(&mut self, project: &Value, cwd: &str) -> Value {
         let saved = self.person(json!({"op":"projects"}));
         let owner = saved["projects"]
             .as_array()

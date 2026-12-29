@@ -2928,10 +2928,20 @@ today from the deliveries that establish these guarantees.
   and reading position for Back.
 - **Check access before returning history.** Apply one visibility decision
   to lists, counts, snippets, direct reads, links, search and handoffs.
-  A person's search can find their Side threads. General Agent discovery
-  stays within the caller's project and excludes Side. A reference from
-  the person authorizes only the material they chose. For a thread outside
-  the project, the Agent raises a request and the
+  A person's search can find their Side threads. Ordinary Agent lists
+  stay within the caller's project and exclude attached Sides. For a
+  [search across projects](../lever/README.md#search-across-projects),
+  verify the main session of a turn the person started. Full access can
+  search directly. Otherwise ask once before scanning, including in Auto.
+  Keep that decision and the matches in the working turn. Bind them to
+  the live caller, access, harness, Model and project. Scan saved messages
+  off the service loop. Exclude assignments and attached Sides. Recheck
+  each match, including its project notes, before returning a bounded
+  page. Only the delivered threads become readable. Record the search,
+  disclose where the text goes and link each thread read. Neither search
+  nor a choice allows sending, waiting or stopping.
+  A reference from the person authorizes only the material they chose.
+  Keep the separate request when the
   [person chooses the thread](../lever/README.md#a-thread-the-person-chooses).
   The request carries no title, project or count. Clients list the threads
   the person already sees. Keep that access with the working turn, in

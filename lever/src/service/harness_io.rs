@@ -117,7 +117,7 @@ impl Service {
             self.recheck_deferred_fork_discards();
             effects.extend(self.release_held(log));
             effects.broadcasts.extend(self.drain_queues(&[], log));
-            effects.broadcasts.extend(self.activity_changed());
+            effects.broadcasts.extend(self.activity_changed(log));
             effects.replies.extend(self.drain_peer_replies());
             return effects;
         }
@@ -257,7 +257,7 @@ impl Service {
         effects.broadcasts.extend(self.drain_queues(&[], log));
         effects.broadcasts.extend(self.keep_sides_within_parents(log));
         self.tell_threads_above(&mut effects.broadcasts, log);
-        effects.broadcasts.extend(self.activity_changed());
+        effects.broadcasts.extend(self.activity_changed(log));
         effects.replies.extend(self.drain_peer_replies());
         effects
     }

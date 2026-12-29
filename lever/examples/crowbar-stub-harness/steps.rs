@@ -722,7 +722,11 @@ fn invoke_stdio_mcp(
         }
         let mut params = json!({ "name": tool, "arguments": arguments });
         if let Some(sid) = meta_session {
-            params["_meta"] = json!({ "ai.opencode/sessionID": sid });
+            params["_meta"] = if stdio.env.iter().any(|var| var.value == "ai.opencode/sessionID") {
+                json!({ "ai.opencode/sessionID": sid })
+            } else {
+                json!({ "sessionId": sid })
+            };
         }
         send_line(
             &mut stdin,

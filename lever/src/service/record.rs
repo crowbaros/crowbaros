@@ -5,6 +5,12 @@
 mod notes;
 mod reads;
 
+pub(super) enum ReadScope {
+    Ordinary,
+    Chosen,
+    Searched,
+}
+
 use super::HarnessKey;
 use super::journal::{PendingStop, WriteBehindJournal};
 use super::own_act::{ImageRecord, OwnAct};
@@ -2622,7 +2628,7 @@ impl<'a> Recorder<'a> {
     }
 
     pub(super) fn match_projects(
-        &self,
+        &mut self,
         paths: std::collections::BTreeMap<String, Option<Vec<Folder>>>,
     ) -> Result<bool, ProjectError> {
         self.store.match_projects(paths)
@@ -3724,6 +3730,7 @@ impl<'a> Recorder<'a> {
     /// thread between its turns.
     pub(super) fn thread_deleted(&mut self, thread_id: &str) -> Result<Vec<Broadcast>, String> {
         let assignments = self.store.delete_thread(thread_id, unix_now())?;
+        self.turns.forget_search_match(thread_id);
         self.turns.secrets_mut().clear(Some(thread_id));
         self.journal.forget_returns(Some(thread_id), None);
         self.turns.remember_parent(thread_id, None);

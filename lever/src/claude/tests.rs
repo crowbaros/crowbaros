@@ -2016,10 +2016,16 @@ fn private_call_evidence_expires_even_when_the_tool_result_never_arrives() {
             "message":{"role":"assistant","content":[{"type":"tool_use","id":"first","name":"mcp__crowbar__request_secret","input":input}]}}),
         &mut events,
     );
-    assert_eq!(h.request_call_session("parent", Some("first"), &input), Some("session"));
+    assert_eq!(
+        h.request_call_session("parent", Some("first"), "request_secret", &input),
+        Some("session")
+    );
     h.handle_message(json!({"type":"result","subtype":"error","is_error":true}), &mut events);
     h.send_prompt("parent", 2, "session", None, Default::default(), "Try again");
-    assert_eq!(h.request_call_session("parent", Some("first"), &input), None);
+    assert_eq!(
+        h.request_call_session("parent", Some("first"), "request_secret", &input),
+        None
+    );
 }
 
 #[test]
@@ -2988,9 +2994,15 @@ fn a_refused_tool_in_a_turn_claude_code_began_leaves_the_evidence_of_another_cal
         json!({"type":"control_request","request_id":"h","request":{
             "subtype":"hook_callback","callback_id":"lever-delegation","tool_use_id":"other","input":{}}}),
     );
-    assert_eq!(harness.request_call_session("t", Some("secret"), &input), Some("s"));
+    assert_eq!(
+        harness.request_call_session("t", Some("secret"), "request_secret", &input),
+        Some("s")
+    );
     heard(&mut harness, json!({"type":"result","subtype":"success"}));
-    assert_eq!(harness.request_call_session("t", Some("secret"), &input), None);
+    assert_eq!(
+        harness.request_call_session("t", Some("secret"), "request_secret", &input),
+        None
+    );
 }
 
 #[test]

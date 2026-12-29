@@ -157,6 +157,23 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          CREATE TEMP TABLE resting_task_copies (task TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP TABLE project_start_checks (task TEXT PRIMARY KEY, waiting_for TEXT) WITHOUT ROWID;
          CREATE TEMP TABLE answer_waits (task TEXT PRIMARY KEY, project_limit INTEGER NOT NULL) WITHOUT ROWID;
+         CREATE TEMP TABLE history_places (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, matched TEXT) WITHOUT ROWID;
+         CREATE TEMP TRIGGER history_place_changed AFTER UPDATE OF project_id, project_choices, cwd, harness_instance, archived ON main.threads
+         WHEN NEW.project_id IS NOT OLD.project_id OR NEW.cwd IS NOT OLD.cwd OR NEW.archived IS NOT OLD.archived
+           OR NEW.harness_instance IS NOT OLD.harness_instance
+           OR (OLD.project_id IS NOT NULL AND (NEW.project_choices IS NULL)<>(OLD.project_choices IS NULL))
+         BEGIN
+             INSERT INTO history_places VALUES (NEW.id,
+                 CASE WHEN OLD.project_id IS NULL AND NEW.project_state='matched'
+                       AND NEW.cwd IS OLD.cwd AND NEW.archived IS OLD.archived
+                       AND NEW.harness_instance IS OLD.harness_instance THEN 0 ELSE 1 END,
+                 CASE WHEN NEW.project_state='matched' THEN NEW.project_id END)
+             ON CONFLICT(id) DO UPDATE SET revision=revision+excluded.revision, matched=excluded.matched;
+         END;
+         CREATE TEMP TRIGGER forget_history_place AFTER DELETE ON main.threads
+         BEGIN
+             DELETE FROM history_places WHERE id=OLD.id;
+         END;
          CREATE TEMP TRIGGER forget_access_source AFTER UPDATE OF mode, harness_instance, mode_named, access_config ON main.threads
          WHEN NEW.mode IS NOT OLD.mode OR NEW.harness_instance IS NOT OLD.harness_instance OR NEW.mode_named OR NEW.access_config IS NULL OR NEW.mode IS NOT NEW.access_config
          BEGIN

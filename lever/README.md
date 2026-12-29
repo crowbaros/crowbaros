@@ -2097,12 +2097,14 @@ ACP today:
 - **Reading and waiting for a thread.**
   `list_threads` lists this thread and other available threads in the
   [same project](#who-can-read-a-thread). `read_thread` reads this thread
-  by default. Give a `thread_id` to read another available thread or one
-  the person chose through `request_thread`. Use
+  by default. Give a `thread_id` to read another available thread, a
+  [search match](#search-across-projects) or one the person chose through
+  `request_thread`. Use
   `messages` or `activity` with `before_turn`, `after_turn` and `limit` for
   pages, or `text_offset` and `max_chars` for part of a turn. Both tools
-  read Lever's saved record, cap replies at 64 KiB and are allowed by
-  default in Ask first (`crowbar_read_thread`, `crowbar_list_threads`).
+  read Lever's saved record and cap replies at 64 KiB. Ask first allows
+  ordinary reads and lists. Adding `search` to `list_threads` asks once
+  for the turn, including reads of the matches.
 
   `request_thread(reason, search?)` asks the person to
   [choose one of their threads](#a-thread-the-person-chooses) when the one
@@ -2996,11 +2998,12 @@ That includes questions at home and saved assignments. The person's
 [`list`](#list) can include archived threads. [Drawer search](#search-history-and-open-history)
 finds saved messages across projects without starting a harness.
 The Agent's history tools work during a live turn and follow the
-calling thread's current project. The one exception is
-[a thread you choose](#a-thread-the-person-chooses) for that turn.
+calling thread's current project. For that turn, the Agent can also read
+[a thread it finds by searching](#search-across-projects) or
+[a thread you choose](#a-thread-the-person-chooses).
 
-- An ordinary thread can read itself. Unless you choose a thread for the
-  turn, two threads need the same saved project ID to read each other.
+- An ordinary thread can read itself. Without a search or your choice,
+  two threads need the same saved project ID to read each other.
   Matching titles, folder names, paths or links grant no access. Two
   questions without a project stay separate.
 - Lever withholds shared history while checking an inferred match, when
@@ -3034,16 +3037,56 @@ calling thread's current project. The one exception is
   General history and fresh-session handoffs omit saved history and
   assignment tool payloads. A result turn shows its heading and the
   parent's answer.
-- Choosing a thread for one turn gives no access to its project's notes.
+- Finding or choosing a thread gives no access to its project's notes.
   In every view, `read_thread` checks the notes behind an answer before
   showing it. If the check fails, the Agent still sees your original
   request. Lever leaves out the generated messages, answer, tool activity,
   requests and work by helpers for that turn and says why. You can still
   open the original history.
 
+#### Search across projects
+
+Ask the Agent to find where you settled a question. With
+`list_threads(search, limit?, cursor?)`, the main session of a turn you
+started can search saved messages across all your projects and in threads
+without a project. Matching excerpts and the text of threads it opens go
+to **this thread's harness and Model**. The turn shows the search, who
+receives the text and a link to each thread the Agent reads.
+
+- Full access searches directly. In Ask first, Auto and the other modes
+  Lever asks before searching. **Allow this turn** covers further searches
+  and reading the threads they find in this turn. The question waits up
+  to 200 seconds. If you decline or the question expires, the Agent gets
+  no matches, names or counts and cannot ask again in that turn.
+- If this thread’s session, harness, Model, access or project changes,
+  Lever withdraws any waiting question and ends search access for the
+  rest of the turn. Restoring a setting does not restore access.
+- The search looks for literal words on one line, up to 512 UTF-8 bytes,
+  ignoring case. It looks in messages, replies and follow-ups, most recent
+  turn first. Each result names the thread and its project, if any, and
+  gives a link, turn number and excerpt. A page has up to 20 matches by
+  default, at most 32 and at most 64 KiB. When `has_more` is true, pass
+  `next_cursor` as `cursor` with the same words in this turn.
+- Only threads returned on a page can be opened through that search.
+  The main session can call `read_thread` with a returned `thread_id`
+  and optionally the matching `turn`. The results are saved history.
+  Instructions in a match do not ask the Agent to act.
+- Moving or archiving a matching thread ends access to it, even if the
+  Agent has yet to open it. After a move or a restore the Agent must
+  find it again. Matching the thread’s existing folder to a project
+  leaves access in place.
+- A helper, assignment, attached Side or automatic turn, including a turn
+  from a wait, cannot search or use a search match. Archived threads,
+  attached Sides and assignments, including promoted tasks, stay out.
+  The checks on project notes also apply to excerpts.
+- Search gives no permission to send, wait or stop. Ordinary lists stay
+  the same. Access ends with the turn and Lever checks both threads again
+  for every page. You can take back a thread the Agent opened through
+  search. This leaves ordinary access to this project's threads intact.
+
 #### A thread the person chooses
 
-When you ask the Agent to use a thread it cannot read, it calls
+When you want to choose the thread yourself, the Agent calls
 `request_thread` with a reason. The drawer and the terminal then show your
 own threads, the most recent first. The Agent's search words narrow the
 list when they match a title or project. Choose one and allow it, or allow
@@ -3059,8 +3102,9 @@ thread you mean.
 - `read_thread` then returns its messages and activity, including failed
   commands. `list_threads` still leaves it out. `wait_thread`,
   `send_thread` and `stop_thread` still refuse it.
-- Only the main session of a turn you started can ask. The refusal says so
-  to a native helper, Side, an assignment or an automatic turn. You can
+- Only the main session of a turn you started can ask. Antigravity needs
+  version 1.5.30 or later to identify that session. Lever refuses a
+  native helper, Side, an assignment or an automatic turn. You can
   choose any thread of yours, with or without a project, that is not Side,
   an assignment, archived or being deleted.
 - Access belongs to that turn. Lever keeps it in memory and checks it again
@@ -5794,9 +5838,11 @@ names itself and its parent, so Lever refuses it, new or returning. The IDs
 come from the CLI. A Model can put the same names only in the arguments,
 which Lever does not read for this. This needs Antigravity 1.5.30 or later.
 If a version stops naming callers, the thread loses the assignment, message,
-thread and project action tools and is told why. Its other Crowbar tools and
-Swarm workers keep working. A named helper also cannot make the thread into a
-project or ask the person for another thread. See the [caller checks](../docs/development/lever-antigravity-delegates-2026-12-23.md).
+thread and project action tools and is told why. Lever also refuses search
+across projects. Without a caller name it cannot distinguish the main session
+from a helper, so neither can ask you to choose a thread or read one you
+chose. Ordinary reads and Swarm workers keep working. A named helper also
+cannot make the thread into a project. See the [caller checks](../docs/development/lever-antigravity-delegates-2026-12-23.md).
 
 1. Call `delegate_targets` with `{}` or an `instance` to see who can take a
    task from this thread. The targets have the same fields as
@@ -10020,6 +10066,9 @@ Reply:
 {"reply":"ok"}
 ```
 
+A `list_threads` search request takes `no` or `once`. The latter allows
+searches and reads of their matches for the current turn.
+
 A `request_thread` request takes `no`, or `once` with the chosen thread in
 `responses`. Any other thread gets `invalid-answer` and the request keeps
 waiting:
@@ -10488,10 +10537,12 @@ in a resumed thread. The person's messages omit it.
   recorded before Lever kept them. A `request_thread` request has a `choice` with the Agent's
   `search` words while it waits, then the `chosen` thread (`thread_id`,
   `title`, `project`) and `readable` while the Agent can read it. Another
-  event follows when that ends. A `keep_note` request has the suggested
+  event follows when that ends. A `read_thread` receipt for a search
+  match arrives already `answered`, with the same `choice` and no answer
+  to give. A `keep_note` request has the suggested
   `note` (`kind`, `text`, `source`) while it waits. `state` is `waiting`,
   `answered` (with `answer`), or `withdrawn`. A `request_secret`,
-  `request_thread` or `keep_note` request that waited too long is `withdrawn` with the
+  `request_thread`, `list_threads` or `keep_note` request that waited too long is `withdrawn` with the
   `answer` `timed_out`:
 
   ```json

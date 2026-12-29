@@ -171,11 +171,20 @@ impl Store {
         recipient: Option<&str>,
         unavailable: &[&str],
     ) -> rusqlite::Result<NoteReplay> {
+        Self::note_replay_on(&self.conn, input, recipient, unavailable)
+    }
+
+    pub(super) fn note_replay_on(
+        db: &Connection,
+        input: Option<i64>,
+        recipient: Option<&str>,
+        unavailable: &[&str],
+    ) -> rusqlite::Result<NoteReplay> {
         let Some(input) = input else {
             return Ok(NoteReplay::Ordinary);
         };
         if let Some(recipient) = recipient
-            && Self::check_sources(&self.conn, input, recipient, unavailable, NoteUse::Relay)?
+            && Self::check_sources(db, input, recipient, unavailable, NoteUse::Relay)?
         {
             return Ok(NoteReplay::Current(NoteInput(input)));
         }

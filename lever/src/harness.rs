@@ -1319,9 +1319,23 @@ pub trait Harness {
         &'a self,
         thread: &str,
         evidence: Option<&'a str>,
+        _tool: &str,
         _arguments: &serde_json::Value,
     ) -> Option<&'a str> {
         evidence.or_else(|| self.session_for_thread(thread))
+    }
+
+    fn ordinary_read_session<'a>(
+        &'a self,
+        thread: &str,
+        evidence: &'a str,
+        arguments: &serde_json::Value,
+    ) -> Option<&'a str> {
+        if evidence == crate::mcp::OTHER_AGENT && self.requires_session_token() {
+            self.session_for_thread(thread)
+        } else {
+            self.request_call_session(thread, Some(evidence), crate::mcp::TOOL_READ_THREAD, arguments)
+        }
     }
 
     fn task_calls_ready(&self) -> std::task::Poll<bool> {

@@ -31,6 +31,36 @@ use std::time::{Duration, Instant, SystemTime};
 
 pub(crate) const BIN: &str = env!("CARGO_BIN_EXE_crowbar-lever");
 
+pub(crate) fn search_target(lever: &RunningLever) {
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
+    db.execute_batch(
+        "INSERT INTO projects(id,name) VALUES('p-atlas','Atlas');
+         INSERT INTO threads(id,harness_name,mode,project_id,project_state,title,cwd,created_at,updated_at,needs_history,harness_instance)
+         VALUES('t-atlas','Fixture','ask-first','p-atlas','chosen','River notes','/atlas',1,1,0,'fixture');
+         INSERT INTO turns(thread_id,turn_number,message,answer,state,created_at,ended_at)
+         VALUES ('t-atlas',1,'Where was the ochre bridge?','We chose the north bank.','done',1,1);",
+    ).unwrap();
+}
+
+pub(crate) fn allow_search(peer: &mut UnixStream, person: &mut UnixStream, parent: &str) {
+    let event = read_until(peer, |v| {
+        (v["event"] == "request" && v["state"] == "waiting") || matches!(v["event"].as_str(), Some("failed" | "done"))
+    });
+    assert_eq!(event["kind"], "list_threads", "{event}");
+    let detail = event["detail"].as_str().unwrap();
+    for part in ["all projects", "this turn", "harness", "Model", "ochre"] {
+        assert!(detail.contains(part), "{detail}");
+    }
+    assert!(!event.to_string().contains("Atlas"));
+    write_frame(
+        person,
+        &json!({"op":"answer","thread":parent,"request":event["request"],"answer":"once"}),
+    )
+    .unwrap();
+    let answer = read_until(person, |v| v.get("reply").is_some());
+    assert_eq!(answer["reply"], "ok", "{answer}");
+}
+
 pub(crate) fn link_fixture(dir: &Path, name: &str, script: &str) -> PathBuf {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/suite").join(script);
     let program = dir.join(name);

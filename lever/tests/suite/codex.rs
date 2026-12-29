@@ -16,6 +16,7 @@ mod real_opencode;
 mod research;
 mod running_commands;
 mod side;
+mod thread_search;
 mod trust;
 mod unanswered;
 mod versions;
