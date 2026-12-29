@@ -9027,7 +9027,20 @@ Request:
   omitted, Lever reads the [project preferences](#set-project-start)
   for a chosen project or a single matching project. Pass explicit
   choices separately.
-- `text`: message text (may be empty when `images` is non-empty).
+- `text` holds the message. It can be empty when the person attaches
+  images, documents or secrets without a delegation request.
+- `secrets` maps up to eight public names to nonempty, single-line
+  credential values of at most 8192 bytes each. A name starts with a
+  letter, number or underscore and can also include spaces, dots and
+  hyphens. Names are at most 64 bytes. Only the person can attach them,
+  and the thread must allow edits. Keep values out of names and text.
+  The client writes the request as a private frame. Lever creates one
+  private file per value in memory. Only public names and paths accompany
+  the message in the record, queue, events and harness prompt. A failed
+  write or taking a message back removes the files. Repeating a settled
+  conversation key cannot replace a value. Use a fresh message for that.
+  The files have the same [lifetime and redaction limits](../docs/architecture.md#external-credentials)
+  as answers to `request_secret`.
 - `retry`: `{"turn":3}` sends [the message of an unanswered
   turn](#sending-a-message-again) again. `thread` goes with it and `text` is
   empty. The client can include `request`. On a project conversation,
