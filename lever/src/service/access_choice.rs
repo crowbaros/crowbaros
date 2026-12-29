@@ -8,6 +8,55 @@ use crowbar_protocol::lever::{CHOOSE_ACCESS, ErrorCode, RequestState, TurnOrigin
 const REMEMBER: &str = "remember-";
 
 impl Service {
+    pub(super) fn handle_remember_mode(
+        &mut self,
+        instance: &str,
+        cwd: Option<&str>,
+        model: Option<&str>,
+        mode: &str,
+    ) -> RequestOutcome {
+        if let Err(outcome) = self.resolve_query_instance(Some(instance)) {
+            return outcome;
+        }
+        let dir = self.models_dir(instance, cwd);
+        if mode == "auto"
+            || self.auto_unavailable(instance, &dir, model).is_none()
+            || !self.model_catalog(instance, &dir).is_some_and(|catalog| {
+                catalog.modes.iter().any(|id| id == mode) && !catalog.forbidden.iter().any(|id| id == mode)
+            })
+        {
+            return error_outcome(ErrorCode::InvalidMode, "Check the access choices this harness offers.");
+        }
+        if let Err(outcome) = self.check_mode(Some(instance), cwd, mode) {
+            return outcome;
+        }
+        match self.save_remembered_mode(instance, mode) {
+            Ok(broadcast) => RequestOutcome {
+                reply: Some(ok_reply()),
+                subscribe: None,
+                broadcasts: vec![broadcast],
+            },
+            Err(outcome) => outcome,
+        }
+    }
+
+    fn save_remembered_mode(&mut self, instance: &str, mode: &str) -> Result<Broadcast, RequestOutcome> {
+        if !self.settings_file_unchanged() {
+            return Err(error_outcome(
+                ErrorCode::Refused,
+                "Lever Settings changed. Check the harness and try again.",
+            ));
+        }
+        let mut next = self.instances.settings().clone();
+        next.new_thread
+            .remembered_modes
+            .insert(instance.to_owned(), mode.to_owned());
+        self.instances
+            .save_settings(next)
+            .map_err(|error| error_outcome(ErrorCode::StorageError, &error))?;
+        Ok(self.instances_broadcast())
+    }
+
     pub(super) fn restore_access_choices(&mut self) {
         for (thread, turn) in self.recorded().held_access().unwrap_or_default() {
             let Ok(Some(meta)) = self.recorded().meta(&thread) else {
@@ -177,20 +226,10 @@ impl Service {
         let previous = remembered.map(|_| self.instances.settings().clone());
         let mut broadcasts = Vec::new();
         if remembered.is_some() {
-            if !self.settings_file_unchanged() {
-                return error_outcome(
-                    ErrorCode::Refused,
-                    "Lever Settings changed. Check the harness and try again.",
-                );
+            match self.save_remembered_mode(instance, mode) {
+                Ok(broadcast) => broadcasts.push(broadcast),
+                Err(outcome) => return outcome,
             }
-            let mut next = self.instances.settings().clone();
-            next.new_thread
-                .remembered_modes
-                .insert(instance.clone(), mode.to_owned());
-            if let Err(error) = self.instances.save_settings(next) {
-                return error_outcome(ErrorCode::StorageError, &error);
-            }
-            broadcasts.push(self.instances_broadcast());
         }
         let event = match self.record().choose_held_access(thread, turn, request, answer, mode) {
             Ok(record) => record,

@@ -2414,11 +2414,19 @@ impl AgentSurface {
     fn toggle_mode_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.toggle_picker(window, cx);
         let state = self.model.read(cx).agent.state();
-        let mode = state.shown_mode().unwrap_or_else(|| "ask-first".into());
-        if self.picker_open && state.access_problem().is_some() {
-            self.picker_harness.show_current_settings = true;
+        if !self.picker_open {
+            return;
         }
-        if self.picker_open && !state.mode_locked() && state.picker_modes().contains(&mode.as_str()) {
+        let available = state.picker_modes();
+        let mode = if state.access_problem().is_some() {
+            self.picker_harness.show_current_settings = true;
+            available.first().map(|id| (*id).to_owned())
+        } else {
+            Some(state.shown_mode().unwrap_or_else(|| "ask-first".into())).filter(|id| available.contains(&id.as_str()))
+        };
+        if !state.mode_locked()
+            && let Some(mode) = mode
+        {
             let focus = cx.focus_handle().tab_stop(true);
             window.focus(&focus, cx);
             self.picker_harness.show_current_settings = true;

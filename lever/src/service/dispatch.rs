@@ -461,6 +461,7 @@ impl Service {
             && matches!(
                 request,
                 ClientRequest::SetMode { .. }
+                    | ClientRequest::RememberMode { .. }
                     | ClientRequest::SetDefaultMode { .. }
                     | ClientRequest::SetNewThread { .. }
             )
@@ -532,6 +533,12 @@ impl Service {
                 }
                 outcome
             }
+            ClientRequest::RememberMode {
+                instance,
+                cwd,
+                model,
+                mode,
+            } => self.handle_remember_mode(&instance, cwd.as_deref(), model.as_deref(), &mode),
             ClientRequest::SetDefaultMode { mode } => self.handle_set_default_mode(&mode, log),
             ClientRequest::Watch => self.handle_watch(),
             ClientRequest::Status => self.handle_status(is_person),
@@ -979,6 +986,7 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
         | "set-new-thread"
         | "terminal-text" => is_person,
         "notified"
+        | "remember-mode"
         | "drawer-thread"
         | "ask-side"
         | "side-parent"

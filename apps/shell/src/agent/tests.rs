@@ -2955,6 +2955,12 @@ fn surface_client_watches_answers_and_sets_modes() {
             .unwrap();
         assert_eq!(
             read_frame(&mut peer).unwrap(),
+            serde_json::json!({"op":"remember-mode","instance":"work","cwd":"/project","model":"a/model","mode":"plan"})
+        );
+        peer.write_all(&encode_frame(&serde_json::json!({ "reply": "ok" })))
+            .unwrap();
+        assert_eq!(
+            read_frame(&mut peer).unwrap(),
             serde_json::json!({ "op": "send", "thread": null, "text": "run it", "mode": "full-access" })
         );
         peer.write_all(&encode_frame(
@@ -3030,6 +3036,12 @@ fn surface_client_watches_answers_and_sets_modes() {
             step = 2;
             assert_eq!(state.pick_mode("full-access"), ModePick::Pending);
             state.set_sending_for_test(true);
+            sender.dispatch(AgentCommand::RememberMode {
+                instance: "work".into(),
+                cwd: Some("/project".into()),
+                model: Some("a/model".into()),
+                mode: "plan".into(),
+            });
             sender.send_message(None, "run it".into(), state.pending_mode().map(str::to_string));
         } else if step == 2 && state.mark() == Mark::Waiting {
             step = 3;
@@ -10738,6 +10750,11 @@ fn a_model_that_loses_auto_requires_a_pick_and_remembers_it_only_on_request() {
     state.apply(AgentEvent::Offer(catalog.clone()), true);
     assert_eq!(state.pick_mode("auto"), ModePick::Pending);
     catalog.models[0].auto_unavailable = true;
+    let modes = std::mem::take(&mut catalog.modes);
+    state.apply(AgentEvent::Offer(catalog.clone()), true);
+    assert!(state.picker_modes().is_empty());
+    assert!(state.remembered_choice("ask-first").is_none());
+    catalog.modes = modes;
     state.apply(AgentEvent::Offer(catalog), true);
     assert_eq!(
         state.access_problem(),
@@ -10747,11 +10764,77 @@ fn a_model_that_loses_auto_requires_a_pick_and_remembers_it_only_on_request() {
     assert_eq!(state.picker_modes(), ["ask-first", "plan"]);
     assert!(state.remembered_choice("auto").is_none());
     assert!(state.remembered_choice("full-access").is_none());
-    let next = state.remembered_choice("plan").unwrap();
-    assert_eq!(
-        next.remembered_modes,
-        std::collections::BTreeMap::from([("work".into(), "plan".into())])
-    );
+    assert_eq!(state.remembered_choice("plan"), Some("work"));
     assert_eq!(state.pick_mode("ask-first"), ModePick::Pending);
     assert!(!state.needs_access_choice(false));
+}
+
+#[test]
+fn a_remembered_mode_only_applies_to_its_instance_and_requires_a_new_choice_if_unavailable() {
+    let mut state = AgentState::new(true);
+    state.set_connected_for_test(true);
+    state.set_default_mode_for_test(Some("full-access".into()));
+    let mut snapshot = InstancesSnapshot {
+        instances: vec![
+            harness_instance("personal", "claude-code", "Personal"),
+            harness_instance("work", "claude-code", "Work"),
+        ],
+        ..Default::default()
+    };
+    snapshot
+        .new_thread
+        .remembered_modes
+        .insert("work".into(), "plan".into());
+    state.apply(AgentEvent::Instances(snapshot.clone()), true);
+    state.pick_instance_model("personal", "acme/small");
+    assert_eq!(state.shown_mode().as_deref(), Some("full-access"));
+    state.pick_instance_model("work", "acme/small");
+    assert_eq!(state.shown_mode().as_deref(), Some("plan"));
+    state.apply(
+        AgentEvent::Offer(Offer {
+            instance: Some("work".into()),
+            modes: vec![ModeInfo {
+                id: "ask-first".into(),
+                name: "Ask first".into(),
+            }],
+            ..offer()
+        }),
+        true,
+    );
+    assert!(state.needs_access_choice(false));
+    assert_eq!(state.picker_modes(), ["ask-first"]);
+    assert_eq!(state.pick_mode("full-access"), ModePick::Refused);
+    assert_eq!(state.pick_mode("ask-first"), ModePick::Pending);
+    assert_eq!(state.shown_mode().as_deref(), Some("ask-first"));
+    state.pick_instance_model("personal", "acme/small");
+    snapshot.new_thread.remembered_modes.clear();
+    state.apply(AgentEvent::Instances(snapshot), true);
+    assert_eq!(state.shown_mode().as_deref(), Some("full-access"));
+}
+
+#[test]
+fn reconnecting_does_not_share_a_remembered_full_access_choice_with_other_instances() {
+    let mut state = AgentState::new(true);
+    let mut status = sample_status(vec!["Work", "Personal"]);
+    status.harness_ids = vec!["work".into(), "personal".into()];
+    status.default_mode = Some("full-access".into());
+    status
+        .new_thread
+        .remembered_modes
+        .insert("work".into(), "full-access".into());
+    state.apply(
+        AgentEvent::Connected {
+            status,
+            resumed: None,
+            preserved_thread: None,
+            resume_error: None,
+        },
+        true,
+    );
+    assert_eq!(state.shown_mode().as_deref(), Some("full-access"));
+    assert_eq!(
+        state.pick_instance_model("personal", "acme/small"),
+        SettingPick::Pending
+    );
+    assert_eq!(state.shown_mode().as_deref(), Some("ask-first"));
 }

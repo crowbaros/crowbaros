@@ -3035,6 +3035,45 @@ fn the_permission_mode_opens_at_the_current_choice_without_changing_the_draft(cx
 }
 
 #[gpui::test]
+fn choose_access_focuses_the_first_offered_mode_without_selecting_it(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Role, Toggled};
+    use serde_json::json;
+
+    let (view, win) = picker_for_move(cx);
+    win.simulate_keystrokes("escape");
+    win.update(|w, cx| {
+        view.read(cx).model.clone().update(cx, |m, _| {
+            m.agent
+                .handle_event(parse_agent_event(&json!({"reply":"mode-set","thread":"parent","mode":"auto"})).unwrap());
+            assert!(m.agent.state().needs_access_choice(false));
+        });
+        w.refresh();
+    });
+    win.run_until_parked();
+    click_drawer_control(&view, win, "mode");
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(tree.nodes.iter().any(|(id, node)| *id == tree.focus
+        && node.label() == Some("Accept edits")
+        && node.toggled() == Some(Toggled::False)));
+    for label in ["Accept edits", "Remember Accept edits for new threads"] {
+        assert_eq!(
+            tree.nodes
+                .iter()
+                .filter(|(_, node)| node.role() == Role::Button && node.label() == Some(label))
+                .count(),
+            1
+        );
+    }
+    win.simulate_keystrokes("escape");
+    view.read_with(win, |v, cx| {
+        assert!(v.model.read(cx).agent.state().needs_access_choice(false));
+    });
+}
+
+#[gpui::test]
 fn a_mode_that_disappears_while_focused_leaves_the_picker_on_search(cx: &mut gpui::TestAppContext) {
     use crate::agent::wire::parse_agent_event;
     use gpui::Focusable;

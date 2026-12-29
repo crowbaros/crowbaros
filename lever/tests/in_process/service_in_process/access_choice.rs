@@ -188,3 +188,55 @@ fn stop_withdraws_the_choice_and_restart_never_sends_the_message() {
     assert!(svc.settings_snapshot().new_thread.remembered_modes.is_empty());
     assert!(handle.calls().is_empty());
 }
+
+#[test]
+fn only_the_drawer_can_remember_one_offered_mode_before_sending() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let settings = json!({"op":"set-new-thread","new_thread":{"instance":"fake","model":"acme/a"}});
+    let surface =
+        |svc: &mut Service, log: &mut Log, frame: &serde_json::Value| svc.handle_request(2, false, false, frame, log);
+    assert_eq!(
+        surface(&mut svc, &mut log, &settings).reply.unwrap()["code"],
+        "unsupported"
+    );
+    assert_eq!(request(&mut svc, &mut log, settings)["reply"], "new-thread");
+    let mut expected = svc.settings_snapshot().new_thread.clone();
+    let choice = |mode: &str| json!({"op":"remember-mode","instance":"fake","model":"acme/a","mode":mode});
+    let plan = choice("plan");
+    assert_eq!(
+        surface(&mut svc, &mut log, &plan).reply.unwrap()["code"],
+        "invalid-mode"
+    );
+    assert!(
+        surface(&mut svc, &mut log, &json!({"op":"models","instance":"fake"}))
+            .reply
+            .is_none()
+    );
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    let mut catalog = offer();
+    catalog.models[0].auto_unavailable = true;
+    catalog.forbidden.push("ask-first".into());
+    handle.push_event(HarnessEvent::ModelsProbed {
+        cwd: common::home_dir(),
+        result: Ok(catalog),
+    });
+    svc.on_harness_readable(&mut log);
+    let agent = svc.handle_thread_request(3, false, "t-agent", &plan, &mut log);
+    assert_eq!(agent.reply.unwrap()["code"], "invalid-mode");
+    let mut other = plan.clone();
+    other["model"] = json!("acme/other");
+    for frame in [choice("auto"), choice("ask-first"), choice("full-access"), other] {
+        let denied = surface(&mut svc, &mut log, &frame).reply.unwrap();
+        assert_eq!(denied["code"], "invalid-mode", "{frame} {denied}");
+    }
+    assert_eq!(svc.settings_snapshot().new_thread, expected);
+    let saved = surface(&mut svc, &mut log, &plan);
+    let reply = saved.reply.unwrap();
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    assert!(saved.broadcasts.iter().any(|b| b.message["event"] == "instances"
+        && b.message["new_thread"]["remembered_modes"]["fake"] == "plan"));
+    expected.remembered_modes.insert("fake".into(), "plan".into());
+    assert_eq!(svc.settings_snapshot().new_thread, expected);
+}

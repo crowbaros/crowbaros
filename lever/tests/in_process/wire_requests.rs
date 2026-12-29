@@ -153,6 +153,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::OpenViewedImage(_)
         | ClientRequest::OpenVideo(_)
         | ClientRequest::ResolveDraft { .. }
+        | ClientRequest::RememberMode { .. }
         | ClientRequest::Notified { .. }
         | ClientRequest::SearchHistory(_)
         | ClientRequest::OpenHistory { .. }
@@ -686,6 +687,12 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         ClientRequest::SetMode {
             thread: thread(),
             mode: "ask-first".into(),
+        },
+        ClientRequest::RememberMode {
+            instance: "fake".into(),
+            cwd: None,
+            model: None,
+            mode: "plan".into(),
         },
         ClientRequest::SetDefaultMode {
             mode: "ask-first".into(),

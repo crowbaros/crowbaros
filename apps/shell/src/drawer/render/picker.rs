@@ -1514,6 +1514,11 @@ impl AgentSurface {
         let mut choice =
             |id: String, control: String, label: String, on: bool, caution: bool, run: Run, cx: &mut Context<Self>| {
                 let ink = if on && caution { p.warning() } else { p.text };
+                let accessible = if matches!(&run, Run::RememberMode(_)) {
+                    format!("Remember {label} for new threads")
+                } else {
+                    label.clone()
+                };
                 let detail = match &run {
                     Run::PickMode(id) | Run::RememberMode(id) => mode_detail(id),
                     _ => None,
@@ -1521,7 +1526,7 @@ impl AgentSurface {
                 div()
                     .id(SharedString::from(id))
                     .role(Role::Button)
-                    .aria_label(label.clone())
+                    .aria_label(accessible)
                     .when_some(detail, |button, text| {
                         let tip = mode_tip(&label, &text);
                         button
@@ -1645,26 +1650,30 @@ impl AgentSurface {
             ));
         }
 
-        let remember = state.access_problem().and_then(|_| active).map(|instance| {
-            let mut options = div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(2.))
-                .child(note(format!("Also use for new threads on {instance}")));
-            for id in available_modes {
-                options = options.child(choice(
-                    format!("picker-remember-{id}"),
-                    format!("picker-remember:{id}"),
-                    agent::mode_name(id, state.modes()),
-                    false,
-                    unrestricted_writes(id),
-                    Run::RememberMode(id.to_owned()),
-                    cx,
-                ));
-            }
-            options
-        });
+        let remember = state
+            .remember_instance()
+            .filter(|_| !available_modes.is_empty())
+            .and_then(|_| composer_harness(state))
+            .map(|instance| {
+                let mut options = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(2.))
+                    .child(note(format!("Also use for new threads on {}", instance.name)));
+                for id in available_modes {
+                    options = options.child(choice(
+                        format!("picker-remember-{id}"),
+                        format!("picker-remember:{id}"),
+                        agent::mode_name(id, state.modes()),
+                        false,
+                        unrestricted_writes(id),
+                        Run::RememberMode(id.to_owned()),
+                        cx,
+                    ));
+                }
+                options
+            });
 
         let mut switches = Vec::new();
         for shown in shown_switches {

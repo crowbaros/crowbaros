@@ -1433,6 +1433,13 @@ impl AgentState {
         self.no_harness = no_harness;
         self.settings_error = status.settings_error;
         changed |= self.apply_new_thread_defaults(&status.new_thread, &status.last_pick);
+        if self
+            .default_instance
+            .as_ref()
+            .is_some_and(|id| status.new_thread.remembered_modes.contains_key(id))
+        {
+            self.default_mode = Some(status.new_thread.start_mode(None).to_owned());
+        }
         self.reset_catalog_for_instance_switch(prev_active);
         if free_changed || harness_came_up {
             self.offer_known = false;

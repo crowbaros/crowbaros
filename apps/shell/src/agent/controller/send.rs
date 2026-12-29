@@ -204,13 +204,17 @@ impl AgentController {
                 self.composer.refresh_active_unsent_meta(&self.state);
             }
             Run::RememberMode(mode) => {
-                let Some(next) = self.state.remembered_choice(&mode) else {
+                let Some(instance) = self.state.remembered_choice(&mode) else {
                     return self.refuse("Choose a mode offered by this harness.".into(), effects);
                 };
+                let remember = AgentCommand::RememberMode {
+                    instance: instance.to_owned(),
+                    cwd: self.state.cwd().map(str::to_owned),
+                    model: self.state.shown_model(),
+                    mode: mode.clone(),
+                };
                 self.run_with(Run::PickMode(mode), typed, effects);
-                effects.push(AgentEffect::SendLeverCommand(AgentCommand::RememberMode(Box::new(
-                    next,
-                ))));
+                effects.push(AgentEffect::SendLeverCommand(remember));
                 return;
             }
             Run::PickMode(mode) => {

@@ -55,7 +55,7 @@ impl AgentState {
     }
 
     pub(crate) fn picker_modes(&self) -> Vec<&str> {
-        if self.modes.is_empty() && !self.configured_access(self.active_instance()) {
+        if self.modes.is_empty() && !self.configured_access(self.active_instance()) && self.access_problem().is_none() {
             STARTING_MODES.into_iter().filter(|id| self.permits_mode(id)).collect()
         } else {
             self.modes
@@ -233,20 +233,38 @@ impl AgentState {
             .then_some(crowbar_protocol::lever::MODEL_WITHOUT_AUTO)
     }
 
-    pub(crate) fn access_problem(&self) -> Option<&'static str> {
-        (self.selected_mode().as_deref() == Some("auto"))
-            .then(|| self.auto_unavailable())
-            .flatten()
-    }
-
-    pub(crate) fn remembered_choice(&self, mode: &str) -> Option<NewThreadStart> {
-        if self.mode_locked() || self.access_problem().is_none() || !self.picker_modes().contains(&mode) {
+    fn remembered_mode(&self) -> Option<&str> {
+        if self.thread.is_some() || self.pending_mode().is_some() || self.project_mode().is_some() {
             return None;
         }
-        let mut next = self.new_thread.settings.clone();
-        next.remembered_modes
-            .insert(self.active_instance()?.to_owned(), mode.to_owned());
-        Some(next)
+        self.new_thread
+            .settings
+            .remembered_modes
+            .get(self.active_instance()?)
+            .map(String::as_str)
+    }
+
+    pub(crate) fn access_problem(&self) -> Option<&'static str> {
+        if self.selected_mode().as_deref() == Some("auto") {
+            return self.auto_unavailable();
+        }
+        let mode = self.remembered_mode()?;
+        (!self.permits_mode(mode)
+            || self.offer_known
+                && self.offer_instance.as_deref() == self.active_instance()
+                && !self.modes.iter().any(|offered| offered.id == mode))
+        .then_some("Choose access. This harness no longer offers the remembered mode.")
+    }
+
+    pub(crate) fn remember_instance(&self) -> Option<&str> {
+        if self.mode_locked() || self.selected_mode().as_deref() != Some("auto") || self.auto_unavailable().is_none() {
+            return None;
+        }
+        self.active_instance()
+    }
+
+    pub(crate) fn remembered_choice(&self, mode: &str) -> Option<&str> {
+        self.remember_instance().filter(|_| self.picker_modes().contains(&mode))
     }
 
     pub(crate) fn shown_mode(&self) -> Option<String> {
@@ -288,17 +306,8 @@ impl AgentState {
                     {
                         return start.mode(instance, None).map(|(id, _)| id.to_owned());
                     }
-                    if !self.new_thread.settings.remembered_modes.is_empty() {
-                        let instance = self
-                            .instances
-                            .iter()
-                            .find(|i| Some(i.config.id.as_str()) == self.active_instance());
-                        return Some(
-                            self.new_thread
-                                .settings
-                                .start_mode(instance.map(|i| &i.config))
-                                .to_owned(),
-                        );
+                    if let Some(mode) = self.remembered_mode() {
+                        return Some(mode.to_owned());
                     }
                     self.default_mode
                         .as_deref()
@@ -745,7 +754,11 @@ impl AgentState {
 
     /// The person picked a mode for the thread.
     pub(crate) fn pick_mode(&mut self, mode: &str) -> ModePick {
-        if self.mode_locked() || !self.permits_mode(mode) || mode == "auto" && self.auto_unavailable().is_some() {
+        if self.mode_locked()
+            || !self.permits_mode(mode)
+            || mode == "auto" && self.auto_unavailable().is_some()
+            || self.access_problem().is_some() && !self.picker_modes().contains(&mode)
+        {
             return ModePick::Refused;
         }
         match &self.thread {
@@ -966,7 +979,7 @@ impl AgentState {
     fn update_starting_picks(&mut self, new_thread: &NewThreadStart, last_pick: &LastPick) {
         if new_thread.mode.is_some() {
             self.default_mode.clone_from(&new_thread.mode);
-        } else if self.new_thread.settings.mode.is_some() || !self.new_thread.settings.remembered_modes.is_empty() {
+        } else if self.new_thread.settings.mode.is_some() {
             self.default_mode = Some("ask-first".to_string());
         }
         let last_pick_matches_start = new_thread.instance.is_none() || new_thread.instance == last_pick.instance;

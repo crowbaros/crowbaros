@@ -274,6 +274,7 @@ impl SendRequest {
 pub(super) fn writes_settings(request: &ClientRequest) -> bool {
     match request {
         ClientRequest::SetFreeModels { .. }
+        | ClientRequest::RememberMode { .. }
         | ClientRequest::SetDefaultMode { .. }
         | ClientRequest::SetTitleModel { .. }
         | ClientRequest::SetProjectDelegation { .. }
@@ -415,6 +416,7 @@ pub(super) fn unread_frame_writes_settings(op: &str) -> bool {
     matches!(
         op,
         "set-free-models"
+            | "remember-mode"
             | "set-default-mode"
             | "set-title-model"
             | "set-project-delegation"
@@ -1613,6 +1615,24 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             ClientRequest::SetMode {
                 thread,
                 mode: mode.to_string(),
+            }
+        }
+        "remember-mode" => {
+            let (Some(instance), Some(mode)) = (filled(value, "instance"), filled(value, "mode")) else {
+                return refused("Choose a harness instance and a mode.");
+            };
+            if value.as_object().is_none_or(|fields| {
+                fields
+                    .keys()
+                    .any(|name| !matches!(name.as_str(), "op" | "instance" | "cwd" | "model" | "mode"))
+            }) {
+                return refused("Only the access choice can be remembered.");
+            }
+            ClientRequest::RememberMode {
+                instance: instance.into(),
+                cwd: optional_absolute(value, "cwd")?,
+                model: optional_filled(value, "model", "Expected model to be a non-empty string or null.")?,
+                mode: mode.into(),
             }
         }
         "set-default-mode" => {
@@ -3057,6 +3077,18 @@ mod tests {
                 thread: thread(),
                 mode: "full-access".into(),
             },
+            ClientRequest::RememberMode {
+                instance: "work".into(),
+                cwd: some("/project"),
+                model: some("a/model"),
+                mode: "plan".into(),
+            },
+            ClientRequest::RememberMode {
+                instance: "work".into(),
+                cwd: None,
+                model: None,
+                mode: "ask-first".into(),
+            },
             ClientRequest::SetDefaultMode {
                 mode: "ask-first".into(),
             },
@@ -3453,6 +3485,7 @@ mod tests {
             [
                 "add-instance",
                 "add-provider",
+                "remember-mode",
                 "remove-instance",
                 "remove-instance-secret",
                 "remove-provider",
