@@ -152,6 +152,79 @@ fn replace_idle_destination(away: bool) {
 }
 
 #[test]
+fn codex_source_on_an_idle_launch_respects_an_explicit_pick_of_the_same_mode() {
+    let dir = TempDir::new();
+    fs::create_dir(dir.0.join("lever-home")).unwrap();
+    instances::replace(&dir.0, "configured", &json!({"sandbox_mode":"read-only"}));
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let idle = request(json!({"plain_talk":true,"instance":"fixture"}));
+    let receipt = call(&mut peer, idle);
+    assert_eq!(receipt["reply"], "thread-launched", "{receipt}");
+    let id = receipt["thread_id"].as_str().unwrap();
+    assert_eq!(receipt["mode"], "read-only", "{receipt}");
+    let picked = call(&mut peer, json!({"op":"set-mode","thread":id,"mode":"read-only"}));
+    assert_eq!(picked["reply"], "mode-set", "{picked}");
+    let failed = call(
+        &mut peer,
+        json!({"op":"send","thread":id,"text":"Provider unavailable for this handoff"}),
+    );
+    assert_eq!(failed["reply"], "sent", "{failed}");
+    let events = turn_events(&mut peer, id, 1);
+    assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+    assert!(resume(&mut peer, id).get("access_source").is_none());
+    let sent = call(&mut peer, json!({"op":"send","thread":id,"text":"hello"}));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    assert_eq!(text_of(&turn_events(&mut peer, id, 2)), "answered");
+    let record = resume(&mut peer, id);
+    assert_eq!(record["mode"], "read-only", "{record}");
+    assert!(record.get("access_source").is_none(), "{record}");
+}
+
+#[test]
+fn codex_source_on_launch_follows_the_file_or_a_saved_mode_even_under_a_single_mode_policy() {
+    let dir = TempDir::new();
+    fs::create_dir(dir.0.join("lever-home")).unwrap();
+    let configured =
+        json!({"sandbox_mode":"danger-full-access","approval_policy":"never","approvals_reviewer":"auto_review"});
+    instances::replace(&dir.0, "configured", &configured);
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let launch = || request(json!({"plain_talk":true,"instance":"fixture","message":"hello"}));
+    let receipt = call(&mut peer, launch());
+    assert_eq!(receipt["reply"], "thread-launched", "{receipt}");
+    let record = finished(&mut peer, receipt["thread_id"].as_str().unwrap());
+    assert_eq!(record["access_source"], "user", "{record}");
+    instances::replace(
+        &dir.0,
+        "requirements",
+        &json!({"allowedSandboxModes":["workspace-write"],
+        "allowedApprovalPolicies":["on-request"],"allowedApprovalsReviewers":["auto_review"]}),
+    );
+    drop(peer);
+    drop(lever);
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let auto = "workspace-write+automatic";
+    let catalog = call(
+        &mut peer,
+        json!({"op":"models","instance":"fixture","cwd":receipt["cwd"],"refresh":true}),
+    );
+    assert_eq!(catalog["requires_mode"], true, "{catalog}");
+    assert_eq!(catalog["modes"], json!([{"id":auto,"name":"Auto"}]), "{catalog}");
+    let saved = call(
+        &mut peer,
+        json!({"op":"set-new-thread","new_thread":{"instance":"fixture","mode":auto}}),
+    );
+    assert_eq!(saved["reply"], "new-thread", "{saved}");
+    let picked = call(&mut peer, launch());
+    assert_eq!(picked["reply"], "thread-launched", "{picked}");
+    let record = finished(&mut peer, picked["thread_id"].as_str().unwrap());
+    assert_eq!(record["mode"], auto, "{record}");
+    assert!(record.get("access_source").is_none());
+}
+
+#[test]
 fn person_launches_an_idle_project_and_a_fresh_plain_turn_once_across_restart() {
     let dir = TempDir::new();
     let home = dir.0.join("lever-home");

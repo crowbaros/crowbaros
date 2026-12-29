@@ -1130,6 +1130,8 @@ pub(super) fn scene(name: &str) -> Scene {
                     ],
                     default_model: Some("zen/big-pickle".into()),
                     free_hosted_models: true,
+                    access_source: None,
+                    requires_mode: false,
                     modes: ["ask-first", "full-access", "plan"]
                         .into_iter()
                         .map(|id| ModeInfo {
@@ -1145,6 +1147,8 @@ pub(super) fn scene(name: &str) -> Scene {
                     models: vec![model("local/coder-14b", "Coder 14B", "local", "Local")],
                     default_model: Some("local/coder-14b".into()),
                     free_hosted_models: false,
+                    access_source: None,
+                    requires_mode: false,
                     modes: ["ask-first", "full-access"]
                         .into_iter()
                         .map(|id| ModeInfo {
@@ -1247,6 +1251,8 @@ pub(super) fn scene(name: &str) -> Scene {
                         ],
                         default_model: Some("zen/big-pickle".into()),
                         free_hosted_models: true,
+                        access_source: None,
+                        requires_mode: false,
                         modes: ["ask-first", "full-access", "plan"]
                             .into_iter()
                             .map(|id| ModeInfo {
@@ -1262,6 +1268,8 @@ pub(super) fn scene(name: &str) -> Scene {
                         models: vec![model("local/coder-14b", "Coder 14B", "local", "Local")],
                         default_model: Some("local/coder-14b".into()),
                         free_hosted_models: false,
+                        access_source: None,
+                        requires_mode: false,
                         modes: ["ask-first", "full-access"]
                             .into_iter()
                             .map(|id| ModeInfo {
@@ -1369,6 +1377,8 @@ pub(super) fn scene(name: &str) -> Scene {
                         ],
                         default_model: Some("claude-sonnet-4-6".into()),
                         free_hosted_models: false,
+                        access_source: None,
+                        requires_mode: false,
                         modes: ["ask-first", "accept-edits", "auto", "plan", "full-access"]
                             .into_iter()
                             .map(|id| ModeInfo {
@@ -1384,6 +1394,8 @@ pub(super) fn scene(name: &str) -> Scene {
                         models: vec![model("local/coder-14b", "Coder 14B", "local", "Local")],
                         default_model: Some("local/coder-14b".into()),
                         free_hosted_models: false,
+                        access_source: None,
+                        requires_mode: false,
                         modes: ["ask-first", "plan", "full-access"]
                             .into_iter()
                             .map(|id| ModeInfo {
@@ -1767,6 +1779,8 @@ pub(super) fn scene(name: &str) -> Scene {
                         ],
                         default_model: Some("claude-sonnet-4-6".into()),
                         free_hosted_models: false,
+                        access_source: None,
+                        requires_mode: false,
                         modes: ["ask-first", "accept-edits", "auto", "plan", "full-access"]
                             .into_iter()
                             .map(|id| ModeInfo {
@@ -1791,6 +1805,8 @@ pub(super) fn scene(name: &str) -> Scene {
                         ],
                         default_model: Some("zen/big-pickle".into()),
                         free_hosted_models: true,
+                        access_source: None,
+                        requires_mode: false,
                         modes: ["ask-first", "full-access", "plan"]
                             .into_iter()
                             .map(|id| ModeInfo {
@@ -1868,6 +1884,8 @@ pub(super) fn scene(name: &str) -> Scene {
                         )],
                         default_model: Some("claude-sonnet-4-6".into()),
                         free_hosted_models: false,
+                        access_source: None,
+                        requires_mode: false,
                         modes: ["ask-first", "accept-edits", "auto", "plan", "full-access"]
                             .into_iter()
                             .map(|id| ModeInfo {
@@ -1888,6 +1906,8 @@ pub(super) fn scene(name: &str) -> Scene {
                         )],
                         default_model: Some("anthropic/claude-opus-5-5".into()),
                         free_hosted_models: true,
+                        access_source: None,
+                        requires_mode: false,
                         modes: ["ask-first", "full-access", "plan"]
                             .into_iter()
                             .map(|id| ModeInfo {
@@ -1903,6 +1923,8 @@ pub(super) fn scene(name: &str) -> Scene {
                         models: vec![model("claude-opus-4-7", "Claude Opus 4.7", "anthropic", "Anthropic")],
                         default_model: Some("claude-opus-4-7".into()),
                         free_hosted_models: false,
+                        access_source: None,
+                        requires_mode: false,
                         modes: ["ask-first", "accept-edits", "auto", "plan", "full-access"]
                             .into_iter()
                             .map(|id| ModeInfo {

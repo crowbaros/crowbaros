@@ -24,6 +24,7 @@ import http.server
 import json
 import re
 import sys
+import time
 
 CODE_MODE = sys.argv[1] == "code-mode"
 CALLS = json.loads(sys.argv[2])
@@ -71,6 +72,12 @@ def ordered(request):
 def reply(request):
     if CALLS in ("developer", "user"):
         return told(request)
+    if CALLS and "review" in CALLS[0] and request.get("client_metadata", {}).get("x-openai-subagent") == "guardian":
+        outcome = CALLS[0]["review"]
+        if outcome == "timeout":
+            time.sleep(20)
+            outcome = "allow"
+        return message(json.dumps({"outcome": outcome}))
     if "Which speed?" in json.dumps(request["input"][-1]):
         return message(request.get("service_tier") or "standard")
     if "Which guidance?" in json.dumps(request["input"][-1]):

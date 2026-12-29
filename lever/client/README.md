@@ -913,7 +913,10 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   `--mode MODE` to start a thread or `--resume ID --mode MODE` to change
   its access for the next turn.
 - **Codex access.** Read only can still run commands. Workspace write may
-  include temporary folders. Full access permits writes anywhere your
+  include temporary folders. **Auto** (`--mode workspace-write+automatic`)
+  lets Codex write in the workspace and temporary folders, restricts the
+  network and sends requests for more access to the Codex reviewer.
+  Full access permits writes anywhere your
   account can write and allows network access. Check the description for
   each mode's network and approval rules. A new thread uses the folder's
   Codex settings, including Full access when configured. To set a starting

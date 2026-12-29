@@ -1331,8 +1331,19 @@ pub struct Offer {
     pub free_hosted_models: bool,
     #[serde(default, deserialize_with = "deserialize_lenient_vec")]
     pub modes: Vec<ModeInfo>,
+    /// Where the harness got the first mode, when it came from explicit settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_source: Option<super::AccessSource>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub requires_mode: bool,
     #[serde(default)]
     pub steering: bool,
+}
+
+impl Offer {
+    pub fn initial_mode(&self) -> Option<&ModeInfo> {
+        self.modes.first().filter(|_| !self.requires_mode)
+    }
 }
 
 pub fn starting_mode(id: &str) -> bool {

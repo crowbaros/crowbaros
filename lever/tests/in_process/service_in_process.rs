@@ -714,6 +714,8 @@ fn in_process_models_efforts_modes_and_commands_catalog_flow() {
         default_model: Some("acme/fast".into()),
         modes: vec!["ask-first".into(), "full-access".into(), "plan".into()],
         forbidden: Vec::new(),
+        access_source: None,
+        requires_mode: false,
     };
     handle.push_events([
         HarnessEvent::Commands {
@@ -1449,6 +1451,8 @@ fn in_process_mode_and_model_set_failures_preserve_prior_session_state() {
             default_model: Some("acme/a".into()),
             modes: vec!["ask-first".into(), "plan".into()],
             forbidden: Vec::new(),
+            access_source: None,
+            requires_mode: false,
         }),
         current_model: Some("acme/a".into()),
     });
@@ -1627,6 +1631,8 @@ fn in_process_first_send_fails_cleanly_when_harness_cannot_honor_thread_mode() {
             default_model: Some("acme/a".into()),
             modes: vec!["full-access".into()],
             forbidden: Vec::new(),
+            access_source: None,
+            requires_mode: false,
         }),
         current_model: Some("acme/a".into()),
     });
@@ -14042,6 +14048,8 @@ fn stuck_queued_message_does_not_spin_poll_timeout_at_zero() {
                 default_model: None,
                 modes: Vec::new(),
                 forbidden: Vec::new(),
+                access_source: None,
+                requires_mode: false,
             }),
         },
     ]);
@@ -14080,6 +14088,8 @@ fn one_model_catalog(id: &str) -> ModelCatalog {
         default_model: Some(id.into()),
         modes: Vec::new(),
         forbidden: Vec::new(),
+        access_source: None,
+        requires_mode: false,
     }
 }
 
@@ -14589,6 +14599,8 @@ fn targets_read_the_parent_project_without_starting_work_or_changing_the_pick() 
                 default_model: None,
                 modes: vec![],
                 forbidden: Vec::new(),
+                access_source: None,
+                requires_mode: false,
             }),
         });
         svc.on_harness_readable(&mut log);
@@ -14694,6 +14706,8 @@ fn a_directory_with_its_own_models_is_not_refused_for_the_homes_empty_ones() {
             default_model: None,
             modes: Vec::new(),
             forbidden: Vec::new(),
+            access_source: None,
+            requires_mode: false,
         }),
     });
     let effects = svc.on_harness_readable(&mut log);
@@ -15704,6 +15718,8 @@ fn an_empty_directorys_models_are_read_again_and_the_homes_are_kept() {
                 default_model: None,
                 modes: Vec::new(),
                 forbidden: Vec::new(),
+                access_source: None,
+                requires_mode: false,
             }),
         },
     ]);
@@ -15934,6 +15950,8 @@ fn an_empty_list_with_no_other_directorys_models_restarts_the_probe_harness() {
             default_model: None,
             modes: Vec::new(),
             forbidden: Vec::new(),
+            access_source: None,
+            requires_mode: false,
         }),
     });
     svc.on_harness_readable(&mut log);

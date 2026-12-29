@@ -75,6 +75,8 @@ pub(super) fn offer() -> AgentEvent {
         ],
         default_model: Some("zen/big-pickle".into()),
         free_hosted_models: true,
+        access_source: None,
+        requires_mode: false,
         modes: ["ask-first", "full-access", "plan"]
             .into_iter()
             .map(|id| ModeInfo {
@@ -252,6 +254,7 @@ pub(super) fn answers() -> Vec<RequestAnswer> {
 pub(super) fn resumed(thread: &str, title: &str, cwd: &str, turns: Vec<Turn>) -> ResumedThread {
     let working = turns.last().is_some_and(|t| matches!(t.state, TurnState::Working));
     ResumedThread {
+        access_source: None,
         current_turn: None,
         needs_history: false,
         suggestion: None,
@@ -1818,6 +1821,7 @@ pub(super) fn moved_thread() -> ResumedThread {
         ),
     ];
     ResumedThread {
+        access_source: None,
         current_turn: None,
         needs_history: false,
         suggestion: None,

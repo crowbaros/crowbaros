@@ -337,6 +337,8 @@ impl std::ops::DerefMut for InstanceCatalog {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 struct ThreadInstanceState {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    access_source: Option<crowbar_protocol::lever::AccessSource>,
     #[serde(skip)]
     current_turn: Option<u64>,
     #[serde(skip)]
@@ -373,6 +375,7 @@ impl ThreadInstanceState {
     }
 
     fn set_target(&mut self, target: Option<String>) {
+        self.access_source = None;
         self.target = target;
     }
 
@@ -1461,6 +1464,7 @@ impl AgentState {
         self.thread = Some(resumed.thread);
         self.set_cwd((!resumed.cwd.is_empty()).then_some(resumed.cwd));
         self.thread_instance = ThreadInstanceState {
+            access_source: resumed.access_source,
             current_turn: resumed.current_turn,
             needs_history: resumed.needs_history,
             suggestion: resumed.suggestion,

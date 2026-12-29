@@ -206,6 +206,7 @@ impl CopyDelegateEnv {
         svc.on_wake(&mut log);
         finish_checks(&mut svc, &mut log, idle);
         handle.push_event(HarnessEvent::AccessChanged {
+            source: None,
             thread_id: parent.clone(),
             session_id: Some("parent-sess".into()),
             mode: mode.into(),
@@ -547,6 +548,7 @@ fn recover_project_folder_race_refuses_in_flight_assign_prompt_steer_destination
     assert_eq!(turn2["reply"], "sent", "{turn2}");
     let turn2_num = turn2["turn"].as_u64().unwrap();
     env.handle.push_event(HarnessEvent::AccessChanged {
+        source: None,
         thread_id: env.parent.clone(),
         session_id: Some("parent-sess".into()),
         mode: "read-only+never".into(),
@@ -1029,6 +1031,7 @@ fn capture_send_in_managed_copy_passes_and_revalidates_checked_copy_across_recov
     svc.on_wake(&mut log);
     finish_checks(&mut svc, &mut log, idle);
     handle.push_event(HarnessEvent::AccessChanged {
+        source: None,
         thread_id: parent.clone(),
         session_id: Some("parent-sess".into()),
         mode: "read-only+never".into(),
@@ -1066,6 +1069,7 @@ fn capture_send_in_managed_copy_passes_and_revalidates_checked_copy_across_recov
     svc.on_wake(&mut log);
     finish_checks(&mut svc, &mut log, idle);
     handle.push_event(HarnessEvent::AccessChanged {
+        source: None,
         thread_id: parent.clone(),
         session_id: Some("parent-sess".into()),
         mode: "read-only+never".into(),
@@ -1171,6 +1175,7 @@ fn symlink_alias_and_sibling_traversal_refuse_automatic_delivery_in_copy() {
         });
         svc.on_harness_readable(&mut log);
         handle.push_event(HarnessEvent::AccessChanged {
+            source: None,
             thread_id: thread.clone(),
             session_id: Some("direct-sess".into()),
             mode: "read-only+never".into(),
@@ -1299,6 +1304,7 @@ impl CopyDelegateEnv {
     fn opens(&mut self, child: &str, mode: &str) {
         self.session_ready(child, child, mode);
         self.handle.push_event(HarnessEvent::AccessChanged {
+            source: None,
             thread_id: child.into(),
             session_id: Some(child.into()),
             mode: mode.into(),

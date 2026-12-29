@@ -15,6 +15,8 @@ fn multi_model_catalog(models: &[(&str, &str)], default: &str) -> ModelCatalog {
         default_model: Some(default.into()),
         modes: vec!["ask-first".into(), "full-access".into()],
         forbidden: Vec::new(),
+        access_source: None,
+        requires_mode: false,
         efforts: Default::default(),
         switches: Default::default(),
     }

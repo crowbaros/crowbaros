@@ -615,7 +615,7 @@ impl AgentSurface {
             }
             parts.extend(state.switches_on().map(str::to_owned));
             if let Some(mode) = state.shown_mode() {
-                parts.push(agent::mode_name(&mode, state.modes()));
+                parts.push(state.shown_mode_name(&mode));
             }
         }
         div()
@@ -867,7 +867,7 @@ impl AgentSurface {
                     }),
             )
             .when_some(mode, |row, mode| {
-                let name = agent::mode_name(&mode, state.modes());
+                let name = state.shown_mode_name(&mode);
                 let detail = mode_detail(&mode);
                 let tip = detail.as_ref().map_or_else(|| name.clone(), |d| mode_tip(&name, d));
                 let access = chip("agent-picker-mode", "mode", Self::toggle_mode_picker_at_end)
@@ -876,7 +876,11 @@ impl AgentSurface {
                     .aria_expanded(mode_open)
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into())
                     .flex_none()
-                    .max_w(gpui::relative(0.53));
+                    .max_w(gpui::relative(if state.shown_access_source().is_some() {
+                        0.60
+                    } else {
+                        0.53
+                    }));
                 let label = div()
                     .debug_selector(|| "composer-access".into())
                     .min_w_0()
@@ -933,7 +937,7 @@ impl AgentSurface {
         let warning = mode.as_deref().is_some_and(unrestricted_writes);
         if let Some(mode) = mode {
             details.push_str(" · ");
-            details.push_str(&agent::mode_name(&mode, state.modes()));
+            details.push_str(&state.shown_mode_name(&mode));
         }
         let label = format!("{title}{details}");
         let summary = if short && !pending && !details.is_empty() {
@@ -1828,6 +1832,10 @@ impl AgentSurface {
                             .children(switches)
                             .child(modes)
                             .when_some(mode.as_deref().and_then(mode_detail), |row, description| {
+                                let description = match state.access_source() {
+                                    Some(source) => format!("From {}. {description}", source.in_sentence()),
+                                    None => description,
+                                };
                                 row.child(
                                     mode_explanation(description, p)
                                         .debug_selector(|| "picker-mode-description".into()),

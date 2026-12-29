@@ -1448,7 +1448,7 @@ fn effective_access_survives_restart_and_a_new_choice_replaces_the_ceiling() {
         .set_effective_access(
             "t-access",
             Some(turn),
-            "read-only",
+            ("read-only", None),
             "workspace-write",
             "/tmp",
             Some("first"),
@@ -1464,7 +1464,14 @@ fn effective_access_survives_restart_and_a_new_choice_replaces_the_ceiling() {
         Some(("workspace-write".into(), "/tmp".into()))
     );
     store
-        .set_effective_access("t-access", None, "choose-access", "workspace-write", "/tmp", None)
+        .set_effective_access(
+            "t-access",
+            None,
+            ("choose-access", None),
+            "workspace-write",
+            "/tmp",
+            None,
+        )
         .unwrap();
     let thread = store.get_thread("t-access").unwrap().unwrap();
     assert_eq!(thread.mode, "choose-access");
@@ -3114,7 +3121,7 @@ fn parent_with_confirmed_access(store: &Store) -> u64 {
         .set_effective_access(
             "parent",
             Some(turn),
-            "read-only",
+            ("read-only", None),
             "workspace-write",
             "/tmp",
             Some("session"),
@@ -3156,7 +3163,14 @@ fn access_confirmed_for_no_session_is_confirmed_again() {
         .unwrap();
     assert!(!store.task_handoff_pending("moving").unwrap());
     store
-        .set_effective_access("parent", None, "read-only", "workspace-write", "/tmp", Some("session"))
+        .set_effective_access(
+            "parent",
+            None,
+            ("read-only", None),
+            "workspace-write",
+            "/tmp",
+            Some("session"),
+        )
         .unwrap();
     assert!(store.access_config("parent").unwrap().is_some());
     store.close().unwrap();
@@ -3265,7 +3279,7 @@ fn cancelling_after_the_target_reports_access_does_not_transfer_its_confirmation
         .set_effective_access(
             "parent",
             Some(next),
-            "read-only+never",
+            ("read-only+never", None),
             "unrestricted",
             "/tmp",
             Some("second"),

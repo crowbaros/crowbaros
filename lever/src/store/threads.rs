@@ -2854,6 +2854,32 @@ impl Store {
         })
     }
 
+    fn record_access_source(&self, thread: &str, source: InheritedAccess) -> Result<(), String> {
+        let value = serde_json::to_string(&source).map_err(|e| e.to_string())?;
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO meta(key,value) VALUES ('access_source:'||?1,?2)",
+                params![thread, value],
+            )
+            .map(|_| ())
+            .map_err(|e| format!("could not save the source of thread access: {e}"))
+    }
+
+    pub(crate) fn inherited_access(&self, thread: &str) -> Result<Option<InheritedAccess>, String> {
+        let saved = self
+            .conn
+            .query_row(
+                "SELECT value FROM meta WHERE key='access_source:'||?1",
+                [thread],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| format!("could not read the source of thread access: {e}"))?;
+        saved
+            .map(|value| serde_json::from_str(&value).map_err(|e| e.to_string()))
+            .transpose()
+    }
+
     pub(crate) fn access_config(&self, thread_id: &str) -> Result<Option<(String, String)>, String> {
         self.session_access(thread_id, false)
     }
@@ -2924,7 +2950,7 @@ impl Store {
         &self,
         thread_id: &str,
         turn: Option<u64>,
-        mode: &str,
+        (mode, source): (&str, Option<InheritedAccess>),
         configured: &str,
         cwd: &str,
         session: Option<&str>,
@@ -2952,6 +2978,13 @@ impl Store {
                     ],
                 )
                 .map_err(|e| e.to_string())?;
+            if let Some(source) = source.filter(|s| confirmed && (mode == configured || s.0.is_none())) {
+                self.record_access_source(thread_id, source)?;
+            } else {
+                self.conn
+                    .execute("DELETE FROM meta WHERE key='access_source:'||?1", [thread_id])
+                    .map_err(|e| format!("could not clear the source of thread access: {e}"))?;
+            }
             if let Some(turn) = turn {
                 self.conn
                     .execute(
@@ -3977,6 +4010,7 @@ impl Store {
             turn.state == TurnState::Working || turn.subagents.iter().any(|s| s.state == SubagentState::Working)
         });
         Ok(Some(ThreadRecord {
+            access_source: self.inherited_access(thread_id)?.and_then(|access| access.0),
             needs_history: header.needs_history,
             copy: header.copy,
             project: header.project,

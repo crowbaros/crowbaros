@@ -237,7 +237,7 @@ pub(crate) fn effective_access(offer: &Offer, snapshot: &InstancesSnapshot, sele
     let instance = offer.instance.as_deref()?;
     let id = selected
         .or_else(|| snapshot.new_thread.access_for(instance))
-        .or_else(|| offer.modes.first().map(|m| m.id.as_str()))?;
+        .or_else(|| offer.initial_mode().map(|m| m.id.as_str()))?;
     offer
         .modes
         .iter()
@@ -250,7 +250,7 @@ pub(crate) fn check_project_mode(offer: &Offer, snapshot: &InstancesSnapshot, mo
         .instances
         .iter()
         .find(|i| Some(&i.config.id) == offer.instance.as_ref());
-    let baseline = offer.modes.first().map(|m| m.id.as_str());
+    let baseline = offer.initial_mode().map(|m| m.id.as_str());
     if instance.is_some_and(|i| {
         snapshot
             .new_thread

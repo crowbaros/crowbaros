@@ -414,6 +414,8 @@ impl Rig {
                 default_model: Some("gemini-4-neon".into()),
                 modes: Vec::new(),
                 forbidden: Vec::new(),
+                access_source: None,
+                requires_mode: false,
             }),
         });
         self.read_replies();
@@ -491,6 +493,8 @@ fn the_model_acknowledgement_must_belong_to_the_ephemeral_session_before_sending
                 default_model: Some("gemini-4-neon".into()),
                 modes: Vec::new(),
                 forbidden: Vec::new(),
+                access_source: None,
+                requires_mode: false,
             }),
         });
         assert!(rig.read_replies().is_empty());
@@ -1996,6 +2000,7 @@ fn shared_provider_and_harness_id_requires_explicit_backend_and_mode_change_canc
     let (run_name, staging_dir, output_dir, _) = rig.latest_image_run();
     rig.drive_image_run_to_prompt(&run_name, "sess-mode-cancel");
     rig.harness.push_event(HarnessEvent::AccessChanged {
+        source: None,
         thread_id: oc_tid,
         session_id: Some("sess-oc-mode".into()),
         mode: "plan".into(),

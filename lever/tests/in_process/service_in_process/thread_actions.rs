@@ -4011,6 +4011,8 @@ fn readiness_drop_without_probe_gen_change_during_allowance_check_refuses_send_t
             default_model: None,
             modes: Vec::new(),
             forbidden: Vec::new(),
+            access_source: None,
+            requires_mode: false,
             efforts: Default::default(),
             switches: Default::default(),
         },

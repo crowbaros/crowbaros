@@ -11,7 +11,7 @@ fn owner(store: &Store, thread: &str, session: &str) {
         .set_effective_access(
             thread,
             Some(turn),
-            "read-only",
+            ("read-only", None),
             "workspace-write",
             "/tmp",
             Some(session),

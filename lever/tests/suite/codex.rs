@@ -1,5 +1,6 @@
 mod access_orders;
 mod antigravity;
+mod auto;
 mod fleet;
 mod forks;
 mod groups;
@@ -749,6 +750,188 @@ fn project_access_tightens_the_folder_and_cannot_override_a_stricter_configurati
             .len(),
         1
     );
+}
+
+#[test]
+fn codex_file_source_survives_restart_until_the_person_picks_even_the_same_mode() {
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("full"), "").unwrap();
+    let mut lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let catalog = call(&mut peer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
+    assert_eq!(catalog["access_source"], "user", "{catalog}");
+    let (thread, turn) = send(&mut peer, None, "hello");
+    let update = read_until(&mut peer, |e| {
+        e["thread"] == thread && (e["event"] == "thread-updated" && e["mode"] == "unrestricted" || e["event"] == "done")
+    });
+    assert_eq!(update["access_source"], "user", "{update}");
+    assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "answered");
+    assert_eq!(resume(&mut peer, &thread)["access_source"], "user");
+    lever.kill_and_wait();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    assert_eq!(resume(&mut peer, &thread)["access_source"], "user");
+    let picked = call(
+        &mut peer,
+        json!({"op":"set-mode","thread":thread,"mode":"unrestricted"}),
+    );
+    assert_eq!(picked["reply"], "mode-set", "{picked}");
+    assert!(resume(&mut peer, &thread).get("access_source").is_none());
+    let (_, n) = send(&mut peer, Some(&thread), "again");
+    assert_eq!(text_of(&turn_events(&mut peer, &thread, n)), "answered");
+    assert!(resume(&mut peer, &thread).get("access_source").is_none());
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","cwd":"/tmp","instance":"fixture","mode":"unrestricted","text":"hello"}),
+    );
+    let chosen = sent["thread"].as_str().unwrap();
+    assert_eq!(text_of(&turn_events(&mut peer, chosen, 1)), "answered");
+    assert!(resume(&mut peer, chosen).get("access_source").is_none());
+}
+
+#[test]
+fn codex_source_auto_requires_a_choice_when_the_configured_mode_is_forbidden() {
+    let dir = TempDir::new();
+    instances::replace(
+        &dir.0,
+        "configured",
+        &json!({"sandbox_mode":"danger-full-access","approval_policy":"never","approvals_reviewer":"auto_review"}),
+    );
+    instances::replace(
+        &dir.0,
+        "requirements",
+        &json!({"allowedSandboxModes":["workspace-write"],"allowedApprovalPolicies":["on-request"],
+            "allowedApprovalsReviewers":["auto_review"]}),
+    );
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let catalog = call(&mut peer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
+    assert_eq!(
+        catalog["modes"],
+        json!([{"id":"workspace-write+automatic","name":"Auto"}])
+    );
+    assert_eq!(catalog["requires_mode"], true, "{catalog}");
+    assert!(catalog.get("access_source").is_none(), "{catalog}");
+    let mut request = json!({"op":"send","cwd":"/tmp","instance":"fixture","text":"hello"});
+    let implicit = call(&mut peer, request.clone());
+    if implicit["reply"] == "sent" {
+        let events = turn_events(&mut peer, implicit["thread"].as_str().unwrap(), 1);
+        assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+    } else {
+        assert_eq!(implicit["code"], "invalid-mode", "{implicit}");
+    }
+    assert!(!dir.0.join("access").exists());
+    request["mode"] = json!("workspace-write+automatic");
+    let chosen = call(&mut peer, request);
+    assert_eq!(chosen["reply"], "sent", "{chosen}");
+    let thread = chosen["thread"].as_str().unwrap();
+    assert_eq!(text_of(&turn_events(&mut peer, thread, 1)), "answered");
+    assert_eq!(resume(&mut peer, thread)["mode"], "workspace-write+automatic");
+}
+
+#[test]
+fn codex_source_is_cleared_for_observers_when_a_send_names_the_same_mode() {
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("full"), "").unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (thread, turn) = send(&mut peer, None, "hello");
+    assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "answered");
+    let mut watcher = handshake(&lever.surface);
+    assert_eq!(resume(&mut watcher, &thread)["access_source"], "user");
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","thread":thread,"mode":"unrestricted","text":"again"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    assert_source_cleared(&mut watcher, &thread, "unrestricted");
+    assert_eq!(text_of(&turn_events(&mut peer, &thread, 2)), "answered");
+}
+
+#[test]
+fn codex_source_is_cleared_for_observers_when_the_file_goes_away_but_access_stays_read_only() {
+    let dir = TempDir::new();
+    instances::replace(&dir.0, "configured", &json!({"sandbox_mode":"read-only"}));
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (thread, turn) = send(&mut peer, None, "hello");
+    assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "answered");
+    let mut watcher = handshake(&lever.surface);
+    let before = resume(&mut watcher, &thread);
+    assert_eq!(before["mode"], "read-only");
+    assert_eq!(before["access_source"], "user");
+    std::fs::remove_file(dir.0.join("configured")).unwrap();
+    let (_, turn) = send(&mut peer, Some(&thread), "again");
+    assert_source_cleared(&mut watcher, &thread, "read-only");
+    assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "answered");
+    instances::replace(&dir.0, "configured", &json!({"sandbox_mode":"read-only"}));
+    let (_, turn) = send(&mut peer, Some(&thread), "restored");
+    let update = read_until(&mut watcher, |e| {
+        e["thread"] == thread
+            && (e["event"] == "thread-updated" && e["mode"] == "read-only"
+                || e["turn"] == turn && (e["event"] == "done" || e["event"] == "failed"))
+    });
+    assert_eq!(update["access_source"], "user", "{update}");
+    assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "answered");
+    assert_eq!(resume(&mut watcher, &thread)["access_source"], "user");
+}
+
+fn assert_source_cleared(watcher: &mut UnixStream, thread: &str, mode: &str) {
+    let update = read_until(watcher, |e| {
+        e["thread"] == thread
+            && (e["event"] == "thread-updated" && e["mode"] == mode || e["event"] == "done" || e["event"] == "failed")
+    });
+    assert_eq!(update["event"], "thread-updated", "{update}");
+    assert!(update.get("access_source").is_none(), "{update}");
+    let after = resume(watcher, thread);
+    assert_eq!(after["mode"], mode);
+    assert!(after.get("access_source").is_none(), "{after}");
+}
+
+#[test]
+fn codex_source_returns_when_the_file_matches_inherited_access_again() {
+    let dir = TempDir::new();
+    instances::replace(&dir.0, "configured", &json!({"sandbox_mode":"read-only"}));
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (thread, turn) = send(&mut peer, None, "hello");
+    assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "answered");
+    assert_eq!(resume(&mut peer, &thread)["access_source"], "user");
+    for (mode, source) in [("workspace-write", None), ("read-only", Some("user"))] {
+        instances::replace(&dir.0, "configured", &json!({"sandbox_mode":mode}));
+        let (_, turn) = send(&mut peer, Some(&thread), "again");
+        assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "answered");
+        let record = resume(&mut peer, &thread);
+        assert_eq!(record["mode"], "read-only", "{record}");
+        assert_eq!(record["access_source"].as_str(), source, "{record}");
+    }
+}
+
+#[test]
+fn codex_source_stays_with_the_file_when_it_tightens_access_between_turns() {
+    let dir = TempDir::new();
+    instances::replace(
+        &dir.0,
+        "configured",
+        &json!({"sandbox_mode":"danger-full-access","approval_policy":"never"}),
+    );
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (thread, turn) = send(&mut peer, None, "hello");
+    assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "answered");
+    let before = resume(&mut peer, &thread);
+    assert_eq!(before["mode"], "unrestricted");
+    assert_eq!(before["access_source"], "user");
+    instances::replace(
+        &dir.0,
+        "configured",
+        &json!({"sandbox_mode":"read-only","approval_policy":"on-request"}),
+    );
+    let (_, turn) = send(&mut peer, Some(&thread), "again");
+    assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "answered");
+    let after = resume(&mut peer, &thread);
+    assert_eq!(after["mode"], "read-only");
+    assert_eq!(after["access_source"], "user");
 }
 
 #[test]
