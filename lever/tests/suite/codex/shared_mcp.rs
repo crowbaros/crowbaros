@@ -326,6 +326,12 @@ fn shared_mcp_transport_keeps_a_late_answer_out_of_a_replacement_session() {
 }
 
 #[test]
+fn shared_mcp_review_two_correlates_reused_question_ids_across_sessions() {
+    transport("reuse-number");
+    transport("reuse-string");
+}
+
+#[test]
 fn shared_mcp_transport_answers_server_questions_during_an_event_stream() {
     transport("question");
     transport("unsupported");

@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: MIT
+
+use super::*;
+
+#[test]
+fn shared_mcp_review_two_settings_survive_tool_prompt_and_schema_definitions() {
+    for (key, choice) in [
+        ("LOG_LEVEL", "info"),
+        ("LOG_LEVEL", "warn"),
+        ("LOG_LEVEL", "debug"),
+        ("OUTPUT_FORMAT", "markdown"),
+        ("NODE_ENV", "production"),
+        ("AWS_REGION", "us-east-1"),
+        ("MODE", "search"),
+        ("SEARCH_BY", "date"),
+        ("MCP_SERVER_NAME", "my-books"),
+        ("DB_NAME", "books"),
+        ("FLAG", "required"),
+        ("FIELD", "name"),
+        ("MODE", "read"),
+    ] {
+        let values = [(key.into(), choice.into())].into();
+        let mut list = json!({"jsonrpc":"2.0","id":7,"result":{
+            "tools":[{"name":format!("export_{choice}"),"inputSchema":{
+                "type":"object","properties":{(choice):{"type":"string","enum":[choice,"other"],"default":choice}},
+                "required":[choice]},"annotations":{"readOnlyHint":true,"destructiveHint":false}}],
+            "prompts":[{"name":"ask","arguments":[{"name":choice,"required":true}]}],
+            "serverInfo":{"name":"my-books","version":"1"},
+            "contents":[{"uri":"note://1","mimeType":"text/markdown","text":"Hello"}]
+        }});
+        let expected = list.clone();
+        assert_eq!(redact(&mut list, &values), Ok(()), "{key}");
+        assert_eq!(list, expected, "{key}");
+    }
+    let values = [
+        ("OUTPUT_FORMAT".into(), "text".into()),
+        ("FIELD".into(), "name".into()),
+        ("FLAG".into(), "required".into()),
+    ]
+    .into();
+    let mut prompts = json!({"jsonrpc":"2.0","id":1,"result":{"prompts":[{"name":"note","arguments":[
+        {"name":"text","required":true,"description":"Input text"}
+    ]}]}});
+    redact(&mut prompts, &values).unwrap();
+    assert_eq!(
+        prompts["result"]["prompts"][0]["arguments"][0],
+        json!({"name":"text","required":true,"description":"Input [redacted]"})
+    );
+}
+
+#[test]
+fn shared_mcp_review_two_text_boundaries_preserve_words_but_not_private_substrings() {
+    let values = [
+        ("LOG_LEVEL".into(), "info".into()),
+        ("MODE".into(), "read".into()),
+        ("API_KEY".into(), "dummy-private".into()),
+        ("UNLABELED".into(), "opaque-example".into()),
+        ("ROOT".into(), "/srv/library".into()),
+    ]
+    .into();
+    let mut log = json!({"jsonrpc":"2.0","method":"notifications/message","params":{
+        "level":"info","data":"info: read information already in /srv/library/a; xdummy-privatey xopaque-exampley"
+    }});
+    redact(&mut log, &values).unwrap();
+    assert_eq!(
+        log["params"],
+        json!({"level":"info","data":"[redacted]: [redacted] information already in [redacted]/a; x[redacted]y x[redacted]y"})
+    );
+}
+
+#[test]
+fn shared_mcp_review_two_safely_refuses_private_names_and_colliding_dynamic_fields() {
+    let values = [
+        ("API_KEY".into(), "example-private".into()),
+        ("PASSWORD".into(), "other-private".into()),
+    ]
+    .into();
+    for result in [
+        json!({"prompts":[{"name":"ask","arguments":[{"name":"example-private","required":true}]}]}),
+        json!({"structuredContent":{"example-private":"one","other-private":"two"}}),
+        json!({"structuredContent":{"example-private":"one","[redacted]":"two"}}),
+    ] {
+        let mut msg = json!({"jsonrpc":"2.0","id":1,"result":result});
+        let reason = redact(&mut msg, &values).unwrap_err();
+        assert!(!reason.contains("example-private") && !reason.contains("other-private"));
+    }
+}
+
+#[test]
+fn shared_mcp_review_two_accepts_benign_commands_and_recognizes_credential_labels() {
+    for word in ["token-counter", "auth-docs", "secret-santa"] {
+        let target = McpTarget::Command {
+            program: "npx".into(),
+            args: vec![
+                "-y".into(),
+                word.into(),
+                "--no-auth".into(),
+                "--token-limit".into(),
+                "--header-row".into(),
+            ],
+        };
+        let configured = McpSetup {
+            name: word.into(),
+            target,
+            ..setup()
+        };
+        assert_eq!(validation::validate_setup(&configured), Ok(()), "{word}");
+    }
+    for flag in [
+        "pass",
+        "passphrase",
+        "pwd",
+        "license-key",
+        "app-key",
+        "appKey",
+        "APIToken",
+        "secrets",
+        "tokens",
+        "jwt",
+        "signing-key",
+        "encryption-key",
+        "account-key",
+        "storage-key",
+        "session-key",
+        "secretKey",
+        "API_KEY",
+    ] {
+        for args in [
+            vec![format!("--{flag}"), "dummy".into()],
+            vec![format!("--{flag}=dummy")],
+            vec![format!("{flag}=dummy")],
+        ] {
+            let target = McpTarget::Command {
+                program: "books".into(),
+                args,
+            };
+            assert!(
+                validation::validate_setup(&McpSetup { target, ..setup() }).is_err(),
+                "{flag}"
+            );
+        }
+    }
+}
+
+#[test]
+fn shared_mcp_review_two_recognizes_public_syntax_only_in_its_expected_context() {
+    for (key, value, program, args, expected) in [
+        ("DEBUG", "1", "npx", vec!["-y", "book-server@1.2.0"], true),
+        ("DEBUG", "1", "npx", vec!["@example/book-server@1"], true),
+        ("DEBUG", "1", "uvx", vec!["book-server@1"], true),
+        ("PYTHONUNBUFFERED", "1", "npx", vec!["book-server@1"], true),
+        ("MCP_TRANSPORT", "stdio", "books", vec!["stdio"], true),
+        ("LOG_LEVEL", "info", "server", vec!["--log-level", "info"], true),
+        ("LOG_LEVEL", "info", "server", vec!["--other", "info"], false),
+        ("PORT", "3000", "server", vec!["--port=3000"], true),
+        ("DB_NAME", "books", "server", vec![], true),
+        ("KEY", "books", "server", vec![], false),
+        ("DB_NAME", "books", "server", vec!["--unknown", "books"], false),
+        (
+            "CUSTOM",
+            "sample-private",
+            "server",
+            vec!["--mode=sample-private"],
+            false,
+        ),
+        ("KEY", "1", "uvx", vec!["book-server@1.2.0"], false),
+        ("ROOT", "/srv/library", "server", vec!["/srv/library/books"], false),
+        (
+            "LOG_LEVEL",
+            "sample-private",
+            "server",
+            vec!["--log-level", "sample-private"],
+            false,
+        ),
+    ] {
+        let target = McpTarget::Command {
+            program: program.into(),
+            args: args.iter().map(|s| (*s).to_owned()).collect(),
+        };
+        let configured = McpSetup {
+            target,
+            variables: vec![key.into()],
+            ..setup()
+        };
+        let values = [(key.into(), value.into())].into();
+        let allowed = validation::validate_setup(&configured)
+            .and_then(|()| validation::validate_values(&configured, &values))
+            .is_ok();
+        assert_eq!(allowed, expected, "{key} {args:?}");
+    }
+}

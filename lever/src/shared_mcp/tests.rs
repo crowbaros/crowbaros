@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+mod settings;
+
 use super::*;
 use crate::keyring::{KeyringError, MemoryKeyring};
 use crowbar_protocol::lever::{McpChange, McpKeyStatus, McpSetup};

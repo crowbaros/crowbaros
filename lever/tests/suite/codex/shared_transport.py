@@ -18,6 +18,9 @@ started = threading.Event()
 cancelled = threading.Event()
 answered = threading.Event()
 release = threading.Event()
+reused = case in ("reuse-number", "reuse-string")
+question_id = 7 if case == "reuse-number" else "question"
+answers = []
 initialized = 0
 seen = []
 capabilities = {}
@@ -59,8 +62,13 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(202)
             return
         if not method:
-            assert request["id"] == "question"
-            if "elicitation" in capabilities:
+            assert request["id"] == question_id
+            if reused:
+                answers.append((session, request["result"]["action"]))
+                if request["result"]["action"] != "cancel":
+                    self.reply(202)
+                    return
+            elif "elicitation" in capabilities:
                 assert request["result"] == {"action": "decline"}
             else:
                 assert request["error"]["code"] == -32601
@@ -69,7 +77,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         assert method == "tools/call"
         seen.append(request["id"])
-        if case == "expired" and session == "1" or case == "late" and request["id"] == 3:
+        if case == "expired" and session == "1" or (case == "late" or reused) and request["id"] == 3:
             self.reply(404)
             return
         if case in ("cancel", "cancel-close") and request["id"] == 2:
@@ -78,8 +86,8 @@ class Handler(BaseHTTPRequestHandler):
             if case == "cancel-close":
                 return
         result = {"jsonrpc": "2.0", "id": request["id"], "result": {"content": []}}
-        if case in ("question", "unsupported") or case == "late" and request["id"] == 2:
-            question = {"jsonrpc": "2.0", "id": "question", "method": "elicitation/create",
+        if case in ("question", "unsupported") or case == "late" and request["id"] == 2 or reused:
+            question = {"jsonrpc": "2.0", "id": question_id, "method": "elicitation/create",
                         "params": {"message": "Choose", "requestedSchema": {"type": "object"}}}
             initial = f"id: start\ndata: \n\ndata: {json.dumps(question)}\n\n".encode()
             final = f"data: {json.dumps(result)}\n\n".encode()
@@ -88,7 +96,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(initial) + len(final)))
             self.end_headers()
             self.wfile.write(initial)
-            assert (release if case == "late" else answered).wait(8)
+            assert (release if case == "late" or reused and session == "1" else answered).wait(8)
             self.wfile.write(final)
             return
         self.reply(200, json.dumps(result).encode())
@@ -144,6 +152,22 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
                     answer = receive()
                     assert answer["id"] == 3 and "result" in answer
                     assert initialized == 2 and seen == [2, 3]
+                elif reused:
+                    old = receive()
+                    assert old["method"] == "elicitation/create"
+                    send(3, "tools/call", name="expired")
+                    assert "session" in receive()["error"]["message"].lower()
+                    send(4, "tools/call", name="next")
+                    current = receive()
+                    assert current["method"] == "elicitation/create" and initialized == 2
+                    assert current["id"] != old["id"]
+                    for item, action in ((old, "decline"), (current, "cancel"), (current, "decline")):
+                        write({"jsonrpc": "2.0", "id": item["id"], "result": {"action": action}})
+                    assert receive()["id"] == 4 and answered.is_set()
+                    child.stdin.close()
+                    release.set()
+                    assert child.wait(timeout=4) == 0
+                    assert answers == [("2", "cancel")], answers
                 elif case == "late":
                     question = receive()
                     assert question["method"] == "elicitation/create"
@@ -171,8 +195,8 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
                 elif case in ("question", "unsupported"):
                     answer = receive()
                     if "elicitation" in capabilities:
-                        assert answer["id"] == "question"
-                        write({"jsonrpc": "2.0", "id": "question", "result": {"action": "decline"}})
+                        assert answer["method"] == "elicitation/create"
+                        write({"jsonrpc": "2.0", "id": answer["id"], "result": {"action": "decline"}})
                         answer = receive()
                     assert answer["id"] == 2 and "result" in answer and answered.is_set()
         finally:

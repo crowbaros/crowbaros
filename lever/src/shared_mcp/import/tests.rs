@@ -279,3 +279,84 @@ fn shared_mcp_review_saved_header_matches_and_locked_comparisons_leave_unrelated
         Some(EXPIRED)
     );
 }
+
+#[test]
+fn shared_mcp_review_two_import_shows_public_packages_and_hides_unknown_arguments() {
+    for (program, left, right) in [
+        (
+            "npx",
+            vec!["-y", "book-server@1.0.0-beta.1"],
+            vec!["-y", "other-server@2.0.0-rc.1"],
+        ),
+        (
+            "npx",
+            vec!["--package", "@example/book-server@1", "serve"],
+            vec!["--package", "other-server", "serve"],
+        ),
+        ("uvx", vec!["book-server@1"], vec!["other-server@1"]),
+        ("bunx", vec!["book-server"], vec!["other-server"]),
+        (
+            "docker",
+            vec!["run", "-i", "example/books"],
+            vec!["run", "-i", "example/other"],
+        ),
+        ("node", vec!["/opt/books/index.js"], vec!["/opt/other/index.js"]),
+        ("python3", vec!["/opt/books.py"], vec!["/opt/other.py"]),
+    ] {
+        let mut catalog = Catalog::default();
+        for args in [left, right] {
+            let mut args = args;
+            args.extend(["--folder", "/private/example", "--other=hidden-value"]);
+            let doc = json!({"servers":{"Basic Memory":{"command":program,"args":args}}});
+            catalog.source("Source".into()).servers(&doc, "servers", |entry| {
+                Definition::command(&entry["command"], entry.get("args"), None)
+            });
+        }
+        let (preview, _) = catalog.preview().unwrap();
+        let rows = &preview.entries;
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows.iter().all(|row| row.selectable && row.name == "Basic-Memory"),
+            "{program}"
+        );
+        assert_ne!(rows[0].detail, rows[1].detail, "{program}");
+        let text = serde_json::to_string(&preview).unwrap();
+        for part in ["/opt/", "/private/example", "hidden-value"] {
+            assert!(!text.contains(part));
+        }
+    }
+}
+
+#[test]
+fn shared_mcp_review_two_rejects_password_flags_before_preview_or_storage() {
+    let keys = MemoryKeyring::unlocked();
+    for flag in [
+        "--pass",
+        "--passphrase",
+        "--pwd",
+        "--APIToken",
+        "--license-key",
+        "--app-key",
+        "--jwt",
+    ] {
+        let inspect = || {
+            let mut catalog = Catalog::default();
+            let doc = json!({"servers":{"books":{"command":"books","args":[flag,"dummy-private"]}}});
+            catalog.source("Source".into()).servers(&doc, "servers", |entry| {
+                Definition::command(&entry["command"], entry.get("args"), None)
+            });
+            catalog
+        };
+        let (preview, lease) = inspect().preview().unwrap();
+        assert!(!preview.entries[0].selectable, "{flag}");
+        assert!(!serde_json::to_string(&preview).unwrap().contains("dummy-private"));
+        let choice = McpSelection {
+            preview: preview.id,
+            selected: vec![McpChoice {
+                index: 0,
+                name: "books".into(),
+            }],
+        };
+        assert!(inspect().apply(&lease, choice, vec![], keys.as_ref()).is_err());
+    }
+}
