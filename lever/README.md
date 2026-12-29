@@ -2159,7 +2159,8 @@ ACP today:
     with its status unknown. A wait on a process is for once.
     The [GitHub guide](../base/desktop/skills/crowbaros/github.md#watch-a-pull-request)
     uses this to watch a pull request. See [how each thread woke once](../docs/development/lever-github-waits-2026-12-29.md)
-    in Codex, Claude Code, OpenCode and Antigravity.
+    in Codex, Claude Code, OpenCode and Antigravity, and
+    [which changes wake it](../docs/development/lever-github-waits-follow-up-2026-12-29.md).
   - `service_started` or `service_failed`, optionally with a `service`;
     `notification_arrived`, optionally with an `app`; and `file_changed`,
     optionally with a `path` in the thread's project folder. Each is matched
