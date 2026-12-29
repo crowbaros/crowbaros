@@ -404,7 +404,7 @@ impl Secrets {
         ))
     }
 
-    pub(super) fn check_message_access(mode: &str) -> Result<(), RequestOutcome> {
+    fn check_message_access(mode: &str) -> Result<(), RequestOutcome> {
         if !super::thread_access::writable_mode(mode) {
             return Err(error_outcome(
                 ErrorCode::Refused,
@@ -414,7 +414,7 @@ impl Secrets {
         Ok(())
     }
 
-    pub(super) fn check_message_names(&self, values: &BTreeMap<String, SecretValue>) -> Result<(), RequestOutcome> {
+    fn check_message_names(&self, values: &BTreeMap<String, SecretValue>) -> Result<(), RequestOutcome> {
         if values.keys().any(|name| self.private_on_this_machine(name)) {
             return Err(error_outcome(
                 ErrorCode::Refused,

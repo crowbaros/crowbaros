@@ -366,6 +366,7 @@ impl Service {
     pub(super) fn queue_message(
         &mut self,
         client: SendClient,
+        prepared: Option<PrivateMessage<'_>>,
         input: PendingTurnInput<'_>,
         log: &mut Log,
     ) -> RequestOutcome {
@@ -429,11 +430,14 @@ impl Service {
         } else {
             Vec::new()
         };
-        let message = match self
-            .turns
-            .secrets()
-            .prepare_message(thread_id, &meta.mode, text, &request.secrets)
-        {
+        let message = match prepared.map_or_else(
+            || {
+                self.turns
+                    .secrets()
+                    .prepare_message(thread_id, &meta.mode, text, &request.secrets)
+            },
+            Ok,
+        ) {
             Ok(message) => message,
             Err(outcome) => return outcome,
         };

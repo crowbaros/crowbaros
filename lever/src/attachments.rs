@@ -528,7 +528,7 @@ fn open_regular_source(path: &Path) -> Result<(File, u64), String> {
     Ok((file, meta.len()))
 }
 
-fn sanitize_document_name(name: Option<&str>, path: &Path) -> String {
+pub(crate) fn sanitize_document_name(name: Option<&str>, path: &Path) -> String {
     let raw = name
         .and_then(|n| {
             let trimmed = n.trim();

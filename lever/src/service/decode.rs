@@ -2139,11 +2139,19 @@ fn send_secrets(
         if !crowbar_protocol::lever::valid_attached_secret_name(name)
             || text.contains(secret)
             || fields.keys().any(|key| key.contains(secret))
-            || images
-                .iter()
-                .any(|image| image.label.as_ref().is_some_and(|label| label.contains(secret)))
+            || images.iter().any(|image| {
+                image.label.as_ref().is_some_and(|label| label.contains(secret))
+                    || crate::attachments::sanitize_label(image.label.as_deref())
+                        .is_some_and(|label| label.contains(secret))
+            })
             || documents.iter().any(|document| {
-                document.path.contains(secret) || document.name.as_ref().is_some_and(|name| name.contains(secret))
+                document.path.contains(secret)
+                    || document.name.as_ref().is_some_and(|name| name.contains(secret))
+                    || crate::attachments::sanitize_document_name(
+                        document.name.as_deref(),
+                        std::path::Path::new(&document.path),
+                    )
+                    .contains(secret)
             })
         {
             return refused("Give each secret a public name and keep its value out of the message.");

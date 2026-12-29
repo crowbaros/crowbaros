@@ -376,7 +376,10 @@ fn cleaned_attachment_names_cannot_contain_a_private_value() {
     fs::write(&path, "public").unwrap();
     for (field, item) in [
         ("documents", json!({"path":path,"name":"example-\\field-α.txt"})),
-        ("images", json!({"label":"example-\tfield-α","mime_type":"image/png","data_base64":diagram_png()})),
+        (
+            "images",
+            json!({"label":"example-\tfield-α","mime_type":"image/png","data_base64":diagram_png()}),
+        ),
     ] {
         let mut send = json!({"op":"send","thread":s.thread,"text":"Read it","secrets":attachment()});
         send[field] = json!([item]);

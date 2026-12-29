@@ -277,7 +277,6 @@ impl Service {
         let mut receipt = receipt.clone();
         if let Some(prepared) = prepared {
             let recorded = RecordedTurn {
-                message: super::PrivateMessage::plain(&prepared.request.text),
                 prepared,
                 turn: 1,
                 files: TurnFiles {

@@ -196,7 +196,7 @@ struct ParsedSend<'a> {
     requested_model: Option<&'a str>,
     requested_mode: Option<&'a str>,
     expected_mode: Option<&'a str>,
-    has_secrets: bool,
+    private: Option<&'a SendRequest>,
     requested_effort: Option<&'a str>,
     requested_switches: &'a Switches,
     shares: Vec<SendShare>,
@@ -212,7 +212,7 @@ impl<'a> ParsedSend<'a> {
             requested_model: request.model.as_deref(),
             requested_mode: request.mode.as_deref(),
             expected_mode: request.expected_mode.as_deref(),
-            has_secrets: !request.secrets.is_empty(),
+            private: (!request.secrets.is_empty()).then_some(request),
             requested_effort: request.effort.as_deref(),
             requested_switches: request.switches.as_ref().unwrap_or(&NO_SWITCHES),
             shares: request.shares.clone(),
@@ -349,6 +349,7 @@ impl SendTarget {
 }
 
 struct PreparedTurn<'a> {
+    message: PrivateMessage<'a>,
     launch: Option<Box<LaunchStart>>,
     origin: SendOrigin<'a>,
     request: &'a SendRequest,
@@ -376,7 +377,6 @@ struct AssignmentLaunch {
 }
 
 struct RecordedTurn<'a> {
-    message: PrivateMessage<'a>,
     prepared: PreparedTurn<'a>,
     files: TurnFiles,
     turn: u64,
@@ -385,8 +385,8 @@ struct RecordedTurn<'a> {
 impl<'a> RecordedTurn<'a> {
     fn ready(origin: SendOrigin<'a>, request: &'a SendRequest, target: SendTarget, turn: u64, started_at: i64) -> Self {
         Self {
-            message: PrivateMessage::plain(&request.text),
             prepared: PreparedTurn {
+                message: PrivateMessage::plain(&request.text),
                 launch: None,
                 origin,
                 request,
@@ -3104,9 +3104,6 @@ impl Service {
         conversation::check_access(request, parsed.requested_mode.unwrap_or(&meta.mode))?;
         let instance_id = parsed.requested_instance.unwrap_or(&meta.harness_instance).to_string();
         let requested_different_target = meta.harness_instance != instance_id;
-        if requested_different_target && parsed.has_secrets {
-            self.turns.secrets().check_message_names(&request.secrets)?;
-        }
         let running = self.turns.harness_turn_to_take_over(tid);
         let arriving = self.starting_own_turn(tid);
         let woken = running.filter(|&turn| {
@@ -3124,7 +3121,7 @@ impl Service {
             meta.working_turn.is_some() || self.thread_busy(tid)
         };
         if busy
-            && parsed.has_secrets
+            && parsed.private.is_some()
             && meta.mode == CONFIGURED_ACCESS
             && let Some(active) = self.turns.working_turn(tid)
             && !matches!(
@@ -3435,13 +3432,13 @@ impl Service {
                         model: desired_model.as_deref(),
                         requested_mode: parsed.requested_mode,
                         expected_mode: parsed.expected_mode,
-                        has_secrets: parsed.has_secrets,
+                        private: parsed.private,
                         requested_effort: parsed.requested_effort,
                         known_modes: None,
                     },
                     log,
                 )?;
-                let (updated_meta, pre_broadcast) = match transition {
+                let (updated_meta, pre_broadcast, message) = match transition {
                     Some(t) => {
                         self.update_last_pick(
                             Some(&instance_id),
@@ -3449,12 +3446,13 @@ impl Service {
                             Some(t.effective_effort.as_deref()),
                             log,
                         );
-                        (t.meta, Some(t.broadcast))
+                        (t.meta, Some(t.broadcast), t.message)
                     }
-                    None => (meta, None),
+                    None => (meta, None, None),
                 };
                 let mut outcome = self.queue_message(
                     client,
+                    message,
                     PendingTurnInput {
                         request,
                         catalog_folder,
@@ -3484,6 +3482,7 @@ impl Service {
             }
             return Err(self.queue_message(
                 client,
+                None,
                 PendingTurnInput {
                     request,
                     catalog_folder,
@@ -3528,6 +3527,7 @@ impl Service {
             {
                 return Err(self.queue_message(
                     client,
+                    None,
                     PendingTurnInput {
                         request,
                         catalog_folder,
@@ -3587,12 +3587,12 @@ impl Service {
         })))
     }
 
-    fn apply_send_target(
+    fn apply_send_target<'a>(
         &mut self,
         plan: SendPlan,
-        parsed: &ParsedSend<'_>,
+        parsed: &ParsedSend<'a>,
         log: &mut Log,
-    ) -> Result<SendTarget, RequestOutcome> {
+    ) -> Result<(SendTarget, Option<PrivateMessage<'a>>), RequestOutcome> {
         let ExistingSendPlan {
             thread_id,
             instance_id,
@@ -3605,7 +3605,7 @@ impl Service {
             had_needs_history,
             woken,
         } = match plan {
-            SendPlan::New(target) => return Ok(*target),
+            SendPlan::New(target) => return Ok((*target, None)),
             SendPlan::Existing(plan) => *plan,
         };
         let tid = thread_id.as_str();
@@ -3614,6 +3614,7 @@ impl Service {
             .requested_model
             .is_some_and(|model| meta.model.as_deref() != Some(model));
         let mut pre_turn_broadcasts = Vec::new();
+        let mut message = None;
         if requested_different_target
             && let Some(transition) = self.apply_target_instance_transition(
                 super::catalog::TargetTransition {
@@ -3624,7 +3625,7 @@ impl Service {
                     model: desired_model.as_deref(),
                     requested_mode: parsed.requested_mode,
                     expected_mode: parsed.expected_mode,
-                    has_secrets: parsed.has_secrets,
+                    private: parsed.private,
                     requested_effort: parsed.requested_effort,
                     known_modes: None,
                 },
@@ -3632,6 +3633,7 @@ impl Service {
             )?
         {
             meta = transition.meta;
+            message = transition.message;
             pre_turn_broadcasts.push(transition.broadcast);
         }
         let mut switches = if another_model {
@@ -3702,7 +3704,7 @@ impl Service {
             (None, meta.harness_session_id)
         };
 
-        Ok(SendTarget {
+        let target = SendTarget {
             recovery: None,
             thread_id,
             instance_id,
@@ -3725,7 +3727,8 @@ impl Service {
             pre_turn_broadcasts,
             woken,
             model_gave_way: false,
-        })
+        };
+        Ok((target, message))
     }
 
     pub(super) fn send_to_thread(
@@ -3782,7 +3785,7 @@ impl Service {
                     "The calling turn or session changed. The message was not queued.",
                 );
             }
-            self.queue_message(client, input, log)
+            self.queue_message(client, None, input, log)
         } else {
             return error_outcome(ErrorCode::Working, "The active turn cannot take this message.");
         };
@@ -3949,7 +3952,7 @@ impl Service {
         {
             return Err(error_outcome(ErrorCode::Refused, "The destination's Model changed."));
         }
-        let mut target = self.apply_send_target(plan, &parsed, log)?;
+        let (mut target, staged) = self.apply_send_target(plan, &parsed, log)?;
         if let SendOrigin::Action { permit, .. } = origin {
             if target.mode != permit.target_mode || !permit.accepts_model(target.desired_model.as_deref()) {
                 return Err(error_outcome(ErrorCode::Refused, "The destination's settings changed."));
@@ -3986,6 +3989,18 @@ impl Service {
             }
             conversation::check_access(request, &target.mode)?;
         }
+        let mode = if target.mode == CONFIGURED_ACCESS {
+            access.as_deref().unwrap_or(CONFIGURED_ACCESS)
+        } else {
+            &target.mode
+        };
+        let message = match staged {
+            Some(message) => message,
+            None => self
+                .turns
+                .secrets()
+                .prepare_message(&target.thread_id, mode, &request.text, &request.secrets)?,
+        };
         let started_at = unix_now();
         if let (Some(tid), Some(turn)) = (parsed.requested_thread, target.woken) {
             target.pre_turn_broadcasts.extend(self.end_harness_turn(tid, turn, log));
@@ -3999,6 +4014,7 @@ impl Service {
             }
         }
         Ok(PreparedTurn {
+            message,
             launch,
             origin,
             request,
@@ -4067,15 +4083,7 @@ impl Service {
     ) -> Result<RecordedTurn<'a>, RequestOutcome> {
         let target = &prepared.target;
         let request = prepared.request;
-        let mode = if target.mode == CONFIGURED_ACCESS {
-            prepared.access.as_deref().unwrap_or(CONFIGURED_ACCESS)
-        } else {
-            &target.mode
-        };
-        let message = self
-            .turns
-            .secrets()
-            .prepare_message(&target.thread_id, mode, &request.text, &request.secrets)?;
+        let message = &prepared.message;
         let dir = self.recorded().attachments_dir(&target.thread_id);
         let files = match TurnFiles::save(dir.as_deref(), &prepared) {
             Ok(files) => files,
@@ -4148,12 +4156,7 @@ impl Service {
                 if target.new_thread && request.project.is_none() {
                     self.schedule_project_matches();
                 }
-                Ok(RecordedTurn {
-                    message,
-                    prepared,
-                    files,
-                    turn,
-                })
+                Ok(RecordedTurn { prepared, files, turn })
             }
             Err(err) => {
                 if let Some(dir) = dir {
@@ -5054,13 +5057,9 @@ impl Service {
     }
 
     fn launch_recorded_turn(&mut self, recorded: RecordedTurn<'_>, log: &mut Log) -> RequestOutcome {
-        let RecordedTurn {
-            mut message,
-            prepared,
-            files,
-            turn,
-        } = recorded;
+        let RecordedTurn { prepared, files, turn } = recorded;
         let PreparedTurn {
+            mut message,
             launch,
             origin,
             request,
