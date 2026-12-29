@@ -8,14 +8,15 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 
 const MAX_CONNECTIONS: usize = 8;
+const MAX_FILES: usize = 256;
 
 pub(super) struct Connections {
     owner: ProcessId,
+    files: HashMap<u64, PathBuf>,
     sockets: Vec<Connection>,
 }
 
 struct Connection {
-    file: PathBuf,
     inode: u64,
     local: SocketAddr,
     peer: SocketAddr,
@@ -43,6 +44,21 @@ fn same_network(pid: u32) -> Option<()> {
     (fs::read_link(format!("/proc/{pid}/ns/net")).ok()? == fs::read_link("/proc/self/ns/net").ok()?).then_some(())
 }
 
+fn socket_files(pid: u32) -> Option<HashMap<u64, PathBuf>> {
+    let mut files = HashMap::new();
+    for (index, entry) in fs::read_dir(format!("/proc/{pid}/fd")).ok()?.enumerate() {
+        if index >= MAX_FILES {
+            return None;
+        }
+        let file = entry.ok()?.path();
+        let link = fs::read_link(&file).ok()?;
+        if let Some(inode) = link.to_str().and_then(socket_inode) {
+            files.insert(inode, file);
+        }
+    }
+    Some(files)
+}
+
 impl Connection {
     fn from_row(row: &str, files: &HashMap<u64, PathBuf>) -> Option<Self> {
         let mut fields = row.split_ascii_whitespace();
@@ -52,25 +68,16 @@ impl Connection {
             return None;
         }
         let inode = fields.nth(5)?.parse().ok()?;
-        let file = files.get(&inode)?.clone();
+        files.get(&inode)?;
         let peer = endpoint(peer)?;
         if peer.ip().is_loopback() {
             return None;
         }
         Some(Self {
-            file,
             inode,
             local: endpoint(local)?,
             peer,
         })
-    }
-
-    fn still_open(&self) -> bool {
-        fs::read_link(&self.file)
-            .ok()
-            .as_deref()
-            .and_then(|link| socket_inode(link.to_str()?))
-            == Some(self.inode)
     }
 }
 
@@ -81,14 +88,7 @@ impl Connections {
             started: sys::start_time(pid)?,
         };
         same_network(pid)?;
-        let mut files = HashMap::new();
-        for entry in fs::read_dir(format!("/proc/{pid}/fd")).ok()? {
-            let file = entry.ok()?.path();
-            let link = fs::read_link(&file).ok()?;
-            if let Some(inode) = link.to_str().and_then(socket_inode) {
-                files.insert(inode, file);
-            }
-        }
+        let files = socket_files(pid)?;
         if files.is_empty() {
             return None;
         }
@@ -113,7 +113,12 @@ impl Connections {
                 return None;
             }
         }
-        Some(Self { owner, sockets })
+        Some(Self { owner, files, sockets })
+    }
+
+    fn same_connections(&self, live: &HashMap<u64, PathBuf>) -> bool {
+        self.sockets.iter().all(|socket| live.contains_key(&socket.inode))
+            && live.iter().all(|(inode, file)| self.files.get(inode) == Some(file))
     }
 
     fn routes_lost(&self, lookup: impl Fn(SocketAddr, Option<SocketAddr>) -> Option<Route>) -> bool {
@@ -142,7 +147,7 @@ impl Connections {
             && self.routes_lost(route::lookup)
             && same_network(pid).is_some()
             && sys::start_time(pid) == Some(started)
-            && self.sockets.iter().all(Connection::still_open)
+            && socket_files(pid).is_some_and(|files| self.same_connections(&files))
     }
 }
 
@@ -192,6 +197,31 @@ mod tests {
     }
 
     #[test]
+    fn a_new_socket_or_a_reused_descriptor_invalidates_the_idle_snapshot() {
+        let files = |entries: &[(u64, &str)]| {
+            entries
+                .iter()
+                .map(|&(inode, file)| (inode, PathBuf::from(file)))
+                .collect()
+        };
+        let pool = Connections {
+            owner: ProcessId { pid: 1, started: 2 },
+            files: files(&[(1, "fd/4"), (2, "fd/5")]),
+            sockets: vec![Connection {
+                inode: 1,
+                local: "192.0.2.2:12345".parse().unwrap(),
+                peer: "192.0.2.1:443".parse().unwrap(),
+            }],
+        };
+        assert!(pool.same_connections(&pool.files));
+        assert!(pool.same_connections(&files(&[(1, "fd/4")])));
+        assert!(!pool.same_connections(&files(&[(2, "fd/5")])));
+        assert!(!pool.same_connections(&files(&[(3, "fd/4")])));
+        assert!(!pool.same_connections(&files(&[(1, "fd/6")])));
+        assert!(!pool.same_connections(&files(&[(1, "fd/4"), (3, "fd/6")])));
+    }
+
+    #[test]
     fn every_old_path_must_be_lost_and_a_new_source_available() {
         let owner = ProcessId { pid: 1, started: 2 };
         let peer = "192.0.2.1:443".parse().unwrap();
@@ -199,13 +229,16 @@ mod tests {
         let new = Ipv4Addr::new(198, 51, 100, 2).into();
         let sockets = (1..=2)
             .map(|port| Connection {
-                file: PathBuf::new(),
                 inode: u64::from(port),
                 local: SocketAddr::new(old, port),
                 peer,
             })
             .collect();
-        let pool = Connections { owner, sockets };
+        let pool = Connections {
+            owner,
+            files: HashMap::new(),
+            sockets,
+        };
         let possibilities = || {
             [
                 None,
@@ -248,12 +281,8 @@ mod tests {
         let changed = Some(Route::Found(Some(new)));
         let pool = Connections {
             owner: ProcessId { pid: 1, started: 2 },
-            sockets: vec![Connection {
-                file: PathBuf::new(),
-                inode: 1,
-                local,
-                peer,
-            }],
+            files: HashMap::new(),
+            sockets: vec![Connection { inode: 1, local, peer }],
         };
         for inbound in [
             None,
