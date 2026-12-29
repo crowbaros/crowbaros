@@ -311,7 +311,12 @@ impl Service {
                 || !public_scope(
                     self.secret_files(),
                     thread_id,
-                    &serde_json::json!([title, detail, path, questions, answers]),
+                    &serde_json::json!([title, detail, path]),
+                )
+                || !task_scope(
+                    self.secret_files(),
+                    thread_id,
+                    &serde_json::json!([kind, questions, answers]),
                 ))
         {
             let reason = if wait {

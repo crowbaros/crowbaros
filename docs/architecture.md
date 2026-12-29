@@ -1408,10 +1408,11 @@ every attached client. Asking for the same label, link and fields in the
 same thread and goal returns the open card's ID and deadline. A request
 key belongs to one turn and caller, including a caller that joins an
 existing request. Reusing it for another form there fails. The bridge
-waits 180 seconds by default and
-at most 200 seconds. It returns paths for a submission in that time.
-Otherwise it returns `pending` and the card can stay open until one hour
-after it opened. Both deadlines count time asleep.
+waits 180 seconds by default and at most 200 seconds. If a second caller
+joins, the wait ends early and both callers receive `pending`. Otherwise
+the bridge returns paths for a submission during the wait and `pending`
+when the wait expires. A pending card stays open for up to an hour from
+when it opened. Both deadlines count time asleep.
 
 After the call returns, the request belongs to the thread. It stays open
 if that turn is interrupted while Lever is running. A late answer

@@ -214,3 +214,110 @@ fn a_disconnect_interrupts_the_key_before_the_next_wake() {
     assert_eq!(s.submit(&event, json!({"secret":SAMPLE}))["code"], "no-request");
     s.check_request_storage();
 }
+
+#[test]
+fn late_private_input_stays_out_of_structured_choices() {
+    for in_prompt in [true, false] {
+        let mut s = Session::new("ask-first");
+        let event = s.deferred();
+        s.fill(&event);
+        let path = s.only_file();
+        let hidden = format!("Use {}", path.display());
+        let plain = "Use this file".to_owned();
+        let (prompt, label) = if in_prompt { (hidden, plain) } else { (plain, hidden) };
+        s.handle.push_event(HarnessEvent::PermissionRequested {
+            thread_id: s.thread.clone(),
+            harness_subagent_id: None,
+            subagent_title: None,
+            handle: 950,
+            harness_call_id: String::new(),
+            kind: Some("question".into()),
+            title: "Choose a file".into(),
+            detail: None,
+            path: None,
+            answers: vec![("yes".into(), label), ("no".into(), "Decline".into())],
+            questions: vec![crowbar_protocol::lever::RequestQuestion {
+                id: "file".into(),
+                header: None,
+                prompt,
+                multi_select: false,
+                options: vec![],
+                answer: None,
+            }],
+        });
+        let effects = s.service.on_harness_readable(&mut s.log);
+        assert!(
+            effects
+                .broadcasts
+                .iter()
+                .all(|frame| frame.message["event"] != "request")
+        );
+        assert!(
+            effects
+                .broadcasts
+                .iter()
+                .all(|frame| !frame.message.to_string().contains("/secrets/"))
+        );
+        s.check_request_storage();
+    }
+}
+
+#[test]
+fn late_private_input_is_refused_in_a_thread_request_or_a_note() {
+    let mut s = Session::new("ask-first");
+    let event = s.deferred();
+    s.fill(&event);
+    rusqlite::Connection::open(s.dir.0.join("lever.db"))
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO projects (id, name) VALUES ('p-book','Book');
+             UPDATE threads SET project_state='chosen', project_id='p-book';",
+        )
+        .unwrap();
+    let reason = format!("Use {}", s.only_file().display());
+    for (tool, arguments) in [
+        ("keep_note", json!({"kind":"fact","text":reason})),
+        ("request_thread", json!({"reason":reason})),
+    ] {
+        s.call["tool"] = json!(tool);
+        s.call["arguments"] = arguments;
+        let result = s.service.handle_request(6, false, true, &s.call, &mut s.log);
+        assert!(result.broadcasts.is_empty(), "{tool}");
+        let reply = result.reply.unwrap();
+        assert_eq!(reply["ok"], false);
+        assert!(reply["text"].as_str().unwrap().contains("private"), "{tool}");
+        s.check_request_storage();
+    }
+}
+
+#[test]
+fn late_private_input_is_masked_in_a_failed_follow_up() {
+    let mut s = Session::new("ask-first");
+    let event = s.deferred();
+    s.finish();
+    s.fill(&event);
+    let prompt = s.prompt(2);
+    let path = s.private_file(&prompt, &event);
+    s.handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: s.thread.clone(),
+        turn: 2,
+        outcome: TurnOutcome::Failed(format!("Could not use {} with {SAMPLE}", path.display()).into()),
+    });
+    let effects = s.service.on_harness_readable(&mut s.log);
+    let failure = &effects
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "failed")
+        .unwrap()
+        .message;
+    assert!(
+        failure["message"]
+            .as_str()
+            .unwrap()
+            .contains("Could not use [redacted] with [redacted]")
+    );
+    let history = s.resume();
+    assert!(history.to_string().contains("Could not use [redacted] with [redacted]"));
+    assert_private(&history);
+    s.check_request_storage();
+}
