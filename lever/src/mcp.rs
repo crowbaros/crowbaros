@@ -2108,6 +2108,7 @@ mod tests {
         extra.push(update_project_tool());
         extra.push(run_project_script_tool());
         extra.push(generate_image_tool_definition(None));
+        extra.push(personal_skill_tool());
         let names = extra
             .iter()
             .map(|t| t["name"].as_str().unwrap())

@@ -38,11 +38,15 @@ impl Lab {
             .iter()
             .map(|args| json!({"name":READ,"arguments":args}))
             .collect();
+        self.call_skills(thread, cwd, &calls)
+    }
+
+    fn call_skills(&mut self, thread: Option<&str>, cwd: &Path, calls: &[Value]) -> (String, Vec<Value>) {
         fs::write(self.dir.0.join("tool-calls"), json!(calls).to_string()).unwrap();
         let (id, events) = self.send(thread, "fixture", cwd, ASK);
         let answers: Value = serde_json::from_str(&text_of(&events)).unwrap();
         assert!(answers["tools"].as_array().unwrap().contains(&json!(READ)));
-        assert_eq!(answers["replies"].as_array().unwrap().len(), requests.len());
+        assert_eq!(answers["replies"].as_array().unwrap().len(), calls.len());
         (id, answers["replies"].as_array().unwrap().to_vec())
     }
 }
@@ -188,8 +192,20 @@ fn personal_skills_follow_the_saved_session_even_across_a_body_only_edit_then_re
     assert_eq!(read, [json!({"path":path,"text":check("First.")})]);
     let claude = lab.turn(None, "claude", &folder);
     let opencode = lab.turn(None, "opencode", &folder);
-    let (_, elsewhere) = lab.read_skills(None, &other, std::slice::from_ref(&ask));
+    let (second_thread, elsewhere) = lab.read_skills(None, &other, std::slice::from_ref(&ask));
     assert!(elsewhere[0]["error"].is_string(), "{elsewhere:?}");
+    let (_, unverified) = lab.call_skills(
+        Some(&thread),
+        &folder,
+        &[
+            json!({"name":READ,"arguments":ask,"caller":"absent"}),
+            json!({"name":READ,"arguments":ask,"caller":format!("native-{second_thread}")}),
+        ],
+    );
+    assert!(
+        unverified.iter().all(|answer| answer["error"].is_string()),
+        "{unverified:?}"
+    );
     let (_, refused) = lab.read_skills(
         Some(&thread),
         &folder,
