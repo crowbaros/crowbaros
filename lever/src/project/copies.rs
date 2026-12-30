@@ -309,7 +309,7 @@ fn publish_recorded(copy: &ProjectCopy) -> Result<()> {
         git::verify_branch(&stage.staging_path(), &git.branch)?;
     }
     verify(&copy.source)?;
-    stage.publish()
+    stage.publish(|| Ok(()))
 }
 
 pub(crate) fn prepared_folder(copy: &ProjectCopy) -> Result<CopyFolder> {
@@ -423,11 +423,12 @@ fn make(
             prepared => break prepared?,
         }
     };
+    check(cancel, deadline)?;
     save(Box::new(copy))?;
     stage.recorded();
     check(cancel, deadline)?;
     source.verify()?;
-    stage.publish()?;
+    stage.publish(|| check(cancel, deadline))?;
     Ok(read)
 }
 

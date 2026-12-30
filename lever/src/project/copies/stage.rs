@@ -132,7 +132,7 @@ impl Stage {
         self.discard_on_failure = false;
     }
 
-    pub(super) fn publish(&mut self) -> Result<()> {
+    pub(super) fn publish(&mut self, permit: impl FnOnce() -> Result<()>) -> Result<()> {
         let path = Path::new(&self.working.path);
         let target = path.file_name().ok_or_else(|| failure("Missing copy name."))?;
         self.directory.sync_all()?;
@@ -140,6 +140,7 @@ impl Stage {
             path: self.staging_path().to_string_lossy().into_owned(),
             identity: self.working.identity.clone(),
         })?;
+        permit()?;
         renameat_with(
             &self.parent,
             self.name.as_str(),

@@ -586,6 +586,46 @@ fn a_copy_that_cannot_be_made_ends_alone() {
 }
 
 #[test]
+fn a_stalled_worker_loses_permission_at_the_deadline_and_cleans_up_when_it_returns() {
+    for stopped in [false, true] {
+        let mut desk = Desk::new();
+        assert_eq!(desk.order(1, desk.request("slow"), false, None), None);
+        let (send, held) = mpsc::channel();
+        let steps = &mut desk.service.instances.copies[0].worker.as_mut().unwrap().steps;
+        let live = std::mem::replace(steps, held);
+        let step = live.recv_timeout(LIMIT).unwrap();
+        let Step::Prepared(copy, _) = &step else {
+            panic!("expected a request to publish");
+        };
+        let target = PathBuf::from(&copy.working.path);
+        let staged = target.with_file_name(format!(".preparing-{}", copy.id));
+        assert!(staged.is_dir() && !target.exists());
+        if stopped {
+            assert!(desk.service.cancel_copy(&desk.project, "slow").is_some());
+        }
+        desk.service.expire_pending_copies_for_test();
+        assert_eq!(desk.service.next_copy_deadline(), Some(Duration::ZERO));
+        let mut ended = Ended::new();
+        desk.advance(&mut ended);
+        let message = if stopped {
+            ProjectError::Cancelled.message()
+        } else {
+            copies::TIMEOUT
+        };
+        assert_eq!(said(&ended["peer 1"]), message);
+        assert_eq!(desk.service.next_copy_deadline(), None);
+        assert_eq!(desk.running(false), 1);
+        assert!(desk.rows().is_empty() && staged.is_dir() && !target.exists());
+        send.send(step).unwrap();
+        desk.advance(&mut ended);
+        desk.service.instances.copies[0].worker.as_mut().unwrap().steps = live;
+        desk.settle(&mut ended);
+        desk.holds_only(&[]);
+        assert_eq!(desk.create("slow")["reply"], "project-copy");
+    }
+}
+
+#[test]
 fn what_is_not_copied_when_the_callers_time_ends_is_refused_and_the_rest_is_kept() {
     let mut desk = Desk::new();
     let soon = Instant::now() + Duration::from_millis(80);

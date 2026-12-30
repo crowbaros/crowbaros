@@ -127,6 +127,31 @@ fn only_the_complete_copy_becomes_visible_and_no_existing_destination_is_replace
 }
 
 #[test]
+fn the_worker_checks_for_stop_and_timeout_after_the_last_directory_wait() {
+    for stopped in [false, true] {
+        let fixture = Fixture::new();
+        let mut stage = stage::Stage::new(&fixture.state, "c-test").unwrap();
+        stage.prepared().unwrap();
+        let path = stage.staging_path();
+        let target = PathBuf::from(&stage.working.path);
+        let result = stage.publish(|| {
+            assert!(path.is_dir() && !target.exists());
+            fixture.cancel.store(stopped, Ordering::Relaxed);
+            check(&fixture.cancel, Instant::now())
+        });
+        let error = if stopped {
+            ProjectError::Cancelled
+        } else {
+            failure(TIMEOUT)
+        };
+        assert_eq!(result, Err(error));
+        assert!(path.is_dir() && !target.exists());
+        drop(stage);
+        fixture.empty();
+    }
+}
+
+#[test]
 fn a_replaced_staging_folder_is_neither_published_nor_erased() {
     let fixture = Fixture::new();
     let replacement = fixture.state.join("copies");
