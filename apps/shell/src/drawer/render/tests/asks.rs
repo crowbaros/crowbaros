@@ -2926,6 +2926,35 @@ fn a_focused_option_has_room_for_its_description_above_the_answer_box(cx: &mut T
 }
 
 #[gpui::test]
+fn a_draft_in_a_question_keeps_the_answer_button_short_while_typing(cx: &mut TestAppContext) {
+    use super::projects::{control_bounds, deliver};
+    use gpui::Focusable;
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let heights = [
+        "Dear gardeners, Bring seeds. The volunteers",
+        "Dear gardeners,\n\nBring seeds.\n\nThe volunteers",
+    ]
+    .map(|prompt| {
+        let model = child_drawer(cx);
+        let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 760., false, cx));
+        win.simulate_resize(size(px(760.), px(820.)));
+        let mut thread = day_question(prompt);
+        let mut request = thread["turns"][0]["requests"][0].take();
+        thread["turns"][0]["requests"] = json!([]);
+        deliver(&view, win, thread);
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.simulate_input("Keep my note");
+        request["event"] = json!("request");
+        request["thread"] = json!("parent");
+        request["turn"] = json!(1);
+        deliver(&view, win, request);
+        control_bounds(&view, win, "answer-question").unwrap().size.height
+    });
+    assert_eq!(heights[0], heights[1]);
+}
+
+#[gpui::test]
 fn a_draft_in_a_question_takes_one_line_when_collapsed(cx: &mut TestAppContext) {
     let heights = [
         "Dear gardeners, bring seeds.",

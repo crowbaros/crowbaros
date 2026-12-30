@@ -33,6 +33,14 @@ volunteers” and included Saturday at 10 am and three paragraphs. All
 1,147 bytes of the 213 words matched the text in the terminal's question.
 Its choices were **Keep the draft** and **Make it shorter**.
 
+The live run at `89d7634841` supplied the guidance in the session's
+initialize request. That route can override prompt additions configured
+on the command line. At `82681eca56`, threads without personal
+instructions use `--append-system-prompt`. An offline check with Claude
+Code and a scripted reply found both the guidance marker and the person's
+text in the outgoing prompt, whether the text came from a flag, a file
+or both. Threads with personal instructions keep the initialize route.
+
 ## Reading the question in the drawer
 
 A separate GPUI check replayed the second question, including the
