@@ -392,6 +392,10 @@ fn a_private_selection_is_refused_as_a_whole_without_echoing_its_contents() {
         "Use token=example-private.",
         "export PASSWORD=$TOKEN[!example-private]",
         "PASSWORD=$TOKEN,.example-private",
+        "Password: $(gh auth token),example-private",
+        "TOKEN: ${{ secrets.KEY }}]example-private",
+        r#"curl -H "Authorization: Bearer $TOKEN&mode=example-private""#,
+        r#"export "PASSWORD=$TOKEN"!"#,
         r#"{"password":"$ummer2026!"}"#,
         r#"export PASSWORD="$(gh auth token)"!"#,
         r#"export PASSWORD="$(gh auth token)"'! example-private'"#,
@@ -471,6 +475,10 @@ fn routine_skill_examples_switches_and_long_public_ids_can_be_offered_and_read()
         (
             "software",
             "Pass a secret to a program with `op run` alone, as in\n`KEY=op://vault/item/field op run -- program`.",
+        ),
+        (
+            "requests",
+            r#"Run `curl --header "Authorization: Bearer $(gh auth token)" https://example.org`."#,
         ),
     ] {
         examples.push((

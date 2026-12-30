@@ -6,20 +6,26 @@ use words::{
     Word, unwrapped, words,
 };
 
-fn environment_end(value: &str) -> Option<&str> {
-    let reference = value.strip_prefix('$')?;
-    let (name, rest) = if let Some(body) = reference.strip_prefix('{') {
-        body.split_once('}')?
-    } else {
-        let end = reference.find(|c: char| !c.is_ascii_alphanumeric() && c != '_');
-        reference.split_at(end.unwrap_or(reference.len()))
-    };
-    (variable_name(name) || matches!(name.as_bytes(), [b'0'..=b'9'])).then_some(rest)
+fn variable_end(value: &str) -> Option<&str> {
+    value
+        .starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        .then(|| value.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_'))
 }
 
-fn variable_name(name: &str) -> bool {
-    name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+fn environment_end(value: &str) -> Option<&str> {
+    let reference = value.strip_prefix('$')?;
+    let braced = reference.strip_prefix('{');
+    let name = braced.unwrap_or(reference);
+    let rest = variable_end(name).or_else(|| name.strip_prefix(|c: char| c.is_ascii_digit()))?;
+    if braced.is_some() {
+        rest.strip_prefix('}')
+    } else {
+        Some(rest)
+    }
+}
+
+fn starts_assignment(text: &str) -> bool {
+    variable_end(text).is_some_and(|rest| rest.starts_with('='))
 }
 
 fn reference_end(source: &str) -> Option<&str> {
@@ -35,7 +41,7 @@ fn reference_end(source: &str) -> Option<&str> {
         return key
             .trim_matches([' ', '\t'])
             .strip_prefix("secrets.")
-            .filter(|key| variable_name(key))
+            .filter(|key| variable_end(key).is_some_and(str::is_empty))
             .map(|_| rest);
     }
     source
@@ -244,6 +250,12 @@ fn assignment<'a>(previous: &str, word: Word<'a>, following: impl Iterator<Item 
             if (inline || !heading(previous, name, value.raw)) && private_value(name, value, after.next()) {
                 return true;
             }
+        } else if inline
+            && reference_end(value.source)
+                .and_then(|rest| rest.strip_prefix('&'))
+                .is_some_and(starts_assignment)
+        {
+            continue;
         } else if value.literal(Argument) {
             return true;
         }

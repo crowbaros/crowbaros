@@ -1,4 +1,4 @@
-use super::{reference, reference_end, variable_name};
+use super::{reference, reference_end, starts_assignment};
 
 #[derive(Clone, Copy)]
 pub(super) enum Boundary {
@@ -15,6 +15,8 @@ fn quote(text: &str) -> Option<&'static str> {
 #[derive(Clone, Copy, Default)]
 struct Wrapping {
     quotes: [&'static str; 4],
+    after_colon: bool,
+    json_string: bool,
 }
 
 impl Wrapping {
@@ -26,6 +28,9 @@ impl Wrapping {
                     self.quotes.rotate_left(1);
                     self.quotes[3] = "";
                 } else if (opening || mark == "`") && !self.quotes.contains(&mark) {
+                    if mark == "\"" {
+                        self.json_string = self.after_colon;
+                    }
                     self.quotes.rotate_right(1);
                     self.quotes[0] = mark;
                 }
@@ -35,6 +40,9 @@ impl Wrapping {
                     self = Self::default();
                 }
                 text = &text[ch.len_utf8()..];
+            }
+            if !ch.is_whitespace() {
+                self.after_colon = ch == ':';
             }
             opening = !ch.is_alphanumeric();
         }
@@ -106,12 +114,11 @@ fn word_end(rest: &str) -> bool {
     rest.is_empty() || rest.starts_with(char::is_whitespace)
 }
 
-fn field_separator(rest: &str) -> bool {
-    rest.strip_prefix(',').is_some_and(|next| {
-        word_end(next)
-            || next.starts_with(['"', '\'', '{', '['])
-            || next.split_once('=').is_some_and(|(key, _)| variable_name(key))
-    })
+fn field_end(rest: &str) -> bool {
+    rest.starts_with(['}', ']'])
+        || rest
+            .strip_prefix(',')
+            .is_some_and(|next| word_end(next) || next.starts_with(['"', '\'', '{', '[']) || starts_assignment(next))
 }
 
 fn emphasized(raw: &str) -> bool {
@@ -142,13 +149,12 @@ impl<'a> Word<'a> {
     }
 
     fn ends(self, mut rest: &str, end: Boundary, mut closed: Option<&str>) -> bool {
-        let mut field = closed.is_some() && matches!(end, Boundary::Field);
+        if closed.is_some() && matches!(end, Boundary::Field) && field_end(rest) {
+            return true;
+        }
         for outer in self.wrapping.quotes {
             if outer.is_empty() {
                 break;
-            }
-            if field {
-                rest = rest.trim_start_matches(['}', ']']);
             }
             let Some(tail) = rest.strip_prefix(outer) else {
                 if closed.is_none() && outer != "`" {
@@ -156,18 +162,11 @@ impl<'a> Word<'a> {
                 }
                 break;
             };
-            closed = Some(outer);
-            rest = tail;
-            field = outer == "\"";
-        }
-        if field {
-            let tail = rest.trim_start_matches(['}', ']']);
-            if field_separator(tail) {
+            if outer == "\"" && self.wrapping.json_string && field_end(tail) {
                 return true;
             }
-            if tail.len() < rest.len() {
-                return word_end(tail.trim_start_matches(['.', ';', '!', '?', ')']));
-            }
+            closed = Some(outer);
+            rest = tail;
         }
         match closed {
             None => word_end(rest.trim_start_matches(['.', ';', '?', ')', '}', ']', ','])),
@@ -196,11 +195,6 @@ impl<'a> Word<'a> {
                 .is_none_or(|value| !value.is_empty() && !reference(value));
         }
         if let Some(rest) = reference_end(self.source) {
-            if let Some(next) = rest.strip_prefix('&')
-                && next.split_once('=').is_some_and(|(key, _)| variable_name(key))
-            {
-                return false;
-            }
             return !self.ends(rest, end, None);
         }
         !self.raw.is_empty()
