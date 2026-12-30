@@ -493,43 +493,97 @@ fn private_input_retries_after_an_unavailable_rule_is_removed() {
     }
 }
 
-#[test]
-fn a_copy_report_waits_for_readable_settings_without_starting_more_folder_checks() {
+enum SettingsChange {
+    Invalid,
+    Moved,
+    Linked,
+    Dangling,
+}
+
+fn report_while_settings_change(change: SettingsChange) {
     let mut desk = desk_in_copy();
     let service = &mut desk.service;
     let path = desk.dir.join("lever.json");
-    let settings = service.instances.settings().clone();
-    service.instances.settings = crate::settings::SettingsManager::from_file(path.clone());
-    service.instances.save_settings(settings).unwrap();
-    let good = fs::read(&path).unwrap();
+    let backup = desk.dir.join("lever.json.bak");
+    let linked = matches!(change, SettingsChange::Linked | SettingsChange::Dangling);
+    let file = if linked {
+        symlink("active.json", &path).unwrap();
+        desk.dir.join("active.json")
+    } else {
+        path.clone()
+    };
+    let mut writer = crate::settings::SettingsManager::from_file(file.clone());
+    writer.save(service.instances.settings().clone()).unwrap();
+    service.instances.settings = crate::settings::SettingsManager::from_file(path);
     let report = || AutomaticWork::Results(None);
     assert!(matches!(
         service.automatic_folder(PARENT, report(), &[]),
         StartFolder::Checking
     ));
     let checked = finish_automatic_check(service);
-    fs::write(&path, "{").unwrap();
-    service.settings_reloaded(&mut desk.log);
-    assert!(service.instances.settings_error().is_some());
+    match change {
+        SettingsChange::Moved => fs::rename(&file, &backup).unwrap(),
+        SettingsChange::Dangling => fs::remove_file(&file).unwrap(),
+        _ => fs::write(&file, "{").unwrap(),
+    }
+    service.settings_changed(&mut desk.log);
+    assert!(
+        service.instances.settings() == writer.settings(),
+        "keep the last good settings"
+    );
     let status = service.automatic_folder(PARENT, report(), &[checked]);
-    assert!(matches!(status, StartFolder::Checking), "wait for a settings reload");
-    assert!(matches!(
-        service.automatic_folder(PARENT, report(), &[]),
-        StartFolder::Checking
-    ));
-    assert!(service.instances.projects.is_empty());
-    fs::write(&path, good).unwrap();
-    service.settings_reloaded(&mut desk.log);
+    let next = service.automatic_folder(PARENT, report(), &[]);
+    assert!(service.instances.projects.is_empty(), "no repeated copy checks");
+    assert!(matches!(status, StartFolder::Checking), "wait for the settings file");
+    assert!(matches!(next, StartFolder::Checking));
+    if matches!(change, SettingsChange::Moved) {
+        fs::rename(&backup, &file).unwrap();
+    } else {
+        assert!(service.instances.settings_error().is_some());
+        let mut settings = writer.settings().clone();
+        if linked {
+            settings
+                .project_delegation
+                .push(crowbar_protocol::lever::ProjectDelegation {
+                    folder: desk.source.to_str().unwrap().into(),
+                    allowed: BTreeSet::from(["opencode".into()]),
+                });
+        }
+        writer.save(settings).unwrap();
+    }
+    service.settings_changed(&mut desk.log);
     assert!(service.instances.settings_error().is_none());
     assert!(matches!(
         service.automatic_folder(PARENT, report(), &[]),
         StartFolder::Checking
     ));
     let checked = finish_automatic_check(service);
-    assert!(matches!(
-        service.automatic_folder(PARENT, report(), &[checked]),
-        StartFolder::Ready(Some(_))
-    ));
+    let status = service.automatic_folder(PARENT, report(), &[checked]);
+    if linked {
+        assert!(matches!(status, StartFolder::Denied));
+    } else {
+        assert!(matches!(status, StartFolder::Ready(Some(_))));
+    }
+}
+
+#[test]
+fn a_copy_report_waits_for_readable_settings_without_starting_more_folder_checks() {
+    report_while_settings_change(SettingsChange::Invalid);
+}
+
+#[test]
+fn a_copy_report_waits_while_the_settings_file_is_moved_away() {
+    report_while_settings_change(SettingsChange::Moved);
+}
+
+#[test]
+fn a_copy_report_waits_for_the_new_limits_in_a_linked_settings_file() {
+    report_while_settings_change(SettingsChange::Linked);
+}
+
+#[test]
+fn a_copy_report_waits_when_the_linked_settings_file_disappears() {
+    report_while_settings_change(SettingsChange::Dangling);
 }
 
 #[test]

@@ -795,7 +795,7 @@ impl Service {
             None
         };
         let check_limits = copy == Some(AutomaticCopy::CheckLimits);
-        if check_limits && self.instances.settings_error().is_some() {
+        if check_limits && !self.settings_file_unchanged() {
             return StartFolder::Checking;
         }
         let (queued, recovery_group, expected) = match work {

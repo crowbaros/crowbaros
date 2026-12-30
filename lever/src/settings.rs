@@ -749,7 +749,7 @@ pub enum ReadSettings {
 pub fn read_settings_file(path: &Path) -> ReadSettings {
     let raw = match read_regular_bounded(path, MAX_SETTINGS_BYTES as u64) {
         Ok(raw) => raw,
-        Err(ReadError::NotFound(_)) => return ReadSettings::Missing,
+        Err(ReadError::NotFound(_)) if !path.is_symlink() => return ReadSettings::Missing,
         Err(ReadError::NotRegularFile) => {
             return ReadSettings::Error(format!("Settings path {} is not a regular file.", path.display()));
         }
@@ -759,7 +759,7 @@ pub fn read_settings_file(path: &Path) -> ReadSettings {
                 path.display()
             ));
         }
-        Err(ReadError::PermissionDenied(e) | ReadError::Io(e)) => {
+        Err(ReadError::NotFound(e) | ReadError::PermissionDenied(e) | ReadError::Io(e)) => {
             return ReadSettings::Error(format!("Could not read settings file {}: {e}", path.display()));
         }
     };
@@ -823,7 +823,7 @@ pub struct SettingsManager {
 fn matches_saved_settings(path: &Path, expected: Option<&[u8]>) -> bool {
     match read_regular_bounded(path, MAX_SETTINGS_BYTES as u64) {
         Ok(raw) => Some(raw.as_slice()) == expected,
-        Err(ReadError::NotFound(_)) => expected.is_none(),
+        Err(ReadError::NotFound(_)) => expected.is_none() && !path.is_symlink(),
         Err(_) => false,
     }
 }
@@ -833,12 +833,12 @@ impl SettingsManager {
     /// defaults when missing (or when unreadable at startup, recording the
     /// error), and arms an `inotify` watcher on it.
     pub fn from_file(path: PathBuf) -> Self {
+        let watcher = StoreWatcher::new(settings_targets(&path)).ok().flatten();
         let (settings, error, last_raw) = match read_settings_file(&path) {
             ReadSettings::Missing => (LeverSettings::default(), None, None),
             ReadSettings::Loaded(s, raw) => (*s, None, Some(raw)),
             ReadSettings::Error(err) => (LeverSettings::default(), Some(err), None),
         };
-        let watcher = build_watcher(&path);
         Self {
             path: Some(path),
             watcher,
@@ -900,6 +900,9 @@ impl SettingsManager {
         let Some(path) = self.path.as_ref() else {
             return ReloadOutcome::Unchanged;
         };
+        if let Some(watcher) = self.watcher.as_mut() {
+            watcher.replace_targets(settings_targets(path));
+        }
         match read_settings_file(path) {
             ReadSettings::Missing => {
                 let defaults = LeverSettings::default();
@@ -1037,15 +1040,27 @@ impl SettingsManager {
     }
 }
 
-fn build_watcher(path: &Path) -> Option<StoreWatcher> {
-    let parent = path.parent()?.to_path_buf();
-    let name = path.file_name()?.to_str()?.to_string();
-    StoreWatcher::new(vec![Target {
-        dir: parent,
-        filenames: vec![name],
-    }])
-    .ok()
-    .flatten()
+fn settings_targets(path: &Path) -> Vec<Target> {
+    let mut targets = Vec::new();
+    let mut file = path.to_path_buf();
+    for _ in 0..=40 {
+        let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else {
+            break;
+        };
+        let target = Target {
+            dir: dir.to_path_buf(),
+            filenames: vec![name.to_string_lossy().into_owned()],
+        };
+        if targets.contains(&target) {
+            break;
+        }
+        targets.push(target);
+        let Ok(link) = file.read_link() else {
+            break;
+        };
+        file = dir.join(link);
+    }
+    targets
 }
 
 #[cfg(test)]
@@ -1412,6 +1427,46 @@ mod tests {
         assert_eq!(mgr.on_watcher_readable(), ReloadOutcome::Updated);
         assert_eq!(mgr.settings().new_thread.mode.as_deref(), Some("full-access"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn watcher_follows_a_retargeted_settings_link_even_when_the_contents_match() {
+        use std::os::unix::fs::symlink;
+
+        let dir = temp_dir("linked");
+        let path = dir.join("lever.json");
+        let link = dir.join("active");
+        let first = dir.join("one/settings");
+        let second = dir.join("two/settings");
+        let mut settings = LeverSettings::default();
+        write_settings_file(&first, &settings).unwrap();
+        write_settings_file(&second, &settings).unwrap();
+        symlink("one/settings", &link).unwrap();
+        symlink("active", &path).unwrap();
+        let mut manager = SettingsManager::from_file(path);
+        symlink("two/settings", dir.join("next")).unwrap();
+        std::fs::rename(dir.join("next"), &link).unwrap();
+        assert_eq!(manager.on_watcher_readable(), ReloadOutcome::Unchanged);
+        settings.new_thread.mode = Some("full-access".into());
+        write_settings_file(&second, &settings).unwrap();
+        assert_eq!(manager.on_watcher_readable(), ReloadOutcome::Updated);
+        assert_eq!(manager.settings().new_thread.mode.as_deref(), Some("full-access"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_broken_settings_link_waits_for_its_destination_to_appear() {
+        let dir = temp_dir("missing-target");
+        let path = dir.join("lever.json");
+        let mut manager = SettingsManager::from_file(path.clone());
+        std::os::unix::fs::symlink("active/settings", &path).unwrap();
+        assert!(!manager.backing_file_unchanged());
+        assert!(matches!(manager.on_watcher_readable(), ReloadOutcome::Error(_)));
+        write_settings_file(&dir.join("active/settings"), &LeverSettings::default()).unwrap();
+        assert_eq!(manager.on_watcher_readable(), ReloadOutcome::Updated);
+        assert!(manager.error().is_none());
+        assert!(manager.backing_file_unchanged());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn a_provider(id: &str, name: &str) -> ProviderConfig {
