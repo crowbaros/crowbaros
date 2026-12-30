@@ -107,7 +107,6 @@ pub(super) fn show(thread: &str, status: &GoalStatus, queue: Option<&super::Proj
             }
             if let Some(state) = state
                 && !state.ended()
-                && !paired.independent()
             {
                 if paired.offer_group_stop(goal.revision) {
                     println!(
@@ -119,8 +118,13 @@ pub(super) fn show(thread: &str, status: &GoalStatus, queue: Option<&super::Proj
                         continue;
                     }
                 }
-                let operation = if !paired.start_blocked(goal.revision) && state == FleetTaskState::Question {
+                let operation = if !paired.independent()
+                    && !paired.start_blocked(goal.revision)
+                    && state == FleetTaskState::Question
+                {
                     "decide"
+                } else if paired.can_contact(goal.revision) && paired.check_only(goal.revision) {
+                    "receipt"
                 } else {
                     "sync"
                 };

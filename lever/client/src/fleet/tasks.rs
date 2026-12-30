@@ -4,7 +4,7 @@ use super::{Connection, Ended, answer, identity, io, machine_id, plain, request,
 use crowbar_protocol::lever::{
     DelegateAccess, DelegateCapacity, DelegateStatus, FleetAnswer, FleetAssignment, FleetDestination, FleetPair,
     FleetReply, FleetReport, FleetRequest, FleetTarget, FleetTaskReceipt, FleetTaskReport, FleetTaskState, FleetTicket,
-    FleetWork, MachineId,
+    FleetWork, LinkedGoalTask, MachineId,
 };
 use std::net::SocketAddr;
 
@@ -19,10 +19,16 @@ pub(crate) struct Member {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Command {
     Assign(String, u64, String, Vec<Member>),
-    Sync(String, String, SocketAddr),
-    Stop(String, String, SocketAddr),
+    Contact(Contact, String, String, SocketAddr),
     Close(String, String),
-    Decide(String, String, SocketAddr),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Contact {
+    Sync,
+    Receipt,
+    Stop,
+    Decide,
 }
 
 pub(super) fn parse(words: &[&str]) -> Result<Command, String> {
@@ -60,10 +66,22 @@ pub(super) fn parse(words: &[&str]) -> Result<Command, String> {
             }
             Ok(Command::Assign((*thread).into(), turn, (*key).into(), members))
         }
-        ["sync", thread, task, at] => Ok(Command::Sync((*thread).into(), (*task).into(), address(at)?)),
-        ["stop", thread, task, at] => Ok(Command::Stop((*thread).into(), (*task).into(), address(at)?)),
         ["close", thread, task] => Ok(Command::Close((*thread).into(), (*task).into())),
-        ["decide", thread, task, at] => Ok(Command::Decide((*thread).into(), (*task).into(), address(at)?)),
+        [action, thread, task, at] => {
+            let operation = match *action {
+                "sync" => Contact::Sync,
+                "receipt" => Contact::Receipt,
+                "stop" => Contact::Stop,
+                "decide" => Contact::Decide,
+                _ => return Err("Check the assignment arguments with crowbar-agent fleet --help.".into()),
+            };
+            Ok(Command::Contact(
+                operation,
+                (*thread).into(),
+                (*task).into(),
+                address(at)?,
+            ))
+        }
         _ => Err("Check the assignment arguments with crowbar-agent fleet --help.".into()),
     }
 }
@@ -207,16 +225,7 @@ pub(super) fn execute(lever: &mut Connection, command: &Command) -> io::Result<E
             }
             Ok(Ended::Refused)
         }
-        Command::Sync(thread, task, address)
-        | Command::Stop(thread, task, address)
-        | Command::Decide(thread, task, address) => sync(
-            lever,
-            thread,
-            task,
-            *address,
-            matches!(command, Command::Stop(..)),
-            matches!(command, Command::Decide(..)),
-        ),
+        Command::Contact(operation, thread, task, address) => contact(lever, thread, task, *address, *operation),
     }
 }
 
@@ -280,7 +289,7 @@ fn assign(lever: &mut Connection, thread: &str, turn: u64, key: &str, members: &
     }
     let mut result = Ended::Done;
     for (task, member) in tasks.iter().zip(members) {
-        let ended = sync(lever, thread, task, member.address, false, false)?;
+        let ended = contact(lever, thread, task, member.address, Contact::Sync)?;
         if ended != Ended::Done {
             result = ended;
         }
@@ -288,31 +297,43 @@ fn assign(lever: &mut Connection, thread: &str, turn: u64, key: &str, members: &
     Ok(result)
 }
 
-fn sync(
+fn contact(
     lever: &mut Connection,
     thread: &str,
     task: &str,
     address: SocketAddr,
-    stop: bool,
-    decide: bool,
+    operation: Contact,
 ) -> io::Result<Ended> {
-    let action = if decide {
-        FleetRequest::TaskQuestion {
-            thread: thread.into(),
-            task: task.into(),
-            address,
-        }
-    } else {
-        FleetRequest::SyncTask {
-            thread: thread.into(),
-            task: task.into(),
-            address,
-            stop,
-        }
+    let reply = match operation {
+        Contact::Receipt => goals::request(
+            lever,
+            LinkedGoalTask::Status {
+                thread: thread.into(),
+                task: task.into(),
+                address,
+            },
+        )?,
+        Contact::Decide => request(
+            lever,
+            FleetRequest::TaskQuestion {
+                thread: thread.into(),
+                task: task.into(),
+                address,
+            },
+        )?,
+        Contact::Stop | Contact::Sync => request(
+            lever,
+            FleetRequest::SyncTask {
+                thread: thread.into(),
+                task: task.into(),
+                address,
+                stop: operation == Contact::Stop,
+            },
+        )?,
     };
-    let reply = request(lever, action)?;
     if let Some(FleetReply::StoppedBeforeSending { pair, receipt }) = &reply {
-        if receipt.id.parent != thread
+        if operation == Contact::Receipt
+            || receipt.id.parent != thread
             || receipt.id.task != task
             || !receipt.matches(&receipt.id, pair)
             || receipt.state != FleetTaskState::Stopped
@@ -328,11 +349,19 @@ fn sync(
         response: FleetReport::Task(report),
     }) = reply
     else {
-        if decide {
+        if operation == Contact::Receipt {
+            eprintln!("Could not check the receipt. No assignment or Stop was sent.");
+            return Ok(Ended::Failed);
+        }
+        if operation == Contact::Decide {
             eprintln!("Could not check the question. No assignment or answer was sent.");
             return Ok(Ended::Failed);
         }
-        let action = if stop { "Stop" } else { "Assignment" };
+        let action = if operation == Contact::Stop {
+            "Stop"
+        } else {
+            "Assignment"
+        };
         eprintln!(
             "{action} unconfirmed. For an open assignment use fleet sync {} {} IP:PORT with the same machine.",
             thread.escape_debug(),
@@ -344,6 +373,7 @@ fn sync(
         return Ok(Ended::Failed);
     };
     if destination.address != address
+        || operation == Contact::Receipt && receipt.id.goal.is_none()
         || receipt.id.parent != thread
         || receipt.id.task != task
         || !receipt.matches(&receipt.id, &destination.pair)
@@ -390,7 +420,7 @@ fn sync(
     if let Some(text) = &receipt.result {
         println!("{}", plain(text));
     }
-    if decide {
+    if operation == Contact::Decide {
         let Some(question) = receipt.decision.as_deref() else {
             eprintln!("No ordinary question is available for this assignment.");
             return Ok(Ended::Refused);
@@ -401,7 +431,7 @@ fn sync(
         }
         return answer(lever, &destination, question.clone(), Some(&receipt));
     }
-    if stop && !receipt.state.ended() {
+    if operation == Contact::Stop && !receipt.state.ended() {
         if receipt.independent {
             return Ok(Ended::Refused);
         }

@@ -34,6 +34,7 @@ usage: crowbar-agent fleet list                         show this machine and it
        crowbar-agent fleet inspect ID IP:PORT
        crowbar-agent fleet link LOCAL ID IP:PORT PROJECT
        crowbar-agent fleet links [LOCAL]
+       crowbar-agent fleet receipt PARENT TASK IP:PORT  check a linked task without starting or stopping it
        crowbar-agent fleet goal-targets LOCAL ID IP:PORT
        crowbar-agent fleet assign-goal LOCAL ID IP:PORT TARGET GOAL REV KEY INSTANCE MODEL EFFORT ACCESS BRIEF
        crowbar-agent fleet unlink LOCAL ID
@@ -104,7 +105,9 @@ pub(crate) fn parse(args: &[String]) -> Result<Action, String> {
             peer(id, Operation::Accept((*thread).into(), address(bind)?))
         }
         ["targets", id, at] => peer(id, Operation::Targets(address(at)?)),
-        ["stop", _, _, _] | ["assign" | "sync" | "decide" | "close", ..] => tasks::parse(&words).map(Action::Task),
+        ["stop", _, _, _] | ["assign" | "sync" | "receipt" | "decide" | "close", ..] => {
+            tasks::parse(&words).map(Action::Task)
+        }
 
         ["list"] => Ok(Action::List),
         ["offer", name, bind] if !name.trim().is_empty() => Ok(Action::Offer((*name).into(), address(bind)?)),
@@ -151,7 +154,7 @@ pub(crate) fn execute(lever: &mut Connection, action: &Action) -> io::Result<End
     }
     if matches!(
         action,
-        Action::Task(tasks::Command::Decide(..))
+        Action::Task(tasks::Command::Contact(tasks::Contact::Decide, ..))
             | Action::Offer(..)
             | Action::Pair(..)
             | Action::Peer(_, Operation::Answer(_) | Operation::Remove)
@@ -667,7 +670,7 @@ mod tests {
             read(&["fleet", "stop", "local", &desk, "thread", "1"]),
             Ok(Command::Fleet(Action::Project(_)))
         ));
-        for action in ["sync", "stop", "decide"] {
+        for action in ["sync", "receipt", "stop", "decide"] {
             assert!(matches!(
                 read(&["fleet", action, "parent", "task", at]),
                 Ok(Command::Fleet(Action::Task(_)))

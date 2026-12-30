@@ -1,6 +1,6 @@
 use super::{
-    Connection, DelegateAccess, Ended, FleetAssignment, FleetReply, FleetReport, FleetTaskReport, FleetWork,
-    SocketAddr, identity, io, limits, options, plain, show, sync,
+    Connection, Contact, DelegateAccess, Ended, FleetAssignment, FleetReply, FleetReport, FleetTaskReport, FleetWork,
+    SocketAddr, contact, identity, io, limits, options, plain, show,
 };
 use crate::render::refused;
 use crowbar_protocol::lever::{
@@ -67,7 +67,7 @@ pub(in crate::fleet) fn parse(action: &str, args: &[&str]) -> Result<Choice, Str
     Ok(Choice { address, send })
 }
 
-fn request(lever: &mut Connection, operation: LinkedGoalTask) -> io::Result<Option<FleetReply>> {
+pub(super) fn request(lever: &mut Connection, operation: LinkedGoalTask) -> io::Result<Option<FleetReply>> {
     let action = LinkedProjectRequest::GoalTask {
         operation: Box::new(operation),
     };
@@ -189,5 +189,5 @@ pub(in crate::fleet) fn execute(lever: &mut Connection, link: &LinkedProject, ch
     }
     println!("Group {} in {} turn {turn}", plain(&group), plain(&thread));
     println!("Task {} on {}", plain(&tasks[0]), plain(&link.place.owner.0));
-    sync(lever, &parent, &tasks[0], address, false, false)
+    contact(lever, &parent, &tasks[0], address, Contact::Sync)
 }

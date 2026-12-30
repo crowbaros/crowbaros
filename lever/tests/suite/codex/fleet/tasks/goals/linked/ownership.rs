@@ -4,6 +4,14 @@ use super::*;
 fn checking_an_uncertain_assignment_cannot_start_it_when_another_client_restores_the_link() {
     let mut work = Linked::new();
     let task = work.assign("check", "wait");
+    let mut drawer = handshake(&work.origin.lever.surface);
+    let (_route, address) = work.owner.route(&work.pair);
+    let check = json!({"op":"linked-project","action":"goal-task","operation":{
+        "kind":"status","thread":work.origin.thread,"task":task,"address":address
+    }});
+    assert_eq!(call(&mut drawer, check.clone())["reply"], "error");
+    assert_eq!(work.paired(&task)["view"]["unconfirmed"], false);
+    assert!(work.owner.tasks().is_empty());
     lifecycle::miss_contact(&mut work.origin, &task);
     let unlinked = call(
         &mut work.origin.person,
@@ -18,11 +26,6 @@ fn checking_an_uncertain_assignment_cannot_start_it_when_another_client_restores
         ok && status.contains("fleet receipt") && !status.contains("fleet sync"),
         "{status}"
     );
-    let mut drawer = handshake(&work.origin.lever.surface);
-    let (_route, address) = work.owner.route(&work.pair);
-    let check = json!({"op":"linked-project","action":"goal-task","operation":{
-        "kind":"status","thread":work.origin.thread,"task":task,"address":address
-    }});
     let (_share, destination) = projects::share(
         &work.owner.lever,
         &work.pair.reversed(),
