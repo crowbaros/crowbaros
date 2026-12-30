@@ -1347,3 +1347,24 @@ fn paired_privacy_withholds_a_model_rewrite_of_an_idle_external_title() {
     second_turn(&rig, thread, "Draft window", true);
     check_paired_title(rig, thread, "");
 }
+
+#[test]
+fn paired_privacy_keeps_an_ordinary_harness_title_when_the_model_repeats_it_after_private_work() {
+    let mut rig = rig(HarnessKind::OpenCode);
+    let thread = rig.thread("Choose a heading", "s-1");
+    let original = "Review the heading";
+    harness_title(&mut rig, &thread, original);
+    second_turn(&rig, &thread, "Draft window", true);
+    rig.regenerate(&thread);
+    let (run, prompt) = rig.open_title_run("s-title");
+    assert!(prompt.contains("Draft window"));
+    let said = rig.answer_title(&run, "Title: “Review the heading.”");
+    assert!(updates_of(&said, &thread).iter().any(|m| m["titling"] == false));
+    rig.harness.push_event(HarnessEvent::TitleUpdated {
+        thread_id: thread.clone(),
+        title: "Later harness title".into(),
+    });
+    rig.read();
+    assert_eq!(rig.listed(&thread)["title"], original);
+    check_paired_title(rig, &thread, original);
+}
