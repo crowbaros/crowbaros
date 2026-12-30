@@ -209,6 +209,9 @@ pub(crate) fn valid_id(value: &str) -> bool {
 }
 
 pub(crate) fn launch_start(options: &LaunchCopy) -> Result<CopyStart> {
+    if let Some(CopyStart::RecoveryPoint(point)) = &options.start {
+        check_point(point, options.compare_with.is_some())?;
+    }
     match (&options.start, options.base_ref.as_deref(), options.start_from_origin) {
         (start, None, false) => Ok(start.clone().unwrap_or_default()),
         (None, None, true) => Ok(CopyStart::RemoteDefault),
@@ -227,6 +230,18 @@ pub(crate) fn launch_start(options: &LaunchCopy) -> Result<CopyStart> {
     }
 }
 
+fn check_point(point: &crowbar_protocol::lever::RecoveryStart, comparing: bool) -> Result<()> {
+    if !point.valid() {
+        return Err(invalid(
+            "Choose a thread and a positive turn number for the recovery point.",
+        ));
+    }
+    if comparing {
+        return Err(invalid("Choose a recovery point without a comparison commit."));
+    }
+    Ok(())
+}
+
 pub(crate) fn validate(request: &CreateProjectCopy) -> Result<()> {
     if !valid_id(&request.project)
         || !valid_id(&request.key)
@@ -240,14 +255,7 @@ pub(crate) fn validate(request: &CreateProjectCopy) -> Result<()> {
         ));
     }
     if let CopyStart::RecoveryPoint(point) = &request.start {
-        if !point.valid() {
-            return Err(invalid(
-                "Choose a thread and a positive turn number for the recovery point.",
-            ));
-        }
-        if request.compare_with.is_some() {
-            return Err(invalid("Choose a recovery point without a comparison commit."));
-        }
+        check_point(point, request.compare_with.is_some())?;
     }
     if request.branch.as_deref().is_some_and(|b| !text(b, 200))
         || matches!(&request.start, CopyStart::Branch(b) | CopyStart::Revision(b) if !text(b,200))

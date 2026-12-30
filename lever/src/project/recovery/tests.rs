@@ -1,3 +1,4 @@
+mod copy_starts;
 pub(super) mod staging;
 
 use super::keep::{Book, Change, insert_file, keep};

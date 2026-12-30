@@ -413,12 +413,9 @@ pub(super) fn confirm(
         return Err(changed());
     }
     if matches!(progress.request.start, CopyStart::RecoveryPoint(_)) {
-        let mut paths: BTreeSet<_> = settings.kept().cloned().collect();
-        for name in task
-            .settings
-            .limiting()
-            .chain(task.settings.loads.iter().map(Path::new))
-        {
+        let copied = found(dest, source, copies, progress)?;
+        let mut paths: BTreeSet<_> = settings.kept().chain(copied.kept()).cloned().collect();
+        for name in task.settings.loads.iter().map(Path::new) {
             let mut files = Vec::new();
             collect(root, name, task, progress, &mut files)?;
             collect(dest, name, task, progress, &mut files)?;

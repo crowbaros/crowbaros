@@ -343,6 +343,54 @@ fn at(copy: &ProjectCopy) -> &Path {
 }
 
 #[test]
+fn a_recovery_point_must_still_belong_to_the_same_readable_turn_at_publication() {
+    use crate::project::{history, recovery::Start};
+    use crowbar_protocol::lever::RecoveryStart;
+
+    for change in [
+        "UPDATE threads SET archived=1",
+        "UPDATE recovery_points SET point='another'",
+        "UPDATE threads SET project_id=NULL",
+    ] {
+        let mut desk = Desk::new();
+        desk.sql(&format!(
+            "UPDATE threads SET project_id='{}',project_state='chosen',cwd='{}' WHERE id='{PARENT}';
+             INSERT INTO turns(thread_id,turn_number,message,state,created_at) VALUES ('{PARENT}',1,'Read','done',1)",
+            desk.project,
+            desk.source.display(),
+        ));
+        let keeper = desk.service.recovery_keeper().unwrap();
+        let target = desk.service.recorded().change_target(PARENT, 1).unwrap().unwrap();
+        let point = desk.service.record().begin_recovery_point(&target).unwrap();
+        let mut snapshot = history::capture(&target.scope, &[], history::TimeLimits::new(LIMIT, LIMIT));
+        assert!(keeper.save_start(Start {
+            point,
+            project: target.project,
+            at: 1,
+            scope: target.scope,
+            large: snapshot.take_large(),
+            snapshot: Arc::new(snapshot),
+        }));
+        fs::write(desk.source.join("text"), "later").unwrap();
+        let mut request = desk.request("earlier");
+        request.start = CopyStart::RecoveryPoint(RecoveryStart {
+            thread: PARENT.into(),
+            turn: 1,
+        });
+        assert_eq!(desk.order(1, request, true, None), None);
+        assert_eq!(desk.order(2, desk.request("control"), false, None), None);
+        desk.sql(change);
+        let mut ended = Ended::new();
+        desk.settle(&mut ended);
+        assert!(said(&ended["earlier"]).contains("recovery point"), "{change}");
+        let control = ended["peer 2"].as_ref().unwrap();
+        desk.holds_only(&[control]);
+        assert_eq!(fs::read(at(control).join("text")).unwrap(), b"later");
+        assert_eq!(fs::read(desk.source.join("text")).unwrap(), b"later");
+    }
+}
+
+#[test]
 fn three_copies_for_one_request_and_one_of_the_persons_are_made_at_once_and_each_is_whole() {
     let mut desk = Desk::new();
     let source = desk.source.clone();

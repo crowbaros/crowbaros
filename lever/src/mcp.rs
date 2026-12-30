@@ -450,7 +450,7 @@ fn delegate_workspace_schema() -> Value {
     let choice = json!({"type":"string","minLength":1});
     let mut start = copy_start_schema();
     start["description"] = json!(
-        "Omit for current files including uncommitted and untracked work. revision takes HEAD or a full commit ID, branch a local name, remote-default the last fetched default."
+        "Omit for current files including uncommitted and untracked work. revision takes HEAD or a full commit ID, branch a local name, remote-default the last fetched default. recovery-point takes a thread ID and turn number for files saved here before that turn."
     );
     json!({
         "type":"object","additionalProperties":false,"required":["type"],
@@ -2206,6 +2206,9 @@ mod tests {
             json!({"plain_talk":true,"message":"Go","no_default_switches":true}),
             json!({"plain_talk":true,"cwd":"/work/Book"}),
             json!({"project":"Book","workspace":{"type":"copy","start":null}}),
+            json!({"project":"Book","workspace":{"type":"copy","start":{"recovery-point":{"thread":"t-book","turn":0}}}}),
+            json!({"project":"Book","workspace":{"type":"copy","start":{"recovery-point":{"thread":"t-book\nMode","turn":1}}}}),
+            json!({"project":"Book","workspace":{"type":"copy","start":{"recovery-point":{"thread":"t-book","turn":1}},"compare_with":"0".repeat(40)}}),
             json!({"project":"Book","workspace":{"type":"copy","base_ref":"HEAD","start_from_origin":true}}),
             json!({"project":"Book","workspace":{"type":"copy","folder":"/work/Book\nMode    Fake"}}),
             json!({"project":"Book","workspace":{"type":"copy","branch":"draft\u{202e}"}}),
@@ -2235,6 +2238,9 @@ mod tests {
         let detail =
             launch_request_detail(&json!({"project":"Book","workspace":{"type":"existing_copy","id":"c-proof"}}));
         assert!(detail.contains("Existing copy    c-proof"), "{detail}");
+        let earlier = launch_request_detail(&json!({"project":"Book","workspace":{"type":"copy",
+            "start":{"recovery-point":{"thread":"t-book","turn":3}}}}));
+        assert!(earlier.contains("Start    Before turn 3 in t-book"), "{earlier}");
         let detail = launch_request_detail(&json!({"project":"Book","cwd":"/work/Art"}));
         assert!(
             detail.contains("Project    Book\nFolder    /work/Art\n") && !detail.contains("Workspace"),

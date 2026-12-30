@@ -104,6 +104,104 @@ fn recovery_point_launch_uses_only_the_saved_root_and_keeps_later_work_after_res
 }
 
 #[test]
+fn a_recovery_point_is_unavailable_to_another_project_with_the_same_folder_or_after_archiving() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    let other = dir.0.join("Other");
+    fs::create_dir(&book).unwrap();
+    fs::create_dir(&other).unwrap();
+    fs::write(book.join("draft"), "saved").unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    let point = record(&mut peer, &project, &book);
+    fs::write(book.join("draft"), "later").unwrap();
+    let second = open(&mut peer, &other);
+    let added = call(
+        &mut peer,
+        json!({"op":"add-project-folder","project":second,"path":book}),
+    );
+    assert_eq!(added["reply"], "project-saved", "{added}");
+    assert!(choices(&mut peer, &second, &book).is_empty());
+    let launch = |owner: &str, start: &Value| {
+        request(json!({
+            "project":owner,"instance":"fixture","message":"Do not send",
+            "workspace":{"type":"copy","folder":book,"start":{"recovery-point":start}}
+        }))
+    };
+    for rejected in [
+        launch(&second, &point),
+        launch(&project, &json!({"thread":point["thread"],"turn":2})),
+    ] {
+        let refused = call(&mut peer, rejected);
+        assert_eq!(refused["reply"], "error", "{refused}");
+        assert!(refused.to_string().contains("recovery point"), "{refused}");
+    }
+    assert_eq!(
+        call(
+            &mut peer,
+            json!({"op":"archive","thread":point["thread"],"archived":true})
+        )["reply"],
+        "archived"
+    );
+    assert!(choices(&mut peer, &project, &book).is_empty());
+    let refused = call(&mut peer, launch(&project, &point));
+    assert_eq!(refused["reply"], "error", "{refused}");
+    assert!(refused.to_string().contains("recovery point"), "{refused}");
+    assert!(copies(&mut peer, &project).is_empty());
+    assert!(copies(&mut peer, &second).is_empty());
+    assert_eq!(fs::read(book.join("draft")).unwrap(), b"later");
+    assert_eq!(
+        call(
+            &mut peer,
+            json!({"op":"archive","thread":point["thread"],"archived":false})
+        )["reply"],
+        "archived"
+    );
+    assert_eq!(list(&mut peer).len(), 1);
+}
+
+#[test]
+fn recovery_point_launch_keeps_the_original_folders_current_harness_limits() {
+    let dir = TempDir::new();
+    let shelf = dir.0.join("Shelf");
+    let root = shelf.join("Book");
+    let desk = dir.0.join("desk");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir(&desk).unwrap();
+    fs::write(root.join("text"), "saved").unwrap();
+    let lever = start_with_instances(&dir.0, vec![codex_instance("desk", "Desk", &desk)]);
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &root);
+    let point = record(&mut peer, &project, &root);
+    fs::write(root.join("text"), "later").unwrap();
+    let limit = call(
+        &mut peer,
+        json!({"op":"set-project-delegation","expected":[],
+        "projects":[{"folder":shelf,"allowed":["fixture"]}]}),
+    );
+    assert_eq!(limit["reply"], "ok", "{limit}");
+    let workspace = json!({"type":"copy","start":{"recovery-point":point}});
+    let denied = call(
+        &mut peer,
+        request(json!({"project":project,"workspace":workspace,"instance":"desk","message":"Do not send"})),
+    );
+    assert_eq!(denied["reply"], "error", "{denied}");
+    assert!(copies(&mut peer, &project).is_empty());
+    let allowed = call(
+        &mut peer,
+        request(json!({"project":project,"workspace":workspace,"instance":"fixture","message":"Review"})),
+    );
+    assert_eq!(allowed["reply"], "thread-launched", "{allowed}");
+    finished(&mut peer, allowed["thread_id"].as_str().unwrap());
+    assert_eq!(
+        fs::read(Path::new(allowed["cwd"].as_str().unwrap()).join("text")).unwrap(),
+        b"saved"
+    );
+    assert_eq!(fs::read(root.join("text")).unwrap(), b"later");
+}
+
+#[test]
 fn recovery_point_git_copy_has_one_clean_commit_with_saved_uncommitted_bytes_and_no_other_objects() {
     let dir = TempDir::new();
     let root = dir.0.join("Book");
