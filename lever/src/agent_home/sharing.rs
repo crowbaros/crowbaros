@@ -7,10 +7,6 @@ pub(crate) type SharedFiles = BTreeMap<DefinitionPath, Option<String>>;
 
 pub(crate) fn checked_text(path: &DefinitionPath, text: &str) -> Result<()> {
     validate(path, text)?;
-    public_text(text)
-}
-
-fn public_text(text: &str) -> Result<()> {
     if text
         .chars()
         .any(|c| UpdateProject::unsafe_character(c) && !matches!(c, '\n' | '\r' | '\t'))
@@ -35,11 +31,7 @@ pub(crate) fn selected(home: &Path, selection: &HomeSelection) -> Result<SharedF
     for entry in &selection.definitions {
         let path = &entry.path;
         let text = match (&entry.removed_at, catalog.get(path)) {
-            (None, Some(id)) => {
-                let text = history::read_blob(&repo, path, *id)?;
-                public_text(&text)?;
-                Some(text)
-            }
+            (None, Some(id)) => Some(history::read_blob(&repo, path, *id)?),
             (Some(at), None) => {
                 let removal = history::revision(&repo, Some(&head), Some(at))?;
                 if history::entry(&removal, path)?.is_some()

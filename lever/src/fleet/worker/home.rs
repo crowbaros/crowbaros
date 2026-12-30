@@ -23,8 +23,8 @@ pub(super) fn serve(
         route: encode(&*transport::random()?),
         selection,
     };
-    for text in files.values() {
-        worker.check_definition(&offer, text.as_deref())?;
+    for (path, text) in &files {
+        worker.check_definition(&offer, text.as_deref().map(|text| (path, text)))?;
     }
     let listener = listen(address)?;
     let ready = FleetReply::SharingHome {
@@ -74,7 +74,7 @@ fn respond(worker: &Worker, offer: &HomeOffer, files: &SharedFiles, call: FleetH
             let Some(text) = files.get(&file.path).filter(|_| file.offer == *offer) else {
                 return Ok(FleetReport::Stale {});
             };
-            worker.check_definition(offer, text.as_deref())?;
+            worker.check_definition(offer, text.as_deref().map(|text| (&file.path, text)))?;
             match text {
                 Some(text) => {
                     let Some(rest) = text.get(offset..).filter(|rest| !rest.is_empty()) else {
@@ -116,7 +116,7 @@ fn fetch(worker: &Worker, request: &ReviewHome) -> Result<Option<String>> {
             FleetHomeReport::Text { text, more, .. } => {
                 contents.push_str(&text);
                 if !more {
-                    sharing::checked_text(&request.file.path, &contents).map_err(|_| Failure::HomeSelection)?;
+                    worker.check_definition(&request.file.offer, Some((&request.file.path, &contents)))?;
                     return Ok(Some(contents));
                 }
             }
@@ -128,7 +128,6 @@ fn fetch(worker: &Worker, request: &ReviewHome) -> Result<Option<String>> {
 pub(super) fn review(worker: &Worker, home: &Path, request: ReviewHome) -> Result<News> {
     let path = request.target().ok_or(Failure::HomeRoute)?;
     let incoming = fetch(worker, &request)?;
-    worker.check_definition(&request.file.offer, incoming.as_deref())?;
     let (local_revision, local_text) = sharing::local(home, &path).map_err(|_| Failure::HomeLocal)?;
     let review = HomeReview {
         request,

@@ -451,7 +451,7 @@ impl Service {
                         Err(_) => (),
                     }
                 } else if let (Some(offer), Err(reason)) = (offer, response) {
-                    self.failed_handoff_contact(&offer, &task, contact, *reason, effects);
+                    self.failed_handoff_contact(&offer, &task, contact, reason.clone(), effects);
                 }
                 if let Some(saved) = agent {
                     effects.push_outcome(Some(peer), self.handoff_receipt(peer, saved));

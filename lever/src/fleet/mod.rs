@@ -6,7 +6,8 @@ mod worker;
 pub(crate) use hub::{Fleet, MAX_CONNECTIONS, Update};
 pub(crate) use worker::{ProjectContact, ProjectJob, Route, Transfer};
 
-use crowbar_protocol::lever::{ErrorCode, FleetCopy, FleetMachine, FleetPair, FleetReply, ProjectPlace};
+use crowbar_protocol::lever::{DefinitionPath, ErrorCode, FleetCopy, FleetMachine, FleetPair, FleetReply, ProjectPlace};
+use std::borrow::Cow;
 
 pub(crate) fn saved_pairs(state: &std::path::Path) -> Option<(FleetMachine, Vec<FleetPair>)> {
     let trust = trust::Trust::new(state.to_owned());
@@ -30,7 +31,7 @@ pub(crate) fn linked_target_id(
     crate::store::fleet_digest(&(owner, thread, place, copy)).map_err(|_| Failure::Verification)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Failure {
     Storage,
     Identity,
@@ -45,6 +46,7 @@ pub(crate) enum Failure {
     HomeLocal,
     HomeConflict,
     HomePrivate,
+    HomeFile(Box<DefinitionPath>),
     HomeRoute,
     ProjectFolder,
     AssignmentRoute,
@@ -58,9 +60,9 @@ pub(crate) enum Failure {
 }
 
 impl Failure {
-    pub(crate) fn explanation(self) -> (ErrorCode, &'static str) {
+    pub(crate) fn explanation(&self) -> (ErrorCode, Cow<'static, str>) {
         use ErrorCode::{InvalidRequest, Refused, StorageError, Working};
-        match self {
+        let (code, message) = match self {
             Self::Storage => (
                 StorageError,
                 "Lever could not read or save the private fleet record. Check the state folder and its permissions.",
@@ -113,6 +115,12 @@ impl Failure {
                 Refused,
                 "Keep private values, files and Shares out of shared definitions.",
             ),
+            Self::HomeFile(path) => {
+                return (
+                    Refused,
+                    format!("Check {path} for private values, hidden characters or invalid text. Leave it out to share the other files.").into(),
+                );
+            }
             Self::HomeRoute => (
                 Refused,
                 "These definitions are no longer available. Check the pairing and start a fresh review.",
@@ -147,7 +155,8 @@ impl Failure {
                 InvalidRequest,
                 "This request is too large. Answer it on the machine that asked.",
             ),
-        }
+        };
+        (code, message.into())
     }
 }
 

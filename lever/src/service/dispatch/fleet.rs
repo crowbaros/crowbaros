@@ -24,7 +24,7 @@ fn reply(peer_id: u64, result: Result<FleetReply, Failure>) -> wire::PeerReply {
         Ok(answer) => Reply::Fleet(Box::new(answer)).into(),
         Err(reason) => {
             let (code, text) = reason.explanation();
-            wire::error_reply(code, text)
+            wire::error_reply(code, &text)
         }
     };
     wire::PeerReply {
@@ -229,7 +229,7 @@ impl Service {
             }
             Err(reason) => {
                 let (code, text) = reason.explanation();
-                wire::error_outcome(code, text)
+                wire::error_outcome(code, &text)
             }
         }
     }
@@ -260,7 +260,12 @@ impl Service {
                 }
                 Update::Transfer { peer, transfer } => self.transfer_thread(peer, *transfer, log, &mut effects),
                 Update::CheckHome { offer, text, reply } => {
-                    let _ = reply.send(self.can_send_to_peer(&offer) && self.public_definition(text.as_deref()));
+                    let result = if self.can_send_to_peer(&offer) {
+                        Ok(self.public_definition(text.as_deref()))
+                    } else {
+                        Err(Failure::HomePrivate)
+                    };
+                    let _ = reply.send(result);
                 }
                 Update::ApplyHome { peer, review } => {
                     effects.push_outcome(Some(peer), self.apply_home(peer, *review));

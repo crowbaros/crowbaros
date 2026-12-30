@@ -7,8 +7,8 @@ use super::transport::{self, Channel, Key, Role, accept, connect, decode, encode
 use super::trust::{Trust, valid_name};
 use super::{Failure, Result};
 use crowbar_protocol::lever::{
-    FleetCall, FleetDestination, FleetHomeReport, FleetMachine, FleetPair, FleetReply, FleetReport, FleetRequest,
-    FleetTaskReport, HomeOffer, SecretValue,
+    DefinitionPath, FleetCall, FleetDestination, FleetHomeReport, FleetMachine, FleetPair, FleetReply, FleetReport,
+    FleetRequest, FleetTaskReport, HomeOffer, SecretValue,
 };
 pub(crate) use projects::{ProjectContact, ProjectJob};
 use serde::{Deserialize, Serialize};
@@ -34,7 +34,7 @@ pub(super) enum News {
     CheckHome {
         offer: Box<HomeOffer>,
         text: Option<String>,
-        reply: mpsc::Sender<bool>,
+        reply: mpsc::Sender<Result<bool>>,
     },
     ApplyHome(Box<crowbar_protocol::lever::HomeReview>),
     Incoming {
@@ -257,7 +257,7 @@ impl Worker {
         Ok(FleetReply::Paired { pair })
     }
 
-    fn check_definition(&self, offer: &HomeOffer, text: Option<&str>) -> Result<()> {
+    fn check_definition(&self, offer: &HomeOffer, file: Option<(&DefinitionPath, &str)>) -> Result<()> {
         if offer
             .selection
             .definitions
@@ -269,14 +269,16 @@ impl Worker {
         let (reply, result) = mpsc::channel();
         self.notify(News::CheckHome {
             offer: Box::new(offer.clone()),
-            text: text.map(str::to_owned),
+            text: file.map(|(_, text)| text.to_owned()),
             reply,
         })?;
-        if result.recv().map_err(|_| Failure::Cancelled)? {
-            Ok(())
-        } else {
-            Err(Failure::HomePrivate)
+        let public = result.recv().map_err(|_| Failure::Cancelled)??;
+        if let Some((path, text)) = file
+            && (!public || crate::agent_home::sharing::checked_text(path, text).is_err())
+        {
+            return Err(Failure::HomeFile(Box::new(path.clone())));
         }
+        Ok(())
     }
 
     fn contact(&self, destination: FleetDestination, operation: FleetCall) -> Result<FleetReply> {

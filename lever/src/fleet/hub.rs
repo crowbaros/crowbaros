@@ -35,7 +35,7 @@ pub(crate) enum Update {
     CheckHome {
         offer: Box<crowbar_protocol::lever::HomeOffer>,
         text: Option<String>,
-        reply: mpsc::Sender<bool>,
+        reply: mpsc::Sender<Result<bool>>,
     },
     ApplyHome {
         peer: u64,
