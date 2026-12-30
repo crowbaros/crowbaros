@@ -226,9 +226,12 @@ impl GoalsPanel {
         effects: &mut Vec<AgentEffect>,
     ) -> bool {
         use PairedAction::*;
-        let Some(form) = self.paired.as_mut().filter(|f| self.ready && f.pending.is_none()) else {
+        let Some(form) = self.paired.as_mut().filter(|_| self.ready) else {
             return false;
         };
+        if form.pending.is_some() && !matches!(pick, Address(_)) {
+            return false;
+        }
         self.error = None;
         match pick {
             Machine(id) => {
@@ -241,7 +244,12 @@ impl GoalsPanel {
                 form.step = PairedStep::Address(Box::new(link.clone()));
                 show(effects);
             }
-            Address(input) if form.addressing() => form.address = input,
+            Address(input) if form.addressing() => {
+                if input != form.address && matches!(form.step, PairedStep::Address(_)) {
+                    form.pending = None;
+                }
+                form.address = input;
+            }
             Check if form.addressing() => {
                 let Ok(address) = form.address.trim().parse::<SocketAddr>() else {
                     self.error =

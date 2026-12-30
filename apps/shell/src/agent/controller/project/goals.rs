@@ -287,7 +287,11 @@ impl GoalsPanel {
 
     pub(super) fn disconnect(&mut self, effects: &mut Vec<AgentEffect>) {
         if let Some(form) = &mut self.paired {
-            form.pending = None;
+            if matches!(form.step, PairedStep::Machines(_)) {
+                self.paired = None;
+            } else {
+                form.pending = None;
+            }
         }
         self.clear_rows(effects);
         self.retry = self.pending.is_some();
