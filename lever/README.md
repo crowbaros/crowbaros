@@ -4555,9 +4555,10 @@ The drawer can read a task’s parent without leaving the child. On the
 surface socket, send `{"op":"task-parent","thread":"t-abcdef012345"}`
 with the **child** thread ID. Lever looks up the recorded assignment. The
 `task-parent` reply names that child in `thread` and gives the parent's
-latest page in `parent`, with the same fields as `resumed`. The connection
-receives subsequent events for the parent as well. This read starts no
-harness and marks neither thread seen.
+latest page in `parent`, with the same fields as `resumed`. If the child’s
+latest assignment predates that page, `earlier_tasks` includes its whole
+group, even after delivery. The connection receives subsequent events for
+the parent as well. This read starts no harness and marks neither thread seen.
 
 If the child has no available parent, either thread is archived, or the
 record cannot be read, the reply omits `parent`. A reply for a child the

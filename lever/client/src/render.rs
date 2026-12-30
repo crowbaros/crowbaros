@@ -103,7 +103,7 @@ impl Answer {
     /// Only where the two are one terminal does that line land in the
     /// answer's open line. Down a pipe or into a file nothing is put in the
     /// middle of the answer.
-    fn make_way(&mut self) -> Result<()> {
+    pub(crate) fn make_way(&mut self) -> Result<()> {
         if self.out.is_terminal() && stderr().is_terminal() {
             self.end_line()?;
             self.way_made = true;
@@ -177,7 +177,28 @@ pub(crate) fn task_origin(parent: &TaskParent) -> String {
     )
 }
 
-fn continues_assignment(previous: &TaskSummary, next: &TaskSummary) -> bool {
+fn assignment_link(parent: &str, task: &TaskSummary) -> TaskParent {
+    TaskParent {
+        thread: parent.to_owned(),
+        task: task.id.clone(),
+        group: task.group.clone(),
+        turn: task.turn,
+        access: task.access,
+        mode: task.mode.clone(),
+        independent: task.independent,
+        fleet: task.fleet.clone(),
+        activity: None,
+    }
+}
+
+pub(crate) fn assignment_origin(parent: &TaskParent, task: Option<&TaskSummary>) -> String {
+    match task {
+        Some(row) if row.id != parent.task => task_origin(&assignment_link(&parent.thread, row)),
+        _ => task_origin(parent),
+    }
+}
+
+pub(crate) fn continues_assignment(previous: &TaskSummary, next: &TaskSummary) -> bool {
     !previous.independent
         && next.id != previous.id
         && previous
@@ -405,10 +426,16 @@ pub(crate) fn discussion_lines<'a>(
     lines
 }
 
+struct WatchedTask {
+    parent: String,
+    row: TaskSummary,
+    archived: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct ThreadActivity {
     pub(crate) observed_mode: Option<(String, String)>,
-    assignment: Option<(String, Box<TaskSummary>)>,
+    assignment: Option<Box<WatchedTask>>,
     tasks: HashMap<String, TaskSummary>,
     /// Titles, by Lever ID.
     pub(crate) titles: HashMap<String, String>,
@@ -460,24 +487,54 @@ impl ThreadActivity {
     }
 
     pub(crate) fn follow_assignment(&mut self, parent: &TaskParent, task: Option<TaskSummary>) {
-        eprintln!("[task] {}", task_origin(parent));
+        eprintln!("[task] {}", assignment_origin(parent, task.as_ref()));
         if let Some(task) = &task {
             show_overlaps(&task.overlaps);
         }
-        self.assignment = task.map(|row| (parent.thread.clone(), Box::new(row)));
+        self.assignment = task.map(|row| {
+            Box::new(WatchedTask {
+                parent: parent.thread.clone(),
+                row,
+                archived: false,
+            })
+        });
+    }
+
+    pub(crate) fn follows_assignment(&self) -> bool {
+        self.assignment.is_some()
+    }
+
+    pub(crate) fn restored_assignment(&self, event: &Event) -> Option<(&str, TaskParent)> {
+        let Event::Archived {
+            thread,
+            archived: false,
+        } = event
+        else {
+            return None;
+        };
+        let watch = self
+            .assignment
+            .as_ref()
+            .filter(|watch| watch.archived && watch.parent == *thread)?;
+        Some((&watch.row.child.as_ref()?.thread, assignment_link(thread, &watch.row)))
     }
 
     pub(crate) fn parent_event(&mut self, answer: &mut Answer, event: &Event) -> Result<()> {
-        let Some((parent, previous)) = &mut self.assignment else {
+        let Some(watch) = &mut self.assignment else {
             return Ok(());
         };
+        let previous = &mut watch.row;
         let next = match event {
             Event::Task { thread, task }
-                if thread == parent && (task.supersedes(previous) || continues_assignment(previous, task)) =>
+                if thread == &watch.parent
+                    && !watch.archived
+                    && (task.supersedes(previous) || continues_assignment(previous, task)) =>
             {
                 task.child.as_ref().map(|_| task)
             }
-            Event::Deleted { thread, .. } | Event::Archived { thread, archived: true } if thread == parent => None,
+            Event::Deleted { thread, .. } | Event::Archived { thread, archived: true } if thread == &watch.parent => {
+                None
+            }
             _ => return Ok(()),
         };
         let overlaps = next.map_or(&[][..], |task| task.overlaps.as_slice());
@@ -492,6 +549,9 @@ impl ThreadActivity {
         }
         if let Some(next) = next {
             previous.clone_from(next);
+        } else if matches!(event, Event::Archived { .. }) {
+            watch.archived = true;
+            previous.overlaps.clear();
         } else {
             self.assignment = None;
         }

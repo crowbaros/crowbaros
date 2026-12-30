@@ -9,8 +9,8 @@ use crate::connection::{Connection, Happening, Typing, plain};
 use crate::ended::Ended;
 use crate::places::Folders;
 use crate::render::{
-    OWN_COPY, access_name, copy_lines, discussion_lines, mode_name, refusal_message, refused, switched_on, task_line,
-    task_line_in, task_origin, writes_in_a_shared_folder,
+    OWN_COPY, access_name, assignment_origin, continues_assignment, copy_lines, discussion_lines, mode_name,
+    refusal_message, refused, switched_on, task_line, task_line_in, task_origin, writes_in_a_shared_folder,
 };
 use crowbar_protocol::lever::{
     Assignment, BranchCapacity, CancelCapabilityRequest, CapabilityAvailability, CapabilityBackend,
@@ -1006,6 +1006,13 @@ fn task_page(lever: &mut Connection, thread: &str, before: Option<u64>) -> Resul
     Ok(Some(page))
 }
 
+pub(crate) fn task_parent(lever: &mut Connection, child: &str) -> Result<Option<TaskParent>> {
+    Ok(match read_tasks(lever, child, None, false)? {
+        Reply::Tasks(page) => page.parent,
+        _ => None,
+    })
+}
+
 pub(crate) fn parent_task(
     lever: &mut Connection,
     child: &str,
@@ -1016,6 +1023,7 @@ pub(crate) fn parent_task(
         return Ok(None);
     }
     let mut before = None;
+    let mut latest = None;
     loop {
         let reply = read_tasks(lever, &parent.thread, before, watch && before.is_none())?;
         let Reply::Tasks(page) = reply else {
@@ -1030,13 +1038,19 @@ pub(crate) fn parent_task(
             }
             return Ok(None);
         };
-        if let Some(task) = page.tasks.into_iter().find(|row| {
-            row.turn == parent.turn
-                && row.group == parent.group
-                && row.id == parent.task
-                && row.child.as_ref().is_some_and(|link| link.thread == child)
-        }) {
-            return Ok(Some(task));
+        for task in page
+            .tasks
+            .into_iter()
+            .filter(|row| row.child.as_ref().is_some_and(|link| link.thread == child))
+        {
+            if task.turn == parent.turn && task.group == parent.group && task.id == parent.task {
+                return Ok(Some(
+                    latest
+                        .filter(|next| !parent.independent && continues_assignment(&task, next))
+                        .unwrap_or(task),
+                ));
+            }
+            latest.get_or_insert(task);
         }
         let Some(cursor) = page.before else {
             return Ok(None);
@@ -1127,8 +1141,9 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
         };
         if before.is_none() {
             if let Some(parent) = page.parent {
-                println!("{}", task_origin(&parent));
-                if let Some(task) = parent_task(lever, thread, &parent, false)? {
+                let task = parent_task(lever, thread, &parent, false)?;
+                println!("{}", assignment_origin(&parent, task.as_ref()));
+                if let Some(task) = task {
                     for overlap in task.overlaps {
                         println!("  {}", plain(&overlap.warning()));
                     }

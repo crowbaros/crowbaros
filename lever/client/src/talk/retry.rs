@@ -325,6 +325,12 @@ pub(super) fn retry_in(
                 ..
             } if !repeat => ask = Some(message),
             reply => {
+                if matches!(reply, Reply::Sent { .. } | Reply::Queued { .. })
+                    && let Some(parent) = record.parent.as_deref()
+                    && !activity.follows_assignment()
+                {
+                    super::follow_assignment(lever, thread, parent, activity)?;
+                }
                 return after_delivery(lever, &mut Some(thread.to_string()), reply, activity)
                     .map(|outcome| outcome.ended);
             }

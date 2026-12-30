@@ -472,11 +472,16 @@ pub(crate) fn mock_lever_turns(
         let mut received = Vec::with_capacity(replies.len());
         let mut length = [0u8; 4];
         for reply in &replies {
-            theirs.read_exact(&mut length).unwrap();
-            let mut body = vec![0u8; u32::from_be_bytes(length) as usize];
-            theirs.read_exact(&mut body).unwrap();
-            let req: ClientRequest = serde_json::from_slice(&body).unwrap();
-            received.push(req);
+            if matches!(
+                serde_json::from_str::<ServerMessage>(reply).unwrap(),
+                ServerMessage::Reply(_)
+            ) {
+                theirs.read_exact(&mut length).unwrap();
+                let mut body = vec![0u8; u32::from_be_bytes(length) as usize];
+                theirs.read_exact(&mut body).unwrap();
+                let req: ClientRequest = serde_json::from_slice(&body).unwrap();
+                received.push(req);
+            }
             let framed = [&(reply.len() as u32).to_be_bytes(), reply.as_bytes()].concat();
             theirs.write_all(&framed).unwrap();
         }
