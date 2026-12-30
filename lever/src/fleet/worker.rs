@@ -317,42 +317,47 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crowbar_protocol::lever::{FleetAnswer, FleetTaskCall, FleetTicket, MachineId};
+    use crowbar_protocol::lever::{
+        FleetAnswer, FleetCopy, FleetTaskCall, FleetTicket, LinkedTarget, MachineId, ProjectPlace,
+    };
     use std::net::Ipv4Addr;
 
-    #[test]
-    fn another_thread_or_copy_cannot_reuse_the_reviewed_linked_target() {
-        use crowbar_protocol::lever::{FleetCopy, LinkedTarget, ProjectPlace};
-        let pair = paired();
+    fn reviewed_target(pair: &FleetPair) -> LinkedTarget {
         let place = ProjectPlace {
             owner: pair.peer.id.clone(),
             project: "project".into(),
             folder: "/Book".into(),
             identity: "primary".into(),
         };
-        let call = FleetCall::Task(Box::new(FleetTaskCall::LinkedTargets { place: place.clone() }));
         let copy = Some(FleetCopy {
             id: "draft".into(),
             folder: "/Draft".into(),
             identity: "draft-folder".into(),
         });
         let id = crate::store::fleet_digest(&(&pair.reversed(), "offered", &place, &copy)).unwrap();
-        let check = |thread: &str, copy| {
-            let report = FleetReport::Task(Box::new(FleetTaskReport::Targets {
-                linked: Some(Box::new(LinkedTarget {
-                    id: id.clone(),
-                    place: place.clone(),
-                    copy,
-                })),
-                thread: thread.into(),
-                targets: Vec::new(),
-                capacity: None,
-            }));
-            confirmed_report(&pair, &call, Ok(report))
-        };
-        assert!(check("offered", copy.clone()).is_ok());
-        assert!(check("different", copy).is_err());
-        assert!(check("offered", None).is_err());
+        LinkedTarget { id, place, copy }
+    }
+
+    fn offer(thread: &str, target: LinkedTarget) -> FleetReport {
+        FleetReport::Task(Box::new(FleetTaskReport::Targets {
+            linked: Some(Box::new(target)),
+            thread: thread.into(),
+            targets: Vec::new(),
+            capacity: None,
+        }))
+    }
+
+    #[test]
+    fn another_thread_or_copy_cannot_reuse_the_reviewed_linked_target() {
+        let pair = paired();
+        let target = reviewed_target(&pair);
+        let call = FleetCall::Task(Box::new(FleetTaskCall::LinkedTargets {
+            place: target.place.clone(),
+        }));
+        let check = |thread, target| confirmed_report(&pair, &call, Ok(offer(thread, target)));
+        assert!(check("offered", target.clone()).is_ok());
+        assert!(check("different", target.clone()).is_err());
+        assert!(check("offered", LinkedTarget { copy: None, ..target }).is_err());
     }
 
     fn paired() -> FleetPair {
@@ -410,6 +415,7 @@ mod tests {
             Err(Failure::Unavailable),
             Err(Failure::Unpaired),
             Ok(FleetReport::Task(Box::new(FleetTaskReport::Busy {}))),
+            Ok(offer("different", reviewed_target(&pair))),
             Ok(FleetReport::Verified {}),
             Ok(FleetReport::Answered { ticket: other }),
         ] {
