@@ -235,9 +235,10 @@ subagents work. Stop is available only while the owner has a working
 turn. Refresh the thread to see newly shared messages. Only finished
 turns can appear in a read or search. Lever checks the full text before
 shortening a turn and hides titles based on withheld turns, including a
-title rewritten from later messages. An ordinary answer can include
-sensitive text, such as output the Agent quotes from its shell.
-Review a project before sharing it.
+title rewritten from later messages. Titles with unknown sources, such
+as a name from a newly discovered external session, stay on the owner.
+An ordinary answer can include sensitive text, such as output the Agent
+quotes from its shell. Review a project before sharing it.
 
 Search accepts up to 512 bytes and returns at most 12 matches per page.
 Pass `next` as `offset` with the same query. Open returns up to eight

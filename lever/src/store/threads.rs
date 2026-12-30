@@ -2420,8 +2420,8 @@ impl Store {
             self.conn
                 .execute(
                     "INSERT INTO threads (id, title, cwd, harness_instance, session_instance, session_continuation_key, \
-                     harness_name, harness_session_id, mode, needs_history, title_by, created_at, updated_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8, 1, 'harness', ?9, ?10)",
+                     harness_name, harness_session_id, mode, needs_history, title_by, title_through_turn, created_at, updated_at) \
+                     VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8, 1, 'harness', NULL, ?9, ?10)",
                     params![
                         thread.id,
                         safe_title.as_ref(),
@@ -3384,9 +3384,10 @@ impl Store {
         let safe_title = super::strip_base64_png_payloads(title);
         let changed = match by {
             TitleBy::Harness => self.conn.execute(
-                "UPDATE threads SET title = ?1, title_by = 'harness', updated_at = ?2 \
+                "UPDATE threads SET title = ?1, title_by = 'harness', updated_at = ?2, \
+                     title_through_turn = CASE WHEN ?4 THEN title_through_turn END \
                  WHERE id = ?3 AND COALESCE(title_by, 'harness') = 'harness'",
-                params![safe_title.as_ref(), now, thread_id],
+                params![safe_title.as_ref(), now, thread_id, super::can_record_scope(title)],
             ),
             TitleBy::Model | TitleBy::Person => self.conn.execute(
                 "UPDATE threads SET title = ?1, title_by = ?2 WHERE id = ?3",

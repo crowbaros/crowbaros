@@ -990,7 +990,7 @@ impl Service {
         };
         // Auto-titles yield if the title changed or was already claimed since queuing; user-requested ones overwrite.
         let stands = !ask.asked && (current.0 != ask.was || current.1.is_some());
-        if stands {
+        if stands || (current.0 == title && current.1 == Some(TitleBy::Model)) {
             return vec![titling_changed(thread, false)];
         }
         match self.record().model_title(thread, &title, through_turn) {

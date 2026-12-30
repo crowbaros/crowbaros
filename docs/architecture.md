@@ -2431,8 +2431,11 @@ Lever to inspect or settle a request on its service loop.
   The Model's title records the last turn in the history used for its
   prompt. A changed harness title covers all turns known when it is
   saved. A repeated title keeps its source. A title with unknown inputs
-  or a withheld turn in that range stays local. A person's own title
-  keeps the first-turn check.
+  or a withheld turn in that range stays local. An Agent's title for a
+  new thread and a newly discovered session's title have unknown inputs,
+  even when the thread has no turns. Rewriting a title with unknown
+  inputs or a Share keeps it local. A person's own title keeps the
+  first-turn check.
   Pairing removal checks the reviewed set of pending moves and discards
   those deliveries. Their archives stay read only and can be deleted
   locally. On startup Lever checks both the caches and pending moves

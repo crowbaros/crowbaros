@@ -829,8 +829,8 @@ CREATE TRIGGER title_source_turns AFTER UPDATE OF title,title_by ON threads
 WHEN NEW.title IS NOT OLD.title OR NEW.title_by IS NOT OLD.title_by
 BEGIN
     UPDATE threads SET title_through_turn=CASE WHEN NEW.title_by='person' THEN 1
-        WHEN NEW.needs_history OR OLD.needs_history THEN NULL
-        ELSE coalesce((SELECT max(turn_number) FROM turns WHERE thread_id=NEW.id),1) END
+        WHEN NEW.needs_history OR OLD.needs_history OR NEW.title_through_turn IS NULL THEN NULL
+        ELSE (SELECT max(turn_number) FROM turns WHERE thread_id=NEW.id) END
     WHERE id=NEW.id;
 END;
 CREATE INDEX working_turns ON turns(thread_id, turn_number) WHERE state = 'working';

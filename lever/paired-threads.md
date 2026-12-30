@@ -68,10 +68,13 @@ Review the conversation before sharing it.
 
 A local title stays visible here. The visitor cannot see it if the first
 turn is withheld. A title written by a Model or harness also stays on
-the owner if it could summarize another withheld turn. An earlier
-ordinary title stays visible when later work is private. With an
-ordinary first turn you can name the thread yourself to give it a title
-the visitor can see.
+the owner if it could summarize another withheld turn or Lever cannot
+tell what it came from. That includes titles an Agent gives a new
+thread and names found on external sessions. Rewriting one of those
+titles keeps it local. An earlier ordinary title stays visible when
+later work is private, even if the Model repeats the same title.
+With an ordinary first turn you can name the thread yourself to give
+it a title the visitor can see.
 
 ## Move an existing thread
 
