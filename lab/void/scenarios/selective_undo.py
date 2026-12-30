@@ -46,6 +46,12 @@ def exercise(stub, parent, guide):
     group = receipt['group']
     session.wait('both tasks finish in the guide',
                  lambda: [t['state'] for t in delegate_copies.tasks_of(session.agent_view())] == ['done', 'done'])
+
+    def compared():
+        review = side.person(stub, op='preview-recovery-point', thread=parent, scope={'kind': 'group', 'group': group})
+        return review.get('turns') == 2 and [f['outcome'] for f in review['files']] == ['restores', 'restores']
+
+    session.wait('both reported changes have a saved comparison before the later edit', compared)
     session.python(f"""
 from pathlib import Path
 guide = Path({guide!r})
@@ -69,8 +75,11 @@ print(json.dumps({{path.name: path.read_text() for path in guide.glob('*.txt')}}
                             lambda: (v := session.agent_view()) and side.visible(v, parent)
                             and control in side.controls(v) and v)
 
+    previous = None
+
     def capture(stage):
-        drawer.frame(session, 'undo-' + stage, min_canvas=0.16)
+        nonlocal previous
+        previous = drawer.frame(session, 'undo-' + stage, previous=previous, min_canvas=0.16)
 
     def select(tabs):
         for _ in range(tabs):
@@ -118,5 +127,7 @@ print(json.dumps({{path.name: path.read_text() for path in guide.glob('*.txt')}}
     see('undo-apply')
     capture('06-take-back')
     select(1)
-    session.wait('the reviewed undo restores just the selected chapter edit', lambda: files() == later)
+    session.wait('the drawer shows the result of taking back the undo',
+                 lambda: any(key.startswith('undo-restore:') for key in side.controls(session.agent_view())))
+    session.check('the reviewed undo restores just the selected chapter edit', files() == later)
     capture('07-returned')
