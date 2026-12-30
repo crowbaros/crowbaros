@@ -1366,6 +1366,10 @@ fn show_member(
         plain(&member.task)
     );
     match &member.outcome {
+        DelegateOutcome::Paired { fleet, access } => {
+            println!("{place}\n{} · {}", plain(&fleet.details()), access.label());
+            Ended::Done
+        }
         DelegateOutcome::Refused { refusal } => {
             let (said, ways) = in_the_terminals_words(refusal);
             eprintln!("{place}\n{}", plain(said));
@@ -1777,10 +1781,7 @@ pub(crate) fn stop_command(lever: &mut Connection, thread: &str, act: &str) -> R
 }
 
 pub(crate) fn pending_stop_notice(thread: &str) -> String {
-    format!(
-        "Stop is still pending on another machine. Run crowbar-agent tasks {} and use fleet sync for each task marked “Stop requested” to send or confirm Stop.",
-        plain(thread)
-    )
+    crowbar_protocol::lever::paired_stop_notice(&plain(thread))
 }
 
 fn paired_stop_threads(lever: &mut Connection, thread: &str, group: Option<&str>) -> Option<BTreeSet<String>> {
@@ -1836,7 +1837,7 @@ pub(crate) fn stop(lever: &mut Connection, thread: &str, group: Option<&str>) ->
             }
         }
         None => eprintln!(
-            "Couldn’t check paired tasks. Run crowbar-agent tasks {} to see which still need fleet sync.",
+            "Couldn’t check paired tasks. Run crowbar-agent tasks {} to check each Stop.",
             plain(thread)
         ),
     }

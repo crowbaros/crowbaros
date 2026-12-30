@@ -362,9 +362,7 @@ fn row(
             }
         }
         for thread in &goal.pending_stops {
-            let notice = format!(
-                "Stop is pending on another machine. Run crowbar-agent tasks {thread} and use fleet sync for each task marked “Stop requested”."
-            );
+            let notice = crowbar_protocol::lever::paired_stop_notice(thread);
             item = item.child(
                 line(notice.clone(), p.text, p)
                     .id(SharedString::from(format!("goal-stop-pending-{thread}")))

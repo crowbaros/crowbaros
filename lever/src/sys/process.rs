@@ -6,6 +6,13 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
+pub(crate) fn limit_allocator_arenas() {
+    #[cfg(target_env = "gnu")]
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 1);
+    }
+}
+
 /// Every process under `pid`, read from `/proc`: its children, theirs, and so
 /// on. A process that left the tree (one whose parent ended before it) is not
 /// found.
@@ -902,6 +909,52 @@ mod tests {
     use std::time::{Duration, Instant};
 
     const ALONE: &str = "REAPER_TEST_IN_A_PROCESS_OF_ITS_OWN";
+
+    #[cfg(target_env = "gnu")]
+    #[test]
+    fn workers_share_the_existing_arenas_without_setting_the_harness_environment() {
+        const CHILD: &str = "LEVER_ALLOCATOR_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let module = module_path!().split_once("::").unwrap().1;
+            let name = "workers_share_the_existing_arenas_without_setting_the_harness_environment";
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    &format!("{module}::{name}"),
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(CHILD, "1")
+                .env_remove("MALLOC_ARENA_MAX")
+                .env_remove("GLIBC_TUNABLES")
+                .output()
+                .unwrap();
+            let stats = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{stats}");
+            let (before, after) = stats.split_once("workers started").unwrap();
+            let arenas = |text: &str| text.lines().filter(|line| line.starts_with("Arena ")).count();
+            assert!(arenas(before) > 0);
+            assert_eq!(arenas(before), arenas(after), "{stats}");
+            return;
+        }
+        limit_allocator_arenas();
+        unsafe { libc::malloc_stats() };
+        eprintln!("workers started");
+        let ready = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    let bytes = vec![0u8; 64 * 1024];
+                    ready.wait();
+                    std::hint::black_box(bytes);
+                });
+            }
+        });
+        unsafe { libc::malloc_stats() };
+        let check = r#"test -z "${MALLOC_ARENA_MAX+x}${GLIBC_TUNABLES+x}""#;
+        let mut harness = crate::sys::spawn_harness("sh", &["-c".into(), check.into()], &[], &[]).unwrap();
+        assert!(harness.wait().unwrap().success());
+    }
 
     proptest::proptest! {
         #[test]

@@ -1,4 +1,5 @@
 mod goals;
+mod handoffs;
 mod lifecycle;
 mod nested;
 
@@ -186,11 +187,25 @@ fn lose_receipt(origin: &mut Machine, task: &str, address: SocketAddr, stop: boo
     let proxy = TcpListener::bind(loopback()).unwrap();
     let action = sync(&origin.thread, task, proxy.local_addr().unwrap(), stop);
     write(&mut origin.person, action);
-    drop(paired_reply(proxy, address));
+    relay(&proxy, address, false);
     assert!(read(&mut origin.person).is_err());
 }
 
-fn paired_reply(proxy: TcpListener, address: SocketAddr) -> (TcpStream, Vec<u8>) {
+fn relay(proxy: &TcpListener, address: SocketAddr, deliver: bool) {
+    forward(contact_at(proxy), address, deliver);
+}
+
+fn contact_at(proxy: &TcpListener) -> TcpStream {
+    proxy.set_nonblocking(true).unwrap();
+    let mut client = None;
+    wait_until("paired contact at the loopback relay", || {
+        client = proxy.accept().ok();
+        client.is_some()
+    });
+    client.unwrap().0
+}
+
+fn forward(mut sender: TcpStream, address: SocketAddr, deliver: bool) {
     fn packet(stream: &mut TcpStream) -> Vec<u8> {
         let mut size = [0; 2];
         stream.read_exact(&mut size).unwrap();
@@ -199,13 +214,6 @@ fn paired_reply(proxy: TcpListener, address: SocketAddr) -> (TcpStream, Vec<u8>)
         stream.read_exact(&mut bytes[2..]).unwrap();
         bytes
     }
-    proxy.set_nonblocking(true).unwrap();
-    let mut client = None;
-    wait_until("paired contact at the loopback relay", || {
-        client = proxy.accept().ok();
-        client.is_some()
-    });
-    let (mut sender, _) = client.unwrap();
     let mut receiver = TcpStream::connect(address).unwrap();
     for socket in [&sender, &receiver] {
         socket.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
@@ -213,7 +221,10 @@ fn paired_reply(proxy: TcpListener, address: SocketAddr) -> (TcpStream, Vec<u8>)
     receiver.write_all(&packet(&mut sender)).unwrap();
     sender.write_all(&packet(&mut receiver)).unwrap();
     receiver.write_all(&packet(&mut sender)).unwrap();
-    (sender, packet(&mut receiver))
+    let response = packet(&mut receiver);
+    if deliver {
+        sender.write_all(&response).unwrap();
+    }
 }
 
 fn decide(receipt: &FleetTaskReceipt, address: SocketAddr) -> FleetRequest {

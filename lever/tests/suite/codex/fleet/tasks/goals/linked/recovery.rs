@@ -2,6 +2,53 @@ use super::*;
 use crowbar_protocol::lever::FleetTaskId;
 
 #[test]
+fn a_handoff_reconnects_without_taking_over_the_linked_goals_stop_on_the_same_route() {
+    let mut work = Linked::new();
+    let (listener, address) = work.owner.route(&work.pair);
+    let control = handoffs::open(&work.origin, &work.owner, &work.pair, address);
+    let (_, replies) = handoffs::approve(&mut work.origin, &work.owner, &work.pair, "part 1");
+    let handoff = &replies[0]["tasks"][0];
+    assert_eq!(handoff["fleet"]["handoff"], true, "{replies}");
+    assert!(handoff["fleet"].get("goal").is_none());
+    let handoff_id = handoff["task"].as_str().unwrap();
+    assert_eq!(work.sync(handoff_id, address)["reply"], "error");
+    let task = work.assign("linked", "wait");
+    let started = work.sync(&task, address);
+    assert_eq!(started["response"]["state"], "working", "{started}");
+    let linked = &started["response"]["child"];
+    assert_ne!(handoff["fleet"]["child"], *linked);
+    assert_eq!(work.owner.tasks().len(), 2);
+    drop(control);
+    drop(listener);
+    stop_goal(&mut work.origin, &work.stop);
+    assert_eq!(work.paired(&task)["view"]["state"], "stopping");
+    work.owner.release(1);
+    work.owner.wait_for("done", 1);
+    work.origin.restart();
+    let (_listener, address) = work.owner.route(&work.pair);
+    let _control = handoffs::open(&work.origin, &work.owner, &work.pair, address);
+    work.origin.wait_for("done", 1);
+    let tasks = work.origin.tasks();
+    let received = tasks.iter().find(|row| row["id"] == handoff_id).unwrap();
+    assert_eq!(received["excerpt"], "Finding 1");
+    assert_eq!(received["fleet"]["child"], handoff["fleet"]["child"]);
+    assert_eq!(work.paired(&task)["view"]["state"], "stopping");
+    assert!(
+        work.owner
+            .tasks()
+            .iter()
+            .any(|row| row["child"]["thread"] == linked["thread"] && row["state"] == "working")
+    );
+    work.sync(&task, address);
+    work.owner.wait_for("stopped", 1);
+    let stopped = work.sync(&task, address);
+    assert_eq!(stopped["response"]["state"], "stopped");
+    assert_eq!(stopped["response"]["child"], *linked);
+    assert_eq!(stopped["response"]["id"], started["response"]["id"]);
+    assert_eq!(work.owner.tasks().len(), 2);
+}
+
+#[test]
 fn a_new_goal_from_a_scoped_message_can_send_work_before_and_after_the_messages_goal_stops() {
     let mut work = Linked::new();
     let (_route, address) = work.owner.route(&work.pair);
@@ -291,8 +338,7 @@ fn after_losing_contact_on_assign_goal_the_terminal_offers_a_receipt_before_a_re
     let proxy = TcpListener::bind(loopback()).unwrap();
     let first_contact = proxy.local_addr().unwrap();
     let inspection = std::thread::spawn(move || {
-        let (mut sender, reply) = paired_reply(proxy, address);
-        sender.write_all(&reply).unwrap();
+        relay(&proxy, address, true);
     });
     let terminal = crate::codex::promotion::terminal(&work.origin.directory.0, &work.origin.lever);
     let (ok, printed) = terminal(

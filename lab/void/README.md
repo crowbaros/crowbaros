@@ -604,7 +604,7 @@ and `desktop.log` for the checks on saved selection and each destination.
 Run `lab/void/project_gallery.py --paired-tasks` with the
 [project gallery prerequisites](#review-the-project-list-in-both-themes).
 The records are synthetic. This route uses no pairing or network.
-Inspect the 40 numbered captures in sets of five. In Dark and then Light,
+Inspect the 56 numbered captures in sets of seven. In Dark and then Light,
 check the 360 px drawer at default and large text, then the 760 px split
 view and 1024 px window at large text.
 
@@ -615,8 +615,13 @@ view and 1024 px window at large text.
    move focus to a local control and preserve the draft.
 3. In the fourth frame, check that the result remains and both unfinished
    tasks say **Stop requested**. The group should still say **Stopping group**.
-4. In the last frame, check the source machine in the assigned thread
+4. In the fifth frame, check the source machine in the assigned thread
    and its read-only access. Check that longer labels fit or wrap.
+5. In the handoff card, check the destination ID, thread, exact scope,
+   Model and warning. The full brief and conditions should be reachable.
+   Check **Allow once** and **Decline**.
+6. The last frame should direct the person to answer on the assigned
+   machine, without offering local answers. Stop should remain available.
 
 ### Review delegated work
 

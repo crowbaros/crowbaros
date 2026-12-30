@@ -2,7 +2,7 @@ mod projects;
 mod tasks;
 
 pub(super) use projects::Projects;
-pub(super) use tasks::TaskContact;
+pub(super) use tasks::{Handoffs, TaskContact};
 #[cfg(test)]
 mod tests;
 
@@ -103,6 +103,9 @@ impl Service {
                 "Only the person can pair machines or route requests.",
             );
         }
+        if let Some(outcome) = self.handle_handoff_route(peer, &request) {
+            return outcome;
+        }
         if let FleetRequest::Route { thread, .. } | FleetRequest::AcceptTasks { thread, .. } = &request
             && !self.can_route(thread)
         {
@@ -116,6 +119,7 @@ impl Service {
                 return wire::error_outcome(ErrorCode::Refused, "Choose a saved assignment in its parent thread.");
             }
             FleetRequest::Assign { .. }
+            | FleetRequest::Handoffs { .. }
             | FleetRequest::TaskTargets { .. }
             | FleetRequest::TaskQuestion { .. }
             | FleetRequest::SyncTask { .. }
@@ -153,12 +157,30 @@ impl Service {
         let Some(state) = self.store_dir() else {
             return wire::error_outcome(ErrorCode::StorageError, "Lever could not open the fleet record.");
         };
+        let revoked = match &request {
+            FleetRequest::Revoke { pair } => Some(pair.clone()),
+            _ => None,
+        };
         match self.peers.fleet.submit(peer, state, request, job) {
             Ok(stopped) => {
+                if let Some(pair) = revoked {
+                    self.revoke_handoffs(&pair);
+                }
                 for (peer, reason) in stopped {
                     self.withdraw_project_route(peer);
-                    self.peers.task_contacts.remove(&peer);
-                    self.peers.keep_reply(reply(peer, Err(reason)));
+                    match self.peers.task_contacts.remove(&peer) {
+                        Some(TaskContact::Observe { .. }) => (),
+                        Some(TaskContact::Member { agent: Some(saved), .. }) => {
+                            if let Some(message) = self.handoff_receipt(peer, saved).reply {
+                                self.peers.keep_reply(wire::PeerReply {
+                                    peer_id: peer,
+                                    message,
+                                    subscribe: None,
+                                });
+                            }
+                        }
+                        _ => self.peers.keep_reply(reply(peer, Err(reason))),
+                    }
                 }
                 wire::RequestOutcome::default()
             }
@@ -210,6 +232,7 @@ impl Service {
                 }
             }
         }
+        self.follow_handoffs(&mut effects);
         effects
     }
 

@@ -734,7 +734,7 @@ impl FolderJob {
         Self::Availability(ids.into(), projects)
     }
 
-    pub(crate) fn run(self, home: &Path) -> Result<CheckedFolders, ProjectError> {
+    pub(crate) fn run(self, home: &Path, deadline: Instant) -> Result<CheckedFolders, ProjectError> {
         Ok(match self {
             Self::Recover(request, reserved, paths) => {
                 let folder = Folder::recover(&request, home, reserved)?;
@@ -805,7 +805,7 @@ impl FolderJob {
                 CheckedFolders::ForkCopy(choice, folders)
             }
             Self::ReopenCopy(copy) => {
-                copies::recover(&copy)?;
+                copies::recover(&copy, deadline)?;
                 copies::verify_launch(&copy)?;
                 CheckedFolders::ReopenedCopy(copy)
             }

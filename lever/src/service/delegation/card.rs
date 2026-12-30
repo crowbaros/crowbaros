@@ -2,8 +2,10 @@ use super::super::proposed::{Given, Place, Proposed};
 use super::super::thread_access::{acts_freely, has_auto};
 use super::choice::Elsewhere;
 use super::{Service, ThreadMeta};
-use crate::store::DelegateGroup;
-use crowbar_protocol::lever::{Assignment, DelegationWhen, TurnDelegate, full_mode_name, mode_description};
+use crate::store::{DelegateGroup, FleetGroup};
+use crowbar_protocol::lever::{
+    Assignment, DelegationWhen, HANDOFF_TITLE, TurnDelegate, full_mode_name, mode_description,
+};
 use std::fmt::Write as _;
 
 pub(in crate::service) struct Proposal {
@@ -67,6 +69,19 @@ impl Service {
         request: DelegateGroup,
         shown: Option<&[Proposed]>,
     ) -> Result<Proposal, super::RequestOutcome> {
+        if let Some(FleetGroup::Handoff { assignment, .. }) = &request.fleet {
+            self.check_handoff(&request)?;
+            self.check_paired_parent(&parent, &request.thread, request.turn, assignment.work.access)?;
+            return Ok(Proposal {
+                work: assignment.handoff_detail(&request.thread, request.purpose.as_deref(), request.goal.as_ref()),
+                members: Vec::new(),
+                parent,
+                request,
+                unreviewed: false,
+                freely: false,
+                allowed: false,
+            });
+        }
         let members = self.propose(&self.agent_of(&request.thread), &parent, &request, shown)?;
         let unreviewed = self.needs_unreviewed_consent(&request.thread, &parent, &members)?;
         let mut work = self.describe_work(&parent, &request, &members);
@@ -207,7 +222,8 @@ impl Service {
             .any(|member| member.needs_the_person(proposal.freely));
         let unread = replaced.is_err();
         let replaced = replaced.unwrap_or_default();
-        if !(asks_first || unread || proposal.unreviewed || access_asks || replaced.is_some()) {
+        if !(request.is_outgoing() || asks_first || unread || proposal.unreviewed || access_asks || replaced.is_some())
+        {
             return None;
         }
         let starting = proposal
@@ -215,7 +231,6 @@ impl Service {
             .iter()
             .filter(|member| matches!(member, Proposed::Start { .. }))
             .count();
-        let title = crowbar_protocol::lever::give_work_title(starting);
         let (mut detail, replaces) = match replaced {
             Some(choice) => (
                 format!(
@@ -226,6 +241,14 @@ impl Service {
             ),
             None => (proposal.work.clone(), Vec::new()),
         };
+        if request.is_outgoing() {
+            return Some(Card {
+                title: HANDOFF_TITLE.into(),
+                detail,
+                replaces,
+                elsewhere: None,
+            });
+        }
         if !request.messages
             && !request.alternatives
             && request.assignments.iter().any(|item| item.continue_child.is_none())
@@ -243,7 +266,7 @@ impl Service {
             }
         }
         Some(Card {
-            title,
+            title: crowbar_protocol::lever::give_work_title(starting),
             detail,
             replaces,
             elsewhere: self.elsewhere(&proposal.parent, request, &proposal.members),
@@ -253,7 +276,8 @@ impl Service {
     fn replaced_choice(&self, request: &DelegateGroup) -> Result<Option<Replaced>, String> {
         let (thread, turn) = (request.thread.as_str(), request.turn);
         if let Some(requested) = self.recorded().turn_delegate(thread, turn)? {
-            let exact = matches!(request.assignments.as_slice(), [choice] if same_target(&requested, choice));
+            let exact = !request.is_outgoing()
+                && matches!(request.assignments.as_slice(), [choice] if same_target(&requested, choice));
             let already_assigned = self
                 .recorded()
                 .turn_has_other_group(thread, turn, &request.key)
@@ -273,7 +297,8 @@ impl Service {
             }));
         }
         let chosen = self.recorded().standing_choices(thread, turn)?;
-        let kept = chosen.iter().all(|choice| choice.remote.is_none())
+        let kept = !request.is_outgoing()
+            && chosen.iter().all(|choice| choice.remote.is_none())
             && request
                 .assignments
                 .iter()

@@ -227,6 +227,11 @@ pub enum FleetRequest {
     TaskTargets {
         destination: FleetDestination,
     },
+    Handoffs {
+        parent: String,
+        destination: FleetDestination,
+        thread: String,
+    },
     Assign {
         thread: String,
         turn: u64,

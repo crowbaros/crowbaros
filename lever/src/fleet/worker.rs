@@ -5,7 +5,8 @@ use super::transport::{self, Channel, Key, Role, accept, connect, decode, encode
 use super::trust::{Trust, valid_name};
 use super::{Failure, Result};
 use crowbar_protocol::lever::{
-    FleetCall, FleetDestination, FleetMachine, FleetPair, FleetReply, FleetReport, FleetRequest, SecretValue,
+    FleetCall, FleetDestination, FleetMachine, FleetPair, FleetReply, FleetReport, FleetRequest, FleetTaskReport,
+    SecretValue,
 };
 pub(crate) use projects::{ProjectContact, ProjectJob};
 use serde::{Deserialize, Serialize};
@@ -64,6 +65,11 @@ fn confirmed_report(pair: &FleetPair, call: &FleetCall, received: Result<FleetRe
     match received {
         Ok(report) if call.accepts(pair, &report) => Ok(report),
         _ if call.is_answer() => Err(Failure::UnknownAnswer),
+        Ok(FleetReport::Task(report))
+            if matches!(call, FleetCall::Task(_)) && matches!(report.as_ref(), FleetTaskReport::Busy {}) =>
+        {
+            Err(Failure::Busy)
+        }
         Ok(FleetReport::Invalid {} | FleetReport::Stale {}) if matches!(call, FleetCall::Task(_)) => {
             Err(Failure::AssignmentRoute)
         }
@@ -135,6 +141,7 @@ impl Worker {
             }
             FleetRequest::AcceptTasks { pair, thread, listen } => tasks::serve(self, pair, thread, listen),
             FleetRequest::TaskTargets { .. }
+            | FleetRequest::Handoffs { .. }
             | FleetRequest::Assign { .. }
             | FleetRequest::TaskQuestion { .. }
             | FleetRequest::SyncTask { .. }
@@ -310,21 +317,13 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crowbar_protocol::lever::{FleetAnswer, FleetTicket, MachineId};
+    use crowbar_protocol::lever::{FleetAnswer, FleetTaskCall, FleetTicket, MachineId};
     use std::net::Ipv4Addr;
 
     #[test]
     fn another_thread_or_copy_cannot_reuse_the_reviewed_linked_target() {
-        use crowbar_protocol::lever::{FleetCopy, FleetTaskCall, FleetTaskReport, LinkedTarget, ProjectPlace};
-        let machine = |name: &str| FleetMachine {
-            id: MachineId(name.into()),
-            name: name.into(),
-        };
-        let pair = FleetPair {
-            local: machine("Reader"),
-            peer: machine("Writer"),
-            pairing: "confirmed".into(),
-        };
+        use crowbar_protocol::lever::{FleetCopy, LinkedTarget, ProjectPlace};
+        let pair = paired();
         let place = ProjectPlace {
             owner: pair.peer.id.clone(),
             project: "project".into(),
@@ -356,17 +355,39 @@ mod tests {
         assert!(check("offered", None).is_err());
     }
 
-    #[test]
-    fn a_lost_or_unrelated_receipt_cannot_confirm_or_deny_a_sent_answer() {
+    fn paired() -> FleetPair {
         let machine = |name: &str| FleetMachine {
             id: MachineId(name.into()),
             name: name.into(),
         };
-        let pair = FleetPair {
+        FleetPair {
             local: machine("Reader"),
             peer: machine("Writer"),
             pairing: "confirmed".into(),
-        };
+        }
+    }
+
+    #[test]
+    fn a_busy_task_listener_is_retryable_only_for_task_contacts() {
+        let pair = paired();
+        let call = FleetCall::Task(Box::new(FleetTaskCall::Targets {}));
+        let busy = FleetReport::Task(Box::new(FleetTaskReport::Busy {}));
+        assert_eq!(confirmed_report(&pair, &call, Ok(busy.clone())), Err(Failure::Busy));
+        assert_eq!(
+            confirmed_report(&pair, &FleetCall::Verify {}, Ok(busy)),
+            Err(Failure::Verification)
+        );
+        for report in [FleetReport::Stale {}, FleetReport::Invalid {}] {
+            assert_eq!(
+                confirmed_report(&pair, &call, Ok(report)),
+                Err(Failure::AssignmentRoute)
+            );
+        }
+    }
+
+    #[test]
+    fn a_lost_or_unrelated_receipt_cannot_confirm_or_deny_a_sent_answer() {
+        let pair = paired();
         let ticket = FleetTicket {
             origin: pair.peer.id.clone(),
             destination: pair.local.id.clone(),
@@ -388,6 +409,7 @@ mod tests {
         for report in [
             Err(Failure::Unavailable),
             Err(Failure::Unpaired),
+            Ok(FleetReport::Task(Box::new(FleetTaskReport::Busy {}))),
             Ok(FleetReport::Verified {}),
             Ok(FleetReport::Answered { ticket: other }),
         ] {

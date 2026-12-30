@@ -63,6 +63,7 @@ impl Actions {
         let Some(
             view @ FleetTaskView::Outgoing {
                 goal,
+                handoff,
                 child,
                 independent,
                 unconfirmed,
@@ -78,6 +79,15 @@ impl Actions {
         let parent = plain(thread);
         let id = plain(&task.id);
         let attached = !*independent && !task.independent && !task.group_stopped;
+        if *handoff {
+            match state {
+                Stopping => println!("    Keep handoffs open or use fleet sync to check Stop."),
+                Unconfirmed if child.is_none() => {
+                    println!("    Check the owner first. If the brief never arrived, fleet sync can send it.");
+                }
+                _ => (),
+            }
+        }
         let command = match (goal, state) {
             (_, Stopping) => Some("sync"),
             (None, Question) => Some("decide"),

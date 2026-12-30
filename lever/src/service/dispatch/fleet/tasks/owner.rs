@@ -1,11 +1,15 @@
+#[cfg(test)]
+mod tests;
+
 use super::{FolderRules, ProjectCheck, ProjectResult, Service, TaskCheck, wire};
 use crate::fleet::{IncomingTask, Route};
 use crate::log::Log;
 use crate::service::delegation::TargetsQuery;
 use crate::store::{DelegateGroup, FleetGroup, IncomingAssignment, IncomingResult, TaskEvidence, fleet_digest};
 use crowbar_protocol::lever::{
-    DelegateCapacity, DelegateStatus, DelegateTarget, FleetChild, FleetLimits, FleetReport, FleetResultNotice,
-    FleetTarget, FleetTaskCall, FleetTaskReceipt, FleetTaskReport, FleetTaskState, Reply, TaskState, TaskSummary,
+    DelegateCapacity, DelegateStatus, DelegateTarget, ErrorCode, FleetChild, FleetLimits, FleetReport,
+    FleetResultNotice, FleetTarget, FleetTaskCall, FleetTaskReceipt, FleetTaskReport, FleetTaskState, Reply, TaskState,
+    TaskSummary,
 };
 
 #[derive(Default)]
@@ -152,6 +156,12 @@ impl Service {
         outcome: &mut wire::RequestOutcome,
     ) {
         let Some(reply) = outcome.reply.take() else { return };
+        if reply.refusal_code() == Some(&ErrorCode::Working) {
+            let _ = incoming
+                .reply
+                .send(FleetReport::Task(Box::new(FleetTaskReport::Busy {})));
+            return;
+        }
         if !matches!(reply.as_reply(), Some(Reply::Delegated(_)))
             && let FleetTaskCall::Start { id, work } = incoming.call.as_ref()
             && self.record().close_incoming(id, Some(work)).is_err()
@@ -177,8 +187,12 @@ impl Service {
                 check: Box::new(TaskCheck::Inspect(incoming)),
             },
         );
-        if outcome.reply.is_some() {
-            let _ = reply.send(FleetReport::Invalid {});
+        if let Some(refusal) = outcome.reply {
+            let report = match refusal.refusal_code() {
+                Some(ErrorCode::Working) => FleetReport::Task(Box::new(FleetTaskReport::Busy {})),
+                _ => FleetReport::Invalid {},
+            };
+            let _ = reply.send(report);
         }
     }
 
@@ -196,7 +210,7 @@ impl Service {
         let outcome = self.checked_targets(&query, &folders.cwd, &folders.rules, result);
         match outcome.reply.as_ref().and_then(wire::ReplyFrame::as_reply) {
             Some(Reply::DelegateTargets { capacity, targets, .. }) => Offers {
-                capacity: *capacity,
+                capacity: capacity.filter(|_| targets.iter().any(|target| offered(target).is_some())),
                 targets: targets.clone(),
             },
             _ => Offers::default(),

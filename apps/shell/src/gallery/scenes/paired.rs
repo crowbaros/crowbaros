@@ -1,6 +1,6 @@
 use crowbar_protocol::lever::{
-    DelegateCapacity, DelegateStatus, FleetChild, FleetLimits, FleetMachine, FleetTaskState, FleetTaskView, MachineId,
-    TaskSummary,
+    DelegateAccess, DelegateCapacity, DelegateStatus, FleetAssignment, FleetChild, FleetLimits, FleetMachine,
+    FleetPair, FleetTaskState, FleetTaskView, FleetWork, MachineId, TaskSummary,
 };
 
 fn machine(name: &str, id: &str) -> FleetMachine {
@@ -8,6 +8,28 @@ fn machine(name: &str, id: &str) -> FleetMachine {
         id: MachineId(id.repeat(43)),
         name: name.into(),
     }
+}
+
+pub(super) fn card() -> String {
+    FleetAssignment {
+        pair: FleetPair {
+            local: machine("Book", "C"),
+            peer: machine("Desk", "B"),
+            pairing: "review".into(),
+        },
+        thread: "review".into(),
+        work: FleetWork {
+            instance: "opencode".into(),
+            model: "anthropic/claude-sonnet-5-5".into(),
+            effort: "high".into(),
+            access: DelegateAccess::FilesOnly,
+            brief: "Check the restart test against the retry limit.".into(),
+            purpose: Some("Check test coverage".into()),
+            done_when: Some("Name the missing case.".into()),
+            stop_when: Some("The revision differs.".into()),
+        },
+    }
+    .handoff_detail("parent", None, None)
 }
 
 pub(super) fn source() -> Box<FleetTaskView> {
@@ -22,22 +44,29 @@ pub(super) fn source() -> Box<FleetTaskView> {
     })
 }
 
-pub(super) fn assignment(task: &mut TaskSummary, stopped: bool) {
+pub(super) fn assignment(task: &mut TaskSummary, scene: &str) {
+    let stopped = scene == "delegates-paired-stop";
+    let handoff = scene == "delegate-paired-decision";
     let state = match task.id.as_str() {
         "limit" => FleetTaskState::Done,
+        _ if handoff => FleetTaskState::LocalDecision,
         _ if stopped => FleetTaskState::Stopping,
         "restart" => FleetTaskState::Working,
         _ => FleetTaskState::Question,
     };
     task.child = None;
     task.activity = None;
-    task.waiting = state == FleetTaskState::Question;
+    task.waiting = matches!(state, FleetTaskState::Question | FleetTaskState::LocalDecision);
+    if handoff {
+        task.position = 0;
+    }
     task.group_stopped = stopped;
     task.fleet = Some(Box::new(FleetTaskView::Outgoing {
         goal: None,
         check: None,
         machine: machine("Desk", if task.id == "restart" { "A" } else { "B" }),
         thread: "review".into(),
+        handoff,
         state,
         notice: None,
         unconfirmed: task.id == "restart" || state == FleetTaskState::Stopping,

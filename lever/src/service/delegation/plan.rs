@@ -375,7 +375,13 @@ impl Service {
         folder: &CheckedFolder,
     ) -> Result<DelegatePlans, RequestOutcome> {
         let request = &*check.request;
-        if matches!(&request.fleet, Some(crate::store::FleetGroup::Outgoing(_))) {
+        if request.is_outgoing() {
+            if matches!(requester, DelegateRequester::Agent { .. }) {
+                if !check.allowed {
+                    return Err(refused(MUST_ASK));
+                }
+                self.check_handoff(request)?;
+            }
             return self.plan_outgoing(request, parent, &check.folders, result);
         }
         if let Some(crate::store::FleetGroup::Incoming { id, .. }) = &request.fleet
