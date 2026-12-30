@@ -91,6 +91,11 @@ fn header_argument(argument: Word<'_>) -> bool {
     })
 }
 
+fn attached_header(option: Word<'_>, value: Word<'_>) -> bool {
+    let body = option.quoted().and_then(|text| text.strip_prefix("--header="));
+    header_argument(body.map(Word::parameter).unwrap_or(value))
+}
+
 struct HeaderReference;
 
 impl<'de> serde::Deserialize<'de> for HeaderReference {
@@ -268,7 +273,7 @@ fn assignment<'a>(previous: &str, word: Word<'a>, following: impl Iterator<Item 
                 .and_then(|rest| rest.strip_prefix('&'))
                 .is_some_and(starts_assignment)
             && word.form(name);
-        if form || unwrapped(name) == "--header" && header_argument(value) {
+        if form || unwrapped(name) == "--header" && attached_header(word, value) {
             continue;
         }
         if value.literal() {

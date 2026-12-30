@@ -40,6 +40,7 @@ enum Frame {
     Object,
     List,
     Parentheses,
+    Substitution,
     Overflow,
 }
 
@@ -63,9 +64,13 @@ fn prose_continues(rest: &str) -> bool {
         .is_some_and(|next| next.trim_start_matches([' ', '\t']).starts_with(char::is_alphabetic))
 }
 
+fn mapping_start(text: &str) -> bool {
+    variable_end(text).is_some_and(|tail| tail.trim_start().starts_with([':', '=']))
+}
+
 fn next_field(rest: &str, frame: Frame) -> bool {
     rest.strip_prefix(',').is_some_and(|next| {
-        word_end(next) || next.starts_with(['"', '\'', '{', '[']) || (frame == Frame::Object && starts_assignment(next))
+        word_end(next) || next.starts_with(['"', '\'', '{', '[']) || (frame == Frame::Object && mapping_start(next))
     })
 }
 
@@ -79,7 +84,7 @@ fn opens_collection(before: &str, after: &str, outer: Frame, opener: char) -> bo
     }
     inner.starts_with(['{', '['])
         || (opener == '[' && inner.starts_with("--"))
-        || (opener == '{' && variable_end(inner).is_some_and(|tail| tail.trim_start().starts_with([':', '='])))
+        || (opener == '{' && mapping_start(inner))
 }
 
 fn member(before: &str, frame: Frame) -> bool {
@@ -143,16 +148,16 @@ impl<'a> Context<'a> {
     }
 
     fn finish_line(&mut self) {
-        if let Some(depth) = self
-            .frames
-            .iter()
-            .rposition(|frame| matches!(frame, Frame::Quoted(..) | Frame::Overflow))
-        {
-            for _ in 0..=depth {
-                self.pop();
+        let mut discard = 0;
+        for (depth, frame) in self.frames.iter().enumerate() {
+            match frame {
+                Frame::Root | Frame::Substitution => break,
+                Frame::List | Frame::Object if depth == 0 => break,
+                Frame::List | Frame::Object => (),
+                Frame::Quoted(..) | Frame::Overflow | Frame::Parentheses => discard = depth + 1,
             }
         }
-        while self.frames[0] == Frame::Parentheses {
+        for _ in 0..discard {
             self.pop();
         }
     }
@@ -181,7 +186,7 @@ impl<'a> Context<'a> {
                     continue;
                 }
                 if let Some(rest) = part.strip_prefix("$(") {
-                    self.push(Frame::Parentheses);
+                    self.push(Frame::Substitution);
                     part = rest;
                     continue;
                 }
@@ -195,7 +200,7 @@ impl<'a> Context<'a> {
                     ']' if top == Frame::List => self.pop(),
                     '}' if top == Frame::Object => self.pop(),
                     '(' if !matches!(top, Frame::Quoted(..)) => self.push(Frame::Parentheses),
-                    ')' if top == Frame::Parentheses => self.pop(),
+                    ')' if matches!(top, Frame::Parentheses | Frame::Substitution) => self.pop(),
                     _ => (),
                 }
             }
@@ -221,7 +226,7 @@ impl<'a> Context<'a> {
             match frame {
                 Frame::Overflow => return false,
                 Frame::Root => break,
-                Frame::Parentheses => return rest.starts_with(')') || argument_end(rest),
+                Frame::Parentheses | Frame::Substitution => return rest.starts_with(')') || argument_end(rest),
                 Frame::List | Frame::Object => {
                     if !structured && !member(&self.text[..start], frame) {
                         break;
