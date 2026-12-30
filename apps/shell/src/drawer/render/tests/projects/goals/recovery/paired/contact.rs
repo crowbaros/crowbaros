@@ -74,11 +74,61 @@ fn a_missing_link_can_only_check_an_uncertain_start_and_never_offers_to_send_it(
     paired["unlinked"] = json!(true);
     paired["view"]["state"] = json!("unsent");
     paired["view"].as_object_mut().unwrap().remove("child");
-    deliver(&d.view, d.win, data);
+    deliver(&d.view, d.win, data.clone());
     tab_to(&mut d, "goal-reconnect:remote", "Reconnect");
     d.keys("enter");
     assert!(has(d.win, Role::Button, "Check assignment"));
     assert!(!has(d.win, Role::Button, "Retry contact"));
+
+    data["request"] = pending_stop(&mut d)["request"].clone();
+    data["status"]["g-map"]["tasks"][0]["paired"]
+        .as_object_mut()
+        .unwrap()
+        .remove("unlinked");
+    deliver(&d.view, d.win, data);
+    assert!(has(d.win, Role::Button, "Check assignment"));
+    d.win.simulate_input("127.0.0.1:4567");
+    d.keys("enter");
+    let (_, Request::GoalTask { operation }, None) = next(&d) else {
+        panic!()
+    };
+    assert_eq!(serde_json::to_value(operation).unwrap()["kind"], "status");
+}
+
+fn independent_receipt(cx: &mut TestAppContext, state: &str, label: &str) {
+    let mut d = Drawer::open(cx);
+    let mut data = pending_stop(&mut d);
+    data["goals"][0]["pending_stops"] = json!([]);
+    let task = &mut data["status"]["g-map"]["tasks"][0];
+    task["state"] = json!(state);
+    let paired = &mut task["paired"];
+    let view = &mut paired["view"];
+    view["state"] = json!(state);
+    view["independent"] = json!(true);
+    view["unconfirmed"] = json!(false);
+    if state == "done" {
+        view["check"] = json!("finished");
+        paired["excerpt"] = json!("Read the findings");
+    }
+    deliver(&d.view, d.win, data);
+    assert!(has(
+        d.win,
+        Role::Status,
+        &format!("On Writer · Writer · Independent · {label}")
+    ));
+    for action in ["Follow up Stop", "Reconnect", "Retry contact", "Send saved task"] {
+        assert!(!has(d.win, Role::Button, action), "{action}");
+    }
+}
+
+#[gpui::test]
+fn the_goal_identifies_work_that_continues_independently_after_stop(cx: &mut TestAppContext) {
+    independent_receipt(cx, "working", "Working");
+}
+
+#[gpui::test]
+fn the_goal_identifies_a_completed_assignment_made_independent(cx: &mut TestAppContext) {
+    independent_receipt(cx, "done", "Done");
 }
 
 #[gpui::test]
