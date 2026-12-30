@@ -60,16 +60,6 @@ fn missing() -> ProjectError {
     lost("The files from before this work were not kept, or are no longer kept.")
 }
 
-pub(super) fn contains(saved: &Scope, point: &Point, full: &Path) -> bool {
-    point
-        .scope
-        .folders
-        .iter()
-        .filter(|folder| full.starts_with(&folder.path))
-        .max_by_key(|folder| folder.path.len())
-        .is_some_and(|folder| saved.folders.contains(folder))
-}
-
 impl<'a> Selection<'a> {
     fn parts(book: &mut Book, job: &'a RecoveryJob, current: &[&Scope]) -> Result<Vec<Part<'a>>, ProjectError> {
         let mut parts = Vec::new();
@@ -128,17 +118,14 @@ impl<'a> Selection<'a> {
                 continue;
             }
             let Some(point) = book.point(&record.id)? else { continue };
-            let mut saved = point.scope.clone();
-            if matches!(job.selection, RecoveryScope::Group { .. } | RecoveryScope::Thread) {
-                saved.folders.retain(|folder| {
-                    current.iter().any(|scope| scope.folders.contains(folder)) && restore::available(folder)
-                });
-                let Some(first) = saved.folders.first() else { continue };
-                if saved.folders.len() < point.scope.folders.len() {
-                    saved.cwd.clone_from(&first.path);
-                }
+            let saved = if matches!(job.selection, RecoveryScope::Group { .. } | RecoveryScope::Thread) {
+                restore::available_scope(&point.scope, current)
+            } else {
+                point.scope.clone()
+            };
+            if !saved.folders.is_empty() {
+                return Ok((point, saved));
             }
-            return Ok((point, saved));
         }
         Err(missing())
     }
@@ -202,7 +189,7 @@ impl<'a> Selection<'a> {
                 let root = point.base()?;
                 for path in beside {
                     let full = root.join(path);
-                    if contains(&saved, &point, &full)
+                    if point.covered_by(&saved, &full)
                         && let Ok(name) = full.strip_prefix(base)
                     {
                         kept.insert(name.to_string_lossy().into_owned());

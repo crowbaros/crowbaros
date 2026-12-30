@@ -273,6 +273,19 @@ pub(super) fn available(folder: &crate::project::Folder) -> bool {
     verified(&source_folder(folder)).is_ok()
 }
 
+pub(super) fn available_scope(saved: &Scope, current: &[&Scope]) -> Scope {
+    let mut scope = saved.clone();
+    scope
+        .folders
+        .retain(|folder| current.iter().any(|scope| scope.folders.contains(folder)) && available(folder));
+    if scope.folders.len() < saved.folders.len()
+        && let Some(first) = scope.folders.first()
+    {
+        scope.cwd.clone_from(&first.path);
+    }
+    scope
+}
+
 impl<'a> Places<'a> {
     pub(super) fn for_integration(scope: &'a Scope, registered: &'a [String]) -> Result<Self, ProjectError> {
         let mut places = Self::open(Path::new(&scope.cwd), scope, &[scope], registered)?;

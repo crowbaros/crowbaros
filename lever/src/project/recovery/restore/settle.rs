@@ -124,12 +124,26 @@ fn settle_one(
     application: Option<&str>,
     settlement: &Arc<Settlement>,
 ) -> Result<(), Trouble> {
-    let mut places = Places::open(point.base()?, &point.scope, scopes, registered)?;
+    let base = point.base()?;
+    let available =
+        (application.is_none() && point.scope.folders.len() > 1).then(|| available_scope(&point.scope, scopes));
+    let saved = available.as_ref().unwrap_or(&point.scope);
+    if saved.folders.is_empty() {
+        return Ok(());
+    }
+    let mut places = Places::open(base, saved, scopes, registered)?;
     places.integration = application.is_some();
     places.settlement = Some(settlement.clone());
     let applying = application == Some(point.id.as_str());
     let (mut done, mut kept, mut ended) = (Done::default(), Vec::new(), Ended::Interrupted);
     for change in book.changes(&point.id)? {
+        if change.temporary.is_some()
+            && saved.folders.len() < point.scope.folders.len()
+            && !point.covered_by(saved, &base.join(&change.path))
+        {
+            ended = Ended::NotYet;
+            continue;
+        }
         match settle_file(book, &places, &change, point, applying) {
             Ok(swapped) => done.record(
                 swapped,

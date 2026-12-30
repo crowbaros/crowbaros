@@ -275,13 +275,14 @@ impl RecoveryJob {
             let changes = book.changes(&point.id).map_err(|error| storage(&error))?;
             let candidates = changes
                 .into_iter()
+                .filter(|change| change.temporary.is_none())
                 .map(|change| Candidate {
                     path: change.path,
                     before: Then::Kept(change.before),
                     after: Some(change.after),
                 })
                 .collect();
-            return Ok((candidates, point.partial, missing));
+            return Ok((candidates, point.partial || !point.ended, missing));
         }
         let main = point.scope.folders.first();
         let scope = Scope {
@@ -569,7 +570,7 @@ impl RecoveryJob {
             incomplete |= partial;
             let relative = |path: &str| {
                 let full = root.join(path);
-                if point.parent.is_some() && !selection::contains(&selection.saved, point, &full) {
+                if point.parent.is_some() && !point.covered_by(&selection.saved, &full) {
                     return None;
                 }
                 Some(full.strip_prefix(base).ok()?.to_string_lossy().into_owned())

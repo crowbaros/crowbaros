@@ -147,6 +147,15 @@ impl Point {
     pub(super) fn base(&self) -> Result<&Path, ProjectError> {
         common_base(&self.scope.folders).ok_or_else(|| lost("The saved project folder is missing."))
     }
+
+    pub(super) fn covered_by(&self, scope: &Scope, full: &Path) -> bool {
+        self.scope
+            .folders
+            .iter()
+            .filter(|folder| full.starts_with(&folder.path))
+            .max_by_key(|folder| folder.path.len())
+            .is_some_and(|folder| scope.folders.contains(folder))
+    }
 }
 
 struct Left {
@@ -640,7 +649,8 @@ impl Book {
     ) -> rusqlite::Result<Vec<(String, i64, u32, bool)>> {
         self.conn
             .prepare_cached(
-                "SELECT id,at,(SELECT count(*) FROM files WHERE point=points.id AND after=1),interrupted OR NOT ended
+                "SELECT id,at,(SELECT count(*) FROM files WHERE point=points.id AND after=1 AND temporary IS NULL),
+                        interrupted OR NOT ended
                  FROM points LEFT JOIN restore_selections s ON s.point=points.id
                  WHERE parent IN (SELECT value FROM json_each(?1)) AND s.selection IS ?2 ORDER BY number DESC LIMIT 32",
             )?
