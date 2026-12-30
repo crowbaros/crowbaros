@@ -120,6 +120,10 @@ CREATE TABLE IF NOT EXISTS integrations (
     receipt TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS integrations_by_project ON integrations(project,number);
+CREATE TABLE IF NOT EXISTS copy_git_starts (
+    point TEXT PRIMARY KEY NOT NULL REFERENCES points(id) ON DELETE CASCADE,
+    files TEXT NOT NULL
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS copy_applications (
     copy TEXT PRIMARY KEY NOT NULL,
     start TEXT NOT NULL REFERENCES points(id) ON DELETE CASCADE,
@@ -375,10 +379,15 @@ impl Book {
     }
 
     pub(super) fn save_start(&mut self, start: &Start) -> Result<(), ProjectError> {
-        self.save_start_with_paths(start, None)
+        self.save_start_with_evidence(start, None, None)
     }
 
-    pub(super) fn save_start_with_paths(&mut self, start: &Start, paths: Option<Digest>) -> Result<(), ProjectError> {
+    pub(super) fn save_start_with_evidence(
+        &mut self,
+        start: &Start,
+        paths: Option<Digest>,
+        git: Option<&str>,
+    ) -> Result<(), ProjectError> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -421,6 +430,12 @@ impl Book {
                 stopped: snapshot.is_stopped(),
             }
             .insert(&tx)?;
+            if let Some(files) = git {
+                tx.execute(
+                    "INSERT INTO copy_git_starts(point, files) VALUES (?1, ?2)",
+                    params![start.point, files],
+                )?;
+            }
             if let Some(paths) = paths {
                 tx.execute(
                     "INSERT INTO prepared_copies(point,paths) VALUES (?1,?2)",

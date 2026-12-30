@@ -3,6 +3,7 @@ mod inspect;
 mod inventory;
 mod storage;
 
+pub(in crate::project) use inspect::{GitFiles, git_files};
 pub(crate) use storage::storage;
 
 use super::git::{CHECK_GIT, OTHER_GIT_WORK};
@@ -13,7 +14,7 @@ pub(crate) use erase::{Outcome, remove, remove_if_applied};
 use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 pub(crate) const REMOVING: &str = "Lever is removing this copy. Start a new thread in the project to continue.";
@@ -38,6 +39,7 @@ pub(crate) struct Plan {
 pub(crate) struct Inspection {
     pub(crate) review: CopyReview,
     pub(crate) seals: Vec<String>,
+    git: BTreeMap<String, GitFiles>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,8 +70,34 @@ pub(crate) struct Settled {
 }
 
 impl Inspection {
+    pub(in crate::project) fn check_git(&mut self, mut start: impl FnMut(&ProjectCopy) -> Option<GitFiles>) {
+        for row in &mut self.review.copies {
+            let Some(files) = self.git.remove(&row.copy.id) else {
+                continue;
+            };
+            let changed = match start(&row.copy) {
+                Some(original) => files
+                    .keys()
+                    .chain(original.keys())
+                    .filter(|name| original.get(*name) != files.get(*name))
+                    .cloned()
+                    .collect::<BTreeSet<_>>(),
+                None => BTreeSet::from([".git".to_string()]),
+            };
+            if !changed.is_empty() {
+                row.work = CopyWork::Unique {
+                    edits: changed.len() as u64,
+                    paths: changed.into_iter().take(inspect::EXAMPLES).collect(),
+                    commits: 0,
+                    revisions: Vec::new(),
+                };
+            }
+        }
+    }
+
     pub(crate) fn clean(&self) -> bool {
-        !self.review.discard
+        self.git.is_empty()
+            && !self.review.discard
             && matches!(self.review.copies.as_slice(), [row] if row.blocked.is_none() && row.work == CopyWork::Clean)
     }
 }
@@ -158,7 +186,12 @@ fn prepared_name(copy: &ProjectCopy) -> String {
     format!(".preparing-{}", copy.id)
 }
 
-fn measure(row: &mut ReviewedCopy, until: Instant, automatic: bool) -> Result<String> {
+fn measure(
+    row: &mut ReviewedCopy,
+    until: Instant,
+    automatic: bool,
+    git: &mut BTreeMap<String, GitFiles>,
+) -> Result<String> {
     let copy = &row.copy;
     let opened = parent(copy)?;
     let dir = opened
@@ -197,6 +230,9 @@ fn measure(row: &mut ReviewedCopy, until: Instant, automatic: bool) -> Result<St
     )?;
     row.bytes = Some(measured.bytes);
     row.work = measured.work;
+    if copy.git.is_some() && row.work == CopyWork::Clean {
+        git.insert(copy.id.clone(), measured.git_files);
+    }
     Ok(format!("{prefix}{}", measured.seal))
 }
 
@@ -210,11 +246,12 @@ pub(crate) fn inspect_for_retention(review: CopyReview) -> Inspection {
 
 fn inspect_copies(mut review: CopyReview, automatic: bool) -> Inspection {
     let until = Instant::now() + super::TIME_LIMIT;
+    let mut git = BTreeMap::new();
     let seals = review
         .copies
         .iter_mut()
         .map(|row| {
-            measure(row, until, automatic).unwrap_or_else(|error| {
+            measure(row, until, automatic, &mut git).unwrap_or_else(|error| {
                 let message = match error.message() {
                     REPLACED => REPLACED,
                     CHANGED => CHANGED,
@@ -228,5 +265,5 @@ fn inspect_copies(mut review: CopyReview, automatic: bool) -> Inspection {
             })
         })
         .collect();
-    Inspection { review, seals }
+    Inspection { review, seals, git }
 }

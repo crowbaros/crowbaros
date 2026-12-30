@@ -418,6 +418,46 @@ mod review;
 mod rounds;
 
 #[test]
+fn retention_keeps_the_uncommitted_version_a_delegate_started_from_after_the_result_is_committed() {
+    use crate::projects::copies::retention::{choose, expire, integrate};
+
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    repo(&book);
+    fs::write(book.join("text"), "my uncommitted draft").unwrap();
+    let (lever, mut peer, parent) = at_work(&dir.0, Vec::new(), &book);
+    let project = call(&mut peer, json!({"op":"open-project","path":book}))["project"].clone();
+    let task = assignment(
+        "fixture",
+        "fixture",
+        "Run here: cat text; printf revised > text",
+        &json!({"type":"copy"}),
+    );
+    let turn = send_calls(&dir.0, &mut peer, &parent, json!([in_copies("review", &[task])]));
+    let receipt = tool_results(&mut peer, &parent, turn)["replies"][0].clone();
+    let child = &receipt["tasks"][0]["copy"];
+    assert_eq!(report(&mut peer, &parent, turn)[0]["answer"], "my uncommitted draft");
+    let path = Path::new(child["copy_path"].as_str().unwrap());
+    let id = &child["copy_id"];
+    let point = integrate(&mut peer, &project, id, "text");
+    expire(&lever, &point);
+    git(&book, &["commit", "-am", "Keep the delegated result"]);
+    choose(&mut peer, "forever", "one-day");
+    let review = call(
+        &mut peer,
+        json!({"op":"review-copies","type":"project","project":project}),
+    );
+    assert_eq!(review["copies"][0]["copy"]["id"], *id, "{review}");
+    assert_eq!(
+        review["copies"][0]["work"]["unique"]["paths"],
+        json!(["text"]),
+        "{review}"
+    );
+    assert_eq!(git(&book, &["show", "HEAD:text"]), "revised");
+    assert_eq!(git(path, &["show", "lever-start:text"]), "my uncommitted draft");
+}
+
+#[test]
 fn copy_retention_counts_and_reclaims_personal_and_delegated_work_but_deletion_alone_releases_nothing() {
     use crate::projects::copies::retention::{allocated, choose, expire, integrate, storage, wait_removed};
 

@@ -1,6 +1,6 @@
 use super::{Done, Log, Pending, Plan, RequestOutcome, ReviewCopies, Service, removal};
 use crate::project::recovery::Keeper;
-use crate::project::recovery::integration::{Application, Source};
+use crate::project::recovery::integration::{Application, Source, check_git_starts};
 use crate::service::unix_now;
 use crate::settings::CopyRemovalCheck;
 use crowbar_protocol::lever::CopyRetention;
@@ -53,7 +53,8 @@ impl Evidence {
     }
 
     fn inspect(self, plan: Plan) -> Option<Box<Checked>> {
-        let inspection = removal::inspect_for_retention(plan.review.clone());
+        let mut inspection = removal::inspect_for_retention(plan.review.clone());
+        check_git_starts(Some(&self.keeper), &mut inspection);
         if !inspection.clean()
             || !self
                 .application

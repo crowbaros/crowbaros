@@ -434,6 +434,125 @@ fn local_tags_and_branches_keep_their_copies_even_when_the_commit_is_in_the_proj
     );
     assert!(git(&book, &["tag", "-l"]).is_empty());
     assert!(git(working(&dangling), &["cat-file", "tag", &object]).contains("unreferenced notes"));
+    for (copy, path) in [
+        (&tag, ".git/refs/tags/draft"),
+        (&packed, ".git/packed-refs"),
+        (&branch, ".git/refs/heads/local"),
+        (&dangling, ".git/objects"),
+    ] {
+        let review = removal::review(&mut peer, &project, &copy["id"]);
+        assert!(
+            review["copies"][0]["work"]["unique"]["paths"]
+                .as_array()
+                .is_some_and(|paths| paths.contains(&json!(path))),
+            "{review}"
+        );
+        let discard = removal::confirm(&mut peer, &review);
+        assert_eq!(discard["discard"], true, "{discard}");
+        assert!(working(copy).is_dir());
+        assert_eq!(removal::confirm(&mut peer, &discard)["reply"], "copies-removed");
+        assert!(!working(copy).exists());
+    }
+}
+
+#[test]
+fn local_git_settings_unapplied_patches_and_unreferenced_objects_survive_retention() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    repo(&book);
+    let mut lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    let [notes, patch, message, object, missing, ready] = drafts(&mut peer, &project);
+    let branch = git(working(&notes), &["branch", "--show-current"]);
+    let key = format!("branch.{branch}.description");
+    git(working(&notes), &["config", "--local", &key, "my branch notes"]);
+    for (copy, name) in [
+        (&notes, "notes"),
+        (&patch, "patch"),
+        (&message, "message"),
+        (&object, "object"),
+        (&missing, "missing"),
+        (&ready, "control"),
+    ] {
+        apply_file(&mut peer, &lever, copy, name);
+    }
+    let queue = working(&patch).join(".git/rebase-apply");
+    fs::create_dir(&queue).unwrap();
+    fs::write(queue.join("0001"), "unapplied patch").unwrap();
+    let draft = working(&message).join(".git/COMMIT_EDITMSG");
+    fs::write(&draft, "draft message").unwrap();
+    let path = working(&object).join("new");
+    fs::write(&path, "abandoned draft").unwrap();
+    git(working(&object), &["add", "new"]);
+    let blob = git(working(&object), &["rev-parse", ":new"]);
+    git(working(&object), &["reset", "--", "new"]);
+    fs::remove_file(path).unwrap();
+    git(working(&ready), &["update-index", "--refresh"]);
+    lever.kill_and_wait();
+    let db = rusqlite::Connection::open(lever.state.join("recovery.db")).unwrap();
+    assert_eq!(
+        db.execute(
+            "DELETE FROM copy_git_starts WHERE point=(SELECT start FROM copy_applications WHERE copy=?1)",
+            [missing["id"].as_str().unwrap()]
+        )
+        .unwrap(),
+        1
+    );
+    drop(db);
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    choose(&mut peer, "forever", "one-day");
+    wait_removed(&lever, &ready["id"]);
+    assert_eq!(listed(&mut peer, &project).len(), 5);
+    assert_eq!(git(working(&notes), &["config", "--local", &key]), "my branch notes");
+    assert_eq!(fs::read(queue.join("0001")).unwrap(), b"unapplied patch");
+    assert_eq!(fs::read(draft).unwrap(), b"draft message");
+    assert_eq!(git(working(&object), &["cat-file", "blob", &blob]), "abandoned draft");
+    for (copy, path) in [
+        (&notes, ".git/config"),
+        (&patch, ".git/rebase-apply/0001"),
+        (&message, ".git/COMMIT_EDITMSG"),
+        (&object, ".git/objects"),
+        (&missing, ".git"),
+    ] {
+        let review = removal::review(&mut peer, &project, &copy["id"]);
+        assert_eq!(
+            review["copies"][0]["work"]["unique"]["paths"],
+            json!([path]),
+            "{review}"
+        );
+        assert_eq!(removal::confirm(&mut peer, &review)["discard"], true, "{review}");
+        assert!(working(copy).is_dir());
+    }
+}
+
+#[test]
+fn a_complete_merge_keeps_the_only_standalone_version_of_a_git_edit() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    repo(&book);
+    fs::write(book.join("text"), "One\nTwo\nThree\nFour\nFive\n").unwrap();
+    git(&book, &["commit", "-am", "Give both edits room"]);
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    let [draft, ready] = drafts(&mut peer, &project);
+    let standalone = "Draft\nTwo\nThree\nFour\nFive\n";
+    fs::write(working(&draft).join("text"), standalone).unwrap();
+    fs::write(book.join("text"), "One\nTwo\nThree\nFour\nOther\n").unwrap();
+    let point = integrate(&mut peer, &project, &draft["id"], "text");
+    expire(&lever, &point);
+    apply_file(&mut peer, &lever, &ready, "control");
+    choose(&mut peer, "forever", "one-day");
+    wait_removed(&lever, &ready["id"]);
+    assert_eq!(
+        fs::read_to_string(book.join("text")).unwrap(),
+        "Draft\nTwo\nThree\nFour\nOther\n"
+    );
+    assert_eq!(fs::read_to_string(working(&draft).join("text")).unwrap(), standalone);
+    let review = removal::review(&mut peer, &project, &draft["id"]);
+    assert_eq!(review["copies"][0]["work"]["unique"]["paths"], json!(["text"]));
 }
 
 #[test]

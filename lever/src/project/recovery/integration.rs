@@ -128,9 +128,16 @@ pub(crate) fn remember(state: &Path, copy: &ProjectCopy, folder: &CopyFolder, pa
     }
     copies::verify(folder)?;
     let mut snapshot = history::capture(&scope(folder), &[], LOOK_LIMITS);
+    let git = if copy.git.is_some() && folder != &copy.working {
+        copies::removal::git_files(folder)
+            .ok()
+            .and_then(|files| serde_json::to_string(&files).ok())
+    } else {
+        None
+    };
     copies::verify(folder)?;
     let large = snapshot.take_large();
-    book.save_start_with_paths(
+    book.save_start_with_evidence(
         &Start {
             point,
             project: copy.project.clone(),
@@ -140,7 +147,28 @@ pub(crate) fn remember(state: &Path, copy: &ProjectCopy, folder: &CopyFolder, pa
             large,
         },
         paths,
+        git.as_deref(),
     )
+}
+
+fn git_at_start(book: &Book, copy: &ProjectCopy) -> Option<copies::removal::GitFiles> {
+    if copy.git.is_none() {
+        return Some(BTreeMap::new());
+    }
+    let stored: String = book
+        .conn
+        .query_row(
+            "SELECT files FROM copy_git_starts WHERE point=?1",
+            [start_id(copy)],
+            |row| row.get(0),
+        )
+        .ok()?;
+    serde_json::from_str(&stored).ok()
+}
+
+pub(crate) fn check_git_starts(keeper: Option<&Keeper>, inspection: &mut copies::removal::Inspection) {
+    let book = std::cell::LazyCell::new(|| keeper?.open().ok());
+    inspection.check_git(|copy| git_at_start(book.as_ref()?, copy));
 }
 
 fn stale() -> ProjectError {

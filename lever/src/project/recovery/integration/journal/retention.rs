@@ -31,6 +31,7 @@ fn evidence(
     edits: &CopyEdits,
     changes: &[Change],
     result: &BTreeMap<String, Version>,
+    git: &copies::removal::GitFiles,
 ) -> String {
     fingerprint((
         &receipt.point,
@@ -43,6 +44,7 @@ fn evidence(
         edits,
         changes,
         result,
+        git,
     ))
 }
 
@@ -62,6 +64,7 @@ pub(super) fn remember(
         if let Some(revision) = selection.revisions.get(id)
             && let Some(edits) = selection.copy_edits.get(id)
             && complete(receipt, source, edits)
+            && let Some(git) = git_at_start(book, &source.copy)
         {
             tx.execute(
                 "INSERT INTO copy_applications(copy,start,point,revision,evidence) VALUES (?1,?2,?3,?4,?5)",
@@ -70,7 +73,7 @@ pub(super) fn remember(
                     start_id(&source.copy),
                     receipt.point,
                     revision,
-                    evidence(receipt, edits, &changes, &selection.expected)
+                    evidence(receipt, edits, &changes, &selection.expected, &git)
                 ],
             )?;
         }
@@ -180,7 +183,10 @@ impl Application {
         let changes = book.changes(&apply)?;
         let places = Places::for_integration(&root, registered)?;
         let result = result_files(&receipt, &places)?;
-        if evidence(&receipt, &edits, &changes, &result) != saved {
+        let Some(git) = git_at_start(book, &source.copy) else {
+            return Ok(false);
+        };
+        if evidence(&receipt, &edits, &changes, &result, &git) != saved {
             return Ok(false);
         }
         for change in &changes {
