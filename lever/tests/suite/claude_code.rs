@@ -1560,25 +1560,29 @@ fn claude_two_instances_keep_separate_config_dir_and_sign_in() {
         &json!({ "default_steps": [{ "step": "text", "text": "isolated reply" }] }),
     );
 
-    let settings = write_claude_settings(
-        &dir.0,
-        json!([
-            claude_instance_json(
-                "claude-code",
-                "Claude Personal",
-                &script_path,
-                Some(&log_one),
-                Some(&cfg_one)
-            ),
-            claude_instance_json(
-                "claude-work",
-                "Claude Work",
-                &script_path,
-                Some(&log_two),
-                Some(&cfg_two)
-            ),
-        ]),
+    let mut first = claude_instance_json(
+        "claude-code",
+        "Claude Personal",
+        &script_path,
+        Some(&log_one),
+        Some(&cfg_one),
     );
+    let mut second = claude_instance_json(
+        "claude-work",
+        "Claude Work",
+        &script_path,
+        Some(&log_two),
+        Some(&cfg_two),
+    );
+    first["args"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("--thinking-display=omitted"));
+    second["args"]
+        .as_array_mut()
+        .unwrap()
+        .extend([json!("--thinking-display"), json!("omitted")]);
+    let settings = write_claude_settings(&dir.0, json!([first, second]));
     let lever = RunningLever::start_raw(
         &dir.0,
         my_uid(),
@@ -1605,6 +1609,8 @@ fn claude_two_instances_keep_separate_config_dir_and_sign_in() {
             .find(|e| e["event"] == "spawn" && e["no_session_persistence"] == false)
             .unwrap();
         assert_eq!(session["claude_config_dir"], expected.to_str().unwrap());
+        let args = session["argv"].to_string();
+        assert!(args.contains("omitted") && !args.contains("summarized"), "{args}");
     }
 }
 
@@ -1785,6 +1791,7 @@ fn claude_threads_first_title_is_written_by_its_small_model_in_a_run_that_saves_
         .filter_map(Value::as_str)
         .collect();
     assert!(argv.contains(&"--no-session-persistence"), "{argv:?}");
+    assert!(!argv.iter().any(|arg| arg.starts_with("--thinking-display")));
     assert!(argv.contains(&r#"{"disableAllHooks":true}"#), "{argv:?}");
     let tools = argv.iter().position(|a| *a == "--tools").expect("--tools is given");
     assert_eq!(argv.get(tools + 1), Some(&""), "{argv:?}");
