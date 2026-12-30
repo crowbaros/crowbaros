@@ -276,7 +276,8 @@ pub(in super::super) struct RecoveryCheck {
 pub(in super::super) enum ProjectCheck {
     Handoff {
         folders: FolderRules,
-        review: Box<super::super::mcp_tools::HandoffReview>,
+        caller: Box<MainCaller>,
+        request: Box<DelegateGroup>,
     },
     Fleet {
         thread: String,
@@ -471,7 +472,7 @@ impl ProjectCheck {
             | Self::ImagePrompt { folders: check, .. } => check.thread(),
             Self::Targets { thread, .. } => thread.as_deref(),
             Self::Fleet { thread, .. } => Some(thread),
-            Self::Handoff { review, .. } => Some(&review.request.thread),
+            Self::Handoff { request, .. } => Some(&request.thread),
             Self::Recover(check) => Some(&check.request.thread),
             Self::Assign(check) => Some(&check.request.thread),
             Self::StartTask(check) => Some(&check.parent),

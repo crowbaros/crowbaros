@@ -384,9 +384,21 @@ impl Service {
                     outcome.reply = outcome.reply.map(|reply| reply.for_request(group));
                     outcome
                 }
-                ProjectCheck::Handoff { folders, review } => {
+                ProjectCheck::Handoff {
+                    folders,
+                    caller,
+                    request,
+                } => {
                     let Some(peer) = peer_id else { continue };
-                    self.checked_handoff_review(peer, *review, &folders, &result, log)
+                    let checked = if caller.valid(self, &request.thread) {
+                        self.admit_group(&request, false).and_then(|parent| {
+                            self.check_handoff(&request)?;
+                            self.plan_outgoing(&request, &parent, &folders, &result).map(|_| ())
+                        })
+                    } else {
+                        Err(stale_caller())
+                    };
+                    self.checked_handoff_review(peer, &request.thread, checked, log)
                 }
                 ProjectCheck::Fleet { folders, check, .. } => {
                     let Some(peer) = peer_id else { continue };
