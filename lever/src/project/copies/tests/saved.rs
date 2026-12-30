@@ -290,11 +290,12 @@ fn a_saved_delegate_explains_why_ignored_settings_cannot_come_from_live_files() 
 fn saved_git_files_do_not_require_resolving_conflicts_in_the_original_index() {
     let fixture = Fixture::repository();
     let root = &fixture.source;
+    put(root, "chapter", "draft");
     let base = fixture.commit("first");
     let source = recorded(&fixture, false);
-    put(root, "page", "ours");
+    put(root, "chapter", "ours");
     let ours = fixture.commit("ours");
-    put(root, "page", "theirs");
+    put(root, "chapter", "theirs");
     let theirs = fixture.commit("theirs");
     git(root, &["read-tree", "--reset", &ours]);
     git(root, &["read-tree", "-i", "-m", &base, &ours, &theirs]);
@@ -304,10 +305,10 @@ fn saved_git_files_do_not_require_resolving_conflicts_in_the_original_index() {
     assert!(conflict.message().contains("conflicts"), "{conflict:?}");
     fixture.empty();
     let copy = fixture.made(&earlier(), source).unwrap();
-    assert_eq!(fs::read(at(&copy).join("page")).unwrap(), b"original");
+    assert_eq!(fs::read(at(&copy).join("chapter")).unwrap(), b"draft");
     assert!(git(at(&copy), &["status", "--porcelain"]).is_empty());
     assert_eq!(fs::read(root.join(".git/index")).unwrap(), before);
-    assert_eq!(fs::read(root.join("page")).unwrap(), b"theirs");
+    assert_eq!(fs::read(root.join("chapter")).unwrap(), b"theirs");
 }
 
 #[test]
