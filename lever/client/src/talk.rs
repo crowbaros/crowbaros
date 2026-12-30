@@ -219,9 +219,24 @@ fn follow_assignment(
     parent: &TaskParent,
     activity: &mut ThreadActivity,
 ) -> Result<()> {
-    let task = interruptible_lookup(crate::commands::parent_task(lever, child, parent, true))?;
+    let task = crate::commands::parent_task(lever, child, parent, true)?;
     activity.follow_assignment(parent, task);
     Ok(())
+}
+
+fn follow_during_turn(
+    lever: &mut Connection,
+    child: &str,
+    parent: &TaskParent,
+    activity: &mut ThreadActivity,
+) -> Result<()> {
+    match follow_assignment(lever, child, parent, activity) {
+        Err(error) if error.kind() == ErrorKind::Interrupted => {
+            activity.pending_assignment = Some(Box::new(parent.clone()));
+            Ok(())
+        }
+        result => result,
+    }
 }
 
 fn parent_event(
@@ -231,10 +246,8 @@ fn parent_event(
     event: &Event,
 ) -> Result<()> {
     if let Some((child, parent)) = activity.restored_assignment(event) {
-        let task = interruptible_lookup(crate::commands::parent_task(lever, child, &parent, true))?;
         answer.make_way()?;
-        activity.follow_assignment(&parent, task);
-        return Ok(());
+        return follow_during_turn(lever, &child, &parent, activity);
     }
     activity.parent_event(answer, event)
 }
@@ -1408,7 +1421,7 @@ pub(crate) fn once(
         && matches!(reply, Reply::Sent { .. } | Reply::Queued { .. })
         && let Some(parent) = interruptible_lookup(crate::commands::task_parent(lever, child))?
     {
-        follow_assignment(lever, child, &parent, &mut activity)?;
+        follow_during_turn(lever, child, &parent, &mut activity)?;
     }
     after_delivery(lever, &mut thread, reply, &mut activity).map(|outcome| outcome.ended)
 }
@@ -1505,7 +1518,12 @@ fn lines(
         return Ok(ended);
     }
     let mut refresh_project = false;
-    loop {
+    'prompt: loop {
+        if let Some(child) = thread.as_deref()
+            && let Some(parent) = activity.pending_assignment.take()
+        {
+            follow_assignment(lever, child, &parent, &mut activity)?;
+        }
         if prompted {
             eprint!("> ");
         }
@@ -1576,12 +1594,8 @@ fn lines(
                                 let Some(ended) = watched else {
                                     return Ok(left(last));
                                 };
-                                answer = Answer::new();
-                                streaming = None;
                                 last = ended;
-                                if prompted {
-                                    eprint!("> ");
-                                }
+                                continue 'prompt;
                             }
                             Event::Text { thread, turn, text } => {
                                 let source = (thread, turn);
@@ -1671,10 +1685,8 @@ fn lines(
                                 let Some(ended) = watched else {
                                     return Ok(left(last));
                                 };
-                                answer = Answer::new();
-                                streaming = None;
                                 last = ended;
-                                eprint!("> ");
+                                continue 'prompt;
                             }
                             Event::Request {
                                 thread: tid, request, ..

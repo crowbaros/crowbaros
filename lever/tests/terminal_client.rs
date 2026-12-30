@@ -857,20 +857,95 @@ fn interrupt_while_finding_warnings(queued: bool) {
     } else {
         assert_eq!(cancel, json!({"op":"stop","thread":"t-1","turn":2}));
     }
-    let pending = if queued {
-        json!({"reply":"error","code":"no-thread","message":"There is no such thread."})
-    } else {
-        json!({"reply":"tasks","thread":"parent","tasks":[]})
-    };
-    write_framed(&mut stream, &pending);
+    write_framed(
+        &mut stream,
+        &json!({"reply":"error","code":"no-thread","message":"There is no such thread."}),
+    );
     write_framed(&mut stream, &json!({"reply":"ok"}));
     if queued {
         client.wait_for_err("Taken back.");
-        assert!(!client.err.lock().unwrap().contains("no such thread"));
     } else {
         write_framed(&mut stream, &json!({"event":"stopped","thread":"t-1","turn":2}));
     }
     assert_eq!(client.ended(), 130);
+    let err = client.err.lock().unwrap();
+    assert!(!err.contains("no such thread"), "{err}");
+}
+
+#[test]
+fn following_a_delegate_can_leave_a_working_child_alone_while_loading_its_parent() {
+    interrupt_before_following("working");
+}
+
+#[test]
+fn following_a_delegate_can_leave_an_idle_child_before_printing_its_history() {
+    interrupt_before_following("done");
+}
+
+fn interrupt_before_following(state: &str) {
+    let lab = Lab::empty();
+    let (mut client, mut stream) = resume_record(
+        &lab,
+        json!({"parent":delegate_link(),"working":state=="working",
+        "turns":[{"turn":1,"state":state,"message":"Edit the draft"}]}),
+    );
+    assert_eq!(
+        read_framed(&mut stream),
+        json!({"op":"tasks","thread":"parent","watch":true})
+    );
+    client.signal(libc::SIGINT);
+    assert_eq!(stream.read(&mut [0]).unwrap(), 0, "unexpected request during resume");
+    assert_eq!(client.ended(), 130);
+    assert!(client.out.lock().unwrap().is_empty());
+    assert!(!client.err.lock().unwrap().contains("[task]"));
+}
+
+#[test]
+fn following_a_delegate_after_stopping_during_parent_restoration_keeps_warnings_live() {
+    let lab = Lab::empty();
+    let (mut client, mut stream) = resume_record(
+        &lab,
+        json!({"parent":delegate_link(),"working":true,
+        "turns":[{"turn":1,"state":"working","message":"Edit the draft"}]}),
+    );
+    let mut row = assignment_row("first", 1, "outdated.md");
+    answer_parent_watch(&mut stream, &[&row]);
+    client.wait_for_err("outdated.md also edited by “Add a test”.");
+    write_framed(
+        &mut stream,
+        &json!({"event":"archived","thread":"parent","archived":true}),
+    );
+    client.wait_for_err("No current overlap warnings.");
+    write_framed(
+        &mut stream,
+        &json!({"event":"archived","thread":"parent","archived":false}),
+    );
+    assert_eq!(
+        read_framed(&mut stream),
+        json!({"op":"tasks","thread":"parent","watch":true})
+    );
+    client.signal(libc::SIGINT);
+    assert_eq!(read_framed(&mut stream), json!({"op":"stop","thread":"t-1","turn":1}));
+    write_framed(&mut stream, &json!({"reply":"tasks","thread":"parent","tasks":[row]}));
+    write_framed(&mut stream, &json!({"reply":"ok"}));
+    write_framed(&mut stream, &json!({"event":"stopped","thread":"t-1","turn":1}));
+    client.wait_for_err("Stopped.");
+    writeln!(client.child.stdin.as_mut().unwrap(), "Keep going").unwrap();
+    row["overlaps"] = json!([]);
+    row["state"] = json!("stopped");
+    answer_parent_watch(&mut stream, &[&row]);
+    let send = read_framed(&mut stream);
+    assert_eq!(send["op"], "send");
+    assert_eq!(send["thread"], "t-1");
+    assert_eq!(send["text"], "Keep going");
+    write_framed(&mut stream, &json!({"reply":"sent","thread":"t-1","turn":2}));
+    let next = assignment_row("again", 2, "current.md");
+    send_parent_row(&mut stream, &next);
+    client.wait_for_err("current.md also edited by “Add a test”.");
+    drop(client.child.stdin.take());
+    finish_followed_message(&mut client, &mut stream, 2);
+    let err = client.err.lock().unwrap();
+    assert_eq!(err.matches("outdated.md").count(), 1, "{err}");
 }
 
 #[test]

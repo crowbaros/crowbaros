@@ -587,8 +587,14 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   terminal writes changed warnings to standard error and says
   **No current overlap warnings.** when the last one clears. Warnings
   stay hidden while the parent is archived, even if you reopen the
-  child. Restoring the parent brings back its current warnings. The parent's
-  conversation and requests stay in its own thread. Use
+  child. Restoring the parent brings back its current warnings. The parent’s
+  conversation and requests stay in its own thread.
+  Ctrl-C while `--resume CHILD` is still reading the assignment exits
+  with status 130 and leaves the child running. Once Lever accepts a
+  message, Ctrl-C can stop that turn or take back a message waiting for
+  its own turn, even while the terminal checks for warnings. If that
+  check was interrupted, the terminal checks again when you return to
+  the prompt. Use
   `--stop CHILD` to stop that thread and the work it gave out, or
   `--stop PARENT` to stop the parent and all its attached work, even if the
   parent is idle.

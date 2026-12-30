@@ -444,6 +444,7 @@ impl WatchedTask {
 #[derive(Default)]
 pub(crate) struct ThreadActivity {
     pub(crate) observed_mode: Option<(String, String)>,
+    pub(crate) pending_assignment: Option<Box<TaskParent>>,
     assignment: Option<Box<WatchedTask>>,
     tasks: HashMap<String, TaskSummary>,
     /// Titles, by Lever ID.
@@ -507,7 +508,7 @@ impl ThreadActivity {
         self.assignment.is_some()
     }
 
-    pub(crate) fn restored_assignment(&self, event: &Event) -> Option<(&str, TaskParent)> {
+    pub(crate) fn restored_assignment(&self, event: &Event) -> Option<(String, TaskParent)> {
         let Event::Archived {
             thread,
             archived: false,
@@ -519,7 +520,10 @@ impl ThreadActivity {
             .assignment
             .as_ref()
             .filter(|watch| watch.archived && watch.parent == *thread)?;
-        Some((&watch.row.child.as_ref()?.thread, assignment_link(thread, &watch.row)))
+        Some((
+            watch.row.child.as_ref()?.thread.clone(),
+            assignment_link(thread, &watch.row),
+        ))
     }
 
     pub(crate) fn parent_event(&mut self, answer: &mut Answer, event: &Event) -> Result<()> {
