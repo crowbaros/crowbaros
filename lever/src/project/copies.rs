@@ -472,7 +472,7 @@ fn make(
 ) -> Result<Option<Observation>> {
     let state = std::path::absolute(state)?;
     let mut tries = 0;
-    let (mut stage, copy, read) = loop {
+    let (mut stage, read) = loop {
         let mut progress = Progress::new(request, source.task.as_ref(), cancel, deadline);
         tries += 1;
         match prepare(source, &state, &mut progress) {
@@ -482,10 +482,16 @@ fn make(
                     return Err(error.clone());
                 }
             }
-            prepared => break prepared?,
+            prepared => {
+                let (stage, copy, read) = prepared?;
+                save(PreparedCopy {
+                    copy: Box::new(copy),
+                    paths: progress.prepared_paths,
+                })?;
+                break (stage, read);
+            }
         }
     };
-    save(copy)?;
     stage.recorded();
     check(cancel, deadline)?;
     source.verify()?;
@@ -519,7 +525,7 @@ fn prepare(
     source: &CopySource,
     state: &Path,
     progress: &mut Progress<'_>,
-) -> Result<(stage::Stage, PreparedCopy, Option<Observation>)> {
+) -> Result<(stage::Stage, ProjectCopy, Option<Observation>)> {
     progress.check()?;
     let root = source.verify()?;
     check_places(source, state, progress)?;
@@ -566,11 +572,7 @@ fn prepare(
         requested_exclusions: request.exclude.clone(),
         exclusions: progress.exclusions(),
     };
-    let prepared = PreparedCopy {
-        copy: Box::new(copy),
-        paths: progress.prepared_paths,
-    };
-    Ok((stage, prepared, read))
+    Ok((stage, copy, read))
 }
 
 fn below<V>(paths: &BTreeMap<PathBuf, V>, path: &Path, kind: FileType) -> bool {
