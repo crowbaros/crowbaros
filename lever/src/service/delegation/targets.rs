@@ -302,6 +302,17 @@ impl Service {
                 let roles = roster.offers(&context).ok()?;
                 saved.roles.insert(target.instance.clone(), roles);
             }
+            let context = self.definition_context(&giving.instance.id, project);
+            let mut teams = roster.teams(&context).ok()?;
+            for team in &mut teams {
+                if team.problem.is_none() {
+                    team.problem = team
+                        .members
+                        .iter()
+                        .find_map(|member| saved.member_problem(member, &targets));
+                }
+            }
+            saved.teams = teams;
             Some(Box::new(saved))
         });
         reply(Reply::DelegateTargets {

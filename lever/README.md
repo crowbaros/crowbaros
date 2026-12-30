@@ -1246,7 +1246,7 @@ person or applicable instructions ask for them. The
 [council check](../docs/development/lever-council-2026-12-13.md)
 records what ran with OpenCode and Codex parents. The
 [Lever plan](../docs/development/lever-plan.md) distinguishes these
-reviews from planned work such as reusable teams and assignments in
+reviews from [named teams](#named-teams) and assignments in
 [separate copies](#create-project-copy-project-copies-cancel-project-copy).
 
 Lever links skills from `/usr/share/crowbaros/skills/` into the shared
@@ -1279,6 +1279,7 @@ assignment. An optional first line of `Requires: edits` or
 `Requires: commands` rules out a delegate without that ability. A role
 cannot grant it. A role and a skill with the same name are separate files.
 Saving a role leaves personal instructions and shipped skills alone.
+[Teams](#named-teams) use `teams/NAME.json` in the same scopes.
 A project can also have [reviewed preferences](linked-projects.md#carry-reviewed-definitions)
 at `project/ID/project.json`. Use a label
 of your choice for a machine, the harness instance ID and the project ID.
@@ -4959,6 +4960,48 @@ review. A waiting task keeps its approved instructions. The task reports
 the selected source, shadowed sources and revision. Delivery can remain
 unconfirmed after interruption. Even when Lever supplied instructions,
 whether a Model followed them is unknown.
+
+<a id="named-teams"></a>
+
+**Named teams.** In Lever Settings, open **Threads** and **Manage teams**.
+The example `second-look` pairs a researcher and a reviewer. Both can use
+one eligible Model on a single harness. There is no required subscription.
+A team belongs to the giving harness's scope. A member's role comes from
+the receiving harness's scope. Both use the same project and machine.
+
+Save this as `global/teams/second-look.json` to make it your own.
+
+```json
+{
+  "members": [
+    {"role": "researcher"},
+    {"role": "reviewer"}
+  ]
+}
+```
+
+To keep a particular choice, add a `target` to that member, for example
+`{"role":"reviewer","target":{"instance":"work","model":"work/one","effort":"high"}}`.
+Only those three fields belong in a target. Save a revision to change one,
+or remove `target` to choose at assignment time. Team files contain no
+access, thread IDs, transcripts or task results.
+
+Ask the Agent to use second-look to check a claim. A skill can ask for the
+same work. The Agent reads `saved.teams` in `delegate_targets`, checks for
+a `problem`, and calls `delegate` with the team name, one brief per role in
+order and exact, available choices. For example, the tool arguments can be
+
+```json
+{"key":"check-claim","team":"second-look","assignments":[
+  {"role":"researcher","instance":"work","model":"work/one","effort":"high","brief":"Find primary sources for the claim."},
+  {"role":"reviewer","instance":"work","model":"work/one","effort":"high","brief":"Check the claim against the cited sources."}
+]}
+```
+
+A missing role, partial team, wrong choice or project restriction prevents
+the entire team from starting. A later runtime failure still belongs to
+its own task. Use a new key to give new work. Omitting `team` keeps the
+ordinary single assignment and group paths available.
 
 The receipt confirms that Lever saved the assignments together with the
 first turn of each child starting right away. Follow [tasks](#tasks) to see how they end. A failed launch ends

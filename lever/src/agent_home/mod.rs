@@ -73,14 +73,17 @@ fn validate(path: &DefinitionPath, text: &str) -> Result<()> {
             "Use a nonempty definition of up to 64 KiB without control characters.",
         ));
     }
-    if path.kind() == DefinitionKind::Role
+    if matches!(path.kind(), DefinitionKind::Role | DefinitionKind::Team)
         && (crate::shared_mcp::credential_marker(&text.to_ascii_lowercase())
             || crate::shared_mcp::credential_marker(path.name()))
     {
-        return Err(invalid("Keep credentials out of saved roles."));
+        return Err(invalid("Keep credentials out of roles and teams."));
     }
     if path.kind() == DefinitionKind::Role {
         crowbar_protocol::lever::RoleRequirement::read(text).map_err(invalid)?;
+    }
+    if path.kind() == DefinitionKind::Team {
+        crowbar_protocol::lever::TeamDefinition::read(text).map_err(invalid)?;
     }
     if path.kind() == DefinitionKind::Project {
         crowbar_protocol::lever::ProjectPreferences::read(text).map_err(invalid)?;

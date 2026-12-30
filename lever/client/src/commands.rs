@@ -1616,6 +1616,23 @@ pub(crate) fn targets(lever: &mut Connection, thread: &str, instance: Option<&st
     };
     println!("{} · {}", plain(&thread), mode_name(&parent_mode));
     if let Some(saved) = saved {
+        for team in saved.teams {
+            let members = team
+                .members
+                .iter()
+                .map(|member| member.role.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            println!(
+                "Team · {} · {} · {}",
+                plain(&team.name),
+                plain(&team.source_label()),
+                plain(&members)
+            );
+            if let Some(reason) = team.problem {
+                println!("  {}", plain(&reason));
+            }
+        }
         for (instance, roles) in saved.roles {
             for role in roles {
                 println!(

@@ -69,6 +69,8 @@ impl RoleRequirement {
 pub struct SavedDelegates {
     pub revision: Option<String>,
     pub roles: BTreeMap<String, Vec<RoleOffer>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub teams: Vec<super::TeamOffer>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +92,10 @@ impl RoleOffer {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskRole {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_source: Option<ResolvedDefinition>,
     #[serde(flatten)]
     pub role: RoleOffer,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -105,7 +111,12 @@ impl TaskRole {
             Some(false) => "Not supplied",
             None => "Delivery unconfirmed · Use unknown",
         };
-        format!("Role {} · {} · {status}", self.role.name, self.role.source_label())
+        let team = self.team.as_ref().map_or_default(|team| format!("Team {team} · "));
+        format!(
+            "{team}Role {} · {} · {status}",
+            self.role.name,
+            self.role.source_label()
+        )
     }
 }
 

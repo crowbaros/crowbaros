@@ -978,6 +978,7 @@ fn parse_delegate(args: &[String], alternatives: bool) -> Result<Command, String
         })
         .collect();
     Ok(Command::Delegate(DelegateRequest {
+        team: None,
         thread: thread.clone(),
         turn,
         key: values.remove("--key").unwrap_or_default(),
@@ -2321,6 +2322,7 @@ mod tests {
     #[test]
     fn a_task_asks_only_for_what_was_written() {
         let mut expected = DelegateRequest {
+            team: None,
             thread: "parent".into(),
             turn: 7,
             key: String::new(),

@@ -1,5 +1,7 @@
 use super::{DefinitionKind, DefinitionPath, Oid, Path, Result, checkout, history, invalid, refused};
-use crowbar_protocol::lever::{DefinitionContext, ROLE_EXAMPLES, RoleOffer, RoleRequirement};
+use crowbar_protocol::lever::{
+    DefinitionContext, ROLE_EXAMPLES, RoleOffer, RoleRequirement, TEAM_EXAMPLES, TeamDefinition, TeamOffer,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) struct RoleRead {
@@ -12,6 +14,7 @@ pub(crate) struct Roster {
     pub revision: Option<String>,
     paths: BTreeMap<DefinitionPath, Oid>,
     roles: BTreeMap<DefinitionPath, Result<(RoleRequirement, Option<String>)>>,
+    teams: BTreeMap<DefinitionPath, Result<TeamDefinition>>,
 }
 
 impl Roster {
@@ -22,16 +25,26 @@ impl Roster {
         };
         let head = history::head(&repo)?;
         let mut paths = history::catalog(head.as_ref())?;
-        paths.retain(|path, _| path.kind() == DefinitionKind::Role);
+        paths.retain(|path, _| matches!(path.kind(), DefinitionKind::Role | DefinitionKind::Team));
         let mut wanted = BTreeSet::new();
         for role in requested.into_iter().flatten() {
             let sources = role.context.resolve(&paths).map_err(invalid)?;
-            if let Some(source) = sources.into_iter().find(|source| source.selected.name() == role.name) {
+            if let Some(source) = sources
+                .into_iter()
+                .find(|source| source.selected.kind() == DefinitionKind::Role && source.selected.name() == role.name)
+            {
                 wanted.insert(source.selected);
             }
         }
         let mut roles = BTreeMap::new();
+        let mut teams = BTreeMap::new();
         for (path, id) in &paths {
+            if path.kind() == DefinitionKind::Team {
+                let read =
+                    history::read_blob(&repo, path, *id).and_then(|text| TeamDefinition::read(&text).map_err(invalid));
+                teams.insert(path.clone(), read);
+                continue;
+            }
             if requested.is_some() && !wanted.contains(path) {
                 continue;
             }
@@ -45,6 +58,7 @@ impl Roster {
             revision: head.map(|commit| commit.id().to_string()),
             paths,
             roles,
+            teams,
         })
     }
 
@@ -62,6 +76,9 @@ impl Roster {
             );
         }
         for source in context.resolve(&self.paths).map_err(invalid)? {
+            if source.selected.kind() != DefinitionKind::Role {
+                continue;
+            }
             let name = source.selected.name().to_owned();
             let (requires, problem) = match self.roles.get(&source.selected) {
                 Some(Ok((requires, _))) => (*requires, None),
@@ -79,6 +96,42 @@ impl Roster {
             );
         }
         Ok(offers.into_values().collect())
+    }
+
+    pub(crate) fn teams(&self, context: &DefinitionContext) -> Result<Vec<TeamOffer>> {
+        let mut teams = BTreeMap::new();
+        for &(name, text) in TEAM_EXAMPLES {
+            teams.insert(
+                name.to_owned(),
+                TeamOffer {
+                    name: name.into(),
+                    source: None,
+                    members: TeamDefinition::read(text).map_err(invalid)?.members,
+                    problem: None,
+                },
+            );
+        }
+        for source in context.resolve(&self.paths).map_err(invalid)? {
+            if source.selected.kind() != DefinitionKind::Team {
+                continue;
+            }
+            let name = source.selected.name().to_owned();
+            let (members, problem) = match self.teams.get(&source.selected) {
+                Some(Ok(team)) => (team.members.clone(), None),
+                Some(Err(error)) => (Vec::new(), Some(error.message.clone())),
+                None => (Vec::new(), Some("Check this team again.".into())),
+            };
+            teams.insert(
+                name.clone(),
+                TeamOffer {
+                    name,
+                    source: Some(source),
+                    members,
+                    problem,
+                },
+            );
+        }
+        Ok(teams.into_values().collect())
     }
 
     pub(crate) fn resolve(&self, role: &RoleRead) -> Result<(RoleOffer, String)> {

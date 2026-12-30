@@ -736,6 +736,7 @@ impl Service {
                         path.kind(),
                         crowbar_protocol::lever::DefinitionKind::Project
                             | crowbar_protocol::lever::DefinitionKind::Role
+                            | crowbar_protocol::lever::DefinitionKind::Team
                     )
                     && (self.secret_files().private_on_this_machine(text) || !super::requests::can_record_scope(text))
                 {

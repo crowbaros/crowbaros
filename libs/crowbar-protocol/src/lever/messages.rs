@@ -56,6 +56,8 @@ pub struct AskSide {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DelegateRequest {
+    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
     pub thread: String,
     pub turn: u64,
     /// Names the request, so that sending it again starts nothing twice.

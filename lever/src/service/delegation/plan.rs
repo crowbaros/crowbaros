@@ -100,7 +100,7 @@ fn starting(
             Proposed::Refused { .. } => {}
         }
     }
-    if count > 0 && (!request.alternatives || count == request.assignments.len()) {
+    if count > 0 && ((!request.alternatives && request.team.is_none()) || count == request.assignments.len()) {
         return Ok(count);
     }
     let denials = denials.join("\n");
@@ -135,6 +135,9 @@ impl Service {
         request: &DelegateGroup,
         shown: Option<&[Proposed]>,
     ) -> Result<Vec<Proposed>, RequestOutcome> {
+        if request.team.is_some() && request.team_offer.is_none() {
+            return Err(refused("Check the team before giving it work."));
+        }
         let needed = request.assignments.len();
         if request.alternatives
             && let Some(budget) = self.project_budget(&request.thread)?

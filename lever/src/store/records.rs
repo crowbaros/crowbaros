@@ -251,6 +251,10 @@ pub(crate) struct ResolvedRole {
 
 #[derive(serde::Serialize)]
 pub(crate) struct DelegateGroup {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
+    #[serde(skip)]
+    pub team_offer: Option<crowbar_protocol::lever::TeamOffer>,
     #[serde(skip)]
     pub roles: Vec<ResolvedRole>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -284,6 +288,8 @@ impl From<DelegateRequest> for DelegateGroup {
     fn from(request: DelegateRequest) -> Self {
         Self {
             goal: None,
+            team: request.team,
+            team_offer: None,
             roles: Vec::new(),
             inherited_goal: false,
             allow_unreviewed: None,
@@ -371,6 +377,8 @@ impl DelegateGroup {
             purpose,
             assignments,
             goal,
+            team: None,
+            team_offer: None,
             roles: Vec::new(),
             inherited_goal: false,
             allow_unreviewed: None,

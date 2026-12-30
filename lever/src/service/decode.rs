@@ -573,7 +573,7 @@ const MAX_EXPECTED_FILE_BYTES: usize = 1024;
 
 const DELEGATE_FIELDS: &str = "Give a key and one to three assignments, each with an instance, Model, effort and brief. \
      Role, access, after, continue_child, context, files, workspace, done_when and stop_when belong to one assignment. \
-     Messages, earlier_turns, alternatives and report belong to the whole request.";
+     Team, messages, earlier_turns, alternatives and report belong to the whole request.";
 
 pub(super) fn delegate_request(value: Value) -> Result<DelegateRequest, RequestOutcome> {
     let invalid = |message: &str| error_outcome(ErrorCode::InvalidRequest, message);
@@ -664,6 +664,14 @@ pub(super) fn validate_group(group: &crate::store::DelegateGroup) -> Result<(), 
                 .components()
                 .all(|part| matches!(part, std::path::Component::Normal(_) | std::path::Component::CurDir))
     };
+    if let Some(team) = &group.team {
+        if crowbar_protocol::lever::DefinitionPath::try_from(format!("global/teams/{team}.json")).is_err() {
+            return invalid("Choose a team by name from the available teams.");
+        }
+        if group.assignments.iter().any(|choice| choice.role.is_none()) {
+            return invalid("Give each team member a role in the team’s order.");
+        }
+    }
     if group.earlier_turns && !group.messages {
         return invalid(
             "Earlier turns go only to delegates that exchange messages. Turn messages on or choose text for context.",
@@ -3185,6 +3193,7 @@ mod tests {
                 ..Default::default()
             }),
             ClientRequest::Delegate(crowbar_protocol::lever::DelegateRequest {
+                team: None,
                 thread: thread(),
                 turn: 4,
                 key: "council".into(),

@@ -680,6 +680,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             ..Default::default()
         }),
         ClientRequest::Delegate(crowbar_protocol::lever::DelegateRequest {
+            team: None,
             thread: thread(),
             turn: 1,
             key: "key".into(),

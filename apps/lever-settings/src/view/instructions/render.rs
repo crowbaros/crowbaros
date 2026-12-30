@@ -9,7 +9,7 @@ impl Render for Instructions {
         let focus = self.handle("instructions-history", cx);
         let history_open = self.history_open;
         let (title, hint) = match &self.library {
-            Some(_) => ("Role", library::HINT),
+            Some(library) => (library.collection.heading(), library.collection.hint()),
             None if path.kind() == DefinitionKind::Skill => ("Personal skill", SKILL_HINT),
             None => ("Instructions", HINT),
         };

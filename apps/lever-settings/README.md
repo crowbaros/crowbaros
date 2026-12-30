@@ -215,6 +215,15 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   **Save** or Ctrl+S records a version in the [Agent’s home](../../lever/README.md#personal-instructions-and-skills).
   **Back to roles** keeps drafts. **History** can restore a saved version,
   even after removal if you reopen the same path. Editing a role starts no work.
+
+  Under **Manage teams**, open **second-look** or enter a name such as
+  `review`. A name saves a file under `global/teams`. Use
+  `project/p-a/teams/review.json` to make a choice for just one project.
+  A team lists one to three different roles in order. Include an exact
+  `target` only for a member whose harness, Model and effort you want to
+  keep. **Save team** records the revision. Closing or switching between
+  roles and teams protects a draft as it does for instructions. See the
+  [team format and example](../../lever/README.md#named-teams).
 - **Projects** shows the folder and where each starting choice comes from.
   Open the project menu in the drawer and choose **Project settings** to
   go straight to that folder. The project selector has the keyboard.

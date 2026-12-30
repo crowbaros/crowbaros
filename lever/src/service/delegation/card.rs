@@ -131,6 +131,9 @@ impl Service {
 
     fn describe_work(&self, parent: &ThreadMeta, request: &DelegateGroup, members: &[Proposed]) -> String {
         let mut text = String::new();
+        if let Some(team) = &request.team_offer {
+            let _ = writeln!(text, "Team {} · {}\n", team.name, team.source_label());
+        }
         if let Some(target) = &request.goal {
             let _ = writeln!(text, "Goal {} · Revision {}\n", target.goal, target.expected_revision);
         }

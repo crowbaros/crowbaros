@@ -45,6 +45,20 @@ impl Service {
         request: &mut DelegateGroup,
         roster: &Roster,
     ) -> Result<(), RequestOutcome> {
+        if let Some(name) = &request.team {
+            let parent = self.delegate_parent(&request.thread)?;
+            let project = self.recorded().delegation_project(&request.thread).map_err(storage)?;
+            let context = self.definition_context(parent.session_owner(), project);
+            let team = roster
+                .teams(&context)
+                .map_err(|error| refused(&error.message))?
+                .into_iter()
+                .find(|team| &team.name == name)
+                .ok_or_else(|| refused(&format!("Team {name} is unavailable here. Check the available teams.")))?;
+            team.check_assignments(&request.assignments)
+                .map_err(|reason| refused(&reason))?;
+            request.team_offer = Some(team);
+        }
         for read in self.role_reads(request)? {
             let (offer, text) = roster.resolve(&read).map_err(|error| refused(&error.message))?;
             if !super::super::requests::task_scope(
@@ -54,7 +68,11 @@ impl Service {
             ) {
                 return Err(refused("Keep private input and shares out of roles."));
             }
-            let revision = offer.source.as_ref().and(roster.revision.clone());
+            let revision = offer
+                .source
+                .as_ref()
+                .or_else(|| request.team_offer.as_ref()?.source.as_ref())
+                .and(roster.revision.clone());
             request.roles.push(ResolvedRole {
                 offer,
                 revision,

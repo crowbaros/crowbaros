@@ -1162,6 +1162,8 @@ impl Store {
                     .map_err(|e| format!("could not save the task: {e}"))?;
                 if let Some(role) = request.role(choice) {
                     let saved = crowbar_protocol::lever::TaskRole {
+                        team: request.team.clone(),
+                        team_source: request.team_offer.as_ref().and_then(|team| team.source.clone()),
                         role: role.offer.clone(),
                         revision: role.revision.clone(),
                         supplied: None,

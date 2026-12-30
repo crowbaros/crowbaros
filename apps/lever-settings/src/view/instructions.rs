@@ -146,10 +146,12 @@ impl Instructions {
 
     fn example(&self) -> Option<&'static str> {
         let path = self.open.as_ref()?;
-        if path.kind() != DefinitionKind::Role || path.scope() != &DefinitionScope::Global {
+        let collection = self.library.as_ref()?.collection;
+        if path.kind() != collection.kind() || path.scope() != &DefinitionScope::Global {
             return None;
         }
-        ROLE_EXAMPLES
+        collection
+            .examples()
             .iter()
             .find_map(|(name, text)| (*name == path.name()).then_some(*text))
     }
@@ -398,7 +400,7 @@ impl Instructions {
                 self.notice = match ask.act {
                     Act::Save(_) => Some("Saved.".into()),
                     Act::Remove if self.library.is_some() => {
-                        Some("Removed. You can restore this role from History.".into())
+                        Some("Removed. You can restore the file from History.".into())
                     }
                     Act::Remove if ask.path.kind() == DefinitionKind::Skill => {
                         Some("Removed. History can bring it back.".into())
@@ -481,6 +483,7 @@ impl Instructions {
         let idle = self.busy.is_none() && self.loaded;
         let (noun, label) = match path.kind() {
             DefinitionKind::Role => ("role", format!("Role in {path}")),
+            DefinitionKind::Team => ("team", format!("Team in {path}")),
             DefinitionKind::Skill => ("skill", format!("Skill in {path}")),
             _ => (
                 "instructions",

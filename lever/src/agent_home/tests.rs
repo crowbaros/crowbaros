@@ -852,3 +852,43 @@ fn selected_roles_use_one_revision_and_a_bad_override_does_not_reveal_the_exampl
             .any(|item| item.name == "reviewer" && item.problem.is_some())
     );
 }
+
+#[test]
+fn a_named_team_revises_explicitly_without_touching_a_role_or_skill_of_the_same_name() {
+    let home = Home::new();
+    let path = "global/teams/style.json";
+    let first = r#"{"members":[{"role":"style"}]}"#;
+    let second = r#"{"members":[{"role":"style"},{"role":"reviewer"}]}"#;
+    home.save(SKILL, None, CHECK);
+    home.save("global/roles/style.md", None, "Use the house style.");
+    let original = home.save(path, None, first);
+    let revised = home.save(path, Some(&original), second);
+    assert!(home.request(edit(path, Some(&original), first)).is_err());
+    assert_eq!(home.read(path, None), second);
+    assert_eq!(home.read(path, Some(&original)), first);
+    assert!(
+        home.request(edit(
+            path,
+            Some(&revised),
+            r#"{"members":[{"role":"style","history":[]}]}"#
+        ))
+        .is_err()
+    );
+    let scoped = "project/p-a/teams/style.json";
+    home.save(scoped, None, first);
+    let saved = Roster::read(Some(&home.0), None).unwrap();
+    for (context, selected, count) in [(everywhere(), scoped, 1), (DefinitionContext::default(), path, 2)] {
+        let teams = saved.teams(&context).unwrap();
+        let team = teams.iter().find(|team| team.name == "style").unwrap();
+        assert_eq!(team.source_label(), selected);
+        assert_eq!(team.members.len(), count);
+    }
+    assert_eq!(home.read(SKILL, None), CHECK);
+    assert_eq!(home.read("global/roles/style.md", None), "Use the house style.");
+    fs::write(home.root().join(path), "An unfinished edit.").unwrap();
+    assert!(home.request(recover(path, Some(&revised), &original)).is_err());
+    assert_eq!(
+        fs::read_to_string(home.root().join(path)).unwrap(),
+        "An unfinished edit."
+    );
+}

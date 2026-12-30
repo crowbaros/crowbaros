@@ -4898,3 +4898,50 @@ fn the_keyboard_edits_a_scoped_role_without_losing_a_draft_or_replacing_a_person
     press(window, "Restore the version from 1 day ago");
     assert_eq!(saved(window), "Personal.");
 }
+
+#[gpui::test]
+fn a_team_can_be_revised_explicitly_and_its_earlier_members_restored(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("threads", cx);
+    press(window, "Manage teams");
+    assert_eq!(focus_name(window), "Team name or scoped path");
+    let file = "global/teams/second-look.json";
+    let field = format!("Team in {file}");
+    let edit = format!("Edit {file}");
+    press(window, &edit);
+    assert_eq!(focus_name(window), field);
+    let example = field_text(window, &field);
+    assert!(example.contains("researcher") && example.contains("reviewer"));
+    press(window, "Save team");
+    press(window, "Back to teams");
+    press(window, &edit);
+    window.simulate_keystrokes("ctrl-a");
+    let revision = r#"{"members":[{"role":"reviewer"},{"role":"tester"}]}"#;
+    window.simulate_input(revision);
+    press(window, "Back to teams");
+    press(window, "Manage roles");
+    press(window, "Manage teams");
+    press(window, &edit);
+    assert_eq!(field_text(window, &field), revision);
+    let path = crowbar_protocol::lever::DefinitionPath::try_from(file.to_owned()).unwrap();
+    let saved = |window: &mut VisualTestContext| {
+        let AgentHomeReply::Read { text, .. } = view.read_with(window, |view, _| {
+            view.backend
+                .agent_home(AgentHomeRequest::Read {
+                    path: path.clone(),
+                    at: None,
+                })
+                .unwrap()
+        }) else {
+            panic!()
+        };
+        text
+    };
+    assert_eq!(saved(window), example);
+    window.simulate_keystrokes("ctrl-s");
+    window.run_until_parked();
+    assert_eq!(saved(window), revision);
+    press(window, "History");
+    press(window, "Restore the version from 1 day ago");
+    assert_eq!(saved(window), example);
+}

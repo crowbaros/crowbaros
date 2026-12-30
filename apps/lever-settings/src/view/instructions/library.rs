@@ -3,26 +3,92 @@ use crate::view::{inputs::styled_input, widgets::input_field};
 use crowbar_protocol::lever::{AgentHomeReply, AgentHomeRequest};
 use crowbar_ui::TextInput;
 
-pub(super) const HINT: &str = "A role gives instructions for one assignment. It grants no access. To require edits or commands, start with Requires: edits or Requires: commands. Keep secrets out of saved history.";
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Collection {
+    Roles,
+    Teams,
+}
+
+impl Collection {
+    pub(super) fn kind(self) -> DefinitionKind {
+        match self {
+            Self::Roles => DefinitionKind::Role,
+            Self::Teams => DefinitionKind::Team,
+        }
+    }
+
+    pub(super) fn heading(self) -> &'static str {
+        match self {
+            Self::Roles => "Role",
+            Self::Teams => "Team",
+        }
+    }
+
+    pub(super) fn hint(self) -> &'static str {
+        match self {
+            Self::Roles => {
+                "A role gives instructions for one assignment. It grants no access. To require edits or commands, start with Requires: edits or Requires: commands. Keep secrets out of saved history."
+            }
+            Self::Teams => {
+                r#"List one to three different roles in order. A member can pin a choice, for example {"role":"reviewer","target":{"instance":"work","model":"one","effort":"high"}}. Leave out target to choose when assigning work."#
+            }
+        }
+    }
+
+    pub(super) fn examples(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::Roles => ROLE_EXAMPLES,
+            Self::Teams => crowbar_protocol::lever::TEAM_EXAMPLES,
+        }
+    }
+
+    fn path(self, name: &str) -> Result<DefinitionPath, &'static str> {
+        let name = name.trim();
+        let path = if name.contains('/') {
+            name.to_owned()
+        } else {
+            match self {
+                Self::Roles => format!("global/roles/{name}.md"),
+                Self::Teams => format!("global/teams/{name}.json"),
+            }
+        };
+        let path = DefinitionPath::try_from(path)?;
+        if path.kind() != self.kind() {
+            return Err(match self {
+                Self::Roles => "Choose a role, such as global/roles/reviewer.md.",
+                Self::Teams => "Choose a team, such as global/teams/second-look.json.",
+            });
+        }
+        Ok(path)
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Roles => "Role name or scoped path",
+            Self::Teams => "Team name or scoped path",
+        }
+    }
+
+    fn input(self, palette: UiPalette, cx: &mut gpui::App) -> Entity<TextInput> {
+        let example = match self {
+            Self::Roles => "reviewer or project/ID/roles/reviewer.md",
+            Self::Teams => "second-look or project/ID/teams/second-look.json",
+        };
+        cx.new(|cx| {
+            styled_input(
+                TextInput::new(example, 160, cx).with_aria_label(self.label()),
+                true,
+                palette,
+            )
+        })
+    }
+}
 
 pub(super) struct Library {
+    pub(super) collection: Collection,
     pub(super) path: Entity<TextInput>,
     paths: Option<Vec<DefinitionPath>>,
     shown: usize,
-}
-
-fn role_path(name: &str) -> Result<DefinitionPath, &'static str> {
-    let name = name.trim();
-    let path = if name.contains('/') {
-        name.to_owned()
-    } else {
-        format!("global/roles/{name}.md")
-    };
-    let path = DefinitionPath::try_from(path)?;
-    if path.kind() != DefinitionKind::Role {
-        return Err("Choose a role, such as global/roles/reviewer.md.");
-    }
-    Ok(path)
 }
 
 impl Instructions {
@@ -34,11 +100,8 @@ impl Instructions {
     ) -> Self {
         let mut view = Self::new(backend, palette, window, cx);
         view.library = Some(Library {
-            path: cx.new(|cx| {
-                let input = TextInput::new("reviewer or project/ID/roles/reviewer.md", 160, cx)
-                    .with_aria_label("Role name or scoped path");
-                styled_input(input, true, palette)
-            }),
+            collection: Collection::Roles,
+            path: Collection::Roles.input(palette, cx),
             paths: None,
             shown: 12,
         });
@@ -48,6 +111,7 @@ impl Instructions {
     fn list_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_draft(cx);
         let Some(library) = &mut self.library else { return };
+        let kind = library.collection.kind();
         window.focus(&library.path.focus_handle(cx), cx);
         library.paths = Some(Vec::new());
         self.open = None;
@@ -70,15 +134,15 @@ impl Instructions {
                 this.busy = None;
                 match result {
                     Ok(AgentHomeReply::List { mut paths, .. }) => {
-                        paths.retain(|path| path.kind() == DefinitionKind::Role);
                         paths.extend(this.drafts.keys().cloned());
+                        paths.retain(|path| path.kind() == kind);
                         paths.sort();
                         paths.dedup();
                         if let Some(library) = &mut this.library {
                             library.paths = Some(paths);
                         }
                     }
-                    Ok(_) => this.error = Some("Could not list roles. Check your Lever version.".into()),
+                    Ok(_) => this.error = Some("Could not list these files. Check your Lever version.".into()),
                     Err(error) => this.error = Some(error.to_string()),
                 }
                 cx.notify();
@@ -104,7 +168,11 @@ impl Instructions {
             .child(mono_value(label, self.palette))
             .child(ghost_action(
                 "roles-back",
-                "Back to roles",
+                if path.kind() == DefinitionKind::Team {
+                    "Back to teams"
+                } else {
+                    "Back to roles"
+                },
                 false,
                 self.busy.is_none(),
                 WidgetCtx::new(&focus, focus.is_focused(window), self.palette),
@@ -118,38 +186,90 @@ impl Instructions {
         let input = library.path.clone();
         let paths = library.paths.clone();
         let shown = library.shown;
-        let focus = self.handle("roles-manage", cx);
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .child(settings_group(palette).child(settings_row(
+        let collection = library.collection;
+        let mut controls = settings_group(palette);
+        for (which, key, label, hint, manage, refresh) in [
+            (
+                Collection::Roles,
+                "roles-manage",
                 "Roles",
-                Some("Give delegates reusable instructions. A role starts no work on its own."),
-                ghost_action(
-                    "roles-manage",
-                    if paths.is_some() { "Refresh" } else { "Manage roles" },
-                    false,
-                    self.busy.is_none(),
-                    WidgetCtx::new(&focus, focus.is_focused(window), palette),
-                    Self::act(cx, Self::list_files),
-                ),
-                palette,
-            )));
+                "Give a delegate reusable instructions for one assignment.",
+                "Manage roles",
+                "Refresh roles",
+            ),
+            (
+                Collection::Teams,
+                "teams-manage",
+                "Teams",
+                "Save a group of roles and optional Model choices. Saving starts no work.",
+                "Manage teams",
+                "Refresh teams",
+            ),
+        ] {
+            let focus = self.handle(key, cx);
+            let action = ghost_action(
+                key,
+                if paths.is_some() && collection == which {
+                    refresh
+                } else {
+                    manage
+                },
+                false,
+                self.busy.is_none(),
+                WidgetCtx::new(&focus, focus.is_focused(window), palette),
+                Self::act(cx, move |this, window, cx| {
+                    if let Some(library) = &mut this.library
+                        && library.collection != which
+                    {
+                        library.collection = which;
+                        library.path = which.input(this.palette, cx);
+                        library.shown = 12;
+                    }
+                    this.list_files(window, cx);
+                }),
+            );
+            controls = controls.child(settings_row(label, Some(hint), action, palette));
+        }
+        let mut body = div().flex().flex_col().gap(px(12.)).child(controls);
         let Some(paths) = paths else { return body };
         let focus = self.handle("role-open", cx);
-        body = body.child(section_title("Role name or scoped path", palette))
-            .child(div().flex().flex_wrap().items_center().gap(px(8.))
-                .child(input_field(input.clone()).flex_1().min_w(px(140.)))
-                .child(subtle_button("role-open", "Open or create", false, false, self.busy.is_none(),
-                    WidgetCtx::new(&focus, focus.is_focused(window), palette),
-                    Self::act(cx, move |this, window, cx| {
-                        match role_path(input.read(cx).text()) {
-                            Ok(path) => this.open_file(path, window, cx),
-                            Err(reason) => { this.error = Some(reason.into()); cx.notify(); }
-                        }
-                    }))))
-            .child(message("role-scopes", "A name applies everywhere. For a narrower scope, use machine/ID, harness/ID or project/ID before /roles/name.md. The most specific file wins, with the project first.".into(), palette.muted, palette));
+        let field = input_field(input.clone()).flex_1().min_w(px(140.));
+        let open = subtle_button(
+            "role-open",
+            "Open or create",
+            false,
+            false,
+            self.busy.is_none(),
+            WidgetCtx::new(&focus, focus.is_focused(window), palette),
+            Self::act(cx, move |this, window, cx| {
+                match collection.path(input.read(cx).text()) {
+                    Ok(path) => this.open_file(path, window, cx),
+                    Err(reason) => {
+                        this.error = Some(reason.into());
+                        cx.notify();
+                    }
+                }
+            }),
+        );
+        let example = match collection {
+            Collection::Roles => "/roles/name.md",
+            Collection::Teams => "/teams/name.json",
+        };
+        let hint = format!(
+            "A name applies everywhere. To narrow the scope, put machine/ID, harness/ID or project/ID before {example}. Project takes precedence, then harness, then machine."
+        );
+        body = body
+            .child(section_title(collection.label(), palette))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(field)
+                    .child(open),
+            )
+            .child(message("role-scopes", hint, palette.muted, palette));
         if let Some(error) = &self.error {
             body = body.child(message("role-error", error.clone(), palette.warning, palette));
         }
@@ -157,9 +277,10 @@ impl Instructions {
             return body.child(message("role-loading", busy.into(), palette.muted, palette));
         }
         let mut list = settings_group(palette);
-        let examples = ROLE_EXAMPLES
+        let examples = collection
+            .examples()
             .iter()
-            .filter_map(|(name, _)| role_path(name).ok())
+            .filter_map(|(name, _)| collection.path(name).ok())
             .filter(|path| !paths.contains(path));
         let total = paths.len() + examples.clone().count();
         for (index, path) in paths.iter().cloned().chain(examples).take(shown).enumerate() {
