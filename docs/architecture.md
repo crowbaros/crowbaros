@@ -2922,9 +2922,14 @@ today from the deliveries that establish these guarantees.
   files use copy-on-write where available. Git copies have independent
   worktrees, indexes and filtered object stores. Preparation leaves
   source refs and worktree registrations alone and runs no project code.
-  A copy has what is committed, whatever its name, and never an edit to a
-  file with a sensitive name. It holds one moment of the source: a file
-  that changed while others were read starts the copy over.
+  For current work and Git revisions the copy has what is committed,
+  whatever its name, and never an edit to a file with a sensitive name.
+  A change during a read of current work starts the copy over.
+  A recovery start reads one saved pre-turn snapshot of the selected
+  folder. It keeps the snapshot's exclusions, checks current ignore
+  rules and leaves out Git history. Its private Git root commit holds
+  only the recovered files. The service rechecks access to the source
+  thread and the identity of the point and project before publication.
   The service records the project, request key, starting choices and
   both folder identities before the worker publishes by a rename that
   cannot replace another entry. Until it is complete, a copy's folder has a

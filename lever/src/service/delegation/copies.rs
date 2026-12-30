@@ -218,6 +218,7 @@ impl Service {
             source: CopySource {
                 project: source,
                 managed: copied.managed,
+                saved: None,
                 task: Some(task),
             },
             state,

@@ -3,7 +3,7 @@ use crate::talk::retry::{RetryChoice, retry_choice};
 use crowbar_protocol::lever::{
     Assignment, CheckWorkFolder, CopyStart, DelegateAccess, DelegateRequest, HarnessKind, LaunchCopy, LaunchThread,
     LaunchWorkspace, MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, NewThreadStart, PreviewRecoveryPoint, RecoveryAction,
-    RecoveryScope, RestoreRecoveryPoint, ReviewCopies, Switches, TaskReport, VersionsRequest,
+    RecoveryScope, RecoveryStart, RestoreRecoveryPoint, ReviewCopies, Switches, TaskReport, VersionsRequest,
 };
 use std::collections::BTreeMap;
 
@@ -65,7 +65,7 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
                                               preview an undo or put back the files shown
                      [--include FILE]...      also put back an uncertain file for a single turn
        crowbar-agent launch PROJECT|--no-project [--folder DIR]
-                     [--copy current|last-commit|remote-default|branch=NAME|commit=SHA|none]
+                     [--copy current|last-commit|remote-default|branch=NAME|commit=SHA|before=THREAD:TURN|none]
                      [--exclude PATH]... [--branch NAME] [--use-copy ID]
                      [--harness ID] [--model M]
                      [--effort E] [--switch NAME=on|off]... [--mode MODE]
@@ -129,7 +129,7 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
                                               each would have
        crowbar-agent delegate THREAD TURN --harness ID --model MODEL --effort LEVEL
                      [--key KEY] [--purpose TEXT] [--access ACCESS] [--child ID]
-                     [--copy current|last-commit|remote-default|branch=NAME|commit=SHA|none]
+                     [--copy current|last-commit|remote-default|branch=NAME|commit=SHA|before=THREAD:TURN|none]
                      [--exclude PATH]... [--branch NAME] [--compare-with COMMIT]
                      [--context TEXT] [--file PATH]... [--done-when TEXT]
                      [--stop-when TEXT] BRIEF
@@ -565,10 +565,20 @@ fn copy_start(text: &str) -> Result<CopyStart, String> {
         ("current", _) => Ok(CopyStart::Current),
         ("last-commit", _) => Ok(CopyStart::Revision("HEAD".into())),
         ("remote-default", _) => Ok(CopyStart::RemoteDefault),
+        (_, Some(("before", value))) => {
+            let point = value.split_once(':').and_then(|(thread, turn)| {
+                if turn.starts_with('0') || !turn.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return None;
+                }
+                Some(RecoveryStart { thread: thread.to_owned(), turn: turn.parse().ok()? })
+            });
+            point.filter(RecoveryStart::valid).map(CopyStart::RecoveryPoint)
+                .ok_or_else(|| "Use --copy before=THREAD:TURN with a thread ID and a positive turn number.".into())
+        }
         (_, Some(("branch", name))) if !name.is_empty() => Ok(CopyStart::Branch(name.into())),
         (_, Some(("commit", id))) if !id.is_empty() => Ok(CopyStart::Revision(id.into())),
         _ => Err(
-            "--copy takes current, last-commit, remote-default, branch=NAME, commit=SHA, or none for the project's folder"
+            "--copy takes current, last-commit, remote-default, branch=NAME, commit=SHA, before=THREAD:TURN, or none for the project's folder"
                 .into(),
         ),
     }
@@ -581,6 +591,9 @@ impl PlaceOptions {
             return Err(
                 "--compare-with takes a full commit ID, such as the one git merge-base main HEAD prints.".into(),
             );
+        }
+        if self.compare_with.is_some() && self.copy.as_deref().is_some_and(|start| start.starts_with("before=")) {
+            return Err("Leave out --compare-with when starting from a recovery point.".into());
         }
         let copy_options = !self.exclude.is_empty() || self.branch.is_some();
         match (self.existing, self.copy.as_deref()) {
@@ -2060,6 +2073,10 @@ mod tests {
                 r#"{"type":"copy","start":{"revision":"abc"}}"#,
             ),
             (
+                &["--copy", "before=t-book:3"],
+                r#"{"type":"copy","start":{"recovery-point":{"thread":"t-book","turn":3}}}"#,
+            ),
+            (
                 &[
                     "--copy",
                     "branch=edition",
@@ -2079,6 +2096,12 @@ mod tests {
         for options in [
             &["--copy", "branch="][..],
             &["--copy", "main"],
+            &["--copy", "before=t-book"],
+            &["--copy", "before=t-book:0"],
+            &["--copy", "before=t-book:01"],
+            &["--copy", "before=t-book:9223372036854775808"],
+            &["--copy", "before=t-book:1:2"],
+            &["--copy", "before=../book:1"],
             &["--copy", "current", "--use-copy", "c-one"],
             &["--copy", "none", "--exclude", "notes"],
             &["--exclude", "notes"],
@@ -2358,6 +2381,7 @@ mod tests {
             "remote-default",
             "branch=edition",
             "commit=abc",
+            "before=t-book:3",
         ] {
             let Ok(Command::Launch(launch)) = read(&["launch", "Book", "--copy", from]) else {
                 panic!("{from}");
@@ -2404,6 +2428,10 @@ mod tests {
         for (options, why) in [
             (&["--copy", "main"][..], "--copy takes"),
             (&["--copy", "branch="], "--copy takes"),
+            (
+                &["--copy", "before=t-book:2", "--compare-with", base],
+                "Leave out --compare-with",
+            ),
             (
                 &["--copy", "none", "--exclude", "notes"],
                 "--exclude and --branch go with",

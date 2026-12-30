@@ -156,6 +156,7 @@ pub(crate) struct Snapshot {
     pub(super) groups: BTreeMap<PathBuf, u32>,
     pub(crate) skipped: BTreeSet<PathBuf>,
     pub(crate) ignored: BTreeSet<PathBuf>,
+    pub(super) omissions: BTreeMap<PathBuf, BTreeMap<CopyExclusion, u64>>,
     excluded_inputs: bool,
     incomplete: bool,
     stopped: bool,
@@ -428,6 +429,13 @@ fn utf8_tail(bytes: &[u8]) -> Option<usize> {
 }
 
 impl<'a> Scan<'a> {
+    fn omit(&mut self, reason: CopyExclusion) {
+        if self.holding.large && self.holding.earlier.is_none() {
+            let counts = self.snapshot.omissions.entry(self.tracked_root.clone()).or_default();
+            *counts.entry(reason).or_default() += 1;
+        }
+    }
+
     fn earlier(&self, path: &Path) -> Option<&'a Contents> {
         self.holding.earlier?.files.get(&self.relative(path))
     }
@@ -523,19 +531,25 @@ impl<'a> Scan<'a> {
                 self.snapshot.stopped_in = Some(self.relative(path));
                 break;
             }
-            if excluded_name(&full).is_some()
-                || self.scope.excluded.contains(&full)
-                || self.scope.folders.iter().any(|f| Path::new(&f.path) == full)
-            {
+            if let Some(reason) = excluded_name(&full) {
+                if name != ".git" || depth != 0 {
+                    self.omit(reason);
+                }
                 self.snapshot.excluded_inputs |= name != ".git" || depth != 0;
+                continue;
+            }
+            if self.scope.excluded.contains(&full) || self.scope.folders.iter().any(|f| Path::new(&f.path) == full) {
+                self.omit(CopyExclusion::NotKept);
+                self.snapshot.excluded_inputs = true;
                 continue;
             }
             let levels = self.ignores.stack.len();
             let result = self.entry(dir, before.dev(), &full, depth, ignored);
             self.ignores.stack.truncate(levels);
             match result {
-                Ok(true) => {}
-                Ok(false) => {
+                Ok(None) => {}
+                Ok(Some(reason)) => {
+                    self.omit(reason);
                     self.snapshot.skipped.insert(relative);
                 }
                 Err(_) => {
@@ -557,7 +571,7 @@ impl<'a> Scan<'a> {
         full: &Path,
         depth: usize,
         parent_ignored: bool,
-    ) -> Result<bool, ProjectError> {
+    ) -> Result<Option<CopyExclusion>, ProjectError> {
         let name = full.file_name().ok_or_else(unavailable)?;
         if full.as_os_str().len() > 4096 || name.to_str().is_none_or(|s| s.contains(char::is_control)) {
             return Err(unavailable());
@@ -565,7 +579,7 @@ impl<'a> Scan<'a> {
         let stat = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
         let kind = FileType::from_raw_mode(stat.st_mode);
         if stat.st_dev != device {
-            return Ok(false);
+            return Ok(Some(CopyExclusion::Special));
         }
         let relative = self.relative(full);
         let ignored = parent_ignored || self.ignores.matched(full, kind == FileType::Directory);
@@ -576,7 +590,7 @@ impl<'a> Scan<'a> {
         };
         if ignored && !admitted {
             self.snapshot.ignored.insert(relative);
-            return Ok(false);
+            return Ok(Some(CopyExclusion::Ignored));
         }
         match kind {
             FileType::Directory => {
@@ -593,7 +607,7 @@ impl<'a> Scan<'a> {
                         Err(err) => return Err(err.into()),
                     }
                 {
-                    return Ok(false);
+                    return Ok(Some(CopyExclusion::NotKept));
                 }
                 self.visit(&child, full, depth + 1, ignored)?;
             }
@@ -609,9 +623,10 @@ impl<'a> Scan<'a> {
                 self.snapshot.record_entry(&relative, &meta);
                 self.snapshot.files.insert(relative, contents);
             }
-            _ => return Ok(false),
+            FileType::Symlink | FileType::RegularFile => return Ok(Some(CopyExclusion::Link)),
+            _ => return Ok(Some(CopyExclusion::Special)),
         }
-        Ok(true)
+        Ok(None)
     }
 
     fn read_file(&mut self, mut file: &File, len: usize, path: &Path, owner: u32) -> Result<Contents, ProjectError> {

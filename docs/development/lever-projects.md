@@ -434,8 +434,8 @@ stops all Agent work.
   including intended uncommitted edits. Show exclusions for sensitive
   or generated material. Where available, offer a clean revision, branch,
   latest remote default branch, existing copy or earlier recovery point.
-  Lever keeps [recovery points](../../lever/README.md#preview-recovery-point-and-restore-recovery-point).
-  A copy can't start from one yet.
+  A [recovery start](../../lever/README.md#create-project-copy-project-copies-cancel-project-copy)
+  uses the files saved before the chosen turn in that folder.
   Reveal worktree and branch details for Git. Support ordinary folders too.
 - **P33. Bring work back.** Inspect changes, compare and try versions,
   then **Keep**, **Combine**, **Continue working** or **Discard**. Show

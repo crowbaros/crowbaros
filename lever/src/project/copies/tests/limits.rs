@@ -1199,7 +1199,7 @@ fn a_try_that_ended_because_files_changed_is_named_when_the_time_ends_in_a_later
                     &fixture.cancel,
                     deadline,
                     &changed,
-                    |_| Err(ProjectError::Cancelled),
+                    |_| Err::<fn() -> Result<()>, _>(ProjectError::Cancelled),
                 )
             });
             while !made.is_finished() {
@@ -1239,7 +1239,7 @@ fn a_try_that_ended_because_files_changed_is_named_when_the_time_ends_in_a_later
             cancel,
             Instant::now(),
             &changed,
-            |_| Ok(()),
+            |_| Ok(|| Ok(())),
         );
         assert_eq!(result, Err(expected));
     }
@@ -1268,7 +1268,7 @@ fn a_copy_tells_how_the_givers_folder_was_right_before_the_try_that_worked_began
             &fixture.cancel,
             Instant::now() + TIME_LIMIT,
             changed,
-            |_| Ok(()),
+            |_| Ok(|| Ok(())),
         );
         let mut read = read.unwrap().unwrap();
         read.at = 0;
@@ -1309,7 +1309,7 @@ fn a_copy_tells_how_the_givers_folder_was_right_before_the_try_that_worked_began
         &fixture.cancel,
         Instant::now() + TIME_LIMIT,
         &OnceLock::new(),
-        |_| Ok(()),
+        |_| Ok(|| Ok(())),
     );
     assert_eq!(plain, Ok(None));
 }

@@ -1,8 +1,8 @@
 use super::inspect::{DEPTH, measure};
 use super::inventory::{Inventory, Saved};
 use super::{
-    Approved, CHANGED, DIRECTORY, File, Path, ProjectCopy, ProjectError, Removal, Result, failure, identity, parent,
-    root, under,
+    Approved, CHANGED, DIRECTORY, File, PREPARED, Path, ProjectCopy, ProjectError, Removal, Result, failure, identity,
+    parent, prepared_name, root, under,
 };
 use rustix::fs::{AtFlags, Dir, FileType, RenameFlags, renameat_with, statat, unlinkat};
 use rustix::io::Errno;
@@ -78,6 +78,14 @@ fn empty(dir: &File, at: &Path, saved: &Saved) -> Result<()> {
     Ok(())
 }
 
+fn reviewed_name(copy: &ProjectCopy, removal: &Removal) -> String {
+    if removal.seal.starts_with(PREPARED) {
+        prepared_name(copy)
+    } else {
+        copy.id.clone()
+    }
+}
+
 impl<'a> Staged<'a> {
     fn open(approved: &'a Approved) -> Result<Option<Self>> {
         let Approved { copy, removal } = approved;
@@ -99,8 +107,9 @@ impl<'a> Staged<'a> {
         }
         let name = format!(".review-{nonce}");
         if !occupied(&name) {
-            if root(&parent, &copy.id, copy)?.is_none() {
-                if root(&parent, &format!(".preparing-{}", copy.id), copy)?.is_some() {
+            let from = reviewed_name(copy, removal);
+            if root(&parent, &from, copy)?.is_none() {
+                if root(&parent, &prepared_name(copy), copy)?.is_some() || root(&parent, &copy.id, copy)?.is_some() {
                     return Err(failure(CHANGED));
                 }
                 if let Some(saved) = Saved::read(&parent, removal)? {
@@ -111,7 +120,7 @@ impl<'a> Staged<'a> {
             if removal.seal == "missing" {
                 return Err(failure(CHANGED));
             }
-            renameat_with(&parent, &copy.id, &parent, &name, RenameFlags::NOREPLACE)?;
+            renameat_with(&parent, &from, &parent, &name, RenameFlags::NOREPLACE)?;
         }
         Ok(Some(Self {
             parent,
@@ -139,7 +148,7 @@ impl<'a> Staged<'a> {
                 Inventory::prepare(&self.parent)?
             };
             let measured = measure(self.copy, &dir, &path, until, inventory)?;
-            if measured.seal != self.removal.seal {
+            if measured.seal != self.removal.seal.strip_prefix(PREPARED).unwrap_or(&self.removal.seal) {
                 return Err(failure(CHANGED));
             }
             if !saved {
@@ -154,7 +163,7 @@ impl<'a> Staged<'a> {
             return Err(failure(INTERRUPTED));
         }
         self.directory()?;
-        rename(&self.parent, &self.name, &self.copy.id)?;
+        rename(&self.parent, &self.name, &reviewed_name(self.copy, self.removal))?;
         if let Ok(Some(saved)) = Saved::read(&self.parent, self.removal) {
             saved.clear(&self.parent, self.removal)?;
         }

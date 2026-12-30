@@ -134,6 +134,9 @@ impl PendingLaunch {
         {
             return Err(refused(CHANGED));
         }
+        if let Some(Err(error)) = &result.destination {
+            return Err(refused(error.message()));
+        }
         let Some(folder) = result
             .folder()
             .filter(|f| result.launch_folders().is_some() && f.cwd == self.workspace.cwd(&self.destination))
@@ -265,20 +268,27 @@ impl Service {
         respond(result.unwrap_or_else(|err| err), bridge)
     }
 
-    fn sync_pending_copy(&self, launch: &mut PendingLaunch) -> Result<(), RequestOutcome> {
-        let Some(key) = launch.args.request_id.as_deref() else {
-            return Ok(());
-        };
-        let caller = launch.source.as_ref().map(|s| s.thread.as_str());
-        let pending = self
-            .mcp
+    fn pending_launches(&self) -> impl Iterator<Item = &PendingLaunch> {
+        self.mcp
             .launches
             .values()
             .chain(self.mcp.confirmations.values().filter_map(|held| match held {
                 Confirmation::Launch(other) => Some(other.as_ref()),
                 _ => None,
-            }));
-        for other in pending {
+            }))
+    }
+
+    pub(super) fn launching_copy(&self, id: &str) -> bool {
+        self.pending_launches()
+            .any(|launch| launch.workspace.copy().is_some_and(|copy| copy.id == id))
+    }
+
+    fn sync_pending_copy(&self, launch: &mut PendingLaunch) -> Result<(), RequestOutcome> {
+        let Some(key) = launch.args.request_id.as_deref() else {
+            return Ok(());
+        };
+        let caller = launch.source.as_ref().map(|s| s.thread.as_str());
+        for other in self.pending_launches() {
             if other.source.as_ref().map(|s| s.thread.as_str()) != caller
                 || other.args.request_id.as_deref() != Some(key)
             {
@@ -850,6 +860,7 @@ impl Service {
             })
             .collect();
         for (peer_id, launch) in cancelled {
+            self.forget_project_check(peer_id);
             self.cancel_catalog_lookup(peer_id);
             self.cancel_launch_copy(peer_id);
             if launch.linked.is_some() {
@@ -1095,6 +1106,27 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             }
             let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn stopping_a_caller_discards_its_launch_check_even_if_the_peer_stays_connected() {
+        let mut fx = Fixture::new("stop-caller", false);
+        let pending = fx.pending_launch(
+            fx.launch_args(Some(LaunchWorkspace::Copy(Box::default())), "stop-caller"),
+            Some(fx.fake_source("t-caller")),
+            Workspace::Create(Box::new(fx.copy_request("launch-stopcaller"))),
+            Stage::Opening,
+        );
+        assert!(fx.service.check_launch(1, pending).reply.is_none());
+        assert_eq!(fx.service.project_check_fds().count(), 1);
+        fx.service.cancel_launches(Some("t-caller"), Some(1));
+        assert!(!fx.service.mcp.launches.contains_key(&1));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while fx.service.project_check_fds().next().is_some() {
+            assert!(fx.service.checked_projects().is_empty());
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 

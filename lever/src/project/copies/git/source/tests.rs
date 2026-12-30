@@ -15,7 +15,7 @@ fn git_reading_its_index_again_is_no_change_and_git_changing_it_is() {
     let progress = Progress::new(&asked, None, &fixture.cancel, Instant::now() + TIME_LIMIT);
     let check = |during: &dyn Fn()| {
         let before = GitSource::open(source, &asked.start, "try", &progress)?.unwrap();
-        let index = before.read_index()?;
+        let index = before.read_index(&asked.start)?;
         during();
         before.recheck(source, "try", index.as_ref(), &progress)
     };

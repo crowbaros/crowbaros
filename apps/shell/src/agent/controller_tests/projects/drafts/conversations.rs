@@ -231,6 +231,7 @@ fn a_project_message_names_the_copy_visible_in_the_drawer() {
     main.copy = Some(Box::new(crowbar_protocol::lever::ThreadCopy {
         copy_id: "c-one".into(),
         copy_path: "/copy".into(),
+        copy_recovery: None,
         copy_source: "/work/Books".into(),
         copy_branch: None,
         copy_removed: false,

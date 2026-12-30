@@ -261,7 +261,13 @@ pub(crate) fn copy_lines(copy: &TaskCopy) -> impl Iterator<Item = String> {
         let branch = branch.map_or_else(String::new, |branch| format!(", branch {branch}"));
         format!("{}{branch}", made.copy_path)
     });
-    folder.into_iter().chain(copy.why.clone())
+    let point = copy
+        .made
+        .as_ref()
+        .filter(|made| !made.copy_removed)
+        .and_then(|made| made.copy_recovery.as_deref())
+        .map(crowbar_protocol::lever::RecoveryStart::describe);
+    folder.into_iter().chain(point).chain(copy.why.clone())
 }
 
 fn has_a_place(task: &TaskSummary) -> bool {

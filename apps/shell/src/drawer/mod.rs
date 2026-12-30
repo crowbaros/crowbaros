@@ -2235,6 +2235,10 @@ impl AgentSurface {
         &self.project_folder_input.branches
     }
 
+    fn more_recovery_points(&self) -> &FocusHandle {
+        &self.project_folder_input.recovery_points
+    }
+
     fn work_place_focus(&self) -> &FocusHandle {
         &self.project_folder_input.work_place
     }
@@ -2507,6 +2511,7 @@ impl AgentSurface {
                             window.focus(&self.project_folder_input.parent.focus_handle(cx), cx);
                         }
                         FocusTarget::Branches => window.focus(&self.project_folder_input.branches, cx),
+                        FocusTarget::RecoveryPoints => window.focus(&self.project_folder_input.recovery_points, cx),
                         // Only focus project_name_input where a new folder is named; earlier steps focus the popup search.
                         FocusTarget::ProjectName
                             if matches!(self.project_step, ProjectStep::Name | ProjectStep::Clone) =>

@@ -338,6 +338,7 @@ pub(crate) fn copy_start_label(start: &CopyStart) -> String {
         CopyStart::Revision(id) => format!("Clean revision {id}"),
         CopyStart::Branch(name) => format!("Clean local branch {name}"),
         CopyStart::RemoteDefault => "Last locally fetched origin default branch".into(),
+        CopyStart::RecoveryPoint(point) => point.describe(),
     }
 }
 
@@ -441,7 +442,12 @@ fn copy_start_schema() -> Value {
     json!({"anyOf":[
         {"type":"string","enum":["current","remote-default"]},
         {"type":"object","additionalProperties":false,"properties":{"revision":choice},"required":["revision"]},
-        {"type":"object","additionalProperties":false,"properties":{"branch":choice},"required":["branch"]}
+        {"type":"object","additionalProperties":false,"properties":{"branch":choice},"required":["branch"]},
+        {"type":"object","additionalProperties":false,"required":["recovery-point"],"properties":{
+            "recovery-point":{"type":"object","additionalProperties":false,"required":["thread","turn"],
+                "description":"Files saved before a turn in this project folder. Use the thread ID and turn number. No Git history or comparison commit.",
+                "properties":{"thread":choice,"turn":{"type":"integer","minimum":1}}}
+        }}
     ]})
 }
 
@@ -449,11 +455,11 @@ fn delegate_workspace_schema() -> Value {
     let choice = json!({"type":"string","minLength":1});
     let mut start = copy_start_schema();
     start["description"] = json!(
-        "Omit for current files including uncommitted and untracked work. revision takes HEAD or a full commit ID, branch a local name, remote-default the last fetched default."
+        "Omit for current files including uncommitted and untracked work. revision takes HEAD or a full commit ID, branch a local name, remote-default the last fetched default. recovery-point takes a thread ID and turn number for files saved here before that turn."
     );
     json!({
         "type":"object","additionalProperties":false,"required":["type"],
-        "description":"Use root to share this folder. Only writable delegates can use copy to isolate builds, tests, competing versions or overlapping edits. First builds can take longer. Default is root unless the project prefers copies or another thread may edit the same files. A change and its dependent check share root by default. If only the check asks for a copy, the change stays here. With after, copies include root edits at task start and exclude edits in other copies.",
+        "description":"Use root to share this folder. Only writable delegates can use copy to isolate builds, tests, competing versions or overlapping edits. First builds can take longer. Default is root unless the project prefers copies or another thread may edit the same files. A change and its dependent check share root by default. If only the check asks for a copy, the change stays here. With after, copies of current work include root edits at task start and exclude edits in other copies.",
         "properties":{
             "type":{"type":"string","enum":["root","copy"]},
             "start":start,
@@ -2284,6 +2290,9 @@ mod tests {
             json!({"plain_talk":true,"message":"Go","no_default_switches":true}),
             json!({"plain_talk":true,"cwd":"/work/Book"}),
             json!({"project":"Book","workspace":{"type":"copy","start":null}}),
+            json!({"project":"Book","workspace":{"type":"copy","start":{"recovery-point":{"thread":"t-book","turn":0}}}}),
+            json!({"project":"Book","workspace":{"type":"copy","start":{"recovery-point":{"thread":"t-book\nMode","turn":1}}}}),
+            json!({"project":"Book","workspace":{"type":"copy","start":{"recovery-point":{"thread":"t-book","turn":1}},"compare_with":"0".repeat(40)}}),
             json!({"project":"Book","workspace":{"type":"copy","base_ref":"HEAD","start_from_origin":true}}),
             json!({"project":"Book","workspace":{"type":"copy","folder":"/work/Book\nMode    Fake"}}),
             json!({"project":"Book","workspace":{"type":"copy","branch":"draft\u{202e}"}}),
@@ -2313,6 +2322,9 @@ mod tests {
         let detail =
             launch_request_detail(&json!({"project":"Book","workspace":{"type":"existing_copy","id":"c-proof"}}));
         assert!(detail.contains("Existing copy    c-proof"), "{detail}");
+        let earlier = launch_request_detail(&json!({"project":"Book","workspace":{"type":"copy",
+            "start":{"recovery-point":{"thread":"t-book","turn":3}}}}));
+        assert!(earlier.contains("Start    Before turn 3 in t-book"), "{earlier}");
         let detail = launch_request_detail(&json!({"project":"Book","cwd":"/work/Art"}));
         assert!(
             detail.contains("Project    Book\nFolder    /work/Art\n") && !detail.contains("Workspace"),

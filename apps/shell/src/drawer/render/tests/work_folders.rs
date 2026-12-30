@@ -224,6 +224,71 @@ fn an_action_opened_from_a_draft_starts_in_the_copy_the_draft_chose(cx: &mut Tes
 }
 
 #[gpui::test]
+fn an_earlier_copy_keeps_the_chosen_turn_and_draft_when_cancelled_and_retried(cx: &mut TestAppContext) {
+    let (model, commands) = desk(cx, true);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(540.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_input("Read an earlier ending");
+    focus_button(win, "Choose where to work");
+    win.simulate_keystrokes("enter");
+    deliver(&view, win, json!({"reply":"project-copies","copies":[]}));
+    let points: Vec<_> = (1..=5)
+        .rev()
+        .map(|turn| json!({"point":{"thread":"t-book","turn":turn},"title":"Rework the ending"}))
+        .collect();
+    folder(&view, win, &json!({"recovery_points":points}));
+    assert!(has(win, Role::Button, "Before turn 5 · Rework the ending, t-book"));
+    assert!(!has(win, Role::Button, "Before turn 2 · Rework the ending, t-book"));
+    assert!(has(win, Role::Button, "Show all 5 recovery points"));
+    focus_button(win, "Before turn 3 · Rework the ending, t-book");
+    for (key, id) in [("tab", "copy-points"), ("enter", "copy-new:before:t-book:2")] {
+        win.simulate_keystrokes(key);
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        let area = view.read_with(win, |v, _| v.project_review_scroll().bounds());
+        let row = control_bounds(&view, win, id).unwrap();
+        assert!(
+            row.top() >= area.top() - px(1.) && row.bottom() <= area.bottom() + px(1.),
+            "{id} {row:?} {area:?}"
+        );
+    }
+    win.simulate_keystrokes("enter");
+    let started = copies(&commands);
+    assert_eq!(started.len(), 1);
+    assert_eq!(
+        serde_json::to_value(&started[0].start).unwrap(),
+        json!({"recovery-point":points[3]["point"]})
+    );
+    assert_eq!(started[0].folder.as_deref(), Some("/work/Books"));
+    focus_button(win, "Cancel copy");
+    win.simulate_keystrokes("enter");
+    made(&view, win, false);
+    focus_button(win, "Try again");
+    win.simulate_keystrokes("enter");
+    assert_eq!(copies(&commands), started);
+    let copy = json!({
+        "id":"c-one","project":"one","key":KEY,"start":started[0].start,"created_at":1,"files":3,"bytes":26,
+        "exclusions":[{"reason":"sensitive","count":1,"examples":[]}],
+        "source":{"path":"/work/Books","identity":"source"},
+        "working":{"path":"/state/copies/c-one","identity":"copy"}
+    });
+    let made = Ok(serde_json::from_value(copy).unwrap());
+    hear(&view, win, AgentEvent::CopyFinished { key: KEY.into(), made });
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    assert!(has(
+        win,
+        Role::Status,
+        "Before turn 2 in t-book. Left out 1 item with a sensitive name."
+    ));
+    model.read_with(win, |m, _| {
+        assert_eq!(m.agent.current_draft(), "Read an earlier ending");
+        assert!(!m.agent.state().sending());
+    });
+}
+
+#[gpui::test]
 fn showing_every_branch_moves_the_keyboard_to_the_first_new_one(cx: &mut TestAppContext) {
     let (model, commands) = desk(cx, false);
     let (view, win) =

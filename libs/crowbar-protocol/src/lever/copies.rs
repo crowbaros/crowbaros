@@ -1,5 +1,5 @@
 use super::serde_helpers::is_false;
-use super::words::{TurnState, on_one_line};
+use super::words::{TurnState, on_one_line, valid_thread_id};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,6 +28,30 @@ pub enum CopyStart {
     Revision(String),
     Branch(String),
     RemoteDefault,
+    RecoveryPoint(RecoveryStart),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveryStart {
+    pub thread: String,
+    pub turn: u64,
+}
+
+impl RecoveryStart {
+    pub fn valid(&self) -> bool {
+        self.thread.len() <= 128 && valid_thread_id(&self.thread) && self.turn > 0 && i64::try_from(self.turn).is_ok()
+    }
+
+    pub fn describe(&self) -> String {
+        format!("Before turn {} in {}", self.turn, on_one_line(&self.thread))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryChoice {
+    pub point: RecoveryStart,
+    pub title: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,6 +192,7 @@ pub enum CopyExclusion {
     SensitiveEdit,
     /// A file the copy has and its `refs/lever-start` does not.
     Uncompared,
+    NotKept,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -249,6 +274,8 @@ pub struct WorkFolder {
     /// a Git repository.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git: Option<GitStarts>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recovery_points: Vec<RecoveryChoice>,
     /// The project's actions that a launch runs in a new copy. A copy made on
     /// its own leaves them to the person.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -347,6 +374,8 @@ pub struct ThreadCopy {
     pub copy_path: String,
     pub copy_source: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_recovery: Option<Box<RecoveryStart>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy_branch: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub copy_removed: bool,
@@ -376,6 +405,8 @@ impl CopyExclusion {
             (Self::SensitiveEdit, _) => "edits to committed files with sensitive names",
             (Self::Uncompared, 1) => "file too large to compare",
             (Self::Uncompared, _) => "files too large to compare",
+            (Self::NotKept, 1) => "item outside the recovery point",
+            (Self::NotKept, _) => "items outside the recovery point",
         }
     }
 }
@@ -418,6 +449,7 @@ impl CopyStart {
             Self::Revision(id) => format!("Commit {}", on_one_line(id)),
             Self::Branch(name) => format!("Branch {}", on_one_line(name)),
             Self::RemoteDefault => "Default branch of origin, as last fetched".into(),
+            Self::RecoveryPoint(point) => point.describe(),
         }
     }
 }
@@ -429,6 +461,10 @@ impl From<&ProjectCopy> for ThreadCopy {
             copy_id: copy.id.clone(),
             copy_path: copy.working.path.clone(),
             copy_source: copy.source.path.clone(),
+            copy_recovery: match &copy.start {
+                CopyStart::RecoveryPoint(point) => Some(Box::new(point.clone())),
+                _ => None,
+            },
             copy_branch: copy.git.as_ref().map(|git| git.branch.clone()),
         }
     }
@@ -456,6 +492,7 @@ mod tests {
             copy_by_default: false,
             earlier: None,
             git: None,
+            recovery_points: Vec::new(),
             setup: Vec::new(),
             writers: Vec::new(),
         };

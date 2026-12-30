@@ -6,7 +6,7 @@ mod unique;
 
 use super::{
     Committed, CopyExclusion, CopySource, CopyStart, File, MAX_BLOB, Path, PathBuf, Progress, ProjectError, Result,
-    below, excluded_name, failure, files, invalid, seen, settings, shown, stage::pinned,
+    below, excluded_name, failure, files, invalid, saved, seen, settings, shown, stage::pinned,
 };
 use crowbar_protocol::lever::{ComparedCommit, CopyGit};
 use git2::{
@@ -78,6 +78,7 @@ pub(in crate::project) fn tracked(root: &Path) -> Result<BTreeSet<PathBuf>> {
     let index = Index::open(&pinned(&file))?;
     Ok(index
         .iter()
+        .filter(|entry| matches!(entry.mode, 0o100644 | 0o100755))
         .map(|entry| PathBuf::from(OsStr::from_bytes(&entry.path)))
         .collect())
 }
@@ -465,6 +466,61 @@ fn bad_name() -> ProjectError {
     failure("The Git revision contains an invalid path.")
 }
 
+fn saved_commit(repository: &Repository, reference: &str, progress: &Progress<'_>) -> Result<Oid> {
+    let mut index = repository.index()?;
+    for file in &progress.written {
+        progress.check()?;
+        let mode = if file.executable { 0o100755 } else { 0o100644 };
+        index.add(&entry(&file.path, file.known.ok_or_else(bad_name)?, mode))?;
+    }
+    index.write()?;
+    let tree = repository.find_tree(index.write_tree()?)?;
+    let author = Signature::now("Lever", "lever@example.org")?;
+    let commit = repository.commit(
+        Some(reference),
+        &author,
+        &author,
+        "The files this copy started with",
+        &tree,
+        &[],
+    )?;
+    if progress.task.is_some() {
+        repository.reference("refs/lever-start", commit, false, "start of the copy")?;
+    }
+    Ok(commit)
+}
+
+fn saved_index(git: &GitSource, progress: &mut Progress<'_>) -> Result<Option<Index>> {
+    let index = git.index(progress)?;
+    if let Some(index) = &index {
+        for item in index.iter() {
+            let path = Path::new(OsStr::from_bytes(&item.path));
+            progress.visit(path)?;
+            if item.mode == 0o160000 {
+                progress.submodules.insert(path.to_owned());
+            } else if matches!(item.mode, 0o100644 | 0o100755) {
+                progress.tracked.insert(path.to_owned(), None);
+            }
+        }
+    }
+    Ok(index)
+}
+
+pub(super) fn saved_source(path: &Path, branch: &str, progress: &mut Progress<'_>) -> Result<()> {
+    let git = GitSource::open(path, &progress.request.start, branch, progress)?.ok_or_else(saved::unavailable)?;
+    progress
+        .watch
+        .as_mut()
+        .ok_or_else(saved::unavailable)?
+        .repository(&git.admin, &git.common)?;
+    if !matches!(source::directories(path), Ok(Some((admin, common))) if admin == git.admin && common == git.common) {
+        return Err(super::super::entries::changed());
+    }
+    progress.has_own_git = true;
+    saved_index(&git, progress)?;
+    Ok(())
+}
+
 pub(super) fn prepare(
     root: &File,
     source: &CopySource,
@@ -477,9 +533,12 @@ pub(super) fn prepare(
     let path = Path::new(&source.read().path);
     let branch = request.branch.clone().unwrap_or_else(|| format!("lever/{id}"));
     let Some(git) = GitSource::open(path, &request.start, &branch, progress)? else {
-        if request.branch.is_some() || request.compare_with.is_some() || request.start != CopyStart::Current {
+        if request.branch.is_some()
+            || request.compare_with.is_some()
+            || !matches!(request.start, CopyStart::Current | CopyStart::RecoveryPoint(_))
+        {
             return Err(invalid(
-                "Git choices require a repository root. Choose current work for an ordinary folder.",
+                "Git choices require a repository root. Choose current work or a recovery point for an ordinary folder.",
             ));
         }
         return Ok(None);
@@ -497,6 +556,36 @@ pub(super) fn prepare(
     progress.ignores_modes = git.ignores_modes();
     if progress.ignores_modes {
         repository.config()?.set_bool("core.filemode", false)?;
+    }
+    if matches!(request.start, CopyStart::RecoveryPoint(_)) {
+        let index = saved_index(&git, progress)?;
+        saved::write(source, root, dest, Some(&repository), progress)?;
+        let info = repository.path().join("info");
+        std::fs::create_dir_all(&info)?;
+        if progress.task.is_some() {
+            std::fs::write(
+                info.join("exclude"),
+                progress.info_exclude.as_deref().unwrap_or_default(),
+            )?;
+        }
+        std::fs::write(
+            info.join("attributes"),
+            "* -text !eol !working-tree-encoding -ident -filter\n",
+        )?;
+        let commit = saved_commit(&repository, &reference, progress)?;
+        git.recheck(path, &branch, index.as_ref(), progress)?;
+        if progress.info_exclude != git.exclude()? || progress.ignores_modes != git.ignores_modes() {
+            return Err(super::super::entries::changed());
+        }
+        return Ok(Some(CopyGit {
+            branch,
+            source_branch: None,
+            source_revision: None,
+            base_revision: Some(commit.to_string()),
+            previous_revision: None,
+            start_revision: Some(commit.to_string()),
+            compared: None,
+        }));
     }
     if progress.task.is_some() {
         start::keep_rules(&repository, &git, &request.start)?;

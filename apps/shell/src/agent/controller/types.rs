@@ -226,6 +226,7 @@ pub(crate) enum FolderAction {
     ShowFork,
     More,
     Branches,
+    RecoveryPoints,
     Root(String),
     Folder,
     Create(crowbar_protocol::lever::CopyStart),
@@ -1202,6 +1203,7 @@ pub(crate) enum FocusTarget {
     ProjectParent,
     ProjectFolder,
     Branches,
+    RecoveryPoints,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

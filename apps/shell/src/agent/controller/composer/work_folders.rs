@@ -72,6 +72,7 @@ pub(crate) struct FolderPicker {
     pub(crate) removed: Option<String>,
     pub(crate) before: Option<String>,
     pub(crate) all_branches: bool,
+    pub(crate) all_points: bool,
     pub(crate) error: Option<String>,
     pending: Option<AgentCommand>,
 }
@@ -133,6 +134,7 @@ impl FolderPicker {
             removed: None,
             before: None,
             all_branches: false,
+            all_points: false,
             error: None,
             pending: None,
         }
@@ -394,7 +396,7 @@ struct Look {
 #[derive(Debug)]
 struct CopyFacts {
     start: String,
-    left_out: Vec<String>,
+    left_out: String,
 }
 
 #[derive(Debug, Default)]
@@ -415,7 +417,7 @@ impl WorkFolders {
     fn remember(&mut self, copy: &ProjectCopy) {
         let facts = CopyFacts {
             start: copy.start.describe(),
-            left_out: copy.left_out().collect(),
+            left_out: left_out(copy),
         };
         self.copies.insert(copy.id.clone(), facts);
     }
@@ -499,13 +501,16 @@ impl Composer {
     pub(in crate::agent::controller) fn fork_left_out(&self, state: &AgentState) -> Option<String> {
         let copy = state.open_thread_summary()?.fork.as_ref()?.copy.as_ref()?;
         let known = self.folders.copies.get(copy)?;
-        Some(left_out(&known.left_out))
+        Some(known.left_out.clone())
     }
 
     pub(in crate::agent::controller) fn own_copy_facts(&self, state: &AgentState) -> Option<String> {
         let copy = own_copy(state).filter(|copy| !copy.copy_removed)?;
         let known = self.folders.copies.get(&copy.copy_id)?;
-        Some(format!("Made from: {}\n{}", known.start, left_out(&known.left_out)))
+        if copy.copy_recovery.is_some() {
+            return Some(known.left_out.clone());
+        }
+        Some(format!("Made from: {}\n{}", known.start, known.left_out))
     }
 
     pub(in crate::agent::controller) fn draft_copy(&self, state: &AgentState) -> Option<&ProjectCopy> {
@@ -633,6 +638,10 @@ impl Composer {
                 picker.all_branches = true;
                 effects.push(AgentEffect::Focus(FocusTarget::Branches));
             }
+            FolderAction::RecoveryPoints => {
+                picker.all_points = true;
+                effects.push(AgentEffect::Focus(FocusTarget::RecoveryPoints));
+            }
             FolderAction::Root(folder) => {
                 if !picker.roots.contains(&folder) || picker.source.as_ref() == Some(&folder) {
                     return false;
@@ -642,6 +651,7 @@ impl Composer {
                 picker.unchecked = None;
                 picker.checking = false;
                 picker.all_branches = false;
+                picker.all_points = false;
             }
             FolderAction::Folder => match picker.owner {
                 Owner::Thread(_) => return false,
@@ -1083,10 +1093,13 @@ impl Composer {
     }
 }
 
-pub(crate) fn left_out(lines: &[String]) -> String {
-    if lines.is_empty() {
-        "Everything was copied.".into()
-    } else {
+pub(crate) fn left_out(copy: &ProjectCopy) -> String {
+    let lines = copy.left_out().collect::<Vec<_>>();
+    if !lines.is_empty() {
         format!("Left out {}.", lines.join(", "))
+    } else if matches!(copy.start, CopyStart::RecoveryPoint(_)) {
+        "All saved files were copied.".into()
+    } else {
+        "Everything was copied.".into()
     }
 }

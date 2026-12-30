@@ -168,7 +168,7 @@ impl Service {
         if agent.is_some_and(|agent| !agent.current(self)) {
             return Err(refused(true, PERSON));
         }
-        let plan = self.available_copies(target, agent.map(|a| a.thread.as_str()))?;
+        let plan = self.checked_copies(target, agent.map(|a| a.thread.as_str()))?;
         if plan
             .review
             .copies
@@ -184,6 +184,14 @@ impl Service {
     }
 
     pub(super) fn available_copies(&self, target: ReviewCopies, owner: Option<&str>) -> Result<Plan, RequestOutcome> {
+        let plan = self.checked_copies(target, owner)?;
+        if !plan.prepared_only.is_empty() {
+            return Err(refused(owner.is_some(), removal::RESERVED));
+        }
+        Ok(plan)
+    }
+
+    fn checked_copies(&self, target: ReviewCopies, owner: Option<&str>) -> Result<Plan, RequestOutcome> {
         let record = self.recorded();
         let mut plan = record
             .removal_plan(target, owner)
@@ -203,7 +211,10 @@ impl Service {
             if row.blocked.is_some() {
                 continue;
             }
-            let reason = if self.copy_pending(&row.copy.project, &row.copy.key) {
+            let reason = if self.copy_pending(&row.copy.project, &row.copy.key)
+                || self.reopening_copy(&row.copy.id)
+                || self.launching_copy(&row.copy.id)
+            {
                 "This copy is still being prepared. Wait for setup to finish."
             } else if self.pending_actions.running_in_copy(&row.copy.working.path)
                 || users.iter().any(|id| {
@@ -298,7 +309,7 @@ impl Service {
             Err(outcome) => return outcome,
         };
         let started = self.mcp.removals.start(Some(peer), bridge, false, move || {
-            let inspection = removal::inspect(plan.review.clone());
+            let inspection = plan.inspect();
             Done::Review(Box::new(Pending {
                 plan,
                 inspection,

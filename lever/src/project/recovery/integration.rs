@@ -120,7 +120,7 @@ pub(crate) fn start_id(copy: &ProjectCopy) -> String {
     format!("{}:{}", copy.id, fingerprint((&copy.working.identity, revision)))
 }
 
-pub(crate) fn remember(state: &Path, copy: &ProjectCopy, folder: &CopyFolder) -> Result<()> {
+pub(crate) fn remember(state: &Path, copy: &ProjectCopy, folder: &CopyFolder, paths: Option<[u8; 32]>) -> Result<()> {
     let mut book = Book::open(&Keeper::file(state))?;
     let point = start_id(copy);
     if book.point(&point)?.is_some() {
@@ -130,14 +130,17 @@ pub(crate) fn remember(state: &Path, copy: &ProjectCopy, folder: &CopyFolder) ->
     let mut snapshot = history::capture(&scope(folder), &[], LOOK_LIMITS);
     copies::verify(folder)?;
     let large = snapshot.take_large();
-    book.save_start(&Start {
-        point,
-        project: copy.project.clone(),
-        at: copy.created_at,
-        scope: scope(&copy.working),
-        snapshot: Arc::new(snapshot),
-        large,
-    })
+    book.save_start_with_paths(
+        &Start {
+            point,
+            project: copy.project.clone(),
+            at: copy.created_at,
+            scope: scope(&copy.working),
+            snapshot: Arc::new(snapshot),
+            large,
+        },
+        paths,
+    )
 }
 
 fn stale() -> ProjectError {

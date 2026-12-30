@@ -1743,7 +1743,12 @@ fn lever_speaks_every_message_documented_in_readme() {
     let request = read_until(&mut person, |v| v["event"] == "request");
     let mut look = blocks.iter().find(|b| b["op"] == "check-work-folder").unwrap().clone();
     look["project"] = opened["project"].clone();
-    let looked = ask_lever(&mut person, look);
+    let mut looked = Value::Null;
+    let point = json!({"thread":sent["thread"],"turn":sent["turn"]});
+    wait_until("the writer’s recovery point", || {
+        looked = ask_lever(&mut person, look.clone());
+        looked["recovery_points"][0]["point"] == point
+    });
     assert_eq!(looked["writers"][0]["thread"], sent["thread"], "{looked}");
     record(looked, &mut seen_replies, &mut seen_events);
     std::fs::write(book.0.join("chapter.txt"), "Final\n").unwrap();
