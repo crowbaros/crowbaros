@@ -1685,9 +1685,12 @@ exercise the choices and verify which prompts reach the harness.
   From the project conversation press Ctrl+Shift+G and choose the goal.
   Tab to **Visit workspace** to try a version and use **Back to workspace**
   to return. **Compare versions** opens the group for that goal. Press A
-  when there’s one group, or Tab to the group you want. **Open thread**
-  lets you revise just that copy. Alt+Left takes you back to the same
-  goal and draft. If a window closes, the thread and copy stay available.
+  when there’s one group, or Tab to the group you want. The goal lists
+  up to eight groups, separately from its latest tasks. For older
+  groups, open the assignment in the project conversation.
+  **Open thread** lets you revise just that copy. Alt+Left takes you
+  back to the same goal and draft. If a window closes, the thread and
+  copy stay available.
 
   Use Tab and Shift+Tab to reach each version. Press Space or Enter on
   **Select** or **Deselect**, then choose **Save choice**. To clear a
@@ -1701,8 +1704,13 @@ exercise the choices and verify which prompts reach the harness.
 
   For an open goal, check the current instructions before choosing.
   **Earlier choice** keeps the old turn on record. If the goal or a
-  chosen version changed, choose the whole set again. **Compare changes**
-  opens the copies in the saved choice. Use **Keep** for the parts you
+  chosen version changed, choose the whole set again. After Finish or
+  Stop, **Recorded choice** shows the turn and goal revision you chose.
+  If you made a thread independent, press P on the open goal to
+  select its copy separately.
+
+  **Compare changes** opens the copies in the saved choice.
+  Use **Keep** for the parts you
   want, then **Preview**. Escape before **Apply selection** leaves the
   project alone. After applying, choose **Review result** and run the
   agreed project check in the destination. Escape returns to the goal

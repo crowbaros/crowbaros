@@ -3434,18 +3434,21 @@ from what [Lever supports today](../lever/README.md#delegate).
   Visits change no ownership or permissions. The [comparison](../lever/README.md#versions)
   keeps assigned outcomes separate from later work. A successful revision
   of interrupted work can be chosen while the group remains on hold. The
-  hold still prevents removal. Comparison stops at a promoted child.
+  hold still prevents removal. A promoted child leaves the group.
+  The person can select its copy independently. Its former choice
+  gives no authority over work in that thread.
   Verify ownership, outcomes and working files again before saving a
   choice. Save the entire selection together, naming the exact turn and
   revision of each version. For a goal, bind the review and the choice
   to the current instructions. Keep the original assignment revision
   with the group. An older event cannot reverse the decision.
   When bringing back alternatives for that goal, require the whole
-  saved choice for each group in the comparison. Recheck the attached
-  turns and the working files, including after a restart. Bind the
-  change IDs and preview to the decision and keep it with each selected
-  source in the receipt. A correction, a new choice or a change to a
-  chosen version invalidates the earlier selection.
+  saved choice for each group in the comparison. Bind the change IDs
+  and preview to every group's decision, even if only one group
+  contributes changes. Recheck the attached turns and working files
+  after a restart and before each write. Keep the decision with each
+  contributing source in the receipt. A correction, a new choice or
+  a change to a chosen version invalidates the earlier selection.
   Selecting grants no authority to integrate or discard. Use the existing
   review and confirmation for removal, including a separate decision for
   unique work.

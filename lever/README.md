@@ -7725,7 +7725,11 @@ leave the saved state and revision history unchanged.
   for review. Active and queued tasks show their current state.
   `more_tasks` means earlier assignments and their copies may have
   changes outside this list.
-  `more_tasks` points to further work in the conversation.
+- `version_groups` lists up to eight groups of alternatives with the
+  parent `thread`, `turn` and `group` for each. Later assignments can
+  fill `tasks` without displacing those links. When
+  `more_version_groups` is true, open earlier assignments in the
+  conversation to compare the other groups.
 - `instruction_turn` names the latest ended turn the person addressed
   to this goal after its source. `decisions` links up to four recent
   answered requests. Their questions and answers stay in the owning
@@ -8594,7 +8598,9 @@ project conversation, the goal and the `revision` that gave the work.
 `current_revision`, the instructions and the stopping point describe
 the goal as it is when reviewed. Only an open goal accepts a new
 choice. Saving records `goal_revision` in each chosen version. A later
-revision leaves the old choice readable and requires a fresh review.
+correction leaves the old choice readable and requires a fresh review.
+After Finish or Stop the recorded choice still names the turn and
+goal revision the person chose.
 
 Only successful work in a verified, idle copy can be chosen. If an
 assignment stops while waiting for another thread, its finished turn
@@ -8610,8 +8616,10 @@ links, mounted folders, special files or output beyond the
 [copy limits](#what-refuses-a-copy) if Lever cannot verify all the files.
 Wait for writes to finish before checking again. A failure or interruption
 keeps its explanation in `error` and leaves the work available to inspect or
-revise. A thread made independent keeps its later work private to that
-thread. A removed copy keeps its assignment’s record.
+revise. A thread made independent keeps its later work out of the
+group’s comparison. The person can select its copy separately with
+[`integrate-copies`](#integrate-copies). A removed copy keeps its
+assignment’s record.
 
 Send the returned `review` and the complete list of task IDs to save the
 choice. Use `"selected":[]` to clear it.
@@ -8665,9 +8673,12 @@ even when the latest assignment used it.
 To bring back [alternatives](#versions) for a goal, compare all the
 copies chosen from that group. Changing the set takes a new saved
 choice. The person can keep individual changes from any of those copies.
-On comparison, preview and application Lever checks the goal, the
-decision, each chosen turn and its working files again. Even clearing
-and choosing the same versions invalidates an earlier preview.
+On comparison, preview and application Lever checks the goal and the
+decisions for all the groups compared. It rechecks each chosen turn
+and its working files before each write, including copies whose
+changes you left out. Even clearing and choosing the same versions
+invalidates an earlier preview. Only copies contributing changes
+appear as sources in the receipt.
 Each selected source keeps a `version` with its group, original task,
 shared starting point, decision and chosen turn and file revision.
 The goal’s saved result can identify those versions after a copy goes
