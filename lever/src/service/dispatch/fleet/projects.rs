@@ -75,6 +75,9 @@ impl Service {
         if !matches!(self.peers.request_sender(), Some(RequestSender::Person)) {
             return wire::error_outcome(ErrorCode::Unauthorized, "Only the person can use linked projects.");
         }
+        if let Request::GoalTask { operation } = request {
+            return self.handle_linked_task(peer, *operation);
+        }
         if let Request::Unlink { link } = request {
             return match self.record().unlink_project(&link) {
                 Ok(()) => answered(Answer::Unlinked { link }),
@@ -145,7 +148,7 @@ impl Service {
                     operation: FleetCall::Project(Box::new(call)),
                 }
             }
-            Request::Unlink { .. } => return refused("Check the link before unlinking."),
+            Request::Unlink { .. } | Request::GoalTask { .. } => return refused("Check the selected link."),
         };
         if let Err(error) = self.peers.fleet.submit(peer, state, action, job) {
             return refused(error.explanation().1);

@@ -1,5 +1,5 @@
 use super::*;
-use crate::lever::{FleetCall, FleetMachine, FleetReport};
+use crate::lever::{FleetCall, FleetMachine, FleetReport, MachineId};
 use proptest::prelude::*;
 use serde_json::json;
 

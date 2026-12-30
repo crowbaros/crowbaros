@@ -1087,6 +1087,12 @@ for line in sys.stdin:
             send(id="command", method="item/commandExecution/requestApproval",
                  params={"command": "pwd", "cwd": "/tmp", "threadId": sid, "turnId": str(turn),
                          "itemId": "act", "reason": reason, "availableDecisions": ["accept", "decline"]})
+        elif delegate and text in ("Check assigned folder", "Fail assigned check"):
+            check = {"type": "commandExecution", "id": "check", "command": "cargo test"}
+            emit("item/started", turnId=str(turn), item=check)
+            status = "completed" if text == "Check assigned folder" else "failed"
+            emit("item/completed", turnId=str(turn), item={**check, "status": status})
+            done("Read the findings")
         elif delegate and text == "lost command":
             emit("item/started", turnId=str(turn), item={"type": "commandExecution", "id": "check", "command": "cargo test"})
             sys.exit()

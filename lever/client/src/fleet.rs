@@ -34,6 +34,8 @@ usage: crowbar-agent fleet list                         show this machine and it
        crowbar-agent fleet inspect ID IP:PORT
        crowbar-agent fleet link LOCAL ID IP:PORT PROJECT
        crowbar-agent fleet links [LOCAL]
+       crowbar-agent fleet goal-targets LOCAL ID IP:PORT
+       crowbar-agent fleet assign-goal LOCAL ID IP:PORT TARGET GOAL REV KEY INSTANCE MODEL EFFORT ACCESS BRIEF
        crowbar-agent fleet unlink LOCAL ID
        crowbar-agent fleet threads LOCAL ID [QUERY]
        crowbar-agent fleet open LOCAL ID THREAD [BEFORE]
@@ -47,6 +49,9 @@ usage: crowbar-agent fleet list                         show this machine and it
 LOCAL is a project ID here. PROJECT and THREAD belong to the machine sharing the folder.
 Run link in a terminal. Check the folder and its ID against inspect, then type yes at the prompt.
 Use a new KEY for each message. If a receipt is missing, use resolve with the same KEY.
+
+For a goal use the address from fleet accept. Inspect it with goal-targets before assign-goal.
+Use the displayed TARGET and the GOAL and REV from project LOCAL --status. Only the brief goes with the assignment.
 
 Give one to three members. Each MEMBER is
 ID IP:PORT THREAD INSTANCE MODEL EFFORT ACCESS BRIEF

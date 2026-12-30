@@ -1,6 +1,8 @@
 mod capacity;
 mod continuations;
 mod links;
+mod paired;
+pub use paired::*;
 mod status;
 pub use capacity::*;
 pub use links::*;

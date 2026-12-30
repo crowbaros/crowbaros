@@ -121,6 +121,8 @@ impl GoalResult {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GoalTask {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paired: Option<Box<super::PairedGoalTask>>,
     pub id: String,
     pub group: String,
     pub thread: String,

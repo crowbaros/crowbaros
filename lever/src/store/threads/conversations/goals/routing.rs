@@ -61,6 +61,29 @@ impl Store {
         if !crate::project::copies::valid_id(&work.goal) || !(1..=i64::MAX as u64).contains(&work.expected_revision) {
             return Err(ProjectError::Invalid("Choose a goal and its current revision.".into()));
         }
+        if let Some((pair, scope)) = request.linked_goal() {
+            if scope.goal != work.goal
+                || scope.revision != work.expected_revision
+                || self.goal_conversation(&request.thread)?.as_ref() != Some(&scope.project)
+                || !self
+                    .project_links(Some(&scope.project))?
+                    .iter()
+                    .any(|link| scope.matches(pair, link))
+            {
+                return Err(ProjectError::Refused(
+                    "Check the project conversation and the saved link before assigning work.",
+                ));
+            }
+            let source = self.conn.prepare_cached(
+                "SELECT 1 FROM project_goals g JOIN turns t ON t.thread_id=g.thread AND t.turn_number=g.turn
+                 WHERE g.id=?1 AND g.thread=?2 AND g.turn=?3 AND t.from_person AND t.sent_by IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM goal_turns w WHERE w.thread=g.thread AND w.turn=g.turn AND w.goal<>g.id)"
+            )?.exists(params![work.goal, request.thread, request.turn as i64])?;
+            if !source {
+                return Err(ProjectError::Refused("Choose the original message for this goal."));
+            }
+            return self.check_goal_work(&scope.project, &request.thread, work);
+        }
         let (project, target) = self.routing_source(&request.thread, request.turn)?;
         if target.as_ref().is_some_and(|chosen| chosen.goal != work.goal) {
             return Err(DIFFERENT);

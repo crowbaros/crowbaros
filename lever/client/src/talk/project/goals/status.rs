@@ -48,7 +48,12 @@ pub(super) fn show(thread: &str, status: &GoalStatus, queue: Option<&super::Proj
         if let Some(task) = &result.task {
             println!("From task  {}", plain(task));
         }
-    } else if status.integration.is_none() {
+    } else if status.integration.is_none()
+        && !status
+            .tasks
+            .iter()
+            .any(|t| t.paired.as_ref().is_some_and(|p| p.excerpt.is_some()))
+    {
         println!("No result saved.");
     }
     for entry in &status.evidence {
@@ -89,6 +94,33 @@ pub(super) fn show(thread: &str, status: &GoalStatus, queue: Option<&super::Proj
     for task in &status.tasks {
         let assigned = queue.and_then(|q| q.for_goal(Some(goal)).find(|a| a.task == task.id));
         let source = location(&task.thread, task.turn, false);
+        if let Some(paired) = &task.paired {
+            let state = paired.view.status();
+            println!(
+                "Task  {}  ·  {}  ·  Group {}  {source}",
+                plain(&task.id),
+                state.map_or("Status unavailable", |s| s.label()),
+                plain(&task.group)
+            );
+            for line in paired.details() {
+                println!("  {}", plain(&line));
+            }
+            if let Some(state) = state
+                && !state.ended()
+            {
+                let operation = if state == crowbar_protocol::lever::FleetTaskState::Question {
+                    "decide"
+                } else {
+                    "sync"
+                };
+                println!(
+                    "  crowbar-agent fleet {operation} {} {} IP:PORT",
+                    plain(&task.thread),
+                    plain(&task.id)
+                );
+            }
+            continue;
+        }
         if let Some(assignment) = assigned {
             super::assignment(assignment);
             println!("  Group {}  {source}", plain(&task.group));

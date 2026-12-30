@@ -1,8 +1,10 @@
+pub(super) mod goals;
+
 use super::{Connection, Ended, answer, identity, io, machine_id, plain, request, show};
 use crowbar_protocol::lever::{
     DelegateAccess, DelegateCapacity, DelegateStatus, FleetAnswer, FleetAssignment, FleetDestination, FleetPair,
-    FleetReply, FleetReport, FleetRequest, FleetTaskReceipt, FleetTaskReport, FleetTaskState, FleetTicket, FleetWork,
-    MachineId,
+    FleetReply, FleetReport, FleetRequest, FleetTarget, FleetTaskReceipt, FleetTaskReport, FleetTaskState, FleetTicket,
+    FleetWork, MachineId,
 };
 use std::net::SocketAddr;
 
@@ -130,6 +132,7 @@ fn check_targets(lever: &mut Connection, selected: &FleetDestination, choice: Op
         thread,
         capacity,
         targets,
+        ..
     } = *report
     else {
         return Ok(Ended::Failed);
@@ -151,7 +154,14 @@ fn check_targets(lever: &mut Connection, selected: &FleetDestination, choice: Op
             );
             return Ok(Ended::Refused);
         }
-    } else if targets.is_empty() {
+    } else {
+        options(targets);
+    }
+    Ok(Ended::Done)
+}
+
+fn options(targets: Vec<FleetTarget>) {
+    if targets.is_empty() {
         println!("No verified read-only targets. Check the thread and Lever Settings on that machine.");
     } else {
         for target in targets {
@@ -171,7 +181,6 @@ fn check_targets(lever: &mut Connection, selected: &FleetDestination, choice: Op
             }
         }
     }
-    Ok(Ended::Done)
 }
 
 pub(super) fn targets(lever: &mut Connection, selected: FleetDestination) -> io::Result<Ended> {
@@ -231,6 +240,7 @@ fn assign(lever: &mut Connection, thread: &str, turn: u64, key: &str, members: &
             return Ok(ended);
         }
         assignments.push(FleetAssignment {
+            goal: None,
             pair: pair.clone(),
             thread: member.thread.clone(),
             work: member.work.clone(),
@@ -348,6 +358,27 @@ fn sync(
         receipt.id.group.escape_debug(),
         receipt.state.label()
     );
+    if let Some(goal) = &receipt.id.goal {
+        println!(
+            "Goal {} · revision {} · {} on {}",
+            plain(&goal.goal),
+            goal.revision,
+            plain(&goal.location()),
+            identity(&destination.pair.peer)
+        );
+        if let Some(check) = receipt.check {
+            println!(
+                "{} on {}. No local check.",
+                check.label(),
+                identity(&destination.pair.peer)
+            );
+        } else if receipt.state == FleetTaskState::Done {
+            println!("No test command confirmed for this assignment.");
+        }
+        if receipt.state == FleetTaskState::LocalDecision {
+            eprintln!("Answer on the assigned machine. A reply here cannot approve this request.");
+        }
+    }
     if receipt.independent {
         eprintln!("This thread is independent. It can only be controlled on its own machine.");
     }

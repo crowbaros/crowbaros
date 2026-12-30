@@ -378,6 +378,14 @@ impl Service {
         if matches!(&request.fleet, Some(crate::store::FleetGroup::Outgoing(_))) {
             return self.plan_outgoing(request, parent, &check.folders, result);
         }
+        if let Some(crate::store::FleetGroup::Incoming { id, .. }) = &request.fleet
+            && let Some(goal) = &id.goal
+            && self.linked_task_copy(&request.thread, &goal.place, result)? != goal.copy
+        {
+            return Err(refused(
+                "The selected copy changed. Inspect the assignment destination again.",
+            ));
+        }
         if request.fleet.is_some() && !self.allows_paired_work(&request.thread) {
             return Err(refused("The destination thread stopped. Start no new work there."));
         }

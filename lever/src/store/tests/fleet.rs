@@ -46,6 +46,7 @@ fn assign_on_turn(store: &Store, turn: u64, peers: &[(&str, DelegateAccess)]) ->
     let members = peers
         .iter()
         .map(|&(id, access)| FleetAssignment {
+            goal: None,
             pair: pair(id),
             thread: "owner".into(),
             work: FleetWork { access, ..work() },
@@ -75,6 +76,7 @@ fn assign_on_turn(store: &Store, turn: u64, peers: &[(&str, DelegateAccess)]) ->
             assert!(task.child.is_none());
             assert_eq!(saved.summary.status(), Some(State::Unsent));
             FleetTaskReceipt {
+                check: None,
                 id: saved.id,
                 state: State::Working,
                 child: Some(FleetChild {
@@ -344,6 +346,7 @@ fn the_owner_keeps_the_member_and_group_position_bound_after_deletion() {
     begin_thread(&store, "owner", "Read here");
     let pair = pair("B");
     let id = FleetTaskId {
+        goal: None,
         origin: pair.local.id.clone(),
         destination: pair.peer.id.clone(),
         pairing: pair.pairing.clone(),
@@ -411,4 +414,39 @@ fn the_owner_keeps_the_member_and_group_position_bound_after_deletion() {
         )
         .unwrap();
     assert!(forgotten);
+}
+
+#[test]
+fn an_existing_pairing_reconciles_a_member_saved_without_a_goal_or_check() {
+    let store = store_in_temp("original-fleet-record");
+    let mut receipt = assign(&store, &["B"]).pop().unwrap();
+    let id = &receipt.id;
+    let old = format!(
+        r#"{{"origin":"{}","destination":"{}","pairing":"{}","parent":"parent","turn":1,"group":"{}","task":"{}","position":0,"thread":"owner"}}"#,
+        id.origin.0, id.destination.0, id.pairing, id.group, id.task
+    );
+    assert_eq!(serde_json::to_string(id).unwrap(), old);
+    let summary =
+        serde_json::json!({"direction":"outgoing","machine":pair("B").peer,"thread":"owner","state":"unsent"});
+    store
+        .conn
+        .execute(
+            "UPDATE fleet_outbox SET binding=?1,summary=?2 WHERE task=?3",
+            rusqlite::params![old, summary.to_string(), id.task],
+        )
+        .unwrap();
+    let saved = stored(&store, &id.task);
+    assert_eq!(saved.id, *id);
+    assert_eq!(saved.summary.status(), Some(State::Unsent));
+    receipt.state = State::Done;
+    receipt.result = Some("Finding".into());
+    let sequence = contact(&store, &receipt);
+    let result = store.reconcile_fleet(sequence, &receipt, 13).unwrap().unwrap();
+    assert_eq!(result.assignment.1.excerpt.as_deref(), Some("Finding"));
+    assert!(
+        store
+            .reconcile_fleet(contact(&store, &receipt), &receipt, 14)
+            .unwrap()
+            .is_none()
+    );
 }

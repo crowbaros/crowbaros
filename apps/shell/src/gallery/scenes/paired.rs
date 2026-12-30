@@ -12,6 +12,7 @@ fn machine(name: &str, id: &str) -> FleetMachine {
 
 pub(super) fn source() -> Box<FleetTaskView> {
     Box::new(FleetTaskView::Incoming {
+        goal: None,
         machine: machine("Book", "C"),
         parent: "notes".into(),
         turn: 2,
@@ -33,6 +34,8 @@ pub(super) fn assignment(task: &mut TaskSummary, stopped: bool) {
     task.waiting = state == FleetTaskState::Question;
     task.group_stopped = stopped;
     task.fleet = Some(Box::new(FleetTaskView::Outgoing {
+        goal: None,
+        check: None,
         machine: machine("Desk", if task.id == "restart" { "A" } else { "B" }),
         thread: "review".into(),
         state,

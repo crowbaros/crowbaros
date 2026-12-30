@@ -1,4 +1,6 @@
+mod places;
 mod projects;
+pub use places::*;
 mod tasks;
 pub use tasks::*;
 

@@ -292,6 +292,16 @@ impl DelegateGroup {
         matches!(self.fleet, Some(FleetGroup::Incoming { .. }))
     }
 
+    pub(crate) fn linked_goal(&self) -> Option<(&FleetPair, &crowbar_protocol::lever::FleetGoal)> {
+        let FleetGroup::Outgoing(members) = self.fleet.as_ref()? else {
+            return None;
+        };
+        let [member] = members.as_slice() else {
+            return None;
+        };
+        Some((&member.pair, member.goal.as_deref()?))
+    }
+
     pub(crate) fn for_fleet(
         thread: String,
         turn: u64,
@@ -314,6 +324,16 @@ impl DelegateGroup {
             after: Vec::new(),
             workspace: None,
         };
+        let goal =
+            match &fleet {
+                FleetGroup::Outgoing(members) => members.first().and_then(|member| member.goal.as_ref()).map(|scope| {
+                    crowbar_protocol::lever::GoalWork {
+                        goal: scope.goal.clone(),
+                        expected_revision: scope.revision,
+                    }
+                }),
+                FleetGroup::Incoming { .. } => None,
+            };
         let assignments = match &fleet {
             FleetGroup::Outgoing(tasks) => tasks.iter().map(|task| choice(&task.work)).collect(),
             FleetGroup::Incoming { work, .. } => vec![choice(work)],
@@ -324,7 +344,7 @@ impl DelegateGroup {
             key,
             purpose,
             assignments,
-            goal: None,
+            goal,
             inherited_goal: false,
             allow_unreviewed: None,
             fleet: Some(fleet),

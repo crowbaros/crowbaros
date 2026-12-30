@@ -144,6 +144,7 @@ fn sync(parent: &str, task: &str, address: SocketAddr, stop: bool) -> FleetReque
 
 fn member(pair: &FleetPair, owner: &Machine, brief: &str) -> FleetAssignment {
     FleetAssignment {
+        goal: None,
         pair: pair.clone(),
         thread: owner.thread.clone(),
         work: FleetWork {
@@ -250,6 +251,7 @@ fn a_lost_receipt_and_a_new_route_keep_one_child_question_and_attributed_result(
         thread,
         capacity,
         targets,
+        ..
     } = *report
     else {
         panic!("expected targets")

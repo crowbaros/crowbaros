@@ -1,3 +1,5 @@
+mod linked;
+
 use super::*;
 
 fn conversation(machine: &mut Machine) -> (Value, Value) {

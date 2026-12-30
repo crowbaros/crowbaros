@@ -2,7 +2,8 @@ use super::{
     CheckedFolder, FinishedTask, FleetContact, Store, TASK_COLUMNS, fleet_digest, fleet_slot, from_json, task_summary,
 };
 use crowbar_protocol::lever::{
-    FleetChild, FleetPair, FleetTaskId, FleetTaskReceipt, FleetTaskState, FleetTaskView, FleetWork, TaskSummary,
+    FleetCheck, FleetChild, FleetPair, FleetTaskId, FleetTaskReceipt, FleetTaskState, FleetTaskView, FleetWork,
+    TaskSummary,
 };
 use rusqlite::{OptionalExtension, params};
 
@@ -25,7 +26,7 @@ pub(crate) enum IncomingAssignment {
 }
 
 pub(crate) enum IncomingResult {
-    Answer(Option<String>),
+    Answer(Option<String>, Option<FleetCheck>),
     Withheld,
     Deleted { child: FleetChild, independent: bool },
 }
@@ -335,6 +336,7 @@ impl Store {
                 child,
                 independent,
                 state,
+                check,
                 notice,
                 unconfirmed,
                 ..
@@ -356,7 +358,7 @@ impl Store {
                 return Ok(None);
             }
             if saved.ended {
-                if saved.answer == receipt.result && *notice == receipt.notice {
+                if saved.answer == receipt.result && *notice == receipt.notice && *check == receipt.check {
                     if *independent == receipt.independent {
                         return Ok(None);
                     }
@@ -365,6 +367,8 @@ impl Store {
                 }
             }
             let summary = FleetTaskView::Outgoing {
+                goal: id.goal.clone(),
+                check: receipt.check,
                 machine: saved.pair.peer,
                 thread: id.thread.clone(),
                 state: receipt.state,
@@ -484,7 +488,10 @@ impl Store {
         self.conn
             .query_row(
                 "SELECT f.deleted_child,f.independent,f.withheld,
-                    CASE WHEN NOT f.withheld AND c.answer<>'' THEN substr(c.answer,1,16385) END
+                    CASE WHEN NOT f.withheld AND c.answer<>'' THEN substr(c.answer,1,16385) END,
+                    (SELECT CASE WHEN a.state IN ('pending','working') AND c.state='stopped' THEN 'stopped'
+                              ELSE a.state END FROM acts a WHERE a.thread_id=t.child_thread AND a.turn_number=t.child_turn
+                         AND a.test_command ORDER BY a.rowid DESC LIMIT 1)
              FROM fleet_inbox f JOIN tasks t ON t.id=f.task
              LEFT JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
              WHERE t.id=?1 AND t.ended_at IS NOT NULL",
@@ -504,7 +511,14 @@ impl Store {
                         text.truncate(text.floor_char_boundary(16 * 1024));
                         text.push_str("\n[The rest of the answer is on the assigned machine.]");
                     }
-                    Ok(IncomingResult::Answer(answer))
+                    let check = row.get::<_, Option<String>>(4)?.map(|state| match state.as_str() {
+                        "done" => FleetCheck::Finished,
+                        "failed" => FleetCheck::Failed,
+                        "stopped" => FleetCheck::Stopped,
+                        "pending"|"working"|"interrupted"=>FleetCheck::Interrupted,
+                        _ => FleetCheck::Unknown,
+                    });
+                    Ok(IncomingResult::Answer(answer, check))
                 },
             )
             .map_err(failed)

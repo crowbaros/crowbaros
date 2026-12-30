@@ -76,10 +76,28 @@ fn observations(thread: &str, status: &GoalStatus) -> Value {
         .tasks
         .iter()
         .map(|task| {
-            json!({
+            let mut item = json!({
                 "id":task.id,"group":task.group,"thread":task.thread,"turn":task.turn,
                 "child":task.child,"copy":task.copy,"state":task.state,
-            })
+            });
+            if let Some(paired) = &task.paired
+                && let crowbar_protocol::lever::FleetTaskView::Outgoing {
+                    machine,
+                    thread,
+                    goal,
+                    child,
+                    check,
+                    ..
+                } = &paired.view
+            {
+                item["paired"] = json!({
+                    "revision":paired.revision,"origin":paired.origin.id,"owner":machine.id,
+                    "project":goal.as_ref().map(|g|&g.place.project),
+                    "copy":goal.as_ref().and_then(|g|g.copy.as_ref()).map(|c|&c.id),
+                    "thread":thread,"child":child,"state":paired.view.status(),"check_on_owner":check,
+                });
+            }
+            item
         })
         .collect();
     let result = status.result.as_ref().map(|result| {

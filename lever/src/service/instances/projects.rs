@@ -782,6 +782,7 @@ pub(in super::super) struct ProjectResult {
     image_matches: Option<Vec<bool>>,
     pub(in super::super) destination: Option<Result<StartFolders, ProjectError>>,
     pub(in super::super) checked_copy: Option<CheckedCopy>,
+    pub(in super::super) paired_source: Vec<Folder>,
     pub(in super::super) verified_job: Option<String>,
     limits: Option<FolderRules>,
     pub(in super::super) prepared: Option<Result<PreparedProject, ProjectError>>,
@@ -1835,6 +1836,10 @@ impl Service {
             },
             _ => None,
         };
+        let paired = matches!(
+            &check,
+            ProjectCheck::Fleet { .. } | ProjectCheck::Assign(AssignmentCheck { incoming: Some(_), .. })
+        );
         let settings = self.instances.settings.path().map(Path::to_path_buf);
         if std::thread::Builder::new()
             .spawn(move || {
@@ -1918,6 +1923,11 @@ impl Service {
                     };
                     copies.into_iter().map(checked).collect()
                 });
+                let paired_source = destination_copy
+                    .as_ref()
+                    .filter(|_| paired)
+                    .map(|(copy, _)| Folder::ancestors(&copy.source.path))
+                    .unwrap_or_default();
                 let checked_copy = destination_copy.or_else(|| copy.map(|copy| (copy, true)));
                 let _ = tx.send(ProjectResult {
                     unanswered: false,
@@ -1927,6 +1937,7 @@ impl Service {
                     image_matches,
                     destination,
                     checked_copy,
+                    paired_source,
                     verified_job,
                     limits,
                     prepared,

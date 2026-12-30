@@ -541,7 +541,7 @@ impl Destination {
     }
 }
 
-fn resolve(lever: &mut Connection, query: &str) -> Result<Option<(ProjectSummary, Option<ThreadSummary>)>> {
+pub(crate) fn resolve(lever: &mut Connection, query: &str) -> Result<Option<(ProjectSummary, Option<ThreadSummary>)>> {
     let reply = lever.request(&ClientRequest::Projects { watch: false })?;
     let Reply::Projects { projects, hidden, .. } = reply else {
         refused(&reply);

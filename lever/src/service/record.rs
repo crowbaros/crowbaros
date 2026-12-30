@@ -539,7 +539,9 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn check_goal_route(&self, request: &DelegateGroup) -> Result<(), ProjectError> {
-        if request.goal.is_some() {
+        if let Some((_, goal)) = request.linked_goal() {
+            self.check_goal_owner(&goal.project, &request.thread)?;
+        } else if request.goal.is_some() {
             self.routing_source(&request.thread, request.turn)?;
         }
         self.store.check_goal_route(request)

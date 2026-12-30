@@ -18,6 +18,7 @@ pub(crate) enum Action {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Visit {
+    Goal(Box<super::tasks::goals::Choice>),
     Unlink,
     Use(String),
     Threads(String),
@@ -63,6 +64,7 @@ pub(super) fn parse(words: &[&str]) -> Result<Action, String> {
                 ("use-project", [revision]) if crowbar_protocol::lever::is_definition_revision(revision) => {
                     Visit::Use((*revision).into())
                 }
+                ("goal-targets" | "assign-goal", _) => Visit::Goal(Box::new(super::tasks::goals::parse(action, rest)?)),
                 ("unlink", []) => Visit::Unlink,
                 ("threads", []) => Visit::Threads(String::new()),
                 ("threads", [query]) => Visit::Threads((*query).into()),
@@ -347,6 +349,7 @@ fn run(lever: &mut Connection, link: &LinkedProject, action: &Visit) -> io::Resu
     };
     let operation = match action {
         Visit::Use(revision) => return super::preferences::apply(lever, link, revision),
+        Visit::Goal(choice) => return super::tasks::goals::execute(lever, link, choice),
         Visit::Unlink => return Ok(Ended::Refused),
         Visit::Threads(query) => {
             let mut offset = 0;

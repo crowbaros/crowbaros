@@ -1,27 +1,10 @@
 #[cfg(test)]
 mod tests;
 
-use super::{FleetDestination, FleetPair, MachineId};
+use super::{FleetAssignment, FleetDestination, FleetPair, LinkedProject, ProjectPlace};
 use crate::lever::{ProjectStart, ThreadState, TurnState};
 use serde::{Deserialize, Serialize};
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProjectPlace {
-    pub owner: MachineId,
-    pub project: String,
-    pub folder: String,
-    pub identity: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LinkedProject {
-    pub local: String,
-    pub destination: FleetDestination,
-    pub place: ProjectPlace,
-    pub name: String,
-}
+use std::net::SocketAddr;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -251,6 +234,9 @@ impl FleetProjectCall {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum LinkedProjectRequest {
+    GoalTask {
+        operation: Box<LinkedGoalTask>,
+    },
     Links {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         local: Option<String>,
@@ -292,5 +278,25 @@ pub enum LinkedProjectReply {
     Visited {
         link: LinkedProject,
         response: Box<ProjectReport>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum LinkedGoalTask {
+    Targets {
+        link: Box<LinkedProject>,
+        address: SocketAddr,
+    },
+    Assign {
+        thread: String,
+        turn: u64,
+        key: String,
+        assignment: Box<FleetAssignment>,
+    },
+    Sync {
+        thread: String,
+        task: String,
+        address: SocketAddr,
     },
 }

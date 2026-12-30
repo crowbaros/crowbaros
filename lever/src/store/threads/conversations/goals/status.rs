@@ -1,6 +1,7 @@
 mod continuations;
 mod decisions;
 mod evidence;
+mod paired;
 
 use super::{GoalRequest, GoalRevision, GoalState, ProjectError};
 use crate::store::threads::{ATTACHED_BRANCH, single_line_preview};
@@ -364,9 +365,13 @@ impl<'a> Activity<'a> {
                            AND (later_thread.copy_id IS NOT h.copy_id
                                 OR later.assignment IS NULL OR later.assignment=t.id)
                      )
-                     THEN edits.file_count END
+                     THEN edits.file_count END,
+                f.summary AS fleet,f.pair->'$.local' AS origin,substr(f.answer,1,512) AS excerpt,
+                w.revision,t.instance,t.model,t.effort,t.limited_to,
+                t.ended_at IS NULL AND t.stop_scope IS NOT NULL AS stopping
              FROM goal_group_origins w JOIN task_groups g ON g.id=w.group_id
              JOIN tasks t ON t.group_id=g.id
+             LEFT JOIN fleet_outbox f ON f.task=t.id
              LEFT JOIN visible c ON c.thread=t.child_thread AND c.turn=t.child_turn AND c.assignment=t.id
              LEFT JOIN threads h ON h.id=c.thread
              LEFT JOIN project_copies p ON p.id=h.copy_id
@@ -379,8 +384,10 @@ impl<'a> Activity<'a> {
                        AND p.thread NOT IN (SELECT value FROM json_each(?3))))
                AND NOT EXISTS (SELECT 1 FROM fleet_inbox f WHERE f.task=t.id)
                AND NOT EXISTS (SELECT 1 FROM promotions p WHERE p.child_thread=t.child_thread)
-               AND NOT EXISTS (SELECT 1 FROM fleet_outbox f WHERE f.task=t.id AND f.summary->>'$.independent')
-             ORDER BY w.revision>?4 AND t.ended_at IS NULL DESC,g.seq DESC,t.position LIMIT ?5"
+               AND NOT coalesce(f.summary->>'$.independent',0)
+             ORDER BY f.task IS NOT NULL AND t.ended_at IS NULL AND (t.stop_scope IS NOT NULL
+                      OR f.summary->>'$.state' IN ('local-decision','question')) DESC,
+                      w.revision>?4 AND t.ended_at IS NULL DESC,g.seq DESC,t.position LIMIT ?5"
             ))?
             .query_map(
                 params![goal, self.project, self.unavailable, closed as i64, TASKS as i64 + 1],
@@ -405,6 +412,7 @@ impl<'a> Activity<'a> {
                         None => None,
                     };
                     Ok(GoalTask {
+                        paired: paired::assignment(row)?,
                         id: row.get(0)?,
                         group: row.get(1)?,
                         thread: row.get(2)?,
@@ -439,6 +447,9 @@ fn attention(goal: &GoalRevision, status: &GoalStatus, closed: u64, later_failur
             _ => "Check the requests in the drawer and on the desktop.".into(),
         };
         return (Decision, next);
+    }
+    if let Some(next) = paired::attention(status, closed) {
+        return next;
     }
     if goal.state == GoalState::AwaitingReview {
         return (Review, "Review the result and decide what to keep.".into());
@@ -477,6 +488,15 @@ fn attention(goal: &GoalRevision, status: &GoalStatus, closed: u64, later_failur
             "Compare the saved changes with the current instructions."
         };
         return (Review, next.into());
+    }
+    if status.result.is_none()
+        && let Some(paired) = status
+            .tasks
+            .iter()
+            .filter_map(|task| task.paired.as_ref())
+            .find(|p| p.revision > closed)
+    {
+        return (Review, paired.next().into());
     }
     if let Some(result) = &status.result
         && result.revision > closed

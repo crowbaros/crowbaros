@@ -6,7 +6,7 @@ use crate::service::instances::{FolderRules, ProjectCheck, ProjectResult};
 use crate::store::{DelegateGroup, FleetGroup, OutgoingTask};
 use crowbar_protocol::lever::{
     DelegateStatus, ErrorCode, FleetCall, FleetDestination, FleetLimits, FleetReply, FleetReport, FleetRequest,
-    FleetTaskCall, FleetTaskReceipt, FleetTaskReport, FleetTaskState, FleetTaskView, Reply,
+    FleetTaskCall, FleetTaskReceipt, FleetTaskReport, FleetTaskState, FleetTaskView, LinkedGoalTask, Reply,
 };
 use std::net::SocketAddr;
 
@@ -27,6 +27,64 @@ fn request(destination: FleetDestination, call: FleetTaskCall) -> FleetRequest {
 }
 
 impl Service {
+    pub(super) fn handle_linked_task(&mut self, peer: u64, operation: LinkedGoalTask) -> wire::RequestOutcome {
+        let action = match operation {
+            LinkedGoalTask::Targets { link, address } => {
+                if link.place.owner != link.destination.pair.peer.id
+                    || !self
+                        .recorded()
+                        .project_links(Some(&link.local))
+                        .is_ok_and(|links| links.contains(&link))
+                    || !self
+                        .recorded()
+                        .launch_project(Some(&link.local), None)
+                        .is_ok_and(|project| project.id == link.local)
+                {
+                    return refused("Check the saved link and restore the project before inspecting this destination.");
+                }
+                let destination = FleetDestination {
+                    pair: link.destination.pair,
+                    address,
+                };
+                return self.submit_fleet(
+                    peer,
+                    request(destination, FleetTaskCall::LinkedTargets { place: link.place }),
+                );
+            }
+            LinkedGoalTask::Assign {
+                thread,
+                turn,
+                key,
+                assignment,
+            } => {
+                if assignment.goal.is_none() {
+                    return refused("Choose an open goal and a linked project.");
+                }
+                FleetRequest::Assign {
+                    thread,
+                    turn,
+                    key,
+                    purpose: None,
+                    assignments: vec![*assignment],
+                }
+            }
+            LinkedGoalTask::Sync { thread, task, address } => {
+                match self.saved_member(&thread, &task) {
+                    Ok(saved) if saved.id.goal.is_some() => (),
+                    Ok(_) => return refused("Choose an assignment for a linked project."),
+                    Err(outcome) => return outcome,
+                }
+                FleetRequest::SyncTask {
+                    thread,
+                    task,
+                    address,
+                    stop: false,
+                }
+            }
+        };
+        self.handle_fleet_task(peer, action)
+    }
+
     pub(super) fn handle_fleet_task(&mut self, peer: u64, action: FleetRequest) -> wire::RequestOutcome {
         match action {
             FleetRequest::TaskTargets { destination } => {
@@ -39,6 +97,9 @@ impl Service {
                 purpose,
                 assignments,
             } => {
+                if assignments.len() != 1 && assignments.iter().any(|member| member.goal.is_some()) {
+                    return refused("Choose one linked project for this goal assignment.");
+                }
                 if assignments.iter().any(|member| !member.work.access.limited()) {
                     return refused("Choose read-only access offered by the destination.");
                 }
@@ -180,6 +241,7 @@ impl Service {
             FleetReply::StoppedBeforeSending {
                 pair: saved.pair,
                 receipt: Box::new(FleetTaskReceipt {
+                    check: None,
                     id: saved.id,
                     state,
                     child: None,

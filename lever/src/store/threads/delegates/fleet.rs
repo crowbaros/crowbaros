@@ -22,6 +22,7 @@ impl Store {
                 let choice = choices.get(position).ok_or("Missing task destination.")?;
                 let pair = &choice.pair;
                 let id = FleetTaskId {
+                    goal: choice.goal.clone(),
                     origin: pair.local.id.clone(),
                     destination: pair.peer.id.clone(),
                     pairing: pair.pairing.clone(),
@@ -36,6 +37,8 @@ impl Store {
                     return Err("Check the destination and access for this assignment.".into());
                 }
                 let summary = FleetTaskView::Outgoing {
+                    goal: id.goal.clone(),
+                    check: None,
                     machine: pair.peer.clone(),
                     thread: choice.thread.clone(),
                     state: FleetTaskState::Unsent,
@@ -57,6 +60,7 @@ impl Store {
                     return Err("The incoming assignment no longer matches this route.".into());
                 }
                 let summary = FleetTaskView::Incoming {
+                    goal: id.goal.clone(),
                     machine: pair.peer.clone(),
                     parent: id.parent.clone(),
                     turn: id.turn,
