@@ -93,6 +93,8 @@ In the terminal on the originating machine use the local project ID for
 Lever saves the assignment on the originating machine before sending it.
 The selected goal owns this assignment even if another goal owns the
 message you used to create it. Stopping one leaves the other alone.
+Declining a request on the first goal's message also leaves the second
+goal free to receive its result.
 The other machine receives the brief, choices and identifying information.
 The goal text, conversation history, Side questions, files, secrets,
 shares and root allowances stay where they are. Keep private information
@@ -110,10 +112,12 @@ the result meets the goal.
 
 Choose **Reconnect** and enter the current address from `fleet accept`,
 or run `crowbar-agent fleet sync PARENT TASK IP:PORT`. After a lost
-acknowledgment this may deliver the saved assignment for the first time.
-It keeps the original identity. After an edit to the goal or removal of
-the link, the saved brief cannot start. If a previous attempt may have
-arrived, **Check assignment** asks the assigned machine for its receipt.
+acknowledgment, **Retry contact** and `fleet sync` may deliver the saved
+assignment for the first time. They keep the original identity.
+**Check assignment** only asks for a receipt. It cannot start or stop
+work, even if someone restores the link while the form is open.
+
+A saved brief cannot start after a goal edit or while its link is missing.
 Without a receipt, delivery stays unconfirmed. Use **Stop group** in the
 conversation or `crowbar-agent stop-group PARENT GROUP` to cancel just
 this assignment. After any contact attempt, reconnect to confirm Stop.
@@ -128,6 +132,11 @@ or run `fleet sync` with the original parent and task. The goal stays
 stopped even if an answer arrives first. Until the owner confirms the
 outcome, work may still be running. After revocation, check the assigned
 machine directly. A new pairing cannot take over the old task.
+
+If the person on the assigned machine makes the child independent,
+the next contact marks it **Independent** on the goal. The receipt
+keeps the owner, child and any returned answer and check. Stop on the
+goal no longer controls that thread. Follow it on its own machine.
 
 ## Reconnect, answer or stop
 
@@ -211,8 +220,10 @@ selects one step.
   `project`, `goal` ID, `revision`, destination `place` and optional
   `copy`. The origin checks the pairing, link, conversation and revision.
   This step only saves the member.
-- `sync` takes the originating `thread`, saved `task` and current
-  `address`. The service chooses Start, Status or Stop from the record.
+- `status` takes the originating `thread`, saved `task` and current
+  `address`. It asks only for Status and requires a prior contact attempt.
+- `sync` takes the same fields. The service chooses Start, Status or Stop
+  from the record.
   The receipt must match the immutable member including its goal binding.
 
 The project goal's task has a `paired` entry with its origin, assigned

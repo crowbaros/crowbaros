@@ -2440,6 +2440,9 @@ Lever to inspect or settle a request on its service loop.
   on the receiving machine. An address can change without changing the
   member. The originating machine commits the goal route with the
   outbox entry and rechecks the revision and link before starting work.
+  A status request can only read a receipt, even after a link is restored.
+  When another goal owns the source message, its Stop or denial stays
+  with that goal. The explicit route owns the assignment and its return.
   The receiving machine keeps its own task and decision records. Its
   receipt can report a test command's state from the exact child turn.
   That observation stays separate from checks in the originating project.
