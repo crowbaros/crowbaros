@@ -426,6 +426,7 @@ fn a_task_that_waited_works_in_a_copy_of_the_project_as_the_earlier_task_left_it
 
 mod review;
 mod rounds;
+mod teammates;
 
 #[test]
 fn retention_keeps_the_uncommitted_version_a_delegate_started_from_after_the_result_is_committed() {

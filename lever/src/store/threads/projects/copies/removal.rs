@@ -1,4 +1,4 @@
-use super::{CopySetup, PAGE_SIZE, ProjectCopy, ProjectError, Store, encode, invalid, read_copy};
+use super::{CopySetup, PAGE_SIZE, ProjectCopy, ProjectError, Store, USES_COPY, encode, invalid, read_copy};
 use crate::project::copies::removal::{
     Approved, CHANGED, Inspection, Outcome, Plan, REMOVING, RESERVED, Recovery, Settled,
 };
@@ -324,6 +324,21 @@ impl Store {
         Ok(approved)
     }
 
+    fn selected_for_return(&self, copy: &ProjectCopy) -> Result<bool> {
+        Ok(self.conn.query_row(
+            &format!(
+                "WITH choices AS (
+                    SELECT delegate FROM queued WHERE state IN ('queued','steering','confirming') AND delegate IS NOT NULL
+                    UNION ALL SELECT delegate FROM turns WHERE state='working' AND delegate IS NOT NULL
+                 )
+                 SELECT EXISTS(SELECT 1 FROM choices, json_each(choices.delegate,'$.saved.members') member
+                    WHERE member.value->>'$.continue_child' IN (SELECT id FROM threads WHERE {USES_COPY}))"
+            ),
+            params![copy.id, copy.working.path],
+            |row| row.get(0),
+        )?)
+    }
+
     fn reserve_removal(&self, plan: &Plan, caller: Option<&str>, approved: &[Approved]) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         if self.removal_plan(plan.review.target.clone(), caller)? != *plan {
@@ -331,6 +346,9 @@ impl Store {
         }
         for item in approved {
             let copy = &item.copy;
+            if item.removal.automatic && self.selected_for_return(copy)? {
+                return Err(invalid(CHANGED));
+            }
             if tx.execute(
                 "UPDATE project_copies SET setup=?2 WHERE id=?1 AND (setup IS NULL OR setup=?3)",
                 params![
