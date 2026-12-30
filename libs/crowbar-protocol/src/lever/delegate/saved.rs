@@ -289,6 +289,8 @@ impl SavedDelegates {
             }
         }
         for pick in &choice.members {
+            let return_mode = pick.continue_child.as_ref().and(pick.mode.as_deref());
+            self.check_role(&pick.role, &pick.target, pick.access, return_mode, targets)?;
             if pick.continue_child.is_none()
                 && let Some(mode) = &pick.mode
                 && !targets
@@ -297,8 +299,6 @@ impl SavedDelegates {
             {
                 return Err(format!("The access for {} changed. Choose the role again.", pick.role));
             }
-            let return_mode = pick.continue_child.as_ref().and(pick.mode.as_deref());
-            self.check_role(&pick.role, &pick.target, pick.access, return_mode, targets)?;
             let role = self.role(&pick.target.instance, &pick.role).ok_or(changed)?;
             if role.source.as_ref().map(|source| &source.selected) != pick.source.as_ref() || role.blob != pick.blob {
                 return Err(changed.into());

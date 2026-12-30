@@ -123,7 +123,10 @@ pub struct DelegateTarget {
 impl DelegateTarget {
     /// Why this harness is or is not available.
     pub fn reason(&self) -> &str {
-        self.detail.as_deref().unwrap_or_else(|| self.status.label())
+        self.detail.as_deref().unwrap_or_else(|| match self.status {
+            DelegateStatus::SignInUnknown => "sign-in unknown. Choose Check harnesses in Lever Settings.",
+            _ => self.status.label(),
+        })
     }
 }
 
@@ -819,6 +822,34 @@ mod tests {
         assert!(!picks.is_valid());
         picks.members.clear();
         assert!(!picks.is_valid());
+    }
+
+    #[test]
+    fn a_saved_reviewer_reports_an_unknown_sign_in_before_comparing_access() {
+        let saved: SavedDelegates = serde_json::from_value(json!({
+            "roles":{"work":[{"name":"reviewer","requires":"none"}]}
+        }))
+        .unwrap();
+        let choice: SavedChoice = serde_json::from_value(json!({"members":[{
+            "role":"reviewer", "access":"parent", "mode":"plan",
+            "target":{"instance":"work","model":"one","effort":"high"}
+        }]}))
+        .unwrap();
+        let mut work = target("work", "Work", DelegateStatus::Available, &[("one", &["high"])]);
+        work.access = Some(DelegateAccess::Parent);
+        work.mode = Some("plan".into());
+        let other = target("other", "Other", DelegateStatus::Available, &[("one", &["high"])]);
+        let mut targets = [work, other];
+        assert!(saved.resolve_choice(&choice, &targets).is_ok());
+        targets[0].mode = Some("full-access".into());
+        let changed = saved.resolve_choice(&choice, &targets).unwrap_err();
+        assert!(changed.contains("access for reviewer changed"), "{changed}");
+        targets[0] = target("work", "Work", DelegateStatus::SignInUnknown, &[]);
+        let reason = saved.resolve_choice(&choice, &targets).unwrap_err();
+        assert!(
+            reason.contains("Work") && reason.contains("sign-in unknown") && reason.contains("Check harnesses"),
+            "{reason}"
+        );
     }
 
     #[test]
