@@ -81,7 +81,7 @@ fn a_dropped_comparison_closes_the_connection_and_apply_uses_only_its_own_confir
                 response: FleetReport::Home(Box::new(FleetHomeReport::Offered(offer.clone()))),
             })),
         );
-        for choice in ["drop", "wrong", "confirm"] {
+        for choice in ["drop", "wrong", "disconnect", "confirm"] {
             let mut stream = accept(&listener);
             let ClientRequest::Fleet(operation) = request(&mut stream) else {
                 panic!()
@@ -104,13 +104,16 @@ fn a_dropped_comparison_closes_the_connection_and_apply_uses_only_its_own_confir
                     incoming: Some("Use headings.".into()),
                 })))),
             );
-            if choice == "confirm" {
+            if matches!(choice, "disconnect" | "confirm") {
                 assert_eq!(
                     request(&mut stream),
                     fleet(FleetRequest::ApplyHome {
                         confirmation: choice[..1].repeat(43)
                     })
                 );
+                if choice == "disconnect" {
+                    continue;
+                }
                 reply(
                     &mut stream,
                     Reply::AgentHome(AgentHomeReply::Saved {
@@ -134,6 +137,13 @@ fn a_dropped_comparison_closes_the_connection_and_apply_uses_only_its_own_confir
     let compare = || backend.paired_home(Query::Compare(Box::new(file.clone())));
     drop(compare().unwrap());
     assert!(compare().is_err());
+    let Answer::Compared(unconfirmed) = compare().unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        (unconfirmed.save)().unwrap_err().message(),
+        "Could not confirm the save. Check the history of global/instructions/style.md before trying again."
+    );
     let Answer::Compared(pending) = compare().unwrap() else {
         panic!()
     };

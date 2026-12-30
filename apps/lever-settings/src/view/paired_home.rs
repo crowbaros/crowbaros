@@ -42,6 +42,7 @@ pub(super) struct Session {
     selected: usize,
     comparison: Option<Box<Pending>>,
     feedback: Option<(String, bool)>,
+    unconfirmed: bool,
     busy: Option<Activity>,
     task: Option<Task<()>>,
 }
@@ -56,6 +57,9 @@ impl Session {
     }
 
     pub(super) fn current(&self, view: &View) -> bool {
+        if self.saving() || self.unconfirmed {
+            return true;
+        }
         view.state.connected
             && match &self.project {
                 Some(id) => view.state.page == PageId::Projects && view.projects.current().is_some_and(|p| p.id == *id),
@@ -104,7 +108,11 @@ impl View {
             self.home_address.focus_handle(cx)
         } else {
             self.paired_home = None;
-            self.focus_for(OPEN, cx)
+            if self.state.connected && (self.state.page != PageId::Projects || self.projects.current().is_some()) {
+                self.focus_for(OPEN, cx)
+            } else {
+                self.root_focus.clone()
+            }
         };
         window.focus(&focus, cx);
         cx.notify();
@@ -142,6 +150,12 @@ impl View {
         session.busy = None;
         let mut focus = None;
         match answer {
+            Err(error @ (BackendError::Disconnected(_) | BackendError::Transport(_))) if saving => {
+                session.unconfirmed = true;
+                session.files = None;
+                session.machines.clear();
+                session.feedback = Some((error.to_string(), true));
+            }
             Err(error) => session.feedback = Some((error.to_string(), true)),
             Ok(Answer::Machines(sources)) => {
                 session.machines = sources;
@@ -500,16 +514,23 @@ pub(super) fn render(view: &View, session: &Session, window: &Window, cx: &mut C
     let mut body = page(&view.state, palette).child(header);
     if let Some(local) = &session.project
         && let Some(project) = view.projects.current()
+        && project.id == *local
     {
         body = body.child(note(format!("Receiving project · {} · {local}", project.name), palette));
     }
     if let Some(progress) = session.busy {
-        return body.child(message(
-            "paired-home-busy",
-            progress.label().into(),
-            palette.muted,
-            palette,
-        ));
+        let label = if session.saving()
+            && let Some(path) = session
+                .files
+                .as_ref()
+                .and_then(|files| files.get(session.selected))
+                .and_then(ReviewHome::target)
+        {
+            format!("Saving {path}…")
+        } else {
+            progress.label().to_owned()
+        };
+        return body.child(message("paired-home-busy", label, palette.muted, palette));
     }
     if let Some((text, error)) = &session.feedback {
         body = body.child(message(
@@ -519,7 +540,9 @@ pub(super) fn render(view: &View, session: &Session, window: &Window, cx: &mut C
             palette,
         ));
     }
-    if let Some(pending) = &session.comparison {
+    if session.unconfirmed {
+        body
+    } else if let Some(pending) = &session.comparison {
         body.child(compare(view, &pending.review, window, cx))
     } else if let Some(entries) = &session.files {
         body.child(files(view, entries, window, cx))

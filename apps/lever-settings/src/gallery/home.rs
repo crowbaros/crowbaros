@@ -36,7 +36,10 @@ fn source(local: Option<String>) -> Result<Source, BackendError> {
 }
 
 fn unavailable() -> BackendError {
-    BackendError::Transport("The saved definition changed. Review it again.".into())
+    BackendError::Refused {
+        code: "refused".into(),
+        message: "The saved definition changed. Review it again.".into(),
+    }
 }
 
 impl GalleryBackend {
