@@ -144,7 +144,8 @@ impl PendingProbe {
         if !self.readers.is_empty() {
             return true;
         }
-        if matches!(self.stage, Stage::Reading | Stage::Discard) && self.target.dir != default_cwd() {
+        let in_flight = matches!(self.stage, Stage::Reading | Stage::Discard);
+        if in_flight && (self.timed_out || self.target.dir != default_cwd()) {
             self.stage = Stage::Discard;
             self.expected = None;
             return true;
@@ -369,9 +370,6 @@ impl Service {
             ProbeAnswer::Models(dir, _) => Probe::models(dir.clone()),
             ProbeAnswer::Efforts(target, _) => Probe::efforts(target),
         };
-        if probe.dir == default_cwd() {
-            return Some(answer);
-        }
         let cat = self.catalog.instance_mut(instance);
         if let Some(pending) = cat.probe_mut(&probe) {
             match pending.stage {
@@ -388,6 +386,9 @@ impl Service {
                 Stage::Reading => {}
                 Stage::Starting | Stage::Checking(..) => return None,
             }
+        }
+        if probe.dir == default_cwd() {
+            return Some(answer);
         }
         let Ok(reserved) = self.recorded().reserved_project_folders() else {
             self.refuse_folder_probe(instance, &probe, FOLDER_BUSY);
