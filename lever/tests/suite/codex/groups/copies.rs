@@ -459,12 +459,22 @@ fn retention_keeps_the_uncommitted_version_a_delegate_started_from_after_the_res
 
 #[test]
 fn copy_retention_counts_and_reclaims_personal_and_delegated_work_but_deletion_alone_releases_nothing() {
+    for repository in [false, true] {
+        check_copy_retention(repository);
+    }
+}
+
+fn check_copy_retention(repository: bool) {
     use crate::projects::copies::retention::{allocated, choose, expire, integrate, storage, wait_removed};
 
     let dir = TempDir::new();
     let book = dir.0.join("Book");
-    fs::create_dir(&book).unwrap();
-    fs::write(book.join("text"), "start").unwrap();
+    if repository {
+        repo(&book);
+    } else {
+        fs::create_dir(&book).unwrap();
+        fs::write(book.join("text"), "start").unwrap();
+    }
     let (mut lever, mut peer, parent) = at_work(&dir.0, Vec::new(), &book);
     let project = call(&mut peer, json!({"op":"open-project","path":book}))["project"].clone();
     let launch = |peer: &mut UnixStream, key: &str| {
