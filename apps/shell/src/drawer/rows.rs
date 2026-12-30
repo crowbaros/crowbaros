@@ -1006,6 +1006,7 @@ mod tests {
             project_choices: Vec::new(),
             parent: None,
             archived: false,
+            moved_away: false,
             thread: "t-1".into(),
             title: title.into(),
             cwd: cwd.into(),

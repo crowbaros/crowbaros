@@ -582,6 +582,7 @@ impl Service {
         from_harness: Option<&str>,
     ) -> Option<String> {
         let reason = match kind {
+            HandoffKind::Paired => handoff::HandoffReason::Paired,
             HandoffKind::Fork => handoff::HandoffReason::Fork,
             HandoffKind::Tasks => return None,
             HandoffKind::Side => return self.side_handoff(thread_id, turn),
@@ -3420,12 +3421,14 @@ impl Service {
             } else {
                 inst.kind.configured_access() || self.configured_access(&meta.harness_instance)
             };
-        if parsed.requested_mode.is_none()
-            && (moving_access
-                || !requested_different_target
-                    && (meta.mode == CHOOSE_ACCESS
-                        || inst.kind.configured_access() && AccessMode::parse(&meta.mode).is_none()))
-        {
+        let received_without_access =
+            meta.mode == CHOOSE_ACCESS && meta.effective_handoff_kind() == Some(HandoffKind::Paired);
+        let needs_mode = moving_access
+            || received_without_access
+            || !requested_different_target
+                && (meta.mode == CHOOSE_ACCESS
+                    || inst.kind.configured_access() && AccessMode::parse(&meta.mode).is_none());
+        if received_without_access && !origin.can_choose_access() || needs_mode && parsed.requested_mode.is_none() {
             return Err(error_outcome(ErrorCode::InvalidMode, CHOOSE_FIRST));
         }
 
@@ -4336,6 +4339,9 @@ impl Service {
                 &message.text,
                 request.mode.as_deref().filter(|_| !target.new_thread),
                 crate::store::TurnAttachments {
+                    private_activity: !request.secrets.is_empty()
+                        || !prepared.attached.audits.is_empty()
+                        || super::secrets::attached_file(&target.thread_id, &message.text),
                     queued_id: request.queued_id.as_deref(),
                     sent_by: request.sent_by,
                     has_quotes: request.has_quotes,
@@ -5487,7 +5493,10 @@ impl Service {
         if self.limited_slot(&target.thread_id).is_some() {
             self.stop_harness_slot(&thread_key, "to verify the read-only session again", log);
         }
-        let harness_start = if target.handoff_kind == Some(HandoffKind::Fork) && !is_slash && handoff_prompt.is_none() {
+        let harness_start = if target.handoff_kind == Some(HandoffKind::Paired) && !is_slash && handoff_prompt.is_none()
+        {
+            Err("Lever could not read the moved conversation. No message was sent.".into())
+        } else if target.handoff_kind == Some(HandoffKind::Fork) && !is_slash && handoff_prompt.is_none() {
             Err("Lever could not read the saved fork history. No message was sent.".into())
         } else {
             self.ensure_harness_with_config(thread_key, &target.instance_id, pre_resolved_cfg, log)

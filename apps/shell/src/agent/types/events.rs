@@ -137,10 +137,27 @@ pub(crate) enum CopyResponse {
     Removed(Vec<String>),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PairedJob {
+    List(Option<crowbar_protocol::lever::PairedOwner>),
+    Connect(crowbar_protocol::lever::FleetDestination),
+    Call(crowbar_protocol::lever::PairedThreadsRequest),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PairedAnswer {
+    List(crowbar_protocol::lever::ThreadListing),
+    Reply(crowbar_protocol::lever::PairedThreadsReply),
+}
+
 /// Events sent from the surface-socket client to the shell's UI loop
 /// (carried inside `Event::Agent(Box<AgentEvent>)`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AgentEvent {
+    PairedThreads {
+        serial: u64,
+        outcome: Result<Box<PairedAnswer>, String>,
+    },
     LinkedProject {
         serial: u64,
         outcome: Result<Box<crowbar_protocol::lever::LinkedProjectReply>, String>,
@@ -633,6 +650,10 @@ pub(crate) enum AgentCommand {
         parent: String,
     },
     Fork(crowbar_protocol::lever::ForkThread),
+    PairedThreads {
+        serial: u64,
+        job: Box<PairedJob>,
+    },
     LinkedProject {
         serial: u64,
         request: Box<crowbar_protocol::lever::LinkedProjectRequest>,
@@ -761,6 +782,7 @@ pub(crate) enum AgentCommand {
         thread: String,
         delete: bool,
     },
+    DeleteMovedArchive(String),
     AnswerClosing {
         thread: String,
         revision: String,

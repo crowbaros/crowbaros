@@ -287,6 +287,7 @@ impl AgentController {
                 self.state.show_error(message);
                 vec![AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]
             }
+            AgentEvent::PairedThreads { serial, outcome } => self.project.hear_paired(serial, outcome),
             AgentEvent::LinkedProject { serial, outcome } => self.project.linked.hear(serial, outcome),
             AgentEvent::LaunchFinished { key, outcome } => {
                 let mut effects = vec![AgentEffect::NotifyDrawer];
@@ -1897,6 +1898,15 @@ impl AgentController {
             }
             AgentIntent::DraftChanged(text) => self.edit_draft(Some(text.len()), text, &mut effects),
             AgentIntent::DraftAt { text, caret } => self.edit_draft(caret, text, &mut effects),
+            AgentIntent::Paired(action) => {
+                if let Some(action) = self.project.act_paired(
+                    action,
+                    |id| self.composer.draft_blocks_move(id, &self.state),
+                    &mut effects,
+                ) {
+                    self.apply_action(action, &mut effects);
+                }
+            }
             AgentIntent::Linked(action) => {
                 if let ProjectPanel::Inspect(id) = &self.project.panel
                     && (self.project.get(id).is_some() || matches!(action, super::LinkedAction::Back))

@@ -2690,6 +2690,14 @@ exercise the choices and verify which prompts reach the harness.
   additional folder, the result names it. Press Tab to open that folder
   in Files or choose the primary folder. If several folders match,
   the result gives the count and Tab shows their paths.
+- Press Alt+T or choose **Paired threads** beside the thread filter.
+  [Connect to the owner](../../lever/paired-threads.md) and search by
+  thread, project or machine, including **No project**. Offline rows
+  show the last saved list. **Read** leaves the thread on its owner.
+  **Move…** on a local row lets you review both machines and confirm
+  the move. Choose access on the destination before continuing there.
+  Tab steps through the controls. Escape goes back to the list and
+  then to the original draft.
 - In a project's menu, press Alt+M or choose the **Paired machines**
   link button. [Link an existing folder](../../lever/linked-projects.md)
   after checking the machine and both paths. Choose **New thread here**

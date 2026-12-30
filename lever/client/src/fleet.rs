@@ -1,6 +1,7 @@
 mod preferences;
 mod projects;
 mod tasks;
+mod threads;
 
 use crate::commands::confirm;
 use crate::connection::{Connection, Happening, PrivateInput, Typing, plain};
@@ -32,6 +33,12 @@ usage: crowbar-agent fleet list                         show this machine and it
        crowbar-agent fleet close PARENT TASK            end the local wait for an unconfirmed assignment
        crowbar-agent fleet remove ID                    revoke a pairing here
 
+       crowbar-agent fleet share-threads ID IP:PORT [--accept-moves]
+       crowbar-agent fleet connect ID IP:PORT           remember a verified thread route
+       crowbar-agent fleet all                          list threads here and on every paired machine
+       crowbar-agent fleet read ID THREAD [BEFORE]      read on the named owner
+       crowbar-agent fleet move THREAD ID               review a move from here to the named machine
+
        crowbar-agent fleet share-project ID PROJECT IP:PORT
        crowbar-agent fleet inspect ID IP:PORT
        crowbar-agent fleet link LOCAL ID IP:PORT PROJECT
@@ -46,7 +53,11 @@ usage: crowbar-agent fleet list                         show this machine and it
        crowbar-agent fleet save-project LOCAL [--action ACTION]... [--expect REV]
        crowbar-agent fleet use-project LOCAL ID REV
 
-LOCAL is a project ID here. PROJECT and THREAD belong to the machine sharing the folder.
+For move, THREAD belongs to this machine. Review both IDs and type yes in a terminal.
+Share-threads lets one peer read ordinary messages. Add --accept-moves to receive threads too.
+Use connect with the address from share-threads. Use fleet all to check each owner.
+Offline machines show their last saved threads.
+For project commands, LOCAL is a project ID here. PROJECT and THREAD belong to the folder owner.
 Run link in a terminal. Check the folder and its ID against inspect, then type yes at the prompt.
 Use a new KEY for each message. If a receipt is missing, use resolve with the same KEY.
 
@@ -56,13 +67,14 @@ Use one argument for the brief. Choose read-only access from fleet targets.
 Keep handoffs open to review new assignments in the parent and follow results and Stop.
 Close sends nothing. The remote task may still be running. Check its outcome on that machine.
 NAME is this machine's name. ID is the other machine's full public ID from fleet list.
-Use a specific local IP for offer, listen, route, accept and share-project. Port 0 chooses a free port.
+Use a specific local IP for offer, listen, route, accept, share-threads and share-project. Port 0 chooses a free port.
 Use the address shown on the other machine for pair, check and answer.
-Ctrl+C cancels a wait or closes a route. The thread stays on its own machine.";
+Ctrl+C cancels a wait or closes a route. Check fleet all after an interrupted move.";
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Action {
     List,
+    Threads(threads::Action),
     Project(projects::Action),
     Task(tasks::Command),
     Offer(String, SocketAddr),
@@ -73,6 +85,7 @@ pub(crate) enum Action {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Operation {
     Listen(SocketAddr),
+    ShareThreads(SocketAddr, bool),
     Accept(String, SocketAddr),
     Targets(SocketAddr),
     Handoffs(String, SocketAddr, String),
@@ -98,6 +111,31 @@ pub(crate) fn parse(args: &[String]) -> Result<Action, String> {
     let peer = |id: &str, operation| Ok(Action::Peer(machine_id(id)?, operation));
     let words: Vec<_> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
+        ["share-threads", id, bind] => peer(id, Operation::ShareThreads(address(bind)?, false)),
+        ["share-threads", id, bind, "--accept-moves"] => peer(id, Operation::ShareThreads(address(bind)?, true)),
+        ["all"] => Ok(Action::Threads(threads::Action::All)),
+        ["connect", id, at] => Ok(Action::Threads(threads::Action::Connect(machine_id(id)?, address(at)?))),
+        ["read", id, thread, rest @ ..] if !thread.trim().is_empty() => {
+            let before = match rest {
+                [] => None,
+                [n] => Some(
+                    n.parse::<u64>()
+                        .ok()
+                        .filter(|n| (1..=i64::MAX as u64).contains(n))
+                        .ok_or("Use a positive turn number for BEFORE.")?,
+                ),
+                _ => return Err("Use fleet read ID THREAD [BEFORE].".into()),
+            };
+            Ok(Action::Threads(threads::Action::Read(
+                machine_id(id)?,
+                (*thread).into(),
+                before,
+            )))
+        }
+        ["move", thread, id] if !thread.trim().is_empty() => Ok(Action::Threads(threads::Action::Move(
+            machine_id(id)?,
+            (*thread).into(),
+        ))),
         ["accept", id, thread, bind] if !thread.trim().is_empty() => {
             peer(id, Operation::Accept((*thread).into(), address(bind)?))
         }
@@ -153,7 +191,8 @@ pub(crate) fn execute(lever: &mut Connection, action: &Action) -> io::Result<End
     }
     if matches!(
         action,
-        Action::Task(tasks::Command::Decide(..))
+        Action::Threads(threads::Action::Move(..))
+            | Action::Task(tasks::Command::Decide(..))
             | Action::Offer(..)
             | Action::Pair(..)
             | Action::Peer(_, Operation::Answer(_) | Operation::Remove)
@@ -163,6 +202,7 @@ pub(crate) fn execute(lever: &mut Connection, action: &Action) -> io::Result<End
         return Ok(Ended::Refused);
     }
     match action {
+        Action::Threads(action) => threads::execute(lever, action),
         Action::Project(action) => projects::execute(lever, action),
         Action::Task(command) => tasks::execute(lever, command),
         Action::Offer(name, listen) => {
@@ -282,6 +322,7 @@ fn review(lever: &mut Connection, action: FleetRequest, name: &str, local: Optio
 
 fn use_peer(lever: &mut Connection, pair: FleetPair, operation: &Operation) -> io::Result<Ended> {
     match operation {
+        Operation::ShareThreads(listen, receive) => threads::share(lever, pair, *listen, *receive),
         Operation::Accept(thread, listen) => tasks::accept(lever, pair, thread, *listen),
         Operation::Targets(address) => tasks::targets(
             lever,
@@ -300,11 +341,21 @@ fn use_peer(lever: &mut Connection, pair: FleetPair, operation: &Operation) -> i
             thread,
         ),
         Operation::Remove => {
+            let abandon_moves = match threads::check_removal(lever, &pair) {
+                Ok(ids) => ids,
+                Err(ended) => return Ok(ended),
+            };
             lever.start_terminal_choice()?;
             if let Some(ended) = confirm(lever, "Remove this pairing and close its routes here?", None)? {
                 return Ok(ended);
             }
-            let result = request(lever, FleetRequest::Revoke { pair: pair.clone() })?;
+            let result = request(
+                lever,
+                FleetRequest::Revoke {
+                    pair: pair.clone(),
+                    abandon_moves,
+                },
+            )?;
             if !matches!(result, Some(FleetReply::Revoked { pair: removed }) if removed == pair) {
                 return Ok(Ended::Failed);
             }

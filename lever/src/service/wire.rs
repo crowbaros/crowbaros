@@ -601,6 +601,7 @@ pub(super) fn commands_wire(commands: &[HarnessCommand]) -> Vec<CommandInfo> {
 
 pub(super) fn thread_summary_wire(t: &ThreadSummary, harness_name: String) -> wire::ThreadSummary {
     wire::ThreadSummary {
+        moved_away: t.moved_away,
         conversation: t.conversation,
         copy: t.copy.clone(),
         order: Some(t.order),

@@ -15,6 +15,7 @@ mod forks;
 mod history;
 mod idle_windows;
 mod moved_work;
+pub(super) mod paired_privacy;
 mod recordings;
 mod retry;
 mod review_returns;

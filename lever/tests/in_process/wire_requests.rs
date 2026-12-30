@@ -76,6 +76,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::ChangeGoal(_)
         | ClientRequest::ProjectNotes(_)
         | ClientRequest::LinkedProject(_)
+        | ClientRequest::PairedThreads(_)
         | ClientRequest::KeepNote(_)
         | ClientRequest::ForgetNote(_)
         | ClientRequest::RemoveProject { .. }
@@ -483,7 +484,10 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             turns: 1,
             finished: true,
         },
-        ClientRequest::Delete { thread: thread() },
+        ClientRequest::Delete {
+            thread: thread(),
+            reviewed_archive: false,
+        },
         ClientRequest::AnswerClosing {
             thread: thread(),
             revision: "r1".into(),
@@ -810,6 +814,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         },
         ClientRequest::AgentHome(crowbar_protocol::lever::AgentHomeRequest::List {}),
         ClientRequest::Fleet(Box::new(crowbar_protocol::lever::FleetRequest::List {})),
+        ClientRequest::PairedThreads(Box::new(crowbar_protocol::lever::PairedThreadsRequest::Owners {})),
         ClientRequest::LinkedProject(Box::new(crowbar_protocol::lever::LinkedProjectRequest::Links {
             local: None,
         })),
@@ -1025,6 +1030,39 @@ fn decision_links_are_person_reads_and_never_take_an_answer() {
         outcome.reply.unwrap(),
         json!({"reply":"decisions","version":1,"decisions":[]})
     );
+}
+
+#[test]
+fn only_the_person_can_read_or_move_paired_threads_on_either_client_socket() {
+    let (_dir, mut service, mut log) = fixture();
+    let pair = json!({"local":{"name":"Desk","id":"A"},"peer":{"name":"Desk","id":"B"},"pairing":"binding"});
+    let to = json!({"pair":pair,"address":"127.0.0.1:1234"});
+    let transfer = json!({"source":"A","destination":"B","pairing":"binding","thread":"t-a",
+        "instance":"fake","revision":"0".repeat(64)});
+    let review = json!({"destination":to,"transfer":transfer,"source_revision":"1".repeat(64),
+        "title":"Draft","project":null,"turns":1,"withheld":0});
+    for request in [
+        json!({"op":"paired-threads","action":"owners"}),
+        json!({"op":"paired-threads","action":"list","owner":null}),
+        json!({"op":"paired-threads","action":"list","owner":pair}),
+        json!({"op":"paired-threads","action":"refresh","destination":to}),
+        json!({"op":"paired-threads","action":"open","destination":to,"thread":"t-a"}),
+        json!({"op":"paired-threads","action":"review","destination":to,"thread":"t-a"}),
+        json!({"op":"paired-threads","action":"move","review":review}),
+    ] {
+        for terminal in [true, false] {
+            for outcome in [
+                service.handle_thread_request(1, terminal, "t-a", &request, &mut log),
+                service.handle_request_from(2, terminal, false, None, &request, &mut log),
+            ] {
+                assert!(outcome.subscribe.is_none() && outcome.broadcasts.is_empty());
+                let reply = outcome.reply.expect("an immediate refusal");
+                assert_eq!(reply["code"], "unauthorized", "{reply}");
+            }
+        }
+        let reply = answer_on(Socket::Tool, &request).unwrap();
+        assert_eq!(reply["code"], "unsupported", "{reply}");
+    }
 }
 
 #[test]

@@ -211,6 +211,7 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::PreviewProjectArchive(id) => format!("archive-project:{id}"),
         ThreadAction::ConfirmProjectArchive { project, .. } => format!("confirm-project-archive:{project}"),
         ThreadAction::RestoreProject { project, .. } => format!("restore-project:{project}"),
+        ThreadAction::PairedThreads => "paired-threads".into(),
         ThreadAction::Archived => "archived".into(),
         ThreadAction::ArchivedProject(id) => format!("archived-project:{id}"),
         ThreadAction::ArchivedThread(id) => format!("archived-thread:{id}"),

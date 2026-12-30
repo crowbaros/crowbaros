@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
-use super::types::{AgentEffect, FocusTarget, GoalAction, NoteAction};
+use super::types::{AgentEffect, FocusTarget, GoalAction, NoteAction, PairedAction, ThreadAction};
 use crate::agent::state::AgentState;
 use crate::agent::types::{
-    AgentCommand, CloneJob, ClonePlan, CopyResponse, DirEntry, DirListing, GoalsEvent, NotesEvent, SavedAction,
+    AgentCommand, CloneJob, ClonePlan, CopyResponse, DirEntry, DirListing, GoalsEvent, NotesEvent, PairedAnswer,
+    SavedAction,
 };
 use crowbar_actions::git::{CloneField, ClonedRepository};
 use crowbar_fs::new_folder::PROJECTS_PLACE;
@@ -14,7 +15,9 @@ mod clone;
 mod goals;
 mod linked;
 mod moves;
+mod paired;
 pub(crate) use linked::{LinkedPage, LinkedProjects, LinkedView, PeerThreads};
+pub(crate) use paired::{OwnerList, PairedPage, PairedView};
 mod note_drafts;
 mod notes;
 
@@ -59,6 +62,7 @@ pub(crate) enum ProjectPanel {
     },
     Add,
     Hidden,
+    Paired(Box<PairedView>),
     Archived,
     ArchivedProject(String),
     ArchivedThread {
@@ -99,6 +103,7 @@ pub(crate) struct ProjectFormState {
     pub(crate) waiting_archives: Vec<(String, String)>,
     pub(crate) archive_sequence: u64,
     pub(crate) linked: LinkedProjects,
+    pub(crate) paired_sequence: u64,
     pub(crate) goal_sequence: u64,
     pub(crate) goal_drafts: goals::GoalDrafts,
     pub(crate) note_drafts: NoteDrafts,
@@ -140,6 +145,42 @@ pub(crate) fn notes_project<'a>(state: &'a AgentState, project: &ProjectFormStat
 }
 
 impl ProjectFormState {
+    pub(crate) fn paired(&self) -> Option<&PairedView> {
+        match &self.panel {
+            ProjectPanel::Paired(view) => Some(view),
+            _ => None,
+        }
+    }
+
+    pub(super) fn start_paired(&mut self, effects: &mut Vec<AgentEffect>) -> ProjectPanel {
+        let mut view = Box::<PairedView>::default();
+        view.refresh(&mut self.paired_sequence, effects);
+        ProjectPanel::Paired(view)
+    }
+
+    pub(super) fn act_paired(
+        &mut self,
+        action: PairedAction,
+        blocked: impl Fn(&str) -> bool,
+        effects: &mut Vec<AgentEffect>,
+    ) -> Option<ThreadAction> {
+        let ProjectPanel::Paired(view) = &mut self.panel else {
+            return None;
+        };
+        let action = view.act(&mut self.paired_sequence, action, blocked, effects)?;
+        if matches!(action, ThreadAction::Open(_) | ThreadAction::ArchivedThread(_)) {
+            self.close();
+        }
+        Some(action)
+    }
+
+    pub(super) fn hear_paired(&mut self, serial: u64, outcome: Result<Box<PairedAnswer>, String>) -> Vec<AgentEffect> {
+        match &mut self.panel {
+            ProjectPanel::Paired(view) => view.hear(&mut self.paired_sequence, serial, outcome),
+            _ => Vec::new(),
+        }
+    }
+
     pub(crate) fn goals(&self) -> Option<&GoalsPanel> {
         match &self.panel {
             ProjectPanel::Goals(goals) => Some(goals),
@@ -520,6 +561,7 @@ impl ProjectFormState {
             archive_request: self.archive_request.take(),
             waiting_archives: std::mem::take(&mut self.waiting_archives),
             archive_sequence: self.archive_sequence,
+            paired_sequence: self.paired_sequence,
             goal_sequence: self.goal_sequence,
             folder_request: self.folder_request,
             browse_loading: self.browse_loading,
@@ -817,6 +859,12 @@ impl ProjectFormState {
 
     pub(super) fn disconnected(&mut self) -> bool {
         let linked = self.linked.disconnected();
+        let paired = if let ProjectPanel::Paired(view) = &mut self.panel {
+            view.disconnect();
+            true
+        } else {
+            false
+        };
         let lost = self.note_drafts.disconnected();
         let noted = self.notes_mut().is_some_and(|notes| notes.disconnected(lost));
         let reviewing = if let ProjectPanel::ReviewArchive { request, preview, .. } = &mut self.panel {
@@ -847,7 +895,7 @@ impl ProjectFormState {
         self.browse_failed |= self.browse_loading;
         self.browse_loading = false;
         self.browse_again = false;
-        pending || noted || linked
+        pending || noted || linked || paired
     }
 }
 

@@ -2136,9 +2136,35 @@ pub(crate) fn lifecycle(lever: &mut Connection, op: &str, thread: &str) -> Resul
     } else {
         ClientRequest::Delete {
             thread: thread.to_string(),
+            reviewed_archive: false,
         }
     };
-    let reply = lever.request(&req)?;
+    let mut reply = lever.request(&req)?;
+    if op == "delete"
+        && let Reply::Error {
+            code: ErrorCode::ConfirmArchiveDelete,
+            thread: Some(id),
+            message,
+            ..
+        } = &reply
+        && id == thread
+    {
+        use std::io::IsTerminal;
+        eprintln!("{}", plain(message));
+        if !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
+            eprintln!("Confirm deletion in a terminal.");
+            return Ok(Ended::Refused);
+        }
+        lever.start_terminal_choice()?;
+        let question = format!("Delete the local archive for {}?", thread.escape_debug());
+        if let Some(ended) = confirm(lever, &question, None)? {
+            return Ok(ended);
+        }
+        reply = lever.request(&ClientRequest::Delete {
+            thread: thread.to_string(),
+            reviewed_archive: true,
+        })?;
+    }
     if refused(&reply).is_some() {
         return Ok(Ended::Failed);
     }

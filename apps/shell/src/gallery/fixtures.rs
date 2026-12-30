@@ -1360,6 +1360,7 @@ pub(super) fn summary(
         project_choices: Vec::new(),
         parent: None,
         archived: false,
+        moved_away: false,
         thread: thread.into(),
         title: title.into(),
         cwd: cwd.into(),

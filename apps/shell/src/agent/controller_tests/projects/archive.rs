@@ -193,13 +193,14 @@ fn finish_and_undo_are_only_for_the_same_idle_thread() {
 
 #[test]
 fn inspect_an_archived_thread_without_opening_a_session_or_restoring_a_project_member_alone() {
-    for member in [false, true] {
+    for (member, moved) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut ctrl = with_projects();
         let mut hidden = saved("one", "/work/Books");
         hidden.archive = Some("a1".into());
         ctrl.handle_event(AgentEvent::Projects(vec![hidden], vec![], None));
         let mut row = listed_thread("past", "Books", "/work");
         row.archived = true;
+        row.moved_away = moved;
         row.project = member.then(|| "one".into());
         ctrl.handle_event(AgentEvent::ThreadChanges {
             threads: vec![row],
@@ -231,7 +232,7 @@ fn inspect_an_archived_thread_without_opening_a_session_or_restoring_a_project_m
                 &restore,
                 |cmd| matches!(cmd, AgentCommand::RestoreThread(id) if id == "past")
             ),
-            !member
+            !member && !moved
         );
     }
 }

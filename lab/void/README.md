@@ -32,7 +32,8 @@ Their [build](../../base/README.md#what-the-host-needs) replaces
 | [Assignment recovery](#review-assignment-recovery) | `lab/void/desktop_check.py --only assignment-recovery` | Ten `drawer-recovery-*.png` frames, a visit from another project's draft, one assignment, the rest of its group, a repeat warning, Stop group and restart |
 | [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 51 `projects-*.png` frames, project conversations and goals in both clients, quote destinations, window actions and a refused share |
 | [Project capacity](#review-project-capacity) | `lab/void/desktop_check.py --only project-capacity` | Six `drawer-capacity-*.png` frames, two goals sharing one place with another parent, Stop, correction and terminal status |
-| [Linked projects on paired machines](#review-linked-projects) | `lab/void/desktop_check.py --only linked-projects` | Eight `drawer-linked-*.png` frames, owner, search, incomplete results and the original draft |
+| [Paired threads](#review-paired-threads) | `lab/void/desktop_check.py --only paired-threads` | Seven `drawer-paired-*.png` frames covering read, review, move, offline rows and return focus |
+| [Linked projects on paired machines](#review-linked-projects) | `lab/void/desktop_check.py --only linked-projects` | Nine `drawer-linked-*.png` frames, working and finished turns, search, incomplete results and the original draft |
 | [Independent threads by project name](#review-a-project-launch) | `lab/void/desktop_check.py --only project-launch` | Six `drawer-launch-*.png` frames, destination choices, the new thread link and Back |
 | [Project preferences](#review-project-preferences) | `lab/void/desktop_check.py --only project-preferences` | 13 frames of the drawer and Lever Settings, choice sources, reset, refusal and retry |
 | [Stop a task group](#review-stopping-a-task-group) | `lab/void/desktop_check.py --only group-stop` | Seven `drawer-group-*.png` frames, sibling groups, a restart and an independent thread |
@@ -224,6 +225,20 @@ Run `lab/void/desktop_check.py --only windows`. Read the numbered
 | 13–16 | At 300% check the default, guide, picker and app controls for readable labels, visible focus and separation from the footer. |
 | 17–18 | After restarting the shell, restarting Fulcrum and rebooting, Editor uses the same fractions on a second display at 100% and 125%. |
 
+### Review paired threads
+
+Run `lab/void/desktop_check.py --only paired-threads` with a fresh
+disposable guest. The two scripted Lever processes talk over loopback.
+The check refuses a guest with an existing fleet identity. Open
+`drawer-paired-*.png` in order.
+
+| Frames | What to check |
+| --- | --- |
+| 01–02 | Alt+T opens the list. Connecting shows the other owner and local threads, including No project. |
+| 03 | Read shows the other machine and a read-only conversation. |
+| 04–05 | Review names the owner and destination. Cancel leaves the thread here. Confirming a fresh review returns a different local ID on the destination. |
+| 06–07 | With the route closed, the saved row says Offline. Escape returns focus to the original draft and typing continues there. |
+
 ### Review linked projects
 
 Run `lab/void/desktop_check.py --only linked-projects` in a fresh disposable
@@ -234,7 +249,7 @@ is fetched. Inspect `drawer-linked-*.png` in order.
 | Input | Frames | What to check |
 | --- | --- | --- |
 | Type in the local thread, press Ctrl+Shift+P and Alt+M, choose Writer and enter its address | 01–02 | Both folders and the Git suggestion appear for review. The machine list keeps the destinations distinct. |
-| Open Writer, type in New thread and press Ctrl+Enter | 03–04 | The folder, harness and access belong to Writer. The local draft stays in place. |
+| Open Writer, type in New thread and press Ctrl+Enter | 03–04 | The folder, harness and access belong to Writer. While the turn works, Stop is available and a message explains why the text waits. Refresh shows the finished turn. The local draft stays in place. |
 | Reply with the pointer, return to search and press Enter | 05–06 | The second turn belongs to the same thread. The match names Writer. |
 | Close the route, search again, unlink and return | 07–08 | Results are incomplete. The local thread and its draft remain, with no new local work. |
 

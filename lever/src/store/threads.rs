@@ -13,6 +13,7 @@ mod launches;
 mod links;
 mod order;
 mod ownership;
+mod paired;
 mod project_queue;
 mod projects;
 mod recovery;
@@ -2426,8 +2427,8 @@ impl Store {
             self.conn
                 .execute(
                     "INSERT INTO threads (id, title, cwd, harness_instance, session_instance, session_continuation_key, \
-                     harness_name, harness_session_id, mode, needs_history, title_by, created_at, updated_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8, 1, 'harness', ?9, ?10)",
+                     harness_name, harness_session_id, mode, needs_history, title_by, title_through_turn, created_at, updated_at) \
+                     VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8, 1, 'harness', NULL, ?9, ?10)",
                     params![
                         thread.id,
                         safe_title.as_ref(),
@@ -3391,19 +3392,91 @@ impl Store {
     /// the person or a Model wrote leaves the thread where it is in the list.
     pub fn set_thread_title(&self, thread_id: &str, title: &str, by: TitleBy, now: i64) -> Result<bool, String> {
         let safe_title = super::strip_base64_png_payloads(title);
-        let changed = match by {
-            TitleBy::Harness => self.conn.execute(
-                "UPDATE threads SET title = ?1, title_by = 'harness', updated_at = ?2 \
-                 WHERE id = ?3 AND COALESCE(title_by, 'harness') = 'harness'",
-                params![safe_title.as_ref(), now, thread_id],
-            ),
-            TitleBy::Model | TitleBy::Person => self.conn.execute(
+        if by == TitleBy::Harness {
+            return self.all_or_none("save the harness title", || {
+                let recordable = super::can_record_scope(title);
+                let adopted = self
+                    .conn
+                    .query_row(
+                        "SELECT title_through_turn FROM threads WHERE id=?1 AND title=?2 \
+                         AND title_by IS NULL AND NOT needs_history",
+                        params![thread_id, safe_title.as_ref()],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| format!("could not read the source of the title: {e}"))?;
+                let changed = self
+                    .conn
+                    .execute(
+                        "UPDATE threads SET title = ?1, title_by = 'harness', updated_at = ?2, \
+                             title_through_turn = CASE WHEN ?4 THEN title_through_turn END \
+                         WHERE id = ?3 AND COALESCE(title_by, 'harness') = 'harness'",
+                        params![safe_title.as_ref(), now, thread_id, recordable],
+                    )
+                    .map_err(|e| format!("could not update thread title: {e}"))?;
+                if changed > 0
+                    && recordable
+                    && let Some(source) = adopted
+                {
+                    self.save_title_source(thread_id, source)?;
+                }
+                Ok(changed > 0)
+            });
+        }
+        let changed = self
+            .conn
+            .execute(
                 "UPDATE threads SET title = ?1, title_by = ?2 WHERE id = ?3",
                 params![safe_title.as_ref(), by.as_str(), thread_id],
-            ),
-        }
-        .map_err(|e| format!("could not update thread title: {e}"))?;
+            )
+            .map_err(|e| format!("could not update thread title: {e}"))?;
         Ok(changed > 0)
+    }
+
+    fn save_title_source(&self, thread: &str, source: Option<i64>) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE threads SET title_through_turn=?2 WHERE id=?1",
+                params![thread, source],
+            )
+            .map_err(|e| format!("could not save the source of the title: {e}"))?;
+        Ok(())
+    }
+
+    pub(crate) fn title_source_known(&self, thread: &str) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT title_through_turn IS NOT NULL FROM threads WHERE id=?1",
+                [thread],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("could not check the source of the title: {e}"))
+    }
+
+    pub(crate) fn set_model_title(
+        &self,
+        thread: &str,
+        title: &str,
+        through_turn: Option<u64>,
+        now: i64,
+    ) -> Result<bool, String> {
+        self.all_or_none("save the generated title", || {
+            let previous = self
+                .conn
+                .query_row(
+                    "SELECT title_through_turn FROM threads WHERE id=?1 AND title=?2",
+                    params![thread, super::strip_base64_png_payloads(title).as_ref()],
+                    |row| row.get::<_, Option<i64>>(0),
+                )
+                .optional()
+                .map_err(|e| format!("could not read the source of the title: {e}"))?;
+            let source = previous.unwrap_or_else(|| through_turn.and_then(|turn| i64::try_from(turn).ok()));
+            let written = self.set_thread_title(thread, title, TitleBy::Model, now)?;
+            if written {
+                self.save_title_source(thread, source)?;
+            }
+            Ok(written)
+        })
     }
 
     /// A thread's title and who wrote it.
@@ -3509,7 +3582,8 @@ impl Store {
                         t.finished, {result_on_hold} AS result_on_hold,
                         EXISTS(SELECT 1 FROM project_conversations pc
                             WHERE pc.project=t.project_id AND pc.thread=t.id) AS conversation,
-                        activity.turn_number AS current_turn
+                        activity.turn_number AS current_turn,
+                        t.archived AND EXISTS(SELECT 1 FROM meta WHERE key='thread_departure:'||t.id) AS moved_away
                  FROM threads t
                  JOIN thread_activity activity ON activity.thread_id=t.id
                  LEFT JOIN thread_sides s ON s.child=t.id
@@ -3541,6 +3615,7 @@ impl Store {
                 let working = turn_state == ThreadState::Working || subagent_working;
                 let state = if working { ThreadState::Working } else { turn_state };
                 Ok(ThreadSummary {
+                    moved_away: r.get("moved_away")?,
                     conversation: r.get("conversation")?,
                     current_turn: r.get::<_, Option<i64>>("current_turn")?.map(|n| n as u64),
                     copy: thread_copy_row(r)?,

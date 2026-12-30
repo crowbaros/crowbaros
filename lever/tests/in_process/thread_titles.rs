@@ -1100,3 +1100,282 @@ fn a_thread_that_never_began_ends_the_run_writing_its_title() {
         "the title run of a thread that never began ends with it: {said:?}"
     );
 }
+
+#[test]
+fn paired_privacy_keeps_a_rewritten_title_based_on_a_later_private_turn_local() {
+    let original = "Review the heading";
+    let changed = "Review the draft window";
+    for (rewrite, rename, expected) in [
+        (None, false, original),
+        (Some(original), false, original),
+        (Some(changed), true, "Book"),
+        (Some(changed), false, ""),
+    ] {
+        let mut rig = rig(HarnessKind::OpenCode);
+        let thread = rig.thread("Choose a heading", "s-1");
+        rig.regenerate(&thread);
+        let (run, _) = rig.open_title_run("s-first");
+        rig.answer_title(&run, original);
+        second_turn(&rig, &thread, "Draft window", true);
+        if let Some(title) = rewrite {
+            rig.regenerate(&thread);
+            let (run, prompt) = rig.open_title_run("s-title");
+            assert!(prompt.contains("Draft window"));
+            let said = rig.answer_title(&run, title);
+            assert!(updates_of(&said, &thread).iter().any(|m| m["titling"] == false));
+            assert_eq!(rig.listed(&thread)["title"], title);
+        }
+        if rename {
+            let (reply, _) = rig.ask(json!({"op":"rename","thread":thread,"title":"Book"}));
+            assert_eq!(reply["reply"], "ok");
+        }
+        check_paired_title(rig, &thread, expected);
+    }
+}
+
+fn second_turn(rig: &Rig, thread: &str, answer: &str, private: bool) {
+    let db = rusqlite::Connection::open(rig._dir.0.join("lever.db")).unwrap();
+    db.execute(
+        "INSERT INTO turns(thread_id,turn_number,message,answer,state,created_at,ended_at,from_person,private_activity)
+         VALUES(?1,2,'Check the window',?2,'done',2,3,1,?3)",
+        rusqlite::params![thread, answer, private],
+    )
+    .unwrap();
+}
+
+fn check_paired_title(mut rig: Rig, thread: &str, expected: &str) {
+    rig.svc.shutdown(&mut rig.log).unwrap();
+    crate::service_in_process::paired_privacy::check_visible_history(
+        &rig._dir,
+        thread,
+        expected,
+        "Choose a heading",
+        "All done.",
+    );
+}
+
+#[test]
+fn paired_privacy_withholds_a_title_generated_from_a_fence_without_attachment_metadata() {
+    let mut rig = rig(HarnessKind::OpenCode);
+    let thread = rig.thread("Choose a heading", "s-1");
+    second_turn(
+        &rig,
+        &thread,
+        "<shared-clipboard>Protected text</shared-clipboard>",
+        false,
+    );
+    rig.regenerate(&thread);
+    let (run, prompt) = rig.open_title_run("s-title");
+    assert!(prompt.contains("Protected text"));
+    rig.answer_title(&run, "Review protected text");
+    assert_eq!(rig.listed(&thread)["title"], "Review protected text");
+    check_paired_title(rig, &thread, "");
+}
+
+#[test]
+fn paired_privacy_keeps_the_title_of_the_original_prompt_when_a_private_turn_finishes_first() {
+    let mut rig = rig(HarnessKind::OpenCode);
+    let thread = rig.thread("Choose a heading", "s-1");
+    rig.regenerate(&thread);
+    let (run, prompt) = rig.open_title_run("s-title");
+    second_turn(&rig, &thread, "Draft window", true);
+    assert!(prompt.contains("Choose a heading") && !prompt.contains("Draft window"));
+    rig.answer_title(&run, "Review the heading");
+    assert_eq!(rig.listed(&thread)["title"], "Review the heading");
+    check_paired_title(rig, &thread, "Review the heading");
+}
+
+#[test]
+fn paired_privacy_keeps_the_first_line_when_the_harness_adopts_it_after_private_work() {
+    let mut rig = rig(HarnessKind::OpenCode);
+    let original = "Choose a heading";
+    let thread = rig.thread(original, "s-1");
+    assert_eq!(rig.listed(&thread)["title"], original);
+    second_turn(&rig, &thread, "Draft window", true);
+    harness_title(&mut rig, &thread, original);
+    check_paired_title(rig, &thread, original);
+}
+
+#[test]
+fn paired_privacy_keeps_a_repeated_harness_title_after_a_private_turn() {
+    let mut rig = rig(HarnessKind::OpenCode);
+    let thread = rig.thread("Choose a heading", "s-1");
+    harness_title(&mut rig, &thread, "Review the heading");
+    second_turn(&rig, &thread, "Draft window", true);
+    harness_title(&mut rig, &thread, "Review the heading");
+    check_paired_title(rig, &thread, "Review the heading");
+}
+
+#[test]
+fn paired_privacy_keeps_earlier_titles_but_withholds_a_new_one_when_more_history_is_imported() {
+    let original = "Review the heading";
+    for (model, imported, expected) in [
+        (true, "New harness name", original),
+        (false, "New harness name", ""),
+        (false, original, original),
+    ] {
+        let mut rig = rig(HarnessKind::OpenCode);
+        let thread = rig.thread("Choose a heading", "s-1");
+        if model {
+            rig.regenerate(&thread);
+            let (run, _) = rig.open_title_run("s-title");
+            rig.answer_title(&run, original);
+        } else {
+            harness_title(&mut rig, &thread, original);
+        }
+        assert_eq!(rig.listed(&thread)["title"], original);
+        rig.svc.shutdown(&mut rig.log).unwrap();
+        let local = import_named_history(&rig._dir, &thread, imported, true);
+        assert_eq!(local, if model { original } else { imported });
+        crate::service_in_process::paired_privacy::check_visible_history(
+            &rig._dir,
+            &thread,
+            expected,
+            "Choose a heading",
+            "All done.",
+        );
+    }
+}
+
+fn import_named_history(dir: &TempDir, thread: &str, title: &str, aligned: bool) -> String {
+    use crowbar_lever::harness::{ImportedTurn, SessionHistory};
+    let path = dir.0.join("lever.db");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    if aligned {
+        db.execute(
+            "UPDATE turns SET continuation_ref='first' WHERE thread_id=?1 AND turn_number=1",
+            [thread],
+        )
+        .unwrap();
+    }
+    let cwd: String = db
+        .query_row("SELECT cwd FROM threads WHERE id=?1", [thread], |row| row.get(0))
+        .unwrap();
+    drop(db);
+    let store = Store::open(&path, unix_now()).unwrap();
+    let history = SessionHistory {
+        title: Some(title.into()),
+        turns: ["first", "second"]
+            .into_iter()
+            .map(|id| ImportedTurn {
+                reference: Some(id.into()),
+                message: format!("Imported {id}"),
+                answer: "Imported answer".into(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    assert!(
+        store
+            .update_discovered_thread(thread, &cwd, history.title.as_deref(), unix_now() + 10, true)
+            .unwrap()
+    );
+    store
+        .import_thread_history(thread, &history, None, unix_now() + 10)
+        .unwrap();
+    store.thread_title(thread).unwrap().unwrap().0
+}
+
+#[test]
+fn paired_privacy_withholds_successive_titles_based_on_a_private_name() {
+    let mut rig = rig(HarnessKind::OpenCode);
+    let thread = rig.thread("Choose a heading", "s-1");
+    let mut previous = "<shared-clipboard>Protected text</shared-clipboard>";
+    harness_title(&mut rig, &thread, previous);
+    for (session, title) in [
+        ("s-first", "Review protected text"),
+        ("s-next", "Check the protected text"),
+    ] {
+        rig.regenerate(&thread);
+        let (run, prompt) = rig.open_title_run(session);
+        assert!(prompt.contains(previous));
+        rig.answer_title(&run, title);
+        assert_eq!(rig.listed(&thread)["title"], title);
+        previous = title;
+    }
+    second_turn(&rig, &thread, "Draft window", true);
+    check_paired_title(rig, &thread, "");
+}
+
+fn harness_title(rig: &mut Rig, thread: &str, title: &str) {
+    rig.harness.push_event(HarnessEvent::TitleUpdated {
+        thread_id: thread.into(),
+        title: title.into(),
+    });
+    rig.read();
+    assert_eq!(rig.listed(thread)["title"], title);
+}
+
+#[test]
+fn paired_privacy_withholds_a_harness_rewrite_after_an_import_without_a_matching_turn() {
+    let mut rig = rig(HarnessKind::OpenCode);
+    let thread = rig.thread("Choose a heading", "s-1");
+    harness_title(&mut rig, &thread, "Review the heading");
+    let imported = "Review private notes";
+    assert_eq!(import_named_history(&rig._dir, &thread, imported, false), imported);
+    harness_title(&mut rig, &thread, "Read the private notes");
+    second_turn(&rig, &thread, "Draft window", true);
+    check_paired_title(rig, &thread, "");
+}
+
+#[test]
+fn paired_privacy_withholds_a_harness_rewrite_of_a_fenced_title() {
+    let mut rig = rig(HarnessKind::OpenCode);
+    let thread = rig.thread("Choose a heading", "s-1");
+    harness_title(&mut rig, &thread, "<shared-clipboard>Protected text</shared-clipboard>");
+    harness_title(&mut rig, &thread, "Review protected text");
+    second_turn(&rig, &thread, "Draft window", true);
+    check_paired_title(rig, &thread, "");
+}
+
+#[test]
+fn paired_privacy_withholds_a_model_rewrite_of_an_idle_external_title() {
+    use crowbar_lever::harness::SessionHistory;
+    use crowbar_protocol::lever::TurnState;
+
+    let mut rig = rig(HarnessKind::OpenCode);
+    let thread = "t-external";
+    let original = "Private draft title";
+    let store = Store::open(&rig._dir.0.join("lever.db"), unix_now()).unwrap();
+    let cwd = rig._dir.0.to_str().unwrap();
+    store
+        .create_discovered_thread(thread, original, cwd, "fake", "Fake", "external", "ask-first", 1, 2)
+        .unwrap();
+    store
+        .import_thread_history(thread, &SessionHistory::default(), None, 3)
+        .unwrap();
+    let turn = store.begin_turn(thread, None, "Choose a heading", None, 4).unwrap();
+    store.append_answer(thread, turn, "All done.", 5).unwrap();
+    store.finish_turn(thread, turn, &TurnState::Done, None, 6).unwrap();
+    store.close().unwrap();
+
+    rig.regenerate(thread);
+    let (run, prompt) = rig.open_title_run("s-title");
+    assert!(prompt.contains(original));
+    rig.answer_title(&run, "Revise the private draft");
+    assert_eq!(rig.listed(thread)["title"], "Revise the private draft");
+    second_turn(&rig, thread, "Draft window", true);
+    check_paired_title(rig, thread, "");
+}
+
+#[test]
+fn paired_privacy_keeps_an_ordinary_harness_title_when_the_model_repeats_it_after_private_work() {
+    let mut rig = rig(HarnessKind::OpenCode);
+    let thread = rig.thread("Choose a heading", "s-1");
+    let original = "Review the heading";
+    harness_title(&mut rig, &thread, original);
+    second_turn(&rig, &thread, "Draft window", true);
+    rig.regenerate(&thread);
+    let (run, prompt) = rig.open_title_run("s-title");
+    assert!(prompt.contains("Draft window"));
+    let said = rig.answer_title(&run, "Title: “Review the heading.”");
+    assert!(updates_of(&said, &thread).iter().any(|m| m["titling"] == false));
+    rig.harness.push_event(HarnessEvent::TitleUpdated {
+        thread_id: thread.clone(),
+        title: "Later harness title".into(),
+    });
+    rig.read();
+    assert_eq!(rig.listed(&thread)["title"], original);
+    check_paired_title(rig, &thread, original);
+}

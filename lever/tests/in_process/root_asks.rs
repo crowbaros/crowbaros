@@ -943,3 +943,29 @@ fn stop_without_helper(failure: Option<&str>) {
     }
     assert!(after.requests().is_empty(), "a stopped act was sent");
 }
+
+#[test]
+fn paired_privacy_survives_an_answered_root_ask() {
+    let dir = TempDir::new();
+    let root = FakeRootHelper::always_yes(&dir.0.join("root.sock"));
+    let (mut svc, handle, mut log) = service(&dir.0, &root.path);
+    let turn = working_turn(&mut svc, &handle, &mut log);
+    let reply = call(
+        &mut svc,
+        &mut log,
+        &turn,
+        "run_as_root",
+        json!({"argv":["echo","example"],"cwd":"/tmp"}),
+    );
+    assert!(reply.is_none());
+    assert_eq!(answer_of_call(&mut svc, &mut log)["ok"], true);
+    assert_eq!(kept_root_asks(&dir.0), 0);
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: turn.thread.clone(),
+        turn: 1,
+        outcome: crowbar_lever::harness::TurnOutcome::Done,
+    });
+    svc.on_harness_readable(&mut log);
+    svc.shutdown(&mut log).unwrap();
+    crate::service_in_process::paired_privacy::check_after_restart(&dir, &turn.thread);
+}

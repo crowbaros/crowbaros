@@ -5,7 +5,7 @@ use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-pub(super) const SCHEMA_VERSION: u32 = 75;
+pub(super) const SCHEMA_VERSION: u32 = 76;
 
 pub(super) fn file_name(version: u32, schema: &str) -> String {
     let digest = format!("{:x}", Sha256::digest(schema));
@@ -71,7 +71,21 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     super::connection::text::prepare(conn).map_err(failed)?;
 
     conn.execute_batch(&format!(
-        "CREATE TEMP TRIGGER leave_auto AFTER UPDATE OF mode,planning_session,pre_move_mode ON main.threads
+        "CREATE TEMP TRIGGER keep_departure_archived BEFORE UPDATE OF archived ON main.threads
+         WHEN NOT NEW.archived AND EXISTS(SELECT 1 FROM meta WHERE key='thread_departure:'||OLD.id)
+         BEGIN
+             SELECT RAISE(ABORT,'This conversation moved to a paired machine.');
+         END;
+         CREATE TEMP TRIGGER keep_pending_delivery BEFORE DELETE ON main.threads
+         WHEN EXISTS(SELECT 1 FROM meta WHERE key='thread_delivery:'||OLD.id)
+         BEGIN
+             SELECT RAISE(ABORT,'Check the receipt for the move before deleting this record.');
+         END;
+         CREATE TEMP TRIGGER forget_departure AFTER DELETE ON main.threads
+         BEGIN
+             DELETE FROM meta WHERE key='thread_departure:'||OLD.id;
+         END;
+         CREATE TEMP TRIGGER leave_auto AFTER UPDATE OF mode,planning_session,pre_move_mode ON main.threads
          WHEN NEW.mode NOT IN ('auto','{0}') OR NEW.planning_session IS NOT NULL
            OR NEW.pre_move_mode NOT IN ('auto','{0}')
          BEGIN
@@ -712,6 +726,7 @@ CREATE TABLE threads (
     pre_move_named INTEGER NOT NULL DEFAULT 0,
     pending_mode_tightened INTEGER NOT NULL DEFAULT 0,
     title_by TEXT,
+    title_through_turn INTEGER DEFAULT 1,
     unread INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
@@ -808,6 +823,7 @@ CREATE TABLE turns (
     failure TEXT,
     error_is_ours INTEGER NOT NULL DEFAULT 0,
     incomplete INTEGER NOT NULL DEFAULT 0,
+    private_activity INTEGER NOT NULL DEFAULT 0 CHECK(private_activity IN (0,1)),
     from_person INTEGER NOT NULL DEFAULT 0,
     sent_by INTEGER,
     sent_input INTEGER,
@@ -817,6 +833,14 @@ CREATE TABLE turns (
     resume_after INTEGER CHECK(resume_after>turn_number),
     UNIQUE(thread_id, turn_number)
 );
+CREATE TRIGGER title_source_turns AFTER UPDATE OF title,title_by ON threads
+WHEN NEW.title IS NOT OLD.title OR NEW.title_by IS NOT OLD.title_by
+BEGIN
+    UPDATE threads SET title_through_turn=CASE WHEN NEW.title_by='person' THEN 1
+        WHEN NEW.needs_history OR OLD.needs_history OR NEW.title_through_turn IS NULL THEN NULL
+        ELSE (SELECT max(turn_number) FROM turns WHERE thread_id=NEW.id) END
+    WHERE id=NEW.id;
+END;
 CREATE INDEX working_turns ON turns(thread_id, turn_number) WHERE state = 'working';
 CREATE INDEX goal_project_turns ON turns(goal_project) WHERE goal_project IS NOT NULL;
 CREATE INDEX child_note_turns ON turns(thread_id,turn_number) WHERE child_session_notes;
@@ -1014,6 +1038,10 @@ CREATE TABLE root_asks (
     title TEXT NOT NULL,
     created_at INTEGER NOT NULL
 );
+CREATE TRIGGER private_root_ask AFTER INSERT ON root_asks
+BEGIN
+    UPDATE turns SET private_activity=1 WHERE thread_id=NEW.thread_id AND turn_number=NEW.turn_number;
+END;
 CREATE TABLE subagent_acts (
     id TEXT PRIMARY KEY,
     subagent_id TEXT NOT NULL REFERENCES subagents(id) ON DELETE CASCADE,

@@ -849,7 +849,8 @@ impl Render for AgentSurface {
                         .title()
                         .map(str::to_string)
                         .filter(|_| controller.delete_target.is_none())
-                });
+                })
+                .or_else(|| controller.delete_target.clone());
             let in_front = controller.delete_target.is_none();
             body = body
                 .child(
@@ -869,6 +870,11 @@ impl Render for AgentSurface {
                             .child(title),
                     )
                 })
+                .when(controller.deleting_moved_archive, |body| body.child(card()
+                    .text_size(p.interface.px(style::BODY))
+                    .line_height(p.interface.line(style::BODY_LINE))
+                    .text_color(rgb(p.text))
+                    .child("The destination may already have this thread. Deletion removes only the archive here.")))
                 .child(
                     card()
                         .text_size(p.interface.px(style::BODY))
@@ -1811,6 +1817,17 @@ impl Render for AgentSurface {
                     return;
                 }
                 if !form_open
+                    && key == "t"
+                    && *modifiers == Modifiers::alt()
+                    && !event.is_held
+                    && !this.picker_open
+                    && this.renaming.is_none()
+                {
+                    cx.stop_propagation();
+                    this.action(ThreadAction::PairedThreads, w, cx);
+                    return;
+                }
+                if !form_open
                     && key == "p"
                     && modifiers.control
                     && !modifiers.platform
@@ -1842,6 +1859,12 @@ impl Render for AgentSurface {
                         ThreadAction::AddProject
                     };
                     this.action(action, w, cx);
+                    return;
+                }
+                if form_open && this.model.read(cx).agent.project().paired().is_some() {
+                    if this.paired_key(event, w, cx) {
+                        cx.stop_propagation();
+                    }
                     return;
                 }
                 if form_open && this.model.read(cx).agent.project().linked.view.is_some() {

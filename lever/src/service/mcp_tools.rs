@@ -1079,10 +1079,7 @@ impl Service {
                 self.list_harnesses(peer_id, thread_id, caller_session_id, is_subagent, &call, log)
             }
             mcp::TOOL_DESKTOP_CONTEXT => {
-                if let Err(msg) =
-                    self.recorded()
-                        .tool_caller(&thread_id, is_subagent, caller_session, "This turn was stopped.")
-                {
+                if let Err(msg) = self.record().desktop_caller(&thread_id, is_subagent, caller_session) {
                     return mcp_error(&msg);
                 }
                 match arguments {
@@ -1111,14 +1108,10 @@ impl Service {
             | mcp::TOOL_CAPTURE_DISPLAY
             | mcp::TOOL_CAPTURE
             | mcp::TOOL_READ_TREE => {
-                let (turn, subagent_id) =
-                    match self
-                        .recorded()
-                        .tool_caller(&thread_id, is_subagent, caller_session, "This turn was stopped.")
-                    {
-                        Ok(caller) => caller,
-                        Err(msg) => return mcp_error(&msg),
-                    };
+                let (turn, subagent_id) = match self.record().desktop_caller(&thread_id, is_subagent, caller_session) {
+                    Ok(caller) => caller,
+                    Err(msg) => return mcp_error(&msg),
+                };
                 let (target, fresh) = match tool {
                     mcp::TOOL_READ_CLIPBOARD | mcp::TOOL_READ_SELECTION => match arguments {
                         Value::Null => (None, false),
@@ -1217,14 +1210,10 @@ impl Service {
             | mcp::TOOL_TYPE
             | mcp::TOOL_KEY
             | mcp::TOOL_ZOOM => {
-                let (turn, subagent_id) =
-                    match self
-                        .recorded()
-                        .tool_caller(&thread_id, is_subagent, caller_session, "This turn was stopped.")
-                    {
-                        Ok(caller) => caller,
-                        Err(msg) => return mcp_error(&msg),
-                    };
+                let (turn, subagent_id) = match self.record().desktop_caller(&thread_id, is_subagent, caller_session) {
+                    Ok(caller) => caller,
+                    Err(msg) => return mcp_error(&msg),
+                };
                 let op = match parse_input_tool_args(tool, arguments) {
                     Ok(op) => op,
                     Err(msg) => {
@@ -1241,14 +1230,10 @@ impl Service {
                 self.handle_mcp_input_tool(peer_id, &thread_id, turn, subagent_id, tool, op)
             }
             mcp::TOOL_START_RECORDING | mcp::TOOL_STOP_RECORDING => {
-                let turn =
-                    match self
-                        .recorded()
-                        .tool_caller(&thread_id, is_subagent, caller_session, "This turn was stopped.")
-                    {
-                        Ok((turn, _)) => turn,
-                        Err(msg) => return mcp_error(&msg),
-                    };
+                let turn = match self.record().desktop_caller(&thread_id, is_subagent, caller_session) {
+                    Ok((turn, _)) => turn,
+                    Err(msg) => return mcp_error(&msg),
+                };
                 if tool == mcp::TOOL_STOP_RECORDING {
                     return self.stop_recording(peer_id, &thread_id, turn);
                 }
@@ -1271,14 +1256,10 @@ impl Service {
                 self.handle_mcp_wait_tool(peer_id, &thread_id, turn, subagent_id, arguments)
             }
             mcp::TOOL_READ_TERMINAL => {
-                let (turn, subagent_id) =
-                    match self
-                        .recorded()
-                        .tool_caller(&thread_id, is_subagent, caller_session, "This turn was stopped.")
-                    {
-                        Ok(caller) => caller,
-                        Err(msg) => return mcp_error(&msg),
-                    };
+                let (turn, subagent_id) = match self.record().desktop_caller(&thread_id, is_subagent, caller_session) {
+                    Ok(caller) => caller,
+                    Err(msg) => return mcp_error(&msg),
+                };
                 let (id, scope) = match super::terminal::parse_read_terminal_args(arguments) {
                     Ok(parsed) => parsed,
                     Err(msg) => return mcp_error(&msg),
@@ -1324,14 +1305,16 @@ impl Service {
                 let Some(action) = self.actions.get(other).cloned() else {
                     return mcp_error(&format!("Unknown tool: {other}"));
                 };
-                let turn =
-                    match self
-                        .recorded()
+                let caller = if matches!(action.thing.as_str(), "windows" | "workspaces") {
+                    self.record().desktop_caller(&thread_id, is_subagent, caller_session)
+                } else {
+                    self.recorded()
                         .tool_caller(&thread_id, is_subagent, caller_session, "This turn was stopped.")
-                    {
-                        Ok((turn, _)) => turn,
-                        Err(msg) => return mcp_error(&msg),
-                    };
+                };
+                let turn = match caller {
+                    Ok((turn, _)) => turn,
+                    Err(msg) => return mcp_error(&msg),
+                };
                 // Root-mutating actions gate on an interactive root ask over the Agent's surface (#566).
                 if action.needs_root && action.mutates && !action.prepared {
                     let args = match arguments {

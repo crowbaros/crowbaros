@@ -953,6 +953,17 @@ impl Composer {
         }
     }
 
+    pub(super) fn draft_blocks_move(&self, thread: &str, state: &AgentState) -> bool {
+        self.has_staged(thread)
+            || self.goals.contains_key(thread)
+            || self
+                .drafts
+                .get(thread)
+                .is_some_and(|text| has_meaningful_draft_text(text))
+            || self.submission_from(Some(thread)).is_some()
+            || state.thread() == Some(thread) && self.has_current_content(state)
+    }
+
     fn has_staged(&self, key: &str) -> bool {
         self.quotes.get(key).is_some_and(|q| !q.is_empty())
             || self.attached_images.get(key).is_some_and(|i| !i.is_empty())

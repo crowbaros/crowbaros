@@ -168,6 +168,7 @@ impl Store {
     pub(crate) fn fleet_revoked(&self, pair: &FleetPair) -> Result<Vec<(String, TaskSummary)>, String> {
         let serialized = serde_json::to_string(pair).map_err(|e| e.to_string())?;
         self.all_or_none("mark the lost pairing", || {
+            self.forget_thread_route(pair).map_err(failed)?;
             let ids = self
                 .conn
                 .prepare(

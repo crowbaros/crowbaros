@@ -168,6 +168,16 @@ impl Service {
             }
         };
 
+        let uses_desktop = match &parsed {
+            ParsedWait::WindowDrawn(_) => true,
+            ParsedWait::Event(spec) => spec.matcher.is_window(),
+        };
+        if uses_desktop && let Err(message) = self.record().keep_turn_private(thread_id, turn) {
+            return RequestOutcome {
+                reply: Some(mcp_result(false, message, None)),
+                ..Default::default()
+            };
+        }
         match parsed {
             ParsedWait::WindowDrawn(op) => self.start_draw_wait(peer_id, thread_id, turn, subagent_id, op, None),
             ParsedWait::Event(spec) => self.start_event_wait(peer_id, thread_id, turn, subagent_id, spec),

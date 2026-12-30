@@ -1,7 +1,7 @@
 use super::{Recorded, Recorder};
 use crate::project::{Folder, ProjectError};
 use crate::store::LinkedMessage;
-use crowbar_protocol::lever::{LinkedProject, LinkedThread, LinkedTurn, OwnedThread, ProjectReport};
+use crowbar_protocol::lever::{LinkedProject, LinkedThread, LinkedTurn, OwnedThread, ProjectReport, ThreadState};
 
 impl Recorded<'_> {
     pub(in crate::service) fn project_links(&self, local: Option<&str>) -> Result<Vec<LinkedProject>, ProjectError> {
@@ -22,6 +22,9 @@ impl Recorded<'_> {
             return None;
         }
         let mut found = self.store.linked_thread(target).ok()??;
+        if found.state == ThreadState::Working {
+            found.turn = self.working_turn_number(thread);
+        }
         found.waiting = !self.pending_requests(thread).is_empty();
         Some(found)
     }

@@ -1,4 +1,5 @@
 use super::StoreConnection;
+use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
@@ -42,6 +43,12 @@ impl Save<'_> {
 }
 
 pub(in crate::store) fn prepare(db: &Connection) -> rusqlite::Result<()> {
+    db.create_scalar_function(
+        "can_record_scope",
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| Ok(crate::store::can_record_scope(ctx.get_raw(0).as_str()?)),
+    )?;
     db.execute_batch(
         "CREATE TEMP TABLE pending_text (
             turn_id INTEGER NOT NULL, thought TEXT NOT NULL, text TEXT NOT NULL, updated_at INTEGER NOT NULL,

@@ -16,7 +16,12 @@ impl Service {
         })
     }
 
-    fn idle_for_move(&self, thread: &str, recovering_folder: bool, log: &mut Log) -> Result<ThreadMeta, ProjectError> {
+    pub(in crate::service) fn idle_for_move(
+        &self,
+        thread: &str,
+        recovering_folder: bool,
+        log: &mut Log,
+    ) -> Result<ThreadMeta, ProjectError> {
         if !recovering_folder && self.recorded().child_thread(thread)? {
             return Err(ProjectError::Invalid(
                 "A child thread stays in the folder it was given. Start a fresh thread to work elsewhere.".into(),

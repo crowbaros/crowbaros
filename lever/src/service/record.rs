@@ -2075,6 +2075,10 @@ impl<'a> Recorded<'a> {
         self.store.thread_title(thread_id)
     }
 
+    pub(super) fn title_source_known(&self, thread: &str) -> Result<bool, String> {
+        self.store.title_source_known(thread)
+    }
+
     pub(super) fn history_for_handoff(&self, thread: &str) -> Result<Option<ThreadRecord>, String> {
         self.store.history_for_handoff(thread)
     }
@@ -2404,6 +2408,26 @@ impl<'a> Recorded<'a> {
 }
 
 impl<'a> Recorder<'a> {
+    pub(super) fn keep_turn_private(&self, thread: &str, turn: u64) -> Result<(), String> {
+        self.store.keep_turn_private(thread, turn)
+    }
+
+    pub(super) fn desktop_caller(
+        &self,
+        thread: &str,
+        is_subagent: bool,
+        session: Option<&str>,
+    ) -> Result<(u64, Option<String>), String> {
+        let caller = Recorded::new(self.store, self.journal, self.turns).tool_caller(
+            thread,
+            is_subagent,
+            session,
+            "This turn was stopped.",
+        )?;
+        self.keep_turn_private(thread, caller.0)?;
+        Ok(caller)
+    }
+
     pub(super) fn expire_goal_applications(&self, points: &[String], log: &mut Log) -> Vec<Broadcast> {
         self.store
             .expire_goal_applications(points)
@@ -4429,6 +4453,15 @@ impl<'a> Recorder<'a> {
     /// harness's, and a thread that is gone takes none.
     pub(super) fn title(&mut self, thread_id: &str, title: &str, by: TitleBy) -> Result<bool, String> {
         self.store.set_thread_title(thread_id, title, by, unix_now())
+    }
+
+    pub(super) fn model_title(
+        &mut self,
+        thread_id: &str,
+        title: &str,
+        through_turn: Option<u64>,
+    ) -> Result<bool, String> {
+        self.store.set_model_title(thread_id, title, through_turn, unix_now())
     }
 
     /// Writes what is left of a turn's answer once the turn is over, and of

@@ -1168,6 +1168,18 @@ before sending. The open route follows results and Stop. Reopening it
 checks existing work without resending a brief. Use `fleet decide` for
 an ordinary question. Protected decisions stay on the owning machine.
 
+For [paired threads](../paired-threads.md), use `fleet share-threads ID
+IP:PORT` on the owner and `fleet connect ID IP:PORT` on the visitor.
+`fleet all` includes every paired machine, offline rows and No project.
+`fleet read ID THREAD` reads on the owner. To move a local thread, open
+the destination route with `--accept-moves`, then run `fleet move THREAD
+ID` here. Check the IDs and type `yes` at the prompt. After a disconnect
+check `fleet all` here. Repeat the same move to recover its receipt.
+`fleet remove ID` lists any pending moves to that peer before asking to
+discard their deliveries. The destination may already have the threads.
+After removal, `--delete THREAD` asks separately before deleting an
+unconfirmed move's read-only archive here.
+
 For [linked projects](../linked-projects.md), the owner opens
 `crowbar-agent fleet share-project ID PROJECT IP:PORT`. On the visitor,
 use `fleet inspect ID IP:PORT` to check the folder, then

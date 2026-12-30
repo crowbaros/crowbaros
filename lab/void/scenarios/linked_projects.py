@@ -20,10 +20,11 @@ def owned(record, folder, messages):
 
 
 @contextmanager
-def owner(stub):
+def owner(stub, *, threads=False):
     session = stub.session
     root = stub.tmp + '/Writer'
     script = stub.tmp + '/owner.py'
+    route = 'threads' if threads else 'project'
     session.guest.ssh(f'cat > {shlex.quote(script)} && chmod 644 {shlex.quote(script)}',
                       input=Path(linked_owner.__file__).read_text())
     session.python(f"""
@@ -35,7 +36,7 @@ shutil.copyfile(root.parent / 'codex_stub.py', root / 'codex_stub.py')
 (root / 'settings.json').write_text({json.dumps(side.settings(root))!r})
 (root / 'settings.json').chmod(0o600)
 with (root / 'log').open('w') as log:
-    subprocess.Popen(['python3', {script!r}, str(root), {side.PERSON!r}], cwd=root, stdin=subprocess.DEVNULL,
+    subprocess.Popen(['python3', {script!r}, str(root), {side.PERSON!r}, {route!r}], cwd=root, stdin=subprocess.DEVNULL,
                      stdout=log, stderr=log, start_new_session=True)
 """, stub.person)
 
@@ -43,7 +44,7 @@ with (root / 'log').open('w') as log:
         return session.guest.ssh('test -f ' + shlex.quote(root + '/' + file), check=False).returncode == 0
 
     try:
-        session.wait('the two disposable services share a project over loopback', lambda: exists('ready'))
+        session.wait('the two disposable services open the requested loopback route', lambda: exists('ready'))
         yield json.loads(side.read(stub, 'Writer/ready'))
     finally:
         side.fixture_file(stub, 'Writer/disconnect', '')
@@ -126,9 +127,16 @@ def exercise(stub, project, original, remote):
     present('linked-message')
     session.type(FIRST)
     frame('03-destination')
-    session.key('ctrl', 'ret')
-    thread = session.wait('only the owner starts the requested thread',
-                          lambda: (rows := there(op='list')['threads']) and len(rows) == 1 and rows[0]['thread'])
+    side.fixture_file(stub, 'Writer/hold-open', '')
+    try:
+        session.key('ctrl', 'ret')
+        thread = session.wait('only the owner starts the requested thread',
+                              lambda: (rows := there(op='list')['threads']) and len(rows) == 1 and rows[0]['thread'])
+        present('linked-stop')
+        session.check('the owner is still working', there(op='resume', thread=thread)['turns'][0]['state'] == 'working')
+        frame('03-working')
+    finally:
+        side.fixture_file(stub, 'Writer/hold-open')
     session.wait('the owner records the first turn', lambda: owned(there(op='resume', thread=thread), remote['folder'], [FIRST]))
     click('linked-refresh')
     present('linked-reply')

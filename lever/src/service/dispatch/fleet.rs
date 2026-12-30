@@ -1,5 +1,6 @@
 mod projects;
 mod tasks;
+mod threads;
 
 pub(super) use projects::Projects;
 pub(super) use tasks::{Handoffs, TaskContact};
@@ -106,12 +107,33 @@ impl Service {
         if let Some(outcome) = self.handle_handoff_route(peer, &request) {
             return outcome;
         }
+        if let FleetRequest::Revoke { pair, abandon_moves } = &request {
+            match self.recorded().pending_thread_moves(pair) {
+                Ok(pending) if pending == *abandon_moves => (),
+                Ok(_) => {
+                    return wire::error_outcome(
+                        ErrorCode::Refused,
+                        "The pending moves changed. Review them before removing this pairing.",
+                    );
+                }
+                Err(error) => return wire::error_outcome(error.code(), error.message()),
+            }
+        }
         if let FleetRequest::Route { thread, .. } | FleetRequest::AcceptTasks { thread, .. } = &request
             && !self.can_route(thread)
         {
             return wire::error_outcome(ErrorCode::Refused, "Choose an available thread on this machine.");
         }
         match request {
+            FleetRequest::Contact {
+                operation: FleetCall::Threads(_),
+                ..
+            } => {
+                return wire::error_outcome(
+                    ErrorCode::Unauthorized,
+                    "Use the paired thread list to read or move a thread.",
+                );
+            }
             FleetRequest::Contact {
                 operation: FleetCall::Task(_),
                 ..
@@ -158,7 +180,7 @@ impl Service {
             return wire::error_outcome(ErrorCode::StorageError, "Lever could not open the fleet record.");
         };
         let revoked = match &request {
-            FleetRequest::Revoke { pair } => Some(pair.clone()),
+            FleetRequest::Revoke { pair, .. } => Some(pair.clone()),
             _ => None,
         };
         match self.peers.fleet.submit(peer, state, request, job) {
@@ -168,6 +190,7 @@ impl Service {
                 }
                 for (peer, reason) in stopped {
                     self.withdraw_project_route(peer);
+                    self.peers.paired_threads.remove(&peer);
                     match self.peers.task_contacts.remove(&peer) {
                         Some(TaskContact::Observe { .. }) => (),
                         Some(TaskContact::Member { agent: Some(saved), .. }) => {
@@ -207,7 +230,15 @@ impl Service {
                     peer,
                     result,
                     suggestions,
-                } => self.complete_fleet_contact(peer, result, suggestions, &mut effects),
+                } => {
+                    if let Some(request) = self.peers.paired_threads.remove(&peer) {
+                        let outcome = self.paired_answer(request, result, log);
+                        effects.push_outcome(Some(peer), outcome);
+                    } else {
+                        self.complete_fleet_contact(peer, result, suggestions, &mut effects);
+                    }
+                }
+                Update::Transfer { peer, transfer } => self.transfer_thread(peer, *transfer, log, &mut effects),
                 Update::Project { peer, contact } => self.project_contact(peer, *contact, log, &mut effects),
                 Update::Incoming {
                     peer,
@@ -221,6 +252,7 @@ impl Service {
                             self.receive_fleet_task(peer, task, log, &mut effects);
                             continue;
                         }
+                        FleetCall::Threads(call) => self.share_threads(peer, &route.pair, *call),
                         FleetCall::Project(_) => FleetReport::VerificationOnly {},
                         FleetCall::Pending {} => self.pending_for_peer(&route),
                         FleetCall::Answer { ticket, answer } => {

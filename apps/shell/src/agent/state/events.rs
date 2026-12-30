@@ -1347,7 +1347,8 @@ impl AgentState {
                 }
                 true
             }
-            AgentEvent::LinkedProject { .. }
+            AgentEvent::PairedThreads { .. }
+            | AgentEvent::LinkedProject { .. }
             | AgentEvent::LaunchFinished { .. }
             | AgentEvent::Forked { .. }
             | AgentEvent::CopiesChecked { .. }

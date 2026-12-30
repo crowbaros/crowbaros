@@ -6,22 +6,35 @@ use rusqlite::{Row, params};
 use std::path::Path;
 use unicase::UniCase;
 
-const PUBLIC_TURNS: &str = "r.from_person AND r.origin IS NULL AND NOT r.import_pending
+pub(in crate::store::threads) const THREAD_STATE: &str =
+    "CASE WHEN EXISTS(SELECT 1 FROM subagents WHERE thread_id=t.id AND state='working')
+       THEN 'working' ELSE coalesce(r.state,'idle') END";
+
+pub(in crate::store::threads) const PUBLIC_TURNS: &str = "r.from_person AND r.origin IS NULL AND NOT r.import_pending
+    AND r.state IN ('done','failed','interrupted','stopped') AND NOT r.private_activity
+    AND NOT EXISTS (SELECT 1 FROM subagents sub WHERE sub.thread_id=r.thread_id
+        AND sub.turn_number=r.turn_number AND sub.state='working')
     AND r.images IS NULL AND r.documents IS NULL AND r.shares IS NULL
     AND r.sent_by IS NULL AND r.sender IS NULL AND r.delegate IS NULL
     AND NOT EXISTS (SELECT 1 FROM requests q WHERE q.thread_id=r.thread_id AND q.turn_number=r.turn_number)
-    AND NOT EXISTS (SELECT 1 FROM steers s WHERE s.thread_id=r.thread_id AND s.turn_number=r.turn_number)";
+    AND NOT EXISTS (SELECT 1 FROM steers s WHERE s.thread_id=r.thread_id AND s.turn_number=r.turn_number)
+    AND can_record_scope(r.message) AND can_record_scope(r.answer)";
 
 const FIELDS: &str = "r.turn_number, substr(r.message,1,8193), substr(r.reply,1,8193), r.state";
 
-pub(super) fn shared_title() -> String {
+pub(in crate::store::threads) fn private_title(public: &str) -> String {
     format!(
-        "CASE WHEN EXISTS (SELECT 1 FROM turns r WHERE r.thread_id=t.id AND r.turn_number=1
-            AND NOT ({PUBLIC_TURNS})) THEN '' ELSE t.title END"
+        "t.title_through_turn IS NULL OR NOT can_record_scope(t.title) OR EXISTS (
+            SELECT 1 FROM turns r WHERE r.thread_id=t.id AND r.turn_number<=t.title_through_turn
+            AND NOT ({public}))"
     )
 }
 
-fn projected(row: &Row<'_>) -> rusqlite::Result<LinkedTurn> {
+pub(super) fn shared_title() -> String {
+    format!("CASE WHEN {} THEN '' ELSE t.title END", private_title(PUBLIC_TURNS))
+}
+
+pub(in crate::store::threads) fn projected(row: &Row<'_>) -> rusqlite::Result<LinkedTurn> {
     let mut message: String = row.get(1)?;
     let mut answer: String = row.get(2)?;
     let partial = message.len() > 8192 || answer.len() > 8192;
@@ -64,12 +77,7 @@ impl Store {
                 let mut messages = turns.query([id])?;
                 while let Some(row) = messages.next()? {
                     let turn = projected(row)?;
-                    if (matches(&turn.message) || matches(&turn.answer))
-                        && [&turn.message, &turn.answer].into_iter().all(|text| {
-                            !crate::store::contains_base64_png_payload(text)
-                                && crate::fulcrum::strip_share_fences(text) == *text
-                        })
-                    {
+                    if matches(&turn.message) || matches(&turn.answer) {
                         matched = Some(turn);
                         break;
                     }

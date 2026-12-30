@@ -2409,6 +2409,40 @@ Lever to inspect or settle a request on its service loop.
   peer may verify it, ask for a waiting question or answer the exact
   question offered. The owner checks the live turn and request again,
   then uses its usual answer path. Protected decisions stay local.
+- A [thread route](../lever/paired-threads.md) lets one peer see the
+  owner's thread list and read ordinary messages. The visitor keys
+  cached rows by pairing and local thread ID. An owner without a route
+  remains visible offline. Only a person can initiate a reviewed move
+  from the source, and the receiving route must allow it. The source
+  rechecks the thread and commits a read-only archive and pending
+  delivery before sending history. The destination commits ordinary
+  text and a receipt under a fresh local ID in one transaction. The
+  same transfer can recover the receipt after interruption. A received
+  thread starts with no project or granted access. Protected decisions,
+  local authority and harness sessions stay on the original machine.
+  Thread and project routes show status while a turn or its subagents
+  work and withhold the text until they finish. A durable mark keeps
+  turns with private files, Lever's desktop tools or root requests off
+  both routes after resolution or restart. A direct shell command can
+  use a thread's Wayland socket without notifying Lever. Shell output
+  quoted in an ordinary answer is free text.
+  Lever applies the same Share and image filters to whole messages
+  and answers before projecting titles, search results or excerpts.
+  The Model's title records the last turn in the history used for its
+  prompt. A changed harness title covers all turns known when it is
+  saved. A repeated title keeps its source. A title with unknown inputs
+  or a withheld turn in that range stays local. An Agent's title for a
+  new thread and a newly discovered session's title have unknown inputs,
+  even when the thread has no turns. Rewriting a title with unknown
+  inputs or a Share keeps it local. A person's own title keeps the
+  first-turn check.
+  Pairing removal checks the reviewed set of pending moves and discards
+  those deliveries. Their archives stay read only and can be deleted
+  locally. On startup Lever checks both the caches and pending moves
+  against the saved pairings in case removal stopped between saving
+  the trust record and updating the database.
+  The saved departure changes the meaning of an archived thread. A
+  build without that rule must open a [different database](../lever/README.md#which-databases-lever-opens).
 - A [project route](../lever/linked-projects.md) serves the chosen
   project's primary folder. A person using the terminal or drawer can
   inspect it, explicitly associate it with a local project and visit it

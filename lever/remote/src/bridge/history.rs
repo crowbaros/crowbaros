@@ -54,7 +54,13 @@ pub(super) fn search(
 pub(super) fn delete(side: &Side, thread: String) -> io::Result<Reply> {
     let until = answer_by(side);
     let sent = side.connect(until).and_then(|mut socket| {
-        socket.write_frame_before(&Local::Delete { thread: thread.clone() }, until)?;
+        socket.write_frame_before(
+            &Local::Delete {
+                thread: thread.clone(),
+                reviewed_archive: false,
+            },
+            until,
+        )?;
         Ok(socket)
     });
     let Some(mut socket) = timed_out(sent)? else {

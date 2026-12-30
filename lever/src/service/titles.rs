@@ -68,11 +68,16 @@ enum Phase {
     Deleting,
 }
 
+struct TitlePrompt {
+    text: String,
+    through_turn: Option<u64>,
+}
+
 struct TitleRun {
     ask: TitleAsk,
     instance_id: String,
     model: Option<String>,
-    prompt: String,
+    prompt: TitlePrompt,
     harness: Box<dyn Harness>,
     /// What the harness knows the run as, where it would know a thread.
     name: String,
@@ -740,7 +745,10 @@ impl Service {
         Ok(())
     }
 
-    fn title_run_plan(&self, ask: &TitleAsk) -> Result<(String, Option<String>, String, HarnessConfig), String> {
+    fn title_run_plan(
+        &mut self,
+        ask: &TitleAsk,
+    ) -> Result<(String, Option<String>, TitlePrompt, HarnessConfig), String> {
         let message_of = |outcome: RequestOutcome| {
             outcome
                 .reply
@@ -753,7 +761,12 @@ impl Service {
         let meta = self.recorded().meta(&ask.thread_id)?.ok_or_else(gone)?;
         let (instance_id, model) = self.title_writer(&meta).map_err(message_of)?;
         let record = self.recorded().history_for_handoff(&ask.thread_id)?.ok_or_else(gone)?;
-        let prompt = title_prompt(&record, ask.asked);
+        let text = title_prompt(&record, ask.asked);
+        let known = !ask.asked || self.recorded().title_source_known(&ask.thread_id)?;
+        let through_turn = record.turns.iter().map(|turn| turn.turn).max().filter(|_| {
+            known && super::requests::can_record_scope(&text) && !self.secret_files().private_on_this_machine(&text)
+        });
+        let prompt = TitlePrompt { text, through_turn };
         let config = self
             .resolve_harness_config(&instance_id)
             .map_err(|err| err.message().to_string())?;
@@ -783,7 +796,7 @@ impl Service {
             &session,
             None,
             crate::harness::PromptAttachments::default(),
-            &run.prompt,
+            &run.prompt.text,
         );
     }
 
@@ -945,7 +958,7 @@ impl Service {
         run.harness.kill_tree(&keep);
         let mut broadcasts = match run.outcome {
             _ if run.unwanted => Vec::new(),
-            Some(Ok(answer)) => self.title_written(&run.ask, &answer, log),
+            Some(Ok(answer)) => self.title_written(&run.ask, &answer, run.prompt.through_turn, log),
             Some(Err(why)) => self.title_failed(&run.ask, &why, log),
             None => Vec::new(),
         };
@@ -953,7 +966,13 @@ impl Service {
         broadcasts
     }
 
-    fn title_written(&mut self, ask: &TitleAsk, answer: &str, log: &mut Log) -> Vec<Broadcast> {
+    fn title_written(
+        &mut self,
+        ask: &TitleAsk,
+        answer: &str,
+        through_turn: Option<u64>,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
         if self.secret_files().private_on_this_machine(answer) {
             return self.title_failed(ask, "The title contained private information.", log);
         }
@@ -974,7 +993,7 @@ impl Service {
         if stands {
             return vec![titling_changed(thread, false)];
         }
-        match self.record().title(thread, &title, TitleBy::Model) {
+        match self.record().model_title(thread, &title, through_turn) {
             Ok(true) => vec![thread_updated(
                 thread,
                 ThreadChange {

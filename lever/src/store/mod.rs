@@ -248,6 +248,10 @@ pub fn contains_base64_png_payload(text: &str) -> bool {
     false
 }
 
+pub(crate) fn can_record_scope(text: &str) -> bool {
+    !contains_base64_png_payload(text) && (!text.contains('<') || crate::fulcrum::strip_share_fences(text) == text)
+}
+
 fn withhold_act_detail(
     kind: Option<&str>,
     title: Option<&str>,

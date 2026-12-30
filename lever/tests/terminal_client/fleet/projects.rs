@@ -9,13 +9,13 @@ fn person(lab: &Lab) -> UnixStream {
     control
 }
 
-fn request(lab: &Lab, action: &Value) -> Value {
+pub(super) fn request(lab: &Lab, action: &Value) -> Value {
     let mut peer = person(lab);
     write_framed(&mut peer, action);
     read_framed(&mut peer)
 }
 
-fn pair(owner: &Lab, visitor: &Lab) -> (String, String) {
+pub(super) fn pair(owner: &Lab, visitor: &Lab) -> (String, String) {
     let mut a = person(owner);
     let mut b = person(visitor);
     write_framed(
@@ -49,7 +49,7 @@ fn project(lab: &Lab, folder: &str) -> String {
     opened["project"].as_str().unwrap().into()
 }
 
-fn works(lab: &Lab, args: &[&str]) -> String {
+pub(super) fn works(lab: &Lab, args: &[&str]) -> String {
     let result = lab.run(args, "");
     assert_eq!(result.status, 0, "{result:?}");
     result.out
@@ -70,7 +70,7 @@ fn route(owner: &Lab, peer: &str, there: &str) -> (Running, String) {
     (sharing, address.to_owned())
 }
 
-fn review_link(visitor: &Lab, args: &[&str], queued: &[u8], answer: &[u8]) -> String {
+pub(super) fn review_in_terminal(visitor: &Lab, args: &[&str], queued: &[u8], answer: &[u8]) -> String {
     let (mut keys, screen) = terminal();
     keys.write_all(queued).unwrap();
     let mut child = visitor
@@ -94,7 +94,7 @@ fn connect(owner: &Lab, visitor: &Lab, here: &str, there: &str) -> (Running, Str
     let inspected = works(visitor, &["fleet", "inspect", &id, &address]);
     assert!(inspected.contains(there));
     let args = ["fleet", "link", here, &id, &address, there];
-    let review = review_link(visitor, &args, b"", b"yes\n");
+    let review = review_in_terminal(visitor, &args, b"", b"yes\n");
     assert!(
         review.contains(here) && review.contains(there) && review.contains("Folder ID"),
         "{review}"
@@ -153,7 +153,7 @@ fn linking_after_recovery_requires_review_of_the_final_folder_even_with_the_same
     let (mut sharing, address) = route(&owner, &peer, &there);
     let args = ["fleet", "link", &here, &id, &address, &there];
     for answer in [b"no\n".as_slice(), b"\x04"] {
-        let declined = review_link(&visitor, &args, b"yes\n", answer);
+        let declined = review_in_terminal(&visitor, &args, b"yes\n", answer);
         assert!(
             declined.contains(&id) && declined.contains(folder.to_str().unwrap()) && declined.contains(&there),
             "{declined}"
@@ -167,7 +167,7 @@ fn linking_after_recovery_requires_review_of_the_final_folder_even_with_the_same
         assert_ne!(identity(&reviewed), identity(&declined));
         assert!(works(&visitor, &["fleet", "links", &here]).contains("No linked projects"));
     }
-    review_link(&visitor, &args, b"no\n", b"yes\n");
+    review_in_terminal(&visitor, &args, b"no\n", b"yes\n");
     assert!(works(&visitor, &["fleet", "links", &here]).contains(&there));
     sharing.child.kill().unwrap();
     sharing.ended();
@@ -198,6 +198,23 @@ fn the_terminal_returns_to_the_verified_owner_and_reports_an_incomplete_offline_
         .unwrap();
     let record = || request(&owner, &json!({"op":"resume","thread":thread}));
     super::super::wait_for("the first turn", || record()["turns"][0]["state"] == "done");
+    let db = rusqlite::Connection::open(super::super::database_in(&owner.state())).unwrap();
+    db.execute(
+        "INSERT INTO subagents(id,thread_id,turn_number,harness_instance,harness_session_id,title,state,created_at,seq)
+         VALUES('sub',?1,1,'fixture','sub-session','Check','working',1,1)",
+        [thread],
+    )
+    .unwrap();
+    let working = works(&visitor, &["fleet", "open", &here, &id, thread]);
+    assert!(
+        working.contains("working")
+            && working.contains("Shared messages appear when work ends.")
+            && !working.contains("First pass"),
+        "{working}"
+    );
+    db.execute("UPDATE subagents SET state='done',ended_at=2 WHERE id='sub'", [])
+        .unwrap();
+    drop(db);
     let opened = works(&visitor, &["fleet", "open", &here, &id, thread]);
     assert!(
         opened.contains("Read First pass") && opened.contains(thread) && opened.contains(&id),

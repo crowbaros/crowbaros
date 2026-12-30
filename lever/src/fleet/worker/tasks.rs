@@ -37,7 +37,7 @@ pub(super) fn serve(worker: &Worker, pair: FleetPair, thread: String, address: S
             FleetCall::Verify {} => FleetReport::Verified {},
             FleetCall::Pending {} => FleetReport::VerificationOnly {},
             FleetCall::Answer { .. } => FleetReport::Stale {},
-            FleetCall::Project(_) => FleetReport::VerificationOnly {},
+            FleetCall::Threads(_) | FleetCall::Project(_) => FleetReport::VerificationOnly {},
             FleetCall::Task(work) => {
                 if work
                     .id()
