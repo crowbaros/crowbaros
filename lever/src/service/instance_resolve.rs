@@ -180,6 +180,13 @@ impl Service {
         &self.instances.settings().project_delegation
     }
 
+    pub(super) fn copy_retention(&self) -> crowbar_protocol::lever::CopyRetention {
+        if self.instances.settings_error().is_some() {
+            return crowbar_protocol::lever::CopyRetention::Forever;
+        }
+        self.instances.settings().copy_retention
+    }
+
     pub(super) fn delegation_settings(&self) -> Option<&DelegationSettings> {
         if self.instances.settings_error().is_some() {
             return None;

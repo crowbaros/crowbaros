@@ -13,10 +13,10 @@ use crowbar_fs::dir_watcher::{DirWatcher, Target};
 use crowbar_fs::{ReadError, crowbar_config_path, read_regular_bounded, write_private_atomic, xdg_config_dir};
 pub use crowbar_protocol::lever::is_valid_instance_id;
 use crowbar_protocol::lever::{
-    CapabilitySettings, CapabilityTarget, DelegationSettings, HarnessInstanceConfig, HarnessKind, MAX_PROVIDER_MODELS,
-    MAX_PROVIDER_NAME_CHARS, MAX_PROVIDERS, NewThreadStart, ProjectCapabilityPolicy, ProjectCapabilityRule,
-    ProjectDelegation, ProviderConfig, SETTINGS_FILE_NAME, STARTING_MODES, SecretValue, TitleModel, check_base_url,
-    expand_tilde, is_valid_model_id, is_valid_secret_name,
+    CapabilitySettings, CapabilityTarget, CopyRetention, DelegationSettings, HarnessInstanceConfig, HarnessKind,
+    MAX_PROVIDER_MODELS, MAX_PROVIDER_NAME_CHARS, MAX_PROVIDERS, NewThreadStart, ProjectCapabilityPolicy,
+    ProjectCapabilityRule, ProjectDelegation, ProviderConfig, SETTINGS_FILE_NAME, STARTING_MODES, SecretValue,
+    TitleModel, check_base_url, expand_tilde, is_valid_model_id, is_valid_secret_name,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -27,7 +27,8 @@ pub use crowbar_protocol::lever::{
     ANTIGRAVITY_INSTANCE_ID, CLAUDE_CODE_INSTANCE_ID, CODEX_INSTANCE_ID, OPENCODE_INSTANCE_ID,
 };
 /// Current schema version of `lever.json`.
-pub const SETTINGS_VERSION: u32 = 6;
+pub const SETTINGS_VERSION: u32 = 7;
+const MCP_SETTINGS_VERSION: u32 = 6;
 const BASIC_SETTINGS_VERSION: u32 = 1;
 const PROJECT_SETTINGS_VERSION: u32 = 2;
 const CAPABILITY_SETTINGS_VERSION: u32 = 3;
@@ -167,6 +168,8 @@ pub struct LeverSettings {
     pub titles: TitleModel,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
+    #[serde(default, skip_serializing_if = "CopyRetention::is_forever")]
+    pub copy_retention: CopyRetention,
     #[serde(default, skip_serializing_if = "DelegationSettings::is_default")]
     pub delegation: DelegationSettings,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -189,6 +192,7 @@ impl Default for LeverSettings {
             new_thread: NewThreadStart::default(),
             titles: TitleModel::default(),
             machine: None,
+            copy_retention: CopyRetention::default(),
             delegation: DelegationSettings::default(),
             project_delegation: Vec::new(),
             project_capabilities: Vec::new(),
@@ -201,8 +205,10 @@ impl Default for LeverSettings {
 
 impl LeverSettings {
     fn file_version(&self) -> u32 {
-        if !self.mcp_servers.is_empty() {
+        if !self.copy_retention.is_forever() {
             SETTINGS_VERSION
+        } else if !self.mcp_servers.is_empty() {
+            MCP_SETTINGS_VERSION
         } else if !self.delegation.default_limits() {
             DELEGATION_SETTINGS_VERSION
         } else if !self.project_capabilities.is_empty() {
@@ -620,6 +626,7 @@ pub fn validate_settings(settings: &LeverSettings) -> Result<(), String> {
             | CAPABILITY_SETTINGS_VERSION
             | PROJECT_CAPABILITY_SETTINGS_VERSION
             | DELEGATION_SETTINGS_VERSION
+            | MCP_SETTINGS_VERSION
             | SETTINGS_VERSION
     ) {
         return Err(format!("Unsupported settings file version {}.", settings.version));
@@ -1813,11 +1820,46 @@ mod tests {
             assert!(validate_settings(&next).is_err());
             manager.save(next).unwrap();
             let mut loaded = SettingsManager::from_file(path.clone()).settings().clone();
-            assert_eq!(loaded.version, 6);
+            assert_eq!(loaded.version, MCP_SETTINGS_VERSION);
+            let original_mcp = std::fs::read(&path).unwrap();
+            for choice in CopyRetention::ALL {
+                loaded.copy_retention = choice;
+                manager.save(loaded.clone()).unwrap();
+                let saved = SettingsManager::from_file(path.clone());
+                assert_eq!(saved.settings().copy_retention, choice);
+                assert_eq!(
+                    saved.settings().version,
+                    if choice.is_forever() {
+                        MCP_SETTINGS_VERSION
+                    } else {
+                        SETTINGS_VERSION
+                    }
+                );
+            }
+            loaded.copy_retention = CopyRetention::Forever;
+            manager.save(loaded.clone()).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), original_mcp);
             assert_eq!(loaded.mcp_servers, std::slice::from_ref(&server));
             loaded.mcp_servers.clear();
             manager.save(loaded).unwrap();
             assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn automatic_copy_retention_requires_a_known_period_and_its_own_settings_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lever.json");
+        for raw in [
+            r#"{"version":1,"copy_retention":"one-day"}"#,
+            r#"{"version":7,"copy_retention":"immediate"}"#,
+            r#"{"version":7,"copy_retention":1}"#,
+            r#"{"version":7}"#,
+        ] {
+            std::fs::write(&path, raw).unwrap();
+            let manager = SettingsManager::from_file(path.clone());
+            assert!(manager.error().is_some(), "{raw}");
+            assert_eq!(manager.settings().copy_retention, CopyRetention::Forever);
         }
     }
 

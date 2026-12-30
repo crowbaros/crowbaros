@@ -21,7 +21,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-pub(crate) use journal::Check;
+pub(crate) use journal::{Application, Check};
 
 type Result<T> = std::result::Result<T, ProjectError>;
 const NO_START: &str = "Lever didn’t keep the starting files of this copy. Keep the copy and compare it by hand.";

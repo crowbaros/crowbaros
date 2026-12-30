@@ -1,0 +1,370 @@
+use super::*;
+use std::collections::BTreeSet;
+
+pub(crate) fn storage(peer: &mut UnixStream) -> Value {
+    let reply = ask_lever(peer, json!({"op":"copy-storage"}));
+    assert_eq!(reply["reply"], "copy-storage", "{reply}");
+    assert_eq!(reply["incomplete"], false, "{reply}");
+    reply
+}
+
+pub(crate) fn choose(peer: &mut UnixStream, expected: &str, retention: &str) {
+    let reply = ask_lever(
+        peer,
+        json!({"op":"set-copy-retention","expected":expected,"retention":retention}),
+    );
+    assert_eq!(reply["reply"], "ok", "{reply}");
+}
+
+pub(crate) fn allocated(copies: &Path) -> u64 {
+    fn visit(path: &Path, seen: &mut BTreeSet<(u64, u64)>) -> u64 {
+        let meta = fs::symlink_metadata(path).unwrap();
+        if !seen.insert((meta.dev(), meta.ino())) {
+            return 0;
+        }
+        let mut bytes = meta.blocks() * 512;
+        if meta.is_dir() {
+            for entry in fs::read_dir(path).unwrap() {
+                bytes += visit(&entry.unwrap().path(), seen);
+            }
+        }
+        bytes
+    }
+    visit(copies, &mut BTreeSet::new()) - copies.metadata().unwrap().blocks() * 512
+}
+
+pub(crate) fn integrate(peer: &mut UnixStream, project: &Value, id: &Value, path: &str) -> Value {
+    let invoke = |peer: &mut UnixStream, action: Value| {
+        ask_lever(peer, json!({"op":"integrate-copies","project":project,"action":action}))
+    };
+    let changes = invoke(peer, json!({"type":"compare","copies":[id]}));
+    let chosen = changes["changes"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{changes}"))
+        .iter()
+        .find(|edit| edit["path"] == path)
+        .unwrap_or_else(|| panic!("{changes}"));
+    let selected = json!([chosen["id"]]);
+    let preview = invoke(peer, json!({"type":"preview","copies":[id],"selected":selected}));
+    let receipt = invoke(
+        peer,
+        json!({"type":"apply","copies":[id],"selected":selected,"preview":preview["digest"]}),
+    );
+    assert_eq!(receipt["state"], "applied", "{receipt}");
+    receipt["point"].clone()
+}
+
+pub(crate) fn expire(lever: &RunningLever, point: &Value) {
+    let db = rusqlite::Connection::open(lever.state.join("recovery.db")).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE integrations SET receipt=json_set(receipt,'$.at',unixepoch()-8*86400) WHERE point=?1",
+            [point.as_str().unwrap()],
+        )
+        .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn only_the_person_sets_retention_and_storage_counts_what_remains_even_outside_the_list() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    repo(&book);
+    let mut lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let mut drawer = handshake(&lever.surface);
+    let empty = storage(&mut peer);
+    assert_eq!(empty["retention"], "forever");
+    assert_eq!(empty["bytes"], 0);
+    assert_eq!(ask_lever(&mut drawer, json!({"op":"copy-storage"}))["reply"], "error");
+    let change = json!({"op":"set-copy-retention","expected":"forever","retention":"seven-days"});
+    assert_eq!(ask_lever(&mut drawer, change.clone())["reply"], "error");
+    choose(&mut peer, "forever", "seven-days");
+    assert_eq!(ask_lever(&mut peer, change)["reply"], "error");
+    let invalid = json!({"op":"set-copy-retention","expected":"seven-days","retention":0});
+    assert_eq!(ask_lever(&mut peer, invalid)["reply"], "error");
+    let project = open(&mut peer, &book);
+    let make = |key| json!({"op":"create-project-copy","project":project,"key":key});
+    let copy = create(&mut peer, &make("draft"));
+    let missing = create(&mut peer, &make("missing"));
+    fs::remove_dir_all(working(&missing)).unwrap();
+    let backups = working(&copy).join(".git/lever-update");
+    fs::create_dir(&backups).unwrap();
+    fs::write(backups.join("text"), "saved for review").unwrap();
+    let copies = lever.state.join("copies");
+    let prepared = copies.join(".preparing-c-000000000001");
+    fs::create_dir(&prepared).unwrap();
+    fs::write(prepared.join("unrecorded"), vec![3; 32_768]).unwrap();
+    fs::hard_link(prepared.join("unrecorded"), working(&copy).join("linked")).unwrap();
+    symlink(&book, prepared.join("elsewhere")).unwrap();
+    let before = storage(&mut peer);
+    assert_eq!(before["retention"], "seven-days");
+    assert_eq!(before["bytes"], allocated(&copies));
+    assert_eq!(before["prepared"], 1);
+    assert_eq!(before["review_updates"], 1);
+    lever.kill_and_wait();
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    assert_eq!(storage(&mut peer), before);
+    assert_eq!(fs::read(backups.join("text")).unwrap(), b"saved for review");
+    assert_eq!(fs::read(prepared.join("unrecorded")).unwrap(), vec![3; 32_768]);
+    assert_eq!(fs::read_link(prepared.join("elsewhere")).unwrap(), book);
+    fs::write(working(&copy).join("new"), vec![9; 64_000]).unwrap();
+    assert_eq!(storage(&mut peer)["bytes"], allocated(&copies));
+    choose(&mut peer, "seven-days", "forever");
+    assert_eq!(storage(&mut peer)["retention"], "forever");
+}
+
+#[test]
+fn a_complete_receipt_can_reclaim_one_copy_and_still_recover_the_project() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    fs::create_dir(&book).unwrap();
+    fs::write(book.join("text"), "start").unwrap();
+    let mut lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    let draft = create(
+        &mut peer,
+        &json!({"op":"create-project-copy","project":project,"key":"draft"}),
+    );
+    fs::write(working(&draft).join("text"), "applied").unwrap();
+    let point = integrate(&mut peer, &project, &draft["id"], "text");
+    let other = create(
+        &mut peer,
+        &json!({"op":"create-project-copy","project":project,"key":"other"}),
+    );
+    fs::write(book.join("later"), "mine").unwrap();
+    expire(&lever, &point);
+    assert!(working(&draft).exists());
+    choose(&mut peer, "forever", "seven-days");
+    wait_until("the fully integrated copy to be reclaimed", || {
+        listed(&mut peer, &project).len() == 1
+    });
+    assert!(!working(&draft).exists());
+    assert!(working(&other).exists());
+    assert_eq!(fs::read(book.join("text")).unwrap(), b"applied");
+    lever.kill_and_wait();
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let total = storage(&mut peer);
+    assert_eq!(total["bytes"], allocated(&lever.state.join("copies")));
+    let result = ask_lever(
+        &mut peer,
+        json!({"op":"integrate-copies","project":project,"action":{"type":"review","point":point}}),
+    );
+    assert_eq!(result["current"], true, "{result}");
+    let undo = json!({"type":"recover","point":point,"preview":result["recovery"]["digest"]});
+    let done = ask_lever(
+        &mut peer,
+        json!({"op":"integrate-copies","project":project,"action":undo}),
+    );
+    assert_eq!(done["state"], "recovered", "{done}");
+    assert_eq!(fs::read(book.join("text")).unwrap(), b"start");
+    assert_eq!(fs::read(book.join("later")).unwrap(), b"mine");
+}
+
+fn drafts<const N: usize>(peer: &mut UnixStream, project: &Value) -> [Value; N] {
+    let mut copies = std::array::from_fn(|n| {
+        create(
+            peer,
+            &json!({"op":"create-project-copy","project":project,"key":format!("copy-{n}")}),
+        )
+    });
+    copies.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    copies
+}
+
+fn apply_file(peer: &mut UnixStream, lever: &RunningLever, copy: &Value, name: &str) -> Value {
+    fs::write(working(copy).join(name), name).unwrap();
+    let point = integrate(peer, &copy["project"], &copy["id"], name);
+    expire(lever, &point);
+    point
+}
+
+#[test]
+fn only_an_expired_complete_application_still_matching_both_folders_can_release_a_copy() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    fs::create_dir(&book).unwrap();
+    fs::write(book.join("start"), "mine").unwrap();
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    let [partial, later, project_edit, no_evidence, undone, young, plain, control] = drafts(&mut peer, &project);
+
+    fs::write(working(&partial).join("another"), "left behind").unwrap();
+    apply_file(&mut peer, &lever, &partial, "partial");
+    fs::write(book.join("another"), "left behind").unwrap();
+
+    apply_file(&mut peer, &lever, &later, "later");
+    for root in [working(&later), &book] {
+        fs::write(root.join("identical"), "after integration").unwrap();
+    }
+    apply_file(&mut peer, &lever, &project_edit, "mine");
+    fs::write(book.join("mine"), "new project work").unwrap();
+
+    let legacy = apply_file(&mut peer, &lever, &no_evidence, "legacy");
+    let db = rusqlite::Connection::open(lever.state.join("recovery.db")).unwrap();
+    db.execute(
+        "UPDATE integrations SET receipt=json_remove(receipt,'$.copy_edits') WHERE point=?1",
+        [legacy.as_str().unwrap()],
+    )
+    .unwrap();
+    let point = apply_file(&mut peer, &lever, &undone, "undo");
+    let result = ask_lever(
+        &mut peer,
+        json!({"op":"integrate-copies","project":project,"action":{"type":"review","point":point}}),
+    );
+    let action = json!({"type":"recover","point":point,"preview":result["recovery"]["digest"]});
+    let recovered = ask_lever(
+        &mut peer,
+        json!({"op":"integrate-copies","project":project,"action":action}),
+    );
+    assert_eq!(recovered["state"], "recovered", "{recovered}");
+    fs::write(book.join("undo"), "undo").unwrap();
+    fs::write(working(&young).join("new"), "new").unwrap();
+    integrate(&mut peer, &project, &young["id"], "new");
+    fs::write(working(&plain).join("unique"), "never integrated").unwrap();
+    apply_file(&mut peer, &lever, &control, "ready");
+    for copy in [&partial, &later, &no_evidence, &undone, &young] {
+        assert_eq!(
+            removal::review(&mut peer, &project, &copy["id"])["copies"][0]["work"],
+            "clean"
+        );
+    }
+    choose(&mut peer, "forever", "seven-days");
+    wait_until("the last eligible copy to settle", || {
+        listed(&mut peer, &project).len() == 7 && !working(&control).exists()
+    });
+    assert_eq!(fs::read(book.join("mine")).unwrap(), b"new project work");
+    assert_eq!(fs::read(working(&project_edit).join("mine")).unwrap(), b"mine");
+    assert_eq!(fs::read(working(&partial).join("another")).unwrap(), b"left behind");
+    assert_eq!(
+        fs::read(working(&later).join("identical")).unwrap(),
+        b"after integration"
+    );
+    assert_eq!(fs::read(working(&plain).join("unique")).unwrap(), b"never integrated");
+    for copy in [&no_evidence, &undone, &young] {
+        assert!(working(copy).is_dir());
+    }
+    let review = removal::review(&mut peer, &project, &plain["id"]);
+    let discard = removal::confirm(&mut peer, &review);
+    assert_eq!(discard["discard"], true, "{discard}");
+    assert!(working(&plain).exists());
+    assert_eq!(removal::confirm(&mut peer, &discard)["reply"], "copies-removed");
+    assert!(!working(&plain).exists());
+    assert_eq!(storage(&mut peer)["bytes"], allocated(&lever.state.join("copies")));
+}
+
+#[test]
+fn an_application_never_discards_local_git_history_or_edits_inside_or_outside_the_index() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    let head = repo(&book);
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    let [branch, dangling, staged, unstaged, update, ready] = drafts(&mut peer, &project);
+    for (copy, name) in [
+        (&branch, "branch"),
+        (&dangling, "dangling"),
+        (&staged, "staged"),
+        (&unstaged, "unstaged"),
+        (&update, "update"),
+        (&ready, "ready"),
+    ] {
+        apply_file(&mut peer, &lever, copy, name);
+    }
+    for copy in [&branch, &dangling] {
+        fs::write(working(copy).join("text"), "unpublished").unwrap();
+        git(working(copy), &["commit", "-am", "only in this copy"]);
+    }
+    let commit = git(working(&dangling), &["rev-parse", "HEAD"]);
+    git(working(&dangling), &["reset", "--hard", &head]);
+    fs::write(working(&staged).join("text"), "index only").unwrap();
+    git(working(&staged), &["add", "text"]);
+    fs::write(working(&staged).join("text"), "original").unwrap();
+    fs::write(working(&unstaged).join("text"), "worktree only").unwrap();
+    let backup = working(&update).join(".git/lever-update");
+    fs::create_dir(&backup).unwrap();
+    fs::write(backup.join("text"), "before review").unwrap();
+
+    choose(&mut peer, "forever", "seven-days");
+    wait_until("the complete Git copy to settle", || {
+        listed(&mut peer, &project).len() == 5 && !working(&ready).exists()
+    });
+    assert_eq!(git(&book, &["rev-parse", "HEAD"]), head);
+    assert_eq!(fs::read(book.join("text")).unwrap(), b"original");
+    assert_eq!(git(working(&branch), &["show", "HEAD:text"]), "unpublished");
+    assert_eq!(
+        git(working(&dangling), &["show", &format!("{commit}:text")]),
+        "unpublished"
+    );
+    assert_eq!(git(working(&staged), &["show", ":text"]), "index only");
+    assert_eq!(fs::read(working(&unstaged).join("text")).unwrap(), b"worktree only");
+    assert_eq!(fs::read(backup.join("text")).unwrap(), b"before review");
+    for copy in [&branch, &dangling, &staged, &unstaged] {
+        let review = removal::review(&mut peer, &project, &copy["id"]);
+        assert!(review["copies"][0]["work"]["unique"].is_object(), "{review}");
+    }
+    let total = storage(&mut peer);
+    assert_eq!(total["review_updates"], 1);
+    assert_eq!(total["bytes"], allocated(&lever.state.join("copies")));
+}
+
+#[test]
+fn an_interruption_after_erasure_settles_once_and_preserves_the_receipt_and_original() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    fs::create_dir(&book).unwrap();
+    fs::write(book.join("original"), "untouched").unwrap();
+    let mut lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    let [copy] = drafts(&mut peer, &project);
+    let point = apply_file(&mut peer, &lever, &copy, "applied");
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER pause BEFORE UPDATE OF setup ON project_copies
+         WHEN json_extract(new.setup,'$')='removed' BEGIN SELECT RAISE(ABORT,'hold'); END;",
+    )
+    .unwrap();
+    choose(&mut peer, "forever", "one-day");
+    let root = lever.state.join("copies");
+    wait_until("erasure before settlement", || {
+        fs::read_dir(&root).unwrap().next().is_none()
+    });
+    lever.kill_and_wait();
+    assert!(
+        db.query_row("SELECT setup->>'$.removing.automatic' FROM project_copies", [], |r| {
+            r.get::<_, bool>(0)
+        })
+        .unwrap()
+    );
+    db.execute_batch("DROP TRIGGER pause").unwrap();
+    let mut restarted = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&restarted.person);
+    wait_until("the interrupted removal to settle", || {
+        db.query_row(
+            "SELECT json_extract(setup,'$')='removed' FROM project_copies",
+            [],
+            |r| r.get::<_, bool>(0),
+        )
+        .unwrap()
+    });
+    assert_eq!(storage(&mut peer)["bytes"], 0);
+    restarted.kill_and_wait();
+    let again = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&again.person);
+    assert!(listed(&mut peer, &project).is_empty());
+    let history = ask_lever(
+        &mut peer,
+        json!({"op":"integrate-copies","project":project,"action":{"type":"history"}}),
+    );
+    assert_eq!(history["receipts"][0]["point"], point, "{history}");
+    assert_eq!(fs::read(book.join("original")).unwrap(), b"untouched");
+    assert_eq!(fs::read(book.join("applied")).unwrap(), b"applied");
+    assert_eq!(storage(&mut peer)["bytes"], allocated(&root));
+}

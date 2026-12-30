@@ -119,7 +119,13 @@ CREATE TABLE IF NOT EXISTS integrations (
     preview TEXT NOT NULL UNIQUE,
     receipt TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS integrations_by_project ON integrations(project,number);";
+CREATE INDEX IF NOT EXISTS integrations_by_project ON integrations(project,number);
+CREATE TABLE IF NOT EXISTS copy_applications (
+    copy TEXT PRIMARY KEY NOT NULL,
+    start TEXT NOT NULL REFERENCES points(id) ON DELETE CASCADE,
+    point TEXT NOT NULL REFERENCES integrations(point) ON DELETE CASCADE,
+    revision TEXT NOT NULL
+) WITHOUT ROWID;";
 
 pub(crate) type Digest = [u8; 32];
 

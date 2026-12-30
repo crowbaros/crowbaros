@@ -137,6 +137,8 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::Delegate(_)
         | ClientRequest::SetProjectDelegation { .. }
         | ClientRequest::SetProjectStart(_)
+        | ClientRequest::CopyStorage
+        | ClientRequest::SetCopyRetention(_)
         | ClientRequest::SetDelegation { .. }
         | ClientRequest::SetTitleModel { .. }
         | ClientRequest::McpServers
@@ -808,6 +810,11 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             expected: vec![],
             projects: vec![],
         },
+        ClientRequest::CopyStorage,
+        ClientRequest::SetCopyRetention(crowbar_protocol::lever::SetCopyRetention {
+            expected: Default::default(),
+            retention: crowbar_protocol::lever::CopyRetention::SevenDays,
+        }),
         ClientRequest::SetDelegation {
             expected: Default::default(),
             delegation: Default::default(),

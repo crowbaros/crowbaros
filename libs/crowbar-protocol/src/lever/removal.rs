@@ -102,6 +102,83 @@ impl CopyWork {
     }
 }
 
+fn size(bytes: u64) -> String {
+    for (unit, name) in [
+        (1_u64 << 40, "TiB"),
+        (1 << 30, "GiB"),
+        (1 << 20, "MiB"),
+        (1 << 10, "KiB"),
+    ] {
+        if bytes >= unit {
+            return format!("{:.1} {name}", bytes as f64 / unit as f64);
+        }
+    }
+    format!("{bytes} B")
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CopyRetention {
+    #[default]
+    Forever,
+    OneDay,
+    SevenDays,
+    ThirtyDays,
+    NinetyDays,
+}
+
+impl CopyRetention {
+    pub const ALL: [Self; 5] = [
+        Self::Forever,
+        Self::OneDay,
+        Self::SevenDays,
+        Self::ThirtyDays,
+        Self::NinetyDays,
+    ];
+
+    pub fn is_forever(&self) -> bool {
+        *self == Self::Forever
+    }
+
+    pub fn days(self) -> Option<i64> {
+        match self {
+            Self::Forever => None,
+            Self::OneDay => Some(1),
+            Self::SevenDays => Some(7),
+            Self::ThirtyDays => Some(30),
+            Self::NinetyDays => Some(90),
+        }
+    }
+
+    pub fn expired(self, applied: i64, now: i64) -> bool {
+        applied > 0 && now >= applied && self.days().is_some_and(|days| now - applied >= days * 86_400)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetCopyRetention {
+    pub expected: CopyRetention,
+    pub retention: CopyRetention,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopyStorage {
+    pub retention: CopyRetention,
+    pub bytes: u64,
+    pub copies: u64,
+    pub incomplete: bool,
+    pub prepared: u64,
+    pub review_updates: u64,
+    pub removing: u64,
+}
+
+impl CopyStorage {
+    pub fn size(&self) -> String {
+        size(self.bytes)
+    }
+}
+
 impl ReviewedCopy {
     pub fn owner(&self) -> String {
         self.used_by.as_ref().map_or_else(
@@ -114,17 +191,7 @@ impl ReviewedCopy {
         let Some(bytes) = self.bytes else {
             return "Size unknown".into();
         };
-        for (unit, name) in [
-            (1_u64 << 40, "TiB"),
-            (1 << 30, "GiB"),
-            (1 << 20, "MiB"),
-            (1 << 10, "KiB"),
-        ] {
-            if bytes >= unit {
-                return format!("{:.1} {name}", bytes as f64 / unit as f64);
-            }
-        }
-        format!("{bytes} B")
+        size(bytes)
     }
 
     pub fn heading(&self) -> String {
@@ -176,5 +243,31 @@ impl CopyReview {
         } else {
             "Remove copies"
         }
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::CopyRetention;
+
+    /// Expiry requires a positive application time and the full chosen period.
+    /// Forever never expires. All i64 timestamp pairs and all choices, with no
+    /// assumptions, unwind bounds or stubs.
+    #[kani::proof]
+    fn copy_retention_never_expires_early_or_overflows() {
+        let applied: i64 = kani::any();
+        let now: i64 = kani::any();
+        let (period, seconds) = match kani::any::<u8>() {
+            1 => (CopyRetention::OneDay, 86_400),
+            2 => (CopyRetention::SevenDays, 604_800),
+            3 => (CopyRetention::ThirtyDays, 2_592_000),
+            4 => (CopyRetention::NinetyDays, 7_776_000),
+            _ => (CopyRetention::Forever, 0),
+        };
+        let due = i128::from(applied) + i128::from(seconds);
+        assert_eq!(
+            period.expired(applied, now),
+            seconds > 0 && applied > 0 && i128::from(now) >= due
+        );
     }
 }

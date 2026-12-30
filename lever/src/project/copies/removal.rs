@@ -1,12 +1,15 @@
 mod erase;
 mod inspect;
 mod inventory;
+mod storage;
+
+pub(crate) use storage::storage;
 
 use super::git::{CHECK_GIT, OTHER_GIT_WORK};
 use super::stage::{self, DIRECTORY};
 use super::{File, Path, ProjectCopy, ProjectError, Result, failure, identity};
 use crowbar_protocol::lever::{CopyReview, CopyWork, ReviewedCopy};
-pub(crate) use erase::{Outcome, remove};
+pub(crate) use erase::{Outcome, remove, remove_if_applied};
 use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
@@ -43,6 +46,8 @@ pub(crate) struct Removal {
     pub(crate) nonce: String,
     pub(crate) seal: String,
     pub(crate) used: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) automatic: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,6 +65,13 @@ pub(crate) struct Recovery {
 pub(crate) struct Settled {
     pub(crate) threads: BTreeSet<String>,
     pub(crate) groups: BTreeSet<(String, String)>,
+}
+
+impl Inspection {
+    pub(crate) fn clean(&self) -> bool {
+        !self.review.discard
+            && matches!(self.review.copies.as_slice(), [row] if row.blocked.is_none() && row.work == CopyWork::Clean)
+    }
 }
 
 impl Plan {
@@ -104,6 +116,7 @@ impl Plan {
                         nonce: crate::sys::random_hex(16),
                         seal: seal.clone(),
                         used: *used,
+                        automatic: false,
                     },
                 })
             })

@@ -568,6 +568,31 @@ impl Service {
         }
     }
 
+    pub(in super::super) fn handle_set_copy_retention(
+        &mut self,
+        request: crowbar_protocol::lever::SetCopyRetention,
+    ) -> RequestOutcome {
+        if let Some(error) = self.refuse_if_settings_error(true) {
+            return error;
+        }
+        if self.instances.settings().copy_retention != request.expected || !self.settings_file_unchanged() {
+            return error_outcome(
+                ErrorCode::Refused,
+                "Copy settings changed. Refresh the storage total and choose again.",
+            );
+        }
+        let mut next = self.instances.settings().clone();
+        next.copy_retention = request.retention;
+        if let Err(err) = self.instances.settings.save(next) {
+            return error_outcome(ErrorCode::StorageError, &err);
+        }
+        RequestOutcome {
+            reply: Some(ok_reply()),
+            broadcasts: vec![self.instances_broadcast()],
+            ..Default::default()
+        }
+    }
+
     pub(in super::super) fn handle_set_delegation(
         &mut self,
         expected: DelegationSettings,

@@ -153,6 +153,7 @@ impl Service {
             self.next_mcp_refresh(),
             self.next_project_check(),
             self.next_copy_deadline(),
+            self.next_copy_retention(),
             self.next_preparing(),
             self.next_thread_action(),
             self.next_discussion_wait(),

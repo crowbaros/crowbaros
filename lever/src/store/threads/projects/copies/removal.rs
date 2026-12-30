@@ -1,5 +1,7 @@
 use super::{CopySetup, PAGE_SIZE, ProjectCopy, ProjectError, Store, encode, invalid, read_copy};
-use crate::project::copies::removal::{Approved, CHANGED, Outcome, Plan, REMOVING, RESERVED, Recovery, Settled};
+use crate::project::copies::removal::{
+    Approved, CHANGED, Inspection, Outcome, Plan, REMOVING, RESERVED, Recovery, Settled,
+};
 use crowbar_protocol::lever::{COPY_REMOVED, CopyReview, CopyStart, CopyWork, ReviewCopies, ReviewedCopy};
 use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeSet;
@@ -300,6 +302,25 @@ impl Store {
     pub(crate) fn begin_removal(&self, plan: &Plan, caller: Option<&str>, seals: &[String]) -> Result<Vec<Approved>> {
         let approved = plan.approved(seals)?;
         self.with_full_sync(|| self.reserve_removal(plan, caller, &approved))?;
+        Ok(approved)
+    }
+
+    pub(crate) fn begin_retention(&self, plan: &Plan, inspection: &Inspection) -> Result<Vec<Approved>> {
+        if !inspection.clean()
+            || !matches!(plan.review.target, ReviewCopies::Copy { .. })
+            || inspection.review.target != plan.review.target
+        {
+            return Err(invalid(CHANGED));
+        }
+        let mut approved = plan.approved(&inspection.seals)?;
+        let [entry] = approved.as_mut_slice() else {
+            return Err(invalid(CHANGED));
+        };
+        if entry.copy != inspection.review.copies[0].copy {
+            return Err(invalid(CHANGED));
+        }
+        entry.removal.automatic = true;
+        self.with_full_sync(|| self.reserve_removal(plan, None, &approved))?;
         Ok(approved)
     }
 

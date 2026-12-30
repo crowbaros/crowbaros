@@ -1,5 +1,8 @@
 mod proposals;
 mod resume;
+mod retention;
+
+pub(crate) use retention::Application;
 
 use super::*;
 use crowbar_protocol::lever::{IntegrationCheck, ProjectScriptStatus};
@@ -113,11 +116,22 @@ fn begin(
             "This preview was used already. Review the saved result in project history.",
         ));
     }
+    for source in &receipt.sources {
+        tx.execute("DELETE FROM copy_applications WHERE copy=?1", [&source.copy])?;
+    }
     tx.commit()?;
     Ok(())
 }
 
 fn save(book: &mut Book, receipt: &IntegrationReceipt) -> Result<()> {
+    save_result(book, receipt, None)
+}
+
+fn save_result(
+    book: &mut Book,
+    receipt: &IntegrationReceipt,
+    applied: Option<(&Plan, &compare::Selection)>,
+) -> Result<()> {
     let tx = book.conn.unchecked_transaction()?;
     let mut expired = Vec::new();
     if tx.execute(
@@ -127,6 +141,9 @@ fn save(book: &mut Book, receipt: &IntegrationReceipt) -> Result<()> {
     )? != 1
     {
         return Err(missing());
+    }
+    if let Some((plan, selection)) = applied {
+        retention::remember(&tx, receipt, plan, selection)?;
     }
     if receipt.state.resolved() {
         tx.execute("DELETE FROM points WHERE parent=?1 AND ended", [&receipt.point])?;
@@ -407,7 +424,7 @@ impl Job {
         } else if receipt.left.is_empty() && same(&receipt, &places) {
             receipt.state = IntegrationState::Applied;
         }
-        save(book, &receipt)?;
+        save_result(book, &receipt, Some((&self.plan, &selection)))?;
         Ok(IntegrationResult::Receipt(receipt))
     }
 

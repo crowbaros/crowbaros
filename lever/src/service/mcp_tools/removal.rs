@@ -1,14 +1,16 @@
+mod retention;
 mod versions;
 
 use super::{Confirmation, ErrorCode, Log, McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp_result};
 use crate::log::Event;
 use crate::project::ProjectError;
 use crate::project::copies::removal::{self, Approved, CHANGED, Inspection, Outcome, Plan};
+use crate::project::recovery::integration::Application;
 use crate::service::decode::MainCaller;
 use crate::service::requests::{can_record_scope, public_scope};
 use crate::service::turns::RequestTarget;
 use crate::store::NewRequest;
-use crowbar_protocol::lever::{CopyReview, ReviewCopies, VersionsRequest};
+use crowbar_protocol::lever::{CopyRetention, CopyReview, CopyStorage, ReviewCopies, VersionsRequest};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -44,6 +46,9 @@ pub(super) struct Pending {
 }
 
 enum Done {
+    Storage(CopyStorage),
+    Applications(CopyRetention, Vec<Application>),
+    Retention(Option<Box<retention::Checked>>),
     Review(Box<Pending>),
     Versions(Box<versions::Comparison>),
     Removed(Vec<Approved>, Vec<Outcome>),
@@ -61,6 +66,7 @@ struct Job {
 pub(super) struct Removals {
     pending: HashMap<String, Pending>,
     jobs: Vec<Job>,
+    schedule: retention::Schedule,
 }
 
 impl Removals {
@@ -243,6 +249,27 @@ impl Service {
             };
             row.blocked = Some(reason.into());
         }
+    }
+
+    pub(in crate::service) fn copy_storage(&mut self, peer: u64) -> RequestOutcome {
+        if self.mcp.removals.jobs.len() >= 4 {
+            return refused(false, BUSY);
+        }
+        let copies = match self.recorded().copies_directory() {
+            Ok(path) => path,
+            Err(error) => return failure(false, &error),
+        };
+        if self
+            .mcp
+            .removals
+            .start(Some(peer), false, false, move || {
+                Done::Storage(removal::storage(&copies))
+            })
+            .is_err()
+        {
+            return refused(false, BUSY);
+        }
+        RequestOutcome::default()
     }
 
     pub(in crate::service) fn versions(&mut self, peer: u64, request: VersionsRequest) -> RequestOutcome {
@@ -446,14 +473,24 @@ impl Service {
             Ok(approved) => approved,
             Err(error) => return failure(agent.is_some(), &error),
         };
-        self.run_removal(Some(peer), agent.is_some(), entries, log)
+        self.run_removal(Some(peer), agent.is_some(), entries, None, log)
     }
 
-    fn run_removal(&mut self, peer: Option<u64>, agent: bool, entries: Vec<Approved>, log: &mut Log) -> RequestOutcome {
+    fn run_removal(
+        &mut self,
+        peer: Option<u64>,
+        agent: bool,
+        entries: Vec<Approved>,
+        evidence: Option<retention::Evidence>,
+        log: &mut Log,
+    ) -> RequestOutcome {
         let started = self.mcp.removals.start(peer, agent, true, move || {
             let outcomes = entries
                 .chunk_by(|a, b| a.removal.batch == b.removal.batch)
-                .flat_map(removal::remove)
+                .flat_map(|batch| match &evidence {
+                    Some(proof) => removal::remove_if_applied(batch, || proof.current()),
+                    None => removal::remove(batch),
+                })
                 .collect();
             Done::Removed(entries, outcomes)
         });
@@ -472,7 +509,7 @@ impl Service {
         if let Ok(recovery) = saved
             && !recovery.pending.is_empty()
         {
-            self.run_removal(None, false, recovery.pending, log);
+            self.run_removal(None, false, recovery.pending, None, log);
         }
     }
 
@@ -492,6 +529,19 @@ impl Service {
                     let _ = log.write(Event::Error, "A copy worker stopped unexpectedly.");
                     refused(job.agent, if job.removing { RETRY } else { BUSY })
                 }
+                Ok(Done::Applications(period, page)) => {
+                    self.mcp.removals.schedule.listed(period, page);
+                    continue;
+                }
+                Ok(Done::Retention(None)) => continue,
+                Ok(Done::Retention(Some(checked))) => self.reclaim_copy(*checked, log),
+                Ok(Done::Storage(mut total)) => {
+                    total.retention = self.copy_retention();
+                    RequestOutcome {
+                        reply: Some(WireReply::CopyStorage(total).into()),
+                        ..Default::default()
+                    }
+                }
                 Ok(Done::Review(pending)) => {
                     let Some(peer) = job.peer else { continue };
                     self.offer_removal(peer, *pending, log)
@@ -505,6 +555,7 @@ impl Service {
             }
             replies.push((job.peer, outcome));
         }
+        self.advance_copy_retention();
         replies
     }
 

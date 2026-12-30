@@ -649,6 +649,10 @@ impl Service {
         self.capabilities().capability_broadcast_if_changed()
     }
 
+    pub(super) fn settings_check(&self) -> impl Fn() -> bool + Send + Sync + 'static {
+        self.instances.settings.check_on_worker()
+    }
+
     pub(super) fn settings_file_unchanged(&self) -> bool {
         !self.instances.provider_keys.writing() && self.instances.settings.backing_file_unchanged()
     }
