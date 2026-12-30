@@ -108,6 +108,16 @@ fn hold_grant(versions: &mut Versions) -> impl FnOnce() + use<> {
     pair.service.hold_write_authorization_for_test()
 }
 
+fn expect_withdrawn(pair: &mut Pair, release: impl FnOnce()) {
+    assert_eq!(fs::read_to_string(pair.project.join("text")).unwrap(), ORIGINAL);
+    release();
+    let receipt = project_reply(&mut pair.service, &mut pair.log, 40);
+    assert_eq!(receipt["state"], "unchanged", "wrote {}", receipt["written"]);
+    assert_eq!(receipt["written"], json!([]));
+    assert_eq!(receipt["left"], json!(["text"]));
+    assert_eq!(fs::read_to_string(pair.project.join("text")).unwrap(), ORIGINAL);
+}
+
 fn child_change_after_grant(promote: bool) {
     for index in [0, 1] {
         let mut versions = Versions::returned(false);
@@ -129,18 +139,8 @@ fn child_change_after_grant(promote: bool) {
             versions.work.prompt_in(child, 2).unwrap();
             versions.work.finishes(child, 2);
         }
-        let pair = &mut versions.work.pair;
-        assert_eq!(fs::read_to_string(pair.project.join("text")).unwrap(), ORIGINAL);
         assert_eq!(fs::read(&copy).unwrap(), original);
-        release();
-        let receipt = project_reply(&mut pair.service, &mut pair.log, 40);
-        assert_eq!(
-            receipt["state"], "unchanged",
-            "child {index} left writes to {}",
-            receipt["written"]
-        );
-        assert_eq!(receipt["written"], json!([]));
-        assert_eq!(fs::read_to_string(pair.project.join("text")).unwrap(), ORIGINAL);
+        expect_withdrawn(&mut versions.work.pair, release);
         assert_eq!(fs::read(copy).unwrap(), original);
     }
 }
@@ -153,6 +153,59 @@ fn goal_alternatives_promoting_either_chosen_child_withdraws_a_granted_write() {
 #[test]
 fn goal_alternatives_a_new_turn_without_edits_in_either_chosen_child_withdraws_a_granted_write() {
     child_change_after_grant(false);
+}
+
+#[test]
+fn goal_alternatives_archiving_the_child_or_parent_withdraws_a_granted_write() {
+    for parent in [false, true] {
+        let mut versions = Versions::returned(false);
+        let release = hold_grant(&mut versions);
+        let child = versions.group["tasks"][1]["child"].as_str().unwrap();
+        archive(&mut versions.work, if parent { &versions.thread } else { child }, true);
+        expect_withdrawn(&mut versions.work.pair, release);
+    }
+}
+
+#[test]
+fn goal_alternatives_deleting_a_chosen_child_withdraws_a_granted_write() {
+    let mut versions = Versions::returned(false);
+    let release = hold_grant(&mut versions);
+    let child = versions.group["tasks"][0]["child"].as_str().unwrap();
+    let pair = &mut versions.work.pair;
+    let deleting = pair.service.handle_request(
+        PERSON,
+        true,
+        false,
+        &json!({"op":"delete","thread":child}),
+        &mut pair.log,
+    );
+    assert!(deleting.reply.is_none(), "{:?}", deleting.reply);
+    pair.harness.push_event(HarnessEvent::SessionDeleted {
+        thread_id: child.into(),
+        result: Ok(()),
+    });
+    pair.service.on_harness_readable(&mut pair.log);
+    versions
+        .work
+        .rows_until(|work| work.text("SELECT count(*)||'' FROM threads WHERE id=?1", child) == "0");
+    expect_withdrawn(&mut versions.work.pair, release);
+}
+
+#[test]
+fn goal_alternatives_an_unchosen_child_can_leave_without_withdrawing_a_granted_write() {
+    let mut versions = Versions::returned(true);
+    let release = hold_grant(&mut versions);
+    versions.work.child = versions.group["tasks"][2]["child"].as_str().unwrap().into();
+    assert_eq!(versions.work.promote()["reply"], "ok");
+    release();
+    let pair = &mut versions.work.pair;
+    let receipt = project_reply(&mut pair.service, &mut pair.log, 40);
+    assert_eq!(receipt["state"], "applied", "{receipt}");
+    assert_eq!(receipt["written"], json!(["text"]));
+    assert_eq!(
+        fs::read_to_string(pair.project.join("text")).unwrap(),
+        "Start\nTwo\nMiddle\nFour\nFive\n"
+    );
 }
 
 #[test]
