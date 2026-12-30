@@ -2741,6 +2741,17 @@ mod tests {
                 thread: thread(),
                 turn: None,
             },
+            ClientRequest::StopSubagent {
+                thread: thread(),
+                subagent: "sub-1".into(),
+                run: 1,
+            },
+            ClientRequest::SteerSubagent {
+                thread: thread(),
+                subagent: "sub-1".into(),
+                run: 2,
+                text: "Read chapter two.".into(),
+            },
             ClientRequest::StopCommand {
                 thread: thread(),
                 act: "a-1".into(),
@@ -3667,6 +3678,29 @@ mod tests {
             json!({"op":"read-turns","thread":"t-1"}),
         ] {
             assert!(request(frame["op"].as_str().unwrap(), &frame).is_err(), "{frame}");
+        }
+    }
+
+    #[test]
+    fn a_subagent_message_allows_only_plain_text_within_the_byte_limit() {
+        let op = "steer-subagent";
+        let full = "é".repeat(32_768);
+        let mut frame = json!({"op":op,"thread":"t-1","subagent":"sub-1","run":3,"text":full});
+        assert!(matches!(request(op, &frame), Ok(ClientRequest::SteerSubagent { text, .. }) if text == full));
+        for invalid in [
+            json!(format!("{full}a")),
+            json!("a\0b"),
+            json!("  "),
+            json!(["message"]),
+        ] {
+            frame["text"] = invalid;
+            assert!(request(op, &frame).is_err());
+        }
+        frame["text"] = json!("Read this.");
+        for extra in ["mode", "shares", "images", "skills", "cwd"] {
+            let mut request_with_access = frame.clone();
+            request_with_access[extra] = json!("extra");
+            assert!(request(op, &request_with_access).is_err(), "{extra}");
         }
     }
 
