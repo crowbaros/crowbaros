@@ -286,17 +286,28 @@ impl Service {
             Ok(giver) => giver,
             Err(outcome) => return outcome,
         };
-        let instances = match self.instances_for_query(query.instance) {
+        let filter = query.instance.filter(|_| saved.is_none());
+        let instances = match self.instances_for_query(filter) {
             Ok(instances) => instances,
             Err(outcome) => return outcome,
         };
         let giving = giving.as_ref();
         let thread = query.thread.unwrap_or_default().to_owned();
         let delegation = self.delegation_settings().map(|settings| settings.when);
-        let targets: Vec<_> = instances
+        let mut targets: Vec<_> = instances
             .iter()
             .map(|inst| self.delegate_target(inst, directory, limits, giving))
             .collect();
+        let mut saved = saved.zip(giving).and_then(|(saved, giving)| {
+            self.saved_delegates(query.thread, saved.project, saved.roster, giving, &targets)
+        });
+        if let Some(instance) = query.instance {
+            targets.retain(|target| target.instance == instance);
+            if let Some(saved) = &mut saved {
+                saved.roles.retain(|id, _| id == instance);
+                saved.members.retain(|member| member.target.instance == instance);
+            }
+        }
         let copies = match (query.thread, parent, giving) {
             (Some(thread), Some(parent), Some(giving)) => match self.copy_offer(thread, parent, giving, &targets) {
                 Ok(copies) => copies,
@@ -322,9 +333,6 @@ impl Service {
             },
             None => None,
         };
-        let saved = saved.zip(giving).and_then(|(saved, giving)| {
-            self.saved_delegates(query.thread, saved.project, saved.roster, giving, &targets)
-        });
         reply(Reply::DelegateTargets {
             saved,
             thread,

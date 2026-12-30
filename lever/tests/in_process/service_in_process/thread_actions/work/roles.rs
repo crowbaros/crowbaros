@@ -257,6 +257,46 @@ fn the_example_team_works_on_one_harness_and_allows_fresh_choices_without_shared
 }
 
 #[test]
+fn a_filtered_target_lookup_checks_a_team_against_all_eligible_harnesses() {
+    let mut pair = asking::fleet(HarnessKind::OpenCode, FULL);
+    use_home(&mut pair);
+    let choices = [
+        asking::with("fake", &json!({"role":"researcher"})),
+        asking::with("codex", &json!({"role":"reviewer"})),
+    ];
+    let members = choices.each_ref().map(|choice| {
+        json!({"role":choice["role"],"target":{
+            "instance":choice["instance"],"model":choice["model"],"effort":choice["effort"]
+        }})
+    });
+    save(
+        &mut pair,
+        "global/teams/check.json",
+        &json!({"members":members}).to_string(),
+        None,
+    );
+    let team = |reply: &Value| {
+        reply["saved"]["teams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|team| team["name"] == "check")
+            .unwrap()
+            .clone()
+    };
+    let full = team(&targets(&mut pair));
+    assert!(full["problem"].is_null(), "{full}");
+    let query = tool(&pair, "main", "delegate_targets", json!({"instance":"fake"}));
+    let filtered = result(&pair.response(&query));
+    assert_eq!(filtered["targets"].as_array().unwrap().len(), 1);
+    assert_eq!(filtered["saved"]["roles"].as_object().unwrap().len(), 1);
+    let call = team_call(&pair, "check", "give", &choices);
+    let receipt = result(&pair.response(&call));
+    assert_eq!(receipt["tasks"].as_array().unwrap().len(), 2);
+    assert_eq!(team(&filtered), full);
+}
+
+#[test]
 fn a_named_team_checks_each_member_and_exact_choice_before_any_start() {
     let mut pair = two_models(FULL);
     let path = "harness/fake/teams/second-look.json";
