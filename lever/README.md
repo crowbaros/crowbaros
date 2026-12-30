@@ -8514,13 +8514,18 @@ discards the staging folder without publishing it. Disconnecting the
 creator also cancels preparation. Once Lever has recorded the copy for
 publication, cancellation returns `refused`.
 Check the list or retry the original request to learn the outcome.
-If publication fails after that, Lever gives the folder a removal name
-and syncs its parent directory. Then it deletes the database record and
-flushes that deletion to disk before removing the folder. The key can be
-used again. If Lever ends during removal, its next start syncs the
-directory before finishing the removal. If that sync fails, Lever keeps
-the record. If Lever can't rename the folder, it deletes nothing and
-keeps the record. Repeat the request to publish that copy.
+
+If publication fails after that, a worker gives the folder a removal
+name and syncs its parent directory. The key stays reserved while the
+worker waits. Lever then deletes the database record and flushes that
+deletion to disk before removing the folder. The key can be used again.
+
+If Lever stops during removal, its next start syncs the directory before
+finishing the removal. If either directory sync fails, Lever keeps the
+record and the folder under its removal name. The key stays unavailable
+until Lever finishes the removal on a later start. If the rename itself
+fails, the folder keeps its prepared name. Repeat the request to publish
+that copy.
 
 If Lever stopped after recording a copy but before publishing it, the
 list can show the working folder as unavailable. Repeat the request to
@@ -8536,8 +8541,9 @@ delegate that no task took.
 A copy made for a delegate is held for its task from the moment it is
 recorded. Until the task takes it, no launch, direct start, fork or project
 action can use it, and its setup can't be trusted. If no task takes it,
-Lever removes the copy and its record, published or not: at once when the
-work is cancelled or its caller is lost, otherwise at Lever's next start.
+Lever queues the copy for removal when the work is cancelled or its
+caller is lost. Otherwise cleanup runs at Lever's next start. This
+applies to both prepared and published copies.
 Lever first checks that no thread or launch uses the copy and that its
 folder is still the one it made. If one of these checks fails, or Lever
 can't rename the folder for its removal, Lever keeps the folder and ends the
