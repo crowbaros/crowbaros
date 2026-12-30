@@ -4404,10 +4404,19 @@ Any harness that runs the parent can run its Side. Side is an ordinary
 session in the parent’s current mode, with the same approvals. A Side of
 a parent in Plan or with read-only access starts with that limit.
 
-Side isn’t offered yet in a managed copy. Lever refuses `ask-side` when
-the parent owns a copy or its folder is inside one, before recording
-anything. Each Side gets its own session. It creates no assignment and
-delivers no result to the parent.
+When the parent works in a managed copy, Side uses that same copy and
+the same working folder, including a subfolder. Both threads see edits
+as they happen. The parent keeps its claim on the copy. Side gets its
+own session, creates no assignment and delivers no result to the parent.
+
+Lever checks the working folder, the copy and its Git branch, the
+original folder and the harness limits on both paths before accepting
+the question. It checks again before each prompt and when steering.
+A changed branch, a replaced folder or a tighter limit can prevent a
+send. If the session was opening, the saved turn explains the failure.
+Lever never redirects that turn to the original folder. `list` and
+`resumed` include the same `copy_id`, `copy_path`, `copy_source` and
+optional `copy_branch` for Side as for a parent that owns the copy.
 
 Lever saves the first turn, draft receipt and relationship together.
 A `sent` reply identifies the saved question. Both `list` and `resumed`
@@ -4503,6 +4512,11 @@ message that named more goes in that access. If the two modes
 it only reads and still asks until the person picks another mode. A Side made
 independent while its parent plans stays limited until the person picks
 another mode.
+An independent Side keeps its working folder and the copy’s limits,
+even after a restart or deletion of the parent. The person can also
+confirm this with `crowbar-agent promote THREAD`.
+[Removing a copy](#review-copies-remove-copies) checks Side work too.
+After removal the history remains readable and `copy_removed` is true.
 The parent receives neither the history nor an automatic answer.
 
 #### `promote`

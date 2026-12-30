@@ -1,10 +1,63 @@
 mod delegates;
 mod forks;
 mod ownership;
+mod sides;
 
 use super::*;
 use crate::projects::copies::{git, repo};
 use std::os::unix::fs::symlink;
+
+fn set_limits(peer: &mut UnixStream, old: &Value, new: &Value) {
+    let saved = call(
+        peer,
+        json!({"op":"set-project-delegation","expected":old,"projects":new}),
+    );
+    assert_eq!(saved["reply"], "ok", "{saved}");
+}
+
+fn launch_copy_parent(
+    dir: &Path,
+    instances: Vec<Value>,
+    shelf: &Path,
+    root: &Path,
+) -> (RunningLever, UnixStream, String, String, PathBuf) {
+    fs::create_dir_all(shelf).unwrap();
+    repo(root);
+    fs::write(dir.join("full"), "").unwrap();
+    let lever = start_with_instances(dir, instances);
+    let mut peer = handshake(&lever.person);
+    open(&mut peer, shelf);
+    let project = open(&mut peer, root);
+    let receipt = call(
+        &mut peer,
+        request(json!({
+            "project": project,
+            "request_id": "copy-parent",
+            "instance": "fixture",
+            "workspace": {"type": "copy", "branch": "edition"},
+            "message": "Inspect the copy"
+        })),
+    );
+    assert_eq!(receipt["reply"], "thread-launched", "{receipt}");
+    let parent = receipt["thread_id"].as_str().unwrap().to_owned();
+    let path = PathBuf::from(receipt["copy_path"].as_str().unwrap());
+    finished(&mut peer, &parent);
+    (lever, peer, project, parent, path)
+}
+
+fn turn_done(peer: &mut UnixStream, thread: &str, turn: usize) -> Value {
+    wait_until("the child turn to settle", || {
+        resume(peer, thread)["turns"]
+            .as_array()
+            .and_then(|turns| turns.get(turn - 1))
+            .is_some_and(|t| t["state"] != "working")
+    });
+    resume(peer, thread)["turns"][turn - 1].clone()
+}
+
+fn turn_count(peer: &mut UnixStream, thread: &str) -> usize {
+    resume(peer, thread)["turns"].as_array().unwrap().len()
+}
 
 fn copies(peer: &mut UnixStream, project: &str) -> Vec<Value> {
     let result = call(peer, json!({"op":"project-copies","project":project}));

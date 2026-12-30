@@ -188,16 +188,17 @@ impl Store {
         let row = self
             .conn
             .query_row(
-                "SELECT coalesce(l.folder_fingerprint,f.folder_fingerprint),l.receipt,t.project_id,
+                "SELECT coalesce(l.folder_fingerprint,f.folder_fingerprint,s.folder_fingerprint),l.receipt,t.project_id,
                     coalesce(l.configured_access,0) AND NOT t.mode_named AND t.access_config IS NULL,
-                    t.cwd=?2 AND t.project_state='chosen' AND (t.project_id IS NULL OR t.copy_id IS NOT NULL OR EXISTS(
+                    t.cwd=?2 AND (s.copy_id IS NOT NULL AND t.cwd=s.cwd OR t.project_state='chosen' AND (t.project_id IS NULL OR t.copy_id IS NOT NULL OR EXISTS(
                         SELECT 1 FROM project_folders f WHERE f.project=t.project_id
-                        AND f.path=t.cwd AND f.identity=l.folder_identity)),
-                    t.copy_id, l.thread IS NOT NULL AND NOT EXISTS (
+                        AND f.path=t.cwd AND f.identity=l.folder_identity))),
+                    coalesce(t.copy_id,s.copy_id), l.thread IS NOT NULL AND NOT EXISTS (
                         SELECT 1 FROM turns WHERE thread_id=l.thread AND state='done' AND origin IS NOT 'harness')
-                        AND NOT EXISTS (SELECT 1 FROM draft_sends WHERE thread_id=l.thread)
+                        AND NOT EXISTS (SELECT 1 FROM draft_sends WHERE thread_id=l.thread),s.copy_id IS NOT NULL
              FROM threads t LEFT JOIN thread_launches l ON l.thread=t.id LEFT JOIN thread_forks f ON f.thread_id=t.id
-             WHERE t.id=?1 AND (l.thread IS NOT NULL OR t.copy_id IS NOT NULL)",
+             LEFT JOIN thread_sides s ON s.child=t.id
+             WHERE t.id=?1 AND (l.thread IS NOT NULL OR t.copy_id IS NOT NULL OR s.copy_id IS NOT NULL)",
                 params![thread, cwd],
                 |r| {
                     Ok((
@@ -208,20 +209,21 @@ impl Store {
                         r.get::<_, bool>(4)?,
                         r.get::<_, Option<String>>(5)?,
                         r.get::<_, bool>(6)?,
+                        r.get::<_, bool>(7)?,
                     ))
                 },
             )
             .optional()
             .map_err(|e| format!("could not check the launch folder: {e}"))?;
-        let Some((saved, receipt, project, configured, current, copy, first)) = row else {
+        let Some((saved, receipt, project, configured, current, copy, first, side)) = row else {
             return Ok(None);
         };
         if !first && copy.is_none() {
             return Ok(None);
         }
         let Some(receipt) = receipt else {
-            if !current || project.is_none() {
-                return Err("The project no longer matches the fork’s copy.".into());
+            if !current || !side && project.is_none() {
+                return Err("The thread no longer matches its copy.".into());
             }
             return Ok(Some(crate::store::LaunchFolder {
                 first: false,

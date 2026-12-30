@@ -3508,7 +3508,7 @@ impl Store {
                      SELECT MAX(child_turn) FROM tasks WHERE child_thread=t.id
                  )
                  LEFT JOIN task_groups g ON g.id=a.group_id
-                 LEFT JOIN project_copies c ON c.id=coalesce(t.copy_id,CASE WHEN instr(t.cwd,'/copies/c-') THEN
+                 LEFT JOIN project_copies c ON c.id=coalesce(t.copy_id,s.copy_id,CASE WHEN instr(t.cwd,'/copies/c-') THEN
                     (SELECT id FROM project_copies WHERE json_extract(setup,'$')='removed' AND
                      (t.cwd=details->>'$.working.path' OR instr(t.cwd,(details->>'$.working.path')||'/')=1)) END)
                  LEFT JOIN thread_forks f ON f.thread_id=t.id
@@ -3795,7 +3795,7 @@ impl Store {
         let row: Option<ThreadHeaderRow> = self
             .conn
             .query_row(
-                "SELECT t.id, title, cwd, harness_instance, session_instance, harness_name, \
+                "SELECT t.id, title, t.cwd, harness_instance, session_instance, harness_name, \
                         model, mode, created_at, updated_at, effort, \
                         pre_move_harness_name, pre_move_kind, pre_move_accent, \
                         pre_move_model, pre_move_mode, pre_move_effort, pending_mode_tightened, \
@@ -3804,7 +3804,8 @@ impl Store {
                         json_extract(c.setup,'$') IS 'removed' AS copy_removed, \
                         CASE WHEN project_state IN ('chosen','matched') AND project_choices IS NULL THEN project_id END AS owner, \
                         t.needs_history AND coalesce(t.harness_session_id,'')<>'' AS needs_history, switches \
-                 FROM threads t LEFT JOIN thread_forks f ON f.thread_id=t.id LEFT JOIN project_copies c ON c.id=coalesce(t.copy_id,CASE WHEN instr(t.cwd,'/copies/c-') THEN
+                 FROM threads t LEFT JOIN thread_forks f ON f.thread_id=t.id LEFT JOIN thread_sides s ON s.child=t.id
+                 LEFT JOIN project_copies c ON c.id=coalesce(t.copy_id,s.copy_id,CASE WHEN instr(t.cwd,'/copies/c-') THEN
                     (SELECT id FROM project_copies WHERE json_extract(setup,'$')='removed' AND
                      (t.cwd=details->>'$.working.path' OR instr(t.cwd,(details->>'$.working.path')||'/')=1)) END) WHERE t.id = ?1",
                 params![thread_id],

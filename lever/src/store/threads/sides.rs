@@ -413,6 +413,13 @@ impl Store {
             .map_err(failed)
     }
 
+    pub(crate) fn side_in_copy(&self, thread: &str) -> Result<bool, String> {
+        self.conn
+            .prepare_cached("SELECT 1 FROM thread_sides WHERE child=?1 AND copy_id IS NOT NULL")
+            .and_then(|mut query| query.exists([thread]))
+            .map_err(failed)
+    }
+
     pub(crate) fn in_managed_copy(&self, thread: Option<&str>, cwd: &str) -> Result<bool, String> {
         let copies = self.copies_directory().map_err(|e| e.message().to_owned())?;
         let (owner, recorded) = self
@@ -483,8 +490,8 @@ impl Store {
                 .map_err(failed)?;
             self.conn
                 .execute(
-                    "INSERT INTO thread_sides(child,parent,parent_turn,instance,cwd,history,native_source)
-                 VALUES(?1,?2,?3,?4,?5,?6,
+                    "INSERT INTO thread_sides(child,parent,parent_turn,instance,cwd,history,copy_id,folder_fingerprint,native_source)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,
                    (SELECT harness_session_id FROM threads JOIN turns ON thread_id=threads.id
                     WHERE threads.id=?2 AND turn_number=?3 AND state='done' AND ended_at IS NOT NULL))",
                     params![
@@ -493,7 +500,9 @@ impl Store {
                         start.parent_turn as i64,
                         source.instance,
                         source.cwd,
-                        history
+                        history,
+                        start.copy.map(|(id, _)| id),
+                        start.copy.map(|(_, saved)| saved)
                     ],
                 )
                 .map_err(failed)?;

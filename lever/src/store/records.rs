@@ -103,6 +103,7 @@ pub(crate) struct SideStart<'a> {
     pub parent_turn: u64,
     pub title: &'a str,
     pub mode: &'a str,
+    pub copy: Option<(&'a str, FolderFingerprint)>,
 }
 
 pub(crate) struct SideLink {

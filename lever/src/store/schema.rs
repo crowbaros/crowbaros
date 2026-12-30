@@ -1684,10 +1684,13 @@ CREATE TABLE thread_sides (
     independent INTEGER NOT NULL DEFAULT 0,
     instance TEXT NOT NULL,
     cwd TEXT NOT NULL,
+    copy_id TEXT REFERENCES project_copies(id),
+    folder_fingerprint BLOB,
     native_source TEXT,
     context TEXT NOT NULL DEFAULT 'checking' CHECK(context IN ('checking','handoff','native')),
     history TEXT,
-    chosen TEXT
+    chosen TEXT,
+    CHECK((copy_id IS NULL) = (folder_fingerprint IS NULL))
 );
 CREATE INDEX attached_sides ON thread_sides(parent) WHERE independent=0;
 CREATE INDEX sides_by_parent ON thread_sides(parent);

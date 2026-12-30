@@ -598,12 +598,23 @@ impl Store {
         for _ in 0..=MOST_LEVELS {
             let folder = self
                 .conn
-                .prepare_cached("SELECT copy_id,cwd FROM threads WHERE id=?1")?
+                .prepare_cached(
+                    "SELECT coalesce(t.copy_id,p.copy_id),t.cwd,coalesce(p.id,t.id)
+                     FROM threads t LEFT JOIN thread_sides s ON s.child=t.id AND s.cwd=t.cwd
+                     LEFT JOIN threads p ON p.id=s.parent AND p.copy_id=s.copy_id AND p.cwd=s.cwd
+                     WHERE t.id=?1",
+                )?
                 .query_row([&current], |row| {
-                    Ok((row.get::<_, Option<String>>(0)?, row.get::<_, String>(1)?))
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
                 })
                 .optional()?;
-            let Some((owned, cwd)) = folder else { return Ok(None) };
+            let Some((owned, cwd, owner)) = folder else {
+                return Ok(None);
+            };
             let Some((copy, _)) = self.copy_id_in_path(&cwd)? else {
                 return Ok(None);
             };
@@ -611,7 +622,7 @@ impl Store {
                 return Ok(None);
             }
             if owned.as_ref() == Some(&copy) {
-                return Ok(Some(current));
+                return Ok(Some(owner));
             }
             inside = Some(copy);
             let parent = self

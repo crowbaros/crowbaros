@@ -3170,6 +3170,12 @@ today from the deliveries that establish these guarantees.
   [Side store](../lever/src/store/threads/sides.rs) supplies a fixed
   boundary to the adapter. From then on Side is an ordinary session that
   takes the ordinary turn, approval, queue and recovery paths.
+  In a managed copy, record the copy ID and the fingerprint of the exact
+  working folder in `thread_sides`. Only the owner claims `threads.copy_id`.
+  Recheck the copy, branch, source and applicable folder limits at
+  admission, before each prompt and before steering. Keep the binding
+  through promotion and parent deletion. Count Side among the users
+  that can keep a copy from being claimed or removed.
   [One module](../lever/src/service/sides.rs) holds what an attached link
   adds. It caps Side's access at the parent's on each turn and whenever
   either changes, and compares the mode of the live session, not only the

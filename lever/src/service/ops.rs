@@ -1995,7 +1995,7 @@ impl Service {
 
     fn check_first_copy(&self, result: &ProjectResult) -> Result<Option<CopyLimits>, RequestOutcome> {
         let (Some((copy, _)), Some(others)) = (&result.checked_copy, &result.other_working_folders) else {
-            return Ok(None);
+            return result.copy_limits(self);
         };
         match self.recorded().free_copy(copy) {
             Ok(now) if now.is_subset(others) => result.copy_limits(self),
@@ -3242,11 +3242,16 @@ impl Service {
             ));
         }
         let outside_home = meta.cwd != default_cwd();
+        let side_in_copy = matches!(origin, SendOrigin::Client(_))
+            && self
+                .recorded()
+                .side_in_copy(tid)
+                .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?;
         if let Some(folder) = request.catalog_folder {
             self.select_session_folder(tid, &instance_id, &meta.cwd, folder, log)
                 .map_err(|(code, message)| error_outcome(code, &message))?;
         } else if let SendOrigin::Client(client) = origin
-            && (request.conversation.is_some() || !busy || self.recorded().holds_old_session(tid))
+            && (request.conversation.is_some() || !busy || side_in_copy || self.recorded().holds_old_session(tid))
             && queued_share.is_none()
             && (outside_home || first_queued.is_some() || self.has_project_capabilities())
         {
@@ -3269,6 +3274,22 @@ impl Service {
                         cwd: meta.cwd,
                         reserved,
                     },
+                ));
+            }
+        }
+        if side_in_copy {
+            let revision = self.project_revision();
+            let allowed = request
+                .copy_limits
+                .as_ref()
+                .filter(|_| self.project_settings_current(revision))
+                .ok_or_else(CopyLimits::unchecked)
+                .and_then(|limits| limits.permits(revision, &instance_id))
+                .map_err(|error| error_outcome(error.code(), error.message()))?;
+            if !allowed {
+                return Err(error_outcome(
+                    ErrorCode::Refused,
+                    "This harness isn’t allowed in this project’s folder.",
                 ));
             }
         }
@@ -4873,6 +4894,11 @@ impl Service {
             parent_turn: plan.parent_turn,
             title: &side_title(&request.text),
             mode: &plan.mode,
+            copy: result
+                .checked_copy
+                .as_ref()
+                .map(|(copy, _)| copy.id.as_str())
+                .zip(plan.catalog_folder),
         };
         let turn = match self.record().begin_side(&start, now) {
             Ok(turn) => turn,
@@ -4888,6 +4914,17 @@ impl Service {
         );
         target.mode = plan.mode;
         let mut recorded = RecordedTurn::ready(SendOrigin::Side, &message, target, turn, now);
+        if result.checked_copy.is_some() {
+            recorded.prepared.launch = Some(Box::new(LaunchStart {
+                independent: false,
+                project_baseline: None,
+                instance: source.instance.clone(),
+                cwd: source.cwd.clone(),
+                session: None,
+                fingerprint: plan.catalog_folder,
+                revision: folders.revision,
+            }));
+        }
         recorded.prepared.access = self.access_begun(&recorded.prepared.target);
         let shown = thread_updated(
             &recorded.prepared.target.thread_id,

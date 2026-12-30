@@ -1876,6 +1876,10 @@ impl<'a> Recorded<'a> {
         self.store.side_origin(child)
     }
 
+    pub(super) fn side_in_copy(&self, thread: &str) -> Result<bool, String> {
+        self.store.side_in_copy(thread)
+    }
+
     pub(super) fn in_managed_copy(&self, thread: Option<&str>, cwd: &str) -> Result<bool, String> {
         self.store.in_managed_copy(thread, cwd)
     }

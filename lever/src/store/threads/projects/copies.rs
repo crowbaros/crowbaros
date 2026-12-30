@@ -507,9 +507,11 @@ impl Store {
     pub(crate) fn check_kept_copy(&self, thread: &str) -> Result<(), ProjectError> {
         let row = self
             .conn
-            .query_row("SELECT copy_id,cwd FROM threads WHERE id=?1", [thread], |r| {
-                Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?))
-            })
+            .query_row(
+                "SELECT coalesce(t.copy_id,s.copy_id),t.cwd FROM threads t LEFT JOIN thread_sides s ON s.child=t.id WHERE t.id=?1",
+                [thread],
+                |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?)),
+            )
             .optional()?;
         if let Some((id, cwd)) = row {
             if let Some(id) = id {
@@ -721,18 +723,25 @@ impl Store {
     }
 
     fn direct_copy(&self, thread: &str) -> Result<Option<(Box<ProjectCopy>, bool)>, ProjectError> {
-        let Some(cwd) = self
+        let Some((cwd, shared)) = self
             .conn
             .query_row(
-                "SELECT cwd FROM threads WHERE id=?1 AND copy_id IS NULL",
+                "SELECT t.cwd,s.copy_id FROM threads t LEFT JOIN thread_sides s ON s.child=t.id
+                 WHERE t.id=?1 AND t.copy_id IS NULL",
                 [thread],
-                |row| row.get::<_, String>(0),
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
             )
             .optional()?
         else {
             return Ok(None);
         };
-        self.copy_in_path(&cwd)
+        let copy = self.copy_in_path(&cwd)?;
+        if let Some(id) = shared
+            && copy.as_ref().is_none_or(|(copy, _)| copy.id != id)
+        {
+            return Err(copy_mismatch());
+        }
+        Ok(copy)
     }
 
     pub(crate) fn copy_in_path(&self, cwd: &str) -> Result<Option<(Box<ProjectCopy>, bool)>, ProjectError> {
@@ -777,6 +786,36 @@ impl Store {
     pub(super) fn copy_folder_matches(&self, thread: &str, folders: &[Folder]) -> Result<Option<bool>, ProjectError> {
         if let Some(owned) = self.owned_copy_folder_matches(thread, None, folders)? {
             return Ok(Some(owned));
+        }
+        if let Some((parent, copy, saved, current)) = self
+            .conn
+            .query_row(
+                "SELECT s.parent,s.copy_id,s.folder_fingerprint,
+                    c.cwd=s.cwd AND (c.project_id IS NULL OR c.project_id=b.project AND c.project_state='chosen')
+                    AND (s.independent OR p.cwd IS s.cwd AND p.project_id IS c.project_id)
+             FROM thread_sides s JOIN threads c ON c.id=s.child JOIN project_copies b ON b.id=s.copy_id
+             LEFT JOIN threads p ON p.id=s.parent WHERE s.child=?1",
+                [thread],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, FolderFingerprint>(2)?,
+                        row.get::<_, bool>(3)?,
+                    ))
+                },
+            )
+            .optional()?
+        {
+            if !current || saved != FolderFingerprint::checked(folders) {
+                return Ok(Some(false));
+            }
+            if let Some(owned) = self.owned_copy_folder_matches(&parent, Some(&copy), folders)? {
+                self.check_direct_folder(folders.iter().skip(1))?;
+                return Ok(Some(owned));
+            }
+            self.check_direct_folder(folders)?;
+            return Ok(Some(true));
         }
         if let Some(delegate) = self.delegate_copy_with_owner(thread)? {
             let working_ok = folders.first().is_some_and(|folder| {

@@ -469,14 +469,6 @@ impl Service {
         if record.draft_settled(&request.draft_key).map_err(storage)? {
             return Err(refused("This Side draft is already settled."));
         }
-        if record
-            .in_managed_copy(Some(&source.thread), &source.cwd)
-            .map_err(storage)?
-        {
-            return Err(refused(
-                "Side isn’t available in a managed copy yet. Ask in the thread or start a new thread.",
-            ));
-        }
         if !record.side_source_matches(source).map_err(storage)?
             || record.being_deleted(&source.thread)
             || record.stop_pending(Some(&source.thread))
@@ -542,7 +534,27 @@ impl Service {
             .folder()
             .filter(|folder| folder.cwd == source.cwd && folders.cwd == source.cwd)
             .ok_or_else(|| refused("Side needs a verified parent folder."))?;
+        if let Some(Err(error)) = &result.destination {
+            return Err(error_outcome(error.code(), error.message()));
+        }
         let directory = self.delegate_directory(Some(&source.thread), &source.cwd, result)?;
+        if self
+            .recorded()
+            .in_managed_copy(Some(&source.thread), &source.cwd)
+            .map_err(storage)?
+        {
+            if result.checked_copy.is_none()
+                || !directory
+                    .session()
+                    .is_some_and(|checked| self.session_matches_folders(&source.thread, checked))
+            {
+                return Err(refused("Check the parent’s copy before asking in Side."));
+            }
+            let limits = self.delegate_project_limits(&source.cwd, folders, result.matches())?;
+            if limits.iter().any(|rule| !rule.allowed.contains(&source.instance)) {
+                return Err(refused("The parent’s harness isn’t allowed in this project’s folder."));
+            }
+        }
         let mode = self.access_now(&source.thread, &parent.mode);
         Ok(SidePlan {
             parent_turn,

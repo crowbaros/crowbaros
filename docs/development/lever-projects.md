@@ -393,6 +393,9 @@ stops all Agent work.
   read and message its parent and threads in its project when the person
   asks. It can't delegate or launch a thread. Never transfer shares or
   protected allowances. Independence keeps the access Side has.
+  In a managed copy, both threads use the same files. Recheck the copy
+  and the original folder’s limits on every turn. Making Side independent
+  leaves it in that copy.
 - **P28. Harness support.** Prefer native Side and fork support where the
   protocol supports the required behavior. Otherwise use a separate
   session with a bounded handoff and history on demand. Disclose missing
