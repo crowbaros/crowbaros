@@ -143,7 +143,101 @@ fn one_cleanup_pass_does_not_count_the_closing_harness_as_a_command_during_a_rec
     stop_replacement(Replacement::ClosingBridge);
 }
 
+#[test]
+fn one_cleanup_pass_retries_a_surviving_group_while_the_old_harness_is_closing() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let (mut service, dir) = test_service("closing-retry");
+    let mut log = Log::open(dir.join("lever.log")).unwrap();
+    let child = closing_command(&mut service, &dir, "exec sleep 30");
+    let leader = sys::process_group(child).unwrap();
+    let exit = sys::PidFd::open(leader).unwrap();
+    sys::REFUSE_SIGNALS_TO.set(Some(leader));
+    service.kill_thread_group("thread", &[]);
+    sys::REFUSE_SIGNALS_TO.set(None);
+    let next = service.cgroups.next_fallback_check().unwrap();
+    std::thread::sleep(next.saturating_duration_since(Instant::now()));
+    let pass = sys::cleanup_pass();
+    service.advance_fallback_kills(pass.began);
+    drop(pass);
+    let until_exit = Instant::now() + Duration::from_millis(500);
+    while !exit.has_exited() && Instant::now() < until_exit {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let ended = exit.has_exited();
+    if !ended {
+        sys::signal_pid(leader, libc::SIGKILL);
+    }
+    service.finish_departures(&mut log);
+    service.harvest_reaped_orphans();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(ended);
+}
+
+#[test]
+fn one_cleanup_pass_checks_a_late_senders_owner_before_the_first_recheck() {
+    stop_replacement(Replacement::Sender);
+}
+
+#[test]
+fn one_cleanup_pass_keeps_a_replacement_exit_before_the_first_recheck_with_its_stop() {
+    stop_replacement(Replacement::Exit);
+}
+
+#[test]
+fn one_cleanup_pass_refreshes_retired_members_that_exit_before_classification() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    for cgroup in [true, false] {
+        let (mut service, dir) = test_service("retired-members");
+        let mut log = Log::open(dir.join("lever.log")).unwrap();
+        let [parent] = detached_commands(
+            &mut service,
+            "thread",
+            r#"while [ ! -e "$WORK/start" ]; do :; done
+sleep 30 & echo $! > "$WORK/child""#,
+            &dir,
+        );
+        let members = cgroup.then(|| {
+            let group = prepare_lazy_harness(&mut service, &dir, &mut log, "exec cat");
+            let members = group.join("cgroup.procs");
+            fs::write(&members, parent.to_string()).unwrap();
+            members
+        });
+        service.cgroups.retire("thread");
+        sys::take_process_scans_for_test();
+        let pass = sys::cleanup_pass();
+        let mut child = None;
+        let running = processes::has_commands(|| {
+            let candidates = service.cgroups.retired_pids("thread", None, &[]);
+            if child.is_none() {
+                assert!(candidates.contains(&parent));
+                let pid = replace_after_scan(&dir, parent, "start", "child");
+                if let Some(path) = &members {
+                    fs::write(path, pid.to_string()).unwrap();
+                }
+                child = Some(pid);
+            }
+            candidates
+        });
+        drop(pass);
+        assert!(sys::take_process_scans_for_test() <= 1);
+        let child = child.unwrap();
+        sys::signal_pid(child, libc::SIGKILL);
+        until(|| {
+            service.harvest_reaped_orphans();
+            sys::pid_is_dead(child)
+        });
+        fs::remove_dir_all(dir).unwrap();
+        assert!(running, "missed replacement, cgroup={cgroup}");
+    }
+}
+
 enum Replacement {
+    Sender,
+    Exit,
     Stop,
     StopAll,
     Closing,
@@ -215,6 +309,15 @@ fn stop_replacement(case: Replacement) {
         )
         .unwrap();
     let program = match case {
+        Replacement::Sender | Replacement::Exit => {
+            let nested = if matches!(case, Replacement::Sender) {
+                r#"setsid sleep 30 & echo $! > "$WORK/nested"; wait"#
+            } else {
+                r#"while [ ! -e "$WORK/release" ]; do :; done; exit 17"#
+            };
+            fs::write(dir.join("next"), nested).unwrap();
+            r#"sh "$WORK/next""#
+        }
         Replacement::Bridge | Replacement::ClosingBridge => {
             r#"sh -c "printf crowbar-lever > /proc/self/comm; kill -STOP \$\$""#
         }
@@ -274,6 +377,35 @@ sleep 30 & echo $! > "$WORK/last""#,
     .reply
     .unwrap();
     drop(pass);
+    if matches!(case, Replacement::Sender) {
+        let mut nested = 0;
+        until(|| {
+            nested = fs::read_to_string(dir.join("nested"))
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+                .unwrap_or(0);
+            nested != 0 && sys::process_group(nested) == Some(nested)
+        });
+        let sender = service.classify_sender(peer(nested));
+        check_reaped(&mut service, &mut log, child, nested);
+        replacement.wait().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(sender, RequestSender::Thread("thread".into()));
+        return;
+    }
+    if matches!(case, Replacement::Exit) {
+        service.prime_turn_waits("thread");
+        fs::write(dir.join("release"), "").unwrap();
+        until(|| {
+            service.harvest_reaped_orphans();
+            sys::pid_is_dead(child)
+        });
+        replacement.wait().unwrap();
+        check_no_turn_exit(&mut service, "sh");
+        check_exit(&mut service, "thread", child);
+        fs::remove_dir_all(dir).unwrap();
+        return;
+    }
     if !matches!(case, Replacement::Bridge) {
         install(&mut service);
     }

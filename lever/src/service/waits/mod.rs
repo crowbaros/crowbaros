@@ -618,7 +618,7 @@ impl Service {
                 continue;
             };
             if !sys::is_mcp_bridge_process(orphan.pid, orphan.command.as_deref()) {
-                let pid_only = self.cgroups.ending_command(&orphan);
+                let pid_only = self.cgroups.ending_command(&orphan) || self.harnesses.rechecking_exit(&tid, &orphan);
                 self.waits.buffer_process_exit(
                     &tid,
                     orphan.pid,

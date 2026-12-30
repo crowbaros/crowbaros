@@ -735,7 +735,12 @@ impl WaitCoordinator {
         let buf = self.process_events.entry(thread_id.to_string()).or_default();
         let mut consumed_mut = self.consumed_process_seqs.get_mut(thread_id);
         while buf.len() >= MAX_BUFFERED_EVENTS {
-            if let Some(evicted) = buf.pop_front()
+            let index = match buf.iter().position(|event| event.pid_only) {
+                Some(index) => index,
+                None if pid_only => return,
+                None => 0,
+            };
+            if let Some(evicted) = buf.remove(index)
                 && let Some(set) = consumed_mut.as_deref_mut()
             {
                 set.remove(&evicted.seq);

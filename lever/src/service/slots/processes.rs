@@ -13,8 +13,18 @@ mod terminals;
 use connection::Connections;
 use scan::{Child, Families, Listener, Process, ProcessId};
 
-pub(super) fn has_commands(pids: Vec<u32>) -> bool {
-    !scan::commands(pids, &[], &HashSet::new()).is_empty()
+pub(super) fn has_commands(mut members: impl FnMut() -> Vec<u32>) -> bool {
+    let reported = HashSet::new();
+    for _ in 0..3 {
+        let (commands, complete) = scan::checked_commands(members(), &[], &reported);
+        if !commands.is_empty() {
+            return true;
+        }
+        if complete {
+            return false;
+        }
+    }
+    false
 }
 
 #[cfg(test)]

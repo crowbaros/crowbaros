@@ -355,6 +355,25 @@ fn out_of_order_matches_consume_only_matched_event_without_discarding_earlier_ev
 const NO_SUCH_PID: u32 = 5_000_000;
 
 #[test]
+fn one_cleanup_pass_keeps_ordinary_exits_when_a_large_group_ends() {
+    let mut waits = WaitCoordinator::default();
+    let status = ProcessExitStatus {
+        exit_code: Some(17),
+        signal: None,
+    };
+    waits.record_process_exit("t", 1, Some(1), None, status);
+    for pid in 2..=130 {
+        waits.buffer_process_exit("t", pid, Some(2), None, status, true);
+    }
+    let matcher = EventMatcher::ProcessExited {
+        pid: Some(1),
+        command: None,
+    };
+    assert_eq!(waits.find_buffered_process_match("t", &matcher).unwrap().status, status);
+    assert_eq!(waits.process_events["t"].len(), super::spec::MAX_BUFFERED_EVENTS);
+}
+
+#[test]
 fn kernel_process_events_record_exits_of_a_threads_processes_and_of_no_others() {
     let mut coord = WaitCoordinator::default();
     let (harness, parent, child, grandchild, of_harness, other) = (

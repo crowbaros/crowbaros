@@ -50,6 +50,7 @@ pub struct CgroupManager {
     /// exit still end every process of that thread.
     fallback_groups: HashMap<String, Vec<(u32, u64)>>,
     ending_groups: HashMap<(u32, u64), String>,
+    ending_harnesses: HashSet<(u32, u64)>,
     ending_children: HashMap<(u32, u64), String>,
     stopping: Vec<StoppingGroup>,
     retired_groups: HashSet<String>,
@@ -63,6 +64,7 @@ impl CgroupManager {
             placement_disabled: true,
             fallback_groups: HashMap::new(),
             ending_groups: HashMap::new(),
+            ending_harnesses: HashSet::new(),
             ending_children: HashMap::new(),
             stopping: Vec::new(),
             retired_groups: HashSet::new(),
@@ -309,7 +311,14 @@ impl CgroupManager {
         None
     }
 
+    pub(crate) fn kill_placed_harness(&mut self, tree: &mut sys::HeldTree) {
+        self.ending_harnesses.insert((tree.root, tree.started));
+        tree.kill();
+    }
+
     pub(crate) fn forget_reaped_groups(&mut self) {
+        self.ending_harnesses
+            .retain(|&(pid, started)| sys::start_time(pid) == Some(started));
         self.ending_groups
             .retain(|&(pgid, started), _| sys::original_group_remains(pgid, started, &[]));
         self.ending_children
@@ -357,12 +366,13 @@ impl CgroupManager {
         self.stopping.iter().map(|group| group.next).min()
     }
 
-    pub(crate) fn retry_fallback_kills(&mut self, keep: &[u32]) {
+    pub(crate) fn retry_fallback_kills(&mut self, keep_for: impl Fn(u32) -> Vec<u32>) {
         let now = sys::cleanup_started().unwrap_or_else(Instant::now);
         self.stopping.retain_mut(|group| {
             if group.next > now {
                 return true;
             }
+            let keep = &keep_for(group.pgid);
             sys::retry_process_group(group.pgid, group.started, keep);
             group.delay *= 2;
             group.next = now + group.delay;
@@ -374,6 +384,12 @@ impl CgroupManager {
     /// snapshot (when control groups are active) or its fallback POSIX process
     /// group `(pgid, start_time)`.
     pub fn thread_id_for_orphan(&self, orphan: &sys::ReapedOrphan) -> Option<String> {
+        if orphan
+            .start_time
+            .is_some_and(|started| self.ending_harnesses.contains(&(orphan.pid, started)))
+        {
+            return None;
+        }
         if let (Some(root), Some(proc_cgroup)) = (self.root_dir.as_deref(), orphan.proc_cgroup.as_deref())
             && let Some(subtree) = ipc_cgroup::cgroup_path_from_dir(root)
             && let Some(tid) = ipc_cgroup::thread_id_from_proc_cgroup_under(proc_cgroup, &subtree)
@@ -826,7 +842,7 @@ mod tests {
             waits.push(next.saturating_duration_since(Instant::now()));
             std::thread::sleep(*waits.last().unwrap());
             let _pass = sys::cleanup_pass();
-            mgr.retry_fallback_kills(&[protected]);
+            mgr.retry_fallback_kills(|_| vec![protected]);
         }
         assert!(!sys::pid_is_dead(protected));
         sys::signal_pid(protected, libc::SIGKILL);
@@ -887,6 +903,41 @@ mod tests {
         assert!(!is_safe_cgroup_name("cgroup.procs"));
         assert!(!is_safe_cgroup_name("a/b"));
         assert!(!is_safe_cgroup_name("../x"));
+    }
+
+    #[test]
+    fn one_cleanup_pass_skips_the_harness_even_if_its_control_group_survives() {
+        if !sys::in_reaper_test() {
+            return;
+        }
+        let mut manager = CgroupManager {
+            root_dir: Some(PathBuf::from(DEFAULT_CGROUP_DIR)),
+            ..CgroupManager::disabled()
+        };
+        let mut harness = sys::spawn_harness("cat", &[], &[], &[]).unwrap();
+        let pid = harness.id();
+        let started = sys::start_time(pid).unwrap();
+        let pass = sys::cleanup_pass();
+        let mut tree = sys::HeldTree::begin(pid, started, &[]).unwrap();
+        manager.kill_placed_harness(&mut tree);
+        drop(pass);
+        harness.wait().unwrap();
+        let dir = manager.thread_dir("t-book").unwrap();
+        let path = ipc_cgroup::cgroup_path_from_dir(&dir).unwrap();
+        let mut orphan = sys::ReapedOrphan {
+            pid,
+            pgrp: Some(pid),
+            start_time: Some(started),
+            proc_cgroup: Some(format!("0::{path}\n")),
+            command: Some("cat".into()),
+            status: sys::ProcessExitStatus {
+                exit_code: None,
+                signal: Some(libc::SIGKILL),
+            },
+        };
+        assert_eq!(manager.thread_id_for_orphan(&orphan), None);
+        orphan.start_time = Some(started + 1);
+        assert_eq!(manager.thread_id_for_orphan(&orphan).as_deref(), Some("t-book"));
     }
 
     #[test]

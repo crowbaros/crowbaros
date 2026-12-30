@@ -181,6 +181,26 @@ pub(super) struct HarnessSlots {
 }
 
 impl HarnessSlots {
+    fn keep_for_kill(&self, mut active: Vec<u32>, leader: u32) -> Vec<u32> {
+        if self.departures.iter().any(|d| d.process.pid() == leader) {
+            active.retain(|&pid| pid != leader);
+        }
+        active
+    }
+
+    pub(super) fn rechecking_stops(&self) -> bool {
+        !self.retired_stops.is_empty()
+    }
+
+    pub(super) fn rechecking_exit(&self, thread: &str, orphan: &crate::sys::ReapedOrphan) -> bool {
+        let Some((group, started)) = orphan.pgrp.zip(orphan.start_time) else {
+            return false;
+        };
+        self.retired_stops
+            .iter()
+            .any(|(&(leader, birth), stop)| group == leader && started >= birth && stop.thread == thread)
+    }
+
     /// The instance and the folder of a harness that runs a limited session.
     pub(super) fn limited_folder(&self, thread: &str) -> Option<(&str, &str)> {
         let slot = self.slots.get(&HarnessKey::Thread(thread.into()))?;
@@ -1853,7 +1873,7 @@ impl Service {
             .thread_harness(thread)
             .and_then(|harness| harness.pid().zip(harness.start_time()));
         let keep = self.active_harness_pids(None);
-        if processes::has_commands(self.cgroups.retired_pids(thread, active, &keep)) {
+        if processes::has_commands(|| self.cgroups.retired_pids(thread, active, &keep)) {
             return RetiredWork::Commands;
         }
         let groups = self
@@ -2467,7 +2487,7 @@ impl Service {
         let in_cgroup = in_cgroup && harness.is_in_cgroup();
         if let Some(mut tree) = crate::sys::HeldTree::begin(pid, started, keep) {
             if in_cgroup {
-                tree.kill();
+                self.cgroups.kill_placed_harness(&mut tree);
             } else {
                 self.harnesses
                     .held_kills
@@ -2499,9 +2519,11 @@ impl Service {
             if !crate::sys::original_group_remains(pgid, started, &keep) {
                 continue;
             }
-            let mut children = crate::sys::live_of_harness(pgid, started, &keep);
-            children.retain(|&pid| pid != pgid);
-            if processes::has_commands(children) {
+            if processes::has_commands(|| {
+                let mut children = crate::sys::live_of_harness(pgid, started, &keep);
+                children.retain(|&pid| pid != pgid);
+                children
+            }) {
                 self.harnesses
                     .held_kills
                     .extend(self.cgroups.stop_retired_group(&stop.thread, group, &keep));
@@ -2517,8 +2539,9 @@ impl Service {
     fn advance_fallback_kills(&mut self, began: Instant) {
         self.recheck_retired_stops(began);
         if self.cgroups.next_fallback_check().is_some_and(|at| at <= began) {
-            let keep = self.active_harness_pids(None);
-            self.cgroups.retry_fallback_kills(&keep);
+            let active = self.active_harness_pids(None);
+            self.cgroups
+                .retry_fallback_kills(|leader| self.harnesses.keep_for_kill(active.clone(), leader));
         }
         let mut i = 0;
         while i < self.harnesses.held_kills.len() {
@@ -2527,10 +2550,7 @@ impl Service {
                 continue;
             }
             let tree = self.harnesses.held_kills.swap_remove(i);
-            let mut keep = self.active_harness_pids(None);
-            if self.harnesses.departures.iter().any(|d| d.process.pid() == tree.root) {
-                keep.retain(|&pid| pid != tree.root);
-            }
+            let keep = self.harnesses.keep_for_kill(self.active_harness_pids(None), tree.root);
             self.harnesses
                 .held_kills
                 .extend(self.cgroups.kill_fallback_tree(tree, &keep));

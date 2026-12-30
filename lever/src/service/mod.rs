@@ -1376,7 +1376,7 @@ impl Service {
         let sender = request_sender(peer.start_time, Some(process.started), || {
             self.cgroups.thread_id_for_pid(process)
         });
-        if sender != RequestSender::Person || !self.cgroups.ending_processes() {
+        if sender != RequestSender::Person || !(self.cgroups.ending_processes() || self.harnesses.rechecking_stops()) {
             return sender;
         }
         for _ in 0..64 {

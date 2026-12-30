@@ -1016,8 +1016,10 @@ by itself make the old harness busy or cause Stop to kill a new harness.
 Lever keeps a new harness's control group ready until the process starts.
 If placement fails at that point, cleanup follows its process group.
 
-On fallback, a command can fork a replacement and exit after the
-scan. When Linux provides no child lists, Stop and Stop All check the
+A command can fork a replacement and exit between the group lookup
+and the check of each process. Stop and Stop All refresh the members
+if a process disappears during that check. When the fallback runs
+without Linux child lists, they check the
 old group again on a later wake. That check leaves a new harness alone.
 If another command disappears during the check, Lever tries again
 after 10, 20, 40 and 80 ms while the original group remains.
@@ -2176,7 +2178,9 @@ ACP today:
     (`PIDFD_GET_INFO` / `/proc/<pid>/stat` fallback, which also reads exit
     status after a child is reaped by its own parent) so Lever returns the
     exact `exit_code` or terminating `signal` (`signal_name`) and refuses PIDs
-    outside the calling thread's group. A wait with no `pid` looks at the
+    outside the calling thread's group. On the process-group fallback,
+    a command that exits during Stop can only satisfy a wait by `pid`.
+    A wait with no `pid` looks at the
     thread's processes every 50 ms, which alone would miss a child that starts,
     ends and is reaped by its own parent in between. So while such a wait is
     parked, Lever also reads the kernel's process events (`NETLINK_CONNECTOR`,
