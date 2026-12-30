@@ -86,6 +86,12 @@ fn unconfirmed(unlink: bool) {
         ok && status.contains(&format!("crowbar-agent stop-group {parent} {group}")),
         "{status}"
     );
+    let (ok, tasks) = terminal(&["tasks", &parent], "");
+    assert!(
+        ok && tasks.contains(&format!("fleet receipt {parent} {task} IP:PORT")),
+        "{tasks}"
+    );
+    assert!(!tasks.contains("fleet sync"), "{tasks}");
     let (ok, report) = terminal(&["stop-group", &parent, group], "");
     assert!(ok, "{report}");
     assert_eq!(work.sync(&task, address)["response"]["state"], "stopped");
@@ -321,17 +327,46 @@ fn after_losing_contact_on_assign_goal_the_terminal_offers_a_receipt_before_a_re
     let parent = &work.origin.thread;
     let check = format!("fleet receipt {parent} {task} IP:PORT");
     let retry = format!("fleet sync {parent} {task} IP:PORT");
-    let checked = printed.find(&check);
-    let warned = printed.find("may start");
-    let sent = printed.find(&retry);
-    assert!(
-        matches!((checked, warned, sent), (Some(c), Some(w), Some(s)) if c < w && w < s),
-        "{printed}"
-    );
+    let (ok, tasks) = terminal(&["tasks", parent], "");
+    assert!(ok, "{tasks}");
+    for advice in [&printed, &tasks] {
+        let checked = advice.find(&check);
+        let warned = advice.find("may start");
+        let sent = advice.find(&retry);
+        assert!(
+            matches!((checked, warned, sent), (Some(c), Some(w), Some(s)) if c < w && w < s),
+            "{advice}"
+        );
+    }
     let (ok, result) = terminal(&["fleet", "receipt", parent, task, &address.to_string()], "");
     assert!(!ok && result.contains("Awaiting confirmation"), "{result}");
     assert!(work.owner.tasks().is_empty());
     let (ok, result) = terminal(&["fleet", "sync", parent, task, &address.to_string()], "");
     assert!(ok && result.contains(task), "{result}");
     assert_eq!(work.owner.tasks().len(), 1);
+}
+
+#[test]
+fn an_unconfirmed_retry_or_stop_does_not_direct_the_person_to_start_work() {
+    let mut work = Linked::new();
+    let task = work.assign("cancel", "wait");
+    let parent = &work.origin.thread;
+    let terminal = crate::codex::promotion::terminal(&work.origin.directory.0, &work.origin.lever);
+    let inactive = TcpListener::bind(loopback()).unwrap().local_addr().unwrap().to_string();
+    let (ok, sent) = terminal(&["fleet", "sync", parent, &task, &inactive], "");
+    assert!(!ok && sent.contains("unconfirmed"), "{sent}");
+    let (ok, stopped) = terminal(&["fleet", "stop", parent, &task, &inactive], "");
+    assert!(!ok && stopped.contains("Stop unconfirmed"), "{stopped}");
+    assert!(
+        sent.contains(&format!("crowbar-agent tasks {parent}")) && !sent.contains("fleet sync"),
+        "{sent}"
+    );
+    assert!(
+        stopped.contains(&format!("fleet stop {parent} {task} IP:PORT")) && !stopped.contains("fleet sync"),
+        "{stopped}"
+    );
+    let (_route, address) = work.owner.route(&work.pair);
+    let (ok, result) = terminal(&["fleet", "stop", parent, &task, &address.to_string()], "");
+    assert!(ok && result.contains("Stopped"), "{result}");
+    assert!(work.owner.tasks().is_empty());
 }

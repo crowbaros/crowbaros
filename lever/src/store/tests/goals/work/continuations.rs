@@ -1,3 +1,5 @@
+mod linked;
+
 use super::*;
 use crowbar_protocol::lever::{GoalContinuation, GoalContinuationState as State, GoalHold};
 use serde_json::json;

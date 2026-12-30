@@ -596,6 +596,12 @@ fn an_edit_before_first_contact_keeps_the_old_brief_here() {
         assert!(ok && status.contains("The goal changed before sending"), "{status}");
         assert!(status.contains("crowbar-agent stop-group"), "{status}");
         assert!(!status.contains("fleet sync"), "{status}");
+        let (ok, tasks) = terminal(&["tasks", &work.origin.thread], "");
+        assert!(ok && tasks.contains("fleet stop"), "{tasks}");
+        assert!(
+            !tasks.contains("fleet sync") && !tasks.contains("fleet receipt"),
+            "{tasks}"
+        );
     }
     let stale = work.request("stale", "part 1");
     assert_eq!(call(&mut work.origin.person, stale)["reply"], "error");

@@ -400,8 +400,8 @@ for line in sys.stdin:
         continue
     if method is None:
         response = frame["result"]
-        if frame["id"] == "child-confirm":
-            assert response == {"decision":"accept"}
+        if frame["id"] in ("child-confirm", "child-decline"):
+            assert response == {"decision": "accept" if frame["id"] == "child-confirm" else "decline"}
             emit("turn/completed",threadId="worker",turn={"id":"work","status":"completed"})
             continue
         if frame["id"] == "draft":
@@ -1074,10 +1074,10 @@ for line in sys.stdin:
                 settings["environments"][0]["runtimeWorkspaceRoots"].append("/elsewhere")
             emit("thread/settings/updated", threadSettings=settings)
             done("after settings")
-        elif text == "child":
+        elif text in ("child", "decline helper"):
             emit("thread/started",thread={"id":"worker","parentThreadId":sid,"agentNickname":"Helper"})
             emit("turn/started",threadId="worker",turn={"id":"work"})
-            send(id="child-confirm",method="item/commandExecution/requestApproval",
+            send(id="child-confirm" if text == "child" else "child-decline",method="item/commandExecution/requestApproval",
                  params={"threadId":"worker","turnId":"work","itemId":"cmd","command":"pwd","cwd":"/tmp"})
             done("parent complete")
         elif text == "delayed":

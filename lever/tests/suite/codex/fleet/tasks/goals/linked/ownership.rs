@@ -103,6 +103,14 @@ fn independent_receipt(done: bool) {
         assert!(status.contains(expected), "{status}");
     }
     assert!(status.to_lowercase().contains("independent"), "{status}");
+    if !done {
+        let (ok, tasks) = terminal(&["tasks", &work.origin.thread], "");
+        assert!(ok && tasks.contains("fleet receipt"), "{tasks}");
+        assert!(
+            !tasks.contains("fleet sync") && !tasks.contains("fleet stop"),
+            "{tasks}"
+        );
+    }
     for stale in ["Stop unconfirmed", "stop-group", "fleet sync", "fleet decide"] {
         assert!(!status.contains(stale), "{status}");
     }
@@ -472,6 +480,30 @@ fn a_request_still_waiting_at_assignment_holds_the_report_when_declined_even_aft
     let task = work.assign("read", "part 1");
     decline_own_request(&mut work, &approval);
     work.origin.restart();
+    held_after_retry(work, task);
+}
+
+#[test]
+fn declining_a_helpers_request_after_assignment_holds_the_report_even_when_its_turn_ended_first() {
+    let mut work = own_message("decline helper");
+    let events = turn_events(&mut work.origin.person, &work.origin.thread, 2);
+    assert_eq!(text_of(&events), "parent complete");
+    let request = events
+        .iter()
+        .find(|event| event["event"] == "request" && event["state"] == "waiting")
+        .unwrap();
+    assert!(request["subagent"].is_string());
+    let task = work.assign("read", "part 1");
+    let mut drawer = handshake(&work.origin.lever.surface);
+    let decline = json!({"op":"answer","thread":work.origin.thread,"request":request["request"],"answer":"no"});
+    assert_eq!(call(&mut drawer, decline)["reply"], "ok");
+    read_until(&mut work.origin.person, |event| {
+        event["event"] == "subagent" && event["state"] == "done"
+    });
+    held_after_retry(work, task);
+}
+
+fn held_after_retry(mut work: Linked, task: String) {
     assert_eq!(work.assign("read", "part 1"), task);
     let (_route, address) = work.owner.route(&work.pair);
     assert_eq!(work.sync(&task, address)["response"]["state"], "working");
@@ -486,6 +518,21 @@ fn a_request_still_waiting_at_assignment_holds_the_report_when_declined_even_aft
             |row| row.get::<_, bool>(0),
         ).unwrap()
     });
+    let result = db
+        .query_row(
+            "SELECT g.delivery,w.held,g.return_turn FROM task_groups g JOIN goal_wakes w ON w.group_id=g.id
+         JOIN tasks a ON a.group_id=g.id WHERE a.id=?1",
+            [&task],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(result, ("held".into(), Some("goal-denied".into()), None));
     let row = task_on_goal(&mut work.origin, &work.read, &task);
     assert_eq!(row["paired"]["excerpt"], "Finding 1");
     assert!(

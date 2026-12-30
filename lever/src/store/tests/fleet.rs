@@ -4,7 +4,7 @@ use crowbar_protocol::lever::{
     FleetResultNotice, FleetTaskId, FleetTaskReceipt, FleetTaskState as State, FleetTaskView, FleetWork, MachineId,
 };
 
-fn pair(peer: &str) -> FleetPair {
+pub(super) fn pair(peer: &str) -> FleetPair {
     let machine = |id: &str| FleetMachine {
         id: MachineId(id.repeat(43)),
         name: "Desk".into(),
@@ -16,7 +16,7 @@ fn pair(peer: &str) -> FleetPair {
     }
 }
 
-fn work() -> FleetWork {
+pub(super) fn work() -> FleetWork {
     FleetWork {
         instance: "work".into(),
         model: "example".into(),
