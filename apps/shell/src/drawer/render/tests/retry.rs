@@ -400,7 +400,9 @@ fn an_unanswered_sign_in_check_keeps_other_harnesses_and_the_draft_available(cx:
     let work = ("work", "claude-code", "Claude Code", "sign-in-unknown");
     drawer.hear(&instances(&[work]));
     drawer.model.update(drawer.win, |m, _| {
-        let _ = m.agent.handle_intent(AgentIntent::Action(crate::agent::ThreadAction::New));
+        let _ = m
+            .agent
+            .handle_intent(AgentIntent::Action(crate::agent::ThreadAction::New));
     });
     drawer.type_draft("Write this down");
     assert!(drawer.shows("Lever couldn’t check sign-in"), "{:?}", drawer.labels());

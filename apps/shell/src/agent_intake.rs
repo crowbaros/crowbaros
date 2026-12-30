@@ -209,7 +209,9 @@ mod tests {
         let model = model(agent, cx);
         assert_eq!(
             ask(&model, cx).unwrap().as_deref(),
-            Some("Lever couldn’t check sign-in. Choose Check harnesses in Lever Settings. Your words are in a draft in the Agent’s surface.")
+            Some(
+                "Lever couldn’t check sign-in. Choose Check harnesses in Lever Settings. Your words are in a draft in the Agent’s surface."
+            )
         );
         assert!(!is_sending(&model, cx));
         assert_eq!(model.read_with(cx, |m, _| m.agent.current_draft().to_owned()), FIND);
