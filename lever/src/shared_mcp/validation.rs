@@ -5,8 +5,7 @@ mod launcher;
 mod setting;
 
 use super::{Result, Values};
-use crate::credentials::{credential_marker, private_field};
-use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
+use crate::credentials::{basic_auth, credential_marker, private_field};
 use credentials::private_arguments;
 use crowbar_protocol::lever::{
     MAX_MCP_ARGUMENTS, MAX_MCP_SERVERS, MAX_MCP_VARIABLES, McpSetup, McpTarget, SharedMcpServer, check_base_url,
@@ -24,12 +23,9 @@ pub(super) fn private(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     lower.contains("://")
         || credential_marker(&lower)
-        || text.split_once(' ').is_some_and(|(scheme, value)| {
-            scheme.eq_ignore_ascii_case("basic")
-                && STANDARD_NO_PAD
-                    .decode(value.trim().trim_end_matches('='))
-                    .is_ok_and(|decoded| zeroize::Zeroizing::new(decoded).contains(&b':'))
-        })
+        || text
+            .split_once(' ')
+            .is_some_and(|(scheme, value)| basic_auth(scheme, value))
 }
 
 pub(super) fn complete_components(text: &str, value: &str) -> bool {

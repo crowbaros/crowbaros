@@ -1,3 +1,5 @@
+use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
+
 fn credential(word: &str) -> bool {
     let stem = ["file", "value", "path", "env", "variable", "hash", "data", "raw"]
         .iter()
@@ -79,21 +81,36 @@ pub(crate) fn credential_marker(lower: &str) -> bool {
             .any(|part| part.len() >= 32 && part.bytes().any(|b| b.is_ascii_digit()))
 }
 
+pub(crate) fn basic_auth(scheme: &str, value: &str) -> bool {
+    scheme.eq_ignore_ascii_case("basic")
+        && STANDARD_NO_PAD
+            .decode(value.trim().trim_end_matches('='))
+            .is_ok_and(|decoded| zeroize::Zeroizing::new(decoded).contains(&b':'))
+}
+
+pub(crate) fn user_option(arg: &str, next: Option<&str>) -> bool {
+    ((arg.starts_with("-u") || arg.starts_with("--user=")) && arg.contains(':'))
+        || (matches!(arg, "-u" | "--user") && next.is_some_and(|value| value.contains(':')))
+}
+
 pub(crate) fn in_definition(text: &str) -> bool {
     if credential_marker(&text.to_ascii_lowercase()) {
         return true;
     }
     let mut words = text.split_whitespace().peekable();
     while let Some(word) = words.next() {
-        if word
-            .split_once("://")
-            .is_some_and(|(_, url)| url.split(['/', '?', '#']).next().is_some_and(|host| host.contains('@')))
+        let next = words.peek().copied();
+        if user_option(word, next)
+            || next.is_some_and(|value| basic_auth(word, value))
+            || word
+                .split_once("://")
+                .is_some_and(|(_, url)| url.split(['/', '?', '#']).next().is_some_and(|host| host.contains('@')))
             || word.split(['?', '&', ',', ';', '{']).any(|piece| {
                 piece
                     .split_once(['=', ':'])
                     .is_some_and(|(name, _)| private_field(name))
             })
-            || ((word.starts_with("--") || words.peek().is_some_and(|next| next.starts_with(['=', ':'])))
+            || ((word.starts_with("--") || next.is_some_and(|next| next.starts_with(['=', ':'])))
                 && private_field(word))
         {
             return true;

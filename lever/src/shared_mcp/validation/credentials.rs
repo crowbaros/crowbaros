@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::private;
-use crate::credentials::private_field;
+use crate::credentials::{private_field, user_option};
 
 pub(super) fn label(value: &str) -> bool {
     value.len() <= 48
@@ -48,8 +48,7 @@ fn private_argument(arg: &str, next: Option<&str>) -> bool {
     arg.starts_with("-H")
         || arg.split_once('=').is_some_and(|(_, value)| value.starts_with("-H"))
         || arg.to_ascii_lowercase().contains("basic ")
-        || ((arg.starts_with("-u") || arg.starts_with("--user=")) && arg.contains(':'))
-        || (matches!(arg, "-u" | "--user") && next.is_some_and(|value| value.contains(':')))
+        || user_option(arg, next)
 }
 
 pub(super) fn private_arguments(args: &[String]) -> bool {
