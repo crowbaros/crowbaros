@@ -4327,7 +4327,7 @@ fn what_else_applies_names_its_source_and_opens_it_without_losing_unsaved_text(c
                 read_by_harness: true,
             });
         let own = crate::state::instructions::project_file("release").unwrap();
-        crate::state::instructions::sources(&guidance, folder, &own)
+        crate::state::instructions::sources(&guidance, folder, &own, [])
             .into_iter()
             .map(|source| (source.title, source.detail))
             .collect::<Vec<_>>()
@@ -4396,6 +4396,90 @@ fn what_else_applies_names_its_source_and_opens_it_without_losing_unsaved_text(c
     assert_eq!(field_text(window, INSTRUCTIONS), "Unsaved words.");
     press(window, "Open AGENTS.md in Editor");
     assert_eq!(*backend.opened.lock().unwrap(), [format!("{folder}/AGENTS.md")]);
+}
+
+#[gpui::test]
+fn a_replacement_draft_for_a_removed_skill_can_be_reopened_saved_or_discarded(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("project-instructions", cx);
+    let action = "Open project/release/skills/check/SKILL.md";
+    let field = "Skill in project/release/skills/check/SKILL.md";
+    press(window, action);
+    let text = field_text(window, field).replace("its ticket", "the issue");
+    for save in [true, false] {
+        press(window, "Remove skill");
+        assert!(field_text(window, field).is_empty());
+        window.simulate_input(&text);
+        press(window, "Back to this project");
+        assert!(assert_window_tree(window).find(Role::Button, action).is_some());
+        press(window, action);
+        assert_eq!(field_text(window, field), text);
+        if save {
+            press(window, "Save skill");
+            assert_eq!(instructions_status(window), "Saved.");
+            press(window, "Back to this project");
+            press(window, action);
+            assert_eq!(field_text(window, field), text);
+        } else {
+            press(window, "Discard");
+            press(window, "Back to this project");
+            assert!(assert_window_tree(window).find(Role::Button, action).is_none());
+        }
+    }
+    assert!(window.update(|_, cx| view.update(cx, |view, cx| view.request_close(cx))));
+}
+
+#[test]
+fn a_skill_draft_appears_once_and_only_in_its_project() {
+    use crate::backend::LeverBackend;
+    use crate::state::instructions::{Opens, project_file, sources};
+    use crowbar_protocol::lever::DefinitionPath;
+
+    let (backend, _) = GalleryBackend::for_scene("project-instructions");
+    let guidance = backend.project_guidance("release").unwrap();
+    let skill = |project, name| DefinitionPath::try_from(format!("project/{project}/skills/{name}/SKILL.md")).unwrap();
+    let saved = skill("release", "check");
+    let removed = skill("release", "removed");
+    let elsewhere = skill("book", "check");
+    let folder = &crate::gallery::sample_project().primary;
+    let rows = sources(
+        &guidance,
+        folder,
+        &project_file("release").unwrap(),
+        [&saved, &removed, &elsewhere],
+    );
+    let listed = |path: &DefinitionPath| {
+        rows.iter()
+            .filter(|row| row.opens == Some(Opens::Definition(path.clone())))
+            .map(|row| row.detail.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed(&saved), [saved.to_string()]);
+    assert_eq!(listed(&removed), [format!("{removed} · Unsaved draft")]);
+    assert!(listed(&elsewhere).is_empty());
+}
+
+#[test]
+fn an_invalid_skill_explains_recovery_without_offering_to_open_unreadable_text() {
+    use crate::backend::LeverBackend;
+    use crate::state::instructions::{project_file, sources};
+    use crowbar_protocol::lever::{DefinitionKind, InstructionState};
+
+    let (backend, _) = GalleryBackend::for_scene("project-instructions");
+    let mut guidance = backend.project_guidance("release").unwrap();
+    for harness in &mut guidance.harnesses {
+        for source in &mut harness.instructions.sources {
+            if source.path.kind() == DefinitionKind::Skill {
+                source.state = InstructionState::Invalid;
+            }
+        }
+    }
+    let folder = &crate::gallery::sample_project().primary;
+    let rows = sources(&guidance, folder, &project_file("release").unwrap(), []);
+    let skill = rows.iter().find(|row| row.title == "Skill · This project").unwrap();
+    assert!(skill.opens.is_none());
+    assert!(skill.detail.contains("crowbar-agent home history"));
+    assert!(skill.detail.contains("recover"));
 }
 
 fn change_elsewhere(

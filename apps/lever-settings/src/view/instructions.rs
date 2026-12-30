@@ -639,7 +639,7 @@ impl Instructions {
         let (Some(guidance), Some(project)) = (&self.guidance, &self.project) else {
             return div();
         };
-        let rows = sources(guidance, &project.primary, path);
+        let rows = sources(guidance, &project.primary, path, self.drafts.keys());
         let reasons = withheld(guidance);
         let mut section = div()
             .flex()
@@ -656,13 +656,16 @@ impl Instructions {
         } else {
             let mut group = settings_group(palette);
             for (index, source) in rows.into_iter().enumerate() {
+                let Some(opens) = source.opens else {
+                    group = group.child(settings_row(source.title, Some(&source.detail), div(), palette));
+                    continue;
+                };
                 let key = format!("instructions-source-{index}");
                 let focus = self.handle(&key, cx);
-                let name = match &source.opens {
+                let name = match &opens {
                     Opens::Definition(path) => format!("Open {path}"),
                     Opens::File(_) => format!("Open {} in Editor", source.title),
                 };
-                let opens = source.opens.clone();
                 group = group.child(settings_row(
                     source.title,
                     Some(&source.detail),

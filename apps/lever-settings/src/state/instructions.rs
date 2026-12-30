@@ -1,7 +1,7 @@
 use crate::backend::{BackendError, LeverBackend};
 use crowbar_protocol::lever::{
     AgentHomeReply, AgentHomeRequest as Request, DefinitionKind, DefinitionPath, DefinitionScope, DefinitionVersion,
-    Guidance, InstructionState,
+    Guidance, GuidanceTarget, InstructionState,
 };
 use std::collections::BTreeMap;
 
@@ -153,7 +153,7 @@ impl Ask {
 pub(crate) struct Source {
     pub(crate) title: String,
     pub(crate) detail: String,
-    pub(crate) opens: Opens,
+    pub(crate) opens: Option<Opens>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -181,7 +181,12 @@ pub(crate) fn scope_label(path: &DefinitionPath, guidance: Option<&Guidance>) ->
     }
 }
 
-pub(crate) fn sources(guidance: &Guidance, folder: &str, open: &DefinitionPath) -> Vec<Source> {
+pub(crate) fn sources<'a>(
+    guidance: &'a Guidance,
+    folder: &str,
+    open: &DefinitionPath,
+    drafts: impl IntoIterator<Item = &'a DefinitionPath>,
+) -> Vec<Source> {
     let mut definitions: BTreeMap<_, Vec<(&str, InstructionState)>> = BTreeMap::new();
     let mut files: Vec<(&str, Vec<&str>)> = Vec::new();
     for harness in &guidance.harnesses {
@@ -202,6 +207,14 @@ pub(crate) fn sources(guidance: &Guidance, folder: &str, open: &DefinitionPath) 
                 readers.push(&harness.name);
             }
         }
+    }
+    for path in drafts {
+        if let DefinitionScope::Project(id) = path.scope()
+            && !matches!(&guidance.target, GuidanceTarget::Project(project) if id == project)
+        {
+            continue;
+        }
+        definitions.entry((path.scope(), path.name(), path)).or_default();
     }
     let definitions = definitions
         .into_iter()
@@ -233,6 +246,13 @@ pub(crate) fn sources(guidance: &Guidance, folder: &str, open: &DefinitionPath) 
                     (false, names) => detail.push(format!("{reason} for {}", joined(&names))),
                 }
             }
+            let invalid = uses.iter().any(|(_, state)| *state == InstructionState::Invalid);
+            if invalid {
+                detail.push("Use crowbar-agent home history with this path, then recover a valid version with --expect and the current revision.".into());
+            }
+            if uses.is_empty() {
+                detail.push("Unsaved draft".into());
+            }
             let scope = scope_label(path, Some(guidance));
             Source {
                 title: if path.kind() == DefinitionKind::Skill {
@@ -241,7 +261,7 @@ pub(crate) fn sources(guidance: &Guidance, folder: &str, open: &DefinitionPath) 
                     scope
                 },
                 detail: detail.join(" · "),
-                opens: Opens::Definition(path.clone()),
+                opens: (!invalid).then(|| Opens::Definition(path.clone())),
             }
         });
     let files = files.into_iter().map(|(path, readers)| {
@@ -258,7 +278,7 @@ pub(crate) fn sources(guidance: &Guidance, folder: &str, open: &DefinitionPath) 
                 [one] => format!("{place} · {one} reads it itself"),
                 names => format!("{place} · {} read it themselves", joined(names)),
             },
-            opens: Opens::File(path.to_owned()),
+            opens: Some(Opens::File(path.to_owned())),
         }
     });
     definitions.chain(files).collect()
