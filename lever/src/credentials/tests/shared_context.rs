@@ -15,6 +15,7 @@ fn form_parameters_cannot_extend_a_shell_password() {
         for text in [
             format!(r#"export "PASSWORD={reference}&mode=example-private""#),
             format!(r#"tool "client_secret={reference}&mode=example-private""#),
+            format!(r#"curl --data-urlencode "password={reference}&mode=example-private""#),
             format!(r#"env 'PASSWORD={reference}&mode=example-private' tool"#),
             format!(r#"bash -c 'export "PASSWORD={reference}&mode=example-private"'"#),
         ] {
@@ -28,7 +29,7 @@ fn form_parameters_cannot_extend_a_shell_password() {
 
 #[test]
 fn curl_form_values_and_url_parameters_are_checked_individually() {
-    for flag in ["-d", "--data", "--data-raw", "--data-urlencode"] {
+    for flag in ["-d", "--data", "--data-raw"] {
         for reference in REFERENCES {
             for prefix in ["", "payload=1&"] {
                 let body = format!("curl {flag} \"{prefix}client_secret={reference}&mode=read\"");
@@ -114,5 +115,111 @@ fn a_command_can_continue_after_a_complete_reference() {
         r#"{"command":"tool --token \"$TOKEN example-private\" --quiet"}"#,
     ] {
         assert!(in_definition(text), "{text}");
+    }
+}
+
+#[test]
+fn a_remote_command_and_a_database_connection_string_can_contain_several_arguments() {
+    let blocked: Vec<_> = [
+        r#"ssh host "tool --token $TOKEN --verbose""#,
+        r#"{"command":"GH_TOKEN=$(gh auth token) gh pr list"}"#,
+        r#"psql "host=db password=$DB_PASSWORD dbname=app""#,
+        "Set `gh`'s GH_TOKEN=$GITHUB_TOKEN.",
+    ]
+    .into_iter()
+    .filter(|text| in_definition(text))
+    .collect();
+    assert!(blocked.is_empty(), "{blocked:?}");
+    for text in [
+        r#"ssh host "tool --token example-private --verbose""#,
+        r#"{"command":"GH_TOKEN=$(gh auth token)! gh pr list"}"#,
+        r#"psql "host=db password=example-private dbname=app""#,
+        r#"export "PASSWORD=$TOKEN other=example-private""#,
+        r#"curl -d "client_secret=$TOKEN other=example-private""#,
+    ] {
+        assert!(in_definition(text), "{text}");
+    }
+}
+
+#[test]
+fn a_list_item_can_be_a_complete_assignment_or_header() {
+    let mut blocked = Vec::new();
+    for text in [
+        r#""args": ["run", "-e", "GITHUB_TOKEN=$GITHUB_TOKEN", "image"]"#,
+        r#"["curl", "-H", "Authorization: Bearer $TOKEN", "https://example.org"]"#,
+        r#"["-e", "GITHUB_TOKEN=$GITHUB_TOKEN"]"#,
+        "args = ['-e', 'GITHUB_TOKEN=$GITHUB_TOKEN', 'image']",
+        "args = ['Authorization: Bearer $TOKEN']",
+    ] {
+        if in_definition(text) {
+            blocked.push(text);
+        }
+        assert!(
+            in_definition(
+                &text
+                    .replace("$GITHUB_TOKEN", "example-private")
+                    .replace("$TOKEN", "example-private")
+            ),
+            "{text}"
+        );
+    }
+    assert!(blocked.is_empty(), "{blocked:?}");
+}
+
+#[test]
+fn public_and_private_headers_use_the_same_rules_with_or_without_an_equals_sign() {
+    let blocked: Vec<_> = [
+        r#"curl --header "Content-Type: application/json" https://example.org"#,
+        r#"curl --header "PRIVATE-TOKEN: <your_access_token>" --header "Content-Type: application/json" https://example.org"#,
+        r#"wget --header="Authorization: Bearer $TOKEN" https://example.org"#,
+        r#"curl --header='Accept: application/json' https://example.org"#,
+    ].into_iter().filter(|text| in_definition(text)).collect();
+    assert!(blocked.is_empty(), "{blocked:?}");
+    for header in [
+        "Authorization: Bearer example-private",
+        "Private-Token: example-private",
+        "X-Api-Key: example-private",
+        "Cookie: example-private",
+    ] {
+        for separator in [" ", "="] {
+            let text = format!("curl --header{separator}\"{header}\" https://example.org");
+            assert!(in_definition(&text), "{text}");
+        }
+    }
+}
+
+#[test]
+fn vault_references_and_ellipsis_placeholders_can_end_an_enclosing_argument() {
+    let blocked: Vec<_> = [
+        r#"export "KEY=op://vault/item/field""#,
+        r#"curl -H "Authorization: Bearer ...""#,
+        r#"curl --header "Authorization: Bearer op://vault/item/field""#,
+    ]
+    .into_iter()
+    .filter(|text| in_definition(text))
+    .collect();
+    assert!(blocked.is_empty(), "{blocked:?}");
+    for text in [
+        r#"export "KEY=op://vault/item/field"!"#,
+        r#"export "KEY=op://vault/item/field"example-private"#,
+        r#"curl -H "Authorization: Bearer ... example-private""#,
+        r#"curl -H "Authorization: Bearer ...!" "#,
+        r#"export "KEY=op://one/example-private""#,
+    ] {
+        assert!(in_definition(text), "{text}");
+    }
+}
+
+#[test]
+fn a_command_substitution_has_its_own_quotes() {
+    for text in [
+        r#"RESPONSE="$(curl -H "Authorization: Bearer $TOKEN" https://example.org)""#,
+        r#"RESPONSE="$(curl -H "Authorization: Bearer $TOKEN")""#,
+        r#"RESPONSE="$(tool --token "$TOKEN")""#,
+        r#"RESPONSE="$(tool --token $TOKEN)""#,
+    ] {
+        assert!(!in_definition(text), "{text}");
+        assert!(in_definition(&text.replace("$TOKEN", "example-private")), "{text}");
+        assert!(in_definition(&text.replace("$TOKEN", "$TOKEN!")), "{text}");
     }
 }
