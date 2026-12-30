@@ -2267,6 +2267,7 @@ impl Service {
         {
             return Vec::new();
         }
+        self.cancel_chosen_integrations(thread);
         let Some(turn) = self
             .record()
             .idle_compaction(thread, &session, unix_now())
@@ -2276,7 +2277,6 @@ impl Service {
         else {
             return Vec::new();
         };
-        self.cancel_chosen_integrations(thread);
         let compacting = self.context_prompt(thread, &session, turn, COMPACT, true);
         self.clear_idle_since(key);
         let dispatch = TurnDispatch::PromptInFlight {
