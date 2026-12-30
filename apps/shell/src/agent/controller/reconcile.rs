@@ -107,7 +107,7 @@ impl AgentController {
             {
                 let has_levels = !levels.is_empty();
                 self.slash_menu.effort_after = None;
-                if has_levels && self.composer.current_draft.is_empty() && !self.state.mode_locked() {
+                if has_levels && self.composer.current_draft.is_empty() && !self.state.settings_locked() {
                     self.set_composer_text("/effort ", effects);
                 }
             }

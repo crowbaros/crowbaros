@@ -588,7 +588,7 @@ impl ProjectFormState {
             }
         };
         let command = match &self.panel {
-            ProjectPanel::Make(thread) if state.thread() == Some(thread) && !state.mode_locked() => {
+            ProjectPanel::Make(thread) if state.thread() == Some(thread) && !state.settings_locked() => {
                 state.begin_loading();
                 AgentCommand::MakeProject {
                     thread: thread.clone(),

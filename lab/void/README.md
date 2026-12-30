@@ -21,6 +21,7 @@ Their [build](../../base/README.md#what-the-host-needs) replaces
 | [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 60 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns, terminal starts, waiting requests and private input |
 | [Project list](#review-the-project-list-in-both-themes) | `lab/void/project_gallery.py` | 60 frames of project navigation, drafts and keyboard focus in both themes |
 | [Delegates](#review-delegated-work) | `lab/void/project_gallery.py --delegates` | Failures, evidence, the access each delegate has and keyboard selection in both themes |
+| [Open delegate](#review-an-open-delegate) | `lab/void/project_gallery.py --open-delegate` | Overlapping edits from each child, Stop, fixed access and keyboard mode choices in both themes |
 | [Paired assignments](#review-paired-assignments) | `lab/void/project_gallery.py --paired-tasks` | Two machines with the same name, a partial result, a pending decision, Stop and the assigned thread |
 | [Generated images](#review-generated-images) | `lab/void/project_gallery.py --generated-images` | 24 frames of inline previews, keyboard focus and a missing original in both themes |
 | [Images the Agent looked at](#review-the-images-the-agent-looked-at) | `lab/void/project_gallery.py --viewed-images` | 84 frames of thumbnail rows, the full-size view, keyboard focus, a missing larger picture and a subagent in both themes |
@@ -650,6 +651,37 @@ large text, then the 760 px split view and 1024 px window at large text.
    and that the waiting task has no child link.
 
 The gallery uses no provider and does not switch between real threads.
+
+### Review an open delegate
+
+Run `lab/void/project_gallery.py --open-delegate` with the
+[project gallery prerequisites](#review-the-project-list-in-both-themes).
+Open the 96 numbered captures in order. In Dark and then Light, the sets
+of twelve show the 360 px drawer at default and large text, the 760 px
+split view at large text and the 1024 × 760 px window at large text.
+
+1. Read the warning inside each working delegate. Both should name
+   `worker/store.rs` and identify the other editor. Check that **Stop**
+   stays above the warning and that the text wraps.
+2. Check that the **Files only** child says it can read files and cannot
+   run commands or edit the project. There should be no mode picker.
+3. In the finished child, Tab from the draft should outline **Full access**.
+   Enter opens the modes. Check the selected mode and the explanation of
+   the parent’s limit. Shift+Tab should outline **Ask first**. Enter should
+   close the picker. Check for **Ask first** in the header and the message
+   box and “Check the count again” in the draft.
+4. In the refusal scene, read Lever’s reason and check that **Ask first**
+   is still selected. In the independent child, check that the picker
+   offers the harness’s modes without a parent limit.
+5. In the question, check that **Stop**, the warning, the first option
+   and **Submit answer** stay in view while the child asks about coverage.
+6. In the command approval, the drawer is 700 px tall. Check **Stop**,
+   the scrollable warnings, the three permission choices and the bottom
+   of the message box. The separate window stays 760 px tall.
+
+The gallery uses fixed records and a scripted mode reply. It sends no
+mode change to a provider.
+The refusal and independent child are separate scenes.
 
 ### Review project search
 

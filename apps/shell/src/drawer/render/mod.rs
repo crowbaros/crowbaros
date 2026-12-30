@@ -417,7 +417,7 @@ impl Render for AgentSurface {
             || self
                 .frame
                 .borrow()
-                .workspace_controls
+                .transient_controls
                 .iter()
                 .any(|handle| handle.is_focused(window)))
             && let Some(previous) = window.focused(cx)
@@ -1183,7 +1183,8 @@ impl Render for AgentSurface {
         let this = cx.entity().downgrade();
 
         let showing_turns = in_thread && changes.is_none();
-        let fill_thread = !inline_question || (showing_turns && self.scroll.active.is_list());
+        let fill_thread =
+            !inline_question || !controller.overlaps().is_empty() || (showing_turns && self.scroll.active.is_list());
         if !showing_project_form && !split && state.list_view() {
             self.focus_list_start(window, cx);
         }
@@ -1388,6 +1389,7 @@ impl Render for AgentSurface {
                 in_thread && (state.task_parent().is_some() || state.in_side()),
                 |main| {
                     main.child(self.related_identity(&controller, column, p, window, cx))
+                        .children(self.child_overlaps(&controller, column, p, window, cx))
                         .children(self.child_ownership(&controller, column, p, cx))
                 },
             )

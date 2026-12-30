@@ -247,7 +247,7 @@ pub(crate) struct ControlFrame {
     behind_file_picker: bool,
     after_draw: Option<AfterDraw>,
     pub(crate) controls: Vec<(String, Bounds<Pixels>, bool)>,
-    workspace_controls: Vec<FocusHandle>,
+    transient_controls: Vec<FocusHandle>,
     preview_tiles: Vec<(u64, Bounds<Pixels>)>,
     decision_choices: Vec<usize>,
     menu_choice: Option<(String, Rc<std::cell::Cell<bool>>)>,
@@ -2841,7 +2841,11 @@ impl AgentSurface {
             return;
         }
         let available = state.picker_modes();
-        let mode = if state.access_problem().is_some() {
+        let mode = if state.task_parent().is_some() {
+            state
+                .shown_mode()
+                .or_else(|| available.first().map(|id| (*id).to_owned()))
+        } else if state.access_problem().is_some() {
             self.picker_harness.show_current_settings = true;
             available.first().map(|id| (*id).to_owned())
         } else {
@@ -2855,6 +2859,11 @@ impl AgentSurface {
             self.picker_harness.show_current_settings = true;
             self.picker_harness.mode_focus = Some((mode, focus));
         }
+    }
+
+    fn mode_only_picker(&self, cx: &App) -> bool {
+        let agent = &self.model.read(cx).agent;
+        agent.state().task_parent().is_some() && agent.picking_retry().is_none()
     }
 
     /// Brings up the picker of Model, effort, and mode, or puts it away.
@@ -2874,7 +2883,9 @@ impl AgentSurface {
         self.picker_harness = PickerHarness::default();
         self.picker_search.update(cx, |input, cx| input.set_text("", cx));
         self.dispatch_intent(AgentIntent::PickerOpened, window, cx);
-        window.focus(&self.picker_search.focus_handle(cx), cx);
+        if !self.mode_only_picker(cx) {
+            window.focus(&self.picker_search.focus_handle(cx), cx);
+        }
         cx.notify();
     }
 

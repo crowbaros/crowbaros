@@ -263,7 +263,9 @@ impl AgentController {
             Run::PickMode(mode) => {
                 let pick = self.state.pick_mode(&mode);
                 if pick == ModePick::Refused {
-                    let why = if self.state.permits_mode(&mode) {
+                    let why = if let Some(parent) = self.state.task_parent().filter(|p| p.access.limited()) {
+                        parent.access.description()
+                    } else if self.state.mode_locked() {
                         "The Agent is working on this thread. /stop ends the turn."
                     } else {
                         "Choose a mode offered by this harness."

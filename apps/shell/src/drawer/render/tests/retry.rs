@@ -15,7 +15,7 @@ pub(super) struct Drawer<'a> {
     model: Entity<Model>,
     view: Entity<super::super::AgentSurface>,
     pub(super) win: &'a mut VisualTestContext,
-    commands: Receiver<AgentCommand>,
+    pub(super) commands: Receiver<AgentCommand>,
 }
 
 impl<'a> Drawer<'a> {
@@ -26,7 +26,7 @@ impl<'a> Drawer<'a> {
         Self::with_model(cx, width, model)
     }
 
-    fn with_model(cx: &'a mut TestAppContext, width: f32, model: Entity<Model>) -> Self {
+    pub(super) fn with_model(cx: &'a mut TestAppContext, width: f32, model: Entity<Model>) -> Self {
         let (tx, commands) = crate::agent::CommandSender::capture_commands();
         model.update(cx, |m, _| m.agent_tx = Some(tx));
         let surface = model.clone();
@@ -96,18 +96,18 @@ impl<'a> Drawer<'a> {
         click_drawer_control(&self.view, self.win, control);
     }
 
-    fn type_draft(&mut self, text: &str) {
+    pub(super) fn type_draft(&mut self, text: &str) {
         let input = self.view.read_with(self.win, |v, _| v.input.clone());
         input.update(self.win, |input, cx| input.set_text(text, cx));
         self.win.run_until_parked();
     }
 
-    fn draft(&mut self) -> String {
+    pub(super) fn draft(&mut self) -> String {
         self.model
             .read_with(self.win, |m, _| m.agent.current_draft().to_owned())
     }
 
-    fn composer_focused(&mut self) -> bool {
+    pub(super) fn composer_focused(&mut self) -> bool {
         let view = self.view.clone();
         self.win
             .update(|w, cx| view.read(cx).input.focus_handle(cx).is_focused(w))

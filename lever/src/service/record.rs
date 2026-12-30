@@ -1981,8 +1981,13 @@ impl<'a> Recorded<'a> {
         Ok((recent, first, current))
     }
 
-    pub(super) fn earlier_tasks(&self, thread: &str, before: u64) -> Result<Vec<TaskSummary>, String> {
-        self.store.earlier_tasks(thread, before)
+    pub(super) fn earlier_tasks(
+        &self,
+        thread: &str,
+        before: u64,
+        include_group: Option<&str>,
+    ) -> Result<Vec<TaskSummary>, String> {
+        self.store.earlier_tasks(thread, before, include_group)
     }
 
     /// The number of a thread's newest turn before turn `before`, if it has

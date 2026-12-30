@@ -603,7 +603,23 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   Use the printed `crowbar-agent withdraw-task THREAD TASK` command to stop
   just that task before it starts. This also works for one that waits for
   other tasks. Use `--resume ID` on the
-  child to see the parent link and read the child's answer. Use
+  child to see the parent link and read the child's answer. Both
+  `tasks CHILD` and `--resume CHILD` show the child's current
+  [overlapping edits](../README.md#overlapping-edits). While following the
+  child, including with `--resume CHILD "Keep going"` or `retry CHILD`, the
+  terminal writes changed warnings to standard error and says
+  **No current overlap warnings.** when the last one clears. Warnings
+  stay hidden while the parent is archived, even if you reopen the
+  child. Restoring the parent brings back its current warnings. The parent’s
+  conversation and requests stay in its own thread.
+  Ctrl-C while `--resume CHILD` is still reading the assignment exits
+  with status 130 and leaves the child running. Once Lever accepts a
+  message, Ctrl-C can stop that turn or take back a message waiting for
+  its own turn, even while the terminal checks for warnings. If that
+  check was interrupted, the terminal checks again after Stop finishes.
+  A second Ctrl-C returns to the prompt without waiting. New warnings
+  still arrive there. If no update arrives, the terminal checks again
+  when you send your next message. Use
   `--stop CHILD` to stop that thread and the work it gave out, or
   `--stop PARENT` to stop the parent and all its attached work, even if the
   parent is idle.

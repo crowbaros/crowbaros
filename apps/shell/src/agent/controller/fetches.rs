@@ -234,6 +234,24 @@ impl CatalogFetches {
         self.picker_open = false;
     }
 
+    fn ask_for_offer(&mut self, state: &mut AgentState, effects: &mut Vec<AgentEffect>) {
+        let missing_delegate_offer = state.task_parent().is_some()
+            && !state.offer_known()
+            && !state.modes_loading()
+            && state.modes_error().is_none();
+        if self.asked_offer && !missing_delegate_offer {
+            return;
+        }
+        self.asked_offer = true;
+        if state.ask_offer() {
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchModes {
+                scope: state.catalog_scope(),
+                instance: state.active_instance().map(str::to_string),
+                refresh: false,
+            }));
+        }
+    }
+
     /// Asks Lever for what the open picker lists and does not have yet:
     /// what the harness offers, and the effort levels of the thread's
     /// Model. Each is asked for once.
@@ -243,15 +261,11 @@ impl CatalogFetches {
         }
         self.ask_for_instances(state, effects);
         let active_enabled = state.active_instance_enabled();
-        if active_enabled && !self.asked_offer && !state.offer_known() {
-            self.asked_offer = true;
-            if state.ask_offer() {
-                effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchModes {
-                    scope: state.catalog_scope(),
-                    instance: state.active_instance().map(str::to_string),
-                    refresh: false,
-                }));
-            }
+        if active_enabled && !state.offer_known() {
+            self.ask_for_offer(state, effects);
+        }
+        if state.task_parent().is_some() && state.limited_turn().is_none() {
+            return;
         }
         let active = active_enabled
             .then(|| state.active_instance().map(str::to_string))
@@ -493,19 +507,7 @@ impl CatalogFetches {
             && state.configured()
         {
             match &menu.wants {
-                Some(Wants::Offer) => {
-                    let active_enabled = state.active_instance_enabled();
-                    if active_enabled && !self.asked_offer {
-                        self.asked_offer = true;
-                        if state.ask_offer() {
-                            effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchModes {
-                                scope: state.catalog_scope(),
-                                instance: state.active_instance().map(str::to_string),
-                                refresh: false,
-                            }));
-                        }
-                    }
-                }
+                Some(Wants::Offer) if state.active_instance_enabled() => self.ask_for_offer(state, effects),
                 Some(Wants::Efforts(model)) => {
                     let inst = state.active_instance().map(str::to_string);
                     if self.asked_efforts.insert((inst.clone(), model.clone())) {
