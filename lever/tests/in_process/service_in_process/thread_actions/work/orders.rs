@@ -116,7 +116,7 @@ impl<'a> Scene<'a> {
         match step {
             Step::End(at) => {
                 let child = self.below[at].clone();
-                self.working.finishes(&child, 1);
+                self.working.done(&child, 1);
                 self.ended[at] = true;
             }
             Step::Finish if self.busy() => {
@@ -212,7 +212,7 @@ fn replay(working: &mut Working, order: &[Step], report: &str) {
         scene.takes(*step);
         scene.checks(&trace);
     }
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + LIMIT;
     while scene.busy() || scene.working.task_of(&scene.middle) == "working" {
         scene.takes(Step::Finish);
         scene.settles();

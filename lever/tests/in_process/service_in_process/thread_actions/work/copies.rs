@@ -226,6 +226,11 @@ fn ends_before_it_is_recorded(steps: &[Step]) {
             assert!(told.is_empty(), "{step:?} {how}: {told:?}");
             end(&mut pair, how);
             told.extend(pair.nothing_left());
+            let deadline = Instant::now() + LIMIT;
+            while told.is_empty() && how != "the caller goes" {
+                assert!(Instant::now() < deadline, "{step:?} {how}: no answer");
+                told.extend(pair.wakes(1));
+            }
             told.extend(pair.wakes(5));
             assert_eq!(pair.count("task_groups"), 0, "{step:?} {how}");
             assert_eq!(pair.count("threads"), 2, "{step:?} {how}");
@@ -575,7 +580,7 @@ impl Working {
 
     pub(super) fn done(&mut self, child: &str, turn: u64) {
         self.finishes(child, turn);
-        self.rows_until(|working| working.task_of(child) == "done");
+        self.rows_until(|working| working.task_of(child) == "done" && !working.comparing(child, turn));
     }
 
     pub(super) fn opened_in(&self, child: &str, turn: u64) -> Vec<String> {
@@ -964,7 +969,6 @@ fn a_cancelled_review_update_never_discards_the_existing_copy() {
     let (id, path) = working.copy_of(&child);
     let previous = working.text("SELECT id FROM tasks WHERE child_thread=?1", &child);
     working.done(&child, 1);
-    working.compared(&child, 1);
     working.turn_to(&parent);
     let pair = &mut working.pair;
     let fix = commit_fix(&pair.project);

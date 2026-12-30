@@ -145,6 +145,7 @@ fn goal_handoff_side_forgetting_a_note_before_the_queue_drains_prevents_delivery
     assert_eq!(already["queued_id"], queued["queued_id"]);
     assert!(!already.to_string().contains(FIRST));
     beside.end(&parent, 2);
+    beside.queue_settles();
     beside.wake();
     assert_eq!(beside.queue_states(), ["dropped"]);
     assert_eq!(beside.turns(&parent), 2);

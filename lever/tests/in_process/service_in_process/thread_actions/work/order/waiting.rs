@@ -292,11 +292,13 @@ pub(super) fn ends_from(plan: &mut Plan, index: usize, state: &str) -> Value {
 }
 
 pub(super) fn until_checked(plan: &mut Plan) {
-    let idle = plan.working.pair.service.wait_poll_fds().len();
-    plan.working.pair.harness.set_session_mode("main", FULL);
-    plan.until("a folder check", |plan| {
-        plan.working.pair.service.wait_poll_fds().len() > idle
+    let ended = plan.child(0).unwrap();
+    let checking = |plan: &Plan| plan.working.pair.service.next_project_check_for_test().is_some();
+    plan.until("the comparison and the checks after it end", |plan| {
+        !plan.working.comparing(&ended, 1) && !checking(plan)
     });
+    plan.working.pair.harness.set_session_mode("main", FULL);
+    plan.until("a folder check", |plan| checking(plan));
     assert_eq!(plan.child(1), None);
 }
 
