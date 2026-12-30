@@ -6012,7 +6012,7 @@ fn long_running_turns_and_agents_keep_seconds_in_a_narrow_drawer() {
     win.run_until_parked();
     let scale = f64::from(win.update(|w, _| w.scale_factor()));
     let tree = crowbar_ui::capture_window_tree(win).unwrap();
-    for prefix in ["Working · 3h ", "2h ", "1h "] {
+    let timer = |prefix: &str| {
         let (label, bounds) = tree
             .nodes
             .iter()
@@ -6027,7 +6027,10 @@ fn long_running_turns_and_agents_keep_seconds_in_a_narrow_drawer() {
             bounds.x0 >= 0. && bounds.x1 <= 360. * scale && bounds.width() > 0.,
             "{label} {bounds:?}"
         );
-    }
+        (bounds.x0, bounds.x1)
+    };
+    timer("Working · 3h ");
+    assert_eq!(timer("2h "), timer("1h "));
     let handle = win.update(|w, _| w.window_handle());
     for _ in 0..2 {
         win.update(gpui::Window::simulate_next_frame);
