@@ -5,7 +5,7 @@ use crate::agent::controller::{
 };
 use crate::composer::Composer;
 use crate::theme::Palette;
-use crowbar_protocol::lever::{GoalDestination, GoalLink, GoalState, MAX_GOAL_BYTES};
+use crowbar_protocol::lever::{GoalDestination, GoalLink, GoalState, MAX_ASSIGNMENT_BYTES, MAX_GOAL_BYTES};
 use gpui::{prelude::*, *};
 use std::{cell::Cell, rc::Rc};
 
@@ -38,7 +38,7 @@ impl GoalForm {
             let mut field = Composer::for_note(
                 "Assignment brief",
                 "What should this machine check?",
-                16 * 1024,
+                MAX_ASSIGNMENT_BYTES,
                 scroll,
                 cx,
             );

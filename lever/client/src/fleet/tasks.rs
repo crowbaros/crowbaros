@@ -106,6 +106,9 @@ fn limits(capacity: Option<DelegateCapacity>) {
         "Destination has {} of {} places in use, {} available.",
         capacity.active, capacity.limit, capacity.available
     );
+    if let Some(depth) = capacity.depth {
+        eprintln!("Delegation level {} of {}.", depth.level, depth.levels);
+    }
     if let Some(branch) = capacity.branch {
         eprintln!("Branch has {} of {} places in use.", branch.active, branch.limit);
     }

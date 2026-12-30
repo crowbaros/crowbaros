@@ -233,6 +233,35 @@ mod tests {
     }
 
     #[test]
+    fn a_paired_check_in_the_goal_account_keeps_its_owner_without_replaying_the_answer_or_paths() {
+        let mut page = page("Check the references");
+        let task = &mut page.status.get_mut("g-0").unwrap().tasks[0];
+        task.paired = Some(serde_json::from_value(json!({
+            "origin":{"id":"local","name":"hidden-reader"},"revision":2,"instance":"hidden-instance",
+            "model":"hidden-model","effort":"high","access":"commands","excerpt":"hidden-result",
+            "view":{"direction":"outgoing","machine":{"id":"remote","name":"hidden-writer"},
+                "thread":"remote-parent","child":{"thread":"book","turn":1},"state":"done","check":"failed",
+                "goal":{"project":"p-book","goal":"g-0","revision":2,
+                    "place":{"owner":"remote","project":"p-peer","folder":"/hidden-place","identity":"hidden-primary"},
+                    "copy":{"id":"draft","folder":"/hidden-draft","identity":"hidden-copy"}}}
+        })).unwrap());
+        let prompt = handoff(page, true);
+        let data: Value = serde_json::from_str(prompt.lines().next_back().unwrap()).unwrap();
+        let status = &data["goals"][0]["status"];
+        assert!(status["check"].is_null());
+        let task = &status["tasks"][0];
+        assert!(task["child"].is_null() && task["copy"].is_null());
+        assert_eq!(
+            task["paired"],
+            json!({
+                "revision":2,"origin":"local","owner":"remote","project":"p-peer","copy":"draft",
+                "thread":"remote-parent","child":{"thread":"book","turn":1},"state":"done","check_on_owner":"failed"
+            })
+        );
+        assert!(!prompt.contains("hidden-"));
+    }
+
+    #[test]
     fn goal_handoff_is_bounded_by_rows_and_never_replays_private_detail() {
         let page = page("Review before printing");
         let prompt = handoff(page.clone(), true);

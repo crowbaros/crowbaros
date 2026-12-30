@@ -202,7 +202,15 @@ fn one_linked_receipt_survives_a_lost_acknowledgement_a_local_result_and_a_resta
     assert_eq!(row["paired"]["excerpt"], "Finding 1");
     assert!(row["paired"]["view"].get("check").is_none());
     assert_eq!(work.owner.tasks().len(), 1);
-    assert_eq!(work.origin.tasks().len(), 2);
+    let reviews = std::fs::read_to_string(work.owner.directory.0.join("reviews")).unwrap();
+    assert_eq!(reviews.lines().collect::<Vec<_>>(), ["part 1"]);
+    let guides = std::fs::read_to_string(work.owner.directory.0.join("guides")).unwrap_or_default();
+    for private in ["Check references", "Read citations", "Finding 2"] {
+        assert!(!guides.contains(private));
+    }
+    let local = work.origin.tasks();
+    assert_eq!(local.len(), 2);
+    assert_eq!(local.iter().filter(|row| row["excerpt"] == "Finding 1").count(), 1);
     assert_eq!(resume(&mut work.origin.person, child)["turns"], json!([]));
 }
 
@@ -615,4 +623,10 @@ fn deleting_the_remote_child_replaces_its_answer_and_check_on_the_next_contact()
     assert_eq!(row["view"]["notice"], "deleted");
     assert!(row["view"].get("check").is_none());
     assert_eq!(row["excerpt"], "The answer was deleted on the assigned machine.");
+    let terminal = crate::codex::promotion::terminal(&work.origin.directory.0, &work.origin.lever);
+    let (ok, status) = terminal(&["project", work.read["project"].as_str().unwrap(), "--status"], "");
+    assert!(ok && status.contains("The answer was deleted"), "{status}");
+    for stale in ["Read the findings", "Test command finished", "Review the answer."] {
+        assert!(!status.contains(stale), "{status}");
+    }
 }

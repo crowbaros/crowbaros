@@ -1,6 +1,8 @@
 use super::*;
 use crate::agent::controller::{PairedAction as Pick, PairedForm, PairedStep};
-use crowbar_protocol::lever::{FleetTaskState, FleetTaskView, FleetWork, GoalTask, LinkedProject, PairedGoalTask};
+use crowbar_protocol::lever::{
+    FleetTaskState, FleetTaskView, FleetWork, GoalTask, LinkedProject, LinkedTarget, PairedGoalTask,
+};
 
 fn action(pick: Pick) -> ThreadAction {
     ThreadAction::Goal(GoalAction::Paired(pick))
@@ -27,12 +29,13 @@ pub(super) fn details(
         .flex()
         .flex_col()
         .gap(px(4.))
-        .child(line(heading(paired), p.text, p).font_weight(FontWeight::SEMIBOLD))
-        .child(line(format!("Task {} · Group {}", task.id, task.group), p.muted, p))
-        .child(line(format!("From {} · Turn {}", task.thread, task.turn), p.muted, p));
+        .child(line(heading(paired), p.text, p).font_weight(FontWeight::SEMIBOLD));
     for detail in paired.details() {
         body = body.child(line(detail, p.text, p));
     }
+    body = body
+        .child(line(format!("Task {} · Group {}", task.id, task.group), p.muted, p))
+        .child(line(format!("From {} · Turn {}", task.thread, task.turn), p.muted, p));
     if matches!(&paired.view, FleetTaskView::Outgoing { goal: Some(_), .. })
         && let Some(state) = paired.view.status().filter(|s| !s.ended())
     {
@@ -60,8 +63,9 @@ pub(super) fn details(
     body
 }
 
-fn destination(link: &LinkedProject, p: Palette) -> Div {
+fn destination(link: &LinkedProject, target: Option<&LinkedTarget>, p: Palette) -> Div {
     let pair = &link.destination.pair;
+    let place = target.map_or_else(|| link.place.folder.clone(), |t| t.place.location(t.copy.as_ref()));
     div()
         .w_full()
         .min_w_0()
@@ -69,9 +73,10 @@ fn destination(link: &LinkedProject, p: Palette) -> Div {
         .flex()
         .flex_col()
         .gap(px(4.))
-        .child(line(format!("{} · {}", pair.peer.name, link.name), p.text, p).font_weight(FontWeight::SEMIBOLD))
+        .child(line(format!("Goal on {}", pair.local.name), p.muted, p))
+        .child(line(format!("{} on {}", link.name, pair.peer.name), p.text, p).font_weight(FontWeight::SEMIBOLD))
         .child(line(pair.peer.id.0.clone(), p.muted, p))
-        .child(line(link.place.folder.clone(), p.text, p))
+        .child(line(place, p.text, p))
         .child(line(format!("Project {}", link.place.project), p.muted, p))
 }
 
@@ -133,7 +138,7 @@ pub(super) fn form(
                     cx,
                 );
                 body = body
-                    .child(destination(link, p))
+                    .child(destination(link, None, p))
                     .child(
                         div()
                             .flex()
@@ -144,7 +149,7 @@ pub(super) fn form(
         PairedStep::Address(_) | PairedStep::Reconnect { .. } => {
             let label = match &form.step {
                 PairedStep::Address(link) => {
-                    body = body.child(destination(link, p)).child(line(
+                    body = body.child(destination(link, None, p)).child(line(
                         "Check the offered thread and read-only limits. This starts no work.",
                         p.muted,
                         p,
@@ -210,9 +215,8 @@ pub(super) fn form(
             selected,
         } => {
             body = body
-                .child(destination(link, p))
-                .child(line(format!("Thread {thread}"), p.muted, p))
-                .child(line(target.place.location(target.copy.as_ref()), p.text, p));
+                .child(destination(link, Some(target), p))
+                .child(line(format!("Thread {thread}"), p.muted, p));
             if let Some(capacity) = capacity {
                 body = body.child(line(
                     format!(
@@ -222,6 +226,13 @@ pub(super) fn form(
                     p.muted,
                     p,
                 ));
+                if let Some(depth) = capacity.depth {
+                    body = body.child(line(
+                        format!("Delegation level {} of {}", depth.level, depth.levels),
+                        p.muted,
+                        p,
+                    ));
+                }
                 if let Some(branch) = capacity.branch {
                     body = body.child(line(
                         format!("Branch · {} of {} places in use", branch.active, branch.limit),
@@ -276,7 +287,17 @@ pub(super) fn form(
                             .child(surface.control("goal-brief".into(), false)),
                     );
                 }
-                if let Some(message) = field.read(cx).comment_paste_status() {
+                if field.read(cx).pasting_comment() {
+                    body = body.child(line("Pasting text…", p.muted, p));
+                } else if let Some(error) = form.paste_error {
+                    let message = match error {
+                        crate::agent::controller::PasteFailure::Incomplete => {
+                            "Paste failed. Try again or edit the brief."
+                        }
+                        crate::agent::controller::PasteFailure::TooLong => {
+                            "The brief would exceed 64 KiB. Paste less or edit the brief."
+                        }
+                    };
                     body = body.child(line(message, p.danger(), p));
                 }
                 let enabled = surface.can_send_brief(cx)
