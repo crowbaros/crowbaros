@@ -228,9 +228,6 @@ impl Service {
             .handoffs
             .offered(parent, &offer)
             .ok_or_else(|| refused(CLOSED))?;
-        if route.offer.capacity.is_none() || !route.offer.targets.iter().any(|target| target.offers(&work)) {
-            return Err(refused(CHANGED));
-        }
         Ok(FleetGroup::Handoff {
             offer,
             assignment: Box::new(FleetAssignment {

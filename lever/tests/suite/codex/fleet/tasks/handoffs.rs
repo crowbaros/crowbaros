@@ -439,7 +439,8 @@ fn both_machines_recheck_delegation_after_the_card_opens() {
     assert!(origin.ask_agent(json!([targets()]))[0].get("paired").is_none());
     let restore = json!({"op":"set-project-delegation","expected":rules,"projects":[]});
     assert_eq!(call(&mut person, restore)["reply"], "ok");
-    let (turn, card) = origin.propose(json!([give(&offered, "wait"), bridge_assignment("local", "wait")]));
+    let work = give(&offered, "wait");
+    let (turn, card) = origin.propose(json!([work, work, bridge_assignment("local", "wait")]));
     let disabled = json!({"disabled":["fixture"]});
     let settings = json!({"op":"set-delegation","expected":{},"delegation":disabled});
     assert_eq!(call(&mut owner.person, settings)["reply"], "ok");
@@ -451,7 +452,8 @@ fn both_machines_recheck_delegation_after_the_card_opens() {
     assert_eq!(local["title"], crowbar_protocol::lever::give_work_title(1), "{local}");
     assert!(local["detail"].as_str().unwrap().contains(&pair.peer.name), "{local}");
     let denied = origin.respond(turn, &local, "no");
-    assert!(denied[1]["error"].is_string(), "{denied}");
+    assert_eq!(denied[1], denied[0], "{denied}");
+    assert!(denied[2]["error"].is_string(), "{denied}");
     let task = &denied[0]["tasks"][0];
     assert_eq!(task["fleet"]["state"], "refused", "{denied}");
     assert!(task["fleet"].get("child").is_none());
