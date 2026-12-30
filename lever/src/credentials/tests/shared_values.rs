@@ -225,3 +225,46 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn a_code_fence_only_skips_its_marker_and_language() {
+    let missed: Vec<_> = [
+        "```PASSWORD=example-private```",
+        "~~~PASSWORD=example-private~~~",
+        "```json{\"password\":\"example-private\"}```",
+        "Basic\n```text\nYTpi\n```",
+        "Password:\n```example-private```",
+    ]
+    .into_iter()
+    .filter(|text| !in_definition(text))
+    .collect();
+    assert!(missed.is_empty(), "{missed:?}");
+}
+
+#[test]
+fn code_spans_and_bare_assignments_do_not_discard_literal_punctuation() {
+    let missed: Vec<_> = [
+        "export PASSWORD=$ummer2026! program",
+        "PASSWORD=$(gh auth token)! program",
+        "TOKEN=${{ secrets.KEY }}! program",
+        "Password: `$ummer2026!`",
+        "Password: **$ummer2026!**",
+        "Use `--password $ummer2026!`.",
+        "Authorization: Bearer `$ummer2026!`",
+        "PASSWORD=$TOKEN,example-private program",
+    ]
+    .into_iter()
+    .filter(|text| !in_definition(text))
+    .collect();
+    assert!(missed.is_empty(), "{missed:?}");
+}
+
+#[test]
+fn each_written_header_must_be_safe_even_if_a_later_one_has_the_same_name() {
+    for text in [
+        r#"{"headers":{"X-Custom":"example-private","X-Custom":"$TOKEN"}}"#,
+        r#"{"headers":{"X-Custom":"$TOKEN","X-Custom":"example-private"}}"#,
+    ] {
+        assert!(in_definition(text), "{text}");
+    }
+}
