@@ -379,6 +379,29 @@ fn one_cleanup_pass_uses_the_actual_placement_of_a_lazy_harness() {
 }
 
 #[test]
+fn one_cleanup_pass_never_classes_a_held_child_in_a_new_session_as_the_person() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    sys::disable_child_lists_for_test();
+    let (mut service, dir) = test_service("held-session");
+    let mut log = Log::open(dir.join("lever.log")).unwrap();
+    prepare_lazy_harness(&mut service, &dir, &mut log, FORK);
+    let (parent, placed) = launch(&mut service, &dir);
+    assert!(!placed);
+    let child = fork_after_scan(&dir, parent);
+    let connected = peer(child);
+    sys::take_process_scans_for_test();
+    let pass = sys::cleanup_pass();
+    service.end_thread_slot("thread", "on Stop", &mut log);
+    let sender = service.classify_sender(connected);
+    drop(pass);
+    check_reaped(&mut service, &mut log, parent, child);
+    assert_eq!(sender, RequestSender::Thread("thread".into()));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn one_cleanup_pass_preserves_another_threads_exit_during_a_deferred_kill() {
     if !sys::in_reaper_test() {
         return;

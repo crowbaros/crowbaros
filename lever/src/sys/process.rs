@@ -880,7 +880,11 @@ pub fn process_group(pid: u32) -> Option<u32> {
 
 pub(crate) fn group_and_start(pid: u32) -> Option<(u32, u64)> {
     let stat = read_stat(pid)?;
-    let group = stat_fields_from(&stat)?.get(2)?.parse().ok()?;
+    let mut fields = stat.rsplit_once(')')?.1.split_ascii_whitespace();
+    if !live_process(fields.clone()) {
+        return None;
+    }
+    let group = fields.nth(2)?.parse().ok()?;
     Some((group, crowbar_ipc::process::start_time_from(&stat)?))
 }
 
@@ -1059,7 +1063,7 @@ pub(crate) struct HeldTree {
     pub(crate) next: Instant,
     deadline: Instant,
     delay: Duration,
-    held: HashSet<(u32, u64)>,
+    held: HashMap<(u32, u64), u32>,
     stopped_before_scan: bool,
 }
 
@@ -1075,7 +1079,7 @@ impl HeldTree {
             next: began,
             deadline: began + Duration::from_millis(200),
             delay: Duration::from_millis(10),
-            held: HashSet::new(),
+            held: HashMap::new(),
             stopped_before_scan: false,
         };
         tree.hold_new(keep);
@@ -1093,7 +1097,7 @@ impl HeldTree {
         }
         let workers = worker_children().clone();
         let excluded = ProcessTree::current(|tree| excluded_pids(tree, None, keep, &workers));
-        self.held.retain(|(pid, _)| !excluded.contains(pid));
+        self.held.retain(|(pid, _), _| !excluded.contains(pid));
         let stopped = self.stopped();
         let new = self.hold_new(keep);
         if stopped && !new {
@@ -1112,7 +1116,7 @@ impl HeldTree {
     }
 
     fn stopped(&self) -> bool {
-        self.held.iter().all(|&(pid, _)| stopped_or_gone(pid))
+        self.held.keys().all(|&(pid, _)| stopped_or_gone(pid))
     }
 
     fn schedule(&mut self, began: Instant) {
@@ -1125,8 +1129,10 @@ impl HeldTree {
     fn hold_new(&mut self, keep: &[u32]) -> bool {
         let mut changed = false;
         for pid in live_of_harness(self.root, self.started, keep) {
-            let Some(birth) = start_time(pid) else { continue };
-            if self.held.insert((pid, birth)) {
+            let Some((group, birth)) = group_and_start(pid) else {
+                continue;
+            };
+            if self.held.insert((pid, birth), group).is_none() {
                 signal_pid(pid, libc::SIGSTOP);
                 changed = true;
             }
@@ -1134,8 +1140,14 @@ impl HeldTree {
         changed
     }
 
+    pub(crate) fn outside_group(&self) -> impl Iterator<Item = (u32, u64)> {
+        self.held
+            .iter()
+            .filter_map(|(&id, &group)| (group != self.root).then_some(id))
+    }
+
     pub(crate) fn kill(&mut self) {
-        for (pid, started) in self.held.drain() {
+        for ((pid, started), _) in self.held.drain() {
             if start_time(pid) == Some(started) {
                 signal_pid(pid, libc::SIGKILL);
             }

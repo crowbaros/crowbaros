@@ -50,6 +50,7 @@ pub struct CgroupManager {
     /// exit still end every process of that thread.
     fallback_groups: HashMap<String, Vec<(u32, u64)>>,
     ending_groups: HashMap<(u32, u64), String>,
+    ending_children: HashMap<(u32, u64), String>,
     stopping: Vec<StoppingGroup>,
     retired_groups: HashSet<String>,
 }
@@ -62,6 +63,7 @@ impl CgroupManager {
             placement_disabled: true,
             fallback_groups: HashMap::new(),
             ending_groups: HashMap::new(),
+            ending_children: HashMap::new(),
             stopping: Vec::new(),
             retired_groups: HashSet::new(),
         }
@@ -77,10 +79,7 @@ impl CgroupManager {
             Ok(()) => Self {
                 root_dir: Some(root),
                 placement_disabled: false,
-                fallback_groups: HashMap::new(),
-                ending_groups: HashMap::new(),
-                stopping: Vec::new(),
-                retired_groups: HashSet::new(),
+                ..Self::disabled()
             },
             Err(err) => {
                 let _ = log.write(
@@ -313,10 +312,23 @@ impl CgroupManager {
     pub(crate) fn forget_reaped_groups(&mut self) {
         self.ending_groups
             .retain(|&(pgid, started), _| sys::original_group_remains(pgid, started, &[]));
+        self.ending_children
+            .retain(|&(pid, started), _| sys::start_time(pid) == Some(started));
+    }
+
+    fn remember_detached_children(&mut self, tree: &sys::HeldTree) {
+        let mut children = tree.outside_group().peekable();
+        if children.peek().is_some()
+            && let Some(thread) = self.fallback_owner(tree.root, tree.root, tree.started)
+        {
+            self.ending_children.extend(children.map(|id| (id, thread.clone())));
+        }
     }
 
     pub(crate) fn kill_fallback_tree(&mut self, mut tree: sys::HeldTree, keep: &[u32]) -> Option<sys::HeldTree> {
-        if !tree.ready(keep) {
+        let ready = tree.ready(keep);
+        self.remember_detached_children(&tree);
+        if !ready {
             return Some(tree);
         }
         tree.kill();
@@ -380,6 +392,9 @@ impl CgroupManager {
     }
 
     fn fallback_owner(&self, pid: u32, group: u32, birth: u64) -> Option<String> {
+        if let Some(thread) = self.ending_children.get(&(pid, birth)) {
+            return Some(thread.clone());
+        }
         let matches = |&(pgid, started): &(u32, u64)| {
             started != 0
                 && group == pgid
