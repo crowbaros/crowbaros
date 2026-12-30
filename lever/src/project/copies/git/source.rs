@@ -418,7 +418,7 @@ impl GitSource {
         if let Some(rules) = &progress.info_exclude {
             progress.ignores.add(Path::new(""), rules)?;
         }
-        self.read_index()
+        self.read_index(&progress.request.start)
     }
 
     pub(super) fn follow_index(&self, progress: &mut Progress<'_>, wanted: impl Fn(&Path) -> bool) -> Result<()> {
@@ -445,7 +445,7 @@ impl GitSource {
         Ok(())
     }
 
-    fn read_index(&self) -> Result<Option<Index>> {
+    fn read_index(&self, start: &CopyStart) -> Result<Option<Index>> {
         let Some(file) = file_at(&self.admin.join("index"), MAX_INDEX)? else {
             if self.revision.is_some() || self.index.is_some() {
                 return Err(failure(
@@ -458,7 +458,7 @@ impl GitSource {
             return Err(changed());
         }
         let index = Index::open(&pinned(&file))?;
-        if index.has_conflicts() {
+        if index.has_conflicts() && !matches!(start, CopyStart::RecoveryPoint(_)) {
             return Err(failure("Resolve the Git conflicts or choose a clean revision."));
         }
         Ok(Some(index))
@@ -482,7 +482,7 @@ impl GitSource {
         }
         if self.index.as_ref().map(index_stamp) != current.index.as_ref().map(index_stamp)
             && !current
-                .read_index()
+                .read_index(&progress.request.start)
                 .is_ok_and(|now| entries(now.as_ref()) == entries(index))
         {
             return Err(changed());

@@ -4,7 +4,7 @@ use super::files::{copy_file, is_executable};
 use super::guards::{Taken, names_in, paths_in, taken};
 use super::limits::{Limits, PathRules, text};
 use super::seen::{self, Seen};
-use super::stage::{DIRECTORY, PRIVATE};
+use super::stage::{DIRECTORY, PRIVATE, pinned};
 use super::{
     CopyExclusion, CopyFolder, CopySource, CopyStart, CopyTask, File, Path, PathBuf, Progress, ProjectError, Result,
     failure, shown,
@@ -90,6 +90,7 @@ impl SettingsFiles {
 pub(super) struct Settings {
     pub(super) files: Vec<PathBuf>,
     guards: BTreeSet<PathBuf>,
+    climbing_guards: BTreeSet<PathBuf>,
     private: BTreeSet<PathBuf>,
     are_guarding: bool,
 }
@@ -257,7 +258,7 @@ pub(super) fn found(root: &File, source: &CopySource, copies: &Path, progress: &
     if let Some(limits) = task.settings.limits {
         check_rules(source, task, limits, (root, &settings.files))?;
     }
-    find_guards(root, source, task, &mut settings, progress)?;
+    find_guards(root, task, &mut settings, progress)?;
     let left_out = |file: &&PathBuf| progress.request.exclude.iter().any(|path| file.starts_with(path));
     if let Some(file) = settings.kept().find(left_out) {
         return Err(refused(file, task));
@@ -290,13 +291,7 @@ fn climbing(root: &Path, path: &Path) -> io::Result<PathBuf> {
     Ok(folder.join(from.file_name().unwrap_or_default()))
 }
 
-fn find_guards(
-    root: &File,
-    source: &CopySource,
-    task: &CopyTask,
-    settings: &mut Settings,
-    progress: &mut Progress<'_>,
-) -> Result<()> {
+fn find_guards(root: &File, task: &CopyTask, settings: &mut Settings, progress: &mut Progress<'_>) -> Result<()> {
     let mut code = Vec::new();
     for name in task.settings.code {
         settings.are_guarding |= !matches!(look(root, Path::new(name))?, Found::Missing);
@@ -316,16 +311,20 @@ fn find_guards(
             named.insert(used);
         }
     }
-    let folder = Path::new(&source.read().path);
+    let folder = pinned(root);
     for mut path in named.into_iter().filter(|path| !path.ends_with("..")) {
         progress.check()?;
+        let mut climbing_path = None;
         if path.iter().any(|part| part == "..") {
-            let real = match climbing(folder, &path) {
+            let real = match climbing(&folder, &path) {
                 Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => continue,
                 real => real.ok(),
             };
-            let inside = without_dots(&path).filter(|inside| real == Some(folder.join(inside)));
-            path = inside.ok_or_else(|| refused(&path, task))?;
+            let here = folder.canonicalize()?;
+            let inside = without_dots(&path).filter(|inside| real == Some(here.join(inside)));
+            let resolved = inside.ok_or_else(|| refused(&path, task))?;
+            climbing_path = Some(path);
+            path = resolved;
         }
         let is_git = path.starts_with(".git") && !path.starts_with(".git/hooks");
         if path.as_os_str().is_empty() || is_git {
@@ -340,6 +339,7 @@ fn find_guards(
         if is_private && !is_script(&path, &found)? {
             settings.private.insert(path);
         } else {
+            settings.climbing_guards.extend(climbing_path);
             settings.guards.insert(path);
         }
     }
@@ -373,7 +373,8 @@ fn same(root: &File, dest: &File, path: &Path, progress: &Progress<'_>) -> Resul
     let (Found::File(ours, before), Found::File(copied, after)) = (look(root, path)?, look(dest, path)?) else {
         return Ok(false);
     };
-    if before.len() != after.len() || !progress.ignores_modes && is_executable(&before) != is_executable(&after) {
+    let check_mode = !progress.ignores_modes || matches!(progress.request.start, CopyStart::RecoveryPoint(_));
+    if before.len() != after.len() || check_mode && is_executable(&before) != is_executable(&after) {
         return Ok(false);
     }
     let (mut ours, mut copied) = (BufReader::new(ours), BufReader::new(copied));
@@ -414,17 +415,36 @@ pub(super) fn confirm(
     }
     if matches!(progress.request.start, CopyStart::RecoveryPoint(_)) {
         let copied = found(dest, source, copies, progress)?;
+        let cannot_keep = |path: &Path| {
+            failure(&format!(
+                "This recovery point can’t keep {} as it is here. It can limit what {} may do. Choose current work.",
+                shown(path).unwrap_or("a settings file"),
+                task.harness
+            ))
+        };
         let mut paths: BTreeSet<_> = settings.kept().chain(copied.kept()).cloned().collect();
-        for name in task.settings.loads.iter().map(Path::new) {
-            let mut files = Vec::new();
-            collect(root, name, task, progress, &mut files)?;
-            collect(dest, name, task, progress, &mut files)?;
-            paths.extend(files);
+        let followed = settings.followed(task);
+        for file in taken(root, &followed, progress)? {
+            if file.left_out.is_none() && !settings.private.contains(&file.path) {
+                paths.insert(file.path);
+            }
         }
+        let mut files = Vec::new();
+        for name in &followed {
+            collect(dest, name, task, progress, &mut files)?;
+        }
+        paths.extend(files);
         for path in paths {
             if !same(root, dest, &path, progress)? {
-                return Err(refused(&path, task));
+                return Err(cannot_keep(&path));
             }
+        }
+        if let Some(path) = settings
+            .climbing_guards
+            .symmetric_difference(&copied.climbing_guards)
+            .next()
+        {
+            return Err(cannot_keep(path));
         }
         return Ok(());
     }

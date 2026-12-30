@@ -514,7 +514,7 @@ impl GitWork {
         let index = own.index()?;
         let original = source.index()?;
         let mut initial = own.files(start)?;
-        if start.is_some() {
+        if start.is_some() && start != base {
             let base = own.files(base)?;
             initial.retain(|path, value| base.get(path) != Some(value));
         }

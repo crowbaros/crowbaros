@@ -1,4 +1,5 @@
-use super::repository::{delegate, put};
+use super::removal::work;
+use super::repository::{at, delegate, git, put};
 use super::*;
 use crate::project::Folder;
 use crate::project::history::{Scope, TimeLimits, capture};
@@ -143,6 +144,207 @@ fn a_recovery_point_cannot_reintroduce_a_script_the_harness_would_run() {
     let error = fixture.copy(&earlier(), source, |_| panic!("published")).unwrap_err();
     assert!(error.message().contains("scripts/guard.sh"), "{error:?}");
     fixture.empty();
+}
+
+fn claude(fixture: &Fixture, free: bool) -> CopySource {
+    let mut source = recorded(fixture, true);
+    let task = source.task.as_mut().unwrap();
+    task.settings = crate::factory::describe(crowbar_protocol::lever::HarnessKind::ClaudeCode).settings_files;
+    task.acts_freely = free;
+    source
+}
+
+#[test]
+fn a_saved_delegate_checks_the_script_resolved_from_the_staged_folder() {
+    let fixture = Fixture::new();
+    let hooks = r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"sh $CLAUDE_PROJECT_DIR/scripts/tools/../guard.sh"}]}]}}"#;
+    put(&fixture.source, ".claude/settings.json", hooks);
+    put(&fixture.source, "scripts/guard.sh", "old");
+    fs::create_dir(fixture.source.join("scripts/tools")).unwrap();
+    let source = claude(&fixture, true);
+    fs::remove_file(fixture.source.join("scripts/guard.sh")).unwrap();
+    let result = fixture.made(&earlier(), source);
+    assert!(
+        result.as_ref().is_err_and(|error| error.message().contains("guard.sh")),
+        "{result:?}"
+    );
+    fixture.empty();
+}
+
+#[test]
+fn a_saved_hook_cannot_gain_or_lose_a_required_intermediate_directory() {
+    for present_at_start in [true, false] {
+        let fixture = Fixture::new();
+        let hooks = r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"sh sub/a/../b/guard.sh"}]}]}}"#;
+        put(&fixture.source, ".claude/settings.json", hooks);
+        put(&fixture.source, "sub/b/guard.sh", "same");
+        let intermediate = fixture.source.join("sub/a");
+        if present_at_start {
+            fs::create_dir(&intermediate).unwrap();
+        }
+        let source = claude(&fixture, true);
+        if present_at_start {
+            fs::remove_dir(&intermediate).unwrap();
+        } else {
+            fs::create_dir(&intermediate).unwrap();
+        }
+        let error = fixture.made(&earlier(), source).unwrap_err();
+        assert!(error.message().contains("guard.sh"), "{error:?}");
+        fixture.empty();
+    }
+}
+
+#[test]
+fn the_saved_guard_must_still_be_allowed_and_runnable_as_before() {
+    use std::os::unix::fs::PermissionsExt;
+    let file = "scripts/guard.sh";
+    for change in ["none", "edit", "mode", "ignored", "excluded"] {
+        let fixture = Fixture::repository();
+        git(&fixture.source, &["config", "core.filemode", "false"]);
+        let hooks =
+            r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"scripts/tools/../guard.sh"}]}]}}"#;
+        put(&fixture.source, ".claude/settings.json", hooks);
+        put(&fixture.source, file, "saved");
+        fs::create_dir(fixture.source.join("scripts/tools")).unwrap();
+        let source = claude(&fixture, true);
+        let mut request = earlier();
+        match change {
+            "edit" => put(&fixture.source, file, "other"),
+            "mode" => fs::set_permissions(fixture.source.join(file), fs::Permissions::from_mode(0o700)).unwrap(),
+            "ignored" => put(&fixture.source, ".gitignore", file),
+            "excluded" => request.exclude.push(file.into()),
+            _ => {}
+        }
+        let result = fixture.made(&request, source);
+        if change == "none" {
+            let copy = result.unwrap();
+            assert_eq!(fs::read(at(&copy).join(file)).unwrap(), b"saved");
+        } else {
+            let error = result.unwrap_err();
+            assert!(error.message().contains(file), "{change}: {error:?}");
+            fixture.empty();
+        }
+    }
+}
+
+#[test]
+fn a_saved_delegate_leaves_out_links_and_ignored_files_that_guard_nothing() {
+    for free in [true, false] {
+        let fixture = Fixture::new();
+        put(&fixture.source, ".gitignore", ".claude/ignored\n");
+        put(&fixture.source, ".claude/ignored", "omit");
+        put(&fixture.source, ".claude/skills/draft", "draft");
+        symlink("draft", fixture.source.join(".claude/skills/link")).unwrap();
+        let source = claude(&fixture, free);
+        let copy = fixture.made(&earlier(), source).unwrap();
+        assert!(!at(&copy).join(".claude/ignored").exists());
+        assert!(at(&copy).join(".claude/skills/link").symlink_metadata().is_err());
+        assert_eq!(fs::read(at(&copy).join(".claude/skills/draft")).unwrap(), b"draft");
+        for reason in [CopyExclusion::Link, CopyExclusion::Ignored] {
+            assert!(
+                copy.exclusions
+                    .iter()
+                    .any(|left| left.reason == reason && left.count == 1)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_saved_delegate_applies_the_parents_limits_to_changed_optional_skills() {
+    for free in [true, false] {
+        let fixture = Fixture::new();
+        let skill = ".claude/skills/draft/SKILL.md";
+        put(&fixture.source, skill, "saved");
+        let source = claude(&fixture, free);
+        put(&fixture.source, skill, "current");
+        let result = fixture.made(&earlier(), source);
+        if free {
+            assert_eq!(fs::read(at(&result.unwrap()).join(skill)).unwrap(), b"saved");
+        } else {
+            assert!(result.unwrap_err().message().contains(skill));
+            fixture.empty();
+        }
+        assert_eq!(fs::read(fixture.source.join(skill)).unwrap(), b"current");
+    }
+}
+
+#[test]
+fn a_saved_delegate_explains_why_ignored_settings_cannot_come_from_live_files() {
+    let fixture = Fixture::repository();
+    let name = ".claude/settings.local.json";
+    put(&fixture.source, ".gitignore", name);
+    fixture.commit("first");
+    put(&fixture.source, name, "{}");
+    let error = fixture.made(&earlier(), claude(&fixture, true)).unwrap_err();
+    let said = error.message();
+    assert!(
+        said.contains(name) && said.contains("recovery point") && said.contains("current work"),
+        "{said}"
+    );
+    fixture.empty();
+    assert_eq!(fs::read(fixture.source.join(name)).unwrap(), b"{}");
+}
+
+#[test]
+fn saved_git_files_do_not_require_resolving_conflicts_in_the_original_index() {
+    let fixture = Fixture::repository();
+    let root = &fixture.source;
+    let base = fixture.commit("first");
+    let source = recorded(&fixture, false);
+    put(root, "page", "ours");
+    let ours = fixture.commit("ours");
+    put(root, "page", "theirs");
+    let theirs = fixture.commit("theirs");
+    git(root, &["read-tree", "--reset", &ours]);
+    git(root, &["read-tree", "-i", "-m", &base, &ours, &theirs]);
+    assert!(!git(root, &["ls-files", "-u"]).is_empty());
+    let before = fs::read(root.join(".git/index")).unwrap();
+    let conflict = fixture.made(&request(), folder(root)).unwrap_err();
+    assert!(conflict.message().contains("conflicts"), "{conflict:?}");
+    fixture.empty();
+    let copy = fixture.made(&earlier(), source).unwrap();
+    assert_eq!(fs::read(at(&copy).join("page")).unwrap(), b"original");
+    assert!(git(at(&copy), &["status", "--porcelain"]).is_empty());
+    assert_eq!(fs::read(root.join(".git/index")).unwrap(), before);
+    assert_eq!(fs::read(root.join("page")).unwrap(), b"theirs");
+}
+
+#[test]
+fn saved_git_files_keep_the_projects_mode_and_exclude_rules_for_new_work() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::repository();
+    let source = &fixture.source;
+    fixture.commit("first");
+    let from = recorded(&fixture, true);
+    put(source, ".git/info/exclude", "*.tmp\n");
+    git(source, &["config", "core.filemode", "false"]);
+    let copy = fixture.made(&earlier(), from).unwrap();
+    let root = at(&copy);
+    fs::set_permissions(root.join("page"), fs::Permissions::from_mode(0o700)).unwrap();
+    put(root, "cache.tmp", "build");
+    assert_eq!(git(root, &["status", "--porcelain"]), "");
+    assert_eq!(git(root, &["config", "core.filemode"]), "false");
+    assert_eq!(fs::read(root.join(".git/info/exclude")).unwrap(), b"*.tmp\n");
+}
+
+#[test]
+fn saved_git_files_are_reviewed_without_counting_levers_own_commit() {
+    for task in [false, true] {
+        let fixture = Fixture::repository();
+        fixture.commit("first");
+        put(&fixture.source, "idea", "draft");
+        let copy = fixture.made(&earlier(), recorded(&fixture, task)).unwrap();
+        let start = git(at(&copy), &["rev-parse", "HEAD"]);
+        assert_eq!(copy.git.as_ref().unwrap().start_revision.as_ref(), Some(&start));
+        assert_eq!(work(&copy), (vec![], vec![]));
+        fs::remove_file(fixture.source.join("idea")).unwrap();
+        assert_eq!(work(&copy), (vec!["idea".to_owned()], vec![]));
+        put(at(&copy), "page", "new");
+        git(at(&copy), &["commit", "-am", "new"]);
+        let edit = git(at(&copy), &["rev-parse", "HEAD"]);
+        assert_eq!(work(&copy).1, [edit]);
+    }
 }
 
 #[test]

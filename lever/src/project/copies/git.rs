@@ -521,6 +521,10 @@ pub(super) fn prepare(
         .mkdir(false)
         .mkpath(false);
     let repository = Repository::init_opts(pinned(dest), &options)?;
+    progress.ignores_modes = git.ignores_modes();
+    if progress.ignores_modes {
+        repository.config()?.set_bool("core.filemode", false)?;
+    }
     if matches!(request.start, CopyStart::RecoveryPoint(_)) {
         let index = git.index(progress)?;
         if let Some(index) = &index {
@@ -537,13 +541,19 @@ pub(super) fn prepare(
         saved::write(source, root, dest, Some(&repository), progress)?;
         let info = repository.path().join("info");
         std::fs::create_dir_all(&info)?;
+        if progress.task.is_some() {
+            std::fs::write(
+                info.join("exclude"),
+                progress.info_exclude.as_deref().unwrap_or_default(),
+            )?;
+        }
         std::fs::write(
             info.join("attributes"),
             "* -text !eol !working-tree-encoding -ident -filter\n",
         )?;
         let commit = saved_commit(&repository, &reference, progress)?;
         git.recheck(path, &branch, index.as_ref(), progress)?;
-        if progress.info_exclude != git.exclude()? {
+        if progress.info_exclude != git.exclude()? || progress.ignores_modes != git.ignores_modes() {
             return Err(super::super::entries::changed());
         }
         return Ok(Some(CopyGit {
@@ -552,13 +562,9 @@ pub(super) fn prepare(
             source_revision: None,
             base_revision: Some(commit.to_string()),
             previous_revision: None,
-            start_revision: None,
+            start_revision: Some(commit.to_string()),
             compared: None,
         }));
-    }
-    progress.ignores_modes = git.ignores_modes();
-    if progress.ignores_modes {
-        repository.config()?.set_bool("core.filemode", false)?;
     }
     if progress.task.is_some() {
         start::keep_rules(&repository, &git, &request.start)?;
