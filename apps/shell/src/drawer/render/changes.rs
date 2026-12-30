@@ -375,20 +375,16 @@ impl AgentSurface {
 
     pub(super) fn change_page(
         &self,
-        state: &agent::AgentState,
         view: &OpenChanges,
         sel: &SelectionRenderCtx<'_>,
+        target: &FocusHandle,
         p: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let target = self.undo_entry(view.undo.is_some(), window, cx);
-        if let Some(stage) = &view.undo {
-            return self.undo_page(state, view, stage, p, window, cx);
-        }
         let choose = ThreadAction::UndoFiles(agent::controller::UndoAction::Choose);
         let button = self.button("undo-choose", "Preview undo", choose, true, p, cx);
-        let (button, focus) = track_picker_focus_with(button, Some(&target), window, cx);
+        let (button, focus) = track_picker_focus_with(button, Some(target), window, cx);
         let button = button.when(focus.reveal, |b| b.child(reveal_picker_row(&[self.thread_scroll()])));
         let note = |text| {
             div()

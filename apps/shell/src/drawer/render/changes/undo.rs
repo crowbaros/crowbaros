@@ -141,7 +141,7 @@ impl AgentSurface {
             )
     }
 
-    pub(super) fn undo_page(
+    pub(in crate::drawer::render) fn undo_page(
         &self,
         state: &agent::AgentState,
         view: &OpenChanges,

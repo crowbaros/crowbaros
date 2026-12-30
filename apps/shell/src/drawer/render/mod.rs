@@ -972,10 +972,14 @@ impl Render for AgentSurface {
                 body = body.child(self.thread_rows(&controller, None, p, window, cx));
             }
         } else if let Some(view) = changes {
-            let selection = self.selection_render_ctx(state, &reading, p, cx);
-            body = body
-                .pt_0()
-                .child(self.change_page(state, view, &selection, p, window, cx));
+            let target = self.undo_entry(view.undo.is_some(), window, cx);
+            let page = if let Some(stage) = &view.undo {
+                self.undo_page(state, view, stage, p, window, cx)
+            } else {
+                let selection = self.selection_render_ctx(state, &reading, p, cx);
+                self.change_page(view, &selection, &target, p, window, cx)
+            };
+            body = body.pt_0().child(page);
         } else if state.turns().is_empty()
             && let Some(notice) = self.history_notice(&controller, column, p, cx)
         {
