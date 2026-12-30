@@ -686,6 +686,156 @@ cat >/dev/null
 }
 
 #[test]
+fn the_first_keyring_unlock_preserves_an_offer_across_restarts() {
+    let keyring = MemoryKeyring::unlocked();
+    keyring.seed("work", "API_KEY", "example");
+    let mut rig = codex_with_account(keyring, true);
+    assert_eq!(rig.settled()["state"], "signed-in");
+    read_catalog(
+        &mut rig.svc,
+        &rig.handle,
+        &mut rig.log,
+        &common::home_dir(),
+        "alpha",
+        "high",
+    );
+    std::fs::write(rig.dir.0.join("codex.no-answer"), "").unwrap();
+    let models = json!({"op":"models","instance":"work"});
+    for notification in [true, false] {
+        rig.keyring.set_locked(true);
+        rig = rig.restarted();
+        assert_eq!(rig.settled()["state"], "locked");
+        assert_eq!(rig.ask(&models)["code"], "locked");
+        rig.keyring.set_locked(false);
+        let unlocked = if notification {
+            rig.svc.on_keyring_changed(&mut rig.log);
+            rig.settled()
+        } else {
+            rig.check()
+        };
+        assert_eq!(unlocked["state"], "sign-in-unknown");
+        let cached = rig.ask(&models);
+        assert_eq!(cached["default"], "alpha", "{}", cached["code"]);
+        assert_eq!(rig.handle.spawns(), 0);
+    }
+    rig = rig.restarted();
+    assert_eq!(rig.settled()["state"], "sign-in-unknown");
+    assert_eq!(rig.ask(&models)["default"], "alpha");
+    assert_eq!(rig.handle.spawns(), 0);
+}
+
+fn claude_account(sensitive: bool) -> Rig {
+    let dir = TempDir::new();
+    let program = dir.0.join("claude");
+    std::fs::write(
+        &program,
+        r#"#!/bin/sh
+if [ "$1" = --version ]; then echo '2.1.345 (Claude Code)'; exit 0; fi
+read -r line
+echo asked >> "$0.calls"
+[ ! -e "$0.no-answer" ] || exit 0
+account='{"apiKeySource":"environment"}'
+[ ! -e "$0.signed-out" ] || account='{"tokenSource":"none"}'
+printf '{"type":"control_response","response":{"request_id":"probe_init","subtype":"success","response":{"account":%s,"claude_code_version":"2.1.345"}}}\n' "$account"
+"#,
+    ).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        dir.0.join(".claude.json"),
+        r#"{"oauthAccount":{"emailAddress":"old@example.org"}}"#,
+    )
+    .unwrap();
+    let mut instance: HarnessInstanceConfig = serde_json::from_value(json!({
+        "id":"work","name":"Work","kind":"claude-code","program":program,"config_dir":dir.0,
+        "env":{"ANTHROPIC_AUTH_TOKEN":"","CLAUDE_CODE_OAUTH_TOKEN":""}
+    }))
+    .unwrap();
+    let keyring = MemoryKeyring::unlocked();
+    if sensitive {
+        instance.sensitive_env = vec!["ANTHROPIC_API_KEY".into()];
+        keyring.seed("work", "ANTHROPIC_API_KEY", "example");
+    } else {
+        instance.env.insert("ANTHROPIC_API_KEY".into(), String::new());
+        std::fs::write(dir.0.join(".credentials.json"), r#"{"fixture":true}"#).unwrap();
+        std::fs::write(dir.0.join("claude.no-answer"), "").unwrap();
+    }
+    Rig::start(
+        dir,
+        LeverSettings {
+            instances: vec![instance],
+            ..Default::default()
+        },
+        keyring,
+        None,
+    )
+}
+
+#[test]
+fn an_anonymous_claude_account_survives_unlock_and_a_missed_refresh() {
+    let mut rig = claude_account(true);
+    let first = rig.settled();
+    assert_eq!(first["state"], "signed-in");
+    assert!(first["signed_in_as"].is_null());
+    rig.keyring.set_locked(true);
+    rig.svc.on_keyring_changed(&mut rig.log);
+    assert_eq!(rig.settled()["state"], "locked");
+    std::fs::write(rig.dir.0.join("claude.no-answer"), "").unwrap();
+    rig.keyring.set_locked(false);
+    rig.svc.on_keyring_changed(&mut rig.log);
+    let unlocked = rig.settled();
+    assert_eq!(unlocked["state"], "signed-in");
+    assert_eq!(unlocked["signed_in_as"], Value::Null);
+    let missed = rig.check();
+    assert_eq!(missed["state"], "signed-in");
+    assert!(missed["signed_in_as"].is_null());
+}
+
+#[test]
+fn adding_a_claude_sign_in_key_still_asks_the_harness_for_its_account() {
+    let mut rig = claude_account(true);
+    assert_eq!(rig.settled()["state"], "signed-in");
+    rig.keyring.remove("work", "ANTHROPIC_API_KEY").unwrap();
+    rig.svc.on_keyring_changed(&mut rig.log);
+    assert_eq!(rig.settled()["state"], "signed-in");
+    let calls = rig.dir.0.join("claude.calls");
+    let count = || std::fs::read_to_string(&calls).unwrap().lines().count();
+    let before = count();
+    rig.keyring.seed("work", "ANTHROPIC_API_KEY", "example");
+    rig.svc.on_keyring_changed(&mut rig.log);
+    let result = rig.settled();
+    assert_eq!(count() - before, 1);
+    assert_eq!(result["state"], "signed-in");
+    assert!(result["signed_in_as"].is_null());
+}
+
+#[test]
+fn removing_a_claude_sign_in_key_checks_for_revoked_local_credentials() {
+    let mut rig = claude_account(true);
+    assert_eq!(rig.settled()["state"], "signed-in");
+    std::fs::write(rig.dir.0.join(".credentials.json"), r#"{"fixture":true}"#).unwrap();
+    std::fs::write(rig.dir.0.join("claude.signed-out"), "").unwrap();
+    rig.keyring.remove("work", "ANTHROPIC_API_KEY").unwrap();
+    rig.svc.on_keyring_changed(&mut rig.log);
+    let result = rig.settled();
+    assert_eq!(result["state"], "not-signed-in");
+    assert!(result["signed_in_as"].is_null());
+}
+
+#[test]
+fn a_missed_refresh_cannot_keep_a_local_only_sign_in_after_the_credentials_are_gone() {
+    let mut rig = claude_account(false);
+    let first = rig.settled();
+    assert_eq!(first["state"], "signed-in");
+    assert_eq!(first["signed_in_as"], "old@example.org");
+    std::fs::remove_file(rig.dir.0.join(".credentials.json")).unwrap();
+    let missed = rig.check();
+    assert_eq!(missed["state"], "sign-in-unknown");
+    assert!(missed["signed_in_as"].is_null());
+    let blocked = rig.ask(&json!({"op":"send","instance":"work","text":"hello","cwd":rig.dir.0}));
+    assert_eq!(blocked["code"], "refused");
+}
+
+#[test]
 fn a_changed_launch_checks_sign_in_again_after_an_unanswered_check_with_an_unlocked_key() {
     let keyring = MemoryKeyring::unlocked();
     keyring.seed("work", "API_KEY", "example");

@@ -729,8 +729,10 @@ Harness instances are never passed on Lever's command line.
   `checking-sign-in` during the first account check. This can also
   happen after unlocking the keyring. A routine refresh keeps the last
   answer while it runs. If the check returns no answer, Lever keeps a
-  known sign-in for the same launch settings and set of keys. A local file
-  cannot replace a name the harness reported or supply one it left out.
+  sign-in the harness confirmed for the same launch settings and set of
+  keys. A local file cannot replace a name the harness reported or supply
+  one it left out. If Lever relies on local credentials alone, it looks
+  for them again on each check.
   Changing how the instance starts, adding or removing a key in the keyring,
   or replacing a keyring value in Lever Settings calls for a fresh check.
   An older session cannot answer it.
@@ -766,8 +768,7 @@ Harness instances are never passed on Lever's command line.
   ownership and collection lock changes (and Fulcrum desktop unlocks) so a
   locked instance recovers automatically at unlock without restarting Lever.
   Lever then asks Antigravity for its sign-in. It also checks Codex
-  and Claude Code instances whose private variables became available
-  when it still has no sign-in for them.
+  and Claude Code instances whose private variables became available.
   Removing a sensitive variable, removing an instance, or resetting a built-in
   instance removes its values from the keyring.
 - **Per-thread instance, moves, and refusals.** Each thread records its target
@@ -6750,7 +6751,11 @@ and detected version before reusing it. If a version check times out,
 saved choices wait for a successful check. A settings file that cannot
 be read leaves the saved catalogs intact. Changing those settings, rotating
 a secret through Lever, disabling the instance or removing it discards
-its saved offers. A `models` refresh with a `cwd` replaces that folder's
+its saved offers. For Codex and Claude Code, a change in the keys present
+in the keyring also discards saved offers. When Lever starts with the
+keyring locked, the first unlock establishes which keys are present and
+keeps those offers.
+A `models` refresh with a `cwd` replaces that folder's
 offers. A refresh without a `cwd` clears every folder for the instance,
 for example after sign-in.
 
