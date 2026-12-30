@@ -210,7 +210,7 @@ impl Service {
         let outcome = self.checked_targets(&query, &folders.cwd, &folders.rules, result);
         match outcome.reply.as_ref().and_then(wire::ReplyFrame::as_reply) {
             Some(Reply::DelegateTargets { capacity, targets, .. }) => Offers {
-                capacity: *capacity,
+                capacity: capacity.filter(|_| targets.iter().any(|target| offered(target).is_some())),
                 targets: targets.clone(),
             },
             _ => Offers::default(),

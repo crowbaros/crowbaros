@@ -20,11 +20,16 @@ fn the_parent_offers_only_the_machine_and_thread_that_the_terminal_verified() {
     let pair = json!({"local":local,"peer":{"id":id,"name":"Desk"},"pairing":"session"});
     let address = "127.0.0.1:1234";
     let destination = json!({"pair":pair,"address":address});
-    for (thread, at, available) in [
-        ("t-other", address, true),
-        ("t-owner", "127.0.0.1:4321", true),
-        ("t-owner", address, true),
-        ("t-owner", address, false),
+    let room = json!({"active":1,"available":2,"limit":3});
+    let full = json!({"active":3,"available":0,"limit":3});
+    let queued = json!({"active":1,"available":2,"limit":3,"project":{"limit":2,"active":1,"queued":1}});
+    for (thread, at, has_target, capacity, available) in [
+        ("t-other", address, true, &room, false),
+        ("t-owner", "127.0.0.1:4321", true, &room, false),
+        ("t-owner", address, true, &room, true),
+        ("t-owner", address, false, &room, false),
+        ("t-owner", address, true, &full, false),
+        ("t-owner", address, true, &queued, false),
     ] {
         let client = lab
             .agent(&["fleet", "handoffs", "t-parent", &id, address, "t-owner"])
@@ -44,7 +49,7 @@ fn the_parent_offers_only_the_machine_and_thread_that_the_terminal_verified() {
             json!({"op":"fleet","action":"handoffs","parent":"t-parent",
             "thread":"t-owner","destination":destination})
         );
-        let targets = if available {
+        let targets = if has_target {
             json!([{"instance":"review","access":["commands"],"models":[{"id":"example","efforts":["high"]}]}])
         } else {
             json!([])
@@ -53,7 +58,7 @@ fn the_parent_offers_only_the_machine_and_thread_that_the_terminal_verified() {
             &mut person,
             &json!({"reply":"fleet","result":"received","destination":{"pair":pair,"address":at},
             "response":{"report":"task","outcome":"targets","thread":thread,"targets":targets,
-                "capacity":{"active":1,"available":2,"limit":3}}}),
+                "capacity":capacity}}),
         );
         let matches = thread == "t-owner" && at == address;
         if matches {

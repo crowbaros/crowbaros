@@ -162,7 +162,7 @@ fn check_targets(lever: &mut Connection, selected: &FleetDestination, check: Che
     );
     limits(capacity);
     if let Check::Handoffs { parent, .. } = check {
-        if capacity.is_some() && !targets.is_empty() {
+        if capacity.is_some_and(DelegateCapacity::can_start_now) && !targets.is_empty() {
             eprintln!(
                 "The Agent in {} can propose read-only work here. Review each brief in that thread before sending.",
                 parent.escape_debug()

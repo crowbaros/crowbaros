@@ -277,6 +277,85 @@ fn a_failed_sync_can_pause_only_the_handoff_route_it_contacted() {
 }
 
 #[test]
+fn a_full_destination_withdraws_its_offer_even_from_an_open_review_until_a_place_returns() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_accepted, address) = owner.route(&pair);
+    let _control = open(&origin, &owner, &pair, address);
+    let offer = origin.offer(&owner, &pair);
+    let mut another = give(&offer, "part 1");
+    another["arguments"]["key"] = json!("another");
+    let (turn, card) = origin.propose(json!([give(&offer, "wait"), another, targets()]));
+    origin.answer_card(&card, "once");
+    let next = origin.handoff_card();
+    let back = pair.reversed();
+    let (_, waiting) = owner.start_group(
+        "waiting",
+        vec![member(&back, &origin, "part 2"), member(&back, &origin, "wait")],
+    );
+    let mut watcher = handshake(&origin.lever.person);
+    let tasks = call(&mut watcher, json!({"op":"tasks","thread":origin.thread}));
+    let task = tasks["tasks"][0]["id"].as_str().unwrap();
+    let full = receipt(request(&mut watcher, sync(&origin.thread, task, address, false)));
+    let capacity = full.limits.capacity.unwrap();
+    assert_eq!(capacity.active, 3);
+    assert_eq!(capacity.available, 0);
+    let replies = origin.respond(turn, &next, "once");
+    let reason = replies[1]["error"].as_str().unwrap();
+    assert!(
+        reason.contains("no free places") && reason.contains("Nothing was sent"),
+        "{reason}"
+    );
+    assert!(replies[2].get("paired").is_none(), "{replies}");
+    assert_eq!(origin.tasks().len(), 1);
+    assert_eq!(owner.tasks().len(), 3);
+    let denied = origin.without_review(json!([give(&offer, "part 1")]));
+    assert!(denied[0]["error"].is_string(), "{denied}");
+    assert_eq!(owner.status(&waiting[0], loopback(), true).state, State::Stopped);
+    let ready = origin.status(task, address, false);
+    assert_eq!(ready.limits.capacity.unwrap().available, 1);
+    assert_eq!(origin.offer(&owner, &pair), offer);
+}
+
+#[test]
+fn a_full_project_pauses_handoffs_even_when_the_destination_thread_has_room() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let folder = owner.directory.0.join("lever-home/Book");
+    let project = projects::project(&owner.lever, &folder, None);
+    let send = json!({"op":"send","project":project,"cwd":folder,"instance":"fixture","text":"Read the draft"});
+    let sent = call(&mut owner.person, send);
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    owner.thread = sent["thread"].as_str().unwrap().to_owned();
+    turn_events(&mut owner.person, &owner.thread, 1);
+    let models = json!({"op":"models","instance":"fixture","cwd":folder});
+    assert_eq!(call(&mut owner.person, models)["reply"], "models");
+    let one = json!({"per_project":1});
+    let limit = json!({"op":"set-delegation","expected":{},"delegation":one});
+    assert_eq!(call(&mut owner.person, limit)["reply"], "ok");
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_accepted, address) = owner.route(&pair);
+    let _control = open(&origin, &owner, &pair, address);
+    let offer = origin.offer(&owner, &pair);
+    let (turn, card) = origin.propose(json!([give(&offer, "part 1"), targets()]));
+    let replies = origin.respond(turn, &card, "once");
+    let task = replies[0]["tasks"][0]["task"].as_str().unwrap();
+    let capacity = origin.status(task, address, false).limits.capacity.unwrap();
+    assert_eq!(capacity.available, 2);
+    assert_eq!(capacity.project.unwrap().available(), 0);
+    assert!(replies[1].get("paired").is_none(), "{replies}");
+    let denied = origin.without_review(json!([give(&offer, "wait")]));
+    assert!(denied[0]["error"].is_string(), "{denied}");
+    assert_eq!(owner.tasks().len(), 1);
+    let raised = json!({"op":"set-delegation","expected":one,"delegation":{"per_project":2}});
+    assert_eq!(call(&mut owner.person, raised)["reply"], "ok");
+    let ready = origin.status(task, address, false);
+    assert_eq!(ready.limits.capacity.unwrap().project.unwrap().available(), 1);
+    assert_eq!(origin.offer(&owner, &pair), offer);
+}
+
+#[test]
 fn a_reconnected_owner_without_capacity_cannot_restore_an_unknown_tasks_offer() {
     let mut origin = Machine::new();
     let mut owner = Machine::new();
@@ -284,6 +363,10 @@ fn a_reconnected_owner_without_capacity_cannot_restore_an_unknown_tasks_offer() 
     let (_accepted, address) = owner.route(&pair);
     let (_control, proxy) = relayed(&origin, &owner, &pair, address);
     let offer = origin.offer(&owner, &pair);
+    let reverse = pair.reversed();
+    let (_back, returning) = origin.route(&reverse);
+    let _outbound = open(&owner, &origin, &reverse, returning);
+    let other = owner.offer(&origin, &reverse);
     let (turn, card) = origin.propose(json!([give(&offer, "wait")]));
     origin.answer_card(&card, "once");
     drop(contact_at(&proxy));
@@ -292,6 +375,7 @@ fn a_reconnected_owner_without_capacity_cannot_restore_an_unknown_tasks_offer() 
     drop(contact_at(&proxy));
     let settings = json!({"op":"set-delegation","expected":{},"delegation":{"disabled":["fixture"]}});
     assert_eq!(call(&mut owner.person, settings)["reply"], "ok");
+    assert_eq!(owner.offer(&origin, &reverse), other);
     let status = contact_at(&proxy);
     let choices = origin.ask_agent(json!([targets()]));
     assert!(choices[0].get("paired").is_none(), "{choices}");

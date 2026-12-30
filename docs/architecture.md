@@ -2449,8 +2449,10 @@ Lever to inspect or settle a request on its service loop.
   it returns busy and leaves the same task ID available for explicit sync.
   If a start or status check loses contact, Lever hides the offer.
   A valid receipt updates the route's capacity even when the owner has
-  no record of that task. Only a route with capacity offers work. Closing the
-  route, revoking the local pairing or failing verification invalidates
+  no record of that task. An incoming assignment needs a read-only target
+  on the destination itself. Discovery and approval both require a free
+  delegate place and, for a project, a place after queued work. Closing
+  the route, revoking the local pairing or failing verification invalidates
   the offer. No address, ticket or right to answer requests goes to the Agent.
 - Stop ends unsent members locally. Once contacted, a member's Stop stays
   unconfirmed until the destination responds. The person can close an

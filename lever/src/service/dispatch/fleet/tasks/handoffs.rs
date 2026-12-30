@@ -233,7 +233,7 @@ impl Service {
                 route.active
                     && route.reachable
                     && route.parent == parent
-                    && route.offer.capacity.is_some()
+                    && route.offer.capacity.is_some_and(DelegateCapacity::can_start_now)
                     && !route.offer.targets.is_empty()
             })
             .map(|route| &route.offer)
@@ -298,10 +298,15 @@ impl Service {
         if !self.offers_main_tools(&group.thread)
             || route.destination.pair != assignment.pair
             || route.offer.thread != assignment.thread
-            || route.offer.capacity.is_none()
             || !route.offer.targets.iter().any(|target| target.offers(&assignment.work))
         {
             return Err(refused(CHANGED));
+        }
+        let capacity = route.offer.capacity.ok_or_else(|| refused(CHANGED))?;
+        if !capacity.can_start_now() {
+            return Err(refused(
+                "The destination has no free places. Nothing was sent. Check delegate_targets again when a place opens.",
+            ));
         }
         Ok(())
     }

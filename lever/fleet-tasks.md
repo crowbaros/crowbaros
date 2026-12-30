@@ -44,6 +44,13 @@ To resume, reopen both routes as needed with the same pairing, parent
 and destination thread. The address can change. Even if there are no
 new targets, the route can still follow existing work. Reopen it to
 refresh the target list after changing settings.
+
+When the destination reports that its thread, branch or project is
+full, the Agent cannot propose new work there. Approving a pending
+handoff then sends nothing. A later receipt can show that a place
+has opened. The destination needs a read-only target of its own,
+even if it can hand work to another machine.
+
 Lever checks previously contacted handoffs and sends outstanding Stops.
 If a status check times out or either machine is busy, Lever marks that
 task unconfirmed and retries the check. Losing contact while sending a
