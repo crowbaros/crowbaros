@@ -149,7 +149,14 @@ impl Compositor {
     /// Sends one request and returns its reply. Events that arrive first are
     /// delivered and skipped.
     fn request(&self, request: &ControlRequest<'_>) -> Result<ReplyBody> {
+        self.request_if(request, &|| true)
+    }
+
+    fn request_if(&self, request: &ControlRequest<'_>, wanted: &dyn Fn() -> bool) -> Result<ReplyBody> {
         let mut guard = self.lock_channel()?;
+        if !wanted() {
+            bail!("The preview is no longer visible");
+        }
         match self.exchange(&mut guard, request)? {
             IncomingReply::Error { message: why } => bail!("The compositor refused: {why}"),
             IncomingReply::Taken(body) => Ok(body),
@@ -310,6 +317,24 @@ impl Adapter for Compositor {
 
     fn show_agent_workspace(&self, thread: &str) -> Result<()> {
         self.request(&ControlRequest::ShowAgentWorkspace { thread }).map(drop)
+    }
+
+    fn open_workspace_preview(&self, preview: u64, thread: &str, window: &str) -> Result<()> {
+        Self::frame_ack(self.request(&ControlRequest::OpenWorkspacePreview {
+            preview,
+            thread,
+            window,
+        })?)
+    }
+
+    fn workspace_preview(&self, preview: u64, width: u32, visible: &dyn Fn() -> bool) -> Result<Vec<u8>> {
+        self.request_if(&ControlRequest::WorkspacePreview { preview, width }, visible)?
+            .decode::<super::protocol::PreviewReply>()?
+            .rgba(preview, width)
+    }
+
+    fn close_workspace_preview(&self, preview: u64) -> Result<()> {
+        Self::frame_ack(self.request(&ControlRequest::CloseWorkspacePreview { preview })?)
     }
 
     fn arrange_agent_workspace(

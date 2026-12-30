@@ -19,6 +19,7 @@ use crate::{
 };
 
 mod displays;
+mod previews;
 
 const MAX_APP_BYTES: usize = 20;
 const MAX_SENTENCE_BYTES: usize = 512;
@@ -133,6 +134,12 @@ impl State {
                     .map_err(str::to_string),
                 _ => Err("thread must be a thread's ID".to_string()),
             }),
+            "open_workspace_preview" => only(&["preview", "thread", "window"], &request)
+                .and_then(|()| self.open_workspace_preview(id, &request)),
+            "workspace_preview" => only(&["preview", "width"], &request)
+                .and_then(|()| self.workspace_preview(id, &request)),
+            "close_workspace_preview" => only(&["preview"], &request)
+                .and_then(|()| self.close_workspace_preview(id, &request)),
             "arrange_agent_workspace" => only(&["action", "thread", "window", "workspace", "visiting"], &request)
                 .and_then(|()| {
                     let text = |field: &str| match request.get(field) {

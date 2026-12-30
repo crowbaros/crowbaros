@@ -8,7 +8,7 @@ use crate::{
     json::quote,
     log,
     model::{
-        control::ControlConnection,
+        control::{ControlConnection, WorkspacePreview},
         ids::{ClientId, SurfaceId},
         xdg::ProgramKnown,
     },
@@ -32,6 +32,27 @@ impl State {
             self.controls.queue(id, &event);
             if !self.controls.flush(&mut self.event_loop, id) {
                 self.close_control(id);
+            }
+        }
+    }
+
+    pub(crate) fn end_workspace_previews_where(&mut self, end: impl Fn(&Self, &WorkspacePreview) -> bool) {
+        let ended: Vec<_> = self
+            .controls
+            .previews()
+            .filter(|(_, preview)| end(self, preview))
+            .map(|(id, preview)| (id, preview.number))
+            .collect();
+        for (id, number) in ended {
+            if let Some(connection) = self.controls.connection_mut(id) {
+                connection.close_preview(number);
+                self.controls.queue(
+                    id,
+                    &format!(r#"{{"event":"workspace_preview_ended","preview":{number}}}"#),
+                );
+                if !self.controls.flush(&mut self.event_loop, id) {
+                    self.close_control(id);
+                }
             }
         }
     }

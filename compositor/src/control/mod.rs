@@ -138,6 +138,7 @@ impl State {
                     told_asks: Some(Vec::new()),
                     told_root: crate::model::ask::RootState::default(),
                     follows: None,
+                    previews: Vec::new(),
                     held: None,
                 },
             );
@@ -229,6 +230,7 @@ impl State {
         if !self.controls.anyone_hears_events() {
             return;
         }
+        self.end_workspace_previews_where(|state, preview| !state.preview_allowed(preview));
         let snapshot = self.snapshot_fields();
         let ids = self
             .controls

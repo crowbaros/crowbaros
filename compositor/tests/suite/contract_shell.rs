@@ -309,6 +309,24 @@ fn clipboard_history(contract: &mut Contract) {
     assert!(history.field("items").items().is_empty(), "{history:?}");
 }
 
+fn workspace_previews(contract: &mut Contract) {
+    let desk = desk();
+    let mut control = Control::connect(&desk.compositor);
+    let _shell = open_drawer_beside_work(&desk.compositor);
+    assert_eq!(reply(&mut control, r#"{"op":"focus_agent"}"#), OK);
+    press_on_agents_surface(&desk.compositor);
+    answered(contract, &mut control, "open_workspace_preview");
+    answered(contract, &mut control, "workspace_preview");
+    answered(contract, &mut control, "close_workspace_preview");
+    press_on_agents_surface(&desk.compositor);
+    answered(contract, &mut control, "open_workspace_preview");
+    desk.compositor.with(|state| state.lock("test"));
+    contract.assert_event(
+        "workspace_preview_ended",
+        &event(&mut control, "workspace_preview_ended"),
+    );
+}
+
 fn the_agents_surface_and_shares(contract: &mut Contract) {
     let mut desk = desk();
     let mut control = Control::connect(&desk.compositor);
@@ -462,6 +480,7 @@ fn fulcrum_takes_and_answers_every_message_of_the_shells_control_channel() {
     windows_and_workspaces(&mut contract);
     keys_and_displays(&mut contract);
     clipboard_history(&mut contract);
+    workspace_previews(&mut contract);
     the_agents_surface_and_shares(&mut contract);
     asks_and_acts_as_root(&mut contract);
     an_unlock_where_the_unlock_authority_listens(&mut contract);

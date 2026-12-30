@@ -194,6 +194,7 @@ impl State {
                     return Err("token requires kind".into());
                 }
                 self.shares.revoke_thread(&thread);
+                self.end_workspace_previews_where(|_, preview| preview.thread == thread);
                 self.agent_input_share_revoked(&thread);
             }
             Some(kind_val) => {

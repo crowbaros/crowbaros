@@ -55,6 +55,7 @@ impl State {
     /// preserving active shares and allowances.
     pub(crate) fn stop_all_agent_input(&mut self) {
         let was_stopped = self.agent_input.set_stopped(true);
+        self.end_workspace_previews_where(|_, _| true);
         self.refuse_thread_asks("stopped");
         self.shares.recordings_mut().end_where(RecordingEnd::Stopped, |_| true);
         self.cancel_pending_paced_ops(|_| true, "stopped", "the person stopped the Agent's hands");

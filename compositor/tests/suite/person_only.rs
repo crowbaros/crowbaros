@@ -1247,3 +1247,26 @@ pub(super) fn assert_program_messages(contract: &mut Contract, compositor: &Comp
     let reply = authority.ask(&contract.request("program"));
     contract.assert_reply("program", &reply);
 }
+
+#[test]
+fn workspace_previews_exclude_person_only_and_unidentified_programs_even_after_a_grant() {
+    use super::workspace_preview::{check_pixels, frame, open, press, refused};
+    for told in [Told::AtItsFirstWindow, Told::Never, Told::AnotherProgram] {
+        let mut desk = Desk::new(Authority::Opened, told);
+        let request = open(1, THREAD, &desk.keeper_id);
+        assert_eq!(reply(&mut desk.control, r#"{"op":"focus_agent"}"#), OK);
+        press(&desk.compositor, InputSource::Human);
+        if told == Told::AnotherProgram {
+            assert_eq!(reply(&mut desk.control, &request), OK);
+            check_pixels(&mut desk.control, 1, "d06010", &["402080"]);
+            desk.becomes_person_only();
+            assert_eq!(
+                desk.control.message(),
+                r#"{"event":"workspace_preview_ended","preview":1}"#
+            );
+            press(&desk.compositor, InputSource::Human);
+        }
+        refused(&mut desk.control, &request);
+        refused(&mut desk.control, &frame(1));
+    }
+}

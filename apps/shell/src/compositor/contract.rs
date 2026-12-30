@@ -125,6 +125,9 @@ fn the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_repl
         "move_window",
         "close_window",
         "show_agent_workspace",
+        "open_workspace_preview",
+        "workspace_preview",
+        "close_workspace_preview",
         "arrange_agent_workspace",
         "return_window",
         "launching",
@@ -179,6 +182,19 @@ fn the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_repl
     compositor.move_window(PERSONS_WINDOW, 3).unwrap();
     compositor.close_window(PERSONS_WINDOW).unwrap();
     compositor.show_agent_workspace(THREAD).unwrap();
+    compositor.open_workspace_preview(1, THREAD, THREADS_WINDOW).unwrap();
+    let pixels = compositor.workspace_preview(1, 8, &|| true).unwrap();
+    let expected = (0..40)
+        .flat_map(|index| {
+            if index / 8 < 2 && index % 8 < 3 {
+                [0xd0, 0x60, 0x10, 0xff]
+            } else {
+                [0x08, 0x0d, 0x12, 0xff]
+            }
+        })
+        .collect::<Vec<u8>>();
+    assert_eq!(pixels, expected);
+    compositor.close_workspace_preview(1).unwrap();
     compositor
         .arrange_agent_workspace(
             crowbar_protocol::lever::WorkspaceAction::BringHere,

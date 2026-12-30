@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-use crate::agent::{AgentRenderSnapshot, AgentState};
+use crate::agent::{AgentController, AgentState};
 use crate::agent_workspaces::{self, MenuEntry, WindowAction};
-use crate::compositor::{AGENT_WORKSPACE, Request, Snapshot};
+use crate::compositor::{AGENT_WORKSPACE, Client, Request, Snapshot};
 use crowbar_protocol::lever::{GoalTask, TaskSummary, WorkspaceAction};
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
@@ -9,6 +9,9 @@ pub(super) struct Assignment {
     front: String,
     parent: String,
     task: String,
+    group: String,
+    turn: u64,
+    child_turn: u64,
     pub(super) child: String,
 }
 
@@ -17,7 +20,8 @@ impl Assignment {
         if !state.connected() || state.is_busy() || state.list_view() {
             return None;
         }
-        let child = &task.child.as_ref()?.thread;
+        let link = task.child.as_ref()?;
+        let child = &link.thread;
         let open = |id: &str| {
             state
                 .threads()
@@ -33,14 +37,18 @@ impl Assignment {
             front: state.thread()?.into(),
             parent: parent.into(),
             task: task.id.clone(),
+            group: task.group.clone(),
+            turn: task.turn,
+            child_turn: link.turn,
             child: child.clone(),
         })
     }
 
-    pub(super) fn matches(&self, controller: &AgentRenderSnapshot) -> bool {
-        let state = &controller.state;
+    pub(super) fn matches(&self, controller: &AgentController) -> bool {
+        let state = controller.state();
+        let beside = controller.parent_state();
         let Some(parent) = std::iter::once(state)
-            .chain(controller.parent_state.as_deref())
+            .chain(beside.as_deref())
             .find(|state| state.thread() == Some(self.parent.as_str()))
         else {
             return false;
@@ -51,6 +59,17 @@ impl Assignment {
             .and_then(|task| Self::current(state, &self.parent, task))
             .as_ref()
             == Some(self)
+    }
+
+    pub(super) fn window<'a>(&self, snapshot: &'a Snapshot, id: &str) -> Option<&'a Client> {
+        if !available(snapshot) {
+            return None;
+        }
+        snapshot.clients.iter().find(|client| {
+            client.address == id
+                && client.thread.as_ref() == Some(&self.child)
+                && client.workspace.id == AGENT_WORKSPACE
+        })
     }
 
     pub(super) fn windows(&self, snapshot: &Snapshot) -> Option<Vec<MenuEntry>> {
@@ -111,13 +130,7 @@ impl Choice {
         }
         let child = self.assignment.child.as_str();
         let visiting = snapshot.visiting.as_deref() == Some(child);
-        let owns = |window: &str| {
-            snapshot.clients.iter().any(|client| {
-                client.address == window
-                    && client.thread.as_deref() == Some(child)
-                    && client.workspace.id == AGENT_WORKSPACE
-            })
-        };
+        let owns = |window: &str| self.assignment.window(snapshot, window).is_some();
         match &self.action {
             Action::Return if visiting => Some(vec![Request::arrange(WorkspaceAction::Return, child, None, snapshot)]),
             Action::Visit(window) if !visiting && owns(window) => Some(vec![Request::arrange(

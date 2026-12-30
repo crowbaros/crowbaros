@@ -511,6 +511,36 @@ impl State {
         (pixel_scene.size.0 > 0 && pixel_scene.size.1 > 0).then_some(pixel_scene)
     }
 
+    pub(crate) fn workspace_preview_scene(&self, workspace: u32, width: i32) -> Option<Scene> {
+        let area = self.agent_workspace(workspace)?;
+        let bounds = Rect::new(0, 0, area.size.0, area.size.1);
+        let mut elements = Vec::new();
+        for window in self
+            .window_stack()
+            .iter()
+            .filter(|w| w.workspace == workspace && !w.minimized)
+        {
+            let client = self.surface(window.surface)?.client;
+            let start = elements.len();
+            self.push_window(window, None, area.origin, bounds, Audience::Person, &mut elements);
+            if elements[start..].iter().any(|element| match element {
+                Element::Surface { surface, .. } => self.surface(*surface).is_none_or(|s| s.client != client),
+                _ => false,
+            }) {
+                return None;
+            }
+        }
+        Some(
+            Scene {
+                output: None,
+                size: area.size,
+                background: self.theme_colors.background(),
+                elements,
+            }
+            .fitted((width, width)),
+        )
+    }
+
     /// The pixels of an output a recording of it, or of a region of it in its
     /// logical coordinates, holds. `None` where the region is wholly outside.
     pub(crate) fn recorded_area(&self, number: u64, region: Option<Rect>) -> Option<Rect> {

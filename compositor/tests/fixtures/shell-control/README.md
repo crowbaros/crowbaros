@@ -56,6 +56,27 @@ goes by `thread`.
 The `window_icon` request carries 16 × 16 straight RGBA pixels in row order,
 two hexadecimal digits per byte. Empty text selects the built-in icon.
 
+## Workspace previews
+
+`open_workspace_preview` spends one recent real press on the Agent’s
+surface. The shell chooses a positive `preview` number unique among its
+open previews. The connection holds at most eight. The grant names the
+current drawer or popped-out Agent surface, Lever session, child thread,
+Agent workspace and an unminimized window there. It gives no thread a
+share. `workspace_preview` asks for one frame. It accepts a width of 8
+through 192 pixels and fits the 1280 × 800 workspace to that width,
+rounding the height to the nearest pixel. The reply echoes the number
+and gives `width`, `height` and `rgb` in row order, two hexadecimal digits
+per byte. Fulcrum sends no frames on its own.
+
+Fulcrum checks the grant at every request. Every unminimized window must
+belong to the child and be clear of program restrictions. Only those
+windows and their own surfaces appear, against a flat canvas. Losing the
+binding, hiding the Agent surface, locking, Stop or revoking the thread’s
+access ends the grant. Only the connection that held it gets
+`workspace_preview_ended`. A voluntary `close_workspace_preview` needs no
+event. Dropping the connection drops all its grants.
+
 ## Window frames
 
 The shell remembers the `frame_capabilities` reply for the connection.
@@ -128,6 +149,9 @@ more. The last column says what such a reply is written for.
 | `move_window` | [`move_window.request.json`](move_window.request.json) | [`move_window.reply.json`](move_window.reply.json) | Moves a window to one of the person's workspaces |  |
 | `close_window` | [`close_window.request.json`](close_window.request.json) | [`close_window.reply.json`](close_window.reply.json) | Asks a window to close |  |
 | `show_agent_workspace` | [`show_agent_workspace.request.json`](show_agent_workspace.request.json) | [`show_agent_workspace.reply.json`](show_agent_workspace.reply.json) | The person goes to a thread's Agent's workspace |  |
+| `open_workspace_preview` | [`open_workspace_preview.request.json`](open_workspace_preview.request.json) | [`open_workspace_preview.reply.json`](open_workspace_preview.reply.json) | Authorizes one child’s workspace on this connection | |
+| `workspace_preview` | [`workspace_preview.request.json`](workspace_preview.request.json) | [`workspace_preview.reply.json`](workspace_preview.reply.json) | Returns one [preview](#workspace-previews) | The desk, 8 × 5 pixels |
+| `close_workspace_preview` | [`close_workspace_preview.request.json`](close_workspace_preview.request.json) | [`close_workspace_preview.reply.json`](close_workspace_preview.reply.json) | Ends this preview | |
 | `arrange_agent_workspace` | [`arrange_agent_workspace.request.json`](arrange_agent_workspace.request.json) | [`arrange_agent_workspace.reply.json`](arrange_agent_workspace.reply.json) | Checks the owning thread, numbered workspace and current visit before visiting, returning or bringing one window over. Use null for no visit and a null window for return. |  |
 | `return_window` | [`return_window.request.json`](return_window.request.json) | [`return_window.reply.json`](return_window.reply.json) | Sends a thread's window back to its Agent's workspace |  |
 | `launching` | [`launching.request.json`](launching.request.json) | [`launching.reply.json`](launching.reply.json) | Says the person is starting an app | The token for the app, 32 hex digits, new for each launch |
@@ -167,6 +191,7 @@ word.
 | `snapshot` | [`snapshot.event.json`](snapshot.event.json) | The desk, as a connection is told of it once it has stated the version. It carries what the `snapshot` reply does |
 | `launcher` | [`launcher.event.json`](launcher.event.json) | The person tapped Super alone |
 | `summon` | [`summon.event.json`](summon.event.json) | The person pressed Super+L with the pointer on `DP-1`, while the Agent's surface does not have the keyboard |
+| `workspace_preview_ended` | [`workspace_preview_ended.event.json`](workspace_preview_ended.event.json) | Lock ended the grant for preview 1 |
 | `locked` | [`locked.event.json`](locked.event.json) | The desktop locked |
 | `unlocked` | [`unlocked.event.json`](unlocked.event.json) | The desktop unlocked |
 | `screenshot` | [`screenshot.event.json`](screenshot.event.json) | The person pressed Print |

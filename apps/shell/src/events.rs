@@ -49,6 +49,7 @@ pub(crate) enum Event {
     Lock(bool),
     Quit,
     Snapshot(crate::compositor::Snapshot),
+    WorkspacePreviewEnded(u64),
     /// Connected display names reported by the compositor.
     Displays(Vec<String>),
     /// Interactive display scale change reported by the compositor.
@@ -151,6 +152,7 @@ impl From<crate::compositor::Event> for Event {
             Told::MediaKey(key) => Event::MediaKey(key),
             Told::Lock(locked) => Event::Lock(locked),
             Told::Snapshot(snapshot) => Event::Snapshot(snapshot),
+            Told::WorkspacePreviewEnded(preview) => Event::WorkspacePreviewEnded(preview),
             Told::Displays(displays) => Event::Displays(displays),
             Told::DisplayScale(scale) => Event::DisplayScale(scale),
             Told::SharesChanged(shares) => Event::SharesChanged(shares),

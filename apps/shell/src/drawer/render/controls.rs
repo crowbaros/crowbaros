@@ -576,6 +576,23 @@ impl AgentSurface {
         self.thread_control(id)
     }
 
+    pub(super) fn track_workspace_preview(&self, number: u64) -> impl IntoElement {
+        let frame = self.frame.clone();
+        canvas(
+            move |bounds, window, _| {
+                let screen = Bounds {
+                    origin: point(px(0.), px(0.)),
+                    size: window.viewport_size(),
+                };
+                let area = bounds.intersect(&window.content_mask().bounds).intersect(&screen);
+                frame.borrow_mut().preview_tiles.push((number, !area.is_empty()));
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+
     pub(super) fn visible_control(&self, id: String) -> impl IntoElement {
         visible_in(self.frame.clone(), id)
     }

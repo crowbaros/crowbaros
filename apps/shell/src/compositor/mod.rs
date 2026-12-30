@@ -10,7 +10,7 @@ mod protocol;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use client::{CompositorClient, WorkspaceOutcome};
+pub(crate) use client::{CompositorClient, WorkspaceOutcome, WorkspacePreview};
 #[cfg(test)]
 use client::{adapter_for, wait_for_a_display_on};
 #[cfg(test)]

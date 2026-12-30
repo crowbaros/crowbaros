@@ -114,17 +114,33 @@ pub(crate) fn handle_agent_event(model: &Entity<Model>, agent_event: agent::Agen
         agent::AgentEvent::Disconnected => {
             on_surface(model, cx, |surface, window, cx| {
                 surface.remember_place(Some(window), cx);
+                surface.clear_workspace_previews(Some(window), cx);
                 surface.fail_lightbox_attachment("The Agent is not reachable right now.", window, cx);
             });
         }
         _ => {}
     }
+    let assignment_changed = matches!(
+        &agent_event,
+        agent::AgentEvent::Task { .. }
+            | agent::AgentEvent::TaskParent { .. }
+            | agent::AgentEvent::Threads { .. }
+            | agent::AgentEvent::ThreadChanges { .. }
+            | agent::AgentEvent::ThreadUpdated { .. }
+            | agent::AgentEvent::ThreadFinished { .. }
+            | agent::AgentEvent::Lifecycle { .. }
+            | agent::AgentEvent::Connected { .. }
+            | agent::AgentEvent::Recovered(_)
+            | agent::AgentEvent::Resumed(_)
+    );
     let live = agent_window(model.read(cx)).is_some_and(|w| w.update(cx, |_, _, _| ()).is_ok());
     let (closed_externally, effects) = model.update(cx, |m, _| {
         process_agent_event_slot(&mut m.agent_window, &mut m.agent, |_| live, agent_event)
     });
     if closed_externally {
         log::info!("SHELL agent-surface up=false reason=external-close");
+    } else if assignment_changed {
+        on_surface(model, cx, super::AgentSurface::recheck_workspace_previews);
     }
     apply_effects_from_app(model, effects, cx)
 }

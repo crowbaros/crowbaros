@@ -397,6 +397,21 @@ impl Render for AgentSurface {
         self.clear_selection_frame_for_render();
         self.let_go_of_previews(window, cx);
         let mut previous = self.frame.take();
+        if !self.workspace_previews().active().is_empty() {
+            cx.defer_in(window, |this, window, cx| {
+                let model = this.model.read(cx);
+                let covered = this.has_lightbox()
+                    || this.picker_open
+                    || model.agent.header_menu_open()
+                    || model.agent.share_menu_open()
+                    || model.agent.project_form_open()
+                    || model.agent.folder_picker_open()
+                    || (this.popped && super::window::agent_window_minimized(&model.snapshot.clients));
+                this.scroll
+                    .workspace_previews
+                    .sync(&this.frame.borrow().preview_tiles, covered, window, cx);
+            });
+        }
         if let Some(ready) = previous.after_draw.take() {
             cx.defer(ready);
         }

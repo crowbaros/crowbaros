@@ -78,6 +78,9 @@ fn sync_appearance_lock(model: &Entity<Model>, locked: bool, cx: &mut App) {
     }
     if locked {
         chrome::finish_transition(model, cx);
+        if let Some(drawer) = drawer::agent_window(model.read(cx)) {
+            let _ = drawer.update(cx, |view, window, cx| view.clear_workspace_previews(Some(window), cx));
+        }
     }
 }
 
@@ -171,6 +174,13 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             Event::MediaKey(key) => quick_settings::handle_media_key(model, key, cx),
             Event::Osd { kind, percent, muted } => quick_settings::show_osd(model, kind, percent, muted, cx),
             Event::Quit => cx.quit(),
+            Event::WorkspacePreviewEnded(number) => {
+                if let Some(drawer) = drawer::agent_window(model.read(cx)) {
+                    let _ = drawer.update(cx, |view, window, cx| {
+                        view.end_workspace_preview(number, Some(window), cx);
+                    });
+                }
+            }
             Event::Snapshot(s) => {
                 sync_appearance_lock(model, !s.connected || s.locked, cx);
                 if drawer::reconcile_drawer_window(model, cx) {

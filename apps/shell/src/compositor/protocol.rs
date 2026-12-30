@@ -253,6 +253,9 @@ enum WireEvent {
     StopAgent,
     PutAgentAway,
     Snapshot(SnapshotPayload),
+    WorkspacePreviewEnded {
+        preview: u64,
+    },
     SharesChanged(SharesPayload),
     Root(RootState),
     Asks {
@@ -298,6 +301,7 @@ impl WireEvent {
             Self::StopAgent => Some(Event::StopAgent),
             Self::PutAgentAway => Some(Event::PutAgentAway),
             Self::Snapshot(payload) => Some(Event::Snapshot(payload.into_snapshot())),
+            Self::WorkspacePreviewEnded { preview } => Some(Event::WorkspacePreviewEnded(preview)),
             Self::SharesChanged(payload) => Some(Event::SharesChanged(payload.into_snapshot())),
             Self::Root(root) => Some(Event::RootState(root)),
             Self::Asks { threads } => Some(Event::AsksWaiting(threads)),
@@ -644,6 +648,7 @@ pub(crate) enum Event {
     MediaKey(MediaKey),
     Lock(bool),
     Snapshot(Snapshot),
+    WorkspacePreviewEnded(u64),
     Displays(Vec<String>),
     DisplayScale(DisplayScale),
     SharesChanged(SharesSnapshot),
@@ -1056,6 +1061,18 @@ pub(super) enum ControlRequest<'a> {
     CloseWindow {
         id: &'a str,
     },
+    OpenWorkspacePreview {
+        preview: u64,
+        thread: &'a str,
+        window: &'a str,
+    },
+    WorkspacePreview {
+        preview: u64,
+        width: u32,
+    },
+    CloseWorkspacePreview {
+        preview: u64,
+    },
     ArrangeAgentWorkspace {
         action: WorkspaceAction,
         thread: &'a str,
@@ -1150,6 +1167,45 @@ pub(super) enum ControlRequest<'a> {
     Configure(serde_json::Value),
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "reply", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum PreviewReply {
+    WorkspacePreview {
+        preview: u64,
+        width: u32,
+        height: u32,
+        rgb: String,
+    },
+}
+
+impl PreviewReply {
+    pub(super) fn rgba(self, number: u64, requested: u32) -> Result<Vec<u8>> {
+        let Self::WorkspacePreview {
+            preview,
+            width,
+            height,
+            rgb,
+        } = self;
+        if number != preview
+            || requested != width
+            || !(8..=192).contains(&width)
+            || height != (width * 5 + 4) / 8
+            || rgb.len() != (width * height * 6) as usize
+            || !rgb.as_bytes().iter().all(u8::is_ascii_hexdigit)
+        {
+            bail!("Invalid workspace preview");
+        }
+        let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+        for start in (0..rgb.len()).step_by(6) {
+            for at in [start, start + 2, start + 4] {
+                rgba.push(u8::from_str_radix(&rgb[at..at + 2], 16)?);
+            }
+            rgba.push(255);
+        }
+        Ok(rgba)
+    }
+}
+
 /// What the shell asks of the compositor it runs under: the windows and
 /// workspaces, focus, lock, clipboard history, outputs, and settings.
 pub(crate) trait Adapter: Send + Sync {
@@ -1169,6 +1225,9 @@ pub(crate) trait Adapter: Send + Sync {
     /// Shows a thread's Agent's workspace in place of the person's, on the
     /// display the pointer is on.
     fn show_agent_workspace(&self, thread: &str) -> Result<()>;
+    fn open_workspace_preview(&self, preview: u64, thread: &str, window: &str) -> Result<()>;
+    fn workspace_preview(&self, preview: u64, width: u32, visible: &dyn Fn() -> bool) -> Result<Vec<u8>>;
+    fn close_workspace_preview(&self, preview: u64) -> Result<()>;
     fn arrange_agent_workspace(
         &self,
         action: WorkspaceAction,

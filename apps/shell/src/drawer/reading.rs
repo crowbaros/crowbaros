@@ -90,6 +90,7 @@ pub(super) struct ScrollState {
     pub(super) retry_question: Option<FocusHandle>,
     pub(super) closing: Option<super::focus::ClosingNotice>,
     pub(super) workspace_feedback: super::WorkspaceFeedback,
+    pub(super) workspace_previews: super::workspace_preview::Previews,
     pub(super) keyboard: bool,
     pub(super) pending_steps: Vec<fn(&mut Window, &mut App)>,
     pub(super) header_menu: Option<Rc<super::focus::HeaderMenuFocus>>,

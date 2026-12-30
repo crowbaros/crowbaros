@@ -16,6 +16,85 @@ use super::{
 };
 use crate::channel::{Receiver, Sender, channel};
 
+enum WindowRequest {
+    Follow(Option<String>),
+    OpenPreview {
+        number: u64,
+        thread: String,
+        window: String,
+    },
+    Frame {
+        number: u64,
+        reply: async_channel::Sender<Vec<u8>>,
+    },
+    ClosePreview(u64),
+}
+
+fn serve_windows(adapter: &dyn Adapter, requests: mpsc::Receiver<WindowRequest>) {
+    let mut previews = std::collections::BTreeSet::new();
+    for request in requests {
+        match request {
+            WindowRequest::Follow(address) => {
+                if let Err(error) = adapter.follow_window(address.as_deref()) {
+                    log::warn!("Following a window: {error}");
+                }
+            }
+            WindowRequest::OpenPreview { number, thread, window } => {
+                if adapter.open_workspace_preview(number, &thread, &window).is_ok() {
+                    previews.insert(number);
+                }
+            }
+            WindowRequest::Frame { number, reply } => {
+                if previews.contains(&number)
+                    && let Ok(pixels) =
+                        adapter.workspace_preview(number, WorkspacePreview::WIDTH, &|| !reply.is_closed())
+                {
+                    let _ = reply.try_send(pixels);
+                }
+            }
+            WindowRequest::ClosePreview(number) => {
+                previews.remove(&number);
+                let _ = adapter.close_workspace_preview(number);
+            }
+        }
+    }
+}
+
+pub(crate) struct WorkspacePreview {
+    pub(crate) number: u64,
+    requests: mpsc::Sender<WindowRequest>,
+    pending: Option<Receiver<Vec<u8>>>,
+}
+
+impl WorkspacePreview {
+    pub(crate) const WIDTH: u32 = 192;
+    pub(crate) const HEIGHT: u32 = 120;
+
+    pub(crate) fn frame(&mut self) -> Receiver<Vec<u8>> {
+        self.cancel_frame();
+        let (reply, receive) = async_channel::bounded(1);
+        self.pending = Some(receive.clone());
+        let _ = self.requests.send(WindowRequest::Frame {
+            number: self.number,
+            reply,
+        });
+        receive
+    }
+
+    pub(crate) fn cancel_frame(&mut self) {
+        if let Some(pending) = self.pending.take() {
+            pending.close();
+        }
+    }
+}
+
+impl Drop for WorkspacePreview {
+    fn drop(&mut self) {
+        self.cancel_frame();
+        let _ = self.requests.send(WindowRequest::ClosePreview(self.number));
+    }
+}
+
 enum Keyboard {
     FocusAgent(bool),
     Ready(Sender<()>),
@@ -47,8 +126,7 @@ pub(super) fn adapter_for(
 pub(crate) struct CompositorClient {
     adapter: Option<Arc<dyn Adapter>>,
     keyboard_tx: Option<mpsc::Sender<Keyboard>>,
-    /// The windows to follow, one after another.
-    following_tx: Option<mpsc::Sender<Option<String>>>,
+    windows: Option<mpsc::Sender<WindowRequest>>,
 }
 
 impl CompositorClient {
@@ -87,19 +165,13 @@ impl CompositorClient {
                 }
             }
         });
-        let (following_tx, following) = mpsc::channel::<Option<String>>();
-        let follower = adapter.clone();
-        std::thread::spawn(move || {
-            for address in following {
-                if let Err(error) = follower.follow_window(address.as_deref()) {
-                    log::warn!("Following a window: {error}");
-                }
-            }
-        });
+        let (windows, requests) = mpsc::channel();
+        let worker = adapter.clone();
+        std::thread::spawn(move || serve_windows(worker.as_ref(), requests));
         Self {
             adapter: Some(adapter),
             keyboard_tx: Some(tx),
-            following_tx: Some(following_tx),
+            windows: Some(windows),
         }
     }
 
@@ -107,12 +179,27 @@ impl CompositorClient {
         Self {
             adapter: None,
             keyboard_tx: None,
-            following_tx: None,
+            windows: None,
         }
     }
 
     pub(crate) fn adapter(&self) -> Result<&Arc<dyn Adapter>> {
         self.adapter.as_ref().context("No compositor to talk to")
+    }
+
+    pub(crate) fn preview_workspace(&self, thread: String, window: String) -> Option<WorkspacePreview> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let requests = self.windows.as_ref()?.clone();
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        requests
+            .send(WindowRequest::OpenPreview { number, thread, window })
+            .ok()?;
+        Some(WorkspacePreview {
+            number,
+            requests,
+            pending: None,
+        })
     }
 
     pub(crate) fn clipboard_history(&self, clear: bool) -> Result<Vec<String>> {
@@ -383,8 +470,8 @@ impl CompositorClient {
     /// Asks the compositor to tell where a window is from here on, or no window. The last one asked
     /// for is the one that is followed.
     pub(crate) fn follow_window(&self, address: Option<String>) {
-        if let Some(following) = &self.following_tx {
-            let _ = following.send(address);
+        if let Some(windows) = &self.windows {
+            let _ = windows.send(WindowRequest::Follow(address));
         }
     }
 
