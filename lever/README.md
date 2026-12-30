@@ -8514,11 +8514,13 @@ discards the staging folder without publishing it. Disconnecting the
 creator also cancels preparation. Once Lever has recorded the copy for
 publication, cancellation returns `refused`.
 Check the list or retry the original request to learn the outcome.
-If publication fails after that, Lever sets the folder aside and flushes
-the deletion of the record to disk before removing the folder. The key
-can be used again. If Lever ends during removal, its next start finishes
-it. If Lever can't set the folder aside, it deletes nothing and keeps the
-record. Repeat the request to publish that copy.
+If publication fails after that, Lever gives the folder a removal name
+and syncs its parent directory. Then it deletes the database record and
+flushes that deletion to disk before removing the folder. The key can be
+used again. If Lever ends during removal, its next start syncs the
+directory before finishing the removal. If that sync fails, Lever keeps
+the record. If Lever can't rename the folder, it deletes nothing and
+keeps the record. Repeat the request to publish that copy.
 
 If Lever stopped after recording a copy but before publishing it, the
 list can show the working folder as unavailable. Repeat the request to
@@ -11148,7 +11150,10 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   next start clears these two kinds of unfinished work. A copy under
   `copies/.preparing-<copy-id>` is complete and waits to be published.
   Lever flushes the files before marking the copy prepared and its
-  database record before giving the copy its final name. See the
+  database record before giving the copy its final name. To publish
+  the copy, the worker syncs the prepared directory, checks the source
+  and the prepared folder's identity, then checks permission to publish
+  just before the rename. See the
   [copy measurements and recovery checks](../docs/development/lever-project-copies-2026-12-30.md).
   Lever keeps a prepared copy unless it was made for a delegate and no
   task took it.
