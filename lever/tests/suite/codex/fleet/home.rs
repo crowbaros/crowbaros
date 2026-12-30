@@ -486,6 +486,12 @@ fn routine_skill_examples_switches_and_long_public_ids_can_be_offered_and_read()
             "requests",
             r#"Run `curl --header "Authorization: Bearer $(gh auth token)" https://example.org`."#,
         ),
+        (
+            "commands",
+            r#"bash -c 'GH_TOKEN=$GITHUB_TOKEN gh pr list'
+{"args":["curl","-H","Authorization: Bearer $TOKEN","https://example.org"]}
+curl --header "Content-Type: application/json" https://example.org"#,
+        ),
     ] {
         examples.push((
             format!("global/skills/{name}/SKILL.md"),

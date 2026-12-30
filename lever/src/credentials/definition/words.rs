@@ -7,8 +7,7 @@ use context::{Context, Quote};
 pub(super) struct Word<'a> {
     pub(super) raw: &'a str,
     pub(super) source: &'a str,
-    context: Context,
-    document: &'a str,
+    context: Context<'a>,
 }
 
 fn separator(c: char) -> bool {
@@ -32,11 +31,11 @@ fn list_marker(raw: &str, after: &str) -> bool {
 pub(super) fn words(text: &str) -> impl Iterator<Item = Word<'_>> + Clone {
     let mut rest = text;
     let mut start = true;
-    let mut context = Context::default();
+    let mut context = Context::new(text);
     text.split_inclusive(separator).filter_map(move |piece| {
         let source = rest;
         let before = context;
-        context = context.through(text, source, piece.len());
+        context = context.through(source, piece.len());
         rest = &rest[piece.len()..];
         let raw = piece.trim_end_matches(separator);
         let prefix = start && (raw.trim_matches('>').is_empty() || list_marker(raw, &source[raw.len()..]));
@@ -54,7 +53,6 @@ pub(super) fn words(text: &str) -> impl Iterator<Item = Word<'_>> + Clone {
             raw,
             source,
             context: before,
-            document: text,
         })
     })
 }
@@ -84,8 +82,7 @@ impl<'a> Word<'a> {
         Self {
             raw: value,
             source: value,
-            context: Context::default(),
-            document: value,
+            context: Context::new(value),
         }
     }
 
@@ -93,14 +90,12 @@ impl<'a> Word<'a> {
         Self {
             raw: &self.raw[bytes..],
             source: &self.source[bytes..],
-            context: self.context.through(self.document, self.source, bytes),
-            document: self.document,
+            context: self.context.through(self.source, bytes),
         }
     }
 
     pub(super) fn form(self) -> bool {
-        self.context
-            .form(&self.document[..self.document.len() - self.source.len()])
+        self.context.form(self.source)
     }
 
     pub(super) fn starts_quoted(self) -> bool {

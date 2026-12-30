@@ -268,7 +268,10 @@ fn assignment<'a>(previous: &str, word: Word<'a>, following: impl Iterator<Item 
                 .and_then(|rest| rest.strip_prefix('&'))
                 .is_some_and(starts_assignment)
             && word.form();
-        if !form && !(name == "--header" && header_argument(value)) && value.literal() {
+        if form || name == "--header" && header_argument(value) {
+            continue;
+        }
+        if value.literal() {
             return true;
         }
     }
