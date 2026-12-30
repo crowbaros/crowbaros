@@ -1,5 +1,5 @@
 use super::*;
-use crate::backend::LeverBackend;
+use crate::backend::{LeverBackend, LiveLeverBackend};
 use crowbar_ipc::frames::{LARGE_MAX_FRAME, VERSION_1, encode_frame, read_frame_bytes};
 use crowbar_protocol::lever::{FleetMachine, HomeSelection, MachineId, ServerMessage, SharedDefinition};
 use std::io::{Read, Write};

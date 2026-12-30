@@ -1,4 +1,4 @@
-use super::{BackendError, LiveLeverBackend, REQUEST_TIMEOUT, reply_before};
+use super::{BackendError, FramedStream, REQUEST_TIMEOUT, exchange_before, reply_before};
 use crowbar_protocol::lever::{
     AgentHomeReply, ClientRequest, DefinitionPath, FleetCall, FleetDestination, FleetHomeCall, FleetHomeReport,
     FleetPair, FleetReply, FleetReport, FleetRequest, HomeFile, HomeOffer, HomeReview, LinkedProject,
@@ -68,11 +68,12 @@ fn changed() -> BackendError {
     BackendError::Transport("The pairing or offer changed. Check both machines and start a new review.".into())
 }
 
-impl LiveLeverBackend {
-    pub(super) fn home_query(&self, query: Query) -> Result<Answer, BackendError> {
-        match query {
-            Query::Machines(None) => {
-                if let Reply::Fleet(reply) = self.request(&fleet(FleetRequest::List {}))?
+impl Query {
+    pub(super) fn run(self, mut stream: FramedStream, deadline: Instant) -> Result<Answer, BackendError> {
+        let mut send = |req: &ClientRequest| exchange_before(&mut stream, req, deadline);
+        match self {
+            Self::Machines(None) => {
+                if let Reply::Fleet(reply) = send(&fleet(FleetRequest::List {}))?
                     && let FleetReply::List { local, pairs } = *reply
                 {
                     let sources = pairs
@@ -84,11 +85,11 @@ impl LiveLeverBackend {
                 }
                 Err(changed())
             }
-            Query::Machines(Some(local)) => {
+            Self::Machines(Some(local)) => {
                 let links = LinkedProjectRequest::Links {
                     local: Some(local.clone()),
                 };
-                if let Reply::LinkedProject(reply) = self.request(&ClientRequest::LinkedProject(Box::new(links)))?
+                if let Reply::LinkedProject(reply) = send(&ClientRequest::LinkedProject(Box::new(links)))?
                     && let LinkedProjectReply::Links { pairs, links } = *reply
                 {
                     let sources = links
@@ -103,7 +104,7 @@ impl LiveLeverBackend {
                 }
                 Err(changed())
             }
-            Query::Inspect(source, address) => {
+            Self::Inspect(source, address) => {
                 let destination = FleetDestination {
                     pair: source.pair.clone(),
                     address,
@@ -112,7 +113,7 @@ impl LiveLeverBackend {
                     destination: destination.clone(),
                     operation: FleetCall::Home(FleetHomeCall::Inspect {}),
                 };
-                if let Reply::Fleet(reply) = self.request(&fleet(contact))?
+                if let Reply::Fleet(reply) = send(&fleet(contact))?
                     && let FleetReply::Received {
                         destination: from,
                         response: FleetReport::Home(report),
@@ -125,14 +126,9 @@ impl LiveLeverBackend {
                 }
                 Err(changed())
             }
-            Query::Compare(request) => {
+            Self::Compare(request) => {
                 let path = request.target().ok_or_else(changed)?;
-                let deadline = Instant::now() + REQUEST_TIMEOUT;
-                let mut stream = self.connect(deadline)?;
-                stream
-                    .write_frame_before(&fleet(FleetRequest::ReviewHome(request.clone())), deadline)
-                    .map_err(|_| changed())?;
-                let reply = reply_before(&mut stream, deadline, |_| changed().to_string())?;
+                let reply = send(&fleet(FleetRequest::ReviewHome(request.clone())))?;
                 if let Reply::Fleet(reply) = reply
                     && let FleetReply::HomeReview(review) = *reply
                     && review.answers(&request)

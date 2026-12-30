@@ -243,11 +243,7 @@ impl LiveLeverBackend {
     }
 
     fn request_before(&self, req: &ClientRequest, deadline: Instant) -> Result<Reply, BackendError> {
-        let mut stream = self.connect(deadline)?;
-        stream
-            .write_frame_before(req, deadline)
-            .map_err(|e| BackendError::Disconnected(format!("Could not send request to Lever: {e}")))?;
-        reply_before(&mut stream, deadline, |e| format!("Lost connection to Lever: {e}"))
+        exchange_before(&mut self.connect(deadline)?, req, deadline)
     }
 
     /// Spawns a background watcher thread that subscribes to Lever's `watch`
@@ -465,6 +461,13 @@ fn action_refusal(err: crowbar_actions::ActionError) -> BackendError {
 
 fn read_next_reply(stream: &mut FramedStream, deadline: Instant) -> Result<Reply, BackendError> {
     reply_before(stream, deadline, |e| e.to_string())
+}
+
+fn exchange_before(stream: &mut FramedStream, req: &ClientRequest, deadline: Instant) -> Result<Reply, BackendError> {
+    stream
+        .write_frame_before(req, deadline)
+        .map_err(|e| BackendError::Disconnected(format!("Could not send request to Lever: {e}")))?;
+    reply_before(stream, deadline, |e| format!("Lost connection to Lever: {e}"))
 }
 
 fn reply_before(
@@ -774,7 +777,8 @@ impl LeverBackend for LiveLeverBackend {
     }
 
     fn paired_home(&self, query: home::Query) -> Result<home::Answer, BackendError> {
-        self.home_query(query)
+        let deadline = Instant::now() + REQUEST_TIMEOUT;
+        query.run(self.connect(deadline)?, deadline)
     }
 
     fn agent_home(&self, request: AgentHomeRequest) -> Result<AgentHomeReply, BackendError> {
