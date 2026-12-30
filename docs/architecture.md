@@ -3404,6 +3404,20 @@ from what [Lever supports today](../lever/README.md#delegate).
   changes. An automatic turn cannot choose access, lift a Stop, change the
   person's defaults or carry another thread's allowances. The
   [trust model](#what-is-not-separated) still applies.
+- **Save instructions separately from assignments.** Keep [roles and
+  teams](../lever/README.md#named-teams) in the Agent's home. Resolve a
+  team for the giving harness and each role for the receiving harness,
+  under the same project and machine. Read one revision off the service
+  loop. A role contributes instructions to one ordinary assignment and
+  can require capabilities the child already has. Check all members
+  before accepting a team. Keep the person's exact choices, including
+  access and any return, through the queue and confirmation.
+- **Return by thread identity.** A saved name carries no history. Keep
+  the role and sources on the task. Only the same parent in the same
+  project can explicitly continue an idle member with the same role,
+  harness, Model, effort and access. Check the child again when recording
+  the new assignment. Preserve both results. Give independent work a
+  fresh thread even when the team and choices match.
 - **A report can carry on the person's request.** Keep a turn the harness
   begins separate in the record. To accept a main-session call on it,
   require a live link from the person's turn to the work the main session

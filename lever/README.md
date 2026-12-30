@@ -4887,6 +4887,7 @@ These belong to the whole request:
 
 | Field | What it asks for | Without it |
 | --- | --- | --- |
+| `team` | A name in `saved.teams`, with one assignment per member in order | No team, even for a single role |
 | `purpose` | A label for the group | The group's ID |
 | `messages` | `true` lets the delegates and the parent [exchange messages](#task-messages) | They work independently |
 | `earlier_turns` | `true` gives them the parent's earlier turns. Only with `messages` | No history |
@@ -6413,7 +6414,12 @@ cannot make the thread into a project. See the [caller checks](../docs/developme
 1. Call `delegate_targets` with `{}` or an `instance` to see who can take a
    task from this thread. The targets have the same fields as
    [`delegate-targets`](#delegate-targets). Use an instance, Model and effort
-   exactly as listed.
+   exactly as listed. Where Lever can offer [saved roles and teams](#named-teams),
+   `saved.roles` lists roles by receiving instance, `saved.teams` lists
+   teams for the parent and `saved.members` lists teammates you can ask
+   to resume. A `problem` explains why a choice cannot take work.
+   Discovery returns the sources and requirements. The instructions go
+   only to the assigned child and the person reviewing the request.
 
    With no instance filter an ordinary main session also sees `paired`
    when the person has [offered a destination](fleet-tasks.md#let-the-agent-hand-off-a-task)
@@ -9943,7 +9949,7 @@ Request:
   `full-access`, or `plan`). A new thread without one starts in the starting
   mode. One that changes an existing thread's mode comes with a
   `thread-updated` event before the turn's `message`.
-- `delegate`: optional single delegation target attached by the person from the
+- `delegate`: optional delegation choice attached by the person from the
   composer (`{"kind":"exact","instance":"...","model":"...","effort":"...","access":"files-only"}`)
   or terminal client (`{"kind":"named","name":"..."}`). Lever resolves it
   against the same live [`delegate-targets`](#delegate-targets) list, access, folder limit and
@@ -9954,9 +9960,18 @@ Request:
   `message`, `queued` and `resume`. A selection keeps the `access` the person
   saw through the queue and the assignment. If the target can't give exactly
   that any more, Lever refuses the message and asks the person to pick again. An
-  exact target without `access` is refused. If the parent later calls
-  `delegate` with another target, more access or more than one assignment on
-  that turn, Lever asks the person to confirm first.
+  exact target without `access` is refused.
+- The drawer also sends `{"kind":"saved","choice":{...}}` for a [role,
+  team or returning teammate](#named-teams). The `choice` has one `members`
+  entry per role in order. Each entry gives a `role`, a `target` with
+  `instance`, `model` and `effort`, the exact `access`, the role's `source`
+  if personal and `continue_child` only for a return. A team adds `team`
+  and, for a personal team, `team_source`. Include the Agent home's
+  `revision` whenever a source is personal. Lever checks the sources,
+  revision and every member again before accepting the message.
+  Choosing a target starts no task. Lever asks for confirmation if the
+  parent changes an explicit choice, adds an assignment or substitutes a
+  different saved definition when calling `delegate`.
 
 Reply:
 
