@@ -33,7 +33,7 @@ use process::{
 };
 pub(crate) use process::{
     CleanupPass, boot_ticks, cleanup_pass, command_arguments, is_harness_helper, is_mcp_bridge_process,
-    limit_allocator_arenas, original_group_remains, parent_group_session, pid_is_dead,
+    limit_allocator_arenas, original_group_remains, parent_group_session, pid_is_dead, retry_process_group,
 };
 pub use process::{
     PidFd, ProcEvent, ProcEventBatch, ProcEvents, ProcessExitStatus, ReapedOrphan, become_subreaper,

@@ -28,9 +28,11 @@ pub const DEFAULT_CGROUP_DIR: &str = ipc_cgroup::DEFAULT_LEVER_CGROUP_DIR;
 const CONTROLLERS: [&str; 3] = ["cpu", "memory", "pids"];
 
 #[derive(Clone)]
-struct StoppingGroups {
+struct StoppingGroup {
+    pgid: u32,
+    started: u64,
     next: Instant,
-    groups: Vec<(u32, u64)>,
+    delay: Duration,
 }
 
 /// Manages per-thread control groups under a delegated cgroup v2 root, with
@@ -47,7 +49,7 @@ pub struct CgroupManager {
     /// group placement was unavailable, so archive, delete, and unexpected
     /// exit still end every process of that thread.
     fallback_groups: HashMap<String, Vec<(u32, u64)>>,
-    stopping: Option<StoppingGroups>,
+    stopping: Vec<StoppingGroup>,
     retired_groups: HashSet<String>,
 }
 
@@ -58,7 +60,7 @@ impl CgroupManager {
             root_dir: None,
             placement_disabled: true,
             fallback_groups: HashMap::new(),
-            stopping: None,
+            stopping: Vec::new(),
             retired_groups: HashSet::new(),
         }
     }
@@ -74,7 +76,7 @@ impl CgroupManager {
                 root_dir: Some(root),
                 placement_disabled: false,
                 fallback_groups: HashMap::new(),
-                stopping: None,
+                stopping: Vec::new(),
                 retired_groups: HashSet::new(),
             },
             Err(err) => {
@@ -244,32 +246,48 @@ impl CgroupManager {
             remove_cgroup_dir(&dir);
         }
         if let Some(groups) = self.fallback_groups.remove(thread_id) {
-            self.kill_fallback_groups(groups, keep_pids);
+            for &(pgid, started) in &groups {
+                sys::kill_process_group(pgid, started, keep_pids);
+            }
             sys::reap_orphans(keep_pids);
-        }
-    }
-
-    fn kill_fallback_groups(&mut self, groups: Vec<(u32, u64)>, keep: &[u32]) {
-        for (pgid, started) in groups {
-            sys::kill_process_group(pgid, started, keep);
-            if sys::original_group_remains(pgid, started, keep) {
-                let stopping = self.stopping.get_or_insert_with(|| StoppingGroups {
-                    next: Instant::now() + Duration::from_millis(50),
-                    groups: Vec::new(),
-                });
-                stopping.groups.push((pgid, started));
+            for (pgid, started) in groups {
+                self.check_after_kill(pgid, started, keep_pids);
             }
         }
     }
 
+    pub(crate) fn check_after_kill(&mut self, pgid: u32, started: u64, keep: &[u32]) {
+        if sys::original_group_remains(pgid, started, keep)
+            && !self
+                .stopping
+                .iter()
+                .any(|group| (group.pgid, group.started) == (pgid, started))
+        {
+            let delay = Duration::from_millis(50);
+            self.stopping.push(StoppingGroup {
+                pgid,
+                started,
+                next: Instant::now() + delay,
+                delay,
+            });
+        }
+    }
+
     pub(crate) fn next_fallback_check(&self) -> Option<Instant> {
-        self.stopping.as_ref().map(|stopping| stopping.next)
+        self.stopping.iter().map(|group| group.next).min()
     }
 
     pub(crate) fn retry_fallback_kills(&mut self, keep: &[u32]) {
-        if let Some(stopping) = self.stopping.take() {
-            self.kill_fallback_groups(stopping.groups, keep);
-        }
+        let now = Instant::now();
+        self.stopping.retain_mut(|group| {
+            if group.next > now {
+                return true;
+            }
+            sys::retry_process_group(group.pgid, group.started, keep);
+            group.delay *= 2;
+            group.next = Instant::now() + group.delay;
+            group.delay < Duration::from_secs(1) && sys::original_group_remains(group.pgid, group.started, keep)
+        });
     }
 
     /// Resolves which thread owns a reaped orphan using its `/proc/<pid>/cgroup`
@@ -691,6 +709,41 @@ mod tests {
         assert!(logged.contains("without a control group"), "{logged}");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn one_cleanup_pass_backs_off_and_stops_retrying_a_persistent_group() {
+        use std::io::{BufRead, BufReader};
+
+        if !sys::in_reaper_test() {
+            return;
+        }
+        let mut harness = sys::spawn_harness("sh", &["-c".into(), "sleep 30 & echo $!".into()], &[], &[]).unwrap();
+        let pid = harness.id();
+        let started = sys::start_time(pid).unwrap();
+        let mut line = String::new();
+        BufReader::new(harness.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let protected = line.trim().parse().unwrap();
+        harness.wait().unwrap();
+        let mut mgr = CgroupManager::disabled();
+        mgr.record_fallback_process("thread", pid, started);
+        mgr.kill_thread_group("thread", &[protected]);
+        let mut waits = Vec::new();
+        while let Some(next) = mgr.next_fallback_check() {
+            if waits.len() == 8 {
+                break;
+            }
+            waits.push(next.saturating_duration_since(Instant::now()));
+            std::thread::sleep(*waits.last().unwrap());
+            let _pass = sys::cleanup_pass();
+            mgr.retry_fallback_kills(&[protected]);
+        }
+        assert!(!sys::pid_is_dead(protected));
+        sys::signal_pid(protected, libc::SIGKILL);
+        assert!(mgr.next_fallback_check().is_none(), "{waits:?}");
+        assert!(waits.len() < 2 || waits.iter().any(|delay| *delay > Duration::from_millis(75)));
     }
 
     #[test]

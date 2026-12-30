@@ -1013,12 +1013,22 @@ pub fn kill_process_group(pgid: u32, started: u64, keep_harnesses: &[u32]) {
     if !original_group_remains(pgid, started, keep_harnesses) {
         return;
     }
-    hold_and_kill(|| {
-        let workers: Vec<u32> = worker_children().clone();
-        let tree = ProcessTree::for_harness(pgid, keep_harnesses, &workers);
-        let excluded = excluded_pids(&tree, None, keep_harnesses, &workers);
-        live_in_process_group(&tree, pgid, started, &excluded)
-    });
+    hold_and_kill(|| group_members(pgid, started, keep_harnesses));
+}
+
+fn group_members(pgid: u32, started: u64, keep: &[u32]) -> Vec<u32> {
+    let workers = worker_children().clone();
+    let tree = ProcessTree::for_harness(pgid, keep, &workers);
+    let excluded = excluded_pids(&tree, None, keep, &workers);
+    live_in_process_group(&tree, pgid, started, &excluded)
+}
+
+pub(crate) fn retry_process_group(pgid: u32, started: u64, keep: &[u32]) {
+    if original_group_remains(pgid, started, keep) {
+        for pid in group_members(pgid, started, keep) {
+            signal_pid(pid, libc::SIGKILL);
+        }
+    }
 }
 
 /// Sends a signal to a child process.
