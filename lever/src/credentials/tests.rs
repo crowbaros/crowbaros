@@ -80,6 +80,26 @@ fn shared_examples_allow_headings_switches_empty_arguments_and_references() {
 }
 
 #[test]
+fn shared_references_do_not_exempt_literals_in_a_password() {
+    let missed: Vec<_> = [
+        "PASSWORD='<example-private'",
+        "PASSWORD='>example-private'",
+        "PASSWORD=\">example-private\"",
+        "PASSWORD=$(printf example-private)",
+        "PASSWORD=$(gh auth token)-example-private",
+        "PASSWORD=${{ secrets.GITHUB_TOKEN }}-example-private",
+        "PASSWORD=${{ 'example-private' }}",
+        "PASSWORD=$TOKEN#example-private",
+        "PASSWORD=$TOKEN;example-private",
+        r#"{"headers":{"token":"example-private"}}"#,
+    ]
+    .into_iter()
+    .filter(|text| !in_definition(text))
+    .collect();
+    assert!(missed.is_empty(), "{missed:?}");
+}
+
+#[test]
 fn shared_jwt_markers_are_independent_of_field_order() {
     for header in ["eyJhbGciOiJleGFtcGxlIn0", "eyJ0eXAiOiJKV1QifQ"] {
         assert!(in_definition(&format!("Use {header}.example.signature.")), "{header}");
