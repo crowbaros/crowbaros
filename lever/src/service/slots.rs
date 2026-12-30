@@ -105,7 +105,7 @@ enum RetiredWork {
 
 struct RetiredStop {
     thread: String,
-    next: Instant,
+    next: Option<Instant>,
     delay: Duration,
 }
 
@@ -699,6 +699,10 @@ impl HarnessSlots {
 }
 
 impl Service {
+    pub(super) fn finish_stop_harvest(&mut self) {
+        self.harnesses.retired_stops.retain(|_, stop| stop.next.is_some());
+    }
+
     pub(super) fn rechecking_exit(&self, thread: &str, orphan: &crate::sys::ReapedOrphan) -> bool {
         orphan
             .pgrp
@@ -711,6 +715,11 @@ impl Service {
             return false;
         }
         let mut next = crate::sys::LiveProcess::read(pid);
+        if next.is_none() {
+            return self.harnesses.retired_stops.iter().any(|(&(group, birth), stop)| {
+                stop.thread == thread && crate::sys::pid_in_process_group_including_zombie(pid, group, birth)
+            }) || self.cgroups.ending_pid(thread, pid);
+        }
         for _ in 0..64 {
             let Some(process) = next else {
                 return false;
@@ -1930,7 +1939,7 @@ impl Service {
                         .entry(group)
                         .or_insert_with(|| RetiredStop {
                             thread: thread.to_owned(),
-                            next,
+                            next: Some(next),
                             delay: Duration::from_millis(10),
                         });
                 }
@@ -2496,7 +2505,7 @@ impl Service {
             .held_kills
             .iter()
             .map(|tree| tree.next)
-            .chain(self.harnesses.retired_stops.values().map(|stop| stop.next))
+            .chain(self.harnesses.retired_stops.values().filter_map(|stop| stop.next))
             .chain(self.cgroups.next_fallback_check())
             .min()
     }
@@ -2536,7 +2545,7 @@ impl Service {
 
     fn recheck_retired_stops(&mut self, began: Instant) {
         for (group, mut stop) in std::mem::take(&mut self.harnesses.retired_stops) {
-            if stop.next > began {
+            if stop.next.is_none_or(|at| at > began) {
                 self.harnesses.retired_stops.insert(group, stop);
                 continue;
             }
@@ -2545,17 +2554,19 @@ impl Service {
             if !crate::sys::original_group_remains(pgid, started, &keep) {
                 continue;
             }
-            if processes::has_commands(|| {
+            let commands = processes::has_commands(|| {
                 let mut children = crate::sys::live_of_harness(pgid, started, &keep);
                 children.retain(|&pid| pid != pgid);
                 children
-            }) {
+            });
+            let uncertain = !commands && crate::sys::group_needs_recheck(pgid, started, &keep);
+            if commands || (uncertain && stop.delay >= Duration::from_millis(100)) {
                 self.harnesses
                     .held_kills
                     .extend(self.cgroups.stop_retired_group(&stop.thread, group, &keep));
                 self.retired_child_exited(&stop.thread);
-            } else if stop.delay < Duration::from_millis(100) && crate::sys::group_needs_recheck(pgid, started, &keep) {
-                stop.next = began + stop.delay;
+            } else {
+                stop.next = uncertain.then_some(began + stop.delay);
                 stop.delay *= 2;
                 self.harnesses.retired_stops.insert(group, stop);
             }

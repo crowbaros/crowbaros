@@ -361,10 +361,14 @@ impl Service {
                                 broadcasts,
                             };
                         }
-                        match self
-                            .waits
-                            .record_esrch_exit(thread_id, *target_pid, proc_start, cmd, &spec.matcher)
-                        {
+                        match self.waits.record_esrch_exit(
+                            thread_id,
+                            *target_pid,
+                            proc_start,
+                            cmd,
+                            pid_only,
+                            &spec.matcher,
+                        ) {
                             Ok(Some(ev)) => {
                                 let payload = format_process_event_json(&ev);
                                 let detail = format_event_act_detail(&payload);
@@ -600,6 +604,7 @@ impl Service {
             if existing.contains(&pid) {
                 continue;
             }
+            let pid_only = self.stopping_process(thread_id, pid);
             let cmd = sys::process_command(pid);
             if sys::is_mcp_bridge_process(pid, cmd.as_deref()) {
                 continue;
@@ -607,7 +612,7 @@ impl Service {
             let proc_start = sys::start_time(pid);
             if let Ok(pidfd) = PidFd::open(pid) {
                 watched.push(WatchedPid {
-                    pid_only: self.stopping_process(thread_id, pid),
+                    pid_only,
                     pidfd,
                     start_time: proc_start,
                     command: cmd,
@@ -647,6 +652,7 @@ impl Service {
         for tid in retired {
             self.retired_child_exited(&tid);
         }
+        self.finish_stop_harvest();
         self.cgroups.forget_reaped_groups();
     }
 
@@ -808,6 +814,7 @@ impl Service {
                 if existing.contains(&pid) {
                     continue;
                 }
+                let pid_only = self.stopping_process(&tid, pid);
                 let cmd = sys::process_command(pid);
                 if sys::is_mcp_bridge_process(pid, cmd.as_deref()) {
                     continue;
@@ -815,7 +822,7 @@ impl Service {
                 let proc_start = sys::start_time(pid);
                 if let Ok(pidfd) = PidFd::open(pid) {
                     extra.push(WatchedPid {
-                        pid_only: self.stopping_process(&tid, pid),
+                        pid_only,
                         pidfd,
                         start_time: proc_start,
                         command: cmd,

@@ -451,12 +451,13 @@ impl WaitCoordinator {
         pid: u32,
         start_time: Option<u64>,
         command: Option<String>,
+        pid_only: bool,
         matcher: &EventMatcher,
     ) -> Result<Option<SequencedProcessEvent>, String> {
         let Some(st) = start_time else {
             return Err(format!("Process {pid} ended before Lever could verify its identity."));
         };
-        self.record_process_exit(
+        self.buffer_process_exit(
             thread_id,
             pid,
             Some(st),
@@ -465,6 +466,7 @@ impl WaitCoordinator {
                 exit_code: None,
                 signal: None,
             },
+            pid_only,
         );
         Ok(self.find_buffered_process_match(thread_id, matcher))
     }
@@ -692,6 +694,7 @@ impl WaitCoordinator {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn record_process_exit(
         &mut self,
         thread_id: &str,
@@ -744,26 +747,11 @@ impl WaitCoordinator {
             if existing.command.is_none() && command.is_some() {
                 existing.command = command;
             }
+            self.trim_process_exits(thread_id, pid_only);
             return;
         }
         let seq = self.alloc_seq();
         let buf = self.process_events.entry(thread_id.to_string()).or_default();
-        let mut consumed_mut = self.consumed_process_seqs.get_mut(thread_id);
-        while buf.len() >= MAX_BUFFERED_EVENTS {
-            let available = buf
-                .iter()
-                .position(|event| consumed_mut.as_ref().is_some_and(|set| set.contains(&event.seq)));
-            let index = match available.or_else(|| buf.iter().position(|event| event.pid_only)) {
-                Some(index) => index,
-                None if pid_only => return,
-                None => 0,
-            };
-            if let Some(evicted) = buf.remove(index)
-                && let Some(set) = consumed_mut.as_deref_mut()
-            {
-                set.remove(&evicted.seq);
-            }
-        }
         buf.push_back(SequencedProcessEvent {
             seq,
             pid,
@@ -772,6 +760,32 @@ impl WaitCoordinator {
             command,
             status,
         });
+        self.trim_process_exits(thread_id, pid_only);
+    }
+
+    fn trim_process_exits(&mut self, thread_id: &str, pid_only: bool) {
+        let Some(buf) = self.process_events.get_mut(thread_id) else {
+            return;
+        };
+        let mut consumed = self.consumed_process_seqs.get_mut(thread_id);
+        while buf.len() > MAX_BUFFERED_EVENTS {
+            let available = buf
+                .iter()
+                .position(|event| consumed.as_ref().is_some_and(|set| set.contains(&event.seq)));
+            let same = |event: &SequencedProcessEvent| event.pid_only == pid_only;
+            let Some(index) = available.or_else(|| {
+                (buf.iter().filter(|event| same(event)).count() > MAX_BUFFERED_EVENTS)
+                    .then(|| buf.iter().position(same))
+                    .flatten()
+            }) else {
+                break;
+            };
+            if let Some(evicted) = buf.remove(index)
+                && let Some(set) = consumed.as_deref_mut()
+            {
+                set.remove(&evicted.seq);
+            }
+        }
     }
 
     pub(super) fn find_buffered_window_match(

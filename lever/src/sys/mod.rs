@@ -28,8 +28,8 @@ pub(crate) use fds::{
 };
 #[cfg(test)]
 pub(crate) use process::{
-    AFTER_HARNESS_SCAN, REFUSE_SIGNALS_TO, REFUSED_STOPS, disable_child_lists_for_test, in_reaper_test,
-    take_process_scans_for_test,
+    AFTER_HARNESS_SCAN, AFTER_PIDFD_OPEN, REFUSE_SIGNALS_TO, REFUSED_STOPS, disable_child_lists_for_test,
+    in_reaper_test, take_process_scans_for_test,
 };
 #[cfg(test)]
 use process::{

@@ -250,7 +250,25 @@ fn one_cleanup_pass_keeps_a_parent_reaped_exit_out_of_a_later_parked_wait() {
     stop_replacement(Replacement::Parked);
 }
 
+#[test]
+fn one_cleanup_pass_reaches_the_replacement_at_the_last_recheck() {
+    stop_replacement(Replacement::Chain);
+}
+
+#[test]
+fn one_cleanup_pass_preserves_the_command_exit_when_a_helper_remains() {
+    stop_replacement(Replacement::Helper);
+}
+
+#[test]
+fn one_cleanup_pass_keeps_an_exit_during_pidfd_attachment_out_of_a_new_turn() {
+    stop_replacement(Replacement::Attaching);
+}
+
 enum Replacement {
+    Chain,
+    Helper,
+    Attaching,
     Early,
     Parked,
     Sender,
@@ -328,7 +346,7 @@ fn stop_replacement(case: Replacement) {
         )
         .unwrap();
     let program = match case {
-        Replacement::Parked => {
+        Replacement::Parked | Replacement::Attaching => {
             fs::write(
                 dir.join("nested.sh"),
                 r#"while [ ! -e "$WORK/release" ]; do :; done; exit 17"#,
@@ -355,6 +373,28 @@ exec sleep 30"#,
         }
         Replacement::Bridge | Replacement::ClosingBridge => {
             r#"sh -c "printf crowbar-lever > /proc/self/comm; kill -STOP \$\$""#
+        }
+        Replacement::Chain => {
+            for i in 0..5 {
+                let script = format!(
+                    r#"while [ ! -e "$WORK/again{i}" ]; do :; done
+sh "$WORK/next{}" & echo $! > "$WORK/last{i}""#,
+                    i + 1
+                );
+                fs::write(dir.join(format!("next{i}")), script).unwrap();
+            }
+            fs::write(dir.join("next5"), "exec sleep 30").unwrap();
+            r#"sh "$WORK/next0""#
+        }
+        Replacement::Helper => {
+            fs::write(
+                dir.join("next"),
+                r#"sh -c "printf crowbar-lever > /proc/self/comm; kill -STOP \$\$" & echo $! > "$WORK/helper"
+while [ ! -e "$WORK/release" ]; do :; done
+exit 17"#,
+            )
+            .unwrap();
+            r#"sh "$WORK/next""#
         }
         Replacement::Twice => {
             fs::write(
@@ -421,14 +461,26 @@ sleep 30 & echo $! > "$WORK/last""#,
     .unwrap();
     drop(pass);
     let child = child.unwrap_or_else(|| fs::read_to_string(dir.join("child")).unwrap().trim().parse().unwrap());
-    if matches!(case, Replacement::Parked) {
+    if matches!(case, Replacement::Parked | Replacement::Attaching) {
         until(|| fs::read_to_string(dir.join("nested")).is_ok_and(|pid| !pid.trim().is_empty()));
         let nested: u32 = fs::read_to_string(dir.join("nested")).unwrap().trim().parse().unwrap();
         until(|| sys::process_command(nested).as_deref() == Some("sh"));
         service.prime_turn_waits("thread");
         let request = serde_json::json!({"on":"process_exited","command":"sh","timeout_ms":5000});
+        if matches!(case, Replacement::Attaching) {
+            let work = dir.clone();
+            sys::AFTER_PIDFD_OPEN.set(Some((
+                nested,
+                Box::new(move || {
+                    fs::write(work.join("release"), "").unwrap();
+                    until(|| work.join("exited").exists());
+                }),
+            )));
+        }
         let parked = service.handle_mcp_wait_tool(1, "thread", 2, None, &request);
-        fs::write(dir.join("release"), "").unwrap();
+        if matches!(case, Replacement::Parked) {
+            fs::write(dir.join("release"), "").unwrap();
+        }
         until(|| dir.join("exited").exists());
         let effects = service.process_waits();
         let request = serde_json::json!({"on":"process_exited","pid":nested,"timeout_ms":0});
@@ -466,6 +518,35 @@ sleep 30 & echo $! > "$WORK/last""#,
         assert_eq!(sender, RequestSender::Thread("thread".into()));
         return;
     }
+    if matches!(case, Replacement::Helper) {
+        let mut helper = 0;
+        until(|| {
+            helper = fs::read_to_string(dir.join("helper"))
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+                .unwrap_or(0);
+            helper != 0 && sys::process_command(helper).as_deref() == Some("crowbar-lever")
+        });
+        service.prime_turn_waits("thread");
+        let exit = sys::PidFd::open(child).unwrap();
+        fs::write(dir.join("release"), "").unwrap();
+        until(|| exit.has_exited());
+        std::thread::sleep(service.next_departure_wait().unwrap());
+        service.advance_departures(&mut log);
+        service.harvest_reaped_orphans();
+        let remained = sys::process_command(helper);
+        sys::signal_pid(helper, libc::SIGKILL);
+        until(|| {
+            service.harvest_reaped_orphans();
+            sys::pid_is_dead(helper)
+        });
+        replacement.wait().unwrap();
+        assert_eq!(remained.as_deref(), Some("crowbar-lever"));
+        check_no_turn_exit(&mut service, "sh");
+        check_exit(&mut service, "thread", child);
+        fs::remove_dir_all(dir).unwrap();
+        return;
+    }
     if matches!(case, Replacement::Exit) {
         service.prime_turn_waits("thread");
         fs::write(dir.join("release"), "").unwrap();
@@ -483,7 +564,19 @@ sleep 30 & echo $! > "$WORK/last""#,
         install(&mut service);
     }
     if !bridge {
-        if matches!(case, Replacement::Twice) {
+        if matches!(case, Replacement::Chain) {
+            let mut pair = (parent, child);
+            for i in 0..5 {
+                assert_eq!(sys::take_process_scans_for_test(), 1);
+                std::thread::sleep(service.next_departure_wait().unwrap());
+                let pass = sys::cleanup_pass();
+                let last = replace_after_scan(&dir, pair.1, &format!("again{i}"), &format!("last{i}"));
+                service.advance_departures(&mut log);
+                drop(pass);
+                pair = (pair.1, last);
+            }
+            check_reaped(&mut service, &mut log, pair.0, pair.1);
+        } else if matches!(case, Replacement::Twice) {
             assert_eq!(sys::take_process_scans_for_test(), 1);
             std::thread::sleep(service.next_departure_wait().unwrap());
             let pass = sys::cleanup_pass();

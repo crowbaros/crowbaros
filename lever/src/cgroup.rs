@@ -434,6 +434,15 @@ impl CgroupManager {
                 .any(|(&(group, birth), owner)| owner == thread && group == process.group && process.started >= birth)
     }
 
+    pub(crate) fn ending_pid(&self, thread: &str, pid: u32) -> bool {
+        self.ending_groups.iter().any(|(&(group, birth), owner)| {
+            owner == thread && sys::pid_in_process_group_including_zombie(pid, group, birth)
+        }) || self
+            .ending_children
+            .iter()
+            .any(|(&(child, birth), owner)| pid == child && owner == thread && sys::start_time(pid) == Some(birth))
+    }
+
     pub(crate) fn ending_processes(&self) -> bool {
         !self.ending_groups.is_empty() || !self.ending_children.is_empty()
     }

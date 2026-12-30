@@ -10,11 +10,15 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::time::{Duration, Instant};
 
 #[cfg(test)]
+type OnOpen = (u32, Box<dyn FnOnce()>);
+
+#[cfg(test)]
 thread_local! {
     static PROCESS_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CHILD_LISTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static REFUSE_SIGNALS_TO: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     pub(crate) static REFUSED_STOPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static AFTER_PIDFD_OPEN: std::cell::Cell<Option<OnOpen>> = const { std::cell::Cell::new(None) };
     pub(crate) static AFTER_HARNESS_SCAN: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static NO_CHILD_LISTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -518,6 +522,14 @@ impl PidFd {
         }
         // SAFETY: `raw` is a freshly opened valid descriptor owned by `Self`.
         let fd = unsafe { OwnedFd::from_raw_fd(raw as RawFd) };
+        #[cfg(test)]
+        if let Some((target, after)) = AFTER_PIDFD_OPEN.take() {
+            if pid == target {
+                after();
+            } else {
+                AFTER_PIDFD_OPEN.set(Some((target, after)));
+            }
+        }
         Ok(Self { fd, pid })
     }
 

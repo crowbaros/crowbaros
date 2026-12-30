@@ -1018,11 +1018,12 @@ If placement fails at that point, cleanup follows its process group.
 
 A command can fork a replacement and exit between the group lookup
 and the check of each process. Stop and Stop All refresh the members
-if a process disappears during that check. When the fallback runs
-without Linux child lists, they check the
-old group again on a later wake. That check leaves a new harness alone.
-If another command disappears during the check, Lever tries again
-after 10, 20, 40 and 80 ms while the original group remains.
+if a process disappears during that check. Three incomplete lookups
+in a row count as running work. If the membership changes during a
+scan, Lever checks the old group again on a later wake. That check
+leaves a new harness alone. If another command disappears, Lever
+tries again after 10, 20, 40 and 80 ms. If the last scan still
+cannot account for the group, Lever stops the original group.
 Lever keeps the thread's ownership of a stopping process group until
 the group is gone. A command's pending request still comes from its
 thread. A wait for the command by process ID can still return the
@@ -2260,7 +2261,8 @@ ACP today:
     changes each time it wakes.
   All in-turn waits run asynchronously on Lever's `poll(2)` loop (event waits
   capped at 180 s, default 30 s, bounded to 64 buffered events per kind/thread
-  — for services and notifications, 64 on the machine — and 8 active waits
+  with separate limits for ordinary exits and exits during Stop, 64 on
+  the machine for services and notifications, and 8 active waits
   per thread), return `{ "matched": false, "timed_out": true, ... }`
   when the time runs out, end immediately with an error when Stop (`stop` or
   `stop-all`) or turn completion ends the turn, and remain allowed by default
