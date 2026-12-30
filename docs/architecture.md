@@ -162,6 +162,14 @@ again before it tells Lever to proceed. Lever rechecks the target and asks
 that object to take the act once. A timeout leaves the outcome uncertain.
 The caller checks the result before trying again.
 
+A clipboard or primary selection write belongs to the input that requested
+it. GPUI carries that serial through a tree act and through image encoding.
+Fulcrum routes the write to that thread. After a tree act, it refuses
+ambiguous writes and writes with an obsolete serial. Fresh input from the
+person still selects the person's clipboard. GPUI marks each live source
+with a private MIME type. Only its own connection can see or request the
+marker. Other connections receive the ordinary formats.
+
 ### Window frames
 
 Fulcrum owns the titlebar and resize edges of ordinary windows. It offers

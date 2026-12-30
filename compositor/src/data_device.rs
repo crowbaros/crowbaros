@@ -272,7 +272,9 @@ impl State {
                 let Some(data) = self.data.source(offer.source) else {
                     return Ok(());
                 };
-                if !data.mime_types.contains(&mime_type) {
+                if !crate::selection::visible_type(data.client, offer.client, &mime_type)
+                    || !data.mime_types.contains(&mime_type)
+                {
                     return Ok(());
                 }
                 let (client_id, source_object) = (data.client, data.object);

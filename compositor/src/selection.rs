@@ -25,6 +25,30 @@ use crate::{
     },
 };
 
+pub(crate) fn visible_type(owner: ClientId, receiver: ClientId, mime: &str) -> bool {
+    owner == receiver || !gpui_source_marker(mime)
+}
+
+fn gpui_source_marker(mime: &str) -> bool {
+    let Some((client, source)) = mime
+        .strip_prefix("application/x-gpui-")
+        .and_then(|id| id.split_once('-'))
+    else {
+        return false;
+    };
+    [client, source]
+        .into_iter()
+        .all(|part| part.len() == 32 && part.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+}
+
+fn offered_types(owner: ClientId, receiver: ClientId, types: &[String]) -> Vec<String> {
+    types
+        .iter()
+        .filter(|mime| visible_type(owner, receiver, mime))
+        .cloned()
+        .collect()
+}
+
 impl State {
     /// The client whose surface has the keyboard.
     pub(crate) fn keyboard_client(&self) -> Option<ClientId> {
@@ -50,7 +74,8 @@ impl State {
         if self.data.offer_count_for(client_id) >= CLIENT_OFFERS {
             return None;
         }
-        let mime_types = self.data.source(source)?.mime_types.clone();
+        let data = self.data.source(source)?;
+        let mime_types = offered_types(data.client, client_id, &data.mime_types);
         let client = self.clients.get_mut(&client_id)?;
         let version = client.objects.get(&device)?.version;
         let offer = self.data.allocate_offer_id();
@@ -185,7 +210,8 @@ impl State {
         device: u32,
         source: PrimarySourceId,
     ) -> Option<u32> {
-        let mime_types = self.primary.sources.get(&source)?.mime_types.clone();
+        let data = self.primary.sources.get(&source)?;
+        let mime_types = offered_types(data.client, client_id, &data.mime_types);
         let client = self.clients.get_mut(&client_id)?;
         self.primary.next += 1;
         let offer = self.primary.next;

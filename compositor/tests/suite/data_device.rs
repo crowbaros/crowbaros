@@ -116,6 +116,38 @@ fn the_shell_and_an_app_share_one_selection_both_ways() {
 }
 
 #[test]
+fn only_the_copying_connection_gets_the_gpui_clipboard_source_marker() {
+    let compositor = Compositor::start();
+    let mut pair = pair_of(compositor.app(), compositor.shell(), 3);
+    let types = [
+        "text/plain",
+        "application/x-gpui-0123456789abcdef0123456789abcdef-fedcba9876543210fedcba9876543210",
+        "application/x-gpui-content",
+    ];
+    let copied = source(&mut pair.copier, pair.copier_manager, &types);
+    set_selection(&mut pair.copier, pair.copier_device, Some(copied));
+    pair.copier.roundtrip().unwrap();
+    let (offer, offered) = last_selection(&mut pair.paster, pair.paster_device).unwrap();
+    let (_read, write) = std::io::pipe().unwrap();
+    pair.paster
+        .request(
+            offer,
+            wl_data_offer::Request::Receive {
+                mime_type: types[1].into(),
+                fd: write.into(),
+            },
+        )
+        .unwrap();
+    pair.paster.roundtrip().unwrap();
+    pair.copier.roundtrip().unwrap();
+    assert!(pair.copier.take_event(copied, "send").is_none());
+    assert_eq!(offered, [types[0], types[2]]);
+    compositor.click(60, 60);
+    let (_, own) = last_selection(&mut pair.copier, pair.copier_device).unwrap();
+    assert_eq!(own, types);
+}
+
+#[test]
 fn a_new_selection_cancels_the_one_it_replaces() {
     let compositor = Compositor::start();
     let mut client = compositor.app();

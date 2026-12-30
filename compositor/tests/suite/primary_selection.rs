@@ -36,6 +36,10 @@ pub(super) fn device(client: &mut Client) -> (u32, u32) {
 }
 
 pub(super) fn select(client: &mut Client, manager: u32, device: u32, mime_type: &str) -> u32 {
+    select_types(client, manager, device, &[mime_type])
+}
+
+fn select_types(client: &mut Client, manager: u32, device: u32, types: &[&str]) -> u32 {
     let source = client.new_id(zwp_primary_selection_source_v1::NAME);
     client
         .request(
@@ -43,14 +47,16 @@ pub(super) fn select(client: &mut Client, manager: u32, device: u32, mime_type: 
             zwp_primary_selection_device_manager_v1::Request::CreateSource { id: source },
         )
         .unwrap();
-    client
-        .request(
-            source.0,
-            zwp_primary_selection_source_v1::Request::Offer {
-                mime_type: mime_type.into(),
-            },
-        )
-        .unwrap();
+    for mime_type in types {
+        client
+            .request(
+                source.0,
+                zwp_primary_selection_source_v1::Request::Offer {
+                    mime_type: (*mime_type).into(),
+                },
+            )
+            .unwrap();
+    }
     client
         .request(
             device,
@@ -136,6 +142,42 @@ fn a_primary_selection_made_in_one_app_is_pasted_in_another() {
         .unwrap();
     selector.roundtrip().unwrap();
     assert!(last_selection(&mut paster, paster_device).is_none());
+}
+
+#[test]
+fn only_the_selecting_connection_gets_the_gpui_primary_source_marker() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let mut shell = compositor.shell();
+    let (manager, app_device) = device(&mut app);
+    let (_, shell_device) = device(&mut shell);
+    app.open_toplevel("app", "test.app", (300, 200), 0xffff_0000).unwrap();
+    shell
+        .open_toplevel("shell", "test.shell", (300, 200), 0xffff_ffff)
+        .unwrap();
+    let types = [
+        "text/plain",
+        "application/x-gpui-0123456789abcdef0123456789abcdef-fedcba9876543210fedcba9876543210",
+    ];
+    let selected = select_types(&mut app, manager, app_device, &types);
+    let (offer, offered) = last_selection(&mut shell, shell_device).unwrap();
+    let (_read, write) = std::io::pipe().unwrap();
+    shell
+        .request(
+            offer,
+            zwp_primary_selection_offer_v1::Request::Receive {
+                mime_type: types[1].into(),
+                fd: write.into(),
+            },
+        )
+        .unwrap();
+    shell.roundtrip().unwrap();
+    app.roundtrip().unwrap();
+    assert!(app.take_event(selected, "send").is_none());
+    assert_eq!(offered, ["text/plain"]);
+    compositor.click(60, 60);
+    let (_, own) = last_selection(&mut app, app_device).unwrap();
+    assert_eq!(own, types);
 }
 
 #[test]
