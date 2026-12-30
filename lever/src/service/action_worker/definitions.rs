@@ -1,5 +1,5 @@
 use super::super::wire::{PeerReply, ReplyFrame, RequestOutcome, error_outcome, error_reply, guidance_refused};
-use crate::agent_home::{self, Instructions};
+use crate::agent_home::{self, Instructions, Skill};
 use crate::guidance::Inspection;
 use crowbar_protocol::lever::{AgentHomeRequest, DefinitionContext, ErrorCode, Reply};
 use std::io::Write;
@@ -14,6 +14,7 @@ pub(super) struct Definitions {
     pending: Option<Pending>,
     finished: Option<(mpsc::Sender<Finished>, mpsc::Receiver<Finished>)>,
     inspecting: usize,
+    reading_skills: usize,
 }
 
 const MAX_INSPECTIONS: usize = 4;
@@ -26,9 +27,26 @@ pub(in crate::service) struct SessionRead {
     pub(in crate::service) read: InstructionsRead,
 }
 
+pub(in crate::service) struct SkillLookup {
+    pub(in crate::service) peer: u64,
+    pub(in crate::service) thread: String,
+    pub(in crate::service) auth: String,
+    pub(in crate::service) token: String,
+    pub(in crate::service) session: String,
+    pub(in crate::service) turn: u64,
+    pub(in crate::service) subagent: Option<String>,
+    pub(in crate::service) skill: Skill,
+}
+
+pub(in crate::service) struct SkillRead {
+    pub(in crate::service) lookup: SkillLookup,
+    pub(in crate::service) text: Option<String>,
+}
+
 enum Finished {
     Session(SessionRead),
     Inspection(u64, ReplyFrame),
+    Skill(Box<SkillRead>),
 }
 
 struct Pending {
@@ -141,6 +159,21 @@ impl Definitions {
         }
     }
 
+    pub(super) fn read_skill(&mut self, lookup: SkillLookup, wake: Option<&UnixStream>) -> Result<(), &'static str> {
+        if self.reading_skills >= MAX_INSPECTIONS {
+            return Err("Lever is busy reading skills. Try again in a moment.");
+        }
+        let home = self.home.clone().ok_or(UNAVAILABLE)?;
+        if !self.spawn("personal-skill", wake, move || {
+            let text = lookup.skill.read(&home).ok();
+            Finished::Skill(Box::new(SkillRead { lookup, text }))
+        }) {
+            return Err(UNAVAILABLE);
+        }
+        self.reading_skills += 1;
+        Ok(())
+    }
+
     pub(super) fn forget(&mut self, peer: u64) {
         if let Some(pending) = &mut self.pending
             && pending.peer == Some(peer)
@@ -149,11 +182,15 @@ impl Definitions {
         }
     }
 
-    pub(super) fn completed(&mut self, sessions: &mut Vec<SessionRead>) -> Vec<PeerReply> {
+    pub(super) fn completed(&mut self, sessions: &mut Vec<SessionRead>, skills: &mut Vec<SkillRead>) -> Vec<PeerReply> {
         let mut replies: Vec<_> = self.edited().into_iter().collect();
         for finished in self.finished.iter().flat_map(|(_, receiver)| receiver.try_iter()) {
             match finished {
                 Finished::Session(read) => sessions.push(read),
+                Finished::Skill(read) => {
+                    self.reading_skills -= 1;
+                    skills.push(*read);
+                }
                 Finished::Inspection(peer_id, message) => {
                     self.inspecting -= 1;
                     replies.push(PeerReply {

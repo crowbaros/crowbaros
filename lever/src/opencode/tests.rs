@@ -69,6 +69,7 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
         for tool in [
             "crowbar_request_thread",
             "crowbar_find_notes",
+            "crowbar_read_personal_skill",
             "crowbar_keep_note",
             "crowbar_project_goal",
             "crowbar_start_recording",

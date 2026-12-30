@@ -8,7 +8,8 @@ use crate::state::instructions::{
     sources, when, withheld,
 };
 use crowbar_protocol::lever::{
-    DefinitionChange, DefinitionPath, Guidance, HarnessKind, InstancesSnapshot, MAX_DEFINITION_BYTES, ProjectSummary,
+    DefinitionChange, DefinitionKind, DefinitionPath, Guidance, HarnessKind, InstancesSnapshot, MAX_DEFINITION_BYTES,
+    ProjectSummary,
 };
 use crowbar_ui::{FocusPool, RADIUS_CONTROL, TEXT_BODY, UiPalette};
 use gpui::{
@@ -22,8 +23,10 @@ use std::sync::Arc;
 actions!(lever_settings, [SaveInstructions]);
 
 const VERSIONS_AT_ONCE: usize = 5;
-const EMPTY: &str = "No instructions. Threads work without them.";
+const EMPTY: &str = "No text yet. Threads work without this file.";
 const HINT: &str = "A thread gets these when its harness starts, and keeps them until it starts again. They grant no access. Earlier versions stay in the history, so keep secrets out.";
+
+const SKILL_HINT: &str = "A thread gets the name and description when its harness starts. It can ask for this version until the harness starts again. Skills grant no access. Earlier versions stay in the history, so keep secrets out.";
 
 struct Draft {
     from: Option<String>,
@@ -132,6 +135,11 @@ impl Instructions {
 
     pub(super) fn has_unsaved(&self, cx: &gpui::App) -> bool {
         self.dirty(cx) || !self.drafts.is_empty()
+    }
+
+    pub(super) fn unsaved(&self, kind: DefinitionKind, cx: &gpui::App) -> bool {
+        self.drafts.keys().any(|path| path.kind() == kind)
+            || (self.open.as_ref().is_some_and(|path| path.kind() == kind) && self.dirty(cx))
     }
 
     pub(super) fn show(
@@ -330,6 +338,9 @@ impl Instructions {
                 }
                 self.notice = match ask.act {
                     Act::Save(_) => Some("Saved.".into()),
+                    Act::Remove if ask.path.kind() == DefinitionKind::Skill => {
+                        Some("Removed. History can bring it back.".into())
+                    }
                     Act::Remove => Some("Removed. History can bring them back.".into()),
                     Act::Recover(_) => Some("Restored.".into()),
                     Act::Load | Act::Older(_) => None,
@@ -359,7 +370,7 @@ impl Instructions {
                 cx.notify();
             }
         } else if text.len() > MAX_DEFINITION_BYTES {
-            self.error = Some("Keep these instructions within 64 KiB. Nothing was saved.".into());
+            self.error = Some("Keep this file within 64 KiB. Nothing was saved.".into());
             cx.notify();
         } else {
             self.ask(Act::Save(text.to_string()), window, cx);
@@ -397,8 +408,10 @@ impl Instructions {
         let reveal = focused && !std::mem::replace(&mut self.revealed, focused);
         let dirty = self.dirty(cx);
         let idle = self.busy.is_none() && self.guidance.is_some();
+        let skill = path.kind() == DefinitionKind::Skill;
         let label = match &self.project {
             Some(project) if own.as_ref() == Some(path) => format!("Instructions for {}", project.name),
+            _ if skill => format!("Skill in {path}"),
             _ => format!("Instructions in {path}"),
         };
         let mut group = settings_group(palette).px(px(16.)).py(px(12.)).gap(px(10.));
@@ -470,7 +483,7 @@ impl Instructions {
             actions = actions.child(named_action(
                 "instructions-remove",
                 "Remove",
-                "Remove instructions",
+                if skill { "Remove skill" } else { "Remove instructions" },
                 true,
                 idle,
                 WidgetCtx::new(&focus, focus.is_focused(window), palette),
@@ -503,7 +516,7 @@ impl Instructions {
                     WidgetCtx::new(&focus, focus.is_focused(window), palette),
                     Self::act(cx, Self::save),
                 )
-                .aria_label("Save instructions"),
+                .aria_label(if skill { "Save skill" } else { "Save instructions" }),
             );
         }
         let conflict = self.conflict && dirty;
@@ -704,11 +717,16 @@ impl Render for Instructions {
         };
         let focus = self.handle("instructions-history", cx);
         let history_open = self.history_open;
+        let (title, hint) = if path.kind() == DefinitionKind::Skill {
+            ("Personal skill", SKILL_HINT)
+        } else {
+            ("Instructions", HINT)
+        };
         let header = div()
             .flex()
             .items_center()
             .justify_between()
-            .child(section_title("Instructions", palette))
+            .child(section_title(title, palette))
             .child(
                 ghost_action(
                     "instructions-history",
@@ -735,7 +753,7 @@ impl Render for Instructions {
             .child(header)
             .child(editor)
             .children(history)
-            .child(message("instructions-hint", HINT.into(), palette.muted, palette))
+            .child(message("instructions-hint", hint.into(), palette.muted, palette))
             .child(also)
     }
 }

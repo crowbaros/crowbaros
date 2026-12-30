@@ -1,14 +1,13 @@
 use crate::backend::{BackendError, LeverBackend};
 use crowbar_protocol::lever::{
-    AgentHomeReply, AgentHomeRequest as Request, DefinitionPath, DefinitionScope, DefinitionVersion, Guidance,
-    InstructionState,
+    AgentHomeReply, AgentHomeRequest as Request, DefinitionKind, DefinitionPath, DefinitionScope, DefinitionVersion,
+    Guidance, InstructionState,
 };
 use std::collections::BTreeMap;
 
-pub(crate) const CHANGED_ELSEWHERE: &str = "These instructions changed elsewhere. Your text is still here. Save again to replace the saved version, or discard to load it.";
-pub(crate) const NEWER_SHOWN: &str =
-    "These instructions changed elsewhere. The newer version is shown and nothing was changed.";
-const UNEXPECTED: &str = "Lever did not confirm the instructions. Check your Lever version.";
+pub(crate) const CHANGED_ELSEWHERE: &str = "This file changed elsewhere. Your text is still here. Save again to replace the saved version, or discard to load it.";
+pub(crate) const NEWER_SHOWN: &str = "This file changed elsewhere. The newer version is shown and nothing was changed.";
+const UNEXPECTED: &str = "Lever did not confirm the file. Check your Lever version.";
 
 pub(crate) fn project_file(project: &str) -> Option<DefinitionPath> {
     DefinitionPath::try_from(format!("project/{project}/instructions/project.md")).ok()
@@ -224,8 +223,9 @@ pub(crate) fn sources(guidance: &Guidance, folder: &str, open: &DefinitionPath) 
                 ),
                 (
                     InstructionState::TooLong,
-                    "Left out because the more specific files fill the limit",
+                    "Left out because the files together exceed the limit",
                 ),
+                (InstructionState::Invalid, "Lever couldn’t read this skill"),
             ] {
                 match of(state) {
                     (_, names) if names.is_empty() => {}
@@ -233,8 +233,13 @@ pub(crate) fn sources(guidance: &Guidance, folder: &str, open: &DefinitionPath) 
                     (false, names) => detail.push(format!("{reason} for {}", joined(&names))),
                 }
             }
+            let scope = scope_label(path, Some(guidance));
             Source {
-                title: scope_label(path, Some(guidance)),
+                title: if path.kind() == DefinitionKind::Skill {
+                    format!("Skill · {scope}")
+                } else {
+                    scope
+                },
                 detail: detail.join(" · "),
                 opens: Opens::Definition(path.clone()),
             }

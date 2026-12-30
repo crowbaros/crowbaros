@@ -5,7 +5,6 @@ use crowbar_protocol::lever::{
     DefinitionContext, Guidance, GuidanceTarget, HarnessGuidance, HarnessInstanceConfig, RepositoryGuidance,
     SessionInstructions, StartedInstructions, ThreadCapabilities,
 };
-use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -34,11 +33,7 @@ pub(crate) fn project_inputs(kinds: &[&HarnessKindSpec]) -> BTreeSet<&'static st
 }
 
 pub(crate) fn no_channel(name: &str) -> String {
-    format!("{name} has no way to take instructions from Lever.")
-}
-
-pub(crate) fn digest(text: Option<&str>) -> String {
-    text.map_or_else(String::new, |text| format!("{:x}", Sha256::digest(text)))
+    format!("{name} has no way to take instructions or personal skills from Lever.")
 }
 
 fn repository(cwd: &Path, top: &Path, reads: GuidanceFiles) -> Vec<RepositoryGuidance> {
@@ -109,8 +104,11 @@ impl Inspection {
                 );
                 let instructions = match read {
                     Ok(read) => {
-                        let text = read.text.filter(|_| harness.withheld.is_none());
-                        next = Some(digest(text.as_deref()));
+                        next = Some(if harness.withheld.is_none() {
+                            read.digest()
+                        } else {
+                            String::new()
+                        });
                         SessionInstructions {
                             withheld: harness.withheld,
                             ..read.summary

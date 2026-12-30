@@ -4341,6 +4341,10 @@ fn what_else_applies_names_its_source_and_opens_it_without_losing_unsaved_text(c
             ),
             ("Only Codex".into(), "harness/codex/instructions/style.md".into()),
             (
+                "Skill · This project".into(),
+                "project/release/skills/check/SKILL.md".into()
+            ),
+            (
                 "AGENTS.md".into(),
                 "Found in the folder · OpenCode and Codex read it themselves".into()
             ),
@@ -4373,6 +4377,23 @@ fn what_else_applies_names_its_source_and_opens_it_without_losing_unsaved_text(c
     press(window, "Back to this project");
     assert_eq!(field_text(window, INSTRUCTIONS), "Unsaved words.");
     assert_eq!(saved_instructions(&view, window).unwrap(), original);
+    press(window, "Open project/release/skills/check/SKILL.md");
+    let skill = "Skill in project/release/skills/check/SKILL.md";
+    assert_eq!(focus_name(window), skill);
+    let text = field_text(window, skill);
+    assert!(text.contains("description: Check release notes."));
+    window.simulate_keystrokes("ctrl-a");
+    window.simulate_input(&text.replace("its ticket", "the issue"));
+    press(window, "Save skill");
+    assert_eq!(instructions_status(window), "Saved.");
+    press(window, "Back to this project");
+    assert_eq!(field_text(window, INSTRUCTIONS), "Unsaved words.");
+    press(window, "Open project/release/skills/check/SKILL.md");
+    assert!(field_text(window, skill).contains("the issue"));
+    press(window, "Remove skill");
+    assert!(field_text(window, skill).is_empty());
+    press(window, "Back to this project");
+    assert_eq!(field_text(window, INSTRUCTIONS), "Unsaved words.");
     press(window, "Open AGENTS.md in Editor");
     assert_eq!(*backend.opened.lock().unwrap(), [format!("{folder}/AGENTS.md")]);
 }

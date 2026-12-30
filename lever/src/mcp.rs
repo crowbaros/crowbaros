@@ -38,11 +38,11 @@ pub use crowbar_protocol::lever::{
     TOOL_DELEGATE, TOOL_DELEGATE_TARGETS, TOOL_DESKTOP_CONTEXT, TOOL_DOUBLE_CLICK, TOOL_DRAG, TOOL_END_WAIT,
     TOOL_FIND_NOTES, TOOL_GENERATE_IMAGE, TOOL_INTEGRATE_TASK, TOOL_KEEP_NOTE, TOOL_KEY, TOOL_LAUNCH_THREAD,
     TOOL_LIST_HARNESSES, TOOL_LIST_PROJECTS, TOOL_LIST_THREADS, TOOL_LIST_WAITS, TOOL_MAKE_PROJECT, TOOL_PROJECT_GOAL,
-    TOOL_READ_CLIPBOARD, TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_THREAD, TOOL_READ_TREE,
-    TOOL_REMOVE_TASK_COPIES, TOOL_REQUEST_SECRET, TOOL_REQUEST_THREAD, TOOL_RUN_AS_ROOT, TOOL_RUN_AS_ROOT_IN_ORDER,
-    TOOL_RUN_PROJECT_SCRIPT, TOOL_SCROLL, TOOL_SEND_THREAD, TOOL_SET_WAIT, TOOL_START_RECORDING, TOOL_STOP_RECORDING,
-    TOOL_STOP_THREAD, TOOL_TASK_MESSAGE, TOOL_TASK_MESSAGES, TOOL_TASK_RESULT, TOOL_TASK_WORKSPACE, TOOL_TYPE,
-    TOOL_UPDATE_PROJECT, TOOL_WAIT, TOOL_WAIT_THREAD, TOOL_ZOOM,
+    TOOL_READ_CLIPBOARD, TOOL_READ_PERSONAL_SKILL, TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_THREAD,
+    TOOL_READ_TREE, TOOL_REMOVE_TASK_COPIES, TOOL_REQUEST_SECRET, TOOL_REQUEST_THREAD, TOOL_RUN_AS_ROOT,
+    TOOL_RUN_AS_ROOT_IN_ORDER, TOOL_RUN_PROJECT_SCRIPT, TOOL_SCROLL, TOOL_SEND_THREAD, TOOL_SET_WAIT,
+    TOOL_START_RECORDING, TOOL_STOP_RECORDING, TOOL_STOP_THREAD, TOOL_TASK_MESSAGE, TOOL_TASK_MESSAGES,
+    TOOL_TASK_RESULT, TOOL_TASK_WORKSPACE, TOOL_TYPE, TOOL_UPDATE_PROJECT, TOOL_WAIT, TOOL_WAIT_THREAD, TOOL_ZOOM,
 };
 use crowbar_protocol::recorder::{THREAD_LIMIT, THREAD_USUAL};
 
@@ -77,6 +77,7 @@ pub(crate) const AUTO_ALLOWED_BUILTIN_TOOLS: &[&str] = &[
     TOOL_LIST_THREADS,
     TOOL_REQUEST_THREAD,
     TOOL_FIND_NOTES,
+    TOOL_READ_PERSONAL_SKILL,
     TOOL_KEEP_NOTE,
     TOOL_WAIT_THREAD,
     TOOL_LIST_HARNESSES,
@@ -576,6 +577,7 @@ pub(crate) fn is_history_or_task_tool(title: &str) -> bool {
         TOOL_LIST_THREADS,
         TOOL_REQUEST_THREAD,
         TOOL_FIND_NOTES,
+        TOOL_READ_PERSONAL_SKILL,
         TOOL_KEEP_NOTE,
         TOOL_WAIT_THREAD,
         TOOL_LIST_PROJECTS,
@@ -897,7 +899,7 @@ pub fn is_builtin_tool(name: &str) -> bool {
             .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
             .collect()
     });
-    is_main_tool(name) || name == TOOL_GENERATE_IMAGE || NAMES.contains(name)
+    is_main_tool(name) || matches!(name, TOOL_GENERATE_IMAGE | TOOL_READ_PERSONAL_SKILL) || NAMES.contains(name)
 }
 
 pub(crate) fn image_tool_title(title: &str) -> bool {
@@ -938,7 +940,13 @@ pub(crate) fn image_tool_act(kind: &str, title: &str) -> bool {
 pub(crate) fn private_tool_detail(kind: &str, title: &str) -> bool {
     DISCUSSION_TOOLS
         .iter()
-        .chain(&[TOOL_REQUEST_SECRET, TOOL_FIND_NOTES, TOOL_KEEP_NOTE, TOOL_PROJECT_GOAL])
+        .chain(&[
+            TOOL_REQUEST_SECRET,
+            TOOL_FIND_NOTES,
+            TOOL_READ_PERSONAL_SKILL,
+            TOOL_KEEP_NOTE,
+            TOOL_PROJECT_GOAL,
+        ])
         .any(|&name| kind == name || tool_title(title, name))
         || crowbar_protocol::lever::is_personal_word_action(title)
         || (can_be_image_tool(kind)
@@ -947,6 +955,20 @@ pub(crate) fn private_tool_detail(kind: &str, title: &str) -> bool {
                     .split_whitespace()
                     .next_back()
                     .is_some_and(|tool| tool.eq_ignore_ascii_case(TOOL_GENERATE_IMAGE))))
+}
+
+pub(crate) fn personal_skill_tool() -> Value {
+    json!({
+        "name": TOOL_READ_PERSONAL_SKILL,
+        "description": "Read a personal skill listed for this session. Returns its source path and saved SKILL.md text.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 64}},
+            "required": ["name"],
+            "additionalProperties": false
+        },
+        "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
+    })
 }
 
 pub(crate) fn generate_image_tool_definition(steer_target: Option<&str>) -> Value {
@@ -2881,6 +2903,25 @@ mod tests {
             spec.env
                 .contains(&(ENV_MCP_SESSION.to_string(), "sess-secret".to_string()))
         );
+    }
+
+    #[test]
+    fn personal_skills_have_a_read_only_tool_on_supporting_sessions() {
+        let tool = personal_skill_tool();
+        let name = TOOL_READ_PERSONAL_SKILL;
+        assert_eq!(tool["name"], name);
+        assert!(is_builtin_tool(name) && AUTO_ALLOWED_BUILTIN_TOOLS.contains(&name));
+        assert_eq!(tool["annotations"]["readOnlyHint"], true);
+        assert_eq!(tool["inputSchema"]["required"], json!(["name"]));
+        assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+        assert!(
+            tool_definitions()
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|tool| tool["name"] != name)
+        );
+        assert!(is_history_or_task_tool("mcp__crowbar__read_personal_skill"));
     }
 
     #[test]

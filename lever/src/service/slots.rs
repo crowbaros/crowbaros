@@ -59,6 +59,7 @@ struct ManagedHarness {
     attachment_quiet_since: Option<Instant>,
     context: LiveContext,
     given: Option<super::turns::Given>,
+    skills: Option<(String, crate::agent_home::Skills)>,
     goals_omitted_for: Option<String>,
     suggestion: Option<super::suggestions::Suggestion>,
     /// True when launch settings, `free_hosted_models`, or OS action
@@ -179,6 +180,12 @@ impl HarnessSlots {
         self.slots
             .get_mut(&HarnessKey::Thread(thread.into()))
             .map(|slot| &mut slot.given)
+    }
+
+    pub(super) fn set_skills(&mut self, thread: &str, session: &str, skills: crate::agent_home::Skills) {
+        if let Some(slot) = self.slots.get_mut(&HarnessKey::Thread(thread.into())) {
+            slot.skills = (!skills.is_empty()).then(|| (session.into(), skills));
+        }
     }
 
     pub(super) fn context(&self, key: &HarnessKey) -> Option<&LiveContext> {
@@ -734,6 +741,15 @@ impl Service {
     pub(super) fn ordinary_slot(&self, thread: &str) -> Option<&str> {
         let slot = self.harnesses.slots.get(&HarnessKey::Thread(thread.into()))?;
         (slot.limited.is_none() && !slot.env_stale && slot.kill_wanted.is_none()).then_some(slot.instance_id.as_str())
+    }
+
+    pub(super) fn personal_skill(&self, thread: &str, name: &str) -> Option<&crate::agent_home::Skill> {
+        let slot = self.harnesses.slots.get(&HarnessKey::Thread(thread.into()))?;
+        let (session, skills) = slot.skills.as_ref()?;
+        if slot.harness.session_for_thread(thread)? != session {
+            return None;
+        }
+        skills.get(name)
     }
 
     pub(super) fn first_goal_omission(&mut self, thread: &str, session: &str) -> bool {
@@ -2243,6 +2259,7 @@ impl Service {
                 attachment_quiet_since: None,
                 context: Default::default(),
                 given: None,
+                skills: None,
                 goals_omitted_for: None,
                 suggestion: prompt_suggestions.then(Default::default),
                 env_stale: false,
@@ -3003,6 +3020,7 @@ mod tests {
             attachment_quiet_since: None,
             context: LiveContext::default(),
             given: None,
+            skills: None,
             goals_omitted_for: None,
             suggestion: None,
             env_stale,

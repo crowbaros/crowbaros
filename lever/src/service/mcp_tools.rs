@@ -485,6 +485,9 @@ impl Service {
     fn thread_tools(&mut self, thread: &str, limit: Result<Option<ProjectCapabilityRule>, ()>) -> Vec<Value> {
         self.refresh_actions();
         let mut tools = self.actions.mcp_tool_definitions();
+        if self.takes_personal_skills(thread) {
+            tools.push(mcp::personal_skill_tool());
+        }
         if self.offers_main_tools(thread) {
             let child = self.began_as_delegate(thread);
             tools.extend(
@@ -925,6 +928,9 @@ impl Service {
             return self.run_task_tool(peer_id, &thread_id, caller, op, log);
         }
         match tool {
+            mcp::TOOL_READ_PERSONAL_SKILL => {
+                self.read_personal_skill(peer_id, thread_id, caller_session_id, is_subagent, &call)
+            }
             mcp::TOOL_MAKE_PROJECT => {
                 let turn = match self.recorded().tool_caller(
                     &thread_id,

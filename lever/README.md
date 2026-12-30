@@ -1295,19 +1295,23 @@ runs no commands and grants no access.
 
 #### What a session is given
 
-Lever gives the person's instructions to each session it opens for an
-ordinary thread. It reads them at one saved revision, off the event loop,
+Lever gives each ordinary session the person's instructions and a list of
+personal skills. It reads them at one saved revision, off the event loop,
 when a session is new, when its harness starts again and after a move.
-A thread with none gets no added text. Skills in the Agent's home stay
-there for now.
+A thread with neither gets no added text.
 
-- **Which files.** The [resolved](#personal-instructions-and-skills) file
-  for each name, from the general scopes to the specific ones. Different
+- **Instructions** come first, with the [resolved](#personal-instructions-and-skills)
+  file for each name, from the general scopes to the specific ones. Different
   names add up. Each file follows a heading with its path, in the person's
-  own words. One session takes up to 128 KiB, headings included. The more
-  specific files come first when that is not enough. A file that does not
-  fit is left out whole. The text names as many of those as 1 KiB holds and
+  own words. One session takes up to 128 KiB, headings and skill list
+  included. More specific instructions have priority when space runs out.
+  Lever leaves out whole files, names as many of those as 1 KiB holds and
   counts the rest.
+- **Personal skills** use the same scopes. Lever lists each selected name
+  and description that fits in the remaining space, most specific scope
+  first. An unreadable or invalid skill is left out. A more general file
+  with that name stays replaced. The other skills and instructions still
+  apply.
 - **Codex** gets them as developer instructions, after any the person set
   in Codex's own configuration. A resumed or forked Codex thread keeps
   what its history says, so Lever adds a developer message when the text
@@ -1326,16 +1330,32 @@ there for now.
   different instructions. This happens when you make a thread's folder its
   own project, or send the first message to a session from a terminal whose
   history Lever has read.
-- **Antigravity and other ACP commands** have no channel for them. Lever
-  leaves the person's message as it is and says so in the thread's details.
+- **Antigravity and generic ACP commands** have no channel for this text.
+  Lever leaves the person's message alone, withholds the skill reader
+  and explains why in the thread's details.
 
-A running session keeps what it started with. [Side](#ask-side) follows the
-person's instructions as any thread does. A child with its [parent's
+Ask for a skill by name, for example “Use my personal check skill.” The
+Agent can call `read_personal_skill` with `{"name":"check"}` to get the
+source `path` and the full saved `text` of that `SKILL.md`. Lever checks
+the calling turn and session before and after reading the saved version.
+The tool accepts only a listed name. It cannot choose another project,
+path or revision. Lever keeps the text out of its record of the tool call.
+The harness may retain it in its own history.
+
+Personal skills from the Agent's home have their own list. Lever leaves
+the harness's own skill picker, [shipped skills](#shipped-os-skills) and
+same-named files in your project or harness folders alone.
+
+A running session keeps what it started with, including the version it
+can read of each listed skill. An edit or removal reaches the next start.
+[Side](#ask-side) gets instructions and personal skills as any thread does.
+A child with its [parent's
 access](#access-of-a-delegate) gets them too, in its parent's project. A
 read-only child follows its brief. Titles and image runs get none. If the
 Agent's home cannot be read, the session starts without them and a note in the
 thread gives the reason. A Codex session that continues still has what its
-history says, and the thread's details go on naming it. What Lever records for
+history says, and the thread's details go on naming it. An earlier list
+alone gives no access to a skill. What Lever records for
 a start is what that session holds, so the next start adds text only when it
 differs.
 
@@ -1364,8 +1384,11 @@ An Agent cannot ask.
 ```
 
 - `harnesses` says what the next session gets. In `instructions`, each
-  source has a `path` and a `state` of `applies`, `replaced` or `too-long`.
-  `withheld` gives the reason a harness gets none of them.
+  instruction or personal skill has a `path` and a `state` of `applies`,
+  `replaced`, `too-long` or `invalid`. For a skill, `applies` means its name
+  and description fit on the list. `invalid` means Lever could not read
+  a valid skill at that path. `withheld` gives the reason a harness gets
+  none of them.
 - `repository` lists `AGENTS.md`, `CLAUDE.md` and similar files in the
   working folder and the folders above it, up to the project's. Above that,
   it lists only the files that harness reads itself. Lever never
@@ -1376,7 +1399,8 @@ An Agent cannot ask.
   when there is none.
 - `started` is what the thread's latest session holds. With `withheld`, its
   `sources` name what the session's history still has. `changed` says
-  that the next one would get something else. It is absent for a thread
+  that the next one would get something else, including an edit to a listed
+  skill's body alone. It is absent for a thread
   with no recorded start. A `thread-updated` event follows a start that was
   given something else than the last, so a client that shows this can ask
   again.

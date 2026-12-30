@@ -2061,12 +2061,15 @@ fn a_threads_details_say_what_its_session_was_given_without_claiming_it_was_used
         let source = |path: &str, state: &str| json!({"path":path,"state":state});
         let global = "global/instructions/style.md";
         let own = "project/one/instructions/project.md";
+        let skill = "project/one/skills/index/SKILL.md";
+        let invalid = "global/skills/check/SKILL.md";
         deliver(
             &view,
             win,
             json!({"reply":"guidance","thread":"chapter",
                 "started":{"revision":"51c3a9e7".repeat(5),"changed":true,"sources":[
-                    source(global, "replaced"), source("global/instructions/long.md", "too-long"), source(own, "applies")]},
+                    source(global, "replaced"), source("global/instructions/long.md", "too-long"),
+                    source(invalid, "invalid"), source(own, "applies"), source(skill, "applies")]},
                 "harnesses":[{"instance":"codex","name":"Codex","instructions":{"revision":null,"sources":[]},
                     "repository":[{"path":"/work/Books/AGENTS.md","read_by_harness":true},
                                   {"path":"/work/CLAUDE.md","read_by_harness":false}]}],
@@ -2076,7 +2079,7 @@ fn a_threads_details_say_what_its_session_was_given_without_claiming_it_was_used
         );
         for said in [
             format!(
-                "Instructions at its last start: {global}, replaced by a more specific file. global/instructions/long.md, left out, too long together. {own}. 51c3a9e7, saved revision. Changed since. This thread gets the new version when its harness next starts"
+                "Instructions and skills at its last start: {global}, replaced by a more specific file. global/instructions/long.md, left out, too long together. {invalid}, couldn’t read this skill. {own}. {skill}, listed by name and description. 51c3a9e7, saved revision. Changed since. This thread gets the new version when its harness next starts"
             ),
             "Guidance files: AGENTS.md, read by the harness itself. /work/CLAUDE.md, found".into(),
             "Skills from CrowbarOS: council, unavailable, not in the harness’s skills folder. crowbaros, available"

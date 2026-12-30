@@ -2337,8 +2337,10 @@ exercise the choices and verify which prompts reach the harness.
   waits and attached work. Left closes the details. In them,
   **Instructions, skills and tools** shows what the thread's session was
   [given when it started](../../lever/README.md#what-a-session-is-given),
-  the saved revision and whether it has changed since. It also names the
-  guidance files in the folder and the skills and tools Lever offers this
+  the saved revision and whether it has changed since. A personal skill
+  listed by name and description is available to read on request. The
+  details also name the guidance files in the folder and the shipped
+  skills and tools Lever offers this
   thread, with the unavailable ones marked. One section is open at a time.
   It follows its thread and is checked again when you come back to the
   drawer. It does not say what a Model used. In a project, **Edit this project’s instructions** opens them in

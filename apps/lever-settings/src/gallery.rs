@@ -102,6 +102,10 @@ impl GalleryHome {
                 "Write short sentences. Name the files you changed.",
             );
             if scene != "project-instructions-empty" {
+                save(
+                    "project/release/skills/check/SKILL.md",
+                    "---\nname: check\ndescription: Check release notes.\n---\nRead each change against its ticket.",
+                );
                 let own = "project/release/instructions/project.md";
                 save(own, "Tide releases go out on Thursdays.");
                 save(
@@ -241,7 +245,7 @@ impl GalleryHome {
                     revision: self.0.len().checked_sub(1).map(Self::revision),
                     sources: found,
                     withheld: (id == "antigravity")
-                        .then(|| "Antigravity has no way to take instructions from Lever.".into()),
+                        .then(|| "Antigravity has no way to take instructions or personal skills from Lever.".into()),
                 },
                 repository: vec![RepositoryGuidance {
                     path: guide.clone(),
