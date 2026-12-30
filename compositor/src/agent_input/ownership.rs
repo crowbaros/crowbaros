@@ -171,11 +171,7 @@ impl State {
                 self.agent_input.selection_holder(client_id),
                 Some(FocusHolder::Agent(t)) if t == &thread
             ) {
-                if self.keyboard_client() == Some(client_id) {
-                    self.ensure_human_selection_offer(client_id);
-                } else {
-                    self.agent_input.remove_selection_holder(client_id);
-                }
+                self.withdraw_agent_selection(client_id);
             }
         }
         if self.window_is_shown(surface) {

@@ -17,15 +17,20 @@ use fulcrum_wire::{
 use crate::{
     State,
     model::{
-        agent_input::{FocusHolder, SealedKeymap},
+        agent_input::{FocusHolder, SealedKeymap, Selection},
         ids::{ClientId, PrimarySourceId, SourceId, SurfaceId},
     },
 };
 
 impl State {
-    pub(crate) fn selection_writer(&self, client: ClientId, serial: u32) -> Option<FocusHolder> {
+    pub(crate) fn selection_writer(
+        &mut self,
+        client: ClientId,
+        serial: u32,
+        selection: Selection,
+    ) -> Option<FocusHolder> {
         self.client(client)?;
-        self.agent_input.selection_writer(client, serial)
+        self.agent_input.selection_writer(client, serial, selection)
     }
 
     /// Returns the Agent thread currently owning `client_id`'s offered

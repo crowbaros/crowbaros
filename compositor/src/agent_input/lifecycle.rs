@@ -317,11 +317,7 @@ impl State {
         }
         self.agent_input.forget_thread_serials(thread);
         for cid in self.agent_input.clients_with_agent_selection_holder(thread) {
-            if self.keyboard_client() == Some(cid) {
-                self.ensure_human_selection_offer(cid);
-            } else {
-                self.agent_input.remove_selection_holder(cid);
-            }
+            self.withdraw_agent_selection(cid);
         }
         self.cancel_pending_input_waits(|p| p.thread == thread, "not_shared", "thread ended");
     }

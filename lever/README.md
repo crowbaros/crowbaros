@@ -3155,9 +3155,10 @@ lock rules apply whichever way the window gives its tree.
   replays a tree act on another socket or after a share card.
   GPUI keeps the initiating serial so a delayed copy goes to the
   requesting thread. An accessibility bridge cannot pass that serial
-  to the app. Fulcrum refuses a copy that reuses an earlier key or
-  button press across a bridge act. Check the result in the thread's
-  clipboard before pasting.
+  to the app. Fulcrum refuses an earlier press if a different thread
+  used the bridge on that connection. A newer copy also takes precedence
+  over a delayed write to the same selection. A slow copy by the person
+  can be refused after a tree act. Check the clipboard before pasting.
 - **Acts on the bus** use the toolkit's `org.a11y.atspi.Action.DoAction`.
   Lever reads the machine names by index with `NActions` and `GetName`.
   The labels in `GetActions` are localized and may be empty. Lever keeps

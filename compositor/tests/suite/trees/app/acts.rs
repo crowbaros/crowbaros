@@ -428,6 +428,15 @@ fn wait_for_invoke(w: &mut World, serial: u32) {
 
 #[test]
 fn a_bridge_copy_cannot_reuse_another_threads_press_for_either_selection() {
+    bridge_selection(false);
+}
+
+#[test]
+fn a_bridge_copy_can_keep_the_requesting_threads_own_press_for_both_selections() {
+    bridge_selection(true);
+}
+
+fn bridge_selection(same_thread: bool) {
     use crate::{data_device, primary_selection};
     use fulcrum_wire::protocol::wayland::wl_data_device;
     let mut w = world();
@@ -445,8 +454,12 @@ fn a_bridge_copy_cannot_reuse_another_threads_press_for_either_selection() {
         .unwrap()
         .id
         .clone();
-    let socket = w.lever.create_thread_socket("t-other").unwrap();
-    let mut first = ThreadOpsClient::connect(&socket.path).unwrap();
+    let path = if same_thread {
+        w.socket.clone()
+    } else {
+        w.lever.create_thread_socket("t-other").unwrap().path
+    };
+    let mut first = ThreadOpsClient::connect(&path).unwrap();
     let click = first.click(&other, 20, 20, 0, 1, 0).unwrap();
     assert!(matches!(click, OpOutcome::Done { .. }), "{click:?}");
     let press = w
@@ -487,7 +500,7 @@ fn a_bridge_copy_cannot_reuse_another_threads_press_for_either_selection() {
     let mut cancelled = |id| w.app.take_event(id, "cancelled").is_some();
     assert_eq!(
         (original.map(&mut cancelled), attempted.map(cancelled)),
-        ([false; 2], [true; 2])
+        ([same_thread; 2], [!same_thread; 2])
     );
 }
 

@@ -175,17 +175,23 @@ struct AgentSerial {
     client: ClientId,
     thread: String,
     origin: SerialOrigin,
+    writable: [bool; 2],
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Selection {
+    Clipboard,
+    Primary,
 }
 
 enum SerialOrigin {
-    Input(u64),
+    Input,
     AppAct,
 }
 
 #[derive(Default)]
 struct SelectionBoundary {
     last_human: Option<u32>,
-    bridge_count: u64,
 }
 
 #[derive(Default)]
@@ -230,12 +236,8 @@ impl AgentInput {
         went_off
     }
 
-    fn bridge_count(&self, client: ClientId) -> u64 {
-        self.selection_boundaries.get(&client).map_or(0, |b| b.bridge_count)
-    }
-
     pub(crate) fn record_serial(&mut self, client: ClientId, serial: u32, thread: &str) {
-        self.record_agent_serial(client, serial, thread, SerialOrigin::Input(self.bridge_count(client)));
+        self.record_agent_serial(client, serial, thread, SerialOrigin::Input);
     }
 
     fn record_agent_serial(&mut self, client: ClientId, serial: u32, thread: &str, origin: SerialOrigin) {
@@ -247,6 +249,7 @@ impl AgentInput {
             client,
             thread: thread.to_string(),
             origin,
+            writable: [true; 2],
         });
     }
 
@@ -485,19 +488,37 @@ impl AgentInput {
         let boundary = self.selection_boundaries.entry(client).or_default();
         boundary.last_human = self.human_serials.back().copied();
         match receiver {
-            Receiver::Bridge(..) => boundary.bridge_count += 1,
+            Receiver::Bridge(..) => {
+                for event in &mut self.agent_serials {
+                    if event.client == client && event.thread != thread && matches!(event.origin, SerialOrigin::Input) {
+                        event.writable = [false; 2];
+                    }
+                }
+            }
             Receiver::App(..) => self.record_agent_serial(client, serial, thread, SerialOrigin::AppAct),
         }
     }
 
-    pub(crate) fn selection_writer(&self, client: ClientId, serial: u32) -> Option<FocusHolder> {
-        if let Some(event) = self.agent_serial(serial) {
-            if event.client != client
-                || matches!(event.origin, SerialOrigin::Input(count) if count != self.bridge_count(client))
-            {
+    pub(crate) fn selection_writer(
+        &mut self,
+        client: ClientId,
+        serial: u32,
+        selection: Selection,
+    ) -> Option<FocusHolder> {
+        if let Some(index) = self.agent_serials.iter().rposition(|event| event.value == serial) {
+            let event = &self.agent_serials[index];
+            if event.client != client || !event.writable[selection as usize] {
                 return None;
             }
-            return Some(FocusHolder::Agent(event.thread.clone()));
+            let thread = event.thread.clone();
+            for earlier in self
+                .agent_serials
+                .range_mut(..index)
+                .filter(|event| event.thread == thread)
+            {
+                earlier.writable[selection as usize] = false;
+            }
+            return Some(FocusHolder::Agent(thread));
         }
         if let Some(boundary) = self.selection_boundaries.get(&client) {
             return self

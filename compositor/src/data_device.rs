@@ -21,7 +21,7 @@ use crate::{
     client::{ObjectKind, ProtocolError},
     drag::{DragStart, EVERY_ACTION},
     model::{
-        agent_input::FocusHolder,
+        agent_input::{FocusHolder, Selection},
         data_device::DataSource,
         drag::{AgentDrag, Drag, DragOffer},
         ids::{ClientId, OfferId, SourceId},
@@ -175,7 +175,7 @@ impl State {
                     }
                     None => None,
                 };
-                match self.selection_writer(client_id, serial) {
+                match self.selection_writer(client_id, serial, Selection::Clipboard) {
                     Some(FocusHolder::Agent(thread)) => {
                         self.set_agent_clipboard(&thread, new);
                         return Ok(());

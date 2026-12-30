@@ -22,7 +22,7 @@ use crate::{
     client::{ObjectKind, ProtocolError},
     data_device::{CLIENT_MIME_BYTES, SOURCE_MIME_TYPES},
     model::{
-        agent_input::FocusHolder,
+        agent_input::{FocusHolder, Selection},
         ids::{ClientId, PrimaryOfferId, PrimarySourceId},
         primary_selection::PrimarySource,
     },
@@ -133,7 +133,7 @@ impl State {
             return;
         };
         let new = source.and_then(|source| self.primary_source_of(client_id, source));
-        match self.selection_writer(client_id, serial) {
+        match self.selection_writer(client_id, serial, Selection::Primary) {
             Some(FocusHolder::Agent(thread)) => {
                 self.set_agent_primary_selection(&thread, new);
                 return;

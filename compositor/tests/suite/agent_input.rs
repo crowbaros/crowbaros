@@ -758,6 +758,97 @@ fn tree_acts_keep_the_persons_clipboard_separate_for_reads_and_writes() {
 }
 
 #[test]
+fn a_delayed_paste_cannot_replace_a_newer_copy_from_another_connection_after_turn_end() {
+    use super::{data_device, primary_selection};
+    let compositor = Compositor::start();
+    let mut agent = agent_connect(&compositor);
+    compositor.with(|state| state.set_yolo_mode(true));
+    let target = |title: &str| {
+        let mut client = compositor.app();
+        client.listen_to_pointer().unwrap();
+        let window = client.open_toplevel(title, "files", (240, 180), 0xff44_5566).unwrap();
+        let clipboard = data_device::data_device(&mut client);
+        let primary = primary_selection::device(&mut client);
+        client.roundtrip().unwrap();
+        (client, window, clipboard, primary)
+    };
+    let (mut from, from_window, from_clip, from_primary) = target("Source");
+    let (mut into, into_window, into_clip, into_primary) = target("Destination");
+    let (mut next, next_window, next_clip, next_primary) = target("Replacement");
+    let snapshot = agent.ask(r#"{"op":"snapshot"}"#);
+    let id = |title: &str| {
+        snapshot
+            .split(r#""id":""#)
+            .skip(1)
+            .find(|entry| entry.contains(title))
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    let write = |client: &mut Client, (dm, d), (pm, p), serial, mime: &str| {
+        let source = data_device::source(client, dm, &[mime]);
+        client
+            .request(
+                d,
+                wl_data_device::Request::SetSelection {
+                    source: Some(ObjectId(source)),
+                    serial,
+                },
+            )
+            .unwrap();
+        let primary = primary_selection::select_types(client, pm, p, &[mime], serial);
+        [source, primary]
+    };
+    let thread = "files";
+    agent.harness.thread(thread);
+    let cut = super::trees::complete_act(
+        &mut from,
+        &from_window,
+        &mut agent.harness,
+        thread,
+        &id("Source"),
+        false,
+    );
+    let old = write(&mut from, from_clip, from_primary, cut, "text/uri-list");
+    let paste = super::trees::complete_act(
+        &mut into,
+        &into_window,
+        &mut agent.harness,
+        thread,
+        &id("Destination"),
+        true,
+    );
+    for device in [into_clip.1, into_primary.1] {
+        let offered = into.take_event(device, "selection").unwrap();
+        assert!(matches!(offered.args.as_slice(), [Arg::Object(Some(_))]));
+    }
+    assert_eq!(agent.ask(r#"{"op":"end_turn","thread":"files"}"#), r#"{"reply":"ok"}"#);
+    into.roundtrip().unwrap();
+    let withdrawn = [into_clip.1, into_primary.1].map(|device| {
+        into.take_event(device, "selection")
+            .is_some_and(|e| matches!(e.args.as_slice(), [Arg::Object(None)]))
+    });
+    let copy = super::trees::complete_act(
+        &mut next,
+        &next_window,
+        &mut agent.harness,
+        thread,
+        &id("Replacement"),
+        false,
+    );
+    let current = write(&mut next, next_clip, next_primary, copy, "text/plain");
+    from.roundtrip().unwrap();
+    assert!(old.into_iter().all(|id| from.take_event(id, "cancelled").is_some()));
+    let late = write(&mut into, into_clip, into_primary, paste, "application/x-empty");
+    next.roundtrip().unwrap();
+    let replaced = current.map(|id| next.take_event(id, "cancelled").is_some());
+    let refused = late.map(|id| into.take_event(id, "cancelled").is_some());
+    assert_eq!((withdrawn, replaced, refused), ([true; 2], [false; 2], [true; 2]));
+}
+
+#[test]
 fn two_windows_on_one_connection_keep_their_threads_selections_when_the_first_write_is_late() {
     let compositor = Compositor::start();
     let mut agent = agent_connect(&compositor);
