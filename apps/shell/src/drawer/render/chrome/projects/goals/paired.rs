@@ -1,5 +1,6 @@
 use super::*;
 use crate::agent::controller::{PairedAction as Pick, PairedForm, PairedStep};
+use crate::drawer::focus::reveal_group;
 use crowbar_protocol::lever::{FleetTaskState, FleetWork, GoalTask, LinkedProject, LinkedTarget, PairedGoalTask};
 
 fn action(pick: Pick) -> ThreadAction {
@@ -288,14 +289,21 @@ pub(super) fn form(
                 if busy {
                     body = body.child(line(form.brief.clone(), p.text, p));
                 } else {
-                    body = body.child(
-                        field_box(focused, p)
-                            .min_h(p.grow(76.))
-                            .py(px(6.))
-                            .flex()
-                            .child(field.clone())
-                            .child(surface.control("goal-brief".into(), false)),
-                    );
+                    let input = field_box(focused, p)
+                        .id("goal-brief")
+                        .min_h(p.grow(76.))
+                        .py(px(6.))
+                        .flex()
+                        .child(field.clone())
+                        .child(surface.visible_control("goal-brief".into()));
+                    body = body.child(reveal_group(
+                        input,
+                        focused,
+                        "Assignment brief",
+                        surface.project_review_scroll(),
+                        window,
+                        cx,
+                    ));
                 }
                 if field.read(cx).pasting_comment() {
                     body = body.child(line("Pasting text…", p.muted, p));

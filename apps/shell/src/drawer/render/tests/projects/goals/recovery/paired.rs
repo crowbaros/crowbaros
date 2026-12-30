@@ -277,10 +277,29 @@ fn the_linked_machine_and_limits_can_be_chosen_by_keyboard_at_large_text_in_both
         d.win.simulate_input("127.0.0.1:4567");
         d.keys("enter");
         let (serial, _, None) = next(&d) else { panic!() };
-        deliver_event(&d.view, d.win, response(serial, Ok(offer())));
+        let mut remote = offer();
+        let PairedAnswer::Targets(report) = &mut remote else {
+            panic!()
+        };
+        let FleetTaskReport::Targets {
+            linked: Some(target), ..
+        } = report.as_mut()
+        else {
+            panic!()
+        };
+        target.copy.as_mut().unwrap().folder = format!("/work/{}", "early editions/".repeat(40));
+        deliver_event(&d.view, d.win, response(serial, Ok(remote)));
         tab_to(&mut d, "goal-harness:0", "Choose");
         d.keys("enter");
+        d.win.update(Window::simulate_next_frame);
+        d.win.run_until_parked();
         focus_is(d.win, "Assignment brief");
+        let field = control_bounds(&d.view, d.win, "goal-brief").expect("brief in view before typing");
+        let clip = d.view.read_with(d.win, |v, _| v.project_review_scroll().bounds());
+        assert!(
+            field.top() >= clip.top() && field.bottom() <= clip.bottom(),
+            "{field:?} {clip:?}"
+        );
         d.win.simulate_input("Read the index");
         d.win.run_until_parked();
         tab_to(&mut d, "goal-send", "Send assignment");
