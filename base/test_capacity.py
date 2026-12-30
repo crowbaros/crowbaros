@@ -1,4 +1,5 @@
 import contextlib
+from dataclasses import replace
 import io
 import itertools
 import json
@@ -101,6 +102,34 @@ class Decide(unittest.TestCase):
                 self.assertLessEqual(promised, free)
             guest = decide('guest', '/a', None, Limits(host, free, None), running)
             self.assertEqual(guest.jobs == 0, free - promised >= GUEST_MEMORY)
+
+    def test_a_build_starts_on_processors_the_running_ones_leave_idle(self):
+        full = [active(jobs=8), active(jobs=2)]
+        self.assertIsNone(decide('build', '/a', None, replace(ROOMY, cpus_idle=1.9), full).jobs)
+        self.assertEqual(decide('build', '/a', None, replace(ROOMY, cpus_idle=5.9), full).jobs, 5)
+        self.assertEqual(decide('build', '/a', None, replace(ROOMY, cpus_idle=6), [active(jobs=9)]).jobs, 6)
+        self.assertIsNone(decide('build', '/a', 6, replace(ROOMY, cpus_idle=5.9), full).jobs)
+        self.assertEqual(decide('build', '/a', 5, replace(ROOMY, cpus_idle=5.9), full).jobs, 5)
+
+    def test_idle_processors_only_add_room_within_the_memory_and_the_most_jobs(self):
+        choose = random.Random(2174)
+        for _ in range(5000):
+            cpus = choose.randint(1, 64)
+            limits = Limits(cpus, choose.randint(0, 200) * GIB, choose.choice((None, 0.0, 20.0)))
+            running = [active(jobs=choose.randint(1, 64), memory=choose.randint(0, 40) * GIB, used=choose.randint(0, 40) * GIB)
+                       for _ in range(choose.randint(0, 6))]
+            kind, explicit = choose.choice(('build', 'test', 'proof')), choose.choice((None, choose.randint(1, 80)))
+            idle = choose.uniform(0, cpus)
+            before = decide(kind, '/a', explicit, limits, running)
+            after = decide(kind, '/a', explicit, replace(limits, cpus_idle=idle), running)
+            self.assertGreaterEqual(after.jobs or 0, before.jobs or 0)
+            if idle < capacity.share(cpus):
+                self.assertEqual(after, before)
+            if after != before and after.jobs is not None:
+                self.assertLessEqual(after.jobs, idle)
+                self.assertLessEqual(after.jobs + sum(entry['jobs'] for entry in running), capacity.MOST_JOBS * cpus)
+                self.assertLessEqual(after.memory + sum(max(0, entry['memory'] - entry['used']) for entry in running),
+                                     limits.memory_free)
 
     def test_automatic_jobs_are_the_largest_count_that_fits_beside_running_work(self):
         choose = random.Random(2035)
@@ -241,6 +270,52 @@ class Readings(unittest.TestCase):
         self.assertEqual(self.read(), Limits(16, None, None))
 
 
+class Idleness(unittest.TestCase):
+    def test_idle_processors_are_an_average_over_a_window_after_the_last_start(self):
+        busy = {'now': [(8, 0.0)]}
+        idle = capacity.Idle(lambda: busy['now'])
+        self.assertIsNone(idle(10, 0))
+        busy['now'] = [(8, 4.0)]
+        self.assertIsNone(idle(12, 0))
+        busy['now'] = [(8, 6.0)]
+        self.assertEqual(idle(13, 10), 6)
+        self.assertIsNone(idle(13, 10.5))
+        busy['now'] = [(8, 30.0)]
+        self.assertEqual(idle(16, 13), 0)
+
+    def test_the_tightest_level_counts_and_a_lost_reading_starts_over(self):
+        readings = iter(([(8, 0.0), (4, 0.0)], [(8, 3.0), (4, 9.0)], None, [(8, 9.0)], [(8, 9.0), (4, 9.0)], [(8, 9.0), (4, 9.0)]))
+        idle = capacity.Idle(lambda: next(readings))
+        self.assertEqual([idle(now, 0) for now in (0, 3, 6, 9, 12, 15)], [None, 1, None, None, None, 4])
+
+    def test_busy_time_is_read_for_the_processors_this_process_may_use(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        proc, group = root / 'proc', root / 'cgroup/user'
+        (proc / 'self').mkdir(parents=True)
+        group.mkdir(parents=True)
+        (proc / 'self/cgroup').write_text('0::/user\n')
+        tick = os.sysconf('SC_CLK_TCK')
+        rows = [f'cpu{n} {tick} 0 {tick} {50 * tick} {tick} 0 0 0 {tick} 0' for n in range(4)]
+        (proc / 'stat').write_text('\n'.join(['cpu 9 9 9 9 9 9 9 9 9 9', *rows, 'intr 5']))
+
+        def read(affinity):
+            return capacity.read_busy(proc, root / 'cgroup', affinity)
+
+        self.assertEqual(read({0, 2}), [(2, 6.0)])
+        (group / 'cpu.max').write_text('300000 100000\n')
+        self.assertIsNone(read({0, 2}))
+        (group / 'cpu.stat').write_text('usage_usec 2500000\nuser_usec 1\n')
+        self.assertEqual(read({0, 2}), [(2, 6.0), (3, 2.5)])
+        self.assertIsNone(read({0, 9}))
+        (proc / 'stat').write_text('cpu0 1 x\n')
+        self.assertIsNone(read({0}))
+
+    def test_this_machine_can_be_read(self):
+        before = capacity.read_busy()
+        self.assertEqual(before[0][0], len(os.sched_getaffinity(0)))
+        self.assertGreaterEqual(capacity.read_busy()[0][1], before[0][1])
+
+
 class Room(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -301,6 +376,27 @@ class Shared(Room):
         self.assertEqual(sorted(order), ['large', 'small'])
         self.assertEqual(self.live(), [])
         self.assertIn('waiting', self.said.getvalue())
+
+    def test_waiting_builds_start_one_window_apart_while_processors_are_idle(self):
+        now, started = [100.0], []
+
+        def advance(_):
+            now[0] += 0.5
+
+        options = {'idle': capacity.Idle(lambda: [(8, 0.0)]), 'clock': lambda: now[0], 'sleep': advance}
+        with contextlib.ExitStack() as running:
+            for number in range(4):
+                space = running.enter_context(self.reserve(place=f'/{number}', wait=60, **options))
+                started.append((now[0], space.jobs))
+            with self.assertRaisesRegex(capacity.GaveUp, 'processors'):
+                self.reserve(place='/last', wait=60, **options)
+        self.assertEqual(started, [(100, 8), (100, 2), (103, 8), (106, 6)])
+
+    def test_builds_wait_as_long_as_the_processors_are_busy(self):
+        now = [100.0]
+        with self.reserve(jobs=10), self.assertRaisesRegex(capacity.GaveUp, 'processors'):
+            self.reserve(wait=60, idle=capacity.Idle(lambda: [(8, 7 * now[0])]), clock=lambda: now[0],
+                         sleep=lambda _: now.__setitem__(0, now[0] + 0.5))
 
     def test_giving_up_and_cancelling_leave_nothing_reserved(self):
         with self.reserve(jobs=8):
