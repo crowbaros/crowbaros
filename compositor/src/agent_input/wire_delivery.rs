@@ -252,6 +252,12 @@ impl State {
         }
     }
 
+    pub(crate) fn note_agent_tree_delivery(&mut self, thread: &str, window: &AuthorizedWindow, serial: u32) {
+        self.ensure_agent_selection_offer(thread, window.client_id);
+        self.note_agent_press(window.client_id);
+        self.agent_input.record_serial(serial, thread);
+    }
+
     pub(super) fn send_agent_pointer_button(
         &mut self,
         thread: &str,

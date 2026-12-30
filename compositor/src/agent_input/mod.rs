@@ -99,7 +99,7 @@ pub(crate) struct AgentWindowOp<'a> {
 
 pub(crate) struct AuthorizedWindow {
     pub(crate) surface: SurfaceId,
-    pub(crate) client_id: ClientId,
+    client_id: ClientId,
     pub(crate) rect: Rect,
 }
 
