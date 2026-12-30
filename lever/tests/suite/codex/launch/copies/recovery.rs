@@ -147,6 +147,50 @@ fn a_recovery_point_launch_interrupted_before_the_receipt_keeps_the_published_co
 }
 
 #[test]
+fn a_recovery_point_survives_an_added_root_without_copying_newly_separate_projects() {
+    let dir = TempDir::new();
+    let root = dir.0.join("Book");
+    let nested = root.join("Appendix");
+    let notes = dir.0.join("Notes");
+    let other = dir.0.join("Catalog");
+    for folder in [&nested, &notes, &other] {
+        fs::create_dir_all(folder).unwrap();
+        fs::write(folder.join("text"), "outside").unwrap();
+    }
+    fs::write(root.join("text"), "draft").unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &root);
+    let point = record(&mut peer, &project, &root);
+    fs::write(root.join("text"), "later").unwrap();
+    let catalog = open(&mut peer, &other);
+    for (owner, path) in [(&project, &notes), (&catalog, &nested)] {
+        let added = call(
+            &mut peer,
+            json!({"op":"add-project-folder","project":owner,"path":path}),
+        );
+        assert_eq!(added["reply"], "project-saved", "{added}");
+    }
+    assert_eq!(choices(&mut peer, &project, &root)[0]["point"], point);
+    assert!(choices(&mut peer, &project, &notes).is_empty());
+    assert!(choices(&mut peer, &catalog, &nested).is_empty());
+    let made = call(
+        &mut peer,
+        json!({"op":"create-project-copy","project":project,"folder":root,
+        "key":"earlier","start":{"recovery-point":point}}),
+    );
+    assert_eq!(made["reply"], "project-copy", "{made}");
+    let copy = &made["copy"];
+    assert_eq!(
+        files(copy_path(copy)),
+        std::collections::BTreeMap::from([("text".into(), b"draft".to_vec())])
+    );
+    assert_eq!(copy["exclusions"][0]["reason"], "not-kept");
+    assert_eq!(fs::read(root.join("text")).unwrap(), b"later");
+    assert_eq!(fs::read(nested.join("text")).unwrap(), b"outside");
+}
+
+#[test]
 fn a_recovery_point_is_unavailable_to_another_project_with_the_same_folder_or_after_archiving() {
     let dir = TempDir::new();
     let book = dir.0.join("Book");

@@ -3,7 +3,7 @@ use super::keep::{MAX_POINTS, storage};
 use super::{Keeper, ProjectError, Scope, lost};
 use crowbar_protocol::lever::{CopyExclusion, CopyFolder};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -26,6 +26,20 @@ fn includes(scope: &Scope, root: &CopyFolder) -> bool {
         .folders
         .iter()
         .any(|folder| root.is(&folder.path, &folder.identity))
+        && !scope.excluded_identities.contains(&root.identity)
+        && !Path::new(&root.path)
+            .ancestors()
+            .any(|path| scope.excluded.contains(path))
+}
+
+fn boundaries<'a>(scope: &'a Scope, root: &Path) -> BTreeSet<&'a Path> {
+    scope
+        .excluded
+        .iter()
+        .map(PathBuf::as_path)
+        .chain(scope.folders.iter().map(|folder| Path::new(&folder.path)))
+        .filter(|path| *path != root && path.starts_with(root))
+        .collect()
 }
 
 pub(in crate::project) fn available(state: &Path, project: &str, root: &CopyFolder) -> Result<Vec<String>> {
@@ -35,12 +49,17 @@ pub(in crate::project) fn available(state: &Path, project: &str, root: &CopyFold
     }
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     conn.busy_timeout(std::time::Duration::from_millis(100))?;
-    let mut query = conn.prepare(
-        "SELECT p.id,p.scope FROM points p LEFT JOIN copy_coverage c ON c.point=p.id
-         WHERE p.project=?1 AND p.parent IS NULL AND NOT p.stopped AND NOT coalesce(c.partial,p.partial)
+    let complete = if conn.table_exists(None, "copy_coverage")? {
+        "LEFT JOIN copy_coverage c ON c.point=p.id WHERE NOT coalesce(c.partial,p.partial)"
+    } else {
+        "WHERE NOT p.partial"
+    };
+    let mut query = conn.prepare(&format!(
+        "SELECT p.id,p.scope FROM points p {complete}
+           AND p.project=?1 AND p.parent IS NULL AND NOT p.stopped
            AND p.id NOT LIKE 'c-%' AND p.id NOT IN (SELECT point FROM integrations)
-         ORDER BY p.number DESC LIMIT ?2",
-    )?;
+         ORDER BY p.number DESC LIMIT ?2"
+    ))?;
     let rows = query.query_map(params![project, MAX_POINTS], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     })?;
@@ -66,7 +85,7 @@ impl SavedStart {
         let book = keeper.open()?;
         book.conn.execute_batch("BEGIN DEFERRED")?;
         let point = book.point(&self.point)?.ok_or_else(unavailable)?;
-        if point.scope != self.scope || !includes(&point.scope, root) || point.parent.is_some() {
+        if !includes(&point.scope, root) || !includes(&self.scope, root) || point.parent.is_some() {
             return Err(unavailable());
         }
         let (partial, counts) = book
@@ -83,32 +102,32 @@ impl SavedStart {
             return Err(incomplete());
         }
         let base = point.base()?;
-        let prefix = Path::new(&root.path).strip_prefix(base).map_err(|_| unavailable())?;
-        let within = |path: &Path| {
-            let full = base.join(path);
-            full.starts_with(&root.path)
-                && !self.scope.excluded.iter().any(|other| full.starts_with(other))
-                && !self.scope.folders.iter().any(|other| {
-                    other.path != root.path
-                        && Path::new(&other.path).starts_with(&root.path)
-                        && full.starts_with(&other.path)
-                })
-        };
+        let selected = Path::new(&root.path);
+        let prefix = selected.strip_prefix(base).map_err(|_| unavailable())?;
+        let before = boundaries(&point.scope, selected);
+        let now = boundaries(&self.scope, selected);
+        let within = |full: &Path| full.starts_with(selected) && !full.ancestors().any(|dir| before.contains(dir));
         let mut folders = book.folders(&self.point)?;
         if folders.remove(prefix.to_str().ok_or_else(unavailable)?).is_none() {
             return Err(incomplete());
         }
         let files = book.starting(&self.point)?;
         let mut entries = BTreeMap::new();
+        let mut separated = 0;
         let all = folders
             .into_keys()
             .map(|name| (name, None))
             .chain(files.into_iter().map(|(name, file)| (name, Some(file))));
         for (name, file) in all {
             let path = Path::new(&name);
-            if within(path) {
+            let full = base.join(path);
+            if within(&full) && !full.ancestors().skip(1).any(|dir| now.contains(dir)) {
                 if !relative(&name) {
                     return Err(incomplete());
+                }
+                if now.contains(full.as_path()) {
+                    separated += 1;
+                    continue;
                 }
                 let relative = path.strip_prefix(prefix).map_err(|_| incomplete())?;
                 let entry = file.map(|file| SavedFile {
@@ -118,13 +137,16 @@ impl SavedStart {
                 entries.insert(relative.to_owned(), entry);
             }
         }
-        let omissions = if let Some(counts) = counts {
+        let mut omissions = if let Some(counts) = counts {
             let mut counts: BTreeMap<PathBuf, Counts> = serde_json::from_str(&counts).map_err(|_| incomplete())?;
             counts.remove(Path::new(&root.path)).unwrap_or_default()
         } else {
-            let skipped = point.missing.iter().filter(|path| within(path)).count() as u64;
+            let skipped = point.missing.iter().filter(|path| within(&base.join(path))).count() as u64;
             Counts::from([(CopyExclusion::NotKept, skipped)])
         };
+        if separated > 0 {
+            *omissions.entry(CopyExclusion::NotKept).or_default() += separated;
+        }
         Ok(SavedFiles {
             entries,
             omissions,
@@ -132,6 +154,8 @@ impl SavedStart {
                 .registered
                 .iter()
                 .chain(&self.scope.excluded_identities)
+                .chain(&point.scope.excluded_identities)
+                .chain(point.scope.folders.iter().map(|folder| &folder.identity))
                 .cloned()
                 .collect(),
             contents: Box::new(move |digest| {

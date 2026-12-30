@@ -42,6 +42,29 @@ fn nested_roots_each_give_only_their_own_files_in_either_order() {
 }
 
 #[test]
+fn neither_an_old_nor_a_new_nested_root_belongs_in_the_selected_folder() {
+    for separate_when_saved in [true, false] {
+        let mut kit = Kit::new();
+        kit.write("page", "draft");
+        kit.write("notes/page", "separate");
+        let notes = folder(&kit.root.join("notes"));
+        if separate_when_saved {
+            kit.scope.folders.push(notes.clone());
+        }
+        kit.begin("point");
+        let mut asked = start(&kit);
+        if separate_when_saved {
+            asked.scope.folders.pop();
+        } else {
+            asked.scope.folders.push(notes);
+        }
+        let saved = asked.read(&kit.keeper, "p", &source(&kit)).unwrap();
+        assert_eq!(saved.paths().collect::<Vec<_>>(), [(Path::new("page"), false)]);
+        assert_eq!(saved.omissions.get(&CopyExclusion::NotKept), Some(&1));
+    }
+}
+
+#[test]
 fn a_saved_start_belongs_to_the_exact_project_and_folder_and_needs_its_files() {
     let kit = Kit::new();
     kit.write("draft", PNG);
@@ -67,7 +90,9 @@ fn a_saved_start_belongs_to_the_exact_project_and_folder_and_needs_its_files() {
         assert!(asked.read(&kit.keeper, "p", &other).is_err());
     }
     let mut rebound = start(&kit);
-    rebound.scope.excluded.insert(kit.root.join("other"));
+    rebound.scope.folders[0].identity = "replacement".into();
+    assert!(rebound.read(&kit.keeper, "p", &root).is_err());
+    rebound.scope.folders.clear();
     assert!(rebound.read(&kit.keeper, "p", &root).is_err());
     kit.write("draft", "live");
     let book = kit.book();
@@ -81,6 +106,24 @@ fn a_saved_start_belongs_to_the_exact_project_and_folder_and_needs_its_files() {
     book.conn.execute("DELETE FROM points", []).unwrap();
     assert!(available(&state, "p", &root).unwrap().is_empty());
     assert!(asked.read(&kit.keeper, "p", &root).is_err());
+}
+
+#[test]
+fn saved_choices_on_upgrade_work_before_a_writer_opens_the_book() {
+    let kit = Kit::new();
+    kit.write("draft", "before");
+    kit.begin("point");
+    fs::File::create(kit.root.join("too-large"))
+        .unwrap()
+        .set_len(20 << 20)
+        .unwrap();
+    kit.begin("partial");
+    assert!(kit.keeper.settled());
+    let state = kit.outer.join("state");
+    let book = kit.book();
+    book.conn.execute("DROP TABLE copy_coverage", []).unwrap();
+    assert_eq!(available(&state, "p", &source(&kit)).unwrap(), ["point"]);
+    assert!(!book.conn.table_exists(None, "copy_coverage").unwrap());
 }
 
 #[test]
