@@ -27,6 +27,12 @@ pub const DEFAULT_CGROUP_DIR: &str = ipc_cgroup::DEFAULT_LEVER_CGROUP_DIR;
 /// Controllers Lever asks its delegated subtree to offer to thread groups.
 const CONTROLLERS: [&str; 3] = ["cpu", "memory", "pids"];
 
+#[derive(Clone)]
+struct StoppingGroups {
+    next: Instant,
+    groups: Vec<(u32, u64)>,
+}
+
 /// Manages per-thread control groups under a delegated cgroup v2 root, with
 /// per-thread fallback POSIX process group tracking when cgroups cannot be used.
 #[derive(Clone)]
@@ -41,6 +47,7 @@ pub struct CgroupManager {
     /// group placement was unavailable, so archive, delete, and unexpected
     /// exit still end every process of that thread.
     fallback_groups: HashMap<String, Vec<(u32, u64)>>,
+    stopping: Option<StoppingGroups>,
     retired_groups: HashSet<String>,
 }
 
@@ -51,6 +58,7 @@ impl CgroupManager {
             root_dir: None,
             placement_disabled: true,
             fallback_groups: HashMap::new(),
+            stopping: None,
             retired_groups: HashSet::new(),
         }
     }
@@ -66,6 +74,7 @@ impl CgroupManager {
                 root_dir: Some(root),
                 placement_disabled: false,
                 fallback_groups: HashMap::new(),
+                stopping: None,
                 retired_groups: HashSet::new(),
             },
             Err(err) => {
@@ -234,10 +243,31 @@ impl CgroupManager {
             remove_cgroup_dir(&dir);
         }
         if let Some(groups) = self.fallback_groups.remove(thread_id) {
-            for (pgid, started) in groups {
-                sys::kill_process_group(pgid, started, keep_pids);
-            }
+            self.kill_fallback_groups(groups, keep_pids);
             sys::reap_orphans(keep_pids);
+        }
+    }
+
+    fn kill_fallback_groups(&mut self, groups: Vec<(u32, u64)>, keep: &[u32]) {
+        for (pgid, started) in groups {
+            sys::kill_process_group(pgid, started, keep);
+            if sys::original_group_remains(pgid, started, keep) {
+                let stopping = self.stopping.get_or_insert_with(|| StoppingGroups {
+                    next: Instant::now() + Duration::from_millis(50),
+                    groups: Vec::new(),
+                });
+                stopping.groups.push((pgid, started));
+            }
+        }
+    }
+
+    pub(crate) fn next_fallback_check(&self) -> Option<Instant> {
+        self.stopping.as_ref().map(|stopping| stopping.next)
+    }
+
+    pub(crate) fn retry_fallback_kills(&mut self, keep: &[u32]) {
+        if let Some(stopping) = self.stopping.take() {
+            self.kill_fallback_groups(stopping.groups, keep);
         }
     }
 

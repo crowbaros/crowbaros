@@ -116,6 +116,38 @@ fn killing_one_harness_leaves_another_harness_and_its_children_alive() {
 }
 
 #[test]
+fn one_cleanup_pass_reaps_newly_adopted_children_without_task_child_lists() {
+    use std::io::{BufRead, BufReader};
+
+    if !in_reaper_test() {
+        return;
+    }
+    disable_child_lists_for_test();
+    let mut protected = spawn_harness("sh", &["-c".into(), "exit 7".into()], &[], &[]).unwrap();
+    wait_until_gone(protected.id());
+    let mut harness = spawn_harness("sh", &["-c".into(), "sleep 30 & echo $!; wait".into()], &[], &[]).unwrap();
+    let mut line = String::new();
+    BufReader::new(harness.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let child: u32 = line.trim().parse().unwrap();
+    take_process_scans_for_test();
+    let _pass = cleanup_pass();
+    assert_eq!(descendants(harness.id()), [child]);
+    harness.kill().unwrap();
+    harness.wait().unwrap();
+    signal_pid(child, libc::SIGKILL);
+    wait_until_gone(child);
+    let reaped = reap_orphans_with_info(&[protected.id()]);
+    assert_eq!(protected.wait().unwrap().code(), Some(7));
+    assert_eq!(take_process_scans_for_test(), 1);
+    assert_eq!(reaped.len(), 1);
+    assert_eq!(reaped[0].pid, child);
+    assert_eq!(reaped[0].pgrp, Some(harness.id()));
+    assert_eq!(reaped[0].status.signal, Some(libc::SIGKILL));
+}
+
+#[test]
 fn one_cleanup_pass_rechecks_a_harness_before_signalling_it() {
     use std::io::{BufRead, BufReader, Write};
 

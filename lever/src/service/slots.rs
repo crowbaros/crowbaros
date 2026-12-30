@@ -2376,13 +2376,22 @@ impl Service {
     pub(super) fn next_departure_wait(&self) -> Option<Duration> {
         self.harnesses
             .next_departure_deadline()
+            .into_iter()
+            .chain(self.cgroups.next_fallback_check())
+            .min()
             .map(|at| at.saturating_duration_since(Instant::now()))
     }
 
     /// Logs how each stopped harness that has now ended came to its end.
     pub(super) fn advance_departures(&mut self, log: &mut Log) {
+        let _cleanup = crate::sys::cleanup_pass();
         self.harnesses.gather_departing();
-        let departed = self.harnesses.advance_departures(Instant::now());
+        let now = Instant::now();
+        let departed = self.harnesses.advance_departures(now);
+        if self.cgroups.next_fallback_check().is_some_and(|at| at <= now) {
+            let keep = self.active_harness_pids(None);
+            self.cgroups.retry_fallback_kills(&keep);
+        }
         self.note_departed(departed, log);
     }
 
@@ -2391,6 +2400,17 @@ impl Service {
         self.harnesses.gather_departing();
         let departed = self.harnesses.finish_departures();
         self.note_departed(departed, log);
+    }
+
+    pub(super) fn finish_fallback_kills(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while let Some(next) = self.cgroups.next_fallback_check().filter(|at| *at <= deadline) {
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
+            let _cleanup = crate::sys::cleanup_pass();
+            let keep = self.active_harness_pids(None);
+            crate::sys::reap_orphans(&keep);
+            self.cgroups.retry_fallback_kills(&keep);
+        }
     }
 
     /// Holds a thread's turn from opening its session while a stopped
@@ -3123,7 +3143,118 @@ mod tests {
     }
 
     #[test]
+    fn one_cleanup_pass_revisits_a_late_fork_without_task_child_lists() {
+        late_fork_without_child_lists(false);
+    }
+
+    #[test]
+    fn one_cleanup_pass_revisits_a_late_fork_at_shutdown() {
+        late_fork_without_child_lists(true);
+    }
+
+    fn late_fork_without_child_lists(shutdown: bool) {
+        use crate::harness::HarnessFactory;
+        use crate::sys;
+
+        if !sys::in_reaper_test() {
+            return;
+        }
+        sys::disable_child_lists_for_test();
+        let (mut service, dir) = test_service("late-fork");
+        let mut log = Log::open(dir.join("lever.log")).unwrap();
+        let start = dir.join("start");
+        let record = dir.join("child");
+        let config = HarnessConfig {
+            id: "instance".into(),
+            name: "Fixture".into(),
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                r#"while [ ! -e "$START" ]; do sleep 0.01; done; sleep 30 & echo $! > "$CHILD"; wait"#.into(),
+            ],
+            env: vec![
+                ("START".into(), start.to_string_lossy().into_owned()),
+                ("CHILD".into(), record.to_string_lossy().into_owned()),
+            ],
+            watch_paths: Vec::new(),
+            kind: crowbar_protocol::lever::HarnessKind::Acp,
+        };
+        let mut slot = managed("instance", StubHarness::new(None).0, false, false);
+        slot.harness = ProductionHarnessFactory
+            .spawn(&config, HarnessLaunchOptions::default())
+            .ok()
+            .unwrap();
+        let pid = slot.harness.pid().unwrap();
+        let started = slot.harness.start_time().unwrap();
+        service.cgroups.record_fallback_process("thread", pid, started);
+        let key = HarnessKey::Thread("thread".into());
+        service.harnesses.slots.insert(key, slot);
+        let mut sibling = sys::spawn_harness("cat", &[], &[], &[]).unwrap();
+        let mut other = StubHarness::new(None).0;
+        other.pid = Some(sibling.id());
+        service.harnesses.slots.insert(
+            HarnessKey::Thread("other".into()),
+            managed("instance", other, false, false),
+        );
+        sys::take_process_scans_for_test();
+        let pass = sys::cleanup_pass();
+        assert!(sys::has_live_in_process_group(pid, started, &[]));
+        std::fs::write(start, "").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let child: u32 = loop {
+            if let Some(pid) = std::fs::read_to_string(&record)
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+            {
+                break pid;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(sys::process_group(child), Some(pid));
+        service.end_thread_slot("thread", "on Stop", &mut log);
+        drop(pass);
+        assert_eq!(sys::take_process_scans_for_test(), 1);
+        let poll_timeout = service.poll_timeout_ms();
+        let mut replacement = sys::spawn_harness("cat", &[], &[], &[]).unwrap();
+        service
+            .cgroups
+            .record_fallback_process("thread", replacement.id(), sys::start_time(replacement.id()).unwrap());
+        if shutdown {
+            service.shutdown(&mut log).unwrap();
+        } else {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while (!sys::pid_is_dead(child) || service.next_departure_wait().is_some()) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+                service.frames_on_wake(&mut log);
+                assert!(sys::take_process_scans_for_test() <= 1);
+            }
+            assert!(service.next_departure_wait().is_none());
+        }
+        let survived = !sys::pid_is_dead(child);
+        if survived {
+            sys::signal_pid(child, libc::SIGKILL);
+        }
+        assert!(sibling.try_wait().unwrap().is_none());
+        assert!(replacement.try_wait().unwrap().is_none());
+        sibling.wait().unwrap();
+        replacement.wait().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(!survived, "a child forked after the shared scan survived Stop");
+        assert!((0..=1000).contains(&poll_timeout));
+    }
+
+    #[test]
     fn one_cleanup_pass_shares_the_process_table_across_unexpected_exits() {
+        simultaneous_exits(false);
+    }
+
+    #[test]
+    fn one_cleanup_pass_shares_the_process_table_across_harness_stdout_eofs() {
+        simultaneous_exits(true);
+    }
+
+    fn simultaneous_exits(stdout_closed: bool) {
         use crate::harness::HarnessFactory;
         use crate::sys::take_process_scans_for_test;
 
@@ -3137,7 +3268,15 @@ mod tests {
             id: "instance".into(),
             name: "Fixture".into(),
             program: "/bin/sh".into(),
-            args: vec!["-c".into(), r#"sleep 30 & echo $! >> "$RECORDS""#.into()],
+            args: vec![
+                "-c".into(),
+                if stdout_closed {
+                    r#"exec >/dev/null; sleep 30 & echo $! >> "$RECORDS""#
+                } else {
+                    r#"sleep 30 & echo $! >> "$RECORDS""#
+                }
+                .into(),
+            ],
             env: vec![("RECORDS".into(), records.to_string_lossy().into_owned())],
             watch_paths: Vec::new(),
             kind: crowbar_protocol::lever::HarnessKind::Acp,
@@ -3168,7 +3307,26 @@ mod tests {
         assert_eq!(children.len(), 5);
         assert!(children.iter().all(|&child| !crate::sys::pid_is_dead(child)));
         take_process_scans_for_test();
-        service.reap_exited_harnesses(&mut log);
+        if stdout_closed {
+            let harnesses = service.harness_poll_fds();
+            let mut fds: Vec<_> = harnesses
+                .iter()
+                .map(|harness| libc::pollfd {
+                    fd: harness.stdout_fd.unwrap(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                })
+                .collect();
+            let _pass = crate::server::poll_service(&mut fds, 0).unwrap();
+            assert_eq!(fds.len(), children.len());
+            assert!(fds.iter().all(|fd| fd.revents & libc::POLLHUP != 0));
+            let stdout = harnesses.into_iter().enumerate().map(|(i, harness)| (harness.key, i));
+            crate::server::read_harness_output(&mut service, &mut log, &fds, stdout, false);
+            assert!(service.harnesses.slots.is_empty());
+            service.frames_on_wake(&mut log);
+        } else {
+            service.reap_exited_harnesses(&mut log);
+        }
         let scans = take_process_scans_for_test();
         assert!(service.harnesses.slots.is_empty());
         let deadline = Instant::now() + Duration::from_secs(5);

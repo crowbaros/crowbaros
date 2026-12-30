@@ -12,6 +12,12 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 thread_local! {
     static PROCESS_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CHILD_LISTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static NO_CHILD_LISTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) fn disable_child_lists_for_test() {
+    NO_CHILD_LISTS.set(true);
 }
 
 #[cfg(test)]
@@ -37,23 +43,24 @@ thread_local! {
     static CLEANUP: RefCell<Option<OnceCell<ProcessTree>>> = const { RefCell::new(None) };
 }
 
-pub(crate) fn cleanup_pass() -> impl Drop {
-    struct Pass(bool);
+#[must_use]
+pub(crate) struct CleanupPass(bool);
 
-    impl Drop for Pass {
-        fn drop(&mut self) {
-            if self.0 {
-                CLEANUP.take();
-            }
+impl Drop for CleanupPass {
+    fn drop(&mut self) {
+        if self.0 {
+            CLEANUP.take();
         }
     }
+}
 
+pub(crate) fn cleanup_pass() -> CleanupPass {
     CLEANUP.with_borrow_mut(|slot| {
         if slot.is_some() {
-            return Pass(false);
+            return CleanupPass(false);
         }
         *slot = Some(OnceCell::new());
-        Pass(true)
+        CleanupPass(true)
     })
 }
 
@@ -152,11 +159,15 @@ impl ProcessTree {
     }
 
     fn descendants(&self, pid: u32) -> Vec<u32> {
+        if !self.children.contains_key(&pid) {
+            return Vec::new();
+        }
         let mut found = Vec::new();
+        let mut seen = HashSet::from([pid]);
         let mut next = vec![pid];
         while let Some(parent) = next.pop() {
             for &child in self.children.get(&parent).into_iter().flatten() {
-                if child != pid && !found.contains(&child) {
+                if seen.insert(child) {
                     found.push(child);
                     next.push(child);
                 }
@@ -189,6 +200,10 @@ fn own_children() -> Vec<u32> {
 fn task_children(pid: u32) -> Option<Vec<u32>> {
     #[cfg(test)]
     CHILD_LISTS.set(CHILD_LISTS.get() + 1);
+    #[cfg(test)]
+    if NO_CHILD_LISTS.get() {
+        return None;
+    }
     let mut found = Vec::new();
     let mut saw_children_file = false;
     for task in std::fs::read_dir(format!("/proc/{pid}/task")).ok()?.flatten() {
@@ -312,7 +327,9 @@ pub fn reap_orphans_with_info(keep: &[u32]) -> Vec<ReapedOrphan> {
     let workers = worker_children();
     let own_group = process_group(std::process::id());
     let mut reaped = Vec::new();
-    for pid in own_children() {
+    let me = std::process::id();
+    let candidates = task_children(me).unwrap_or_else(|| descendants(me));
+    for pid in candidates {
         if keep.contains(&pid) || workers.contains(&pid) {
             continue;
         }
@@ -876,7 +893,16 @@ pub fn has_live_in_process_group(pgid: u32, started: u64, keep_harnesses: &[u32]
 fn group_gone(pgid: u32) -> bool {
     single_process(pgid)
         .and_then(Pid::from_raw)
-        .is_some_and(|pid| rustix::process::test_kill_process_group(pid) == Err(rustix::io::Errno::SRCH))
+        .is_none_or(|pid| rustix::process::test_kill_process_group(pid) == Err(rustix::io::Errno::SRCH))
+}
+
+pub(crate) fn original_group_remains(pgid: u32, started: u64, keep: &[u32]) -> bool {
+    started != 0
+        && !group_gone(pgid)
+        && pgid != std::process::id()
+        && !keep.contains(&pgid)
+        && !worker_children().contains(&pgid)
+        && start_time(pgid).is_none_or(|leader| leader == started)
 }
 
 fn live_session(pid: u32) -> Option<(u32, u64)> {
@@ -981,7 +1007,7 @@ pub fn kill_all_of_harness(harness: u32, started: u64, keep_harnesses: &[u32]) {
 /// after `started`), used as fallback teardown when control groups are
 /// unavailable.
 pub fn kill_process_group(pgid: u32, started: u64, keep_harnesses: &[u32]) {
-    if started == 0 || group_gone(pgid) {
+    if !original_group_remains(pgid, started, keep_harnesses) {
         return;
     }
     hold_and_kill(|| {

@@ -627,6 +627,34 @@ fn bind_tool_socket(
     ))
 }
 
+pub(crate) fn poll_service(fds: &mut [libc::pollfd], timeout_ms: libc::c_int) -> Result<sys::CleanupPass, String> {
+    sys::poll(fds, timeout_ms).map_err(|e| format!("poll failed: {e}"))?;
+    Ok(sys::cleanup_pass())
+}
+
+pub(crate) fn read_harness_output(
+    service: &mut Service,
+    log: &mut Log,
+    fds: &[libc::pollfd],
+    stdout: impl IntoIterator<Item = (HarnessKey, usize)>,
+    chld_fired: bool,
+) -> Effects {
+    let mut effects = Effects::default();
+    for (key, i) in stdout {
+        if fds[i].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
+            let got = service.frames_on_harness_readable_for(&key, log);
+            effects.broadcasts.extend(got.broadcasts);
+            effects.replies.extend(got.replies);
+        }
+    }
+    if chld_fired {
+        let got = service.reap_exited_harnesses(log);
+        effects.broadcasts.extend(got.broadcasts);
+        effects.replies.extend(got.replies);
+    }
+    effects
+}
+
 fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), String> {
     sys::limit_allocator_arenas();
     let pid = std::process::id();
@@ -1011,8 +1039,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
             soonest_timeout_ms(service.poll_timeout_ms(), next_peer_deadline, now)
         };
         drop(cleanup);
-        sys::poll(&mut pollfds, timeout_ms).map_err(|e| format!("poll failed: {e}"))?;
-        cleanup = sys::cleanup_pass();
+        cleanup = poll_service(&mut pollfds, timeout_ms)?;
 
         if pollfds[0].revents & libc::POLLIN != 0
             && let Some(sig) = signals.take_signal()
@@ -1034,20 +1061,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         let mut keep = vec![true; peers.len()];
 
         // Drain harness stdout before peer requests so updates commit to their current turn before peers resume/start turns.
-        let mut effects = Effects::default();
-        for (key, i) in harness_stdout {
-            let revents = pollfds[i].revents;
-            if revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
-                let got = service.frames_on_harness_readable_for(&key, log);
-                effects.broadcasts.extend(got.broadcasts);
-                effects.replies.extend(got.replies);
-            }
-        }
-        if chld_fired {
-            let got = service.reap_exited_harnesses(log);
-            effects.broadcasts.extend(got.broadcasts);
-            effects.replies.extend(got.replies);
-        }
+        let mut effects = read_harness_output(&mut service, log, &pollfds, harness_stdout, chld_fired);
         // Flush harness stdin before polling peers, since peers below may spawn new harnesses whose fds were not polled.
         for (key, i) in harness_stdin {
             let revents = pollfds[i].revents;
