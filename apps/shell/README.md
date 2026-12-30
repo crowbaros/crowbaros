@@ -887,15 +887,13 @@ exercise the choices and verify which prompts reach the harness.
   (`active_streams` in `shares_changed` / `list_shares`, highlighting the pill
   during capture even if a finished group needs review),
   also highlighting briefly on each single take.
-- In a new thread, **Browse commands** starts a slash command in an
-  empty message box. Escape removes the shortcut's slash if you haven't
-  typed anything. **Choose a model** opens search. **Choose a permission
-  mode** puts the keyboard on the current mode. If none is set and
-  **Ask first** is available, it gets focus without being selected.
-  The same controls below the message open the picker in the same places.
-  Opening or closing it keeps your draft and does not change access.
-  **Share clipboard** and **Share a window or display** open the same
-  menus as the buttons below the message.
+- A new thread opens with the keyboard in the message box. In a project
+  and under **No project**, the conversation stays blank until you send
+  a message. If the Agent is unreachable or needs setup, the drawer
+  explains what to do. The controls below the message box let you choose
+  a Model and permission mode, share the clipboard, or share a window or
+  display. Opening and closing a menu keeps your draft and leaves access
+  unchanged.
 - The person drives a thread from the drawer's message box, with slash
   commands. Type `/` at the start of any word to see commands above the box.
   The list follows the cursor, including on later lines. Typing narrows the
@@ -1675,6 +1673,27 @@ exercise the choices and verify which prompts reach the harness.
   it. The assignment itself still opens the conversation, even when there
   is no window or Fulcrum is unavailable. No preview or share is needed.
 
+  Choose **Preview** to see the child’s workspace in the row. You can
+  open more than one. Choose a picture to visit that workspace, or to
+  return if you’re already there. **Hide preview** ends its permission.
+  Scrolling a picture out of view clears it and stops requests for new
+  frames, even in a long conversation. Scroll back to see a fresh picture.
+  Covering the picture in a popped-out window pauses just that preview.
+  If the Agent window spans two displays and you visit on one, pictures
+  still visible on the other keep updating. An approval, the screensaver
+  or a check on a new app can also pause a preview. It resumes when the
+  picture can be shown safely.
+
+  Minimizing the Agent window or hiding it entirely with a visit or
+  workspace switch ends its previews. Closing the row or drawer,
+  minimizing or moving the chosen window, locking the desktop, Stop or
+  losing access also ends the preview. Choose **Preview** again when
+  the window is available. If an app is protected or a window belongs
+  to someone else, the drawer says **Preview unavailable**. Choose
+  **Retry preview** to ask again. You can still
+  open the conversation, inspect results or use **Visit**. The pictures
+  stay out of the Agent’s shares.
+
   For [alternatives](../../lever/README.md#trying-alternatives), choose
   **Compare versions** on the parent’s group. The comparison shows the
   common starting files, each answer, file evidence and any later revision.
@@ -1967,6 +1986,7 @@ exercise the choices and verify which prompts reach the harness.
   `thought:<id>`, `read-thought:<turn>:<id>`, `subagent:<id>`,
   `brief:<turn>`, `brief-whole:<turn>`, `prompt:<id>:<message>`, `prompt-whole:<id>:<message>`,
   `parent-subagent:<id>`, `subagent-close`, `task:<id>`, `task-workspace:<id>` (visit or return),
+  `task-preview:<id>` (show or hide), `task-preview-visit:<id>` (a live picture),
   `task-bring:<id>:<window>`, `stop-group:<id>`, `working-footer:<turn>`, `working-footer:<id>`,
   `tail-live:<key>`, `waits`, `end-wait:<id>`, `stop-wait-child:<thread>`, `stop-wait-turn`, `thread-more`,
   `context:<turn>`, `newest`, `send`, `stop`,
@@ -3092,7 +3112,8 @@ is inside a personal window is a separate decision. Use the workspace
 button (Ctrl+Shift+W) to visit that thread's Agent windows. During the
 visit the button shows your workspace number. Click it or press
 Ctrl+Shift+W again to return with the thread and draft still open.
-You can also visit an assigned child’s workspace from its row. The same
+To visit an assigned child’s workspace, choose **Visit** in its row,
+or choose **Preview** and then the picture. The same
 shortcut and the header button return you to your workspace even if
 the child’s last window closes or you have a sibling open beside the parent.
 If you popped the Agent out into a window, a visit can hide it. Each row

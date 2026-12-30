@@ -160,7 +160,8 @@ a process group per thread from 8. It does not require the fleet.
 | Shared work and copies | B5, OS milestone 8 | Warn about overlapping edits. Start separate writable copies from current work, including intended uncommitted changes. Support Git worktrees and plain folders. Compare alternatives in their workspaces. Integrate permitted, reversible, conflict-free changes with recovery points. Preserve other edits on selective undo and keep unique work during cleanup. |
 | Fleet | B5, C1, OS milestone 7 | Resolve a target on a paired machine. Keep thread records and enforcement on their home machine. Handle disconnect, Stop and duplicate delivery before enabling remote groups. |
 
-Keep the eight lines small. For example, the first workspace change is a
-visit to an existing window. A live preview is a later change with its own
-privacy and rendering tests. Each new capability gets its own acceptance
-case before its first implementation issue.
+Keep the eight lines small. For example, [visiting a workspace and
+previewing it](../../lab/void/README.md#visit-a-childs-workspace) have
+separate acceptance cases. The preview has its own permission and
+rendering checks. Each new capability gets an acceptance case before
+its first implementation issue.

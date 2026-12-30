@@ -2,7 +2,7 @@
 
 use super::{client::Socket, person::connect, *};
 use crowbar_ipc::frames::{DEFAULT_MAX_FRAME, read_frame, write_frame};
-use std::os::unix::net::UnixStream;
+use std::{collections::BTreeSet, os::unix::net::UnixStream};
 
 pub(super) fn reply(request: &Value) -> Value {
     match request["op"].as_str().unwrap() {
@@ -94,14 +94,14 @@ fn thread_actions_reach_lever_as_asked_and_their_changes_reach_every_device() {
         };
         assert_eq!(sent, expected);
         let asked = host.person.action("send");
-        let said: Vec<_> = asked
+        let said: BTreeSet<_> = asked
             .as_object()
             .unwrap()
             .iter()
             .filter(|(_, value)| !value.is_null() && **value != json!("") && **value != json!([]))
             .map(|(name, _)| name.as_str())
             .collect();
-        assert_eq!(said, ["op", "retry", "thread"]);
+        assert_eq!(said, BTreeSet::from(["op", "retry", "thread"]));
         assert_eq!(asked["retry"]["turn"], 1);
         assert_eq!(asked["retry"]["repeat"].as_bool().unwrap_or_default(), repeat);
     }

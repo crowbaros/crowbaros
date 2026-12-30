@@ -1027,6 +1027,7 @@ fn folded_projects_start_focused_drafts_by_pointer_and_keyboard(cx: &mut TestApp
     assert!(!has(win, Role::Button, "Inspect project Books, /work/Books"));
     click_drawer_control(&view, win, "new-thread-in:one");
     win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    super::assert_blank_conversation(win);
     win.simulate_input("a");
     model.read_with(win, |m, _| {
         assert_eq!(m.agent.state().cwd(), Some("/work/Books"));
@@ -2678,6 +2679,36 @@ fn the_request_chooser_uses_the_same_project_as_the_list_for_an_attached_side(cx
             "{source}"
         );
     }
+}
+
+#[gpui::test]
+fn a_draft_in_a_question_keeps_its_waiting_row_on_one_line(cx: &mut TestAppContext) {
+    bind(cx);
+    let heights = [
+        "Dear gardeners, Bring seeds. The volunteers",
+        "Dear gardeners,\n\nBring seeds.\n\nThe volunteers",
+    ]
+    .map(|title| {
+        let model = new_thread_before_inventory(cx);
+        let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
+        win.simulate_resize(size(px(360.), px(720.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        deliver(&view, win, projects());
+        let mut threads = waiting_threads(true, true);
+        threads["threads"][2]["pending"][0]["title"] = json!(title);
+        deliver(&view, win, threads);
+        win.simulate_keystrokes("ctrl-shift-l");
+        assert!(has(
+            win,
+            Role::Button,
+            &format!("{title}, other/Books · Second project · Turn 1")
+        ));
+        control_bounds(&view, win, "waiting:second:1:request:same")
+            .unwrap()
+            .size
+            .height
+    });
+    assert_eq!(heights[0], heights[1]);
 }
 
 #[gpui::test]

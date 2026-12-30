@@ -442,11 +442,13 @@ impl Store {
     }
 
     pub(crate) fn keep_unstarted_copy(&self, id: &str) -> Result<(), ProjectError> {
-        self.conn.execute(
-            "UPDATE project_copies SET setup=NULL WHERE id=?1 AND json_extract(setup,'$.task') IS NOT NULL",
-            [id],
-        )?;
-        Ok(())
+        self.with_full_sync(|| {
+            self.conn.execute(
+                "UPDATE project_copies SET setup=NULL WHERE id=?1 AND json_extract(setup,'$.task') IS NOT NULL",
+                [id],
+            )?;
+            Ok(())
+        })
     }
 
     pub(in crate::store::threads) fn saved_copy(&self, id: &str) -> Result<Option<ProjectCopy>, ProjectError> {
@@ -899,11 +901,13 @@ impl Store {
     }
 
     pub(crate) fn forget_unpublished_copy(&self, id: &str, folder: &str) -> Result<(), ProjectError> {
-        self.conn.execute(
-            "DELETE FROM project_copies WHERE id=?1 AND json_extract(details,'$.working.identity')=?2",
-            [id, folder],
-        )?;
-        Ok(())
+        self.with_full_sync(|| {
+            self.conn.execute(
+                "DELETE FROM project_copies WHERE id=?1 AND json_extract(details,'$.working.identity')=?2",
+                [id, folder],
+            )?;
+            Ok(())
+        })
     }
 
     pub(crate) fn project_copies(

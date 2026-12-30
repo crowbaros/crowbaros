@@ -3,8 +3,8 @@
 Each delivery below has one observable outcome. Start at the
 [Lever plan](lever-plan.md) for the eight goals, current behavior and
 65 decisions. [Tracker #1046](https://github.com/crowbaros/crowbaros/issues/1046)
-holds all open Lever work in seven stages and gives the order to work in.
-The goals below group the acceptance checks and do not set an order.
+gives the work order. Check each issue’s **Blocked by** links before
+starting. The L numbers below identify the checks for each delivery.
 The [first 16 pieces](lever-plan.md#merged-work) are already on main.
 
 Apply the [Lever defaults](lever-plan.md#defaults-for-building-lever) to
@@ -556,9 +556,15 @@ The child receives only the authorized brief and selected context.
 A person can save how a team works, use it on another project and choose when
 to keep context. The first conversation still needs no setup.
 
+[Issue #1067](https://github.com/crowbaros/crowbaros/issues/1067) covers
+L19 through L22, including the checks from
+[#1066](https://github.com/crowbaros/crowbaros/issues/1066),
+[#1068](https://github.com/crowbaros/crowbaros/issues/1068) and
+[#1069](https://github.com/crowbaros/crowbaros/issues/1069).
+
 ### L19. Use a saved role with different Models
 
-[#1066](https://github.com/crowbaros/crowbaros/issues/1066) · **Needs** [C2](lever-plan.md#the-first-council), [Agent’s home](#os-prerequisites) · [Q31](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q32](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q36](lever-plan.md#q30-to-q37-teams-roles-and-the-composer)
+[#1067](https://github.com/crowbaros/crowbaros/issues/1067) · **Needs** [C2](lever-plan.md#the-first-council), [Agent’s home](#os-prerequisites) · [Q31](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q32](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q36](lever-plan.md#q30-to-q37-teams-roles-and-the-composer)
 
 Keep readable, versioned role instructions in the Agent’s home. Apply global,
 machine, harness and project scope. Edit them in Lever Settings. Keep
@@ -593,7 +599,7 @@ still needs no team.
 
 ### L21. Return to a teammate within one project
 
-[#1068](https://github.com/crowbaros/crowbaros/issues/1068) · **Needs** [L08](#l08-give-an-idle-child-another-assignment), [L20](#l20-assemble-and-reuse-a-team-by-name) · [Q29](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q33](lever-plan.md#q30-to-q37-teams-roles-and-the-composer)
+[#1067](https://github.com/crowbaros/crowbaros/issues/1067) · **Needs** [L08](#l08-give-an-idle-child-another-assignment), [L20](#l20-assemble-and-reuse-a-team-by-name) · [Q29](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q33](lever-plan.md#q30-to-q37-teams-roles-and-the-composer)
 
 Let a member retain its thread and role within a project while idle processes
 shut down. Keep reusable definitions separate from local project knowledge.
@@ -606,7 +612,7 @@ shut down. Keep reusable definitions separate from local project knowledge.
 
 ### L22. Choose a file, teammate or skill in the composer
 
-[#1069](https://github.com/crowbaros/crowbaros/issues/1069) · **Needs** [L20](#l20-assemble-and-reuse-a-team-by-name), [L49](#l49-name-the-reviewer-for-one-assignment-from-the-composer) · [Q30](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q34](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q44](lever-plan.md#q38-to-q44-progressive-disclosure)
+[#1067](https://github.com/crowbaros/crowbaros/issues/1067) · **Needs** [L20](#l20-assemble-and-reuse-a-team-by-name), [L49](#l49-name-the-reviewer-for-one-assignment-from-the-composer) · [Q30](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q34](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q44](lever-plan.md#q38-to-q44-progressive-disclosure)
 
 Extend the `@` targets from L49 with roles and teams.
 Distinguish removable targets from files and skills. Use `$` for skills and
@@ -667,7 +673,11 @@ preserve existing request identities.
 
 ### L26. Show and limit resource use by project
 
-[#1073](https://github.com/crowbaros/crowbaros/issues/1073) · **Needs** [L24](#l24-inspect-activity-across-the-machine), [L25](#l25-queue-assignments-that-exceed-a-project-budget) · [Q37](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q45](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
+[#1071](https://github.com/crowbaros/crowbaros/issues/1071) · **Needs** [L24](#l24-inspect-activity-across-the-machine), [L25](#l25-queue-assignments-that-exceed-a-project-budget) · [Q37](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q45](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
+
+L24 and L26 share one issue. The limits from
+[#1073](https://github.com/crowbaros/crowbaros/issues/1073) depend on
+knowing which thread owns each process.
 
 Use thread process ownership to account for CPU and memory. Apply CPU and
 memory budgets and show reported token usage and cost separately from
@@ -699,8 +709,12 @@ suspend.
 
 [#1183](https://github.com/crowbaros/crowbaros/issues/1183) · **Needs** Existing Claude Code idle compaction ([#1166](https://github.com/crowbaros/crowbaros/issues/1166))
 
-Keep speculative summaries opt-in. Prepare one only if a supported
-interface can fork at a known message without interrupting the live
+Keep native compaction in charge. An independent fork alone cannot
+establish that Claude Code can adopt a summary at the exact history
+boundary and preserve pending work. Reopen #1183 before implementing
+this proposal if a supported, versioned interface provides both.
+
+Require an opt-in fork at a known message without interrupting the live
 session. Explain that even an unused summary costs tokens.
 
 - Verify that the fork cannot act on the project or desktop or delegate.
@@ -710,7 +724,8 @@ session. Explain that even an unused summary costs tokens.
 - Exercise restart, Stop, changed history or Model and late or unsupported
   preparation. Discard stale work and fall back to ordinary compaction. Keep
   the full Lever record. Compare latency, retained facts and reported usage,
-  including an unused summary. Keep live inference outside CI.
+  including an unused summary. Keep live inference outside CI and get
+  separate authorization for it.
 
 ### L46. Show available capacity before delegation
 
@@ -783,6 +798,13 @@ unavailable.
   prove the hidden stream stops. Visit the right workspace from its preview.
 - Revoke permission or lock the desktop. Clear stale imagery and prevent a
   different thread’s window or a protected surface from appearing.
+
+The [scripted walkthrough](../../lab/void/README.md#visit-a-childs-workspace)
+opens two previews and visits one of them. The [drawer tests](../../apps/shell/src/drawer/render/tests/workspace/preview.rs)
+check the requests and discarded images as visibility changes. The
+[Fulcrum tests](../../compositor/tests/suite/workspace_preview.rs) check
+the actual pixels, permission and ownership, including [programs reserved
+for the person](../../compositor/tests/suite/person_only.rs).
 
 ### L48. Keep uncommon OS actions discoverable as the catalog grows
 

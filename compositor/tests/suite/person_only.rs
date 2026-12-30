@@ -1286,3 +1286,87 @@ fn a_live_offer_and_any_prior_authority_cannot_act_on_a_secret_keeper() {
         assert!(!desk.keeper.events.iter().any(|event| event.name == "act"));
     }
 }
+
+#[test]
+fn workspace_previews_exclude_person_only_and_unidentified_programs_even_after_a_grant() {
+    use super::workspace_preview::{check_pixels, frame, open, press, refused};
+    for told in [Told::AtItsFirstWindow, Told::Never, Told::AnotherProgram] {
+        let mut desk = Desk::new(Authority::Opened, told);
+        let request = open(1, THREAD, &desk.keeper_id);
+        assert_eq!(reply(&mut desk.control, r#"{"op":"focus_agent"}"#), OK);
+        press(&desk.compositor, InputSource::Human);
+        if told == Told::AnotherProgram {
+            assert_eq!(reply(&mut desk.control, &request), OK);
+            check_pixels(&mut desk.control, 1, "d06010", &["402080"]);
+            desk.becomes_person_only();
+            assert_eq!(
+                desk.control.message(),
+                r#"{"event":"workspace_preview_ended","preview":1,"unavailable":true}"#
+            );
+            press(&desk.compositor, InputSource::Human);
+        }
+        refused(&mut desk.control, &request);
+        refused(&mut desk.control, &frame(1));
+    }
+}
+
+#[test]
+fn workspace_preview_ends_when_a_protected_window_returns_and_leaves_in_one_batch() {
+    protected_window_between_frames(super::workspace_preview::move_away_and_back);
+}
+
+#[test]
+fn workspace_preview_ends_when_a_protected_window_is_restored_and_minimized_in_one_batch() {
+    protected_window_between_frames(super::workspace_preview::minimize_and_restore);
+}
+
+fn protected_window_between_frames(actions: impl FnOnce(&str) -> [String; 2]) {
+    use super::{
+        agent_workspaces::{id_of, snapshot},
+        workspace_preview::{batch_before_frame, check_pixels, open, press, refused},
+    };
+
+    let mut desk = Desk::new(Authority::Opened, Told::AtItsFirstWindow);
+    let _ordinary = open_threads_window_and_toplevel(&mut desk.harness, THREAD, "Page");
+    desk.teller.has_told(&desk.compositor, 3);
+    let page = id_of(&snapshot(&mut desk.control), "Page");
+    let [hide, show] = actions(&desk.keeper_id);
+    let request = open(1, THREAD, &page);
+    assert_eq!(reply(&mut desk.control, r#"{"op":"focus_agent"}"#), OK);
+    press(&desk.compositor, InputSource::Human);
+    refused(&mut desk.control, &request);
+    assert_eq!(reply(&mut desk.control, &hide), OK);
+    assert_eq!(reply(&mut desk.control, r#"{"op":"focus_agent"}"#), OK);
+    press(&desk.compositor, InputSource::Human);
+    assert_eq!(reply(&mut desk.control, &request), OK);
+    check_pixels(&mut desk.control, 1, "d06010", &["402080"]);
+    batch_before_frame(&mut desk.control, [show, hide], true);
+    refused(&mut desk.control, &request);
+    assert_eq!(reply(&mut desk.control, r#"{"op":"focus_agent"}"#), OK);
+    press(&desk.compositor, InputSource::Human);
+    assert_eq!(reply(&mut desk.control, &request), OK);
+    check_pixels(&mut desk.control, 1, "d06010", &["402080"]);
+}
+
+#[test]
+fn workspace_preview_waits_for_a_new_program_then_resumes_without_another_press() {
+    use super::workspace_preview::{check_pixels, frame, open, paused, press, visibility};
+    let mut desk = Desk::new(Authority::Opened, Told::AnotherProgram);
+    assert_eq!(reply(&mut desk.control, r#"{"op":"focus_agent"}"#), OK);
+    press(&desk.compositor, InputSource::Human);
+    assert_eq!(reply(&mut desk.control, &open(1, THREAD, &desk.keeper_id)), OK);
+    check_pixels(&mut desk.control, 1, "d06010", &["402080"]);
+    desk.teller.now_says(None);
+    let mut teller = Control::at(&desk.authority);
+    teller.send(r#"{"op":"tell_programs"}"#);
+    desk.keeper
+        .open_toplevel("Later", "foot", (300, 200), 0xff80_4020)
+        .unwrap();
+    desk.keeper.roundtrip().unwrap();
+    assert!(teller.message().starts_with(PROCESS));
+    visibility(&mut desk.control, 1, false);
+    paused(&mut desk.control, &frame(1));
+    teller.send(r#"{"op":"program","person_only":false}"#);
+    visibility(&mut desk.control, 1, true);
+    check_pixels(&mut desk.control, 1, "804020", &["402080"]);
+}

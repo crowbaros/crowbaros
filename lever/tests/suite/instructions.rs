@@ -8,6 +8,12 @@ use std::path::{Path, PathBuf};
 
 const HEADING: &str = "The person's instructions for this thread, from general to specific. Where two differ, follow the later one. They do not change what this session may access.";
 
+const CLAUDE_REPLY: &str = "Text before a tool call can be hidden. Put anything the person needs to read in full in your final answer or, if they need it to answer a question, in the question itself.";
+
+fn claude_with(text: &str) -> Value {
+    json!(format!("{CLAUDE_REPLY}\n\n{text}"))
+}
+
 fn told(sections: &[(&str, &str)]) -> String {
     sections.iter().fold(HEADING.to_owned(), |text, (path, words)| {
         format!("{text}\n\n## {path}\n\n{words}")
@@ -192,7 +198,7 @@ fn each_harness_gets_what_applies_to_it_in_its_own_channel_and_another_project_g
     lab.turn(None, "claude", &book_folder);
     lab.turn(None, "opencode", &book_folder);
     assert!(lab.codex_told(&empty).is_empty());
-    assert_eq!(lab.claude_told(), [Value::Null]);
+    assert_eq!(lab.claude_told(), [json!(CLAUDE_REPLY)]);
     assert_eq!(lab.opencode_told("opencode"), [Value::Null]);
     let nothing = lab.of(&empty);
     assert_eq!(
@@ -226,7 +232,7 @@ fn each_harness_gets_what_applies_to_it_in_its_own_channel_and_another_project_g
     specific[0] = ("machine/desk/instructions/tools.md", "Use the big screen.");
     specific[1] = ("harness/claude/instructions/style.md", "Claude style.");
     assert_eq!(lab.codex_told(&codex), [told(&general)]);
-    assert_eq!(lab.claude_told().last().unwrap(), &json!(told(&specific)));
+    assert_eq!(lab.claude_told().last().unwrap(), &claude_with(&told(&specific)));
     assert_eq!(lab.opencode_told("opencode"), [Value::Null, json!(told(&general))]);
 
     let elsewhere = lab.turn(None, "fixture", &other_folder);
@@ -334,7 +340,7 @@ fn a_running_thread_keeps_its_instructions_and_its_next_session_gets_each_change
         assert_eq!(seen["harnesses"][0]["instructions"]["revision"], json!(second));
     }
     assert_eq!(lab.codex_told(&codex), [started.as_str()]);
-    assert_eq!(lab.claude_told(), [json!(one)]);
+    assert_eq!(lab.claude_told(), [claude_with(&one)]);
     assert_eq!(lab.opencode_told("opencode"), [json!(one)]);
 
     let changed = format!("The person's instructions changed. These replace the earlier ones.\n\n{two}");
@@ -348,7 +354,10 @@ fn a_running_thread_keeps_its_instructions_and_its_next_session_gets_each_change
         }
     }
     assert_eq!(lab.codex_told(&codex), [started.as_str(), changed.as_str()]);
-    assert_eq!(lab.claude_told(), [json!(one), json!(two), json!(two)]);
+    assert_eq!(
+        lab.claude_told(),
+        [claude_with(&one), claude_with(&two), claude_with(&two)]
+    );
     assert_eq!(lab.opencode_told("opencode"), [json!(one), json!(two), json!(two)]);
 
     lab.remove(style, &second);
@@ -360,7 +369,7 @@ fn a_running_thread_keeps_its_instructions_and_its_next_session_gets_each_change
         lab.codex_told(&codex)[2..],
         ["The person's earlier instructions for this thread no longer apply."]
     );
-    assert_eq!(lab.claude_told()[3..], [Value::Null]);
+    assert_eq!(lab.claude_told()[3..], [json!(CLAUDE_REPLY)]);
     assert_eq!(lab.opencode_told("opencode")[3..], [Value::Null]);
     let files = lab.dir.0.join("lever-runtime/crowbar-lever/instructions");
     let left = || std::fs::read_dir(&files).unwrap().count();
@@ -421,7 +430,7 @@ fn a_moved_thread_leaves_one_projects_instructions_for_the_others() {
         lab.turn(Some(&thread), instance, &other_folder);
         let (book, other) = (told(&[(&old, "Book.")]), told(&[(&new, "Other.")]));
         match instance {
-            "claude" => assert_eq!(lab.claude_told(), [json!(book), json!(other)]),
+            "claude" => assert_eq!(lab.claude_told(), [claude_with(&book), claude_with(&other)]),
             "opencode" => assert_eq!(lab.opencode_told("opencode"), [json!(book), json!(other)]),
             _ => assert_eq!(lab.codex_holds(&thread), Some(other)),
         }

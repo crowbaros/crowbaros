@@ -309,6 +309,33 @@ fn clipboard_history(contract: &mut Contract) {
     assert!(history.field("items").items().is_empty(), "{history:?}");
 }
 
+fn workspace_previews(contract: &mut Contract) {
+    let desk = desk();
+    let mut control = Control::connect(&desk.compositor);
+    let _shell = open_drawer_beside_work(&desk.compositor);
+    assert_eq!(reply(&mut control, r#"{"op":"focus_agent"}"#), OK);
+    press_on_agents_surface(&desk.compositor);
+    answered(contract, &mut control, "open_workspace_preview");
+    answered(contract, &mut control, "workspace_preview_area");
+    answered(contract, &mut control, "workspace_preview");
+    desk.compositor.with(|state| state.ask_set_covered(true));
+    contract.assert_event(
+        "workspace_preview_visibility",
+        &event(&mut control, "workspace_preview_visibility"),
+    );
+    answered(contract, &mut control, "workspace_preview_paused");
+    desk.compositor.with(|state| state.ask_set_covered(false));
+    super::workspace_preview::visibility(&mut control, 1, true);
+    answered(contract, &mut control, "close_workspace_preview");
+    press_on_agents_surface(&desk.compositor);
+    answered(contract, &mut control, "open_workspace_preview");
+    desk.compositor.with(|state| state.lock("test"));
+    contract.assert_event(
+        "workspace_preview_ended",
+        &event(&mut control, "workspace_preview_ended"),
+    );
+}
+
 fn the_agents_surface_and_shares(contract: &mut Contract) {
     let mut desk = desk();
     let mut control = Control::connect(&desk.compositor);
@@ -405,6 +432,8 @@ fn asks_and_acts_as_root(contract: &mut Contract) {
         wait_for_no_ask(&desk.compositor);
     };
 
+    press_on_agents_surface(&desk.compositor);
+    answered(contract, &mut control, "open_workspace_preview");
     let mut helper = RootHelperClient::connect(&socket);
     helper.send(&format!(
         r#"{{"op":"ask","id":"rh-4242-2","caller":"thread","thread":"{THREAD}","act":{{"title":"Run a command as root","rows":[{{"label":"Command","value":"/usr/bin/true","machine":true}},{{"label":"In","value":"/","machine":true}}]}}}}"#
@@ -415,9 +444,13 @@ fn asks_and_acts_as_root(contract: &mut Contract) {
         wait_for_ask(&desk.compositor).asked_for,
         format!("Asked for by the Agent, in thread \u{201c}Set up the printer\u{201d} \u{b7} {THREAD}")
     );
+    answered(contract, &mut control, "workspace_preview_paused");
     helper.send(r#"{"op":"cancel","id":"rh-4242-2"}"#);
     assert_eq!(helper.recv(), OK);
     wait_for_no_ask(&desk.compositor);
+    super::workspace_preview::visibility(&mut control, 1, true);
+    answered(contract, &mut control, "workspace_preview");
+    answered(contract, &mut control, "close_workspace_preview");
 
     press_on_agents_surface(&desk.compositor);
     answered(contract, &mut control, "ask_root_allowance");
@@ -462,6 +495,7 @@ fn fulcrum_takes_and_answers_every_message_of_the_shells_control_channel() {
     windows_and_workspaces(&mut contract);
     keys_and_displays(&mut contract);
     clipboard_history(&mut contract);
+    workspace_previews(&mut contract);
     the_agents_surface_and_shares(&mut contract);
     asks_and_acts_as_root(&mut contract);
     an_unlock_where_the_unlock_authority_listens(&mut contract);

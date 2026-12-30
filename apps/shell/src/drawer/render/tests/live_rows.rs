@@ -232,40 +232,51 @@ fn a_reader_above_the_end_keeps_their_place_as_rows_come_and_go(cx: &mut TestApp
     assert_eq!(offset(&mut drawer), place);
 }
 
-#[gpui::test]
-fn the_status_keeps_focus_and_its_fold_between_commands(cx: &mut TestAppContext) {
-    let mut drawer = Drawer::open(cx, "full-access", 13);
-    drawer.act("long", "make all", "working");
-    drawer.wait(NAME_AFTER);
-    let open = drawer.top(BURST);
-    drawer
-        .win
-        .update(|w, cx| w.focus(&drawer.view.read(cx).focus.clone(), cx));
-    focus_button(drawer.win, "Running make all");
-    drawer.win.simulate_keystrokes("shift-tab");
-    drawer.act("long", "make all", "done");
-    let focused = |drawer: &mut Drawer<'_>, expanded| {
-        let tree = crowbar_ui::capture_window_tree(drawer.win).unwrap();
-        tree.nodes.iter().any(|(id, node)| {
-            *id == tree.focus
-                && node.role() == Role::Button
-                && node.label().is_some_and(|label| label.starts_with("Working · "))
-                && node.is_expanded() == Some(expanded)
-        })
-    };
-    assert!(focused(&mut drawer, true));
-    super::press_and_hold(drawer.win, "enter");
-    assert!(focused(&mut drawer, false));
-    let folded = drawer.top(BURST);
-    assert!(folded > open);
-    drawer.act("quick", "date", "working");
-    assert!(!drawer.shows("Running date"));
-    drawer.wait(NAME_AFTER);
-    assert!(drawer.shows("Running date"));
-    assert_eq!(drawer.top(BURST), folded);
-    drawer.act("quick", "date", "done");
-    assert!(focused(&mut drawer, false));
-    assert_eq!(drawer.top(BURST), folded);
+#[test]
+fn the_status_keeps_focus_and_its_fold_between_commands() {
+    for text in [13, 20] {
+        let platform = gpui_platform::current_platform(true);
+        let mut cx = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+        cx.update(crowbar_ui::load_fonts);
+        let mut drawer = Drawer::open(&mut cx, "full-access", text);
+        drawer.act("long", "make all", "working");
+        drawer.wait(NAME_AFTER);
+        let open = drawer.top(BURST);
+        drawer
+            .win
+            .update(|w, cx| w.focus(&drawer.view.read(cx).focus.clone(), cx));
+        focus_button(drawer.win, "Running make all");
+        drawer.win.simulate_keystrokes("shift-tab");
+        drawer.act("long", "make all", "done");
+        let focused = |drawer: &mut Drawer<'_>, expanded| {
+            let tree = crowbar_ui::capture_window_tree(drawer.win).unwrap();
+            tree.nodes.iter().any(|(id, node)| {
+                *id == tree.focus
+                    && node.role() == Role::Button
+                    && node.label().is_some_and(|label| label.starts_with("Working · "))
+                    && node.is_expanded() == Some(expanded)
+            })
+        };
+        assert!(focused(&mut drawer, true));
+        super::press_and_hold(drawer.win, "enter");
+        assert!(focused(&mut drawer, false));
+        let folded = drawer.top(BURST);
+        assert!(folded > open);
+        for (id, command) in [
+            ("quick", "date"),
+            ("check", "cargo test --locked -p crowbaros-shell drawer::render::tests"),
+        ] {
+            drawer.act(id, command, "working");
+            let running = format!("Running {command}");
+            assert!(!drawer.shows(&running));
+            drawer.wait(NAME_AFTER);
+            assert!(drawer.shows(&running));
+            assert_eq!(drawer.top(BURST), folded);
+            drawer.act(id, command, "done");
+            assert!(focused(&mut drawer, false));
+            assert_eq!(drawer.top(BURST), folded);
+        }
+    }
 }
 
 #[gpui::test]

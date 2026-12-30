@@ -1877,6 +1877,10 @@ fn asking_for_targets_and_giving_work_have_one_request_and_one_reply_each() {
     for value in [
         json!({"reply":"delegated","thread":"t-p","turn":4,"key":"k","group":"g-1","tasks":[
             {"task":"task-1","refusal":"This child is busy."}]}),
+        json!({"reply":"delegated","thread":"t-p","turn":4,"key":"k","group":"g-1","tasks":[
+            {"task":"task-1","access":"commands","fleet":{"direction":"outgoing","handoff":true,
+                "machine":{"id":"a","name":"Desk"},"thread":"review","state":"working",
+                "child":{"thread":"t-p","turn":1},"unconfirmed":false,"independent":false}}]}),
         json!({"reply":"delegate-targets","thread":"t-p","parent_mode":"full-access","delegation":"whenever-useful",
             "capacity":{"limit":3,"active":0,"available":3},"targets":[]}),
         json!({"reply":"delegate-targets","thread":"t-p","parent_mode":"full-access",
@@ -1910,6 +1914,7 @@ fn a_receipt_lists_each_task_as_started_or_refused() {
 
 #[test]
 fn a_card_that_gives_work_is_known_by_its_title_and_no_other_is() {
+    assert!(gives_work(HANDOFF_TITLE));
     for threads in 1..=MAX_ACTIVE_DELEGATES {
         assert!(gives_work(&give_work_title(threads)), "{threads}");
     }
@@ -3486,6 +3491,16 @@ fn a_waiting_task_says_what_it_waits_for_until_it_ends() {
         task.state = TaskState::Stopped;
         assert_eq!(task.delegates_status(), None);
     }
+}
+
+#[test]
+fn a_paired_stop_below_an_ended_task_can_still_travel_by_handoff_or_sync() {
+    let mut wire = serde_json::to_value(held_assignment()).unwrap();
+    wire["delegates"] = json!({"working":0,"pending_stops":["reader"]});
+    let task: TaskSummary = serde_json::from_value(wire).unwrap();
+    assert_eq!(task.pending_stop_threads("parent").collect::<Vec<_>>(), ["reader"]);
+    let notice = task.delegates_status().unwrap();
+    assert!(notice.contains("Keep handoffs open") && notice.contains("fleet sync"));
 }
 
 #[test]
