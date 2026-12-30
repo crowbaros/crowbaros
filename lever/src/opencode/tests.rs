@@ -62,6 +62,7 @@ fn settings_with_comments_and_trailing_commas_are_read() {
 #[test]
 fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
     let with_builtin_rules = |mut rules: Value| {
+        rules["crowbar_act_on_tree"] = rules["crowbar_click"].clone();
         rules["crowbar_request_secret"] = rules["crowbar_desktop_context"].clone();
         rules["crowbar_generate_image"] = rules["crowbar_make_project"].clone();
         rules["crowbar_integrate_task"] = rules["crowbar_cancel_task"].clone();
@@ -102,7 +103,6 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_capture_window": { "*": "allow" },
             "crowbar_capture_display": { "*": "allow" },
             "crowbar_capture": { "*": "allow" },
-            "crowbar_act_on_tree": { "*": "allow" },
             "crowbar_click": { "*": "allow" },
             "crowbar_double_click": { "*": "allow" },
             "crowbar_drag": { "*": "allow" },
@@ -157,7 +157,6 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_capture_window": { "*": "allow" },
             "crowbar_capture_display": { "*": "deny" },
             "crowbar_capture": { "*": "allow" },
-            "crowbar_act_on_tree": { "*": "allow" },
             "crowbar_click": { "*": "allow" },
             "crowbar_double_click": { "*": "allow" },
             "crowbar_drag": { "*": "allow" },
@@ -218,6 +217,10 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             && cap_disp_pos > star_pos
     );
 
+    assert_eq!(
+        ask_first_permission(&[json!({ "permission": { "crowbar_act_on_tree": "deny" } })])["crowbar_act_on_tree"],
+        json!({ "*": "deny" })
+    );
     let deny_all = json!({ "permission": { "bash": { "git *": "allow", "*": "deny" }, "edit": "deny" } });
     let permission = ask_first_permission(&[deny_all]);
     let bash: Vec<(&String, &Value)> = permission["bash"].as_object().unwrap().iter().collect();
@@ -252,7 +255,6 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_capture_window": { "*": "deny" },
             "crowbar_capture_display": { "*": "deny" },
             "crowbar_capture": { "*": "deny" },
-            "crowbar_act_on_tree": { "*": "deny" },
             "crowbar_click": { "*": "deny" },
             "crowbar_double_click": { "*": "deny" },
             "crowbar_drag": { "*": "deny" },
@@ -302,7 +304,6 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_capture_window": { "*": "allow" },
             "crowbar_capture_display": { "*": "allow" },
             "crowbar_capture": { "*": "allow" },
-            "crowbar_act_on_tree": { "*": "allow" },
             "crowbar_click": { "*": "allow" },
             "crowbar_double_click": { "*": "allow" },
             "crowbar_drag": { "*": "allow" },
@@ -444,7 +445,6 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_capture_window": { "*": "allow" },
             "crowbar_capture_display": { "*": "allow" },
             "crowbar_capture": { "*": "allow" },
-            "crowbar_act_on_tree": { "*": "allow" },
             "crowbar_click": { "*": "allow" },
             "crowbar_double_click": { "*": "allow" },
             "crowbar_drag": { "*": "allow" },
@@ -492,7 +492,6 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_capture_window": { "*": "allow" },
             "crowbar_capture_display": { "*": "allow" },
             "crowbar_capture": { "*": "allow" },
-            "crowbar_act_on_tree": { "*": "allow" },
             "crowbar_click": { "*": "allow" },
             "crowbar_double_click": { "*": "allow" },
             "crowbar_drag": { "*": "allow" },
