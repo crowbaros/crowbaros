@@ -109,11 +109,11 @@ impl SavedStart {
             .map(|name| (name, None))
             .chain(files.into_iter().map(|(name, file)| (name, Some(file))));
         for (name, file) in all {
-            if !super::super::copies::relative(&name) {
-                return Err(incomplete());
-            }
             let path = Path::new(&name);
             if within(path) {
+                if !super::super::copies::relative(&name) {
+                    return Err(incomplete());
+                }
                 let relative = path.strip_prefix(prefix).map_err(|_| incomplete())?;
                 entries.insert(relative.to_owned(), file);
             }

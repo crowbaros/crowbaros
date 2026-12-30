@@ -454,7 +454,7 @@ fn delegate_workspace_schema() -> Value {
     );
     json!({
         "type":"object","additionalProperties":false,"required":["type"],
-        "description":"Use root to share this folder. Only writable delegates can use copy to isolate builds, tests, competing versions or overlapping edits. First builds can take longer. Default is root unless the project prefers copies or another thread may edit the same files. A change and its dependent check share root by default. If only the check asks for a copy, the change stays here. With after, copies include root edits at task start and exclude edits in other copies.",
+        "description":"Use root to share this folder. Only writable delegates can use copy to isolate builds, tests, competing versions or overlapping edits. First builds can take longer. Default is root unless the project prefers copies or another thread may edit the same files. A change and its dependent check share root by default. If only the check asks for a copy, the change stays here. With after, copies of current work include root edits at task start and exclude edits in other copies.",
         "properties":{
             "type":{"type":"string","enum":["root","copy"]},
             "start":start,

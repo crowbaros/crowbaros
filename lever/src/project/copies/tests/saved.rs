@@ -96,8 +96,10 @@ proptest! {
         prop_assert_eq!(fs::read(dest.join("page")).unwrap(), b"original");
         for (i, (before, after, excluded, hidden)) in entries.iter().enumerate() {
             let expected = if *excluded || *hidden { None } else { before.as_ref() };
-            prop_assert_eq!(fs::read(dest.join(path(i))).ok().as_ref(), expected);
-            prop_assert_eq!(fs::read(fixture.source.join(path(i))).ok().as_ref(), after.as_ref());
+            let copied = fs::read(dest.join(path(i))).ok();
+            let original = fs::read(fixture.source.join(path(i))).ok();
+            prop_assert_eq!(copied.as_ref(), expected);
+            prop_assert_eq!(original.as_ref(), after.as_ref());
         }
     }
 }

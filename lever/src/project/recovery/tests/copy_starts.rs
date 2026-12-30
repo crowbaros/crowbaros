@@ -18,6 +18,30 @@ fn start(kit: &Kit) -> SavedStart {
 }
 
 #[test]
+fn nested_roots_each_give_only_their_own_files_in_either_order() {
+    for nested_first in [false, true] {
+        let mut kit = Kit::new();
+        kit.write("page", "book");
+        kit.write("notes/page", "notes");
+        kit.scope.folders.push(folder(&kit.root.join("notes")));
+        if nested_first {
+            kit.scope.folders.reverse();
+        }
+        kit.begin("point");
+        for root in &kit.scope.folders {
+            let source = CopyFolder {
+                path: root.path.clone(),
+                identity: root.identity.clone(),
+            };
+            let files = start(&kit).read(&kit.keeper, "p", &source).unwrap();
+            assert_eq!(files.paths().collect::<Vec<_>>(), [(Path::new("page"), false)]);
+            let expected = if root.path == kit.scope.cwd { "book" } else { "notes" };
+            assert_eq!(files.file(Path::new("page")).unwrap().0, expected.as_bytes());
+        }
+    }
+}
+
+#[test]
 fn a_saved_start_belongs_to_the_exact_project_and_folder_and_needs_its_files() {
     let kit = Kit::new();
     kit.write("draft", PNG);

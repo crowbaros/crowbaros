@@ -111,6 +111,57 @@ fn folder_identity(path: &Path) -> Value {
 }
 
 #[test]
+fn a_recovery_point_in_a_managed_copy_can_only_start_a_copy_of_that_folder() {
+    use crate::codex::groups::copies::{assignment, files, in_copies};
+
+    let dir = TempDir::new();
+    let shelf = dir.0.join("Shelf");
+    let root = shelf.join("Book");
+    let (_lever, mut peer, project, parent, path) = launch_copy_parent(&dir.0, Vec::new(), &shelf, &root);
+    call(&mut peer, json!({"op":"models","instance":"fixture","cwd":path}));
+    fs::write(path.join("text"), "managed draft").unwrap();
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","thread":parent,"text":"Review this draft"}),
+    );
+    let turn = sent["turn"].as_u64().unwrap();
+    assert_eq!(turn_done(&mut peer, &parent, turn as usize)["state"], "done");
+    fs::write(path.join("text"), "later in the copy").unwrap();
+    fs::write(root.join("text"), "later in the project").unwrap();
+    let before = (files(&root), files(&path));
+    let start = json!({"recovery-point":{"thread":parent,"turn":turn}});
+    let wrong = call(
+        &mut peer,
+        json!({
+            "op":"create-project-copy","project":project,"key":"wrong-root","start":start
+        }),
+    );
+    assert_eq!(wrong["reply"], "error", "{wrong}");
+    assert!(wrong.to_string().contains("recovery point"), "{wrong}");
+    let workspace = json!({"type":"copy","start":start});
+    let child = assignment(
+        "fixture",
+        "fixture",
+        "Run here: cat text; echo changed > text",
+        &workspace,
+    );
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([in_copies("try", &[child])]));
+    let receipt = tool_results(&mut peer, &parent, n)["replies"][0].clone();
+    let copy = &receipt["tasks"][0]["copy"];
+    assert_eq!(copy["copy_recovery"], start["recovery-point"], "{receipt}");
+    assert_eq!(copy["copy_source"], json!(root));
+    assert_eq!(
+        crate::codex::groups::report(&mut peer, &parent, n)[0]["answer"],
+        "managed draft"
+    );
+    let child = Path::new(copy["copy_path"].as_str().unwrap());
+    assert_ne!(child, path);
+    assert_eq!(fs::read(child.join("text")).unwrap(), b"changed\n");
+    assert_eq!((files(&root), files(&path)), before);
+    assert_eq!(copies(&mut peer, &project).len(), 2);
+}
+
+#[test]
 fn assignments_and_targets_enforce_source_limits_and_copy_verification() {
     let dir = TempDir::new();
     let shelf = dir.0.join("Shelf");
