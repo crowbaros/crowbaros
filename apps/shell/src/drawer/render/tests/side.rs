@@ -497,10 +497,10 @@ fn a_quote_from_the_parent_beside_side_names_the_parent_thread_and_its_message(c
 
 #[gpui::test]
 fn a_side_explains_the_shared_copy_before_sending_and_before_making_it_independent(cx: &mut TestAppContext) {
-    for sent in [false, true] {
+    for (sent, cwd) in [(false, "/work"), (false, "/work/Notes"), (true, "/work")] {
         let model = setup(cx, sent);
         model.update(cx, |m, _| {
-            let mut rows = vec![json!({"thread":"parent","title":"Plan","working":true,"turns":1,"cwd":"/work",
+            let mut rows = vec![json!({"thread":"parent","title":"Plan","working":true,"turns":1,"cwd":cwd,
                 "instance":"work","model":"example","effort":"high","copy_id":"c-one","copy_path":"/work","copy_source":"/book"})];
             if sent {
                 rows.push(json!({"thread":"one","title":"When?","working":true,"cwd":"/work",
@@ -508,6 +508,12 @@ fn a_side_explains_the_shared_copy_before_sending_and_before_making_it_independe
                     "copy_id":"c-one","copy_path":"/work","copy_source":"/book"}));
             }
             m.agent.handle_event(parse_agent_event(&json!({"event":"threads","threads":rows})).unwrap());
+            if cwd != "/work" {
+                let mut direct = parent();
+                direct["reply"] = json!("resumed");
+                direct["cwd"] = json!(cwd);
+                m.agent.handle_event(parse_agent_event(&direct).unwrap());
+            }
         });
         let surface = model.clone();
         let (view, win) =

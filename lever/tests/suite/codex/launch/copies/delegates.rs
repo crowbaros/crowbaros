@@ -387,7 +387,8 @@ fn direct_threads_in_available_managed_copy_root_and_subfolder_enforce_limits_an
             copy_root.clone()
         };
         let parent = send_in_mode(&mut peer, &cwd, "unrestricted", "Inspect direct copy");
-        assert!(resume(&mut peer, &parent).get("copy_id").is_none());
+        assert_eq!(resume(&mut peer, &parent)["copy_id"], created["copy"]["id"]);
+        assert_unowned(&lever, &parent);
         call(&mut peer, json!({"op":"instances"}));
         assert_eq!(
             call(&mut peer, json!({"op":"models","instance":"fixture","cwd":cwd}))["reply"],

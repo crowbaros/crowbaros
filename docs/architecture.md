@@ -3147,8 +3147,11 @@ today from the deliveries that establish these guarantees.
   and Lever saves the conversation text through that point under the new
   thread ID. A follow-up is identified by its position among the turn's
   saved follow-ups. Retain the receipt after deletion so a retry cannot
-  recreate a deleted thread. A fork of a managed copy starts in its
-  registered source folder. Until the first send, the person can choose
+  recreate a deleted thread. A fork of a project thread in a managed
+  copy starts in the registered source folder. This includes a Side
+  made independent. A fork of a thread without a project keeps the
+  same working folder and shares the same copy and limits.
+  Until the first send in a project, the person can choose
   an available copy of that folder. Launches and forks claim copies
   through the same unique `threads.copy_id`. Save the verified folder
   identity and fingerprint in `thread_forks` for Undo. A move releases
@@ -3171,7 +3174,8 @@ today from the deliveries that establish these guarantees.
   boundary to the adapter. From then on Side is an ordinary session that
   takes the ordinary turn, approval, queue and recovery paths.
   In a managed copy, record the copy ID and the fingerprint of the exact
-  working folder in `thread_sides`. Only the owner claims `threads.copy_id`.
+  working folder in `shared_copy_folders` for Side and threads opened
+  directly in the copy. Only the owner claims `threads.copy_id`.
   Recheck the copy, branch, source and applicable folder limits at
   admission, before each prompt and before steering. Keep the binding
   through promotion and parent deletion. Count Side among the users

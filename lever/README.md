@@ -4406,7 +4406,7 @@ a parent in Plan or with read-only access starts with that limit.
 
 When the parent works in a managed copy, Side uses that same copy and
 the same working folder, including a subfolder. Both threads see edits
-as they happen. The parent keeps its claim on the copy. Side gets its
+as they happen. If the parent owns the copy, it keeps its claim. Side gets its
 own session, creates no assignment and delivers no result to the parent.
 
 Lever checks the working folder, the copy and its Git branch, the
@@ -4416,7 +4416,9 @@ A changed branch, a replaced folder or a tighter limit can prevent a
 send. If the session was opening, the saved turn explains the failure.
 Lever never redirects that turn to the original folder. `list` and
 `resumed` include the same `copy_id`, `copy_path`, `copy_source` and
-optional `copy_branch` for Side as for a parent that owns the copy.
+optional `copy_branch` for Side and its parent, including a parent
+opened directly in a subfolder. These fields identify the shared copy.
+Opening a thread directly in the folder gives it no claim on the copy.
 
 Lever saves the first turn, draft receipt and relationship together.
 A `sent` reply identifies the saved question. Both `list` and `resumed`
@@ -8338,10 +8340,14 @@ access makes a fork in Full access. Neither action
 starts a harness, edits files or makes a Git branch. Stop applies to
 each thread independently. If the source owns a managed copy, it keeps
 that copy. The fork starts in the registered folder the copy came from.
+Forking an independent Side in that project also starts there. When
+the source has no project and works directly in a copy, its fork stays
+in the same folder with the same copy checks and limits. Lever uses a
+text handoff for that fork. A removed copy cannot be forked.
 
 On the first ordinary message, Codex can fork up to 32 plain text turns
 within 64 KiB when both threads share a project choice and working
-folder and neither owns a copy. Lever checks the account, folder, turn
+folder and neither works in a managed copy. Lever checks the account, folder, turn
 references, text, detached session, goal and access. A later answer
 cannot enter the fork. A message from another thread requires a text
 handoff so the sender stays with the message.
@@ -10938,7 +10944,10 @@ in a resumed thread. The person's messages omit it.
   form per caller and turn, even when that caller joined an existing
   request. Joining ends a live wait early and both callers get `pending`.
   A late answer goes to the working turn when possible, otherwise
-  to one follow-up turn. The harness gets the paths
+  to one follow-up turn. In a managed copy, Lever verifies the working
+  folder, branch, original folder and harness limits before either
+  delivery. A failed check leaves the answer `undelivered`.
+  The harness gets the paths
   in `input.file` or `input.files`. A retry gets `status` `submitted`
   until delivery. After delivery the same key gets `provided` without
   paths. The Agent can ask for a correction with a new key or no key

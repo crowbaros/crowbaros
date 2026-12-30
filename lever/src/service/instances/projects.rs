@@ -64,6 +64,10 @@ pub(in super::super) enum ScopeStart {
 }
 
 impl ProjectScope {
+    pub(in super::super) fn in_copy(&self) -> bool {
+        self.copies.iter().any(Option::is_some)
+    }
+
     fn resolve(&self, processes: [Option<PathBuf>; 2], home: &Path, roots: &[Folder]) -> Option<VerifiedScope> {
         let mut restrictions = Vec::new();
         let paths: Vec<_> = self.rules.iter().map(|rule| PathBuf::from(&rule.folder)).collect();
@@ -99,7 +103,7 @@ impl VerifiedScope {
         let record = service.recorded();
         let Some((project, _)) = &scope.project else {
             return matches!(record.side_link(caller), Ok(Some(link)) if link.parent == target)
-                && (scope.copies.iter().all(Option::is_none)
+                && (!scope.in_copy()
                     || service.session_matches_folders(caller, &self.source)
                         && service.session_matches_folders(target, &self.destination)
                         && record.catalog_folder_matches(caller, &self.source)
@@ -174,6 +178,7 @@ pub(in super::super) struct AutomaticStart {
     pub(in super::super) cwd: String,
     pub(in super::super) queued: Option<String>,
     pub(in super::super) recovery_group: Option<String>,
+    pub(in super::super) private_copy: bool,
 }
 
 pub(in super::super) enum DirectoryRequest {
@@ -432,6 +437,7 @@ impl ProjectCheck {
 
     fn copy_message_cwd(&self, service: &Service) -> Result<Option<&str>, String> {
         let cwd = match self {
+            Self::Automatic { start, .. } if start.private_copy => return Ok(Some(&start.cwd)),
             Self::Destination { cwd, request, .. } if request.send_thread().is_some() => cwd,
             Self::Capture { cwd, .. } => cwd,
             Self::SendDelegate { folders, .. } => &folders.cwd,
@@ -443,7 +449,7 @@ impl ProjectCheck {
         let Some(thread) = self.destination_thread() else {
             return Ok(None);
         };
-        Ok(service.recorded().side_in_copy(thread)?.then_some(cwd))
+        Ok(service.recorded().shares_copy(thread)?.then_some(cwd))
     }
 
     fn destination_thread(&self) -> Option<&str> {
@@ -1570,6 +1576,9 @@ impl Service {
     ) -> RequestOutcome {
         let retry_job = self.retry_job(&check);
         let process_cwd = match &check {
+            ProjectCheck::Automatic { start, .. } if start.private_copy => self
+                .thread_harness(&start.thread)
+                .and_then(crate::harness::Harness::session_process_cwd),
             ProjectCheck::LaunchPrompt { thread: child, .. }
             | ProjectCheck::Prompt { child, .. }
             | ProjectCheck::Parent { thread: child, .. }

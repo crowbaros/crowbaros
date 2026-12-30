@@ -601,7 +601,8 @@ impl Store {
                 .prepare_cached(
                     "SELECT coalesce(t.copy_id,p.copy_id),t.cwd,coalesce(p.id,t.id)
                      FROM threads t LEFT JOIN thread_sides s ON s.child=t.id AND s.cwd=t.cwd
-                     LEFT JOIN threads p ON p.id=s.parent AND p.copy_id=s.copy_id AND p.cwd=s.cwd
+                     LEFT JOIN shared_copy_folders w ON w.thread=s.child AND w.cwd=s.cwd
+                     LEFT JOIN threads p ON p.id=s.parent AND p.copy_id=w.copy_id AND p.cwd=s.cwd
                      WHERE t.id=?1",
                 )?
                 .query_row([&current], |row| {

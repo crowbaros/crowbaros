@@ -83,6 +83,14 @@ fn copy_path(copy: &Value) -> &Path {
     Path::new(copy["working"]["path"].as_str().unwrap())
 }
 
+fn assert_unowned(lever: &RunningLever, thread: &str) {
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
+    let owner: Option<String> = db
+        .query_row("SELECT copy_id FROM threads WHERE id=?1", [thread], |r| r.get(0))
+        .unwrap();
+    assert!(owner.is_none());
+}
+
 fn observed(dir: &Path) -> Vec<Value> {
     fs::read_to_string(dir.join("observed-folders"))
         .unwrap()
@@ -393,7 +401,8 @@ fn a_direct_thread_can_undo_a_move_until_another_thread_claims_the_copy() {
     assert_eq!(restored["reply"], "project-saved", "{restored}");
     let record = resume(&mut peer, &direct);
     assert_eq!(record["cwd"], json!(path));
-    assert!(record.get("copy_id").is_none());
+    assert_eq!(record["copy_id"], copy["id"]);
+    assert_unowned(&lever, &direct);
     assert_eq!(call(&mut peer, movement)["reply"], "project-saved");
     let claim = request(json!({"project":project,"workspace":{"type":"existing_copy","id":copy["id"]}}));
     let claimed = call(&mut peer, claim);

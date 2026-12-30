@@ -65,7 +65,7 @@ enum AutomaticWork<'a> {
     Queued(&'a str),
     Results(Option<&'a str>),
     Wait(Option<FolderFingerprint>),
-    PrivateInput,
+    PrivateInput { steering: bool },
 }
 
 enum StartFolder {
@@ -777,6 +777,15 @@ impl Service {
         let Ok(Some(meta)) = self.recorded().meta(thread) else {
             return StartFolder::Retry;
         };
+        let private_copy = if let AutomaticWork::PrivateInput { steering } = work {
+            match self.recorded().in_managed_copy(Some(thread), &meta.cwd) {
+                Ok(false) if steering => return StartFolder::Ready(None),
+                Ok(managed) => managed,
+                Err(_) => return StartFolder::Retry,
+            }
+        } else {
+            false
+        };
         let (queued, recovery_group, expected) = match work {
             AutomaticWork::Queued(id) => {
                 let Ok(folder) = self.recorded().queued_folder(id) else {
@@ -785,10 +794,10 @@ impl Service {
                 (Some(id), None, folder)
             }
             AutomaticWork::Results(group) => (None, group, None),
-            AutomaticWork::PrivateInput => (None, None, None),
+            AutomaticWork::PrivateInput { .. } => (None, None, None),
             AutomaticWork::Wait(folder) => (None, None, folder.map(QueuedFolder::Checked)),
         };
-        let home = expected.is_none() && meta.cwd == default_cwd() && !self.has_project_capabilities();
+        let home = !private_copy && expected.is_none() && meta.cwd == default_cwd() && !self.has_project_capabilities();
         if home && recovery_group.is_none() {
             return StartFolder::Ready(None);
         }
@@ -798,9 +807,18 @@ impl Service {
             cwd: meta.cwd.clone(),
             queued: queued.map(str::to_owned),
             recovery_group: recovery_group.map(str::to_owned),
+            private_copy,
         };
         let result = checked.iter().find(|item| item.start == start).map(|item| &item.result);
         if let Some(result) = result {
+            if private_copy
+                && (result.checked_copy.is_none()
+                    || !result
+                        .copy_limits(self)
+                        .is_ok_and(|limits| self.check_copy_harness(limits.as_ref(), &start.instance).is_ok()))
+            {
+                return StartFolder::Changed;
+            }
             if recovery_group.is_some() && !self.recovery_store_matches(thread, &meta, result) {
                 return StartFolder::Changed;
             }
@@ -814,8 +832,11 @@ impl Service {
             let Ok(roots) = self.recorded().reserved_project_folders() else {
                 return StartFolder::Retry;
             };
-            (!roots.is_empty() || self.has_project_capabilities() || matches!(expected, Some(QueuedFolder::Checked(_))))
-                .then_some(roots)
+            (private_copy
+                || !roots.is_empty()
+                || self.has_project_capabilities()
+                || matches!(expected, Some(QueuedFolder::Checked(_))))
+            .then_some(roots)
         };
         if reserved.is_none() && (recovery_group.is_none() || result.is_some()) {
             return StartFolder::Ready(None);
@@ -1993,7 +2014,26 @@ impl Service {
         self.check_first_copy(result)
     }
 
+    fn check_copy_harness(&self, limits: Option<&CopyLimits>, instance: &str) -> Result<(), RequestOutcome> {
+        let revision = self.project_revision();
+        let allowed = limits
+            .filter(|_| self.project_settings_current(revision))
+            .ok_or_else(CopyLimits::unchecked)
+            .and_then(|limits| limits.permits(revision, instance))
+            .map_err(|error| error_outcome(error.code(), error.message()))?;
+        if !allowed {
+            return Err(error_outcome(
+                ErrorCode::Refused,
+                "This harness isn’t allowed in this project’s folder.",
+            ));
+        }
+        Ok(())
+    }
+
     fn check_first_copy(&self, result: &ProjectResult) -> Result<Option<CopyLimits>, RequestOutcome> {
+        if let Some(Err(error)) = &result.destination {
+            return Err(error_outcome(error.code(), error.message()));
+        }
         let (Some((copy, _)), Some(others)) = (&result.checked_copy, &result.other_working_folders) else {
             return result.copy_limits(self);
         };
@@ -3242,16 +3282,16 @@ impl Service {
             ));
         }
         let outside_home = meta.cwd != default_cwd();
-        let side_in_copy = matches!(origin, SendOrigin::Client(_))
+        let shares_copy = matches!(origin, SendOrigin::Client(_))
             && self
                 .recorded()
-                .side_in_copy(tid)
+                .shares_copy(tid)
                 .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?;
         if let Some(folder) = request.catalog_folder {
             self.select_session_folder(tid, &instance_id, &meta.cwd, folder, log)
                 .map_err(|(code, message)| error_outcome(code, &message))?;
         } else if let SendOrigin::Client(client) = origin
-            && (request.conversation.is_some() || !busy || side_in_copy || self.recorded().holds_old_session(tid))
+            && (request.conversation.is_some() || !busy || shares_copy || self.recorded().holds_old_session(tid))
             && queued_share.is_none()
             && (outside_home || first_queued.is_some() || self.has_project_capabilities())
         {
@@ -3277,21 +3317,8 @@ impl Service {
                 ));
             }
         }
-        if side_in_copy {
-            let revision = self.project_revision();
-            let allowed = request
-                .copy_limits
-                .as_ref()
-                .filter(|_| self.project_settings_current(revision))
-                .ok_or_else(CopyLimits::unchecked)
-                .and_then(|limits| limits.permits(revision, &instance_id))
-                .map_err(|error| error_outcome(error.code(), error.message()))?;
-            if !allowed {
-                return Err(error_outcome(
-                    ErrorCode::Refused,
-                    "This harness isn’t allowed in this project’s folder.",
-                ));
-            }
+        if shares_copy {
+            self.check_copy_harness(request.copy_limits.as_ref(), &instance_id)?;
         }
         if retry_move
             && self
@@ -4259,6 +4286,7 @@ impl Service {
                         _ => None,
                     },
                     retried_turn: request.retry.as_ref().map(|retry| retry.turn),
+                    catalog_folder: request.catalog_folder,
                     copy: copy.as_ref().zip(request.catalog_folder),
                     access: prepared.begun.as_ref(),
                 },
