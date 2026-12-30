@@ -1,4 +1,4 @@
-use super::{Assignment, DelegateGroup, Store, from_json, limited_to};
+use super::{Assignment, DelegateGroup, IN_OWN_COPY, LIMITED_ACCESS, Store, from_json, limited_to};
 use crate::store::PreviousRole;
 use crowbar_protocol::lever::{MemberTarget, TaskRole, Teammate};
 use rusqlite::{OptionalExtension, params};
@@ -51,9 +51,9 @@ impl Store {
     }
 
     pub(crate) fn teammates(&self, parent: &str, project: &str) -> Result<Vec<Teammate>, String> {
-        let mut query = self.conn.prepare_cached(
+        let mut query = self.conn.prepare_cached(&format!(
             "WITH ranked AS (
-                SELECT t.id,t.child_thread,t.child_turn,t.limited_to,t.instance,t.model,t.effort,t.ended_at,t.cwd,t.group_id,
+                SELECT t.id,
                        m.value->>'$.team' AS team,m.value->>'$.name' AS role,g.seq,
                        row_number() OVER (PARTITION BY m.value->>'$.team',m.value->>'$.name' ORDER BY g.seq DESC,t.position) AS number
                 FROM task_groups g JOIN tasks t ON g.id=t.group_id
@@ -62,19 +62,21 @@ impl Store {
                 WHERE g.parent_thread=?1 AND t.state<>'refused'
                   AND NOT EXISTS (SELECT 1 FROM waiting_tasks w WHERE w.task=t.id)
             )
-            SELECT r.team,r.role,r.child_thread,r.id,r.limited_to,r.instance,r.model,r.effort,
-                   r.limited_to<>'parent' AND EXISTS (SELECT 1 FROM task_discussions d WHERE d.group_id=r.group_id)
-            FROM ranked r JOIN threads c ON c.id=r.child_thread JOIN threads giver ON giver.id=?1
-            WHERE r.number=1 AND r.ended_at IS NOT NULL AND r.cwd=giver.cwd
+            SELECT r.team,r.role,t.child_thread,t.id,t.limited_to,t.instance,t.model,t.effort,
+                   t.limited_to<>'parent' AND EXISTS (SELECT 1 FROM task_discussions d WHERE d.group_id=t.group_id)
+            FROM ranked r JOIN tasks t ON t.id=r.id JOIN threads c ON c.id=t.child_thread JOIN threads giver ON giver.id=?1
+            WHERE r.number=1 AND t.ended_at IS NOT NULL AND t.cwd=giver.cwd
+              AND ((t.limited_to='parent' AND (c.cwd=t.cwd OR {IN_OWN_COPY}))
+                OR (t.limited_to<>'parent' AND t.cwd=c.cwd AND c.mode=?3 AND t.access=c.mode AND c.session_continuation_key<>''))
               AND NOT c.archived AND NOT c.waits_stopped AND NOT c.needs_history AND NOT c.needs_handoff
-              AND c.harness_instance=r.instance AND c.session_instance=r.instance AND c.harness_session_id<>''
-              AND c.model=r.model AND c.effort=r.effort
+              AND c.harness_instance=t.instance AND c.session_instance=t.instance AND c.harness_session_id<>''
+              AND c.model=t.model AND c.effort=t.effort
               AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=c.id)
-              AND NOT EXISTS (SELECT 1 FROM tasks WHERE child_thread=c.id AND child_turn>r.child_turn)
+              AND NOT EXISTS (SELECT 1 FROM tasks later WHERE later.child_thread=c.id AND later.child_turn>t.child_turn)
             ORDER BY r.seq DESC,r.role LIMIT 24"
-        ).map_err(failed)?;
+        )).map_err(failed)?;
         query
-            .query_map(params![parent, project], |row| {
+            .query_map(params![parent, project, LIMITED_ACCESS.id()], |row| {
                 Ok(Teammate {
                     team: row.get(0)?,
                     role: row.get(1)?,

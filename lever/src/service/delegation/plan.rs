@@ -724,6 +724,38 @@ impl Service {
             && !self.session_disputed(instance, session)
     }
 
+    pub(super) fn can_return(&self, parent: &str, member: &crowbar_protocol::lever::Teammate) -> bool {
+        let child = &member.child;
+        if self.idle_child(parent, child).ok() != Some(member.access) || self.own_place(child).is_err() {
+            return false;
+        }
+        let Some(inst) = self.instance_config(&member.target.instance) else {
+            return false;
+        };
+        let Ok(Some(meta)) = self.recorded().meta(child) else {
+            return false;
+        };
+        !meta.has_pending_move()
+            && meta
+                .harness_session_id
+                .as_deref()
+                .is_some_and(|session| self.session_free(&inst.id, child, session))
+            && (!member.access.limited()
+                || (!member.messages || factory::can_collaborate(inst.kind))
+                    && meta
+                        .session_continuation_key
+                        .as_deref()
+                        .is_some_and(|key| self.can_resume_limited(inst, key)))
+    }
+
+    fn can_resume_limited(&self, inst: &HarnessInstanceConfig, saved: &str) -> bool {
+        !saved.is_empty()
+            && (factory::limited_verification(inst.kind) == Some(factory::LimitedVerification::Store)
+                || self
+                    .continuation_key_for_instance(&inst.id)
+                    .is_some_and(|configured| factory::can_resume_limited(inst.kind, &configured, saved)))
+    }
+
     fn continue_limited(
         &self,
         planning: &Planning<'_>,
@@ -740,17 +772,12 @@ impl Service {
             .map_err(storage)?
             .filter(|meta| !meta.has_pending_move())
             .and_then(|meta| meta.session_continuation_key)
-            .filter(|key| !key.is_empty())
+            .filter(|key| self.can_resume_limited(inst, key))
             .ok_or_else(unavailable)?;
-        if factory::limited_verification(inst.kind) == Some(factory::LimitedVerification::Store) {
-            if planning.bindings_checked {
-                self.confirm_child_binding(child, &inst.id, Some(&continuation_key), planning.result)?;
-            }
-        } else {
-            let configured = self.continuation_key_for_instance(&inst.id).ok_or_else(unavailable)?;
-            if !factory::can_resume_limited(inst.kind, &configured, &continuation_key) {
-                return Err(unavailable());
-            }
+        if factory::limited_verification(inst.kind) == Some(factory::LimitedVerification::Store)
+            && planning.bindings_checked
+        {
+            self.confirm_child_binding(child, &inst.id, Some(&continuation_key), planning.result)?;
         }
         let request = planning.request.ok_or_else(unavailable)?;
         let session_id = record

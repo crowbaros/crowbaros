@@ -266,3 +266,46 @@ fn a_saved_teammate_reports_the_required_message_profile_after_restart() {
         drop(lever);
     }
 }
+
+#[test]
+fn a_read_only_teammate_with_a_stale_session_cannot_be_selected_for_return() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent, _) = start_proof(&dir.0);
+    let first = run_review(&mut peer, &parent, "first", None, 2);
+    let child = first["child"].as_str().unwrap();
+    let original = members(&mut peer, &parent).pop().unwrap();
+    assert_eq!(original["child"], child);
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
+    let pick = json!({"kind":"saved","choice":{"members":[{
+        "role":"reviewer","target":original["target"],"access":original["access"],"continue_child":child
+    }]}});
+    let send = json!({"op":"send","thread":parent,"text":"Review again.","delegate":pick});
+    let mut offered = Vec::new();
+    for (field, value) in [
+        ("session_continuation_key", "NULL"),
+        ("session_continuation_key", "'codex:invalid'"),
+        ("mode", "'configured'"),
+        ("cwd", "'/different'"),
+    ] {
+        let before: rusqlite::types::Value = db
+            .query_row(&format!("SELECT {field} FROM threads WHERE id=?1"), [child], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        db.execute(&format!("UPDATE threads SET {field}={value} WHERE id=?1"), [child])
+            .unwrap();
+        if !members(&mut peer, &parent).is_empty() {
+            offered.push((field, value));
+        }
+        db.execute(
+            &format!("UPDATE threads SET {field}=?2 WHERE id=?1"),
+            rusqlite::params![child, before],
+        )
+        .unwrap();
+        assert_eq!(members(&mut peer, &parent), [original.clone()]);
+    }
+    db.execute("UPDATE threads SET session_continuation_key=NULL WHERE id=?1", [child])
+        .unwrap();
+    let sent = call(&mut peer, send);
+    assert!(offered.is_empty() && sent["code"] == "refused", "{offered:?} {sent}");
+}

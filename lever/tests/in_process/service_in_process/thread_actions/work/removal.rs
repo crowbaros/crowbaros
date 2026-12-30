@@ -18,6 +18,47 @@ fn finished() -> (Working, String, String, String) {
 }
 
 #[test]
+fn a_removed_copy_can_be_read_but_its_reviewer_cannot_be_selected_again() {
+    let mut working = working(project(FULL));
+    let parent = working.parent.clone();
+    let mut assignment = copying(&json!({}));
+    assignment["role"] = json!("reviewer");
+    let (child, _) = working.child_of(&parent, "review", &assignment);
+    working.done(&child, 1);
+    let pair = &mut working.pair;
+    let query = json!({"op":"delegate-targets","thread":parent});
+    let choices = person(pair, &query);
+    let member = &choices["saved"]["members"][0];
+    assert_eq!(member["child"], child, "{member}");
+    let call = tool(pair, "main", REMOVE, json!({"task":member["task"]}));
+    let card = pair.request(&call);
+    assert_eq!(pair.answer(&card, "once")["reply"], "ok");
+    let removed = pair.next();
+    assert_eq!(removed["ok"], true, "{removed}");
+    let history = person(pair, &json!({"op":"resume","thread":child}));
+    assert_eq!(history["copy_removed"], true, "{history}");
+    let choices = person(pair, &query);
+    let pick = json!({"kind":"saved","choice":{"members":[{
+        "role":"reviewer","target":member["target"],"access":member["access"],"continue_child":child
+    }]}});
+    let request = json!({"op":"send","thread":parent,"text":"Check again.","delegate":pick});
+    let sent = pair
+        .service
+        .handle_request(PERSON, true, false, &request, &mut pair.log)
+        .reply
+        .unwrap_or_else(|| {
+            catalog::project_replies(&mut pair.service, &mut pair.log, 1)
+                .remove(0)
+                .message
+        });
+    assert_eq!(
+        (&choices["saved"]["members"], &sent["code"]),
+        (&Value::Null, &json!("refused")),
+        "{sent}"
+    );
+}
+
+#[test]
 fn even_full_access_needs_the_person_twice_for_unique_work_and_the_thread_remains_readable() {
     let (mut working, child, task, path) = finished();
     let pair = &mut working.pair;

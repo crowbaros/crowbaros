@@ -386,7 +386,7 @@ impl Service {
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|member| {
-                    self.idle_child(thread, &member.child).ok() == Some(member.access)
+                    self.can_return(thread, member)
                         && saved
                             .check_role(&member.role, &member.target, member.access, targets)
                             .is_ok()

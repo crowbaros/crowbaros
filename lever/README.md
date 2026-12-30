@@ -5023,6 +5023,8 @@ A different parent, even in the same project, gets a fresh child. A
 different project, role, harness, Model or effort also requires a fresh
 start. Omit `continue_child` for that, or whenever a review should be
 independent. A promoted, busy or deleted child cannot take a follow-up.
+Return also requires a usable session in the same folder or its available
+managed copy. Removing the copy leaves the earlier result readable.
 Deleting the latest child does not bring an older one back into the list.
 Personal roles and teams carry no record of any of these assignments.
 
