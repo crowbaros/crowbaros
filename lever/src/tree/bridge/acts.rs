@@ -65,9 +65,10 @@ impl<B: Bus> BridgeCore<B> {
         if live.role != *role || live.actions != *actions || live.name != target.name {
             return None;
         }
-        let mut choices = actions.iter().enumerate().filter(|(_, name)| {
-            vocab::actions(std::slice::from_ref(name), live.states.focusable(), false) & action != 0
-        });
+        let mut choices = actions
+            .iter()
+            .enumerate()
+            .filter(|(_, name)| vocab::actions(std::slice::from_ref(name), live.states, false) & action != 0);
         let (index, _) = choices.next()?;
         if choices.next().is_some() {
             return None;

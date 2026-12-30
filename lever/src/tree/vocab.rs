@@ -236,18 +236,25 @@ pub fn states(atspi: AtspiStates) -> u32 {
 /// Chromium names `doDefault` for every node it has, a heading or a run of
 /// text as well as a button, so it counts as a click only on a control that
 /// takes the keyboard.
-pub fn actions(names: &[String], focusable: bool, takes_value: bool) -> u32 {
+pub fn actions(names: &[String], current: AtspiStates, takes_value: bool) -> u32 {
     let mut out = 0;
     for name in names {
         let name = name.to_ascii_lowercase();
         out |= match name.as_str() {
             "click" | "press" | "activate" | "jump" | "open" | "toggle" | "default.activate" => action::CLICK,
-            "dodefault" if focusable => action::CLICK,
+            "dodefault" if current.focusable() => action::CLICK,
             "setfocus" | "focus" | "grab focus" => action::FOCUS,
             "showcontextmenu" | "showmenu" | "menu.popup" | "show menu" => action::SHOW_CONTEXT_MENU,
             "expand" => action::EXPAND,
             "collapse" => action::COLLAPSE,
-            "expand or contract" | "expand or collapse" => action::EXPAND | action::COLLAPSE,
+            "expand or contract" | "expand or collapse" => {
+                match (current.has(atspi_state::EXPANDED), current.has(atspi_state::COLLAPSED)) {
+                    (true, false) => action::COLLAPSE,
+                    (false, true) => action::EXPAND,
+                    (false, false) if current.has(atspi_state::EXPANDABLE) => action::EXPAND,
+                    _ => 0,
+                }
+            }
             "increase" | "increment" => action::INCREMENT,
             "decrease" | "decrement" => action::DECREMENT,
             "scrolltomakevisible" | "scroll into view" => action::SCROLL_INTO_VIEW,
@@ -392,27 +399,49 @@ mod tests {
     }
 
     #[test]
+    fn a_toolkit_toggle_can_only_move_in_the_direction_the_live_state_allows() {
+        use atspi_state::{COLLAPSED, EXPANDABLE, EXPANDED};
+
+        for name in ["expand or contract", "Expand or Collapse"] {
+            for (bits, expected) in [
+                (&[][..], 0),
+                (&[EXPANDABLE], action::EXPAND),
+                (&[COLLAPSED], action::EXPAND),
+                (&[EXPANDABLE, COLLAPSED], action::EXPAND),
+                (&[EXPANDED], action::COLLAPSE),
+                (&[EXPANDABLE, EXPANDED], action::COLLAPSE),
+                (&[EXPANDED, COLLAPSED], 0),
+                (&[EXPANDABLE, EXPANDED, COLLAPSED], 0),
+            ] {
+                assert_eq!(actions(&[name.to_owned()], AtspiStates::of(bits), false), expected);
+            }
+        }
+    }
+
+    #[test]
     fn acts_are_what_the_bus_names_for_each_toolkit() {
+        let focusable = AtspiStates::of(&[atspi_state::FOCUSABLE]);
+        let other = AtspiStates::default();
         let names = |n: &[&str]| n.iter().map(ToString::to_string).collect::<Vec<_>>();
-        assert_eq!(actions(&names(&["click"]), true, false), action::CLICK);
+        assert_eq!(actions(&names(&["click"]), focusable, false), action::CLICK);
         assert_eq!(
-            actions(&names(&["activate"]), true, true),
+            actions(&names(&["activate"]), focusable, true),
             action::CLICK | action::SET_VALUE
         );
-        assert_eq!(actions(&[], true, false), 0);
+        assert_eq!(actions(&[], focusable, false), 0);
         assert_eq!(
-            actions(&names(&["Toggle", "Press", "SetFocus"]), true, false),
+            actions(&names(&["Toggle", "Press", "SetFocus"]), focusable, false),
             action::CLICK | action::FOCUS
         );
         assert_eq!(
-            actions(&names(&["doDefault", "showContextMenu"]), true, false),
+            actions(&names(&["doDefault", "showContextMenu"]), focusable, false),
             action::CLICK | action::SHOW_CONTEXT_MENU
         );
         assert_eq!(
-            actions(&names(&["doDefault", "showContextMenu"]), false, false),
+            actions(&names(&["doDefault", "showContextMenu"]), other, false),
             action::SHOW_CONTEXT_MENU
         );
-        assert_eq!(actions(&names(&["clipboard.copy", "link.open"]), false, false), 0);
+        assert_eq!(actions(&names(&["clipboard.copy", "link.open"]), other, false), 0);
         assert_eq!(
             action_names(action::CLICK | action::SET_VALUE),
             vec!["click".to_string(), "set_value".to_string()]

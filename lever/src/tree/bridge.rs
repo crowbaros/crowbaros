@@ -383,7 +383,6 @@ fn value_of(node: &RawNode) -> String {
 
 fn describe(node: &RawNode, id: u32, parent: u32, index: u32, offset: (i32, i32), scale: u32) -> OutNode {
     let role = vocab::role(node.role, node.states);
-    let focusable = node.states.focusable();
     let takes_value = node.editable_text || node.value.is_some() && node.states.editable();
     let (x, y, w, h) = node.extents.unwrap_or_default();
     OutNode {
@@ -394,7 +393,7 @@ fn describe(node: &RawNode, id: u32, parent: u32, index: u32, offset: (i32, i32)
         name: cap(&node.name, NAME_BYTES),
         value: value_of(node),
         states: vocab::states(node.states),
-        actions: vocab::actions(&node.actions, focusable, takes_value),
+        actions: vocab::actions(&node.actions, node.states, takes_value),
         x: unscale_coord(x.saturating_add(offset.0), scale),
         y: unscale_coord(y.saturating_add(offset.1), scale),
         width: unscale_coord(w.max(0), scale).max(0),
