@@ -77,6 +77,135 @@ fn rows_shown(ctrl: &AgentController) -> Vec<&str> {
 }
 
 #[test]
+fn an_open_delegate_rechecks_its_parent_when_only_the_thread_list_reports_restoration() {
+    for full_list in [false, true] {
+        let mut ctrl = drawer();
+        let mut owner = row("owner", None, "done");
+        owner["archived"] = json!(true);
+        let child = row("child", Some("owner"), "done");
+        list(&mut ctrl, &[owner.clone(), child.clone()]);
+        let mut resumed = record(
+            "child",
+            Some("owner"),
+            &json!([{"turn":1,"state":"done","message":"Edit"}]),
+        );
+        resumed["reply"] = json!("resumed");
+        open(&mut ctrl, resumed.clone(), None);
+        ctrl.handle_event(AgentEvent::Disconnected);
+        let AgentEvent::Resumed(recorded) = parse_agent_event(&resumed).unwrap() else {
+            unreachable!()
+        };
+        ctrl.handle_event(AgentEvent::Connected {
+            status: status(true, true),
+            resumed: Some(Box::new(recorded)),
+            preserved_thread: None,
+            resume_error: None,
+        });
+        hear(&mut ctrl, json!({"reply":"task-parent","thread":"child"}));
+        hear(&mut ctrl, json!({"reply":"task-evidence","thread":"child"}));
+        list(&mut ctrl, &[owner.clone(), child.clone()]);
+        assert!(ctrl.render_snapshot().overlaps().is_empty());
+        owner["archived"] = json!(false);
+        let restored = if full_list {
+            json!({"event":"threads","threads":[owner,child]})
+        } else {
+            json!({"event":"thread-changes","threads":[owner],"removed":[]})
+        };
+        let refresh = hear(&mut ctrl, restored.clone());
+        assert!(
+            refresh.iter().any(|effect| matches!(effect,
+            AgentEffect::SendLeverCommand(AgentCommand::TaskParent { thread }) if thread == "child")),
+            "{refresh:?}"
+        );
+        assert!(
+            refresh.iter().any(|effect| matches!(effect,
+            AgentEffect::SendLeverCommand(AgentCommand::TaskEvidence { thread }) if thread == "child")),
+            "{refresh:?}"
+        );
+        let mut assignment = task("child", 1, 1, "done");
+        assignment["overlaps"] = json!([{"thread":"owner","evidence":"reported","files":["current.md"],"count":1}]);
+        let source = record(
+            "owner",
+            None,
+            &json!([{"turn":1,"state":"done","message":"Continue","tasks":[assignment]}]),
+        );
+        hear(
+            &mut ctrl,
+            json!({"reply":"task-parent","thread":"child","parent":source}),
+        );
+        assert_eq!(ctrl.render_snapshot().overlaps()[0].files, ["current.md"]);
+        let duplicate = hear(&mut ctrl, restored);
+        assert!(!duplicate.iter().any(|effect| matches!(
+            effect,
+            AgentEffect::SendLeverCommand(AgentCommand::TaskParent { .. } | AgentCommand::TaskEvidence { .. })
+        )));
+    }
+}
+
+#[test]
+fn an_open_delegate_follows_a_restored_parent_into_the_next_assignment() {
+    let mut ctrl = drawer();
+    let owner = row("owner", None, "done");
+    let mut child = row("child", Some("owner"), "done");
+    list(&mut ctrl, &[owner.clone(), child.clone()]);
+    let mut initial = task("child", 1, 1, "done");
+    initial["overlaps"] = json!([{"thread":"owner","evidence":"reported","files":["before.md"],"count":1}]);
+    let source = record(
+        "owner",
+        None,
+        &json!([{"turn":1,"state":"done","message":"Check","tasks":[initial]}]),
+    );
+    open(
+        &mut ctrl,
+        record(
+            "child",
+            Some("owner"),
+            &json!([{"turn":1,"state":"done","message":"Fix"}]),
+        ),
+        Some(&source),
+    );
+    assert_eq!(ctrl.render_snapshot().overlaps()[0].files, ["before.md"]);
+    let evidence = json!({"reply":"task-evidence","thread":"child","evidence":{"task":"child","outcome":"done",
+        "checked":140,"assigned":{"turn":1,"answer_bytes":20}}});
+    hear(&mut ctrl, evidence.clone());
+    assert!(ctrl.render_snapshot().task_evidence.is_some());
+    hear(&mut ctrl, json!({"event":"archived","thread":"owner","archived":true}));
+    assert!(ctrl.render_snapshot().overlaps().is_empty());
+    assert!(ctrl.render_snapshot().task_evidence.is_none());
+    let restore = hear(&mut ctrl, json!({"event":"archived","thread":"owner","archived":false}));
+    assert!(
+        restore.iter().any(|effect| matches!(effect,
+        AgentEffect::SendLeverCommand(AgentCommand::TaskParent {thread}) if thread == "child")),
+        "{restore:?}"
+    );
+    assert!(
+        restore.iter().any(|effect| matches!(effect,
+        AgentEffect::SendLeverCommand(AgentCommand::TaskEvidence {thread}) if thread == "child")),
+        "{restore:?}"
+    );
+    hear(&mut ctrl, evidence);
+    assert!(ctrl.render_snapshot().task_evidence.is_some());
+    hear(
+        &mut ctrl,
+        json!({"reply":"task-parent","thread":"child","parent":source}),
+    );
+    assert_eq!(ctrl.render_snapshot().overlaps()[0].files, ["before.md"]);
+    hear(
+        &mut ctrl,
+        json!({"event":"message","thread":"owner","turn":2,"text":"Continue"}),
+    );
+    child["parent"]["task"] = json!("next");
+    child["parent"]["turn"] = json!(2);
+    list(&mut ctrl, &[owner, child]);
+    assert!(ctrl.render_snapshot().overlaps().is_empty());
+    let mut next = task("next", 2, 2, "working");
+    next["child"]["thread"] = json!("child");
+    next["overlaps"] = json!([{"thread":"owner","evidence":"reported","files":["next.md"],"count":1}]);
+    hear(&mut ctrl, json!({"event":"task","thread":"owner","task":next}));
+    assert_eq!(ctrl.render_snapshot().overlaps()[0].files, ["next.md"]);
+}
+
+#[test]
 fn a_branch_has_one_row_whose_counts_and_questions_cover_every_level() {
     let mut ctrl = drawer();
     branch(&mut ctrl, "working", "waiting");

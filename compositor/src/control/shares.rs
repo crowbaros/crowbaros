@@ -193,7 +193,7 @@ impl State {
                 if token.is_some() {
                     return Err("token requires kind".into());
                 }
-                self.shares.revoke_thread(&thread);
+                self.revoke_thread_access(&thread);
                 self.agent_input_share_revoked(&thread);
             }
             Some(kind_val) => {

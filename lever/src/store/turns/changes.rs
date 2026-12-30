@@ -2,7 +2,7 @@ use super::{ChangeData, ChangeTarget, Store};
 use crate::project::history::{Comparison, Scope, common_base};
 use crate::project::recovery::{ReadReports, Reported};
 use crate::project::{Folder, ProjectError};
-use crowbar_protocol::lever::{ChangeSummary, RecoveryChoice, RecoveryStart};
+use crowbar_protocol::lever::{ChangeSummary, RecoveryChoice, RecoveryEffect, RecoveryStart};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
@@ -161,13 +161,19 @@ impl Store {
         Ok(points.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub(crate) fn recovery_point(&self, target: &ChangeTarget) -> Result<Option<String>, ProjectError> {
+    pub(crate) fn turn_point(
+        &self,
+        thread: &str,
+        turn: u64,
+        project: &str,
+    ) -> Result<Option<(i64, String)>, ProjectError> {
         Ok(self
             .conn
             .query_row(
-                "SELECT point FROM recovery_points WHERE turn_id=?1 AND project=?2",
-                params![target.id, target.project],
-                |row| row.get(0),
+                "SELECT t.id,p.point FROM turns t JOIN recovery_points p ON p.turn_id=t.id
+             WHERE t.thread_id=?1 AND t.turn_number=?2 AND p.project=?3",
+                params![thread, turn as i64, project],
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?)
     }
@@ -197,16 +203,13 @@ impl Store {
 
     /// Reads who reported edits during a turn and after it on a connection of
     /// its own, so that a long history holds up nothing else.
-    pub(crate) fn reported_edits(&self, target: &ChangeTarget) -> ReadReports {
-        self.turn_reports(target.id)
-    }
-
     pub(crate) fn turn_reports(&self, turn: i64) -> ReadReports {
         let database = self.path().to_owned();
-        Arc::new(move || {
+        Arc::new(move |later| {
             let conn = Connection::open_with_flags(&database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             conn.busy_timeout(Duration::from_secs(1))?;
-            Ok(reported_edits(&conn, turn)?)
+            let tx = conn.unchecked_transaction()?;
+            Ok(reported_edits(&tx, turn, later)?)
         })
     }
 
@@ -364,25 +367,33 @@ impl Store {
 /// Who reported edits, and how many acts of the turn can have changed
 /// something other than files Lever compares. An edit is ordered by the newest
 /// turn there was, and edits within the second a turn ended count as during it.
-fn reported_edits(conn: &Connection, turn: i64) -> rusqlite::Result<Reported> {
+fn reported_edits(conn: &Connection, turn: i64, later: &BTreeSet<String>) -> rusqlite::Result<Reported> {
     let (own, number, ended): (String, i64, Option<i64>) = conn.query_row(
         "SELECT t.thread_id,t.turn_number,coalesce(c.compared_at,t.ended_at) FROM turns t
          LEFT JOIN turn_changes c ON c.turn_id=t.id WHERE t.id=?1",
         [turn],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
-    let mut reported = Reported {
-        other_acts: conn.query_row(
-            "SELECT count(*) FROM acts WHERE thread_id=?1 AND turn_number=?2
-             AND kind NOT IN ('read','edit','search','think')",
-            params![own, number],
-            |row| row.get(0),
-        )?,
-        ..Reported::default()
-    };
+    let mut reported = Reported::default();
+    let mut acts = conn.prepare(
+        "SELECT substr(title,1,120),count(*) OVER () FROM acts WHERE thread_id=?1 AND turn_number=?2
+         AND kind NOT IN ('read','edit','search','think') ORDER BY seq LIMIT 8",
+    )?;
+    let mut rows = acts.query(params![own, number])?;
+    while let Some(row) = rows.next()? {
+        let title: String = row.get(0)?;
+        reported.other_acts = row.get(1)?;
+        reported.effects.push(RecoveryEffect {
+            thread: own.clone(),
+            turn: number as u64,
+            task: None,
+            title: title.split_whitespace().collect::<Vec<_>>().join(" "),
+        });
+    }
     let mut query = conn.prepare(
-        "SELECT path,coalesce(thread_id,''),turn_number,first_edited_at,edited_at FROM recovery_edits
-         WHERE turn_id=?1 AND certain OR turn_id<>?1 AND newest_turn>=?1",
+        "SELECT path,coalesce(thread_id,''),turn_number,first_edited_at,edited_at,p.point
+         FROM recovery_edits e LEFT JOIN recovery_points p USING(turn_id)
+         WHERE e.turn_id=?1 AND certain OR e.turn_id<>?1 AND newest_turn>=?1",
     )?;
     let mut rows = query.query([turn])?;
     while let Some(row) = rows.next()? {
@@ -400,10 +411,13 @@ fn reported_edits(conn: &Connection, turn: i64) -> rusqlite::Result<Reported> {
             }
             continue;
         }
-        if ended.is_none_or(|ended| first <= ended) {
+        let started_later = row
+            .get::<_, Option<String>>(5)?
+            .is_some_and(|point| later.contains(&point));
+        if !started_later && ended.is_none_or(|ended| first <= ended) {
             reported.during.entry(path.clone()).or_default().insert(thread.clone());
         }
-        if ended.is_some_and(|ended| last >= ended) {
+        if started_later || ended.is_some_and(|ended| last >= ended) {
             reported.since.entry(path).or_default().insert(thread);
         }
     }

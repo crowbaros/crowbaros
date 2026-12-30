@@ -1,5 +1,5 @@
-use super::super::ProjectError;
 use super::super::history::{Contents, Large, Scope, Snapshot, changed_paths, common_base};
+use super::super::{Folder, ProjectError};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest as _, Sha256};
 use std::borrow::Cow;
@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub(super) const MAX_POINTS: i64 = 32;
+pub(crate) const MAX_POINTS: i64 = 32;
 const MAX_KEPT: i64 = 1 << 30;
 const MIN_FREE: u64 = 512 << 20;
 const BUSY_TIME: Duration = Duration::from_secs(4);
@@ -39,6 +39,21 @@ CREATE TABLE IF NOT EXISTS prepared_copies (
     point TEXT PRIMARY KEY REFERENCES points(id) ON DELETE CASCADE,
     paths BLOB NOT NULL
 );
+CREATE TABLE IF NOT EXISTS turn_ends (
+    point TEXT PRIMARY KEY REFERENCES points(id) ON DELETE CASCADE,
+    through INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS restore_selections (
+    point TEXT PRIMARY KEY REFERENCES points(id) ON DELETE CASCADE,
+    selection TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS restore_sources (
+    point TEXT NOT NULL REFERENCES points(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    member TEXT NOT NULL REFERENCES points(id) ON DELETE CASCADE,
+    local TEXT NOT NULL,
+    PRIMARY KEY(point,path)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS contents (
     digest BLOB PRIMARY KEY NOT NULL,
     data BLOB NOT NULL
@@ -140,6 +155,19 @@ pub(super) struct Point {
 impl Point {
     pub(super) fn base(&self) -> Result<&Path, ProjectError> {
         common_base(&self.scope.folders).ok_or_else(|| lost("The saved project folder is missing."))
+    }
+
+    pub(super) fn folder_at(&self, full: &Path) -> Option<&Folder> {
+        self.scope
+            .folders
+            .iter()
+            .filter(|folder| full.starts_with(&folder.path))
+            .max_by_key(|folder| folder.path.len())
+    }
+
+    pub(super) fn covered_by(&self, scope: &Scope, full: &Path) -> bool {
+        self.folder_at(full)
+            .is_some_and(|folder| scope.folders.contains(folder))
     }
 }
 
@@ -427,6 +455,10 @@ impl Book {
             if known == 0 {
                 return Ok(());
             }
+            tx.execute(
+                "INSERT INTO turn_ends(point,through) SELECT ?1,max(number) FROM points",
+                [point],
+            )?;
             for (path, left) in &ending.changes {
                 insert_file(&tx, point, true, path, left.as_ref().map(|left| left.entry), None)?;
                 if let Some(Left {
@@ -482,12 +514,16 @@ impl Book {
     }
 
     pub(super) fn retain_within(&self, points: i64, bytes: i64) -> rusqlite::Result<()> {
+        const UNFINISHED: &str = "SELECT parent FROM points WHERE parent IS NOT NULL AND NOT ended
+            UNION ALL SELECT s.member FROM points p JOIN restore_sources s ON s.point=p.id WHERE NOT p.ended";
         self.conn.execute(
-            "DELETE FROM points WHERE number IN (SELECT number FROM
+            &format!(
+                "DELETE FROM points WHERE number IN (SELECT number FROM
                 (SELECT number,row_number() OVER (PARTITION BY project ORDER BY number DESC) AS place
                  FROM points WHERE parent IS NULL AND id NOT LIKE 'c-%'
                    AND id NOT IN (SELECT point FROM integrations)) WHERE place>?1)
-             AND NOT EXISTS (SELECT 1 FROM points restore WHERE restore.parent=points.id AND restore.ended=0)",
+             AND id NOT IN ({UNFINISHED})"
+            ),
             [points],
         )?;
         self.drop_unused()?;
@@ -500,11 +536,12 @@ impl Book {
             |row| row.get(0),
         )? {
             let dropped = self.conn.execute(
-                "DELETE FROM points WHERE number=(SELECT min(number) FROM points point WHERE parent IS NULL
-                 AND id NOT LIKE 'c-%' AND id NOT IN (SELECT point FROM integrations) AND NOT EXISTS
-                     (SELECT 1 FROM points restore WHERE restore.parent=point.id AND restore.ended=0))
+                &format!(
+                    "DELETE FROM points WHERE number=(SELECT min(number) FROM points WHERE parent IS NULL
+                 AND id NOT LIKE 'c-%' AND id NOT IN (SELECT point FROM integrations) AND id NOT IN ({UNFINISHED}))
                  AND number<(SELECT max(number) FROM points WHERE parent IS NULL AND id NOT LIKE 'c-%'
-                              AND id NOT IN (SELECT point FROM integrations))",
+                              AND id NOT IN (SELECT point FROM integrations))"
+                ),
                 [],
             )?;
             if dropped == 0 {
@@ -600,6 +637,16 @@ impl Book {
             .collect()
     }
 
+    pub(super) fn later_points(&self, point: &str) -> rusqlite::Result<BTreeSet<String>> {
+        self.conn
+            .prepare_cached(
+                "SELECT p.id FROM turn_ends e JOIN points p ON p.number>e.through
+             JOIN points first ON first.id=e.point WHERE e.point=?1 AND p.parent IS NULL AND p.project=first.project",
+            )?
+            .query_map([point], |row| row.get(0))?
+            .collect()
+    }
+
     /// The permissions of the folders there were before a turn.
     pub(super) fn folders(&self, point: &str) -> rusqlite::Result<BTreeMap<String, u32>> {
         self.conn
@@ -626,13 +673,48 @@ impl Book {
             .collect()
     }
 
-    pub(super) fn restores(&self, point: &str) -> rusqlite::Result<Vec<(String, i64, u32, bool)>> {
+    pub(super) fn receipts_with_kept_files(&self, project: &str, selection: &str) -> rusqlite::Result<Vec<String>> {
         self.conn
             .prepare_cached(
-                "SELECT id,at,(SELECT count(*) FROM files WHERE point=points.id AND after=1),interrupted OR NOT ended
-                 FROM points WHERE parent=?1 ORDER BY number DESC LIMIT 32",
+                "SELECT DISTINCT k.parent FROM restore_kept k JOIN restore_selections s ON s.point=k.parent
+                 JOIN points p ON p.id=k.parent WHERE p.project=?1 AND s.selection=?2",
             )?
-            .query_map([point], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?
+            .query_map([project, selection], |row| row.get(0))?
+            .collect()
+    }
+
+    pub(super) fn sources(&self, point: &str) -> rusqlite::Result<BTreeMap<String, (String, String)>> {
+        self.conn
+            .prepare_cached("SELECT path,member,local FROM restore_sources WHERE point=?1")?
+            .query_map([point], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))?
+            .collect()
+    }
+
+    pub(super) fn selection_parents(&self, project: &str, selection: &str) -> rusqlite::Result<Vec<String>> {
+        self.conn
+            .prepare_cached(
+                "SELECT DISTINCT p.parent FROM restore_selections s JOIN points p ON p.id=s.point
+                 WHERE p.project=?1 AND s.selection=?2",
+            )?
+            .query_map([project, selection], |row| row.get(0))?
+            .collect()
+    }
+
+    pub(super) fn restores(
+        &self,
+        points: &[String],
+        selection: Option<&str>,
+    ) -> rusqlite::Result<Vec<(String, i64, u32, bool)>> {
+        self.conn
+            .prepare_cached(
+                "SELECT id,at,(SELECT count(*) FROM files WHERE point=points.id AND after=1 AND temporary IS NULL),
+                        interrupted OR NOT ended
+                 FROM points LEFT JOIN restore_selections s ON s.point=points.id
+                 WHERE parent IN (SELECT value FROM json_each(?1)) AND s.selection IS ?2 ORDER BY number DESC LIMIT 32",
+            )?
+            .query_map(params![serde_json::json!(points).to_string(), selection], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?
             .collect()
     }
 }
@@ -693,7 +775,7 @@ pub(super) fn insert_file(
     Ok(())
 }
 
-fn keep_folder(conn: &Connection, point: &str, path: &str, mode: u32) -> rusqlite::Result<()> {
+pub(super) fn keep_folder(conn: &Connection, point: &str, path: &str, mode: u32) -> rusqlite::Result<()> {
     conn.prepare_cached("INSERT INTO files(point,after,path,mode) VALUES (?1,0,?2,?3)")?
         .execute(params![point, path, mode])?;
     Ok(())

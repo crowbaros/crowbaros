@@ -443,3 +443,165 @@ fn unavailable_and_partial_histories_are_distinct_from_complete_counts() {
     assert_eq!(label(2, false), "2 files changed");
     assert_eq!(shared(3, false, 1), "3 files changed · 1 may be another thread’s");
 }
+
+#[test]
+fn selective_undo_names_the_assignment_that_used_a_tool_when_a_child_was_reused() {
+    use super::super::changes::effect_label;
+    use crowbar_protocol::lever::{RecoveryEffect, TaskSummary};
+
+    let tasks = [("Crossing", 1), ("Key", 2)].map(|(purpose, turn)| {
+        serde_json::from_value::<TaskSummary>(json!({
+            "id":purpose, "purpose":purpose, "group":purpose, "turn":turn, "position":0,
+            "state":"done", "access":"parent", "mode":"full-access", "started":2, "ended":3,
+            "child":{"thread":"guide","turn":turn}, "instance":"work", "model":"example"
+        }))
+        .unwrap()
+    });
+    let effect = RecoveryEffect {
+        thread: "guide".into(),
+        turn: 2,
+        task: Some("Key".into()),
+        title: "Send proof".into(),
+    };
+    let label = |tasks: &[TaskSummary], effect: &RecoveryEffect| effect_label(Some("parent"), tasks.iter(), effect);
+    assert_eq!(label(&tasks, &effect), "Key · Send proof");
+    assert_eq!(label(&tasks[..1], &effect), "Child thread · Turn 2 · Send proof");
+    assert_eq!(
+        effect_label(Some("guide"), tasks.iter(), &effect),
+        "Turn 2 · Send proof"
+    );
+    let following = RecoveryEffect { turn: 3, ..effect };
+    assert_eq!(label(&tasks, &following), "Key · Send proof");
+    let earlier = RecoveryEffect { turn: 1, ..following };
+    assert_eq!(label(&tasks, &earlier), "Key · Send proof");
+}
+
+#[gpui::test]
+fn selective_undo_by_keyboard_shows_conflicts_disables_apply_and_leaves_the_draft_intact(cx: &mut TestAppContext) {
+    use crate::agent::controller::UndoView;
+    use crate::agent::types::{AgentEvent, FileResult};
+
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = child_drawer(cx);
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(740.)));
+    let task = |id: &str, position: u32| {
+        json!({
+            "id":id, "purpose":id, "group":"versions", "group_purpose":"Edit the guide",
+            "turn":1, "position":position, "state":"done", "access":"parent", "mode":"full-access",
+            "child":{"thread":id,"turn":1}, "instance":"work", "model":"example", "started":2, "ended":3
+        })
+    };
+    receive(
+        &view,
+        win,
+        json!({"reply":"resumed","thread":"parent","turns":[
+            {"turn":1,"message":"Review the book","state":"done","changes":{"files":1,"incomplete":false},
+             "tasks":[task("crossing",0),task("key",1)]}
+        ]}),
+    );
+    win.update(|w, cx| {
+        let v = view.read(cx);
+        let input = v.input.focus_handle(cx);
+        let model = v.model.clone();
+        model.update(cx, |m, _| {
+            m.agent
+                .handle_intent(AgentIntent::DraftChanged("Keep this draft".into()))
+        });
+        w.focus(&input, cx);
+        w.refresh();
+    });
+    win.run_until_parked();
+    let key = |win: &mut VisualTestContext, label: &str| {
+        tab_to(win, "tab", label);
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+    };
+    tab_to(win, "shift-tab", "Changes");
+    win.simulate_keystrokes("enter");
+    receive(
+        &view,
+        win,
+        json!({"reply":"changes","thread":"parent","turn":1,"files":[
+            {"path":"chapter.txt","kind":"modified","detail":"text"}
+        ]}),
+    );
+    key(win, "Preview undo");
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    for label in ["Task 1", "Task 2"] {
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, node)| node.role() == Role::Button && node.label() == Some(label)),
+            "{label}"
+        );
+    }
+    let confirm = |win: &mut VisualTestContext, stops: &[&str]| {
+        for (index, label) in stops.iter().enumerate() {
+            if index != 0 {
+                win.simulate_keystrokes("tab");
+                win.run_until_parked();
+            }
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            let focused = tree.nodes.iter().find(|(id, _)| *id == tree.focus);
+            assert_eq!(focused.and_then(|(_, node)| node.label()), Some(*label), "{stops:?}");
+        }
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+    };
+    let review = |win: &mut VisualTestContext, stale: bool| {
+        win.update(|w, cx| {
+            view.read(cx).model.clone().update(cx, |m, _| {
+                let Some(UndoView::Waiting { serial, applying, .. }) = m.agent.render_snapshot().changes.unwrap().undo else {
+                    panic!("the group review did not start");
+                };
+                assert_eq!(applying, stale);
+                let chapter = if stale {
+                    json!({"path":"chapter.txt","kind":"modified","outcome":"conflict","conflict":"changed-since"})
+                } else {
+                    json!({"path":"chapter.txt","kind":"modified","outcome":"keeps-later-edits"})
+                };
+                let page = serde_json::from_value(json!({
+                    "thread":"parent","scope":{"kind":"group","group":"versions"},"turns":2,
+                    "digest":if stale {"changed"} else {"first"},"folders":["/Book"],"at":1,"stale":stale,
+                    "base":"/Book","files":[chapter,{"path":"key.txt","kind":"modified","outcome":"conflict","conflict":"shared"}],
+                    "other_acts":1,"effects":[{"thread":"crossing","turn":1,"title":"Send proof"}]
+                })).unwrap();
+                m.agent.handle_event(AgentEvent::FilesReviewed {
+                    serial,
+                    result: Ok(FileResult::Preview(Box::new(page))),
+                });
+            });
+            w.refresh();
+        });
+        win.run_until_parked();
+    };
+    confirm(win, &["Cancel", "Turn 1", "Whole thread", "All 2 tasks"]);
+    review(win, false);
+    confirm(win, &["Cancel", "Undo edits in 1 file"]);
+    review(win, true);
+    view.read_with(win, |v, _| {
+        let frame = v.frame.borrow();
+        let controls = controls_on_display(&frame, 0.);
+        for expected in ["undo-stale", "undo-conflict:0", "undo-conflict:1"] {
+            assert!(controls.iter().any(|item| item.id == expected), "{expected}");
+        }
+        assert!(!frame.controls.iter().any(|(id, _, _)| id == "undo-apply"));
+        for (id, area, _) in frame.controls.iter().filter(|(id, _, _)| id.starts_with("undo-")) {
+            assert!(area.left() >= px(0.) && area.right() <= px(360.), "{id} {area:?}");
+        }
+    });
+    confirm(win, &["Cancel"]);
+    check_button(win, "Modified chapter.txt", false);
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let focused = tree.nodes.iter().find(|(id, _)| *id == tree.focus);
+    assert_eq!(focused.and_then(|(_, node)| node.label()), Some("Preview undo"));
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        let agent = &v.model.read(cx).agent;
+        assert!(agent.render_snapshot().changes.is_none());
+        assert_eq!(agent.current_draft(), "Keep this draft");
+    });
+}

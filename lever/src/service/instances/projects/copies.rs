@@ -643,8 +643,12 @@ impl Service {
             .change_target(&start.thread, start.turn)?
             .filter(|target| target.project == project)
             .ok_or_else(unavailable)?;
+        let (_, point) = record
+            .turn_point(&start.thread, start.turn, project)?
+            .filter(|(id, _)| *id == target.id)
+            .ok_or_else(unavailable)?;
         Ok(SavedStart {
-            point: record.recovery_point(&target)?.ok_or_else(unavailable)?,
+            point,
             scope: target.scope,
             registered: record.registered_identities()?.ok_or_else(unavailable)?,
         })

@@ -62,6 +62,12 @@ pub(crate) enum Happening {
     Interrupt,
 }
 
+enum PendingReply {
+    Synchronous,
+    Asynchronous,
+    Stop(String, u64),
+}
+
 pub(crate) struct Connection {
     stream: UnixStream,
     decoder: FrameDecoder,
@@ -77,15 +83,7 @@ pub(crate) struct Connection {
     /// the end of typing was waited for. It is left there, and not looked
     /// at again until a line is wanted.
     typed_ahead: bool,
-    /// How many replies are still to come to requests `send` did not wait
-    /// for. Lever answers in the order it was asked, so they come before the
-    /// reply to any request made since.
-    owed: usize,
-    /// Each Stop sent, until Lever replies to it: its thread and turn, and
-    /// how many replies are still to come up to and including its own. A
-    /// request of that turn that waits, and that Lever sent before it took
-    /// the Stop, is one the Stop withdraws, and is not given.
-    stopping: Vec<(String, u64, usize)>,
+    pending_replies: VecDeque<PendingReply>,
     /// Requests set aside so, by ID: their withdrawal, when it comes, is
     /// set aside too, as nothing was shown of them. Any other end is shown.
     set_aside: Vec<String>,
@@ -175,16 +173,17 @@ impl Connection {
             typed: Vec::new(),
             typing_ended: false,
             typed_ahead: false,
-            owed: 0,
-            stopping: Vec::new(),
+            pending_replies: VecDeque::new(),
             set_aside: Vec::new(),
         }
     }
 
-    fn write_request(&mut self, request: &ClientRequest) -> Result<()> {
+    fn write_request(&mut self, request: &ClientRequest, reply: PendingReply) -> Result<()> {
         request
             .write_to(&mut self.stream)
-            .map_err(|error| self.why_closed(error))
+            .map_err(|error| self.why_closed(error))?;
+        self.pending_replies.push_back(reply);
+        Ok(())
     }
 
     /// Lever closed the connection while a request went out: the reason its
@@ -258,14 +257,13 @@ impl Connection {
     /// not wait for, which are not this one's. Unrecognized broadcast events
     /// are skipped so forward-compatible additions do not terminate the session.
     pub(crate) fn request(&mut self, request: &ClientRequest) -> Result<Reply> {
-        self.write_request(request)?;
+        self.write_request(request, PendingReply::Synchronous)?;
         loop {
             let reply = read_reply(self, Connection::message, Connection::keep)?;
-            if self.owed == 0 {
+            self.pending_replies.pop_front();
+            if self.pending_replies.is_empty() {
                 return Ok(reply);
             }
-            self.owed -= 1;
-            self.replied();
         }
     }
 
@@ -280,19 +278,13 @@ impl Connection {
     /// request of that turn that waits is one it withdraws, and is not
     /// given: Lever sent it before it took the Stop.
     pub(crate) fn stop(&mut self, thread: &str, turn: u64) -> Result<()> {
-        self.send(&ClientRequest::Stop {
-            thread: thread.to_string(),
-            turn: Some(turn),
-        })?;
-        self.stopping.push((thread.to_string(), turn, self.owed));
-        Ok(())
-    }
-
-    fn replied(&mut self) {
-        self.stopping.retain_mut(|(_, _, left)| {
-            *left -= 1;
-            *left > 0
-        });
+        self.write_request(
+            &ClientRequest::Stop {
+                thread: thread.to_string(),
+                turn: Some(turn),
+            },
+            PendingReply::Stop(thread.to_owned(), turn),
+        )
     }
 
     /// Whether an event is a request the Stop under way withdraws, or the
@@ -307,10 +299,9 @@ impl Connection {
             self.set_aside.retain(|r| r != &request.id);
             return self.set_aside.len() < before && request.state == RequestState::Withdrawn;
         }
-        let withdrawn = self
-            .stopping
-            .iter()
-            .any(|(stopped_thread, stopped_turn, _)| stopped_thread == thread && stopped_turn == turn);
+        let withdrawn = self.pending_replies.iter().any(|reply| {
+            matches!(reply, PendingReply::Stop(stopped_thread, stopped_turn) if stopped_thread == thread && stopped_turn == turn)
+        });
         if withdrawn {
             self.set_aside.push(request.id.clone());
         }
@@ -321,9 +312,7 @@ impl Connection {
     /// as a server message, so nothing is missed while it comes. If `next` is
     /// not asked before the next `request`, that drops it.
     pub(crate) fn send(&mut self, request: &ClientRequest) -> Result<()> {
-        self.write_request(request)?;
-        self.owed += 1;
-        Ok(())
+        self.write_request(request, PendingReply::Asynchronous)
     }
 
     pub(crate) fn end_piped_input(&mut self) {
@@ -360,13 +349,10 @@ impl Connection {
             }
             if let Some(message) = self.take_decoded()? {
                 match message.as_event() {
-                    None => {
-                        self.owed = self.owed.saturating_sub(1);
-                        self.replied();
-                    }
+                    None if matches!(self.pending_replies.pop_front(), Some(PendingReply::Synchronous)) => continue,
                     Some(Event::Unknown) => continue,
                     Some(event) if self.withdrawn_by_stop(event) => continue,
-                    Some(_) => {}
+                    None | Some(_) => {}
                 }
                 return Ok(Happening::Server(Box::new(message)));
             }
@@ -389,10 +375,19 @@ impl Connection {
                 return Ok(Happening::EndOfInput);
             }
             let mut waited = vec![self.interrupts, self.stream.as_raw_fd()];
+            let partial = !self.decoder.is_empty();
             let looked_at = match typing {
                 Typing::Waits => false,
-                // Drain partial server frames before polling stdin so server output precedes typed lines.
-                _ if !self.decoder.is_empty() => false,
+                _ if partial => {
+                    typing == Typing::Wanted
+                        && private.is_none()
+                        && !self.typed_ahead
+                        && self.typed.is_empty()
+                        && self
+                            .pending_replies
+                            .iter()
+                            .any(|reply| matches!(reply, PendingReply::Synchronous | PendingReply::Stop(..)))
+                }
                 Typing::Wanted => true,
                 // Its end is read once, and cannot be seen past anything typed before it.
                 Typing::UntilItEnds => !self.typing_ended && !self.typed_ahead && self.typed.is_empty(),
@@ -412,6 +407,10 @@ impl Connection {
                 continue;
             }
             if ready.get(2) == Some(&true) {
+                if partial && sys::waiting(self.input) != Some(0) {
+                    self.typed_ahead = true;
+                    continue;
+                }
                 if let Some(entry) = private.as_deref_mut() {
                     if let Some(line) = entry.read()? {
                         return Ok(Happening::Line(line));
@@ -472,11 +471,16 @@ pub(crate) fn mock_lever_turns(
         let mut received = Vec::with_capacity(replies.len());
         let mut length = [0u8; 4];
         for reply in &replies {
-            theirs.read_exact(&mut length).unwrap();
-            let mut body = vec![0u8; u32::from_be_bytes(length) as usize];
-            theirs.read_exact(&mut body).unwrap();
-            let req: ClientRequest = serde_json::from_slice(&body).unwrap();
-            received.push(req);
+            if matches!(
+                serde_json::from_str::<ServerMessage>(reply).unwrap(),
+                ServerMessage::Reply(_)
+            ) {
+                theirs.read_exact(&mut length).unwrap();
+                let mut body = vec![0u8; u32::from_be_bytes(length) as usize];
+                theirs.read_exact(&mut body).unwrap();
+                let req: ClientRequest = serde_json::from_slice(&body).unwrap();
+                received.push(req);
+            }
             let framed = [&(reply.len() as u32).to_be_bytes(), reply.as_bytes()].concat();
             theirs.write_all(&framed).unwrap();
         }
@@ -748,9 +752,21 @@ mod tests {
 
     #[test]
     fn a_message_of_levers_that_comes_in_two_parts_is_given_before_anything_typed() {
+        for interrupted in [false, true] {
+            partial_message_precedes_typing(interrupted);
+        }
+    }
+
+    fn partial_message_precedes_typing(interrupted: bool) {
         let (ours, mut theirs) = UnixStream::pair().unwrap();
-        let (quiet, _kept) = UnixStream::pair().unwrap();
+        let (quiet, mut pressed) = UnixStream::pair().unwrap();
         let mut lever = Connection::over(ours, quiet.as_raw_fd());
+        if interrupted {
+            pressed.write_all(b"c").unwrap();
+            let error = lever.request(&ClientRequest::Status).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::Interrupted);
+            assert!(matches!(lever.next(Typing::Waits).unwrap(), Happening::Interrupt));
+        }
         let (typing, mut keys) = UnixStream::pair().unwrap();
         lever.input = typing.as_raw_fd();
         let message = r#"{"event":"message","thread":"t-1","turn":2,"text":"hi"}"#;
@@ -768,6 +784,7 @@ mod tests {
         ));
         assert_eq!(sys::waiting(lever.input), Some(8));
         let _theirs = rest.join().unwrap();
+        assert!(matches!(lever.next(Typing::Wanted).unwrap(), Happening::Line(line) if line == "a draft"));
     }
 
     #[test]
@@ -902,7 +919,7 @@ mod tests {
             }
         );
         assert_eq!(given(&mut lever), [A_MESSAGE, A_TURNS_END]);
-        assert_eq!(lever.owed, 0);
+        assert!(lever.pending_replies.is_empty());
     }
 
     #[test]
@@ -970,7 +987,7 @@ mod tests {
 
     #[test]
     fn ctrl_c_ends_the_wait_for_a_reply_unless_the_reply_has_already_come() {
-        let (mut lever, [_quiet, mut pressed]) = against(1, &[]);
+        let (mut lever, [_quiet, mut pressed]) = against(2, &[]);
         pressed.write_all(b"c").unwrap();
         lever
             .decoder
@@ -979,9 +996,39 @@ mod tests {
         assert_eq!(error.kind(), ErrorKind::Interrupted);
         assert_eq!(error.to_string(), "Ctrl-C");
         assert_eq!(given(&mut lever), [A_TURNS_END]);
+        assert_eq!(lever.pending_replies.len(), 1);
 
+        lever.decoder.push(&encode_frame(&json!({
+            "reply": "error", "code": "storage-error", "message": "Could not read the earlier status."
+        })));
         lever.decoder.push(&encode_frame(&json!({ "reply": "ok" })));
         assert_eq!(lever.request(&ClientRequest::Status).unwrap(), Reply::Ok);
+        assert!(lever.pending_replies.is_empty());
+    }
+
+    #[test]
+    fn interrupting_a_request_hides_only_its_reply_from_the_event_loop() {
+        let (mut lever, [_quiet, mut pressed]) = against(3, &[]);
+        lever.send(&ClientRequest::Status).unwrap();
+        pressed.write_all(b"c").unwrap();
+        let error = lever.request(&ClientRequest::Status).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Interrupted);
+        assert!(matches!(lever.next(Typing::Waits).unwrap(), Happening::Interrupt));
+        lever.stop("t-1", 1).unwrap();
+        for message in ["Earlier answer", "Interrupted lookup", "Stop failed"] {
+            lever.decoder.push(&encode_frame(&json!({
+                "reply":"error","code":"storage-error","message":message
+            })));
+        }
+        for expected in ["Earlier answer", "Stop failed"] {
+            let Happening::Server(reply) = lever.next(Typing::Waits).unwrap() else {
+                panic!("Expected a reply");
+            };
+            let ServerMessage::Reply(Reply::Error { message, .. }) = *reply else {
+                panic!("Expected a refusal");
+            };
+            assert_eq!(message, expected);
+        }
     }
 
     #[test]
@@ -1001,7 +1048,7 @@ mod tests {
         );
         lever.send(&ClientRequest::Status).unwrap();
         lever.stop("t-1", 1).unwrap();
-        assert_eq!(lever.owed, 2);
+        assert_eq!(lever.pending_replies.len(), 2);
         assert_eq!(
             lever.request(&ClientRequest::Status).unwrap(),
             Reply::Sent {
@@ -1010,8 +1057,7 @@ mod tests {
                 switches: Default::default(),
             }
         );
-        assert_eq!(lever.owed, 0);
-        assert!(lever.stopping.is_empty());
+        assert!(lever.pending_replies.is_empty());
         assert_eq!(lever.set_aside, ["r-3"]);
         let kept: Vec<String> = lever
             .events

@@ -48,7 +48,7 @@ impl Edited {
     }
 
     fn reported(&self, thread: &str) -> Reported {
-        (self.store.reported_edits(&self.target(thread)))().unwrap()
+        (self.store.turn_reports(self.target(thread).id))(&BTreeSet::new()).unwrap()
     }
 
     fn full(&self, path: &str) -> String {
@@ -76,6 +76,49 @@ fn an_edit_belongs_to_the_file_a_link_led_to_when_it_was_reported() {
     assert_eq!(reported.own, BTreeSet::from([book.full("part/chapter")]));
     let during: Vec<_> = reported.during.into_keys().collect();
     assert_eq!(during, [book.full("chapter"), book.full("gone/new")]);
+}
+
+#[test]
+fn reporting_a_folder_link_in_either_order_keeps_only_independent_evidence() {
+    for (reverse, link) in [(false, "current"), (true, "current"), (true, "current/")] {
+        let book = Edited::new("recovery-batch");
+        symlink("part", book.root.join("current")).unwrap();
+        symlink("current", book.root.join("indirect")).unwrap();
+        symlink("indirect/sub", book.root.join("below")).unwrap();
+        symlink("part/sub", book.root.join("independent")).unwrap();
+        book.thread("own", &book.root);
+        book.thread("other", &book.root);
+        let mut paths = vec![
+            link.into(),
+            book.root.join("current/chapter"),
+            "indirect/draft".into(),
+            "below/page".into(),
+            "independent/notes".into(),
+            "chapter".into(),
+        ];
+        if reverse {
+            paths.reverse();
+        }
+        book.store.files_edited("own", 1, &paths, 13).unwrap();
+        assert_eq!(
+            book.reported("own").own,
+            BTreeSet::from([book.full("chapter"), book.full("part/sub/notes")])
+        );
+        assert!(book.reported("other").during.contains_key(&book.full("part/chapter")));
+        book.edits("own", "part/chapter");
+        assert!(book.reported("own").own.contains(&book.full("part/chapter")));
+    }
+}
+
+#[test]
+fn a_trailing_slash_on_a_reported_link_does_not_make_edits_through_it_certain() {
+    let book = Edited::new("recovery-batch");
+    symlink("part", book.root.join("current")).unwrap();
+    book.thread("own", &book.root);
+    book.store
+        .files_edited("own", 1, &["current/".into(), "current/chapter".into()], 13)
+        .unwrap();
+    assert!(book.reported("own").own.is_empty());
 }
 
 #[test]

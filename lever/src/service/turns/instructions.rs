@@ -1,6 +1,6 @@
 use super::{HarnessKey, Service};
-use crate::agent_home::Instructions;
-use crate::guidance::{Held, digest, no_channel};
+use crate::agent_home::Skills;
+use crate::guidance::{Held, InstructionsRead, no_channel};
 use crate::harness::{GivenInstructions, InstructionChannel};
 use crate::log::Log;
 use crate::service::wire::{Broadcast, NEW_SESSION_SOURCE, ThreadChange, store_failed, thread_updated};
@@ -12,11 +12,11 @@ pub(in crate::service) enum SessionStart {
     #[default]
     Unread,
     Reading,
-    Read(Box<Result<Instructions, String>>),
+    Read(Box<InstructionsRead>),
 }
 
-impl From<Result<Instructions, String>> for SessionStart {
-    fn from(read: Result<Instructions, String>) -> Self {
+impl From<InstructionsRead> for SessionStart {
+    fn from(read: InstructionsRead) -> Self {
         Self::Read(Box::new(read))
     }
 }
@@ -24,31 +24,35 @@ impl From<Result<Instructions, String>> for SessionStart {
 pub(in crate::service) struct Given {
     turn: u64,
     continues: Option<(String, Held)>,
-    told: Result<Held, String>,
+    told: Result<(Held, Skills), String>,
 }
 
 impl Given {
-    fn held(self, session: &str, forked: bool, afresh: bool) -> (Held, bool) {
-        let failed = self.told.is_err();
-        let held = self.told.unwrap_or_else(|reason| {
+    fn held(self, session: &str, forked: bool, afresh: bool) -> (Held, Skills) {
+        self.told.unwrap_or_else(|reason| {
             let kept = self
                 .continues
                 .filter(|(earlier, _)| forked || (!afresh && earlier == session))
                 .map_or_else(Held::default, |(_, held)| held);
-            Held {
+            let reason = if kept.lists_skills() {
+                format!("{reason} Lever can’t read personal skills for this session from its earlier list.")
+            } else {
+                reason
+            };
+            let held = Held {
                 given: SessionInstructions {
                     withheld: Some(reason),
                     ..kept.given
                 },
                 digest: kept.digest,
-            }
-        });
-        (held, failed)
+            };
+            (held, Skills::new())
+        })
     }
 }
 
 impl Service {
-    pub(in crate::service) fn awaits_instructions(&mut self, thread: &str, turn: u64) -> bool {
+    pub(in crate::service) fn awaits_instructions(&mut self, thread: &str, turn: u64, cwd: &str) -> bool {
         match self.turns.working_turn(thread).map(|active| &active.instructions) {
             Some(SessionStart::Unread) => {}
             Some(SessionStart::Reading) => return true,
@@ -58,7 +62,10 @@ impl Service {
         let read = match (self.slot_instance_id(&key), self.recorded().meta(thread)) {
             (Some(instance), Ok(Some(meta))) if !self.recorded().follows_brief(thread) => {
                 let context = self.definition_context(&instance, self.recorded().guided_project(thread, &meta.cwd));
-                self.pending_actions.read_instructions(thread, turn, context)
+                let prefix = self
+                    .thread_harness(thread)
+                    .and_then(|harness| harness.instruction_prefix(cwd));
+                self.pending_actions.read_instructions(thread, turn, context, prefix)
             }
             _ => return false,
         };
@@ -120,10 +127,10 @@ impl Service {
         let instance = self.slot_instance_id(&HarnessKey::Thread(thread.to_owned()))?;
         let instance = self.instance_config(&instance)?;
         let channel = crate::factory::describe(instance.kind).instructions;
-        let (text, told) = match *read {
-            Ok(Instructions { text, .. }) if channel == InstructionChannel::Missing => {
+        let (text, told, skills) = match *read {
+            Ok(read) if channel == InstructionChannel::Missing => {
                 let given = SessionInstructions {
-                    withheld: text.map(|_| no_channel(&instance.name)),
+                    withheld: read.text.map(|_| no_channel(&instance.name)),
                     ..Default::default()
                 };
                 (
@@ -132,13 +139,11 @@ impl Service {
                         given,
                         ..Default::default()
                     }),
+                    Skills::new(),
                 )
             }
-            Ok(Instructions { text, summary: given }) => {
-                let digest = digest(text.as_deref());
-                (text, Ok(Held { given, digest }))
-            }
-            Err(reason) => (None, Err(reason)),
+            Ok(read) => (read.text, Ok(read.held), read.skills),
+            Err(reason) => (None, Err(reason), Skills::new()),
         };
         let continues = continued
             .filter(|(session, _)| channel == InstructionChannel::History && !session.is_empty())
@@ -155,7 +160,7 @@ impl Service {
         Some(Given {
             turn,
             continues,
-            told: prepared.and(told),
+            told: prepared.and(told).map(|held| (held, skills)),
         })
     }
 
@@ -173,13 +178,16 @@ impl Service {
         log: &mut Log,
     ) -> Vec<Broadcast> {
         let Some(given) = self.harnesses.given_mut(thread).and_then(Option::take) else {
+            self.harnesses.set_skills(thread, session, Skills::new());
             return Vec::new();
         };
         let forked = self
             .thread_harness(thread)
             .is_some_and(|harness| harness.forked_session(session));
         let turn = given.turn;
-        let (held, failed) = given.held(session, forked, afresh);
+        let failed = given.told.is_err();
+        let (held, skills) = given.held(session, forked, afresh);
+        self.harnesses.set_skills(thread, session, skills);
         let mut broadcasts = Vec::new();
         if self.recorded().started_instructions(thread).unwrap_or_default() != held {
             broadcasts.push(thread_updated(thread, ThreadChange::default()));
@@ -191,9 +199,10 @@ impl Service {
             let kept = if held.given.sources.is_empty() {
                 ""
             } else {
-                " It keeps the ones it had."
+                " Earlier text stays in the session’s history."
             };
-            let note = format!("Lever could not give this session your instructions. {reason}{kept}");
+            let note =
+                format!("Lever could not give this session your instructions or personal skills. {reason}{kept}");
             let after_turn = !self.turns.has_working_turn(thread);
             broadcasts.extend(self.record_note(thread, NEW_SESSION_SOURCE, &note, after_turn, log));
         }

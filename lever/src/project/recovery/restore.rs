@@ -14,7 +14,8 @@ use super::super::entries::{
 };
 use super::super::history::Scope;
 use super::Settlement;
-use super::keep::{Book, Change, Entry, NewPoint, Point, Trouble, insert_file, keep, lost, storage};
+use super::keep::{Book, Change, Entry, NewPoint, Point, Trouble, insert_file, keep, keep_folder, lost, storage};
+use super::selection::Journal;
 use crowbar_protocol::lever::{CopyFolder, DirectoryIdentity};
 use progress::Progress;
 use rustix::fs::{
@@ -93,15 +94,48 @@ impl Now {
     }
 }
 
+struct Root<'a> {
+    path: PathBuf,
+    source: CopyFolder,
+    folder: File,
+    tracked: Option<BTreeSet<PathBuf>>,
+    excluded: &'a BTreeSet<PathBuf>,
+    others: BTreeSet<&'a str>,
+}
+
 /// The project folders as they are now, which bound what recovery can touch.
 pub(super) struct Places<'a> {
     base: &'a Path,
-    roots: Vec<(PathBuf, CopyFolder, File, Option<BTreeSet<PathBuf>>)>,
-    scope: &'a Scope,
-    others: BTreeSet<&'a str>,
+    roots: Vec<Root<'a>>,
     integration: bool,
     settlement: Option<Arc<Settlement>>,
     reviewed: Option<BTreeMap<String, Target>>,
+}
+
+#[derive(Default)]
+pub(super) struct PreviewRules {
+    levels: Vec<(PathBuf, Result<Ignores, ProjectError>)>,
+}
+
+impl PreviewRules {
+    fn at(
+        &mut self,
+        depth: usize,
+        folder: &Path,
+        load: impl FnOnce(&mut Ignores) -> Result<(), ProjectError>,
+    ) -> Result<&Ignores, ProjectError> {
+        if self.levels.get(depth).is_none_or(|(path, _)| path != folder) {
+            self.levels.truncate(depth);
+            let mut rules = self
+                .levels
+                .last()
+                .map(|(_, rules)| rules.clone())
+                .transpose()?
+                .unwrap_or_default();
+            self.levels.push((folder.to_owned(), load(&mut rules).map(|()| rules)));
+        }
+        self.levels[depth].1.as_ref().map_err(Clone::clone)
+    }
 }
 
 pub(super) struct Place {
@@ -228,9 +262,33 @@ fn verified(folder: &CopyFolder) -> Result<File, ProjectError> {
     Ok(dir)
 }
 
+fn source_folder(folder: &crate::project::Folder) -> CopyFolder {
+    CopyFolder {
+        path: folder.path.clone(),
+        identity: folder.identity.clone(),
+    }
+}
+
+pub(super) fn available(folder: &crate::project::Folder) -> bool {
+    verified(&source_folder(folder)).is_ok()
+}
+
+pub(super) fn available_scope(saved: &Scope, current: &[&Scope]) -> Scope {
+    let mut scope = saved.clone();
+    scope
+        .folders
+        .retain(|folder| current.iter().any(|scope| scope.folders.contains(folder)) && available(folder));
+    if scope.folders.len() < saved.folders.len()
+        && let Some(first) = scope.folders.first()
+    {
+        scope.cwd.clone_from(&first.path);
+    }
+    scope
+}
+
 impl<'a> Places<'a> {
     pub(super) fn for_integration(scope: &'a Scope, registered: &'a [String]) -> Result<Self, ProjectError> {
-        let mut places = Self::open(Path::new(&scope.cwd), scope, scope, registered)?;
+        let mut places = Self::open(Path::new(&scope.cwd), scope, &[scope], registered)?;
         places.integration = true;
         Ok(places)
     }
@@ -238,50 +296,46 @@ impl<'a> Places<'a> {
     pub(super) fn open(
         base: &'a Path,
         saved: &Scope,
-        scope: &'a Scope,
+        scopes: &[&'a Scope],
         registered: &'a [String],
     ) -> Result<Self, ProjectError> {
         let mut roots = Vec::new();
         for folder in &saved.folders {
-            if !scope.folders.contains(folder) {
+            let Some(scope) = scopes.iter().copied().find(|scope| scope.folders.contains(folder)) else {
                 return Err(lost(&format!(
                     "{} no longer belongs to this thread’s project. Nothing was changed.",
                     folder.path
                 )));
-            }
-            let source = CopyFolder {
-                path: folder.path.clone(),
-                identity: folder.identity.clone(),
             };
-            let dir = verified(&source)?;
-            roots.push((
-                PathBuf::from(&folder.path),
+            let source = source_folder(folder);
+            let own = |identity: &str| scope.folders.iter().any(|folder| folder.identity == identity);
+            roots.push(Root {
+                path: PathBuf::from(&folder.path),
+                folder: verified(&source)?,
                 source,
-                dir,
-                copies::tracked(Path::new(&folder.path)).ok(),
-            ));
+                tracked: copies::tracked(Path::new(&folder.path)).ok(),
+                excluded: &scope.excluded,
+                others: scope
+                    .excluded_identities
+                    .iter()
+                    .chain(registered)
+                    .map(String::as_str)
+                    .filter(|identity| !own(identity))
+                    .collect(),
+            });
         }
-        roots.sort_by_key(|(path, ..)| std::cmp::Reverse(path.components().count()));
-        let own = |identity: &str| scope.folders.iter().any(|folder| folder.identity == identity);
+        roots.sort_by_key(|root| std::cmp::Reverse(root.path.components().count()));
         Ok(Self {
             base,
             roots,
-            scope,
             integration: false,
             settlement: None,
             reviewed: None,
-            others: scope
-                .excluded_identities
-                .iter()
-                .chain(registered)
-                .map(String::as_str)
-                .filter(|identity| !own(identity))
-                .collect(),
         })
     }
 
-    fn root(&self, full: &Path) -> Option<&(PathBuf, CopyFolder, File, Option<BTreeSet<PathBuf>>)> {
-        self.roots.iter().find(|(root, ..)| full.starts_with(root))
+    fn root(&self, full: &Path) -> Option<&Root<'a>> {
+        self.roots.iter().find(|root| full.starts_with(&root.path))
     }
 
     pub(super) fn reviewed(mut self, targets: BTreeMap<String, Target>) -> Self {
@@ -302,8 +356,8 @@ impl<'a> Places<'a> {
     /// Whether the path still leads to the folder found for it before.
     fn still_holds(&self, folder: &File, path: &str) -> bool {
         let same = || {
-            let (_, source, _, _) = self.root(&self.base.join(path))?;
-            verified(source).ok()?;
+            let root = self.root(&self.base.join(path))?;
+            verified(&root.source).ok()?;
             let now = self.place(path, None).ok()??.folder.metadata().ok()?;
             let then = folder.metadata().ok()?;
             Some((now.dev(), now.ino()) == (then.dev(), then.ino()))
@@ -317,6 +371,22 @@ impl<'a> Places<'a> {
         self.walk(path, made, |_, _| Ok(()))
     }
 
+    pub(super) fn folders_before_removal(&self, wanted: &[Wanted]) -> Result<BTreeMap<String, u32>, ProjectError> {
+        let mut modes = BTreeMap::new();
+        for file in wanted.iter().filter(|file| file.then.is_none()) {
+            self.walk(&file.path, None, |name, dir| {
+                if !name.is_empty() && !modes.contains_key(name) {
+                    let folder = access::Folder::read(dir)?;
+                    if folder.ordinary {
+                        modes.insert(name.to_owned(), folder.mode & 0o777);
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        Ok(modes)
+    }
+
     fn walk(
         &self,
         path: &str,
@@ -325,10 +395,16 @@ impl<'a> Places<'a> {
     ) -> Result<Option<Place>, Trouble> {
         let unsafe_place = || Trouble(lost("A file is no longer in a folder that Lever can change."));
         let full = self.base.join(path);
-        if self.scope.excluded.iter().any(|other| full.starts_with(other)) {
+        let Root {
+            path: root,
+            folder,
+            excluded,
+            others,
+            ..
+        } = self.root(&full).ok_or_else(unsafe_place)?;
+        if excluded.iter().any(|other| full.starts_with(other)) {
             return Err(unsafe_place());
         }
-        let (root, _, folder, _) = self.root(&full).ok_or_else(unsafe_place)?;
         let device = folder.metadata()?.dev();
         let mut folder = folder.try_clone()?;
         let relative = full.strip_prefix(root).map_err(|_| unsafe_place())?;
@@ -381,7 +457,7 @@ impl<'a> Places<'a> {
             };
             folder = next;
             if folder.metadata()?.dev() != device
-                || self.others.contains(DirectoryIdentity::of(&folder)?.0.as_str())
+                || others.contains(DirectoryIdentity::of(&folder)?.0.as_str())
                 || statat(&folder, ".git", AtFlags::SYMLINK_NOFOLLOW).is_ok()
                 || git_metadata(&folder)?
             {
@@ -400,35 +476,52 @@ impl<'a> Places<'a> {
 
     /// Whether the project's rules leave the file out now.
     pub(super) fn ignored(&self, path: &str, planned: &[Wanted]) -> Result<bool, ProjectError> {
+        self.ignored_with(path, planned, &mut PreviewRules::default())
+    }
+
+    fn ignored_with(&self, path: &str, planned: &[Wanted], rules: &mut PreviewRules) -> Result<bool, ProjectError> {
         let full = self.base.join(path);
-        let Some((root, _, folder, tracked)) = self.root(&full) else {
+        let Some(Root {
+            path: root,
+            folder,
+            tracked,
+            ..
+        }) = self.root(&full)
+        else {
             return Ok(true);
         };
-        let mut ignores = Ignores::default();
-        if let Some(rules) = copies::info_exclude(root)? {
-            ignores.add(root, &rules)?;
-        }
         let (mut folder, mut at) = (Some(folder.try_clone()?), root.clone());
         let mut ignored = false;
-        let mut parts = full.strip_prefix(root).unwrap_or(&full).components().peekable();
-        while let Some(part) = parts.next() {
-            let replacement = planned.iter().find(|file| {
-                let name = Path::new(&file.path);
-                name.ends_with(".gitignore") && name.parent().is_some_and(|parent| self.base.join(parent) == at)
-            });
-            if let Some(replacement) = replacement {
-                if let Some(file) = &replacement.then {
-                    let Ok(text) = std::str::from_utf8(&file.bytes) else {
-                        return Ok(true);
-                    };
-                    if text.len() as u64 > IGNORE_BYTES {
-                        return Ok(true);
-                    }
-                    ignores.add(&at, text)?;
+        let mut parts = full
+            .strip_prefix(root)
+            .unwrap_or(&full)
+            .components()
+            .enumerate()
+            .peekable();
+        while let Some((depth, part)) = parts.next() {
+            let ignores = rules.at(depth, &at, |ignores| {
+                if depth == 0
+                    && let Some(exclude) = copies::info_exclude(root)?
+                {
+                    ignores.add(root, &exclude)?;
                 }
-            } else if let Some(folder) = &folder {
-                ignores.read(folder, &at)?;
-            }
+                let replacement = planned.iter().find(|file| {
+                    let name = Path::new(&file.path);
+                    name.ends_with(".gitignore") && name.parent().is_some_and(|parent| self.base.join(parent) == at)
+                });
+                if let Some(replacement) = replacement {
+                    if let Some(file) = &replacement.then {
+                        let text = std::str::from_utf8(&file.bytes)
+                            .ok()
+                            .filter(|text| text.len() as u64 <= IGNORE_BYTES)
+                            .ok_or_else(|| lost("Lever couldn’t read the proposed ignore rules."))?;
+                        ignores.add(&at, text)?;
+                    }
+                } else if let Some(folder) = &folder {
+                    ignores.read(folder, &at)?;
+                }
+                Ok(())
+            })?;
             at.push(part);
             ignored |= ignores.matched(&at, parts.peek().is_some());
             if parts.peek().is_none() {
@@ -517,7 +610,11 @@ impl<'a> Places<'a> {
     }
 
     pub(super) fn look(&self, path: &str) -> Now {
-        if self.ignored(path, &[]).unwrap_or(true) {
+        self.preview(path, &mut PreviewRules::default())
+    }
+
+    pub(super) fn preview(&self, path: &str, rules: &mut PreviewRules) -> Now {
+        if self.ignored_with(path, &[], rules).unwrap_or(true) {
             return Now::Unusable;
         }
         match self.place(path, None) {
@@ -580,10 +677,10 @@ pub(super) struct Done {
 }
 
 impl Done {
-    fn record(&mut self, swapped: Swapped, path: String, temporary: &str, kept: &mut Vec<String>) {
+    fn record(&mut self, swapped: Swapped, path: String, temporary: &str, kept: &mut Vec<(String, String)>) {
         if matches!(swapped, Swapped::Beside | Swapped::DoneBeside) {
             let beside = Path::new(&path).with_file_name(temporary);
-            kept.push(beside.to_string_lossy().into_owned());
+            kept.push((path.clone(), beside.to_string_lossy().into_owned()));
         }
         match swapped {
             Swapped::Done | Swapped::DoneBeside => self.restored.push(path),
@@ -644,7 +741,7 @@ impl Restore<'_> {
 
     /// Keeps what is about to be replaced, so that an interrupted restore can
     /// be cleaned up and a finished one taken back.
-    pub(super) fn record(&self, book: &mut Book) -> rusqlite::Result<()> {
+    pub(super) fn record(&self, book: &mut Book, journal: Option<&Journal<'_>>) -> rusqlite::Result<()> {
         let tx = book.conn.transaction()?;
         NewPoint {
             id: &self.id,
@@ -657,7 +754,22 @@ impl Restore<'_> {
             stopped: false,
         }
         .insert(&tx)?;
+        if let Some(journal) = journal {
+            if let Some(key) = journal.key {
+                tx.execute(
+                    "INSERT INTO restore_selections(point,selection) VALUES (?1,?2)",
+                    rusqlite::params![self.id, key],
+                )?;
+            }
+            for (path, mode) in &journal.folders {
+                keep_folder(&tx, &self.id, path, *mode)?;
+            }
+        }
         for (index, file) in self.wanted.iter().enumerate() {
+            if let Some((member, local)) = journal.and_then(|journal| journal.sources.get(&file.path)) {
+                tx.prepare_cached("INSERT INTO restore_sources(point,path,member,local) VALUES (?1,?2,?3,?4)")?
+                    .execute(rusqlite::params![self.id, file.path, member, local])?;
+            }
             Progress::begin(&tx, &self.id, &file.path)?;
             for (after, found) in [(false, &file.now), (true, &file.then)] {
                 let temporary = after.then(|| self.temporary(index));
@@ -780,17 +892,23 @@ impl Restore<'_> {
 
     /// Writes every file beside its place first, so that running out of space
     /// changes nothing, then swaps each in.
-    pub(super) fn run(&self, book: &mut Book, places: &Places<'_>) -> Result<Done, ProjectError> {
-        self.run_checked(book, places, |_, _| true)
+    pub(super) fn run(
+        &self,
+        book: &mut Book,
+        places: &Places<'_>,
+        journal: Option<&Journal<'_>>,
+    ) -> Result<Done, ProjectError> {
+        self.run_checked(book, places, journal, |_, _| true)
     }
 
     pub(super) fn run_checked(
         &self,
         book: &mut Book,
         places: &Places<'_>,
+        journal: Option<&Journal<'_>>,
         mut current: impl FnMut(&str, bool) -> bool,
     ) -> Result<Done, ProjectError> {
-        self.record(book).map_err(|error| storage(&error))?;
+        self.record(book, journal).map_err(|error| storage(&error))?;
         let (mut made, mut staged) = (Vec::new(), Vec::new());
         let ready = self.stage(book, places, &mut made, &mut staged).and_then(|()| {
             book.conn
@@ -847,7 +965,7 @@ impl Restore<'_> {
         {
             return Err(lost(UNCONFIRMED));
         }
-        done.left.extend(beside_kept);
+        done.left.extend(beside_kept.into_iter().map(|(_, path)| path));
         Ok(done)
     }
 }
@@ -874,11 +992,24 @@ enum Ended {
     NotYet,
 }
 
-fn save_left(tx: &rusqlite::Transaction<'_>, id: &str, left: &[String], beside: &[String]) -> rusqlite::Result<()> {
-    for path in beside {
-        tx.execute(
-            "INSERT OR IGNORE INTO restore_kept(parent,path) SELECT parent,?2 FROM points WHERE id=?1",
+fn save_left(
+    tx: &rusqlite::Transaction<'_>,
+    id: &str,
+    left: &[String],
+    beside: &[(String, String)],
+) -> rusqlite::Result<()> {
+    for (path, kept) in beside {
+        let (parent, local): (String, String) = tx.query_row(
+            "SELECT coalesce(s.member,p.parent),coalesce(s.local,?2)
+             FROM points p LEFT JOIN restore_sources s ON s.point=p.id AND s.path=?2 WHERE p.id=?1",
             [id, path],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let name = Path::new(kept).file_name().unwrap_or_default();
+        let local = Path::new(&local).with_file_name(name);
+        tx.execute(
+            "INSERT OR IGNORE INTO restore_kept(parent,path) VALUES (?1,?2)",
+            rusqlite::params![parent, local.to_string_lossy()],
         )?;
     }
     for path in left {
@@ -888,7 +1019,7 @@ fn save_left(tx: &rusqlite::Transaction<'_>, id: &str, left: &[String], beside: 
     Ok(())
 }
 
-fn record_left(book: &mut Book, id: &str, left: &[String], beside: &[String]) -> rusqlite::Result<()> {
+fn record_left(book: &mut Book, id: &str, left: &[String], beside: &[(String, String)]) -> rusqlite::Result<()> {
     let tx = book.conn.transaction()?;
     save_left(&tx, id, left, beside)?;
     tx.commit()
@@ -898,7 +1029,7 @@ fn finish(
     book: &mut Book,
     id: &str,
     done: &Done,
-    beside: &[String],
+    beside: &[(String, String)],
     ended: Ended,
     integration: bool,
 ) -> rusqlite::Result<()> {
@@ -921,7 +1052,7 @@ fn finish(
         rusqlite::params![id, ended != Ended::NotYet, ended != Ended::Whole],
     )?;
     tx.execute(
-        "DELETE FROM points WHERE id=?1 AND NOT EXISTS (SELECT 1 FROM files WHERE point=?1)",
+        "DELETE FROM points WHERE id=?1 AND NOT EXISTS (SELECT 1 FROM files WHERE point=?1 AND after)",
         [id],
     )?;
     tx.commit()

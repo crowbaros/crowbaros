@@ -3,7 +3,7 @@ use crate::talk::retry::{RetryChoice, retry_choice};
 use crowbar_protocol::lever::{
     Assignment, CheckWorkFolder, CopyStart, DelegateAccess, DelegateRequest, HarnessKind, LaunchCopy, LaunchThread,
     LaunchWorkspace, MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, NewThreadStart, PreviewRecoveryPoint, RecoveryAction,
-    RecoveryStart, RestoreRecoveryPoint, ReviewCopies, Switches, TaskReport, VersionsRequest,
+    RecoveryScope, RecoveryStart, RestoreRecoveryPoint, ReviewCopies, Switches, TaskReport, VersionsRequest,
 };
 use std::collections::BTreeMap;
 
@@ -58,12 +58,12 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent remove-copy PROJECT COPY
        crowbar-agent remove-copy --group GROUP
                                               review and confirm removal of finished copies
-       crowbar-agent files-before THREAD TURN [--undo RESTORE]
-                                              show which files can go back to before a turn, or
-                                              to before an earlier restore
-       crowbar-agent files-before THREAD TURN [--undo RESTORE] --restore PREVIEW
-                     [--include FILE]...
-                                              put them back as that preview showed
+       crowbar-agent files-before THREAD TURN [--file PATH [--line LINE]]
+       crowbar-agent files-before PARENT --task TASK|--group GROUP
+       crowbar-agent files-before THREAD --all-turns
+                     [--undo RESTORE] [--restore PREVIEW]
+                                              preview an undo or put back the files shown
+                     [--include FILE]...      also put back an uncertain file for a single turn
        crowbar-agent launch PROJECT|--no-project [--folder DIR]
                      [--copy current|last-commit|remote-default|branch=NAME|commit=SHA|before=THREAD:TURN|none]
                      [--exclude PATH]... [--branch NAME] [--use-copy ID]
@@ -637,29 +637,66 @@ fn parse_remove_copy(args: &[String]) -> Result<Command, String> {
 
 fn parse_files_before(args: &[String]) -> Result<Command, String> {
     let usage = || {
-        "Use files-before THREAD TURN [--undo RESTORE] [--restore PREVIEW [--include FILE]...] with the turn’s number."
-            .to_owned()
+        "Choose THREAD TURN [--file PATH [--line LINE]], PARENT --task TASK, PARENT --group GROUP or THREAD --all-turns. Add --undo RESTORE to review an earlier undo, or --restore PREVIEW to confirm.".to_owned()
     };
-    let [thread, turn, options @ ..] = args else {
+    let [thread, choice, rest @ ..] = args else {
         return Err(usage());
     };
-    let turn = turn.parse().ok().filter(|turn| *turn > 0).ok_or_else(usage)?;
-    if thread.trim().is_empty() || thread.starts_with('-') || options.len() % 2 != 0 {
+    let id = |name: &str| !name.trim().is_empty() && !name.starts_with('-') && !name.contains(char::is_control);
+    if !id(thread) {
+        return Err(usage());
+    }
+    let (turn, scope, options) = match (choice.as_str(), rest) {
+        ("--all-turns", _) => (0, RecoveryScope::Thread, rest),
+        ("--group", [group, rest @ ..]) if id(group) => (0, RecoveryScope::Group { group: group.clone() }, rest),
+        ("--task", [task, rest @ ..]) if id(task) => (0, RecoveryScope::Task { task: task.clone() }, rest),
+        (turn, _) => {
+            let turn = turn
+                .parse::<u64>()
+                .ok()
+                .filter(|turn| *turn > 0 && *turn <= i64::MAX as u64)
+                .ok_or_else(usage)?;
+            if let [file, path, options @ ..] = rest
+                && file == "--file"
+                && !path.is_empty()
+            {
+                let (line, options) = match options {
+                    [flag, value, tail @ ..] if flag == "--line" => (
+                        Some(value.parse().ok().filter(|line| *line > 0).ok_or_else(usage)?),
+                        tail,
+                    ),
+                    _ => (None, options),
+                };
+                (
+                    turn,
+                    RecoveryScope::Change {
+                        path: path.clone(),
+                        line,
+                    },
+                    options,
+                )
+            } else {
+                (turn, RecoveryScope::Turn, rest)
+            }
+        }
+    };
+    if options.len() % 2 != 0 {
         return Err(usage());
     }
     let (mut undo, mut digest, mut include) = (None, None, Vec::new());
     for option in options.chunks(2) {
         let value = option[1].clone();
         match option[0].as_str() {
-            "--undo" if undo.is_none() => undo = Some(value),
-            "--restore" if digest.is_none() => digest = Some(value),
-            "--include" => include.push(value),
+            "--undo" if undo.is_none() && id(&value) => undo = Some(value),
+            "--restore" if digest.is_none() && id(&value) => digest = Some(value),
+            "--include" if matches!(scope, RecoveryScope::Turn) && !value.is_empty() => include.push(value),
             _ => return Err(usage()),
         }
     }
     let thread = thread.clone();
     match digest {
         Some(digest) => Ok(Command::RestoreFiles(RestoreRecoveryPoint {
+            scope,
             thread,
             turn,
             restore: undo,
@@ -667,6 +704,7 @@ fn parse_files_before(args: &[String]) -> Result<Command, String> {
             include,
         })),
         None if include.is_empty() => Ok(Command::FilesBefore(PreviewRecoveryPoint {
+            scope,
             thread,
             turn,
             restore: undo,
@@ -1725,6 +1763,62 @@ mod tests {
     }
 
     #[test]
+    fn files_before_names_one_scope_for_preview_apply_and_recovery() {
+        for (args, turn, scope) in [
+            (
+                &["4", "--file", "a b", "--line", "2"][..],
+                4,
+                RecoveryScope::Change {
+                    path: "a b".into(),
+                    line: Some(2),
+                },
+            ),
+            (&["--task", "t"], 0, RecoveryScope::Task { task: "t".into() }),
+            (&["--group", "g"], 0, RecoveryScope::Group { group: "g".into() }),
+            (&["--all-turns"], 0, RecoveryScope::Thread),
+        ] {
+            let start = [&["files-before", "parent"][..], args].concat();
+            assert_eq!(
+                read(&start),
+                Ok(Command::FilesBefore(PreviewRecoveryPoint {
+                    thread: "parent".into(),
+                    turn,
+                    scope: scope.clone(),
+                    restore: None,
+                }))
+            );
+            let finish = [&start[..], &["--undo", "last", "--restore", "digest"]].concat();
+            assert_eq!(
+                read(&finish),
+                Ok(Command::RestoreFiles(RestoreRecoveryPoint {
+                    thread: "parent".into(),
+                    turn,
+                    scope,
+                    restore: Some("last".into()),
+                    digest: "digest".into(),
+                    include: vec![],
+                }))
+            );
+            assert!(read(&[&finish[..], &["--include", "other"]].concat()).is_err());
+        }
+        for extra in [
+            &["--task"][..],
+            &["--group", "--restore"],
+            &["--all-turns", "--file", "a"],
+            &["1", "--line", "2"],
+            &["1", "--file", "a", "--line", "0"],
+            &["1", "--task", "id"],
+            &["--task", "t", "--group", "g"],
+            &["1", "--file", "a", "--file", "b"],
+        ] {
+            assert!(
+                read(&[&["files-before", "parent"][..], extra].concat()).is_err(),
+                "{extra:?}"
+            );
+        }
+    }
+
+    #[test]
     fn usage_limit_retry_selects_one_action_and_never_bypasses_confirmation() {
         for (args, choice) in [
             (&["retry", "t-1"][..], RetryChoice::Now),
@@ -1939,6 +2033,7 @@ mod tests {
             }))
         );
         let preview = PreviewRecoveryPoint {
+            scope: Default::default(),
             thread: "t-1".into(),
             turn: 3,
             restore: None,
@@ -1959,6 +2054,7 @@ mod tests {
                 "-b"
             ]),
             Ok(Command::RestoreFiles(RestoreRecoveryPoint {
+                scope: Default::default(),
                 thread: "t-1".into(),
                 turn: 3,
                 restore: Some("r-1".into()),
