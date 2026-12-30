@@ -111,6 +111,7 @@ fn explicit_marker(lower: &str) -> bool {
                 "xoxb-",
                 "xoxp-",
                 "eyjh",
+                "eyj0",
             ]
             .iter()
             .any(|marker| part.starts_with(marker))
@@ -143,6 +144,8 @@ pub(crate) fn user_option(arg: &str, next: Option<&str>) -> bool {
 }
 
 fn unwrapped(word: &str) -> &str {
+    let end = word.trim_end_matches('}');
+    let word = if end.ends_with('"') { end } else { word };
     word.trim_matches([
         '"', '\'', '`', '*', '_', '~', ',', '.', ';', '!', '?', '(', ')', '[', ']',
     ])
@@ -152,6 +155,9 @@ fn environment_reference(value: &str) -> bool {
     let Some(reference) = value.strip_prefix('$') else {
         return false;
     };
+    if reference.starts_with('(') || reference.starts_with("{{") {
+        return true;
+    }
     let name = reference
         .strip_prefix('{')
         .and_then(|s| s.strip_suffix('}'))
@@ -184,7 +190,7 @@ fn authorization(word: &str, value: &str) -> bool {
 fn password_url(word: &str) -> bool {
     word.match_indices("://").any(|(at, separator)| {
         let host = word[at + separator.len()..]
-            .split(['/', '?', '#'])
+            .split(['/', '?', '#', '"', '`', ']', '>', '}'])
             .next()
             .unwrap_or_default();
         let protocol = word[..at]
@@ -210,44 +216,94 @@ fn heading(previous: &str, name: &str, value: &str) -> bool {
     }
     matches!(
         label.as_str(),
-        "key" | "keys" | "header" | "headers" | "tokens" | "secrets" | "credentials" | "pass" | "auth"
+        "key"
+            | "keys"
+            | "header"
+            | "headers"
+            | "tokens"
+            | "secrets"
+            | "credentials"
+            | "pass"
+            | "auth"
+            | "passwords"
+            | "passphrases"
+            | "cookies"
     ) && !name.ends_with(['"', '\''])
         && !value.starts_with(['"', '\''])
         && !value.contains(['_', '-', '='])
         && !value.bytes().any(|c| c.is_ascii_digit())
 }
 
+fn inline_value(rest: &str, parameter: bool) -> Option<&str> {
+    if matches!(rest, "\"\"" | "''") {
+        return Some("");
+    }
+    if rest.trim_matches(['*', '_', '~', '`', '"', '\'']).is_empty() {
+        return None;
+    }
+    if parameter && !rest.starts_with(['"', '\'']) {
+        return rest.split(['&', ';', '#']).next();
+    }
+    Some(rest)
+}
+
+fn public_switch(name: &str, value: &str) -> bool {
+    if !matches!(value.trim_end_matches(['}', '`']), "true" | "false" | "null") {
+        return false;
+    }
+    let field = unwrapped(name);
+    name.ends_with(['"', '\''])
+        || field == "secret"
+        || field.split_once(['_', '-']).is_some_and(|(prefix, _)| {
+            matches!(
+                prefix,
+                "show" | "enable" | "disable" | "allow" | "require" | "requires" | "use"
+            )
+        })
+}
+
+fn header_references(value: &str) -> bool {
+    let mut objects = serde_json::Deserializer::from_str(value).into_iter::<std::collections::BTreeMap<&str, &str>>();
+    let Some(Ok(headers)) = objects.next() else {
+        return false;
+    };
+    value[objects.byte_offset()..].trim_matches('}').is_empty()
+        && headers.values().all(|entry| environment_reference(entry))
+}
+
 fn assignment(previous: &str, word: &str, next: Option<&str>, after: Option<&str>) -> bool {
     let mut rest = word;
+    let url = word.contains("://");
+    let mut parameter = false;
     for part in word.split_inclusive(['?', '#', '&', ',', ';', '{', '=', ':']) {
         rest = &rest[part.len()..];
+        parameter |= url && part.ends_with(['?', '#']);
         let Some(name) = part.strip_suffix(['=', ':']) else {
             continue;
         };
         if !private_field(name) {
             continue;
         }
-        let inline = !rest.trim_matches(['*', '_', '~', '`', '"', '\'']).is_empty();
-        let Some(value) = (if inline {
-            rest.split(['&', ',', ';', '#']).next()
-        } else {
-            next
-        }) else {
+        let inline = inline_value(rest, parameter);
+        let Some(value) = inline.or(next) else {
             continue;
         };
         if part.ends_with(':') {
             let field = unwrapped(name);
             if value.starts_with("//")
-                || (!inline && heading(previous, name, value))
-                || ((name.ends_with(['"', '\'']) || field == "secret")
-                    && matches!(value.trim_end_matches(['}', '`']), "true" | "false" | "null"))
+                || (inline.is_none() && heading(previous, name, value))
+                || public_switch(name, value)
+                || (field.eq_ignore_ascii_case("headers") && value.starts_with('{') && header_references(value))
             {
                 continue;
             }
             if field.eq_ignore_ascii_case("authorization")
-                && matches!(unwrapped(value).to_ascii_lowercase().as_str(), "basic" | "bearer")
+                && matches!(
+                    unwrapped(value).to_ascii_lowercase().as_str(),
+                    "basic" | "bearer" | "token"
+                )
             {
-                let credential = if inline { next } else { after };
+                let credential = if inline.is_some() { next } else { after };
                 if credential.is_some_and(literal_value) {
                     return true;
                 }
@@ -267,11 +323,11 @@ pub(crate) fn in_definition(text: &str) -> bool {
     }
     let mut words = text
         .split(|c: char| c.is_whitespace() || matches!(c, ',' | '[' | ']'))
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.trim_matches(['>', '*', '_', '~', '`']).is_empty());
     let mut previous = "";
     while let Some(raw) = words.next() {
         let mut following = words.clone();
-        let raw_next = following.next();
+        let raw_next = following.next().filter(|_| !raw.ends_with(['.', '!', '?']));
         let next = raw_next.map(unwrapped);
         let word = unwrapped(raw);
         let before = std::mem::replace(&mut previous, word);
