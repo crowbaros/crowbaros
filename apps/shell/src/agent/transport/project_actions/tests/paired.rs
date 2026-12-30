@@ -13,11 +13,12 @@ fn an_unconfirmed_receipt_is_not_a_confirmed_contact() {
     let listener = UnixListener::bind(&path).unwrap();
     let projects = ProjectActions::new(&path);
     let address = "127.0.0.1:4567".parse().unwrap();
-    let operation = LinkedGoalTask::Sync {
+    let operation = LinkedGoalTask::Status {
         thread: "parent".into(),
         task: "member".into(),
         address,
     };
+    let expected = operation.clone();
     let waiting = std::thread::spawn(move || {
         projects.paired_goal(
             LinkedProjectRequest::GoalTask {
@@ -27,7 +28,15 @@ fn an_unconfirmed_receipt_is_not_a_confirmed_contact() {
         )
     });
     let mut peer = connect(&listener);
-    assert!(matches!(request(&mut peer), ClientRequest::LinkedProject(_)));
+    let ClientRequest::LinkedProject(sent) = request(&mut peer) else {
+        panic!()
+    };
+    assert_eq!(
+        *sent,
+        LinkedProjectRequest::GoalTask {
+            operation: Box::new(expected)
+        }
+    );
     let receipt = FleetTaskReceipt {
         id: serde_json::from_value(json!({
             "origin":"Desk","destination":"Writer","pairing":"pair","parent":"parent","turn":1,

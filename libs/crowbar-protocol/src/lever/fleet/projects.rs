@@ -294,6 +294,11 @@ pub enum LinkedGoalTask {
         key: String,
         assignment: Box<FleetAssignment>,
     },
+    Status {
+        thread: String,
+        task: String,
+        address: SocketAddr,
+    },
     Sync {
         thread: String,
         task: String,

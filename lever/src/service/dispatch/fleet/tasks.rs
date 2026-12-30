@@ -29,6 +29,7 @@ fn request(destination: FleetDestination, call: FleetTaskCall) -> FleetRequest {
 
 impl Service {
     pub(super) fn handle_linked_task(&mut self, peer: u64, operation: LinkedGoalTask) -> wire::RequestOutcome {
+        let status_only = matches!(operation, LinkedGoalTask::Status { .. });
         let action = match operation {
             LinkedGoalTask::Targets { link, address } => {
                 if link.place.owner != link.destination.pair.peer.id
@@ -69,11 +70,21 @@ impl Service {
                     assignments: vec![*assignment],
                 }
             }
-            LinkedGoalTask::Sync { thread, task, address } => {
-                match self.saved_member(&thread, &task) {
-                    Ok(saved) if saved.id.goal.is_some() => (),
+            LinkedGoalTask::Status { thread, task, address } | LinkedGoalTask::Sync { thread, task, address } => {
+                let saved = match self.saved_member(&thread, &task) {
+                    Ok(saved) if saved.id.goal.is_some() => saved,
                     Ok(_) => return refused("Choose an assignment for a linked project."),
                     Err(outcome) => return outcome,
+                };
+                if status_only {
+                    if saved.contact == 0 {
+                        return refused("This assignment was never sent. There is no receipt to check.");
+                    }
+                    if saved.summary.status() == Some(FleetTaskState::OutcomeUnknown) {
+                        return refused("The local wait ended. Check the outcome on the assigned machine.");
+                    }
+                    let id = saved.id.clone();
+                    return self.contact_member(peer, saved, address, FleetTaskCall::Status { id });
                 }
                 FleetRequest::SyncTask {
                     thread,

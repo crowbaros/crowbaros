@@ -67,6 +67,13 @@ impl PairedForm {
                 link: link.clone(),
                 address,
             }),
+            PairedStep::Reconnect { task, parent, paired } if paired.check_only(self.goal.revision) => {
+                Some(LinkedGoalTask::Status {
+                    thread: parent.clone(),
+                    task: task.clone(),
+                    address,
+                })
+            }
             PairedStep::Reconnect { task, parent, .. } => Some(LinkedGoalTask::Sync {
                 thread: parent.clone(),
                 task: task.clone(),

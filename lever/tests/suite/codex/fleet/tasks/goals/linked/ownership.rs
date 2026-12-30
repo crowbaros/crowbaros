@@ -14,7 +14,7 @@ fn checking_an_uncertain_assignment_cannot_start_it_when_another_client_restores
     let mut drawer = handshake(&work.origin.lever.surface);
     let (_route, address) = work.owner.route(&work.pair);
     let check = json!({"op":"linked-project","action":"goal-task","operation":{
-        "kind":"sync","thread":work.origin.thread,"task":task,"address":address
+        "kind":"status","thread":work.origin.thread,"task":task,"address":address
     }});
     let (_share, destination) = projects::share(
         &work.owner.lever,

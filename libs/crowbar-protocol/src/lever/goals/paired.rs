@@ -22,6 +22,14 @@ impl PairedGoalTask {
             && matches!(self.view, FleetTaskView::Outgoing { goal: Some(_), .. })
     }
 
+    pub fn check_only(&self, revision: u64) -> bool {
+        match self.view.status() {
+            Some(FleetTaskState::Unsent | FleetTaskState::Stopping) => false,
+            Some(FleetTaskState::Unconfirmed) => self.start_blocked(revision),
+            _ => true,
+        }
+    }
+
     pub fn offer_group_stop(&self, revision: u64) -> bool {
         self.start_blocked(revision)
             && matches!(

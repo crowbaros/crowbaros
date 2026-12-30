@@ -178,10 +178,7 @@ pub(super) fn form(
                     match paired.view.status() {
                         Some(FleetTaskState::Stopping) => "Send Stop and check",
                         Some(FleetTaskState::Unsent) => "Send saved task",
-                        Some(FleetTaskState::Unconfirmed) if paired.start_blocked(form.goal.revision) => {
-                            "Check assignment"
-                        }
-                        Some(FleetTaskState::Unconfirmed) => {
+                        Some(FleetTaskState::Unconfirmed) if !paired.check_only(form.goal.revision) => {
                             body = body.child(line(
                                 "This may start the saved assignment if it never arrived. Lever uses the same task ID.",
                                 p.text,

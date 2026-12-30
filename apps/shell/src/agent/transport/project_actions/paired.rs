@@ -21,18 +21,18 @@ impl ProjectActions {
         }
     }
 
-    fn check_member(&self, thread: &str, task: &str, address: SocketAddr) -> Result<(), String> {
-        let operation = LinkedGoalTask::Sync {
-            thread: thread.into(),
-            task: task.into(),
-            address,
+    fn check_member(&self, operation: &LinkedGoalTask) -> Result<(), String> {
+        let (LinkedGoalTask::Status { thread, task, address } | LinkedGoalTask::Sync { thread, task, address }) =
+            operation
+        else {
+            return Err(CHANGED.into());
         };
-        let reply = self.goal_contact(&operation)?;
+        let reply = self.goal_contact(operation)?;
         let (receipt, pair) = match reply.as_ref() {
             FleetReply::Received {
                 destination,
                 response: FleetReport::Task(report),
-            } if destination.address == address => {
+            } if destination.address == *address => {
                 let FleetTaskReport::Receipt(receipt) = report.as_ref() else {
                     return Err(CHANGED.into());
                 };
@@ -41,8 +41,8 @@ impl ProjectActions {
             FleetReply::StoppedBeforeSending { pair, receipt } => (receipt, pair),
             _ => return Err(CHANGED.into()),
         };
-        if receipt.id.parent != thread
-            || receipt.id.task != task
+        if &receipt.id.parent != thread
+            || &receipt.id.task != task
             || receipt.id.goal.is_none()
             || !receipt.matches(&receipt.id, pair)
         {
@@ -116,13 +116,17 @@ impl ProjectActions {
                 }
                 let task = tasks.remove(0);
                 Ok(PairedAnswer::Saved {
-                    contact: self.check_member(thread, &task, address),
+                    contact: self.check_member(&LinkedGoalTask::Sync {
+                        thread: thread.clone(),
+                        task: task.clone(),
+                        address,
+                    }),
                     task,
                 })
             }
-            LinkedGoalTask::Sync { thread, task, address } => Ok(PairedAnswer::Saved {
+            LinkedGoalTask::Status { task, .. } | LinkedGoalTask::Sync { task, .. } => Ok(PairedAnswer::Saved {
                 task: task.clone(),
-                contact: self.check_member(thread, task, *address),
+                contact: self.check_member(&operation),
             }),
         }
     }
