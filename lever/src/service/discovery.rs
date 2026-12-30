@@ -17,7 +17,7 @@ use crate::settings;
 use crate::store::{NewDiscoveredThread, ThreadMeta};
 use crate::sys;
 use crate::watcher::StoreWatcher;
-use crowbar_protocol::lever::{ErrorCode, HarnessInstanceConfig};
+use crowbar_protocol::lever::{ErrorCode, HarnessInstanceConfig, SendDelegate};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::fd::RawFd;
 use std::time::{Duration, Instant};
@@ -471,6 +471,14 @@ impl DiscoveryCoordinator {
 impl Service {
     pub(super) fn pending_discovery_send(&self, thread: &str) -> bool {
         self.discovery.has_pending_send(thread)
+    }
+
+    pub(super) fn pending_send_delegates(&self) -> impl Iterator<Item = &SendDelegate> {
+        self.discovery
+            .pending_sends
+            .iter()
+            .filter(|send| !send.stopped)
+            .filter_map(|send| send.request.delegate.as_deref())
     }
 
     /// Sets how long a running harness has to answer a `session/list`.

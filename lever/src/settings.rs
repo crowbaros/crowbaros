@@ -13,21 +13,23 @@ use crowbar_fs::dir_watcher::{DirWatcher, Target};
 use crowbar_fs::{ReadError, crowbar_config_path, read_regular_bounded, write_private_atomic, xdg_config_dir};
 pub use crowbar_protocol::lever::is_valid_instance_id;
 use crowbar_protocol::lever::{
-    CapabilitySettings, CapabilityTarget, DelegationSettings, HarnessInstanceConfig, HarnessKind, MAX_PROVIDER_MODELS,
-    MAX_PROVIDER_NAME_CHARS, MAX_PROVIDERS, NewThreadStart, ProjectCapabilityPolicy, ProjectCapabilityRule,
-    ProjectDelegation, ProviderConfig, SETTINGS_FILE_NAME, STARTING_MODES, SecretValue, TitleModel, check_base_url,
-    expand_tilde, is_valid_model_id, is_valid_secret_name,
+    CapabilitySettings, CapabilityTarget, CopyRetention, DelegationSettings, HarnessInstanceConfig, HarnessKind,
+    MAX_PROVIDER_MODELS, MAX_PROVIDER_NAME_CHARS, MAX_PROVIDERS, NewThreadStart, ProjectCapabilityPolicy,
+    ProjectCapabilityRule, ProjectDelegation, ProviderConfig, SETTINGS_FILE_NAME, STARTING_MODES, SecretValue,
+    TitleModel, check_base_url, expand_tilde, is_valid_model_id, is_valid_secret_name,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 pub use crowbar_protocol::lever::{
     ANTIGRAVITY_INSTANCE_ID, CLAUDE_CODE_INSTANCE_ID, CODEX_INSTANCE_ID, OPENCODE_INSTANCE_ID,
 };
 /// Current schema version of `lever.json`.
-pub const SETTINGS_VERSION: u32 = 6;
+pub const SETTINGS_VERSION: u32 = 7;
+const MCP_SETTINGS_VERSION: u32 = 6;
 const BASIC_SETTINGS_VERSION: u32 = 1;
 const PROJECT_SETTINGS_VERSION: u32 = 2;
 const CAPABILITY_SETTINGS_VERSION: u32 = 3;
@@ -167,6 +169,8 @@ pub struct LeverSettings {
     pub titles: TitleModel,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
+    #[serde(default, skip_serializing_if = "CopyRetention::is_forever")]
+    pub copy_retention: CopyRetention,
     #[serde(default, skip_serializing_if = "DelegationSettings::is_default")]
     pub delegation: DelegationSettings,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -189,6 +193,7 @@ impl Default for LeverSettings {
             new_thread: NewThreadStart::default(),
             titles: TitleModel::default(),
             machine: None,
+            copy_retention: CopyRetention::default(),
             delegation: DelegationSettings::default(),
             project_delegation: Vec::new(),
             project_capabilities: Vec::new(),
@@ -201,8 +206,10 @@ impl Default for LeverSettings {
 
 impl LeverSettings {
     fn file_version(&self) -> u32 {
-        if !self.mcp_servers.is_empty() {
+        if !self.copy_retention.is_forever() {
             SETTINGS_VERSION
+        } else if !self.mcp_servers.is_empty() {
+            MCP_SETTINGS_VERSION
         } else if !self.delegation.default_limits() {
             DELEGATION_SETTINGS_VERSION
         } else if !self.project_capabilities.is_empty() {
@@ -620,6 +627,7 @@ pub fn validate_settings(settings: &LeverSettings) -> Result<(), String> {
             | CAPABILITY_SETTINGS_VERSION
             | PROJECT_CAPABILITY_SETTINGS_VERSION
             | DELEGATION_SETTINGS_VERSION
+            | MCP_SETTINGS_VERSION
             | SETTINGS_VERSION
     ) {
         return Err(format!("Unsupported settings file version {}.", settings.version));
@@ -817,6 +825,20 @@ pub struct SettingsManager {
     last_raw: Option<Vec<u8>>,
     revisions: HashMap<String, String>,
     project_revision: u64,
+    retention_current: Arc<Mutex<bool>>,
+    reload_pending: bool,
+}
+
+pub(crate) struct CopyRemovalCheck {
+    retention_current: Arc<Mutex<bool>>,
+    file_current: Box<dyn Fn() -> bool + Send>,
+}
+
+impl CopyRemovalCheck {
+    pub(crate) fn hold(&self) -> Option<MutexGuard<'_, bool>> {
+        let guard = self.retention_current.try_lock().ok()?;
+        (*guard && (self.file_current)()).then_some(guard)
+    }
 }
 
 fn matches_saved_settings(path: &Path, expected: Option<&[u8]>) -> bool {
@@ -851,6 +873,8 @@ impl SettingsManager {
             last_raw,
             revisions: HashMap::new(),
             project_revision: 0,
+            retention_current: Arc::new(Mutex::new(true)),
+            reload_pending: false,
         }
     }
 
@@ -866,6 +890,8 @@ impl SettingsManager {
             last_raw: None,
             revisions: HashMap::new(),
             project_revision: 0,
+            retention_current: Arc::new(Mutex::new(true)),
+            reload_pending: false,
         }
     }
 
@@ -889,11 +915,15 @@ impl SettingsManager {
         self.error.as_deref()
     }
 
+    pub(crate) fn reload_pending(&self) -> bool {
+        self.reload_pending
+    }
+
     /// Drains the file watcher and reloads the settings file if it changed.
     /// A bad file leaves `self.settings` (the last good settings) untouched.
     pub fn on_watcher_readable(&mut self) -> ReloadOutcome {
         let changed = self.watcher.as_mut().is_some_and(|watcher| watcher.drain().changed);
-        if !changed {
+        if !changed && !self.reload_pending {
             return ReloadOutcome::Unchanged;
         }
         self.reload_now()
@@ -901,6 +931,25 @@ impl SettingsManager {
 
     /// Re-reads the backing settings file unconditionally.
     pub fn reload_now(&mut self) -> ReloadOutcome {
+        let current = self.retention_current.clone();
+        let mut active = match current.try_lock() {
+            Ok(active) => active,
+            Err(std::sync::TryLockError::Poisoned(lock)) => lock.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                self.reload_pending = true;
+                return ReloadOutcome::Unchanged;
+            }
+        };
+        self.reload_pending = false;
+        let outcome = self.reload_file();
+        if outcome != ReloadOutcome::Unchanged {
+            *active = false;
+            self.retention_current = Arc::new(Mutex::new(true));
+        }
+        outcome
+    }
+
+    fn reload_file(&mut self) -> ReloadOutcome {
         let Some(path) = self.path.as_ref() else {
             return ReloadOutcome::Unchanged;
         };
@@ -996,15 +1045,37 @@ impl SettingsManager {
         }
     }
 
+    pub(crate) fn copy_removal_check(&self) -> CopyRemovalCheck {
+        CopyRemovalCheck {
+            retention_current: self.retention_current.clone(),
+            file_current: Box::new(self.check_on_worker()),
+        }
+    }
+
     /// Validates, atomically persists (when file-backed), and activates `next`.
     pub fn save(&mut self, mut next: LeverSettings) -> Result<(), String> {
+        if self.reload_pending {
+            return Err("Lever is reading a change to the settings file. Try again in a moment.".into());
+        }
         next.version = next.file_version();
         next.instances = next.instances.into_iter().map(normalize_instance).collect();
         ensure_builtins_present(&mut next.instances);
         validate_settings(&next)?;
+        let current = self.retention_current.clone();
+        let changing = (next.copy_retention != self.settings.copy_retention)
+            .then(|| {
+                current
+                    .try_lock()
+                    .map_err(|_| "Lever is finishing a copy removal. Choose the period again.")
+            })
+            .transpose()?;
         if let Some(path) = self.path.as_ref() {
             let raw = write_settings_file(path, &next)?;
             self.last_raw = Some(raw);
+        }
+        if let Some(mut active) = changing {
+            *active = false;
+            self.retention_current = Arc::new(Mutex::new(true));
         }
         self.activate(next);
         self.error = None;
@@ -1813,11 +1884,120 @@ mod tests {
             assert!(validate_settings(&next).is_err());
             manager.save(next).unwrap();
             let mut loaded = SettingsManager::from_file(path.clone()).settings().clone();
-            assert_eq!(loaded.version, 6);
+            assert_eq!(loaded.version, MCP_SETTINGS_VERSION);
+            let original_mcp = std::fs::read(&path).unwrap();
+            for choice in CopyRetention::ALL {
+                loaded.copy_retention = choice;
+                manager.save(loaded.clone()).unwrap();
+                let saved = SettingsManager::from_file(path.clone());
+                assert_eq!(saved.settings().copy_retention, choice);
+                assert_eq!(
+                    saved.settings().version,
+                    if choice.is_forever() {
+                        MCP_SETTINGS_VERSION
+                    } else {
+                        SETTINGS_VERSION
+                    }
+                );
+            }
+            loaded.copy_retention = CopyRetention::Forever;
+            manager.save(loaded.clone()).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), original_mcp);
             assert_eq!(loaded.mcp_servers, std::slice::from_ref(&server));
             loaded.mcp_servers.clear();
             manager.save(loaded).unwrap();
             assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn a_retention_save_cannot_pass_the_final_permission_before_the_removal_is_committed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut manager = SettingsManager::from_file(dir.path().join("lever.json"));
+        let mut next = manager.settings().clone();
+        next.copy_retention = CopyRetention::OneDay;
+        manager.save(next.clone()).unwrap();
+        let current = manager.copy_removal_check();
+        let queued = manager.copy_removal_check();
+        let (ready, held) = std::sync::mpsc::sync_channel(0);
+        let (release, wait) = std::sync::mpsc::sync_channel(0);
+        let worker = std::thread::spawn(move || {
+            let guard = current.hold().unwrap();
+            ready.send(()).unwrap();
+            wait.recv().unwrap();
+            drop(guard);
+        });
+        held.recv().unwrap();
+        next.copy_retention = CopyRetention::Forever;
+        let attempted = manager.save(next.clone());
+        release.send(()).unwrap();
+        worker.join().unwrap();
+        assert!(attempted.is_err());
+        assert_eq!(manager.settings().copy_retention, CopyRetention::OneDay);
+        manager.save(next).unwrap();
+        assert_eq!(manager.settings().copy_retention, CopyRetention::Forever);
+        assert!(queued.hold().is_none());
+    }
+
+    #[test]
+    fn retention_reloads_wait_for_a_removal_and_retire_outstanding_permission_checks() {
+        for replace in ["forever", "missing", "invalid"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("lever.json");
+            let mut manager = SettingsManager::from_file(path.clone());
+            let mut finite = manager.settings().clone();
+            finite.copy_retention = CopyRetention::OneDay;
+            manager.save(finite).unwrap();
+            let saved = std::fs::read(&path).unwrap();
+            let current = manager.copy_removal_check();
+            let queued = manager.copy_removal_check();
+            let held = current.hold().unwrap();
+            match replace {
+                "forever" => {
+                    write_settings_file(&path, &LeverSettings::default()).unwrap();
+                }
+                "missing" => std::fs::remove_file(&path).unwrap(),
+                _ => std::fs::write(&path, b"{").unwrap(),
+            }
+            assert_eq!(manager.on_watcher_readable(), ReloadOutcome::Unchanged, "{replace}");
+            assert_eq!(manager.reload_now(), ReloadOutcome::Unchanged, "{replace}");
+            assert_eq!(manager.settings().copy_retention, CopyRetention::OneDay);
+            assert!(manager.error().is_none());
+            assert!(!manager.backing_file_unchanged());
+            assert!(manager.save(manager.settings().clone()).is_err());
+            drop(held);
+            let outcome = manager.on_watcher_readable();
+            if replace == "forever" {
+                assert_eq!(outcome, ReloadOutcome::Updated);
+                assert_eq!(manager.settings().copy_retention, CopyRetention::Forever);
+            } else {
+                assert!(matches!(outcome, ReloadOutcome::Error(_)), "{replace}");
+                assert!(manager.error().is_some());
+                assert_eq!(manager.settings().copy_retention, CopyRetention::OneDay);
+                assert!(manager.copy_removal_check().hold().is_none());
+            }
+            assert_eq!(manager.on_watcher_readable(), ReloadOutcome::Unchanged);
+            std::fs::write(&path, saved).unwrap();
+            assert!(queued.hold().is_none());
+            assert_eq!(manager.on_watcher_readable(), ReloadOutcome::Updated);
+            assert!(manager.copy_removal_check().hold().is_some());
+        }
+    }
+
+    #[test]
+    fn automatic_copy_retention_requires_a_known_period_and_its_own_settings_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lever.json");
+        for raw in [
+            r#"{"version":1,"copy_retention":"one-day"}"#,
+            r#"{"version":7,"copy_retention":"immediate"}"#,
+            r#"{"version":7,"copy_retention":1}"#,
+            r#"{"version":7}"#,
+        ] {
+            std::fs::write(&path, raw).unwrap();
+            let manager = SettingsManager::from_file(path.clone());
+            assert!(manager.error().is_some(), "{raw}");
+            assert_eq!(manager.settings().copy_retention, CopyRetention::Forever);
         }
     }
 

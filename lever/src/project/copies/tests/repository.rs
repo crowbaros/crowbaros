@@ -96,7 +96,7 @@ pub(super) fn changed_in(copy: &Path, global: Option<&Path>) -> BTreeMap<PathBuf
 }
 
 fn shown_in(copy: &Path, global: Option<&Path>) -> (BTreeMap<PathBuf, char>, String) {
-    let shows = SHOW_CHANGES.replace("--cached", "--cached --name-status --no-renames -z");
+    let shows = SHOW_CHANGES.replace("git diff ", "git diff --name-status --no-renames -z ");
     let index = fs::read(copy.join(".git/index")).unwrap();
     let out = in_repository("sh", copy, global).args(["-c", &shows]).output().unwrap();
     let said = String::from_utf8_lossy(&out.stderr).into_owned();
@@ -1512,6 +1512,141 @@ fn a_source_that_changes_is_copied_as_it_was_at_one_moment_or_refused_after_thre
         );
         assert!((1..=TRIES).contains(&tries));
     }
+}
+
+#[test]
+fn retention_comparison_keeps_the_rest_of_the_patch_when_git_cannot_read_a_path() {
+    let fixture = Fixture::repository();
+    for name in ["a", "b", "dir/x", "z"] {
+        put(&fixture.source, name, "old");
+    }
+    fixture.commit("first");
+    let copy = fixture.given();
+    let path = at(&copy);
+    for name in ["a", "newfile", "z"] {
+        put(path, name, format!("revised {name}"));
+    }
+    let show = || {
+        let result = in_repository("sh", path, None)
+            .args(["-c", SHOW_CHANGES])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&result.stderr);
+        assert!(result.status.success(), "{said}");
+        let diff = String::from_utf8(result.stdout).unwrap();
+        for name in ["a", "newfile", "z"] {
+            assert!(diff.contains(&format!("+revised {name}")), "{diff}");
+        }
+        assert!(!diff.contains("dir/x"), "{diff}");
+        (diff, said.into_owned())
+    };
+    for name in ["b", "dir"] {
+        let file = path.join(name);
+        let permissions = file.metadata().unwrap().permissions();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+        let unreadable = fs::File::open(path.join("b")).is_err() || fs::read_dir(path.join("dir")).is_err();
+        let (_, said) = show();
+        fs::set_permissions(&file, permissions).unwrap();
+        assert!(!unreadable || said.contains(name), "{said}");
+    }
+    fs::remove_file(path.join("b")).unwrap();
+    pipe(&path.join("b"));
+    let (_, said) = show();
+    assert!(said.contains("b"), "{said}");
+    fs::remove_file(path.join("b")).unwrap();
+    put(path, "b", "old");
+    let nested = path.join("another");
+    put(&nested, "page", "work");
+    git(&nested, &["init", "-q"]);
+    git(&nested, &["add", "page"]);
+    git(&nested, &["commit", "-q", "-m", "Inside"]);
+    put(&nested, "page", "work");
+    let index = nested.join(".git/index");
+    let before = fs::read(&index).unwrap();
+    assert!(show().0.contains("another"));
+    assert_eq!(fs::read(&index).unwrap(), before);
+    fs::write(&index, "damaged").unwrap();
+    assert!(show().0.contains("another"));
+    assert_eq!(fs::read(index).unwrap(), b"damaged");
+}
+
+#[test]
+fn retention_comparison_with_temporary_files_inside_the_copy_shows_only_real_work() {
+    let fixture = Fixture::repository();
+    fixture.commit("first");
+    let copy = fixture.given();
+    let path = at(&copy);
+    let tmp = path.join("temporary files");
+    fs::create_dir(&tmp).unwrap();
+    let show = || {
+        let result = in_repository("sh", path, None)
+            .env("TMPDIR", &tmp)
+            .args(["-c", SHOW_CHANGES])
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        String::from_utf8(result.stdout).unwrap()
+    };
+    assert_eq!(show(), "");
+    put(&tmp, "neighbor", "my notes");
+    let diff = show();
+    assert!(diff.contains("+my notes"), "{diff}");
+    assert_eq!(diff.matches("diff --git ").count(), 1, "{diff}");
+    assert_eq!(fs::read_dir(tmp).unwrap().count(), 1);
+}
+
+#[test]
+fn retention_review_after_showing_a_diff_finds_no_temporary_index_or_loose_blobs() {
+    use crate::project::copies::removal::git_files;
+
+    let fixture = Fixture::repository();
+    put(&fixture.source, "kept", "already in the object store");
+    put(&fixture.source, "kept.log", "one\r\ntwo\r\n");
+    put(&fixture.source, "draft.log", "one\r\ntwo\r\n");
+    fixture.commit("first");
+    put(&fixture.source, "draft.log", "one\r\ntwo\r\nmore\n");
+    let copy = fixture.given();
+    let path = at(&copy);
+    assert_ne!(
+        git(path, &["show", "HEAD:draft.log"]),
+        git(path, &["show", "lever-start:draft.log"])
+    );
+    put(path, "page", "revised");
+    put(path, "next", "new page");
+    put(path, "duplicate", "already in the object store");
+    put(path, ".git/info/attributes", "* text=auto\n");
+    let original = git_files(&copy.working).unwrap();
+    let tmp = fixture.root.join("temporary files");
+    fs::create_dir(&tmp).unwrap();
+    let show = || {
+        in_repository("sh", path, None)
+            .env("TMPDIR", &tmp)
+            .args(["-c", SHOW_CHANGES])
+            .output()
+            .unwrap()
+    };
+    let shown = show();
+    assert!(shown.status.success(), "{}", String::from_utf8_lossy(&shown.stderr));
+    let diff = String::from_utf8(shown.stdout).unwrap();
+    assert!(diff.contains("+revised") && diff.contains("+new page"), "{diff}");
+    assert!(!diff.contains("kept.log") && !diff.contains("draft.log"), "{diff}");
+    assert_eq!(git_files(&copy.working).unwrap(), original);
+    assert!(fs::read_dir(&tmp).unwrap().next().is_none());
+    let nested = path.join("another");
+    fs::create_dir(&nested).unwrap();
+    git(&nested, &["init", "-q"]);
+    let partial = show();
+    let diff = String::from_utf8(partial.stdout).unwrap();
+    assert!(partial.status.success());
+    assert!(String::from_utf8_lossy(&partial.stderr).contains("error: 'another/'"));
+    assert!(diff.contains("+revised") && diff.contains("+new page"), "{diff}");
+    assert!(!diff.contains("another") && !diff.contains("kept.log"), "{diff}");
+    assert_eq!(git_files(&copy.working).unwrap(), original);
+    git(path, &["update-ref", "-d", "refs/lever-start"]);
+    let missing = git_files(&copy.working).unwrap();
+    assert!(!show().status.success());
+    assert_eq!(git_files(&copy.working).unwrap(), missing);
+    assert!(fs::read_dir(tmp).unwrap().next().is_none());
 }
 
 #[test]

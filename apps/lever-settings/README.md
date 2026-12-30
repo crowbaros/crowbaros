@@ -2,7 +2,7 @@
 
 Lever Settings (`crowbaros-lever-settings`, `app_id = "com.crowbaros.LeverSettings"`)
 is the Rust/GPUI window where the person sets up Lever's harness instances, new
-threads, image generation and the Agent's surface.
+threads, project copy retention, image generation and the Agent's surface.
 
 ## Build and run on Void
 
@@ -29,6 +29,7 @@ These commands open a specific page.
 ```sh
 crowbaros-lever-settings --page harnesses
 crowbaros-lever-settings --page projects
+crowbaros-lever-settings --page general
 crowbaros-lever-settings --page providers
 crowbaros-lever-settings --page capabilities
 crowbaros-lever-settings crowbar-lever-settings://projects/p-book
@@ -44,7 +45,7 @@ cargo run --locked --features gallery -- --gallery harnesses
 The gallery uses sample data. The harness scenes are `harnesses`, `unsaved`,
 `many-models`, `harness-default`, `sensitive-set`, `sensitive-locked`, `add-step-1`,
 `add-step-2` and `add-step-3`. The other pages use `threads`, `threads-titles`, `threads-switches`,
-`project-limits` and `general`. The Projects scenes `project-instructions`
+`project-limits`, `general` and `copy-recovery`. The Projects scenes `project-instructions`
 and `project-instructions-empty` save into a stand-in for the Agent's home. Check availability with `connecting`,
 `stopped` and `settings-error`. The Claude Code scenes simulate the install
 with `install-confirm`, `installing`, `install-failed` and `installed`.
@@ -349,6 +350,27 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   `save_drawer_place` on the person's launcher socket. The shell uses the
   same operation on its own socket. If the launcher cannot be reached or
   refuses, the window says so and keeps showing the saved place.
+
+  **Project copies** shows the space used by personal and delegated copies
+  across all projects, including builds. **Refresh** measures again. The
+  [storage guide](../../lever/README.md#copy-storage-set-copy-retention)
+  explains partial totals and how to recover interrupted work.
+
+  **Keep after integration** defaults to **Forever**. A period of 1, 7,
+  30 or 90 days runs from successful integration, so older copies can qualify
+  right away. You can change the period even while Lever measures storage.
+  Other open windows follow the saved choice. Lever needs a complete
+  application, a current project result and an unchanged copy with no unique
+  work. You can stage or commit the result in the project. Copies with
+  builds, ignored files, local Git notes, tags or extra branches stay for
+  review. A copy can hold a version of a file that the project no longer
+  has, such as the edits before a merge or the uncommitted work a delegate
+  started from. Lever keeps that copy too.
+  **Paused** means Lever couldn’t read the settings file. Repair the file
+  to resume the saved choice. Deleting a thread leaves its work alone.
+  To [review a copy](../../lever/README.md#review-copies-remove-copies)
+  yourself, choose **Change → Manage copies** from a draft in the drawer.
+  Discarding unique work always needs a separate confirmation.
 
 - **Providers** manages OpenAI Images and Google Gemini. Set a name, base
   URL and default Model ID. For a local OpenAI-compatible server that needs

@@ -1905,8 +1905,25 @@ impl Service {
         slot.processes.could_own(children, slot.harness.terminal_helper())
     }
 
+    fn slot_has_children(&self, key: &HarnessKey, slot: &ManagedHarness) -> bool {
+        slot.processes.has_children() || self.unclassified_child(key, slot)
+    }
+
     fn checking_children(&self, key: &HarnessKey, slot: &ManagedHarness) -> bool {
-        slot.processes.checking() && (slot.processes.has_children() || self.unclassified_child(key, slot))
+        slot.processes.checking() && self.slot_has_children(key, slot)
+    }
+
+    pub(super) fn processes_using_copy(&self, thread: &str) -> bool {
+        let key = HarnessKey::Thread(thread.into());
+        self.harnesses.departing(thread)
+            || self.cgroups.ending_processes_for(thread)
+            || self.harnesses.retired_stops.values().any(|stop| stop.thread == thread)
+            || self
+                .harnesses
+                .slots
+                .get(&key)
+                .is_some_and(|slot| self.slot_has_children(&key, slot))
+            || !matches!(self.remaining_group_work(thread), RetiredWork::None)
     }
 
     pub(super) fn threads_with_shared_servers(&self) -> impl Iterator<Item = &str> {
@@ -1919,7 +1936,7 @@ impl Service {
     pub(super) fn threads_with_processes(&self) -> impl Iterator<Item = String> + '_ {
         let active = self.harnesses.slots.iter().filter_map(|(key, slot)| {
             let thread = key.thread_id()?;
-            (slot.processes.has_children() || self.unclassified_child(key, slot)).then(|| thread.to_string())
+            self.slot_has_children(key, slot).then(|| thread.to_string())
         });
         active.chain(
             self.cgroups
@@ -1933,6 +1950,10 @@ impl Service {
         if !self.cgroups.retired(thread) {
             return RetiredWork::None;
         }
+        self.remaining_group_work(thread)
+    }
+
+    fn remaining_group_work(&self, thread: &str) -> RetiredWork {
         let _pass = crate::sys::cleanup_pass();
         let active = self
             .thread_harness(thread)

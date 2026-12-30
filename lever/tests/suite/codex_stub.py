@@ -173,12 +173,16 @@ def emit(method, **params):
     send(method=method, params={"threadId": sid, **params})
 
 
+def start_bridge(bridge, *, folder=None, apart=False):
+    return subprocess.Popen([bridge["command"], *bridge["args"]], env={**os.environ, **bridge["env"]},
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, cwd=folder,
+                            process_group=0 if apart else None)
+
+
 @contextmanager
 def tool_server(bridge):
     apart = (home / "bridge-apart").exists()
-    proc = subprocess.Popen([bridge["command"], *bridge["args"]], env={**os.environ, **bridge["env"]},
-                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
-                            process_group=0 if apart else None)
+    proc = start_bridge(bridge, apart=apart)
     if apart:
         (home / "bridge-up").touch()
         while not (home / "placed").exists():
@@ -1014,6 +1018,10 @@ for line in sys.stdin:
                     "questions": [{"id": "part", "question": entry}]})
         elif text in ("Provider unavailable for this handoff", "/failed-handoff"):
             done("", status="failed")
+        elif text == "Keep the bridge open":
+            idle_bridge = start_bridge(bridge, folder=cwd)
+            (home / "idle-bridge").write_text(str(idle_bridge.pid))
+            done("Ready.")
         elif text == "Use the review tools":
             done(json.dumps(call_tools(bridge, json.loads((home / "tool-calls").read_text()))))
         elif text == "Wait for an example field":
@@ -1544,3 +1552,14 @@ for line in sys.stdin:
     send(id=i, result=result)
     if method == "thread/fork" and owner and (home / "record-fork-replies").exists():
         (home / f"fork-replied-{owner}").touch()
+
+if owner and (home / f"leave-command-{owner}").exists():
+    program = """import os, sys, time
+deadline = time.monotonic() + 60
+while os.path.exists(sys.argv[1]) and time.monotonic() < deadline:
+    time.sleep(0.05)
+"""
+    child = subprocess.Popen([sys.executable, "-c", program, home / f"leave-command-{owner}"],
+                             cwd=cwd, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    (home / f"child-{owner}").write_text(str(child.pid))

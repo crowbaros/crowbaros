@@ -1,6 +1,6 @@
 use super::repository::{at, delegate, git, put};
 use super::{Fixture, ProjectCopy, folder, fs, request, symlink};
-use crate::project::copies::removal::{Approved, Inspection, Outcome, Plan, inspect, remove};
+use crate::project::copies::removal::{Approved, Inspection, Outcome, Plan, remove};
 use crowbar_protocol::lever::{CopyReview, CopyWork, ReviewCopies, ReviewedCopy};
 use proptest::prelude::*;
 use std::path::Path;
@@ -9,7 +9,7 @@ pub(in crate::project::copies) fn made(fixture: &Fixture) -> ProjectCopy {
     fixture.made(&request(), folder(&fixture.source)).unwrap()
 }
 
-fn plan(copies: &[&ProjectCopy]) -> Plan {
+pub(super) fn plan(copies: &[&ProjectCopy]) -> Plan {
     let rows = copies
         .iter()
         .map(|copy| ReviewedCopy {
@@ -36,6 +36,11 @@ fn plan(copies: &[&ProjectCopy]) -> Plan {
         used: vec![false; copies.len()],
         prepared_only: Default::default(),
     }
+}
+
+fn inspect(review: CopyReview) -> Inspection {
+    use crate::project::copies::removal::{Check, inspect};
+    inspect(review, &Check::new(false, &[]), |_| None)
 }
 
 fn checked(copy: &ProjectCopy) -> ReviewedCopy {

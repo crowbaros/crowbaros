@@ -1,6 +1,6 @@
 use super::*;
 
-fn review(peer: &mut UnixStream, project: &Value, id: &Value) -> Value {
+pub(super) fn review(peer: &mut UnixStream, project: &Value, id: &Value) -> Value {
     let request = json!({"op":"review-copies","type":"copy","project":project,"id":id});
     let reply = ask_lever(peer, request);
     assert_eq!(reply["reply"], "copy-review", "{reply}");
@@ -9,11 +9,43 @@ fn review(peer: &mut UnixStream, project: &Value, id: &Value) -> Value {
     reply
 }
 
-fn confirm(peer: &mut UnixStream, review: &Value) -> Value {
+pub(super) fn confirm(peer: &mut UnixStream, review: &Value) -> Value {
     ask_lever(
         peer,
         json!({"op":"remove-copies","confirmation":review["confirmation"]}),
     )
+}
+
+#[test]
+fn confirmation_waits_for_a_command_in_a_subfolder_even_when_it_started_after_review() {
+    let dir = TempDir::new();
+    let source = dir.0.join("Book");
+    fs::create_dir_all(source.join("pages")).unwrap();
+    fs::write(source.join("pages/text"), "draft").unwrap();
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut person = handshake(&lever.person);
+    let project = open(&mut person, &source);
+    let copy = create(
+        &mut person,
+        &json!({"op":"create-project-copy","project":project,"key":"draft"}),
+    );
+    let approval = review(&mut person, &project, &copy["id"]);
+    let folder = working(&copy).join("pages");
+    let mut child = Command::new("cat")
+        .current_dir(&folder)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let refused = confirm(&mut person, &approval);
+    assert!(child.try_wait().unwrap().is_none());
+    child.wait().unwrap();
+    assert_eq!(refused["code"], "refused", "{refused}");
+    assert!(refused["message"].as_str().unwrap().contains("command"), "{refused}");
+    assert_eq!(fs::read(folder.join("text")).unwrap(), b"draft");
+    let next = review(&mut person, &project, &copy["id"]);
+    assert_eq!(confirm(&mut person, &next)["reply"], "copies-removed");
+    assert!(!working(&copy).exists());
+    assert_eq!(fs::read(source.join("pages/text")).unwrap(), b"draft");
 }
 
 #[test]

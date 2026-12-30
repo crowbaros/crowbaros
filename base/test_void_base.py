@@ -1250,9 +1250,15 @@ class Desktop(BuildFixture):
         self.assertIn('To make sure of the folder, pass `"workspace":{"type":"root"}`.', told)
         self.assertIn('A change and the `after` that checks it share this folder', told)
         shows = (
-            '(export GIT_INDEX_FILE=.git/lever-changes && '
-            'git read-tree lever-start $(git rev-parse -q --verify HEAD) && '
-            '{ git add -A --ignore-errors; git diff --cached lever-start; })'
+            '(d=$(mktemp -d) && trap \'rm -rf -- "$d"\' EXIT && '
+            'export GIT_INDEX_FILE="$d/index" && '
+            'git read-tree $(git rev-parse -q --verify HEAD) lever-start && '
+            'git update-index -q --refresh && '
+            'git ls-files -moz --exclude-standard --exclude="${d##*/}/" >"$d/new" && '
+            'export GIT_OBJECT_DIRECTORY="$d" && '
+            '{ test ! -s "$d/new" || git --literal-pathspecs add --ignore-errors '
+            '--pathspec-from-file="$d/new" --pathspec-file-nul; '
+            'GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects git diff --cached lever-start; })'
         )
         self.assertIn(shows, told)
         self.assertIn('Never delete a file here only because a copy lacks it.', ' '.join(delegation.split()))

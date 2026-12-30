@@ -9,7 +9,17 @@ use std::fs;
 use std::process::Command;
 
 const EDITS: &str = "printf \"$PWD\" > text; echo new > added; rm remove; pwd";
-const SHOWS: &str = "(export GIT_INDEX_FILE=.git/lever-changes && git read-tree lever-start $(git rev-parse -q --verify HEAD) && { git add -A --ignore-errors; git diff --cached --name-status --no-renames lever-start; })";
+const SHOWS: &str = concat!(
+    r#"(d=$(mktemp -d) && trap 'rm -rf -- "$d"' EXIT && "#,
+    r#"export GIT_INDEX_FILE="$d/index" && "#,
+    "git read-tree $(git rev-parse -q --verify HEAD) lever-start && ",
+    "git update-index -q --refresh && ",
+    r#"git ls-files -moz --exclude-standard --exclude="${d##*/}/" >"$d/new" && "#,
+    r#"export GIT_OBJECT_DIRECTORY="$d" && "#,
+    r#"{ test ! -s "$d/new" || git --literal-pathspecs add --ignore-errors "#,
+    r#"--pathspec-from-file="$d/new" --pathspec-file-nul; "#,
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects git diff --cached --name-status --no-renames lever-start; })",
+);
 
 pub(in crate::codex) fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut found = BTreeMap::new();
@@ -416,3 +426,187 @@ fn a_task_that_waited_works_in_a_copy_of_the_project_as_the_earlier_task_left_it
 
 mod review;
 mod rounds;
+mod teammates;
+
+#[test]
+fn retention_keeps_the_uncommitted_version_a_delegate_started_from_after_the_result_is_committed() {
+    use crate::projects::copies::retention::{choose, expire, integrate, wait_removed};
+
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    repo(&book);
+    let (lever, mut peer, parent) = at_work(&dir.0, Vec::new(), &book);
+    let project = call(&mut peer, json!({"op":"open-project","path":book}))["project"].clone();
+    let draft = "my uncommitted draft";
+    let mut copies = ["text", "remove"].map(|file| {
+        fs::write(book.join(file), draft).unwrap();
+        let task = assignment(
+            "fixture",
+            "fixture",
+            &format!("Run here: cat {file}; printf revised > {file}"),
+            &json!({"type":"copy"}),
+        );
+        let turn = send_calls(&dir.0, &mut peer, &parent, json!([in_copies(file, &[task])]));
+        let receipt = tool_results(&mut peer, &parent, turn)["replies"][0].clone();
+        assert_eq!(report(&mut peer, &parent, turn)[0]["answer"], draft);
+        git(&book, &["restore", "--", file]);
+        (file, receipt["tasks"][0]["copy"].clone())
+    });
+    copies.sort_by_key(|(_, child)| child["copy_id"].as_str().unwrap().to_owned());
+    let [(file, child), (staged, control)] = copies;
+    let path = Path::new(child["copy_path"].as_str().unwrap());
+    let id = &child["copy_id"];
+    fs::write(book.join(file), draft).unwrap();
+    let point = integrate(&mut peer, &project, id, file);
+    expire(&lever, &point);
+    git(&book, &["commit", "-am", "Keep the delegated result"]);
+    fs::write(book.join(staged), draft).unwrap();
+    git(&book, &["add", staged]);
+    let point = integrate(&mut peer, &project, &control["copy_id"], staged);
+    expire(&lever, &point);
+    let db = rusqlite::Connection::open(lever.state.join("recovery.db")).unwrap();
+    let linked = db
+        .prepare("SELECT copy FROM copy_applications ORDER BY copy")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(json!(linked), json!([id, control["copy_id"]]));
+    choose(&mut peer, "forever", "one-day");
+    wait_removed(&lever, &control["copy_id"]);
+    let review = call(
+        &mut peer,
+        json!({"op":"review-copies","type":"project","project":project}),
+    );
+    assert_eq!(review["copies"].as_array().unwrap().len(), 1, "{review}");
+    assert_eq!(review["copies"][0]["copy"]["id"], *id, "{review}");
+    assert_eq!(
+        review["copies"][0]["work"]["unique"]["paths"],
+        json!([file]),
+        "{review}"
+    );
+    assert_eq!(git(&book, &["show", &format!("HEAD:{file}")]), "revised");
+    assert_eq!(git(&book, &["show", &format!(":{staged}")]), draft);
+    assert_eq!(git(path, &["show", &format!("lever-start:{file}")]), draft);
+}
+
+#[test]
+fn copy_retention_counts_and_reclaims_personal_and_delegated_work_but_deletion_alone_releases_nothing() {
+    for repository in [false, true] {
+        check_copy_retention(repository);
+    }
+}
+
+fn check_copy_retention(repository: bool) {
+    use crate::projects::copies::retention::{allocated, choose, expire, integrate, storage, wait_removed};
+
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    if repository {
+        repo(&book);
+    } else {
+        fs::create_dir(&book).unwrap();
+        fs::write(book.join("text"), "start").unwrap();
+    }
+    let (mut lever, mut peer, parent) = at_work(&dir.0, Vec::new(), &book);
+    let project = call(&mut peer, json!({"op":"open-project","path":book}))["project"].clone();
+    let launch = |peer: &mut UnixStream, key: &str| {
+        let receipt = call(
+            peer,
+            json!({"op":"launch-thread","project":project,"request_id":key,
+            "instance":"fixture","workspace":{"type":"copy"},"message":"Check the text"}),
+        );
+        assert_eq!(receipt["reply"], "thread-launched", "{receipt}");
+        let thread = receipt["thread_id"].as_str().unwrap();
+        wait_until("the copy's turn to finish", || {
+            resume(peer, thread)["turns"][0]["state"] == "done"
+        });
+        receipt
+    };
+    let own = launch(&mut peer, "personal");
+    let abandoned = launch(&mut peer, "abandoned");
+    let kept = Path::new(abandoned["copy_path"].as_str().unwrap());
+    fs::write(kept.join("draft"), "my only copy").unwrap();
+    let deleted = call(&mut peer, json!({"op":"delete","thread":abandoned["thread_id"]}));
+    assert_eq!(deleted["reply"], "deleted", "{deleted}");
+    let assignment = assignment(
+        "fixture",
+        "fixture",
+        "Run here: printf delegated > result; cat result",
+        &json!({"type":"copy"}),
+    );
+    let turn = send_calls(&dir.0, &mut peer, &parent, json!([in_copies("book", &[assignment])]));
+    let receipt = tool_results(&mut peer, &parent, turn)["replies"][0].clone();
+    let task = &receipt["tasks"][0];
+    assert!(task["copy"]["copy_id"].is_string(), "{receipt}");
+    let answers = report(&mut peer, &parent, turn);
+    assert_eq!(answers[0]["answer"], "delegated", "{answers:?}");
+    let own_path = Path::new(own["copy_path"].as_str().unwrap());
+    let child_path = Path::new(task["copy"]["copy_path"].as_str().unwrap());
+    if repository {
+        assert_eq!(changed(child_path), ["A result"]);
+    }
+    fs::write(own_path.join("personal"), "own").unwrap();
+    let own_point = integrate(&mut peer, &project, &own["copy_id"], "personal");
+    let child_point = integrate(&mut peer, &project, &task["copy"]["copy_id"], "result");
+    let review = call(
+        &mut peer,
+        json!({"op":"review-copies","type":"project","project":project}),
+    );
+    let integrated = review["copies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["copy"]["id"] == task["copy"]["copy_id"])
+        .unwrap();
+    assert_eq!(integrated["work"], "clean", "{integrated}");
+    choose(&mut peer, "forever", "seven-days");
+    let total = storage(&mut peer);
+    let copies = lever.state.join("copies");
+    assert_eq!(total["copies"], 3, "{total}");
+    assert_eq!(total["bytes"], allocated(&copies));
+    lever.kill_and_wait();
+    let restart = || {
+        RunningLever::start_raw(
+            &dir.0,
+            my_uid(),
+            my_uid(),
+            &["--settings".into(), dir.0.join("settings.json").display().to_string()],
+            &[],
+        )
+    };
+    let mut lever = restart();
+    let mut peer = handshake(&lever.person);
+    assert_eq!(storage(&mut peer), total);
+    lever.kill_and_wait();
+    expire(&lever, &own_point);
+    expire(&lever, &child_point);
+    let lever = restart();
+    let mut peer = handshake(&lever.person);
+    wait_removed(&lever, &own["copy_id"]);
+    wait_removed(&lever, &task["copy"]["copy_id"]);
+    let page = call(&mut peer, json!({"op":"project-copies","project":project}));
+    assert_eq!(page["copies"].as_array().unwrap().len(), 1);
+    assert_eq!(page["copies"][0]["copy"]["id"], abandoned["copy_id"]);
+    assert!(!own_path.exists());
+    assert!(!child_path.exists());
+    assert_eq!(fs::read(kept.join("draft")).unwrap(), b"my only copy");
+    assert_eq!(fs::read(book.join("personal")).unwrap(), b"own");
+    assert_eq!(fs::read(book.join("result")).unwrap(), b"delegated");
+    let parent_record = resume(&mut peer, &parent);
+    let saved = &parent_record["turns"][turn as usize - 1]["tasks"][0];
+    assert_eq!(saved["copy"]["copy_removed"], true, "{saved}");
+    assert_eq!(
+        resume(&mut peer, own["thread_id"].as_str().unwrap())["turns"][0]["message"],
+        "Check the text"
+    );
+    assert_eq!(
+        resume(&mut peer, task["child"].as_str().unwrap())["turns"][0]["answer"],
+        "delegated"
+    );
+    let remaining = storage(&mut peer);
+    assert_eq!(remaining["retention"], "seven-days");
+    assert_eq!(remaining["bytes"], allocated(&lever.state.join("copies")));
+    assert_eq!(remaining["copies"], 1);
+}

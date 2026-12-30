@@ -50,7 +50,17 @@ pub(crate) const INTERRUPTED_UPDATE: &str =
     "A review update was interrupted. Keep this copy for inspection and start a fresh child in a new copy.";
 pub(crate) const TIMEOUT: &str = "The copy took more than two minutes. Try again or choose another place to work.";
 pub(crate) const BRANCH_TAKEN: &str = "Another copy already uses this branch. Choose a different name.";
-pub(crate) const SHOW_CHANGES: &str = "(export GIT_INDEX_FILE=.git/lever-changes && git read-tree lever-start $(git rev-parse -q --verify HEAD) && { git add -A --ignore-errors; git diff --cached lever-start; })";
+pub(crate) const SHOW_CHANGES: &str = concat!(
+    r#"(d=$(mktemp -d) && trap 'rm -rf -- "$d"' EXIT && "#,
+    r#"export GIT_INDEX_FILE="$d/index" && "#,
+    "git read-tree $(git rev-parse -q --verify HEAD) lever-start && ",
+    "git update-index -q --refresh && ",
+    r#"git ls-files -moz --exclude-standard --exclude="${d##*/}/" >"$d/new" && "#,
+    r#"export GIT_OBJECT_DIRECTORY="$d" && "#,
+    r#"{ test ! -s "$d/new" || git --literal-pathspecs add --ignore-errors "#,
+    r#"--pathspec-from-file="$d/new" --pathspec-file-nul; "#,
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects git diff --cached lever-start; })",
+);
 const NO_SPACE: &str =
     "There is not enough free space for this copy. Free some space and try again, or choose another place to work.";
 const TRIES: usize = 3;

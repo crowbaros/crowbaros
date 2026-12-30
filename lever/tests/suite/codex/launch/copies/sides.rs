@@ -374,7 +374,11 @@ fn stop_and_make_independent_in_a_managed_copy_keep_one_folder_and_separate_turn
     assert_eq!(turn_done(&mut peer, &own, 2)["state"], "done");
     let confirm = call(&mut peer, review);
     assert!(confirm["confirmation"].is_string(), "{confirm}");
-    let removed = call(&mut peer, remove(&confirm));
+    let discard = call(&mut peer, remove(&confirm));
+    assert_eq!(discard["discard"], true, "{discard}");
+    assert_ne!(discard["confirmation"], confirm["confirmation"]);
+    git(&path, &["show-ref", "--verify", "refs/heads/other"]);
+    let removed = call(&mut peer, remove(&discard));
     assert_eq!(removed["reply"], "copies-removed", "{removed}");
     assert!(!path.exists());
     fs::create_dir(&path).unwrap();

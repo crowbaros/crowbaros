@@ -595,6 +595,7 @@ pub(crate) fn sanitize_snapshot_for_surface(mut snapshot: InstancesSnapshot) -> 
     snapshot.settings_path = None;
     snapshot.delegation = Default::default();
     snapshot.project_delegation.clear();
+    snapshot.copy_retention = Default::default();
     if snapshot.settings_error.is_some() {
         snapshot.settings_error = Some(SURFACE_SETTINGS_ERROR.to_string());
     }
@@ -649,6 +650,10 @@ impl Service {
         self.capabilities().capability_broadcast_if_changed()
     }
 
+    pub(super) fn copy_removal_check(&self) -> settings::CopyRemovalCheck {
+        self.instances.settings.copy_removal_check()
+    }
+
     pub(super) fn settings_file_unchanged(&self) -> bool {
         !self.instances.provider_keys.writing() && self.instances.settings.backing_file_unchanged()
     }
@@ -669,6 +674,10 @@ impl Service {
     /// Pollable `inotify` descriptor watching `~/.config/crowbaros/lever.json`.
     pub fn settings_watcher_fd(&self) -> Option<RawFd> {
         self.instances.settings.watcher_fd()
+    }
+
+    pub(super) fn settings_reload_pending(&self) -> bool {
+        self.instances.settings.reload_pending()
     }
 
     /// Pollable self-pipe descriptor woken when a background instance probe finishes.

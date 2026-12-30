@@ -291,22 +291,29 @@ apply still needs its own check. It grants no permission to publish or delete.
 For an independent inspection of a Git copy, run this in its `copy_path`.
 
 ```sh
-(export GIT_INDEX_FILE=.git/lever-changes &&
-  git read-tree lever-start $(git rev-parse -q --verify HEAD) &&
-  { git add -A --ignore-errors; git diff --cached lever-start; })
+(d=$(mktemp -d) && trap 'rm -rf -- "$d"' EXIT &&
+  export GIT_INDEX_FILE="$d/index" &&
+  git read-tree $(git rev-parse -q --verify HEAD) lever-start &&
+  git update-index -q --refresh &&
+  git ls-files -moz --exclude-standard --exclude="${d##*/}/" >"$d/new" &&
+  export GIT_OBJECT_DIRECTORY="$d" &&
+  { test ! -s "$d/new" || git --literal-pathspecs add --ignore-errors --pathspec-from-file="$d/new" --pathspec-file-nul;
+    GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects git diff --cached lever-start; })
 ```
 
-An error names what Git could not read. The diff leaves out new files that Git
-ignores and nobody committed, and what changed inside another repository in
-the copy. `git diff lever-start` alone shows files that Git never tracked as deleted.
+An error names what Git could not read. A fatal error means the diff is
+incomplete. The diff leaves out new files that Git ignores and nobody
+committed, and what changed inside another repository in the copy.
+`git diff lever-start` alone shows files that Git never tracked as deleted.
 Without Git use the same copy comparison. Never delete a file here only because a copy lacks it.
 Tell the person what you brought over and what is still only in a copy.
-Copies stay on disk at `copy_path`. Only when the person asks to remove one,
-call `remove_task_copies` with its `task` from this thread’s receipt. For all
-the copies in one group, give its `group` instead. Lever asks the person to
-confirm and asks separately about unique work. Never delete the folders
-yourself. A thread with `copy_removed` stays readable. Start a new thread in
-the project to continue.
+By default, copies stay on disk at `copy_path`. The person can set a period
+to keep fully integrated copies in Lever Settings. Only when the person
+asks to remove one, call `remove_task_copies` with its `task` from this
+thread’s receipt. For all the copies in one group, give its `group` instead.
+Lever asks the person to confirm and asks separately about unique work.
+Never delete the folders yourself. A thread with `copy_removed` stays
+readable. Start a new thread in the project to continue.
 
 When this thread answers a task of its own, its answer waits until you have read
 each interrupted result with `task_result`. Tasks that wait for that work then end

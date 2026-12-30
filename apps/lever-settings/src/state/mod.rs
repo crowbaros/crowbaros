@@ -384,6 +384,17 @@ impl LeverSettingsState {
         &self.instances
     }
 
+    pub(crate) fn apply_copy_retention(&mut self, seq: u64, period: crowbar_protocol::lever::CopyRetention) {
+        if self.connected
+            && self.snapshot_seq == seq
+            && self.instances.settings_error.is_none()
+            && self.instances.copy_retention != period
+        {
+            self.instances.copy_retention = period;
+            self.snapshot_seq = self.snapshot_seq.wrapping_add(1);
+        }
+    }
+
     pub(crate) fn selected_instance(&self) -> Option<&HarnessInstanceStatus> {
         self.instance(self.selected_id.as_deref()?)
     }

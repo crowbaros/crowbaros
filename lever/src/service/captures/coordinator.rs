@@ -7,7 +7,7 @@ use super::recordings::Recordings;
 use crate::fulcrum;
 use crate::runtime_dir;
 use crate::wayland::{CaptureCompletion, CaptureSpec, CaptureWorker};
-use crowbar_protocol::lever::SendShare;
+use crowbar_protocol::lever::{SendDelegate, SendShare};
 use std::collections::HashMap;
 use std::os::fd::RawFd;
 use std::path::PathBuf;
@@ -194,6 +194,15 @@ impl CaptureCoordinator {
                 cancelled_reason: None,
             },
         );
+    }
+
+    pub(super) fn send_delegates(&self) -> impl Iterator<Item = &SendDelegate> {
+        self.pending.values().filter_map(|pending| match &pending.kind {
+            PendingCaptureKind::SendAttach { send, .. } if pending.cancelled_reason.is_none() => {
+                send.request.delegate.as_deref()
+            }
+            _ => None,
+        })
     }
 
     fn pending_for_thread(&self, thread_id: &str) -> impl Iterator<Item = &PendingCapture> {

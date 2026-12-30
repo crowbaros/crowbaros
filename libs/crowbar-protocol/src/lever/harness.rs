@@ -1001,6 +1001,8 @@ pub struct InstancesSnapshot {
     pub delegation: DelegationSettings,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub project_delegation: Vec<ProjectDelegation>,
+    #[serde(default, skip_serializing_if = "super::CopyRetention::is_forever")]
+    pub copy_retention: super::CopyRetention,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

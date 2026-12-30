@@ -13,6 +13,14 @@ pub(super) fn open<'a>(
     scene: &str,
     cx: &'a mut TestAppContext,
 ) -> (Entity<LeverSettingsView>, &'a mut VisualTestContext) {
+    open_with_events(scene, None, cx)
+}
+
+fn open_with_events<'a>(
+    scene: &str,
+    events: Option<async_channel::Receiver<crate::backend::LiveEvent>>,
+    cx: &'a mut TestAppContext,
+) -> (Entity<LeverSettingsView>, &'a mut VisualTestContext) {
     let state = state_for_scene(scene).unwrap_or_else(|error| panic!("scene {scene} failed: {error}"));
     let (backend, providers) = GalleryBackend::for_scene(scene);
     cx.update(|cx| {
@@ -21,7 +29,7 @@ pub(super) fn open<'a>(
         }
     });
     let (view, window) = cx.add_window_view(|w, cx| {
-        let view = LeverSettingsView::new(state, providers, Arc::new(backend), None, None, w, cx);
+        let view = LeverSettingsView::new(state, providers, Arc::new(backend), events, None, w, cx);
         crate::gallery_view(view, w, cx)
     });
     window.simulate_resize(size(px(800.), px(640.)));
@@ -73,7 +81,10 @@ fn settings_headings_name_the_page_before_its_sections(cx: &mut TestAppContext) 
         ("harnesses", &["Harnesses"][..]),
         ("add-step-3", &["Add harness"][..]),
         ("threads", &["Threads", "New threads", "Titles", "Delegation"][..]),
-        ("general", &["General", "Window and drawer", "Lever"][..]),
+        (
+            "general",
+            &["General", "Window and drawer", "Project copies", "Lever"][..],
+        ),
     ] {
         let (_, window) = open(scene, cx);
         let tree = assert_window_tree(window);
@@ -552,6 +563,12 @@ fn offline_settings_announce_unavailable_actions_and_keep_navigation(cx: &mut Te
     window.run_until_parked();
     let tree = assert_window_tree(window);
     assert_eq!(tree.find(Role::Tab, "General").unwrap().selected, Some(true));
+    assert!(
+        tree.find(Role::ComboBox, "Keep copies after integration")
+            .unwrap()
+            .disabled
+    );
+    assert!(tree.find(Role::Button, "Refresh").unwrap().disabled);
     assert!(tree.find(Role::Status, "Reconnecting…").is_some());
     window.update(|_, cx| {
         view.update(cx, |v, cx| {
@@ -1317,6 +1334,173 @@ fn a_folder_switch_shows_the_local_rule_and_any_known_broader_block(cx: &mut Tes
         assert_window_tree(window).find(Role::Switch, local).unwrap().toggled,
         Some(gpui::Toggled::False)
     );
+}
+
+#[gpui::test]
+fn copy_retention_is_a_keyboard_choice_and_refresh_reads_the_current_period(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::{CopyRetention, SetCopyRetention};
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("general", cx);
+    let trigger = "Keep copies after integration";
+    let tree = assert_window_tree(window);
+    tree.assert_visible(Role::Status, "2.5 GiB on disk");
+    assert_eq!(
+        tree.assert_visible(Role::ComboBox, trigger).value.as_deref(),
+        Some("Forever")
+    );
+    tab_to(window, trigger);
+    window.simulate_keystrokes("enter tab");
+    assert_eq!(focus_name(window), "Forever");
+    window.simulate_keystrokes("escape");
+    assert_eq!(focus_name(window), trigger);
+    window.simulate_keystrokes("enter tab tab tab");
+    assert_eq!(focus_name(window), "7 days");
+    window.simulate_keystrokes("enter");
+    window.run_until_parked();
+    assert_eq!(focus_name(window), trigger);
+    assert_eq!(
+        assert_window_tree(window)
+            .assert_visible(Role::ComboBox, trigger)
+            .value
+            .as_deref(),
+        Some("7 days")
+    );
+    view.read_with(window, |v, _| {
+        assert_eq!(v.backend.copy_storage().unwrap().retention, CopyRetention::SevenDays);
+        v.backend
+            .set_copy_retention(SetCopyRetention {
+                expected: CopyRetention::SevenDays,
+                retention: CopyRetention::NinetyDays,
+            })
+            .unwrap();
+    });
+    click(window, Role::ComboBox, trigger);
+    click(window, Role::ListBoxOption, "1 day");
+    let stale = assert_window_tree(window);
+    stale.assert_visible(Role::Status, "Copy settings changed. Refresh and choose again.");
+    let period = stale.assert_visible(Role::ComboBox, trigger);
+    assert!(!period.disabled);
+    assert_eq!(period.value.as_deref(), Some("90 days"));
+    stale.assert_visible(Role::Status, "2.5 GiB on disk");
+    click(window, Role::Button, "Refresh");
+    let tree = assert_window_tree(window);
+    assert_eq!(
+        tree.assert_visible(Role::ComboBox, trigger).value.as_deref(),
+        Some("90 days")
+    );
+    click(window, Role::ComboBox, trigger);
+    click(window, Role::ListBoxOption, "Forever");
+    view.read_with(window, |v, _| {
+        assert_eq!(v.backend.copy_storage().unwrap().retention, CopyRetention::Forever);
+    });
+}
+
+#[gpui::test]
+fn a_slow_or_failed_storage_walk_cannot_prevent_choosing_forever(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::CopyRetention;
+    for measuring in [true, false] {
+        let (view, window) = open("copy-recovery", cx);
+        view.update(window, |view, cx| {
+            view.copies.total = None;
+            if measuring {
+                view.copies.measuring = Some(cx.spawn(async move |_, _| std::future::pending().await));
+            } else {
+                view.copies.error = Some("Measurement failed.".into());
+            }
+            cx.notify();
+        });
+        window.run_until_parked();
+        let tree = assert_window_tree(window);
+        let trigger = "Keep copies after integration";
+        let period = tree.assert_visible(Role::ComboBox, trigger);
+        assert!(!period.disabled);
+        assert_eq!(period.value.as_deref(), Some("7 days"));
+        click(window, Role::ComboBox, trigger);
+        click(window, Role::ListBoxOption, "Forever");
+        view.read_with(window, |view, _| {
+            assert_eq!(view.backend.copy_storage().unwrap().retention, CopyRetention::Forever);
+        });
+    }
+}
+
+#[gpui::test]
+fn a_live_period_or_repaired_setting_survives_an_older_measurement(cx: &mut TestAppContext) {
+    use crate::backend::LiveEvent;
+    use crowbar_protocol::lever::CopyRetention;
+    let (send, receive) = async_channel::unbounded();
+    let (view, window) = open_with_events("general", Some(receive), cx);
+    let trigger = "Keep copies after integration";
+    let seq = view.read_with(window, |view, _| view.state.snapshot_seq);
+    for (period, error, value) in [
+        (CopyRetention::OneDay, None, "1 day"),
+        (CopyRetention::Forever, Some("Check the settings file."), "Paused"),
+        (CopyRetention::SevenDays, None, "7 days"),
+    ] {
+        let mut snapshot = view.read_with(window, |view, _| view.state.snapshot().clone());
+        snapshot.settings_error = error.map(str::to_owned);
+        snapshot.copy_retention = period;
+        send.try_send(LiveEvent::Instances(Box::new(snapshot))).unwrap();
+        window.run_until_parked();
+        view.update(window, |view, cx| {
+            view.state.apply_copy_retention(seq, CopyRetention::Forever);
+            cx.notify();
+        });
+        window.run_until_parked();
+        let tree = assert_window_tree(window);
+        let shown = tree.assert_visible(Role::ComboBox, trigger);
+        assert_eq!(shown.disabled, error.is_some());
+        assert_eq!(shown.value.as_deref(), Some(value));
+    }
+}
+
+#[gpui::test]
+fn explicitly_choosing_forever_checks_even_an_apparently_unchanged_period(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::{CopyRetention, SetCopyRetention};
+    let (view, window) = open("general", cx);
+    view.read_with(window, |view, _| {
+        view.backend
+            .set_copy_retention(SetCopyRetention {
+                expected: CopyRetention::Forever,
+                retention: CopyRetention::OneDay,
+            })
+            .unwrap();
+    });
+    click(window, Role::ComboBox, "Keep copies after integration");
+    click(window, Role::ListBoxOption, "Forever");
+    assert_window_tree(window).assert_visible(Role::Status, "Copy settings changed. Refresh and choose again.");
+}
+
+#[gpui::test]
+fn invalid_settings_pause_removal_but_leave_the_disk_measurement_available(cx: &mut TestAppContext) {
+    let (_, window) = open("settings-error", cx);
+    click(window, Role::Tab, "General");
+    let tree = assert_window_tree(window);
+    tree.assert_visible(Role::Status, "2.5 GiB on disk");
+    assert!(!tree.assert_visible(Role::Button, "Refresh").disabled);
+    let period = tree.assert_visible(Role::ComboBox, "Keep copies after integration");
+    assert!(period.disabled);
+    assert_eq!(period.value.as_deref(), Some("Paused"));
+}
+
+#[gpui::test]
+fn incomplete_storage_explains_how_to_recover_preparations_and_review_backups(cx: &mut TestAppContext) {
+    let (_, window) = open("copy-recovery", cx);
+    let tree = assert_window_tree(window);
+    tree.assert_visible(Role::Status, "2.5 GiB measured so far");
+    for phrase in [
+        "couldn’t measure",
+        ".preparing-c-",
+        ".git/lever-update",
+        "restart Lever",
+    ] {
+        assert!(
+            tree.controls
+                .iter()
+                .any(|c| c.role == Role::Status && c.name.contains(phrase)),
+            "{phrase}"
+        );
+    }
+    assert!(!tree.assert_visible(Role::Button, "Refresh").disabled);
 }
 
 #[gpui::test]

@@ -175,6 +175,10 @@ impl Desk {
         if let Some(reply) = first.reply {
             return serde_json::to_value(reply).unwrap();
         }
+        self.wait_for_reply(request)
+    }
+
+    fn wait_for_reply(&mut self, request: &Value) -> Value {
         let end = Instant::now() + LIMIT;
         loop {
             let replies = self.service.on_wake(&mut self.log).replies;
@@ -779,6 +783,211 @@ fn desk_in_copy() -> Desk {
     )
     .unwrap();
     desk
+}
+
+#[test]
+fn retention_waits_for_a_deferred_settings_reload_before_starting_another_job() {
+    let mut desk = Desk::new();
+    let path = desk.dir.join("lever.json");
+    let mut writer = SettingsManager::from_file(path.clone());
+    let original = desk.service.instances.settings().clone();
+    let mut finite = original.clone();
+    finite.copy_retention = crowbar_protocol::lever::CopyRetention::OneDay;
+    writer.save(finite).unwrap();
+    desk.service.instances.settings = SettingsManager::from_file(path);
+    let proof = desk.service.copy_removal_check();
+    let held = proof.hold().unwrap();
+    writer.save(original).unwrap();
+    desk.service.settings_reloaded(&mut desk.log);
+    assert!(desk.service.settings_reload_pending());
+    drop(held);
+    desk.service.on_wake(&mut desk.log);
+    assert!(desk.service.copy_retention().is_forever());
+    assert!(desk.service.removal_fds().next().is_none());
+}
+
+fn copy_review_during(desk: &mut Desk, change: &str) -> Value {
+    let id = desk.rows().into_keys().next().unwrap();
+    let request = json!({"op":"review-copies","type":"copy","project":desk.project,"id":id});
+    let started = desk
+        .service
+        .handle_request_from(90, true, false, Some(desk.person), &request, &mut desk.log);
+    assert!(started.reply.is_none());
+    desk.sql(change);
+    desk.wait_for_reply(&request)
+}
+
+#[test]
+fn copy_review_shows_a_title_that_arrived_during_inspection_but_rejects_a_later_rename() {
+    let mut desk = desk_in_copy();
+    let id = desk.rows().into_keys().next().unwrap();
+    let draft = desk.copies().join(&id).join("draft");
+    fs::write(&draft, "Keep this").unwrap();
+    let review = copy_review_during(&mut desk, "UPDATE threads SET title='Book notes'");
+    assert_eq!(review["reply"], "copy-review", "{review}");
+    assert_eq!(
+        review["copies"][0]["used_by"],
+        json!({"thread":PARENT,"title":"Book notes"})
+    );
+    let confirm = |review: &Value| json!({"op":"remove-copies","confirmation":review["confirmation"]});
+    desk.sql("UPDATE threads SET title='Another chapter'");
+    assert_eq!(desk.ask(&confirm(&review))["code"], "refused");
+    let current = copy_review_during(&mut desk, "UPDATE threads SET title='Final chapter'");
+    let discard = desk.ask(&confirm(&current));
+    assert_eq!(discard["discard"], true, "{discard}");
+    assert_eq!(discard["copies"][0]["used_by"]["title"], "Final chapter");
+    desk.sql("UPDATE threads SET title='New edition'");
+    assert_eq!(desk.ask(&confirm(&discard))["code"], "refused");
+    assert_eq!(fs::read(draft).unwrap(), b"Keep this");
+}
+
+#[test]
+fn copy_review_rejects_a_new_thread_even_with_the_same_title() {
+    let mut desk = desk_in_copy();
+    let review = copy_review_during(
+        &mut desk,
+        "INSERT INTO threads(id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at)
+         SELECT 't-other',harness_instance,harness_name,mode,title,cwd,2,2 FROM threads WHERE id='t-parent';
+         UPDATE threads SET copy_id=NULL,cwd='/work/Notes' WHERE id='t-parent'",
+    );
+    assert_eq!(review["code"], "refused", "{review}");
+    assert!(review["confirmation"].is_null());
+}
+
+fn check_review_while_busy(mut desk: Desk, finish: impl FnOnce(&mut Desk)) {
+    let id = desk.rows().into_keys().next().unwrap();
+    let request = json!({"op":"review-copies","type":"copy","project":desk.project,"id":id});
+    let review = desk
+        .service
+        .handle_request_from(90, true, false, Some(desk.person), &request, &mut desk.log);
+    finish(&mut desk);
+    let reply = review.reply.expect("a busy copy must be refused before inspection");
+    assert_eq!(reply["code"], "refused", "{reply}");
+    assert!(reply["message"].as_str().unwrap().contains("command"), "{reply}");
+    assert_eq!(desk.ask(&request)["reply"], "copy-review");
+}
+
+fn start_in_copy(desk: &mut Desk) -> crate::service::HarnessKey {
+    let key = crate::service::HarnessKey::Thread(PARENT.into());
+    let mut config = desk.service.resolve_launch_config("fake", None, &mut desk.log).unwrap();
+    config.program = "sleep".into();
+    config.args = vec!["30".into()];
+    desk.service
+        .ensure_harness_with_config(key.clone(), "fake", Some(config), &mut desk.log)
+        .unwrap();
+    key
+}
+
+#[test]
+fn copy_review_waits_for_a_departing_harness() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let mut desk = desk_in_copy();
+    let key = start_in_copy(&mut desk);
+    desk.service
+        .stop_harness_slot(&key, "after idle timeout", &mut desk.log);
+    assert!(!desk.service.departing_pids_of(&key).is_empty());
+    check_review_while_busy(desk, |desk| desk.service.kill_departures_of(&key, &mut desk.log));
+}
+
+#[test]
+fn copy_review_waits_for_a_command_in_a_thread_group_after_restart() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let mut desk = desk_in_copy();
+    let mut child = crate::sys::spawn_harness("cat", &[], &[], &[]).unwrap();
+    let root = desk.dir.join("groups");
+    let group = root.join("threads").join(PARENT);
+    let job = group.join("job");
+    fs::create_dir_all(&job).unwrap();
+    fs::write(root.join("cgroup.procs"), "").unwrap();
+    fs::write(group.join("cgroup.procs"), "").unwrap();
+    fs::write(group.join("cgroup.events"), "populated 1\n").unwrap();
+    fs::write(job.join("cgroup.procs"), child.id().to_string()).unwrap();
+    desk.restart();
+    desk.service.set_cgroup_root_for_test(root, &mut desk.log);
+    assert!(!desk.service.cgroups.retired(PARENT));
+    assert!(child.try_wait().unwrap().is_none());
+    check_review_while_busy(desk, |_| {
+        child.wait().unwrap();
+        fs::write(job.join("cgroup.procs"), "").unwrap();
+        fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+    });
+}
+
+fn command_in_copy(desk: &mut Desk) -> std::process::Child {
+    let child = crate::sys::spawn_harness("cat", &[], &[], &[]).unwrap();
+    desk.service
+        .cgroups
+        .record_fallback_process(PARENT, child.id(), crate::sys::start_time(child.id()).unwrap());
+    child
+}
+
+#[test]
+fn copy_review_waits_for_a_command_still_in_the_folder_after_thread_deletion() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let mut desk = desk_in_copy();
+    let id = desk.rows().into_keys().next().unwrap();
+    let path = desk.copies().join(&id);
+    let mut command = Command::new("cat")
+        .current_dir(&path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deleted = desk.service.delete_record(PARENT, None, &mut desk.log);
+    assert_eq!(
+        serde_json::to_value(deleted.reply.unwrap()).unwrap()["reply"],
+        "deleted"
+    );
+    let request = json!({"op":"review-copies","type":"copy","project":desk.project,"id":id});
+    let review = desk.ask(&request);
+    assert!(command.try_wait().unwrap().is_none());
+    command.wait().unwrap();
+    assert_eq!(review["code"], "refused", "{review}");
+    assert!(review["message"].as_str().unwrap().contains("command"), "{review}");
+    assert_eq!(desk.ask(&request)["reply"], "copy-review");
+}
+
+#[test]
+fn copy_review_waits_for_a_command_before_its_first_scan() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let mut desk = desk_in_copy();
+    let key = start_in_copy(&mut desk);
+    desk.service.begin_process_tracking(PARENT, 1);
+    let mut child = command_in_copy(&mut desk);
+    check_review_while_busy(desk, |desk| {
+        child.wait().unwrap();
+        desk.service.kill_slot(&key, "after the command ended", &mut desk.log);
+        desk.service.cgroups.forget_reaped_groups();
+    });
+}
+
+#[test]
+fn copy_review_waits_for_the_end_of_a_stopping_group() {
+    use crate::sys;
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let mut desk = desk_in_copy();
+    let mut child = command_in_copy(&mut desk);
+    let pass = sys::cleanup_pass();
+    sys::REFUSE_SIGNALS_TO.set(Some(child.id()));
+    desk.service.end_thread_slot(PARENT, "on thread archive", &mut desk.log);
+    sys::REFUSE_SIGNALS_TO.set(None);
+    drop(pass);
+    assert!(desk.service.next_departure_wait().is_some());
+    assert!(child.try_wait().unwrap().is_none());
+    check_review_while_busy(desk, |desk| {
+        child.wait().unwrap();
+        desk.service.finish_fallback_kills();
+        desk.service.cgroups.forget_reaped_groups();
+    });
 }
 
 fn finish_automatic_check(service: &mut Service) -> CheckedStart {
@@ -2301,6 +2510,155 @@ fn a_late_copy_of_an_ended_request_never_goes_to_the_next_one_with_the_same_key(
     desk.service.advance_preparing(&mut desk.log);
     assert_eq!(desk.service.next_preparing(), None);
     desk.holds_only(&[]);
+}
+
+#[test]
+fn retention_waits_for_the_returning_teammate_through_each_assignment_check() {
+    use crate::service::decode::SendRequest;
+    use crate::service::instances::DirectoryRequest;
+    use crate::service::{SendCaller, SendClient};
+    use crowbar_protocol::lever::{ClientRequest, ReviewCopies};
+
+    let mut desk = desk_in_copy();
+    let id = desk.rows().into_keys().next().unwrap();
+    let other = desk.create("other")["copy"]["id"].as_str().unwrap().to_owned();
+    let [selected, unrelated] = [id, other].map(|id| {
+        let target = ReviewCopies::Copy {
+            project: desk.project.clone(),
+            id,
+        };
+        desk.service.recorded().removal_plan(target, None).unwrap()
+    });
+    assert!(desk.service.retention_inputs(&selected).is_some());
+    let target = json!({"instance":"fake","model":"fixture","effort":"high"});
+    let message = json!({"op":"send","thread":"t-source","text":"Revise the book",
+    "delegate":{"kind":"saved","choice":{"members":[
+        {"role":"implementer","target":target,"access":"parent"},
+        {"role":"tester","target":target,"access":"parent","continue_child":PARENT}
+    ]}}});
+    let pending = || {
+        let mut check = checking("again");
+        check.request.thread = "t-source".into();
+        check.request.assignments = serde_json::from_value(json!([
+            {"instance":"fake","model":"fixture","effort":"high","role":"implementer",
+                "brief":"Revise the book","workspace":{"type":"copy"}},
+            {"instance":"fake","model":"fixture","effort":"high","role":"tester",
+                "brief":"Check the book","continue_child":PARENT}
+        ]))
+        .unwrap();
+        check.copies.push(selected.review.copies[0].copy.clone());
+        check
+    };
+    let client = SendClient {
+        peer_id: 1,
+        caller: SendCaller::Person,
+        from_surface: false,
+    };
+    let request = serde_json::from_value(message).unwrap();
+    let ClientRequest::Send { delegate, .. } = &request else {
+        panic!("a message");
+    };
+    let mut waiting = SendRequest::to_thread("t-source", "Revise the book").ok().unwrap();
+    waiting.delegate.clone_from(delegate);
+    let send = ProjectCheck::SendDelegate {
+        client,
+        request: Box::new(request),
+        folders: desk.service.folder_rules("/work/Notes".into()),
+        models_read: false,
+    };
+    let destination = ProjectCheck::Destination {
+        client,
+        request: Box::new(DirectoryRequest::Send(Box::new(waiting.clone()))),
+        cwd: "/work/Notes".into(),
+        reserved: Vec::new(),
+    };
+    let roles = ProjectCheck::ReadRoles {
+        request: pending().request,
+        reads: Vec::new(),
+        bridge: None,
+    };
+    let held = |desk: &Desk, stage: &str| {
+        assert!(
+            desk.service.retention_inputs(&selected).is_none(),
+            "the copy was eligible during {stage}"
+        );
+        assert!(
+            desk.service.retention_inputs(&unrelated).is_some(),
+            "the unrelated copy was held during {stage}"
+        );
+    };
+    let checking_project = |peer, check| PendingProject {
+        publication: None,
+        moving: None,
+        evidence: false,
+        request: Some((peer, check)),
+        deadline: Instant::now() + LIMIT,
+        wake: UnixStream::pair().unwrap().0,
+        result: mpsc::channel().1,
+    };
+    for (stage, check) in [
+        ("message", send),
+        ("folder", destination),
+        ("roles", roles),
+        ("assignment", ProjectCheck::Assign(pending())),
+    ] {
+        desk.service.instances.projects.push(checking_project(Some(1), check));
+        held(&desk, stage);
+        desk.service.instances.on_peer_gone(1);
+        assert!(desk.service.retention_inputs(&selected).is_some());
+    }
+    let mut visual = waiting.clone();
+    visual.shares = serde_json::from_value(json!([{"kind":"window","scope":"once","target":"viewer"}])).unwrap();
+    desk.service.hold_captured_send(
+        8,
+        Box::new(crate::service::ops::CapturedSend {
+            client: SendClient {
+                from_surface: true,
+                ..client
+            },
+            thread_id: "t-source".into(),
+            request: visual,
+            attached: Default::default(),
+            refused: None,
+        }),
+    );
+    let during_capture = desk.service.retention_inputs(&selected).is_none();
+    assert!(desk.service.retention_inputs(&unrelated).is_some());
+    let captured = desk
+        .service
+        .take_captured_send(8, &mut wire::Effects::default())
+        .unwrap();
+    desk.service.hold_captured_send(8, Box::new(captured));
+    let folder = ProjectCheck::Capture {
+        id: 8,
+        thread: Some("t-source".into()),
+        copy: None,
+        cwd: "/work/Notes".into(),
+        reserved: Vec::new(),
+    };
+    desk.service.instances.projects.push(checking_project(None, folder));
+    let during_recheck = desk.service.retention_inputs(&selected).is_none();
+    assert!(desk.service.retention_inputs(&unrelated).is_some());
+    desk.service.on_peer_gone(1);
+    assert!(desk.service.retention_inputs(&selected).is_some());
+    desk.service.instances.projects.pop().unwrap();
+    assert_eq!(
+        [during_capture, during_recheck],
+        [true, true],
+        "protect the teammate through capture and folder recheck"
+    );
+    desk.service.discovery.hold_send(client, "t-source", waiting);
+    held(&desk, "history");
+    desk.service.discovery.mark_pending_sends_stopped("t-source");
+    assert!(desk.service.retention_inputs(&selected).is_some());
+    let work = pending();
+    let digest = work.request.digest().unwrap();
+    let slots = [(0, ordered("another copy"))].into_iter().collect();
+    desk.service
+        .prepare(Preparing::new(1, work, digest, (2, Vec::new()), slots));
+    held(&desk, "preparing");
+    desk.service.instances.on_peer_gone(1);
+    assert!(desk.service.retention_inputs(&selected).is_some());
 }
 
 #[test]

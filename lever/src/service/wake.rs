@@ -153,6 +153,7 @@ impl Service {
             self.next_mcp_refresh(),
             self.next_project_check(),
             self.next_copy_deadline(),
+            self.next_copy_retention(),
             self.next_preparing(),
             self.next_thread_action(),
             self.next_discussion_wait(),
@@ -303,6 +304,9 @@ impl Service {
         }
         for (peer, outcome) in self.advance_removals(log) {
             effects.push_outcome(peer, outcome);
+        }
+        if self.settings_reload_pending() {
+            effects.extend(self.settings_changed(log));
         }
         effects.broadcasts.extend(self.advance_changes(log));
         let mut starts = Vec::new();

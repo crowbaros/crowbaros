@@ -530,6 +530,8 @@ pub enum ClientRequest {
     SetProjectStart(SetProjectStart),
     CreateProjectCopy(CreateProjectCopy),
     ProjectCopies(ProjectCopies),
+    CopyStorage,
+    SetCopyRetention(super::SetCopyRetention),
     ReviewCopies(super::ReviewCopies),
     Versions(super::VersionsRequest),
     IntegrateCopies(super::IntegrateCopies),
@@ -1032,6 +1034,7 @@ pub enum Reply {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<String>,
     },
+    CopyStorage(super::CopyStorage),
     CopyReview(Box<super::CopyReview>),
     Versions(Box<super::VersionReview>),
     CopyIntegration(Box<super::IntegrationResult>),

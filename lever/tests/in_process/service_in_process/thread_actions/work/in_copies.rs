@@ -11,7 +11,17 @@ const BESIDE_ITS_OWN: &str = "The person and threads you give work to may change
      Read a file again before you edit it, and keep changes you did not make.";
 const HERE: &str = "Name the files you changed and say that they are in this copy.";
 const BRING_OVER: &str = "Bring over only what the request covers.";
-const SHOWS: &str = "run (export GIT_INDEX_FILE=.git/lever-changes && git read-tree lever-start $(git rev-parse -q --verify HEAD) && { git add -A --ignore-errors; git diff --cached lever-start; })";
+const SHOWS: &str = concat!(
+    r#"run (d=$(mktemp -d) && trap 'rm -rf -- "$d"' EXIT && "#,
+    r#"export GIT_INDEX_FILE="$d/index" && "#,
+    "git read-tree $(git rev-parse -q --verify HEAD) lever-start && ",
+    "git update-index -q --refresh && ",
+    r#"git ls-files -moz --exclude-standard --exclude="${d##*/}/" >"$d/new" && "#,
+    r#"export GIT_OBJECT_DIRECTORY="$d" && "#,
+    r#"{ test ! -s "$d/new" || git --literal-pathspecs add --ignore-errors "#,
+    r#"--pathspec-from-file="$d/new" --pathspec-file-nul; "#,
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects git diff --cached lever-start; })",
+);
 
 #[test]
 fn a_delegate_in_a_copy_is_told_so_and_not_of_a_shared_folder() {

@@ -195,6 +195,7 @@ pub(crate) fn render_general(
                 .child(section_title("Window and drawer", palette))
                 .child(surface_group),
         )
+        .child(super::copies::render(view, palette, window, cx))
         .child(
             div()
                 .flex()

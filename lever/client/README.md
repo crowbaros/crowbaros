@@ -538,6 +538,11 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   waiting task before removing the copy it needs. The same command can
   clear a missing folder. You can still read a thread whose copy was
   removed. Start a new thread in the project to continue.
+
+  **Lever Settings → General → Project copies** shows total disk use.
+  To remove fully integrated copies after a delay, choose
+  [how long to keep them](../README.md#copy-storage-set-copy-retention).
+  The default is **Forever**.
 - **Starting choices.** When exactly one project matches, a fresh thread
   uses its [saved choices](../README.md#set-project-start) before the
   defaults in Lever Settings. Explicit `--harness`, `--model` and
@@ -838,8 +843,8 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   conversation in a new copy.
 
   The work stays in the copy until you or the parent [brings it
-  over](../README.md#where-a-delegate-works). Lever keeps the copy, and `tasks`
-  shows its path.
+  over](../README.md#where-a-delegate-works). Lever keeps the copy by
+  default, and `tasks` shows its path.
 
   <a id="comparing-versions"></a>
 

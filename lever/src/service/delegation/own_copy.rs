@@ -7,8 +7,8 @@ use crate::store::{TaskResult, left_out};
 use crowbar_protocol::lever::{CopyExclusion, CopyExclusions, CopyStart, ProjectCopy};
 use std::path::Path;
 
-const NOT_SHOWN: &str = "An error names what Git could not read. The diff leaves out new files that Git ignores and nobody committed, \
-     and what changed inside another repository in the copy.";
+const NOT_SHOWN: &str = "An error names what Git could not read. A fatal error means the diff is incomplete. \
+     The diff leaves out new files that Git ignores and nobody committed, and what changed inside another repository in the copy.";
 
 struct OwnCopy<'a> {
     copy: &'a ProjectCopy,

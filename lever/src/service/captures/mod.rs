@@ -29,6 +29,10 @@ pub(super) struct ShareCaptureTarget<'a> {
 }
 
 impl Service {
+    pub(super) fn capturing_delegates(&self) -> impl Iterator<Item = &crowbar_protocol::lever::SendDelegate> {
+        self.captures.send_delegates()
+    }
+
     /// The recordings threads have made for them.
     pub(super) fn recordings(&mut self) -> &mut Recordings {
         self.captures.recordings_mut()

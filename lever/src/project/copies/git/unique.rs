@@ -288,7 +288,7 @@ impl Repository {
         Ok(files)
     }
 
-    fn commits(&self) -> Result<BTreeSet<Oid>> {
+    fn commits(&self, automatic: bool) -> Result<BTreeSet<Oid>> {
         let mut objects = BTreeSet::new();
         self.objects.repository.odb()?.foreach(|id| {
             objects.insert(*id);
@@ -316,8 +316,12 @@ impl Repository {
         for id in objects {
             check(self.until)?;
             let _pin = self.objects.pin(id)?;
-            if self.kind(id)? == ObjectType::Commit {
-                commits.insert(id);
+            match self.kind(id)? {
+                ObjectType::Tag if automatic => return Err(invalid()),
+                ObjectType::Commit => {
+                    commits.insert(id);
+                }
+                _ => {}
             }
         }
         if self.head.is_some_and(|id| !commits.contains(&id)) {
@@ -326,8 +330,7 @@ impl Repository {
         Ok(commits)
     }
 
-    fn references(&self) -> Result<Vec<Oid>> {
-        let mut refs = Vec::new();
+    fn references(&self, mut visit: impl FnMut(&str, Option<Oid>) -> Result<()>) -> Result<()> {
         let mut dirs = vec![self.common.join("refs")];
         let mut left = MAX_ENTRIES;
         while let Some(dir) = dirs.pop() {
@@ -350,9 +353,8 @@ impl Repository {
                         return Err(invalid());
                     }
                     let value = source::line(&path)?;
-                    if !value.starts_with("ref: ") {
-                        refs.push(source::oid(&value)?);
-                    }
+                    let id = (!value.starts_with("ref: ")).then(|| source::oid(&value)).transpose()?;
+                    visit(name, id)?;
                 }
             }
         }
@@ -363,12 +365,28 @@ impl Repository {
                     return Err(invalid());
                 }
                 if source::file_at(&self.common.join(path_for(name.as_bytes())?), MAX_REFS)?.is_none() {
-                    refs.push(source::oid(value)?);
+                    visit(name, Some(source::oid(value)?))?;
                 }
             }
         }
-        refs.extend(self.head);
-        Ok(refs)
+        Ok(())
+    }
+
+    fn check_copy_references(&self, git: &super::CopyGit) -> Result<()> {
+        let branch = format!("refs/heads/{}", git.branch);
+        self.references(|name, id| {
+            let expected = match name {
+                "refs/lever-start" => git.start_revision.as_ref().or(git.base_revision.as_ref()),
+                "refs/lever-base" => git.compared.as_ref().map(|base| &base.revision),
+                "refs/lever-previous" => git.previous_revision.as_ref(),
+                _ if name == branch => git.base_revision.as_ref(),
+                _ => None,
+            };
+            if id.ok_or_else(invalid)?.to_string() != *expected.ok_or_else(invalid)? {
+                return Err(invalid());
+            }
+            Ok(())
+        })
     }
 
     fn reachable(&self, commits: &BTreeSet<Oid>) -> Result<BTreeSet<Oid>> {
@@ -388,7 +406,12 @@ impl Repository {
             .lines()
             .map(source::oid)
             .collect::<Result<BTreeSet<_>>>()?;
-        let mut refs = self.references()?;
+        let mut refs = Vec::new();
+        self.references(|_, id| {
+            refs.extend(id);
+            Ok(())
+        })?;
+        refs.extend(self.head);
         let mut seen = BTreeSet::new();
         while let Some(id) = refs.pop() {
             if !seen.insert(id) {
@@ -464,6 +487,7 @@ impl GitWork {
         working: &Path,
         ignores: &mut Ignores,
         until: Instant,
+        automatic: bool,
     ) -> Result<Self> {
         let git = copy.git.as_ref().ok_or_else(invalid)?;
         let temp = tempfile::tempdir()?;
@@ -472,7 +496,10 @@ impl GitWork {
         if let Some(rules) = source::read(&own.common.join("info/exclude"), IGNORE_BYTES)? {
             ignores.add(Path::new(""), &source::without_own_rules(&rules))?;
         }
-        let mut commits = own.commits()?;
+        if automatic {
+            own.check_copy_references(git)?;
+        }
+        let mut commits = own.commits(automatic)?;
         let base = git.base_revision.as_deref().map(source::oid).transpose()?;
         let start = git
             .start_revision

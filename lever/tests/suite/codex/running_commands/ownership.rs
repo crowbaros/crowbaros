@@ -176,6 +176,220 @@ while Path("probe.py").exists() and not Path("finish").exists() and time.monoton
     }
 }
 
+#[test]
+fn copy_review_allows_the_idle_harness_bridge_in_the_copy() {
+    remove_with_idle_bridge(false);
+}
+
+#[test]
+fn retention_allows_the_idle_harness_bridge_in_the_copy() {
+    remove_with_idle_bridge(true);
+}
+
+fn remove_with_idle_bridge(automatic: bool) {
+    use crate::projects::copies::retention::{choose, expire, integrate, wait_removed};
+
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    fs::create_dir(&book).unwrap();
+    fs::write(book.join("text"), "start").unwrap();
+    let instance = codex_instance("fixture", "Fixture", &dir.0);
+    let lever = quick_idle_in(&dir.0, instance, &dir.0.join("no-cgroups"), 120_000);
+    let mut peer = handshake(&lever.person);
+    let project = call(&mut peer, json!({"op":"open-project","path":book}))["project"].clone();
+    let launched = call(
+        &mut peer,
+        json!({"op":"launch-thread","project":project,"request_id":"draft","instance":"fixture",
+               "title":"Draft","workspace":{"type":"copy"},"message":"Keep the bridge open"}),
+    );
+    assert_eq!(launched["reply"], "thread-launched", "{launched}");
+    let thread = launched["thread_id"].as_str().unwrap();
+    wait_until("the copy's turn to finish", || {
+        resume(&mut peer, thread)["turns"][0]["state"] == "done"
+    });
+    let path = Path::new(launched["copy_path"].as_str().unwrap());
+    let bridge = read_pid_file(&dir.0.join("idle-bridge"));
+    assert_eq!(fs::read_link(format!("/proc/{bridge}/cwd")).unwrap(), path);
+    if automatic {
+        fs::write(path.join("draft"), "ready").unwrap();
+        let point = integrate(&mut peer, &project, &launched["copy_id"], "draft");
+        expire(&lever, &point);
+        assert!(alive(bridge));
+        choose(&mut peer, "forever", "one-day");
+        wait_removed(&lever, &launched["copy_id"]);
+        assert_eq!(fs::read(book.join("draft")).unwrap(), b"ready");
+    } else {
+        let review = call(
+            &mut peer,
+            json!({"op":"review-copies","type":"copy","project":project,"id":launched["copy_id"]}),
+        );
+        assert_eq!(review["reply"], "copy-review", "{review}");
+        assert!(alive(bridge));
+        let removed = call(
+            &mut peer,
+            json!({"op":"remove-copies","confirmation":review["confirmation"]}),
+        );
+        assert_eq!(removed["reply"], "copies-removed", "{removed}");
+    }
+    assert!(!path.exists());
+    assert_eq!(fs::read(book.join("text")).unwrap(), b"start");
+}
+
+#[test]
+fn retention_and_manual_removal_wait_for_a_command_that_outlived_its_harness() {
+    command_in_expired_copy(None, None);
+}
+
+#[test]
+fn retention_and_manual_removal_wait_for_a_command_after_lever_restarts() {
+    command_in_expired_copy(Some(libc::SIGTERM), None);
+}
+
+#[test]
+fn retention_and_manual_removal_wait_for_a_command_after_lever_restarts_with_cgroups() {
+    if let Some(group) = crate::thread_processes::DelegatedCgroupGuard::try_create() {
+        command_in_expired_copy(Some(libc::SIGTERM), Some(&group.root));
+    }
+}
+
+#[test]
+fn retention_and_manual_removal_wait_for_a_command_after_lever_crashes() {
+    command_in_expired_copy(Some(libc::SIGKILL), None);
+}
+
+#[test]
+fn copy_review_waits_for_a_command_left_in_the_copy_when_the_thread_moves() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    fs::create_dir(&book).unwrap();
+    fs::write(book.join("text"), "start").unwrap();
+    let lever = quick_idle(&dir.0, codex_instance("fixture", "Fixture", &dir.0));
+    let mut peer = handshake(&lever.person);
+    let project = call(&mut peer, json!({"op":"open-project","path":book}))["project"].clone();
+    let launched = call(
+        &mut peer,
+        json!({"op":"launch-thread","project":project,"request_id":"draft","instance":"fixture",
+               "title":"Draft","workspace":{"type":"copy"},"message":"Check the text"}),
+    );
+    assert_eq!(launched["reply"], "thread-launched", "{launched}");
+    let thread = launched["thread_id"].as_str().unwrap();
+    wait_until("the copy's turn to finish", || {
+        resume(&mut peer, thread)["turns"][0]["state"] == "done"
+    });
+    let path = Path::new(launched["copy_path"].as_str().unwrap());
+    let projects = call(&mut peer, json!({"op":"projects"}));
+    let folders = &projects["projects"][0]["folder_identities"];
+    let marker = dir.0.join(format!("leave-command-{thread}"));
+    fs::write(&marker, "").unwrap();
+    let moved = call(
+        &mut peer,
+        json!({"op":"move-to-project","thread":thread,"turns":1,
+               "from":{"project":project,"cwd":path,"folder_identity":folders},
+               "to":{"project":project,"cwd":book,"folder_identity":folders[book.to_str().unwrap()]}}),
+    );
+    assert_eq!(moved["reply"], "project-saved", "{moved}");
+    let command = read_pid_file(&dir.0.join(format!("child-{thread}")));
+    let request = json!({"op":"review-copies","type":"copy","project":project,"id":launched["copy_id"]});
+    let review = call(&mut peer, request.clone());
+    assert_eq!(fs::read_link(format!("/proc/{command}/cwd")).unwrap(), path);
+    fs::remove_file(marker).unwrap();
+    wait_until("the command to finish", || !alive(command));
+    assert_eq!(review["code"], "refused", "{review}");
+    assert!(review["message"].as_str().unwrap().contains("command"), "{review}");
+    assert_eq!(call(&mut peer, request)["reply"], "copy-review");
+}
+
+fn command_in_expired_copy(restart: Option<libc::c_int>, group: Option<&Path>) {
+    use crate::projects::copies::retention::{choose, expire, integrate, wait_removed};
+
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    fs::create_dir(&book).unwrap();
+    fs::write(book.join("text"), "start").unwrap();
+    fs::write(dir.0.join("record-pids"), "").unwrap();
+    let mut instance = codex_instance("fixture", "Fixture", &dir.0);
+    let fallback = dir.0.join("no-cgroups");
+    let groups = group.unwrap_or(&fallback);
+    let mut lever = quick_idle_in(&dir.0, instance.clone(), groups, 120_000);
+    let mut peer = handshake(&lever.person);
+    let project = call(&mut peer, json!({"op":"open-project","path":book}))["project"].clone();
+    let mut copies = ["one", "two"].map(|key| {
+        let launch = call(
+            &mut peer,
+            json!({"op":"launch-thread","project":project,"request_id":key,
+                "instance":"fixture","title":key,"workspace":{"type":"copy"},"message":"Check the text"}),
+        );
+        assert_eq!(launch["reply"], "thread-launched", "{launch}");
+        let thread = launch["thread_id"].as_str().unwrap();
+        wait_until("the copy's turn to finish", || {
+            resume(&mut peer, thread)["turns"][0]["state"] == "done"
+        });
+        let path = Path::new(launch["copy_path"].as_str().unwrap());
+        fs::write(path.join(key), key).unwrap();
+        let point = integrate(&mut peer, &project, &launch["copy_id"], key);
+        expire(&lever, &point);
+        launch
+    });
+    copies.sort_by(|a, b| a["copy_id"].as_str().cmp(&b["copy_id"].as_str()));
+    let [busy, control] = copies;
+    let thread = busy["thread_id"].as_str().unwrap();
+    let path = Path::new(busy["copy_path"].as_str().unwrap());
+    let request = json!({"op":"review-copies","type":"copy","project":project,"id":busy["copy_id"]});
+    let review = call(&mut peer, request.clone());
+    assert_eq!(review["copies"][0]["work"], "clean", "{review}");
+    let harness = read_pid_file(&dir.0.join(format!("pids-{thread}")));
+    let marker = dir.0.join(format!("leave-command-{thread}"));
+    fs::write(&marker, "").unwrap();
+    instance["env"] = json!({"TAG":"changed"});
+    let changed = call(&mut peer, json!({"op":"update-instance","instance":instance}));
+    assert_eq!(changed["reply"], "instance", "{changed}");
+    let command = read_pid_file(&dir.0.join(format!("child-{thread}")));
+    wait_until("the idle harness to exit", || !alive(harness));
+    assert!(alive(command));
+    if let Some(signal) = restart {
+        let before = call(&mut peer, request.clone());
+        assert_eq!(before["code"], "refused", "{before}");
+        lever.signal(signal);
+        assert_eq!(lever.wait().success(), signal == libc::SIGTERM);
+        lever = quick_idle_in(&dir.0, instance, groups, 120_000);
+        peer = handshake(&lever.person);
+        assert!(alive(command));
+        if let Some(root) = group {
+            let members = fs::read_to_string(root.join("threads").join(thread).join("cgroup.procs")).unwrap();
+            assert!(members.lines().any(|pid| pid.parse() == Ok(command)));
+        }
+    }
+    assert_eq!(fs::read_link(format!("/proc/{command}/cwd")).unwrap(), path);
+    choose(&mut peer, "forever", "one-day");
+    wait_removed(&lever, &control["copy_id"]);
+    let kept = path.is_dir();
+    let removal = if restart.is_some() {
+        call(&mut peer, request.clone())
+    } else {
+        call(
+            &mut peer,
+            json!({"op":"remove-copies","confirmation":review["confirmation"]}),
+        )
+    };
+    assert!(alive(command));
+    if restart.is_some() {
+        fs::remove_file(marker).unwrap();
+    } else {
+        assert_eq!(call(&mut peer, json!({"op":"stop","thread":thread}))["reply"], "ok");
+    }
+    wait_until("the command to end", || !alive(command));
+    assert!(kept, "retention removed the running command's working folder");
+    assert_eq!(removal["code"], "refused", "{removal}");
+    assert!(removal["message"].as_str().unwrap().contains("command"), "{removal}");
+    assert!(path.is_dir());
+    wait_until("the copy to be free again", || {
+        call(&mut peer, request.clone())["reply"] == "copy-review"
+    });
+    choose(&mut peer, "one-day", "seven-days");
+    wait_removed(&lever, &busy["copy_id"]);
+    assert!(!path.exists());
+}
+
 fn start_second(peer: &mut UnixStream, work: &Path, thread: &str) -> u32 {
     fs::write(work.join("probe.py"), LISTENER).unwrap();
     let _ = fs::remove_file(work.join("server"));

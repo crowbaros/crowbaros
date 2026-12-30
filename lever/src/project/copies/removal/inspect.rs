@@ -3,11 +3,12 @@ use super::super::{Ignores, MAX_FILE, stage::pinned, verify};
 use super::inventory::{Inventory, MAX_FILES};
 use super::{CHANGED, CopyWork, DIRECTORY, File, Path, ProjectCopy, Result, UNCHECKED, failure, identity, under};
 use crate::project::entries::unchanged;
+use crowbar_protocol::lever::CopyFolder;
 use git2::{ObjectType, Oid};
 use rustix::fs::{AtFlags, Dir, FileType, OFlags, Stat, statat};
 use rustix::io::Errno;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
@@ -15,6 +16,7 @@ use std::os::unix::fs::MetadataExt;
 use std::time::Instant;
 
 const EXAMPLES: usize = 6;
+const GIT_FILE_NAMES: usize = 128;
 const LIBGIT2_HOOK_SAMPLE: &str = "d125ec83f4f222dd5c1f0b2b1c96e974825077be";
 const UPDATE: &str = ".git/lever-update";
 const INSPECT: OFlags = OFlags::PATH.union(OFlags::CLOEXEC).union(OFlags::NOFOLLOW);
@@ -25,6 +27,16 @@ pub(super) struct Measured {
     pub(super) work: CopyWork,
     pub(super) seal: String,
     pub(super) inventory: Inventory,
+    pub(super) git: GitReview,
+}
+
+pub(in crate::project) type GitFiles = BTreeMap<String, String>;
+
+#[derive(Clone, Debug)]
+pub(super) struct GitReview {
+    pub(super) original: Option<GitFiles>,
+    pub(super) files: GitFiles,
+    pub(super) named_hooks: BTreeSet<String>,
 }
 
 #[derive(Default)]
@@ -84,7 +96,8 @@ fn registry(dir: &File, at: &Path) -> Result<Option<u64>> {
     Ok(Some(worktrees.st_ino))
 }
 
-struct Walk {
+struct Walk<'a> {
+    occupied: Option<&'a HashSet<(u64, u64)>>,
     until: Instant,
     remaining: usize,
     bytes: u64,
@@ -93,6 +106,9 @@ struct Walk {
     paths: Vec<String>,
     seal: Sha256,
     inventory: Inventory,
+    git_start: Option<GitFiles>,
+    git_files: BTreeMap<String, Inventory>,
+    named_hooks: BTreeSet<String>,
     ignores: Ignores,
     git: Option<GitWork>,
     source: File,
@@ -126,14 +142,62 @@ fn source_file(source: &File, path: &Path) -> Result<Option<Version>> {
     }
 }
 
-impl Walk {
+impl Walk<'_> {
+    fn new(source: File, inventory: Inventory, until: Instant) -> Self {
+        Self {
+            occupied: None,
+            source,
+            until,
+            remaining: MAX_FILES,
+            bytes: 0,
+            links: HashSet::new(),
+            edits: 0,
+            paths: Vec::new(),
+            seal: Sha256::new(),
+            inventory,
+            git_start: None,
+            git_files: BTreeMap::new(),
+            named_hooks: BTreeSet::new(),
+            git: None,
+            ignores: Ignores::default(),
+        }
+    }
+
     fn remember(&mut self, path: &Path) {
         self.edits += 1;
         self.seal.update(b"edit");
         self.seal.update(path.as_os_str().as_bytes());
-        if self.paths.len() < EXAMPLES {
+        if self.git.is_some() && path.starts_with(".git/hooks") {
+            let name = named(path);
+            if self.named_hooks.len() < EXAMPLES
+                || self.git_start.as_ref().is_some_and(|start| start.contains_key(&name))
+            {
+                self.named_hooks.insert(name);
+            }
+        } else if self.paths.len() < EXAMPLES {
             self.paths.push(named(path));
         }
+    }
+
+    fn record_git(&mut self, path: &Path, stat: &Stat, counted: bool) {
+        if !path.starts_with(".git") || path == Path::new(".git/index") {
+            return;
+        }
+        let name = if path.starts_with(".git/objects") {
+            ".git/objects".to_string()
+        } else if counted {
+            return;
+        } else {
+            let name = named(path);
+            if self.git_files.len() < GIT_FILE_NAMES
+                || self.git_start.as_ref().is_some_and(|start| start.contains_key(&name))
+            {
+                name
+            } else {
+                ".git".to_string()
+            }
+        };
+        self.git_files.entry(name).or_default().record_file(path, stat);
     }
 
     fn charge(&mut self, path: &Path, stat: &Stat) {
@@ -211,6 +275,12 @@ impl Walk {
             return Err(failure(UNCHECKED));
         }
         let before = dir.metadata()?;
+        if self
+            .occupied
+            .is_some_and(|folders| folders.contains(&(before.dev(), before.ino())))
+        {
+            return Err(failure(super::IN_USE));
+        }
         let level = self.ignores.stack.len();
         if self.git.is_some() && !hidden {
             self.ignores.read(dir, at)?;
@@ -259,8 +329,12 @@ impl Walk {
                 self.folder(&sub, &path, ignored, child)?;
             } else {
                 self.inventory.add(&path, &stat, None)?;
+                let edits = self.edits;
                 if hook || !ignored || self.git.as_ref().is_some_and(|git| git.tracked.contains(&path)) {
                     self.check_file(dir, &name, &stat, &path)?;
+                }
+                if kind == FileType::RegularFile {
+                    self.record_git(&path, &stat, self.edits != edits);
                 }
             }
         }
@@ -292,7 +366,7 @@ impl Walk {
         } else {
             CopyWork::Unique {
                 edits: self.edits,
-                paths: self.paths,
+                paths: examples(&self.named_hooks, &self.paths),
                 commits: ids.len() as u64,
                 revisions: ids.iter().take(EXAMPLES).map(ToString::to_string).collect(),
             }
@@ -302,8 +376,35 @@ impl Walk {
             work,
             seal: format!("{:x}.{}", self.seal.finalize(), self.inventory.digest()),
             inventory: self.inventory,
+            git: GitReview {
+                original: self.git_start,
+                files: self
+                    .git_files
+                    .into_iter()
+                    .map(|(path, files)| (path, files.digest()))
+                    .collect(),
+                named_hooks: self.named_hooks,
+            },
         }
     }
+}
+
+pub(super) fn examples(git: &BTreeSet<String>, paths: &[String]) -> Vec<String> {
+    git.iter()
+        .take(EXAMPLES / 2)
+        .chain(paths.iter().filter(|path| !git.contains(*path)))
+        .chain(git.iter().skip(EXAMPLES / 2))
+        .take(EXAMPLES)
+        .cloned()
+        .collect()
+}
+
+pub(in crate::project) fn git_files(folder: &CopyFolder) -> Result<GitFiles> {
+    let root = verify(folder)?;
+    let git = under(&root, Path::new(".git"), DIRECTORY)?;
+    let mut walk = Walk::new(root, Inventory::default(), Instant::now() + super::super::TIME_LIMIT);
+    walk.folder(&git, Path::new(".git"), true, Worktrees::default())?;
+    Ok(walk.finish().git.files)
 }
 
 pub(super) fn measure(
@@ -312,32 +413,23 @@ pub(super) fn measure(
     working: &Path,
     until: Instant,
     inventory: Inventory,
+    check: &super::Check,
+    git_start: Option<GitFiles>,
 ) -> Result<Measured> {
     match under(dir, Path::new(UPDATE), INSPECT) {
         Ok(_) => return Err(failure(super::REVIEW_BACKUP)),
         Err(Errno::NOENT | Errno::NOTDIR) => {}
         Err(_) => return Err(failure(UNCHECKED)),
     }
-    let source = verify(&copy.source)?;
-    let mut ignores = Ignores::default();
-    let git = copy
+    let mut walk = Walk::new(verify(&copy.source)?, inventory, until);
+    walk.occupied = Some(check.occupied.as_ref().map_err(|_| failure(UNCHECKED))?);
+    walk.git_start = git_start;
+    walk.git = copy
         .git
         .as_ref()
-        .map(|_| GitWork::read(copy, working, &mut ignores, until))
+        .map(|_| GitWork::read(copy, working, &mut walk.ignores, until, check.automatic))
         .transpose()?;
-    let mut walk = Walk {
-        source,
-        until,
-        remaining: MAX_FILES,
-        bytes: dir.metadata()?.blocks().saturating_mul(512),
-        links: HashSet::new(),
-        edits: 0,
-        paths: Vec::new(),
-        seal: Sha256::new(),
-        inventory,
-        git,
-        ignores,
-    };
+    walk.bytes = dir.metadata()?.blocks().saturating_mul(512);
     walk.seal.update(copy.working.identity.as_bytes());
     walk.folder(dir, Path::new(""), false, Worktrees::default())?;
     walk.missing()?;

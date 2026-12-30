@@ -40,6 +40,10 @@ pub(super) struct Inventory {
 }
 
 impl Inventory {
+    pub(super) fn record_file(&mut self, path: &Path, stat: &Stat) {
+        self.hash.update(mark(path, stat, None, false));
+    }
+
     pub(super) fn prepare(parent: &File) -> Result<Self> {
         let file = tempfile::tempfile_in(pinned(parent))?;
         file.set_permissions(std::fs::Permissions::from_mode(0o600))?;

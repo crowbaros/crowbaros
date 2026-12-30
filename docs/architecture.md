@@ -2966,9 +2966,9 @@ today from the deliveries that establish these guarantees.
   both folder identities before the worker publishes by a rename that
   cannot replace another entry. Until it is complete, a copy's folder has a
   name that no record knows, so a start removes a half-made copy by that
-  name alone and never decides from a missing record. A complete copy stays
-  until the person removes it, with two exceptions. If publication fails, Lever removes
-  the copy and its record. A copy made for a delegate is
+  name alone and never decides from a missing record. A complete copy
+  stays by default. If publication fails, Lever removes the copy and its
+  record. A copy made for a delegate is
   recorded as held for its task, and no launch, direct start, fork or project
   action can use it until the task takes it. If none does, Lever removes it
   at once or at its next start, after checking that no thread or launch uses
@@ -2987,6 +2987,34 @@ today from the deliveries that establish these guarantees.
   A restart finishes an approved removal. The record marks the copy gone
   so its threads can still be read and cannot start work there.
   A copy ID grants no authority.
+  The person can set [retention after integration](../lever/README.md#copy-storage-set-copy-retention)
+  for independent and delegated copies. The recovery store links a complete
+  application to the copy’s starting point and the revision compared at
+  apply time. It saves a fingerprint of the selected edits, the resulting
+  files and the recovery entries. The period starts at successful application.
+  A new application retires the earlier link before writing.
+  Only a current receipt, complete file coverage, unchanged ownership and
+  turn history, and a clean removal review can authorize automatic removal.
+  Before inspection and again before automatic removal, Lever checks
+  for a return to a teammate who uses the copy. It keeps the copy while
+  checking the message, capturing an attached Share, rechecking the
+  folder, reading roles, waiting for approval or preparing the assignment.
+  The reservation transaction checks queued messages and
+  working turns for that choice, even when the parent works elsewhere.
+  A worker checks the project result and recovery files again. It holds
+  the recovery lock and excludes changes to the retention period through
+  the rename that commits the copy to erasure. Settings reloads that arrive
+  during that step wait for the worker before announcing a new period.
+  Both reviews check Git metadata against file fingerprints saved with
+  the starting point before publication. They cover configuration,
+  references, objects and pending work. The index is compared by its
+  entries so a refresh of file timestamps alone is harmless.
+  The person socket reports
+  the period in instance snapshots independently of the storage walk.
+  A restart returns an automatic review to the original name for a fresh
+  decision, or resumes an erasure from its saved inventory. A separate
+  bounded walk measures allocated blocks under the copies directory,
+  including hidden folders with no record. Measuring grants no authority.
   An independent launch can prepare a copy or claim an available one
   from the selected project. When approval is required, ask before
   preparation and again with the actual folder and harness choices.

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crowbar_protocol::lever::{ANTIGRAVITY_INSTANCE_ID, LastPick, ModelInfo, expand_tilde};
+use crowbar_protocol::lever::{
+    ANTIGRAVITY_INSTANCE_ID, CopyStorage, LastPick, ModelInfo, SetCopyRetention, expand_tilde,
+};
 use std::sync::Mutex;
 
 struct FakeBackend {
@@ -110,6 +112,7 @@ fn recipe_details(recipe: &str) -> VendorAppDetails {
 }
 
 struct FakeInner {
+    copies: CopyStorage,
     connected: bool,
     lever_version: String,
     snapshot: InstancesSnapshot,
@@ -184,9 +187,11 @@ impl FakeBackend {
         );
         Self {
             inner: Mutex::new(FakeInner {
+                copies: CopyStorage::default(),
                 connected: true,
                 lever_version: "0.4.2".into(),
                 snapshot: InstancesSnapshot {
+                    copy_retention: Default::default(),
                     project_delegation: vec![],
                     instances: vec![
                         HarnessInstanceStatus {
@@ -634,6 +639,25 @@ impl LeverBackend for FakeBackend {
         inner.writes += 1;
         inner.snapshot.new_thread = new_thread.clone();
         Ok(new_thread)
+    }
+
+    fn copy_storage(&self) -> Result<CopyStorage, BackendError> {
+        Ok(self.inner.lock().unwrap().copies.clone())
+    }
+
+    fn set_copy_retention(&self, change: SetCopyRetention) -> Result<(), BackendError> {
+        let mut inner = self.inner.lock().unwrap();
+        Self::take_refusal(&mut inner)?;
+        if inner.copies.retention != change.expected {
+            return Err(BackendError::Refused {
+                code: "refused".into(),
+                message: "Settings changed.".into(),
+            });
+        }
+        inner.copies.retention = change.retention;
+        inner.snapshot.copy_retention = change.retention;
+        inner.writes += 1;
+        Ok(())
     }
 
     fn set_delegation(&self, expected: DelegationSettings, delegation: DelegationSettings) -> Result<(), BackendError> {
