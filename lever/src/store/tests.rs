@@ -1432,7 +1432,7 @@ fn cleanup_io_a_large_commit_leaves_the_checkpoint_to_a_worker() {
         "the committing thread copied pages back into the database"
     );
     store.schedule_checkpoint();
-    drop(store.checkpoints.take());
+    store.conn.finish_checkpoints();
     assert_eq!(progress(&store), (pages, pages));
     let path = store.path().to_owned();
     store.close().unwrap();

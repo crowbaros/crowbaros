@@ -1,6 +1,7 @@
-use super::Store;
+use super::StoreConnection;
 use crate::disk_worker::DiskWorker;
 use rusqlite::{Connection, OpenFlags};
+use std::path::Path;
 use std::sync::mpsc::TrySendError;
 use std::time::Duration;
 
@@ -18,18 +19,18 @@ fn checkpoint_if_due(db: &Connection, threshold: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
-impl Store {
-    pub(crate) fn start_checkpoints(&mut self) -> Result<(), String> {
+impl StoreConnection {
+    pub(in crate::store) fn start_checkpoints(&mut self, path: &Path) -> Result<(), String> {
         let failed = |err| format!("could not set up database checkpoints: {err}");
         let threshold: i64 = self
-            .conn
+            .db
             .pragma_query_value(None, "wal_autocheckpoint", |row| row.get(0))
             .map_err(failed)?;
         if threshold <= 0 {
             return Ok(());
         }
         let db = Connection::open_with_flags(
-            self.path(),
+            path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
         .map_err(failed)?;
@@ -39,7 +40,7 @@ impl Store {
             let _ = checkpoint_if_due(&db, threshold);
         })
         .map_err(|err| format!("could not start database checkpoints: {err}"))?;
-        self.conn.pragma_update(None, "wal_autocheckpoint", 0).map_err(failed)?;
+        self.db.pragma_update(None, "wal_autocheckpoint", 0).map_err(failed)?;
         self.checkpoints = Some(Checkpoints {
             worker,
             changes: 0,
@@ -48,19 +49,17 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn schedule_checkpoint(&mut self) {
+    pub(in crate::store) fn schedule_checkpoint(&mut self) {
         let Some(checkpoints) = &mut self.checkpoints else {
             return;
         };
-        let changes = self.conn.total_changes();
+        let changes = self.db.total_changes();
         if changes == checkpoints.changes {
             return;
         }
         checkpoints.changes = changes;
         if let Err(TrySendError::Disconnected(())) = checkpoints.worker.offer(()) {
-            let _ = self
-                .conn
-                .pragma_update(None, "wal_autocheckpoint", checkpoints.threshold);
+            let _ = self.db.pragma_update(None, "wal_autocheckpoint", checkpoints.threshold);
             self.checkpoints = None;
         }
     }

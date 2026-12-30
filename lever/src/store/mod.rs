@@ -7,7 +7,6 @@
 //! real SQLite.
 
 mod catalogs;
-mod checkpoints;
 mod connection;
 mod folders;
 mod patches;
@@ -545,7 +544,6 @@ fn trailing_magic_prefix_len(s: &str) -> usize {
 pub struct Store {
     path: PathBuf,
     state_identity: DirectoryIdentity,
-    checkpoints: Option<checkpoints::Checkpoints>,
     conn: connection::StoreConnection,
 }
 
@@ -620,11 +618,18 @@ impl Store {
         let store = Self {
             path: database,
             state_identity,
-            checkpoints: None,
             conn,
         };
         store.retire_scheduled_sessions(None)?;
         Ok(store)
+    }
+
+    pub(crate) fn start_checkpoints(&mut self) -> Result<(), String> {
+        self.conn.start_checkpoints(&self.path)
+    }
+
+    pub(crate) fn schedule_checkpoint(&mut self) {
+        self.conn.schedule_checkpoint();
     }
 
     pub(crate) fn text_wait(&self) -> Option<std::time::Duration> {
@@ -646,7 +651,6 @@ impl Store {
     pub fn close(self) -> Result<(), String> {
         self.save_text(None)?;
         let path = self.path;
-        drop(self.checkpoints);
         self.conn
             .close()
             .map_err(|e| format!("could not close database {}: {e}", path.display()))?;
