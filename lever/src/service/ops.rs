@@ -4042,10 +4042,7 @@ impl Service {
         {
             match self.resolve_harness_config_and_keys(plan.instance_id()) {
                 Ok((cfg, keys)) => {
-                    if self.instances.keyring_was_locked(plan.instance_id()) {
-                        self.apply_unlocked_secret_probe(plan.instance_id(), &keys, None, log);
-                        self.request_keyring_probe();
-                    }
+                    self.record_launch_keys(plan.instance_id(), keys, log);
                     Some(cfg)
                 }
                 Err(crate::keyring::KeyringError::Locked(msg)) => {

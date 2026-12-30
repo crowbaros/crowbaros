@@ -84,16 +84,23 @@ impl Service {
         }
     }
 
+    pub(in super::super) fn record_launch_keys(&mut self, id: &str, keys: Vec<String>, log: &mut Log) {
+        let Some(probe) = self.instances.probed.get_mut(id) else {
+            return;
+        };
+        if probe.keyring_probed && !probe.keyring_locked {
+            return;
+        }
+        probe.sensitive_env_set = keys;
+        probe.keyring_probed = true;
+        self.apply_unlocked_secret_probe(id, &[], None, log);
+        self.request_keyring_probe();
+    }
+
     /// Immediately reflects a successful keyring write or deletion in cached
     /// probe state so callers and broadcasts stay accurate while the
     /// background probe catches up.
-    pub(in super::super) fn apply_unlocked_secret_probe(
-        &mut self,
-        id: &str,
-        added: &[String],
-        removed: Option<&str>,
-        log: &mut Log,
-    ) {
+    fn apply_unlocked_secret_probe(&mut self, id: &str, added: &[String], removed: Option<&str>, log: &mut Log) {
         let Some(inst) = self.instance_config(id).cloned() else {
             return;
         };
@@ -102,7 +109,6 @@ impl Service {
         };
         let was_locked = probe.keyring_locked;
         probe.keyring_locked = false;
-        probe.keyring_probed = true;
         if let Some(removed_key) = removed {
             probe.sensitive_env_set.retain(|k| k != removed_key);
         }
@@ -115,7 +121,8 @@ impl Service {
             probe.state = if !factory::describe(inst.kind).tracks_signin {
                 InstanceState::Ready
             } else if probe.signed_in_as.is_some()
-                || crate::probe::sensitive_env_implies_signin(inst.kind, &probe.sensitive_env_set)
+                || !super::checks_sign_in(&inst)
+                    && crate::probe::sensitive_env_implies_signin(inst.kind, &probe.sensitive_env_set)
             {
                 InstanceState::SignedIn
             } else {

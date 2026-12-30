@@ -736,6 +736,40 @@ fn confirming_the_same_keys_in_declaration_order_keeps_a_new_session_current() {
 }
 
 #[test]
+fn a_key_edit_just_after_unlock_preserves_a_session_using_another_stored_key() {
+    for remove in [false, true] {
+        let keyring = MemoryKeyring::unlocked();
+        keyring.seed("work", "API_KEY", "example");
+        let mut rig = codex_with_account(keyring, true);
+        let set = json!({"op":"set-instance-secret","instance":"work","name":"SECOND_KEY","value":"example"});
+        assert_eq!(rig.settled()["state"], "signed-in");
+        assert_eq!(rig.ask(&set)["reply"], "instance");
+        assert_eq!(rig.settled()["sensitive_env_set"], json!(["API_KEY", "SECOND_KEY"]));
+        rig.keyring.set_locked(true);
+        let mut rig = rig.restarted();
+        assert_eq!(rig.settled()["state"], "locked");
+        rig.keyring.set_locked(false);
+        let wait = rig.dir.0.join("codex.wait");
+        std::fs::write(&wait, "").unwrap();
+        let edit = if remove {
+            json!({"op":"remove-instance-secret","instance":"work","name":"SECOND_KEY"})
+        } else {
+            json!({"value":"replacement", "op":"set-instance-secret","instance":"work","name":"SECOND_KEY"})
+        };
+        assert_eq!(rig.ask(&edit)["reply"], "instance");
+        let send = json!({"op":"send","instance":"work","text":"hello","mode":"read-only","cwd":common::home_dir()});
+        let sent = rig.ask(&send);
+        assert_eq!(sent["reply"], "sent", "{}", sent["code"]);
+        let thread = sent["thread"].as_str().unwrap();
+        drive_harness_start(&mut rig.svc, &mut rig.log, thread);
+        assert!(!rig.svc.thread_harness_stale(thread));
+        std::fs::remove_file(wait).unwrap();
+        assert_eq!(rig.settled()["state"], "signed-in");
+        assert!(!rig.svc.thread_harness_stale(thread), "removed: {remove}");
+    }
+}
+
+#[test]
 fn the_first_keyring_unlock_preserves_an_offer_across_restarts() {
     let keyring = MemoryKeyring::unlocked();
     keyring.seed("work", "API_KEY", "example");
@@ -784,6 +818,7 @@ if [ "$1" = --version ]; then echo '2.1.345 (Claude Code)'; exit 0; fi
 read -r line
 echo asked >> "$0.calls"
 [ ! -e "$0.no-answer" ] || exit 0
+while [ -e "$0.wait" ]; do sleep 0.01; done
 account='{"apiKeySource":"environment"}'
 [ ! -e "$0.signed-out" ] || account='{"tokenSource":"none"}'
 printf '{"type":"control_response","response":{"request_id":"probe_init","subtype":"success","response":{"account":%s,"claude_code_version":"2.1.345"}}}\n' "$account"
@@ -806,6 +841,7 @@ printf '{"type":"control_response","response":{"request_id":"probe_init","subtyp
         keyring.seed("work", "ANTHROPIC_API_KEY", "example");
     } else {
         instance.env.insert("ANTHROPIC_API_KEY".into(), String::new());
+        instance.sensitive_env = vec!["PRIVATE_FLAG".into()];
         std::fs::write(dir.0.join(".credentials.json"), r#"{"fixture":true}"#).unwrap();
         std::fs::write(dir.0.join("claude.no-answer"), "").unwrap();
     }
@@ -873,6 +909,21 @@ fn removing_a_claude_sign_in_key_checks_for_revoked_local_credentials() {
     let repeated = rig.settled();
     assert_eq!(repeated["state"], "not-signed-in");
     assert!(repeated["signed_in_as"].is_null());
+    rig.keyring.set_locked(true);
+    rig.svc.on_keyring_changed(&mut rig.log);
+    assert_eq!(rig.settled()["state"], "locked");
+    let calls = rig.dir.0.join("claude.calls");
+    let count = || std::fs::read_to_string(&calls).unwrap().lines().count();
+    let before = count();
+    let wait = rig.dir.0.join("claude.wait");
+    std::fs::write(&wait, "").unwrap();
+    rig.keyring.set_locked(false);
+    rig.svc.on_keyring_changed(&mut rig.log);
+    rig.wait_until("the account check never started", |_| count() > before);
+    let pending = rig.ask(&json!({"op":"status"}));
+    std::fs::remove_file(wait).unwrap();
+    assert_eq!(pending["harnesses"][0]["state"], "checking-sign-in");
+    assert_eq!(rig.settled()["state"], "not-signed-in");
 }
 
 #[test]
@@ -887,6 +938,10 @@ fn a_missed_refresh_cannot_keep_a_local_only_sign_in_after_the_credentials_are_g
     assert!(missed["signed_in_as"].is_null());
     let blocked = rig.ask(&json!({"op":"send","instance":"work","text":"hello","cwd":rig.dir.0}));
     assert_eq!(blocked["code"], "refused");
+    std::fs::write(rig.dir.0.join(".credentials.json"), r#"{"fixture":true}"#).unwrap();
+    rig.svc.on_keyring_changed(&mut rig.log);
+    assert_eq!(rig.settled()["state"], "sign-in-unknown");
+    assert_eq!(rig.check()["state"], "signed-in");
 }
 
 #[test]

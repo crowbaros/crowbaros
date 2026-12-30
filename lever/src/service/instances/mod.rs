@@ -417,11 +417,6 @@ impl InstanceCoordinator {
         (self.completed_gen, self.requested_gen)
     }
 
-    /// Whether an instance's keyring was locked when Lever last looked.
-    pub(super) fn keyring_was_locked(&self, instance_id: &str) -> bool {
-        self.probed.get(instance_id).is_some_and(|p| p.keyring_locked)
-    }
-
     /// Whether Lever has asked the keyring about an instance's secrets. An
     /// instance with no probe yet counts as asked when it declares none.
     pub(super) fn keyring_probed(&self, inst: &HarnessInstanceConfig) -> bool {
@@ -881,12 +876,8 @@ impl Service {
                                 } else {
                                     existing.account = None;
                                     existing.signed_in_as = None;
-                                    existing.local_signin_only = !keys_changed && kr.local_signin.is_some();
-                                    existing.state = if existing.local_signin_only {
-                                        InstanceState::SignedIn
-                                    } else {
-                                        InstanceState::NotSignedIn
-                                    };
+                                    existing.local_signin_only = false;
+                                    existing.state = InstanceState::NotSignedIn;
                                     existing.state_detail = None;
                                 }
                             } else if inst.enabled {
@@ -922,13 +913,12 @@ impl Service {
                                     };
                                     existing.state_detail = None;
                                 } else if !kr.keyring_locked
-                                    && (existing.state == InstanceState::SignInUnknown
-                                        || existing.state == InstanceState::NotSignedIn && !checks_sign_in(&inst))
+                                    && existing.state == InstanceState::NotSignedIn
+                                    && !checks_sign_in(&inst)
                                 {
                                     if let Some(who) = kr.local_signin.clone() {
                                         if existing.signed_in_as.is_none() {
                                             existing.signed_in_as = who;
-                                            existing.local_signin_only = checks_sign_in(&inst);
                                         }
                                         existing.state = InstanceState::SignedIn;
                                     } else if crate::probe::sensitive_env_implies_signin(
