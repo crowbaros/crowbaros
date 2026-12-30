@@ -2995,9 +2995,11 @@ today from the deliveries that establish these guarantees.
   A new application retires the earlier link before writing.
   Only a current receipt, complete file coverage, unchanged ownership and
   turn history, and a clean removal review can authorize automatic removal.
-  The transaction that reserves the copy for automatic removal checks
-  queued messages and working turns for a returning teammate who uses it.
-  A pending choice keeps the copy, even when the parent works elsewhere.
+  Before inspection and again before automatic removal, Lever checks
+  for a return to a teammate who uses the copy. It keeps the copy while
+  checking the message, reading roles, waiting for approval or preparing
+  the assignment. The reservation transaction checks queued messages and
+  working turns for that choice, even when the parent works elsewhere.
   A worker checks the project result and recovery files again. It holds
   the recovery lock and excludes changes to the retention period through
   the rename that commits the copy to erasure. Settings reloads that arrive

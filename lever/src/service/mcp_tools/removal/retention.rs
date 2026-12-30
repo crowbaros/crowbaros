@@ -1,6 +1,7 @@
-use super::{Done, Log, Pending, Plan, RequestOutcome, ReviewCopies, Service};
+use super::{Confirmation, Done, Log, Pending, Plan, RequestOutcome, ReviewCopies, Service};
 use crate::project::recovery::Keeper;
 use crate::project::recovery::integration::{Application, Source, inspect_copies};
+use crate::service::proposed::Proposed;
 use crate::service::unix_now;
 use crate::settings::CopyRemovalCheck;
 use crowbar_protocol::lever::CopyRetention;
@@ -92,13 +93,33 @@ impl Service {
         })
     }
 
-    fn retention_inputs(&self, plan: &Plan) -> Option<(Source, Vec<String>)> {
+    fn confirming_copy_return(&self, id: &str) -> bool {
+        self.mcp.confirmations.values().any(|confirmation| {
+            let Confirmation::Action(held) = confirmation else {
+                return false;
+            };
+            let Some(work) = &held.approval.work else {
+                return false;
+            };
+            work.members
+                .iter()
+                .chain(work.elsewhere.iter().flatten())
+                .filter_map(Proposed::own_copy)
+                .any(|copy| copy.id == id)
+        })
+    }
+
+    pub(in crate::service) fn retention_inputs(&self, plan: &Plan) -> Option<(Source, Vec<String>)> {
         let [row] = plan.review.copies.as_slice() else {
             return None;
         };
         let [users] = plan.users.as_slice() else { return None };
         let record = self.recorded();
-        if self.checking_project_action(&row.copy.project) || !record.copy_source_visible(&row.copy).ok()? {
+        if self.checking_project_action(&row.copy.project)
+            || self.confirming_copy_return(&row.copy.id)
+            || self.checking_copy_return(users)
+            || !record.copy_source_visible(&row.copy).ok()?
+        {
             return None;
         }
         Some((

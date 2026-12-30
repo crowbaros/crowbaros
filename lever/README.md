@@ -9431,9 +9431,12 @@ A partial application, a later edit in the copy, missing evidence from
 an older version, incomplete coverage or a recovery in progress keeps
 the copy. A clean comparison alone gives no permission to remove it.
 Moving, archiving or deleting a thread gives none either.
-If you choose a returning teammate, Lever keeps their copy while your
-message waits in the queue and while the turn runs. When the turn ends,
-the next automatic check considers the copy again, including any new work.
+If you choose a returning teammate, Lever keeps their copy while it checks
+your message, while the message waits in the queue and while the turn runs.
+If the Agent asks to return to a teammate, Lever keeps their copy while
+you decide and while it prepares the assignment. After you decline or the
+work ends, the next automatic check considers the copy again, including
+any new work.
 
 Review copies with builds or ignored files yourself. The comparison can
 leave these out even when they contain work you need. Lever also keeps

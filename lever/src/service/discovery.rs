@@ -17,7 +17,7 @@ use crate::settings;
 use crate::store::{NewDiscoveredThread, ThreadMeta};
 use crate::sys;
 use crate::watcher::StoreWatcher;
-use crowbar_protocol::lever::{ErrorCode, HarnessInstanceConfig};
+use crowbar_protocol::lever::{ErrorCode, HarnessInstanceConfig, SendDelegate};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::fd::RawFd;
 use std::time::{Duration, Instant};
@@ -205,6 +205,13 @@ impl DiscoveryCoordinator {
 
     pub(super) fn has_pending_send(&self, thread_id: &str) -> bool {
         self.pending_sends.iter().any(|p| p.thread_id == thread_id)
+    }
+
+    pub(super) fn pending_send_delegates(&self) -> impl Iterator<Item = &SendDelegate> {
+        self.pending_sends
+            .iter()
+            .filter(|send| !send.stopped)
+            .filter_map(|send| send.request.delegate.as_deref())
     }
 
     pub(super) fn is_loading_history(&self, thread_id: &str) -> bool {

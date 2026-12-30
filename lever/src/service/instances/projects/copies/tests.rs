@@ -2461,6 +2461,114 @@ fn a_late_copy_of_an_ended_request_never_goes_to_the_next_one_with_the_same_key(
 }
 
 #[test]
+fn retention_waits_for_the_returning_teammate_through_each_assignment_check() {
+    use crate::service::decode::SendRequest;
+    use crate::service::instances::DirectoryRequest;
+    use crate::service::{SendCaller, SendClient};
+    use crowbar_protocol::lever::{ClientRequest, ReviewCopies};
+
+    let mut desk = desk_in_copy();
+    let id = desk.rows().into_keys().next().unwrap();
+    let other = desk.create("other")["copy"]["id"].as_str().unwrap().to_owned();
+    let [selected, unrelated] = [id, other].map(|id| {
+        let target = ReviewCopies::Copy {
+            project: desk.project.clone(),
+            id,
+        };
+        desk.service.recorded().removal_plan(target, None).unwrap()
+    });
+    assert!(desk.service.retention_inputs(&selected).is_some());
+    let target = json!({"instance":"fake","model":"fixture","effort":"high"});
+    let message = json!({"op":"send","thread":"t-source","text":"Revise the book",
+    "delegate":{"kind":"saved","choice":{"members":[
+        {"role":"implementer","target":target,"access":"parent"},
+        {"role":"tester","target":target,"access":"parent","continue_child":PARENT}
+    ]}}});
+    let pending = || {
+        let mut check = checking("again");
+        check.request.thread = "t-source".into();
+        check.request.assignments = serde_json::from_value(json!([
+            {"instance":"fake","model":"fixture","effort":"high","role":"implementer",
+                "brief":"Revise the book","workspace":{"type":"copy"}},
+            {"instance":"fake","model":"fixture","effort":"high","role":"tester",
+                "brief":"Check the book","continue_child":PARENT}
+        ]))
+        .unwrap();
+        check.copies.push(selected.review.copies[0].copy.clone());
+        check
+    };
+    let client = SendClient {
+        peer_id: 1,
+        caller: SendCaller::Person,
+        from_surface: false,
+    };
+    let request = serde_json::from_value(message).unwrap();
+    let ClientRequest::Send { delegate, .. } = &request else {
+        panic!("a message");
+    };
+    let mut waiting = SendRequest::to_thread("t-source", "Revise the book").ok().unwrap();
+    waiting.delegate.clone_from(delegate);
+    let send = ProjectCheck::SendDelegate {
+        client,
+        request: Box::new(request),
+        folders: desk.service.folder_rules("/work/Notes".into()),
+        models_read: false,
+    };
+    let destination = ProjectCheck::Destination {
+        client,
+        request: Box::new(DirectoryRequest::Send(Box::new(waiting.clone()))),
+        cwd: "/work/Notes".into(),
+        reserved: Vec::new(),
+    };
+    let roles = ProjectCheck::ReadRoles {
+        request: pending().request,
+        reads: Vec::new(),
+        bridge: None,
+    };
+    let held = |desk: &Desk, stage: &str| {
+        assert!(
+            desk.service.retention_inputs(&selected).is_none(),
+            "the copy was eligible during {stage}"
+        );
+        assert!(
+            desk.service.retention_inputs(&unrelated).is_some(),
+            "the unrelated copy was held during {stage}"
+        );
+    };
+    for (stage, check) in [
+        ("message", send),
+        ("folder", destination),
+        ("roles", roles),
+        ("assignment", ProjectCheck::Assign(pending())),
+    ] {
+        desk.service.instances.projects.push(PendingProject {
+            publication: None,
+            moving: None,
+            evidence: false,
+            request: Some((Some(1), check)),
+            deadline: Instant::now() + LIMIT,
+            wake: UnixStream::pair().unwrap().0,
+            result: mpsc::channel().1,
+        });
+        held(&desk, stage);
+        desk.service.instances.on_peer_gone(1);
+        assert!(desk.service.retention_inputs(&selected).is_some());
+    }
+    desk.service.discovery.hold_send(client, "t-source", waiting);
+    held(&desk, "history");
+    desk.service.discovery.mark_pending_sends_stopped("t-source");
+    assert!(desk.service.retention_inputs(&selected).is_some());
+    let work = pending();
+    let digest = work.request.digest().unwrap();
+    let slots = [(0, ordered("another copy"))].into_iter().collect();
+    desk.service
+        .prepare(Preparing::new(1, work, digest, (2, Vec::new()), slots));
+    held(&desk, "preparing");
+    desk.service.instances.on_peer_gone(1);
+    assert!(desk.service.retention_inputs(&selected).is_some());
+}
+
+#[test]
 fn a_pending_retry_only_holds_the_failed_member_it_uses() {
     let mut desk = Desk::new();
     let mut pending = checking("work");
