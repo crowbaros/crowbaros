@@ -73,19 +73,34 @@ pub(crate) fn credential_marker(lower: &str) -> bool {
     known_key(lower) || lower.contains("bearer ") || lower.split(|c: char| !c.is_ascii_alphanumeric()).any(opaque)
 }
 
+fn url_credentials(text: &str) -> bool {
+    text.split("://").skip(1).any(|rest| {
+        rest.split(|c: char| c.is_whitespace() || matches!(c, '/' | '?' | '#'))
+            .next()
+            .is_some_and(|authority| authority.contains('@'))
+    })
+}
+
 pub(crate) fn credential_in_prose(lower: &str) -> bool {
-    if known_key(lower) || lower.contains("authorization: bearer ") {
+    if known_key(lower) || url_credentials(lower) {
         return true;
     }
     let mut previous = "";
+    let mut after_bearer_token = false;
     for value in lower.split(|c: char| c.is_whitespace() || matches!(c, ':' | '=')) {
         let value = value.trim_matches(|c: char| !c.is_ascii_alphanumeric());
         if value.is_empty() {
             continue;
         }
-        if previous == "bearer" && !matches!(value, "token" | "tokens" | "credentials" | "authentication") {
+        if previous == "authorization" && value == "bearer" {
             return true;
         }
+        if (previous == "bearer" || after_bearer_token)
+            && (value.len() >= 24 || value.bytes().any(|b| b.is_ascii_digit()))
+        {
+            return true;
+        }
+        after_bearer_token = previous == "bearer" && matches!(value, "token" | "tokens");
         for word in value
             .split(|c: char| !c.is_ascii_alphanumeric())
             .filter(|word| !word.is_empty())

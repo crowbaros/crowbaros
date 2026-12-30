@@ -858,6 +858,11 @@ fn role_prose_allows_discussing_bearer_tokens_and_citing_a_commit() {
     let path = "global/roles/reviewer.md";
     let instructions = [
         "Check that bearer tokens never reach a log.",
+        "Check bearer auth before release.",
+        "Check bearer token expiry in 2026.",
+        "Compare https://example.org/@reviewer with the earlier report.",
+        "Explain the bearer header and bearer scheme.",
+        "Compare https://example.org/commit/1234567890abcdef1234567890abcdef12345678.",
         "Compare the changes with commit 1234567890abcdef1234567890abcdef12345678.",
     ];
     let errors = instructions.map(|text| Home::new().request(edit(path, None, text)).err());
@@ -868,6 +873,10 @@ fn role_prose_allows_discussing_bearer_tokens_and_citing_a_commit() {
         "Use Bearer token_123.",
         "Use Bearer token.123.",
         "Authorization: Bearer abcdefghijklmnop",
+        "Authorization:  Bearer\texample",
+        "Use bearer token abcdefghijklmnopqrstuvwxyz.",
+        "Use bearer token-123.",
+        "Use https://example@example.org/",
         "Use sk-example.",
         "Use 123456789012345678901234567890xyz.",
         "token=1234567890abcdef1234567890abcdef12345678",
@@ -875,6 +884,19 @@ fn role_prose_allows_discussing_bearer_tokens_and_citing_a_commit() {
     ] {
         assert!(Home::new().request(edit(path, None, text)).is_err());
     }
+}
+
+#[test]
+fn a_bearer_value_or_url_password_cannot_use_the_commit_exception() {
+    let path = "global/roles/reviewer.md";
+    let refused = [
+        "Use bearer token example123token456.",
+        "Use bearer tokens abcdef0123.",
+        "Use https://user:1234567890abcdef1234567890abcdef12345678@example.org/private.",
+        "Use https://user:short@example.org/private.",
+    ]
+    .map(|text| Home::new().request(edit(path, None, text)).is_err());
+    assert_eq!(refused, [true; 4]);
 }
 
 #[test]
