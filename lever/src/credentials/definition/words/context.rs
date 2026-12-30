@@ -321,6 +321,20 @@ impl<'a> Context<'a> {
         form_option(&self.text[start..end])
     }
 
+    fn end_of_arguments<'s>(&self, mut rest: &'s str) -> Option<&'s str> {
+        let mut nested = Self::new(self.text);
+        while let Some((part, tail)) = rest.split_once(')') {
+            nested = nested.through(rest, part.len());
+            let closer = &rest[part.len()..];
+            if nested.frames[0] == Frame::Root {
+                return Some(closer);
+            }
+            nested = nested.through(closer, 1);
+            rest = tail;
+        }
+        None
+    }
+
     pub(super) fn ends(&self, source: &str, mut rest: &str, mut closed: Option<Quote>) -> bool {
         let mut start = self.text.len() - source.len();
         let mut structured = false;
@@ -334,15 +348,21 @@ impl<'a> Context<'a> {
                     {
                         let end = rest.trim_start();
                         if let Some(tail) = end.strip_prefix(',') {
-                            rest = tail.trim_start();
-                            if !rest.starts_with(')') {
-                                return !rest.is_empty()
-                                    && (!named_argument(&self.text[..start], at)
-                                        || variable_end(rest).is_some_and(|tail| tail.trim_start().starts_with('=')));
+                            let next = tail.trim_start();
+                            if !next.starts_with(')')
+                                && named_argument(&self.text[..start], at)
+                                && !variable_end(next).is_some_and(|tail| tail.trim_start().starts_with('='))
+                            {
+                                return false;
                             }
+                            let Some(closer) = self.end_of_arguments(next) else {
+                                return false;
+                            };
+                            rest = closer;
                         } else if !end.starts_with(')') {
                             return false;
                         }
+                        start = at - 1;
                     }
                     if let Some(tail) = rest.trim_start().strip_prefix(')') {
                         rest = tail;

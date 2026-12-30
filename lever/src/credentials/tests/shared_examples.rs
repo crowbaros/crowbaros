@@ -94,6 +94,8 @@ fn code_spans_can_hold_calls_and_subshells() {
         r#"Run `RESPONSE=$(tool --token op://vault/item/field)`."#,
         r#"Run `requests.get(url, headers={"Authorization": "Bearer $TOKEN"})`."#,
         r#"Run `login(token="$TOKEN", mode="read")`."#,
+        r#"Run `login(token="$TOKEN", mode=choose(")"))`."#,
+        r#"Run `print(login(name="example", token="$TOKEN"), "ok")`."#,
         r#"Run `(cd app && tool --token "$TOKEN")`."#,
     ] {
         if in_definition(text) {
