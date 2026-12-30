@@ -681,6 +681,7 @@ impl AgentController {
                             turn: child.turn,
                             target: crowbar_protocol::lever::GoalDestination::Task { id: task },
                         },
+                        version_group: Some(versions.group.clone()),
                         offset: 0,
                         selection: None,
                     };

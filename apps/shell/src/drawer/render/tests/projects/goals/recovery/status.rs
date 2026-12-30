@@ -762,6 +762,7 @@ fn follow(agent: &mut AgentController, link: GoalLink) -> Box<OpenGoalSource> {
         target,
         history: false,
         link,
+        version_group: None,
         offset: -72,
         selection: None,
     };

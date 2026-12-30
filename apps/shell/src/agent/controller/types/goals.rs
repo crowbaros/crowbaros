@@ -45,6 +45,7 @@ pub(crate) struct GoalPlace {
     pub(crate) target: GoalTarget,
     pub(crate) history: bool,
     pub(crate) link: GoalLink,
+    pub(crate) version_group: Option<String>,
     pub(crate) offset: i32,
     pub(crate) selection: Option<(u64, (usize, usize))>,
 }

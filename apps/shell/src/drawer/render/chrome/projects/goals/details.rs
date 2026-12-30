@@ -25,6 +25,7 @@ impl Details<'_> {
             target: self.goal.into(),
             history: self.goals.history.is_some(),
             link,
+            version_group: None,
             offset: 0,
             selection: None,
         };
@@ -44,10 +45,29 @@ impl Details<'_> {
             }
             _ => id.clone(),
         };
-        let scroll = self.surface.project_review_scroll();
         let button = relation(&focus_id, label, true, self.p)
             .aria_description(format!("{} · Turn {}", place.link.thread, place.link.turn))
-            .child(self.surface.visible_control(id.clone()));
+            .child(self.surface.visible_control(id));
+        let button = self.focus_link(button, &focus_id, |saved| saved.link == place.link, window, cx);
+        activate_button(
+            button,
+            move |surface, w, cx| {
+                let mut place = place.clone();
+                place.offset = f32::from(surface.project_review_scroll().offset().y).round() as i32;
+                surface.action(ThreadAction::Goal(GoalAction::Follow(Box::new(place))), w, cx);
+            },
+            cx,
+        )
+    }
+
+    fn focus_link(
+        &self,
+        button: Stateful<Div>,
+        focus_id: &str,
+        matches: impl FnOnce(&GoalPlace) -> bool,
+        window: &mut Window,
+        cx: &mut Context<AgentSurface>,
+    ) -> Stateful<Div> {
         let handle = window
             .use_keyed_state(("goal-link", gpui::hash(&focus_id)), cx, |_, cx| {
                 cx.focus_handle().tab_stop(true)
@@ -56,8 +76,8 @@ impl Details<'_> {
             .clone();
         let (button, focus) = track_picker_focus_with(button, Some(&handle), window, cx);
         if let Some((session, saved)) = self.restore
-            && saved.link == place.link
-            && saved.target.id == place.target.id
+            && saved.target.id == self.goal.goal
+            && matches(saved)
         {
             let offset = px(saved.offset as f32);
             let previous = window.focused(cx);
@@ -77,15 +97,9 @@ impl Details<'_> {
                 cx.notify();
             });
         }
-        activate_button(
-            button.when(focus.reveal, |button| button.child(reveal_picker_row(&[scroll]))),
-            move |surface, w, cx| {
-                let mut place = place.clone();
-                place.offset = f32::from(surface.project_review_scroll().offset().y).round() as i32;
-                surface.action(ThreadAction::Goal(GoalAction::Follow(Box::new(place))), w, cx);
-            },
-            cx,
-        )
+        button.when(focus.reveal, |button| {
+            button.child(reveal_picker_row(&[self.surface.project_review_scroll()]))
+        })
     }
 
     pub(super) fn source(&self, window: &mut Window, cx: &mut Context<AgentSurface>) -> Stateful<Div> {
@@ -270,10 +284,19 @@ impl Details<'_> {
                     )
                 };
                 let control = relation(&id, title, self.goals.can_change(), p)
-                    .child(self.surface.visible_control(id))
+                    .child(self.surface.visible_control(id.clone()))
                     .when(single, |button| button.aria_keyshortcuts("A"))
                     .aria_description("Choose which versions to compare. Saving a choice keeps every copy.");
-                let button = reveal_on_focus(control, &[self.surface.project_review_scroll()], window, cx);
+                let button = self.focus_link(
+                    control,
+                    &id,
+                    |saved| {
+                        saved.version_group.as_ref() == Some(&group.group)
+                            && !saved.link.available(&self.goals.thread, self.goal, Some(status))
+                    },
+                    window,
+                    cx,
+                );
                 body = body.child(activate_button(
                     button,
                     move |surface, w, cx| {

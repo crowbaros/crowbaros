@@ -189,6 +189,7 @@ fn read_link(panel: &GoalsPanel, key: &str, offset: Pixels) -> Option<GoalAction
         target: row.into(),
         history: panel.history.is_some(),
         link,
+        version_group: None,
         offset: f32::from(offset).round() as i32,
         selection: None,
     })))
