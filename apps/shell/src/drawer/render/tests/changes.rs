@@ -460,12 +460,20 @@ fn selective_undo_names_the_assignment_that_used_a_tool_when_a_child_was_reused(
     let effect = RecoveryEffect {
         thread: "guide".into(),
         turn: 2,
+        task: Some("Key".into()),
         title: "Send proof".into(),
     };
-    assert_eq!(effect_label(tasks.iter(), &effect), "Key · Send proof");
-    assert_eq!(effect_label(tasks[..1].iter(), &effect), "Turn 2 · Send proof");
+    let label = |tasks: &[TaskSummary], effect: &RecoveryEffect| effect_label(Some("parent"), tasks.iter(), effect);
+    assert_eq!(label(&tasks, &effect), "Key · Send proof");
+    assert_eq!(label(&tasks[..1], &effect), "Child thread · Turn 2 · Send proof");
+    assert_eq!(
+        effect_label(Some("guide"), tasks.iter(), &effect),
+        "Turn 2 · Send proof"
+    );
     let following = RecoveryEffect { turn: 3, ..effect };
-    assert_eq!(effect_label(tasks.iter(), &following), "Key · Send proof");
+    assert_eq!(label(&tasks, &following), "Key · Send proof");
+    let earlier = RecoveryEffect { turn: 1, ..following };
+    assert_eq!(label(&tasks, &earlier), "Key · Send proof");
 }
 
 #[gpui::test]
@@ -586,6 +594,9 @@ fn selective_undo_by_keyboard_shows_conflicts_disables_apply_and_leaves_the_draf
     });
     confirm(win, &["Cancel"]);
     check_button(win, "Modified chapter.txt", false);
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let focused = tree.nodes.iter().find(|(id, _)| *id == tree.focus);
+    assert_eq!(focused.and_then(|(_, node)| node.label()), Some("Preview undo"));
     win.simulate_keystrokes("escape");
     win.run_until_parked();
     view.read_with(win, |v, cx| {

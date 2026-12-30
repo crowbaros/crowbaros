@@ -254,18 +254,9 @@ impl ProjectActions {
     }
 
     pub(super) fn review_files(&self, request: FileRequest) -> Result<FileResult, String> {
-        let deadline = Instant::now() + LOOK_DEADLINE;
-        let mut stream = self.connect(deadline).ok_or(OFFLINE)?;
-        let request = match request {
-            FileRequest::Preview(request) => ClientRequest::PreviewRecoveryPoint(request),
-            FileRequest::Restore(request) => ClientRequest::RestoreRecoveryPoint(request),
-        };
-        match exchange(&mut stream, &request, deadline) {
-            Some(Reply::RecoveryPreview(view)) => Ok(FileResult::Preview(view)),
-            Some(Reply::RecoveredFiles(done)) => Ok(FileResult::Restored(Box::new(done))),
-            Some(Reply::Error { message, .. }) => Err(message),
-            _ => Err("Lever couldn’t confirm the result. Review the files before trying again.".into()),
-        }
+        let start = Instant::now();
+        let mut stream = self.connect(start + INIT_DEADLINE).ok_or(OFFLINE)?;
+        exchange_files(&mut stream, request, start)
     }
 
     pub(super) fn versions(&self, query: crowbar_protocol::lever::VersionsRequest) -> Result<CopyResponse, String> {
@@ -490,6 +481,19 @@ impl ProjectActions {
     }
 }
 
+fn exchange_files(stream: &mut FramedStream, request: FileRequest, start: Instant) -> Result<FileResult, String> {
+    let (request, timeout) = match request {
+        FileRequest::Preview(request) => (ClientRequest::PreviewRecoveryPoint(request), LOOK_DEADLINE),
+        FileRequest::Restore(request) => (ClientRequest::RestoreRecoveryPoint(request), COPY_DEADLINE),
+    };
+    match exchange(stream, &request, start + timeout) {
+        Some(Reply::RecoveryPreview(view)) => Ok(FileResult::Preview(view)),
+        Some(Reply::RecoveredFiles(done)) => Ok(FileResult::Restored(Box::new(done))),
+        Some(Reply::Error { message, .. }) => Err(message),
+        _ => Err("Lever couldn’t confirm the result. Review the files before trying again.".into()),
+    }
+}
+
 fn exchange(stream: &mut FramedStream, request: &ClientRequest, deadline: Instant) -> Option<Reply> {
     stream.write_frame_before(request, deadline).ok()?;
     reply_before(stream, deadline)
@@ -592,28 +596,31 @@ pub(crate) mod tests {
 
     #[test]
     fn selective_undo_waits_for_the_write_receipt_beyond_the_preview_deadline() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("lever");
-        let listener = UnixListener::bind(&path).unwrap();
-        let projects = ProjectActions::new(&path);
+        let (client, mut peer) = UnixStream::pair().unwrap();
+        let mut stream = FramedStream::from_stream(client, MAX_FRAME);
         let restore = serde_json::from_value(serde_json::json!({
             "thread":"story", "turn":1, "digest":"confirmed"
         }))
         .unwrap();
-        let waiting = std::thread::spawn(move || projects.review_files(FileRequest::Restore(restore)));
-        let mut peer = connect(&listener);
-        assert!(matches!(request(&mut peer), ClientRequest::RestoreRecoveryPoint(_)));
-        std::thread::sleep(LOOK_DEADLINE + Duration::from_millis(500));
         let done = serde_json::from_value(serde_json::json!({
             "thread":"story", "turn":1, "restored":["draft"], "restore":"saved"
         }))
         .unwrap();
-        let _ = peer.write_all(&encode_frame(&Reply::RecoveredFiles(done)));
-        let result = waiting.join().unwrap();
+        peer.write_all(&encode_frame(&Reply::RecoveredFiles(done))).unwrap();
+        let started = Instant::now() - LOOK_DEADLINE;
+        let result = exchange_files(&mut stream, FileRequest::Restore(restore), started);
         assert!(
             matches!(&result, Ok(FileResult::Restored(done)) if done.restore.as_deref() == Some("saved")),
             "{result:?}"
         );
+        assert!(matches!(request(&mut peer), ClientRequest::RestoreRecoveryPoint(_)));
+        let preview = serde_json::from_value(serde_json::json!({"thread":"story", "turn":1})).unwrap();
+        let page = serde_json::from_value(serde_json::json!({
+            "thread":"story", "turn":1, "at":1, "folders":["/Book"], "base":"/Book", "digest":"first", "files":[]
+        }))
+        .unwrap();
+        peer.write_all(&encode_frame(&Reply::RecoveryPreview(page))).unwrap();
+        assert!(exchange_files(&mut stream, FileRequest::Preview(preview), started).is_err());
     }
 
     #[test]

@@ -8,7 +8,7 @@ class SelectiveUndo(unittest.TestCase):
     def test_the_route_checks_each_task_the_group_and_the_irreversible_effect(self):
         self.assertIs(desktop_check.ONLY['selective-undo'], desktop_check.run_selective_undo)
         common = ['chapter.txt  put back, keeping later edits', 'messages already sent', 'Send proof',
-                  'files-before parent --group guide --restore ab']
+                  'The Agent ran 1 command or tool.', 'files-before parent --group guide --restore ab']
         for conflict, key in [(True, 'key.txt  stays'), (False, 'key.txt  put back')]:
             lines = common + [key]
             review = '\n'.join(lines)

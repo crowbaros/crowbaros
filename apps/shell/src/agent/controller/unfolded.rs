@@ -228,7 +228,11 @@ impl Unfolded {
         turn: u64,
         file: Option<u32>,
     ) -> Option<AgentCommand> {
-        if !state.connected() || state.list_view() || state.thread() != Some(&thread) {
+        if !state.connected()
+            || state.list_view()
+            || state.thread() != Some(&thread)
+            || self.changes.as_ref().is_some_and(OpenChanges::applying)
+        {
             return None;
         }
         let record = state.turns().iter().find(|t| t.turn == turn)?;

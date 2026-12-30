@@ -124,7 +124,9 @@ fn describe(preview: &RecoveryPreview) -> String {
     if matches!(preview.scope, RecoveryScope::Turn) && preview.restore.is_none() && !preview.files.is_empty() {
         text.push_str("To review just one file, add --file PATH to the preview command.\n");
     }
-    if preview.other_acts > 0 {
+    if preview.other_acts == 1 {
+        text.push_str("The Agent ran 1 command or tool. File recovery cannot reverse its outside effects.\n");
+    } else if preview.other_acts > 1 {
         let _ = writeln!(
             text,
             "The Agent ran {} commands or other tools. File recovery cannot reverse their outside effects.",
@@ -271,6 +273,7 @@ mod tests {
             "keeping later edits",
             "notes  stays",
             "messages already sent",
+            "The Agent ran 1 command or tool.",
             "child · turn 1 · Submit proof",
         ] {
             assert!(review.contains(expected), "{review}");

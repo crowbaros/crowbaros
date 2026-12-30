@@ -1,19 +1,32 @@
 mod diff;
 mod undo;
 
+use super::super::focus::{reveal_picker_row, track_picker_focus_with};
 use super::super::selection::SelectionRenderCtx;
 use super::*;
 use agent::controller::{ChangeRead, OpenChanges};
 use crowbar_protocol::lever::{ChangeDetail, ChangeKind, ChangeSummary, RecoveryEffect, TaskSummary};
 
-pub(super) fn effect_label<'a>(mut tasks: impl Iterator<Item = &'a TaskSummary>, effect: &RecoveryEffect) -> String {
-    let source = tasks
-        .find(|task| {
-            task.child
-                .as_ref()
-                .is_some_and(|child| child.thread == effect.thread && child.turn == effect.turn)
-        })
-        .map_or_else(|| format!("Turn {}", effect.turn), tasks::task_title);
+pub(super) fn effect_label<'a>(
+    thread: Option<&str>,
+    mut tasks: impl Iterator<Item = &'a TaskSummary>,
+    effect: &RecoveryEffect,
+) -> String {
+    let source = if thread == Some(&effect.thread) {
+        format!("Turn {}", effect.turn)
+    } else {
+        tasks
+            .find(|task| {
+                task.child.as_ref().is_some_and(|child| {
+                    child.thread == effect.thread
+                        && match &effect.task {
+                            Some(id) => task.id == *id,
+                            None => child.turn == effect.turn,
+                        }
+                })
+            })
+            .map_or_else(|| format!("Child thread · Turn {}", effect.turn), tasks::task_title)
+    };
     format!("{source} · {}", effect.title)
 }
 
@@ -134,6 +147,8 @@ impl AgentSurface {
             return None;
         }
         let open = controller.changes.is_some();
+        let applying = controller.changes.as_ref().is_some_and(OpenChanges::applying);
+        let ink = if applying { p.muted } else { p.text };
         let reviewing = controller.changes.as_ref().is_some_and(|view| view.undo.is_some());
         let icon_only = state.task_parent().is_some() || column < 340.;
         let (title, hint, glyph) = if open {
@@ -150,13 +165,13 @@ impl AgentSurface {
             ("Changes", "Review file changes by turn", "file-diff")
         };
         Some(
-            self.button("change-view", "", ThreadAction::ChangeView, true, p, cx)
+            self.button("change-view", "", ThreadAction::ChangeView, !applying, p, cx)
                 .flex_none()
                 .px(px(8.))
                 .justify_center()
                 .aria_label(title)
                 .aria_expanded(open)
-                .text_color(rgb(p.text))
+                .text_color(rgb(ink))
                 .bg(rgb(style::block_fill(p)))
                 .when(open, |b| b.bg(rgb(style::mix(p.canvas, p.focus, 0.09))))
                 .border_color(rgb(style::mix(p.canvas, p.line, 0.4)))
@@ -165,12 +180,12 @@ impl AgentSurface {
                 .when(!icon_only, |button| {
                     button
                         .w(p.grow(128.))
-                        .child(icon(glyph, p.text, 15.).mr(px(6.)))
+                        .child(icon(glyph, ink, 15.).mr(px(6.)))
                         .child(title)
                 })
                 .when(icon_only, |button| {
                     button
-                        .child(icon(glyph, p.text, 15.))
+                        .child(icon(glyph, ink, 15.))
                         .tooltip(move |_, cx| cx.new(|_| style::Tip::new(hint, p)).into())
                 })
                 .when(open && !reviewing, |button| button.aria_keyshortcuts("Escape")),
@@ -367,9 +382,22 @@ impl AgentSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let entry = window.use_keyed_state("undo-entry", cx, |_, cx| {
+            (cx.focus_handle().tab_stop(true), std::cell::Cell::new(false))
+        });
+        let (target, reviewing) = entry.read(cx);
+        let returning = reviewing.replace(view.undo.is_some());
         if let Some(stage) = &view.undo {
             return self.undo_page(state, view, stage, p, window, cx);
         }
+        let target = target.clone();
+        if returning && self.focus.is_focused(window) {
+            window.focus(&target, cx);
+        }
+        let choose = ThreadAction::UndoFiles(agent::controller::UndoAction::Choose);
+        let button = self.button("undo-choose", "Preview undo", choose, true, p, cx);
+        let (button, focus) = track_picker_focus_with(button, Some(&target), window, cx);
+        let button = button.when(focus.reveal, |b| b.child(reveal_picker_row(&[self.thread_scroll()])));
         let note = |text| {
             div()
                 .pt(px(24.))
@@ -411,13 +439,7 @@ impl AgentSurface {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(div().flex().child(self.undo_button(
-                agent::controller::UndoAction::Choose,
-                "Preview undo",
-                p,
-                window,
-                cx,
-            )))
+            .child(div().flex().child(button))
             .child(files)
     }
 
@@ -551,9 +573,9 @@ impl AgentSurface {
                     }
                 });
                 if preview.is_some() && preview != last {
-                    row = row.relative().child(
-                        crate::drawer::focus::reveal_picker_row(&[self.thread_scroll()]).bottom(px(-style::CONTROL)),
-                    );
+                    row = row
+                        .relative()
+                        .child(reveal_picker_row(&[self.thread_scroll()]).bottom(px(-style::CONTROL)));
                 }
             }
             list = list.child(row);

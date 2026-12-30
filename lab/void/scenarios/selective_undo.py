@@ -31,7 +31,7 @@ guide.mkdir()
 def agrees(text, group, conflict):
     return (f'--group {group} --restore ' in text and 'chapter.txt  put back, keeping later edits' in text
             and ('key.txt  stays' if conflict else 'key.txt  put back') in text and 'Send proof' in text
-            and 'messages already sent' in text and '--include' not in text)
+            and 'The Agent ran 1 command or tool.' in text and 'messages already sent' in text and '--include' not in text)
 
 
 def exercise(stub, parent, guide):
@@ -89,7 +89,7 @@ print(json.dumps({{path.name: path.read_text() for path in guide.glob('*.txt')}}
 
     def review():
         see('undo-choose')
-        stub.click_control('undo-choose', click=session.click)
+        session.tap('ret')
         see('undo-group:' + group)
         select(3)
         see('undo-apply')
@@ -124,7 +124,9 @@ print(json.dumps({{path.name: path.read_text() for path in guide.glob('*.txt')}}
                   files() == dict(later, **{'chapter.txt': UNDONE}))
     capture('05-result')
     select(1)
-    see('undo-apply')
+    review_back = see('undo-apply')
+    session.check('the take-back review does not offer its own receipt again',
+                  not any(key.startswith('undo-restore:') for key in side.controls(review_back)))
     capture('06-take-back')
     select(1)
     session.wait('the drawer shows the result of taking back the undo',

@@ -4,6 +4,10 @@ use crowbar_protocol::lever::{PreviewRecoveryPoint, RecoveryScope};
 use std::sync::Arc;
 
 impl OpenChanges {
+    pub(crate) fn applying(&self) -> bool {
+        matches!(self.undo, Some(UndoView::Waiting { applying: true, .. }))
+    }
+
     fn select(&self, state: &AgentState, scope: &RecoveryScope) -> bool {
         match (&self.undo, scope) {
             (Some(UndoView::Choosing), RecoveryScope::Turn | RecoveryScope::Thread) => true,
@@ -117,11 +121,7 @@ impl Unfolded {
         let Some(view) = self.changes.as_mut() else {
             return false;
         };
-        if !state.connected()
-            || state.thread() != Some(&view.thread)
-            || state.list_view()
-            || matches!(view.undo, Some(UndoView::Waiting { applying: true, .. }))
-        {
+        if !state.connected() || state.thread() != Some(&view.thread) || state.list_view() || view.applying() {
             return false;
         }
         match action {

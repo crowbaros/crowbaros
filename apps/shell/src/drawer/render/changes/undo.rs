@@ -59,7 +59,7 @@ fn actions() -> Div {
 }
 
 impl AgentSurface {
-    pub(super) fn undo_button(
+    fn undo_button(
         &self,
         action: UndoAction,
         label: impl Into<SharedString>,
@@ -383,7 +383,7 @@ impl AgentSurface {
             p,
         ));
         for effect in &preview.effects {
-            page = page.child(note(effect_label(state.tasks(), effect), p));
+            page = page.child(note(effect_label(state.thread(), state.tasks(), effect), p));
         }
         if preview.other_acts as usize > preview.effects.len() {
             let more = preview.other_acts as usize - preview.effects.len();

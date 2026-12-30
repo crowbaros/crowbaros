@@ -1427,6 +1427,9 @@ impl AgentController {
                 }
             }
             ThreadAction::ChangeView => {
+                if self.unfolded.changes.as_ref().is_some_and(OpenChanges::applying) {
+                    return false;
+                }
                 if self.unfolded.changes.take().is_some() {
                     effects.push(AgentEffect::Focus(FocusTarget::Composer));
                 } else {
