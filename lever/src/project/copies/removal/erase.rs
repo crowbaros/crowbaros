@@ -10,7 +10,6 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::PermissionsExt;
-use std::sync::MutexGuard;
 use std::time::Instant;
 
 const INTERRUPTED: &str = "Lever couldn’t finish removing this copy. Check access to its folder and restart Lever.";
@@ -148,7 +147,7 @@ impl<'a> Staged<'a> {
             } else {
                 Inventory::prepare(&self.parent)?
             };
-            let measured = measure(self.copy, &dir, &path, until, inventory)?;
+            let measured = measure(self.copy, &dir, &path, until, inventory, self.removal.automatic)?;
             let seal = self.removal.seal.strip_prefix(PREPARED).unwrap_or(&self.removal.seal);
             if measured.seal != seal || self.removal.automatic && measured.work != super::CopyWork::Clean {
                 return Err(failure(CHANGED));
@@ -172,32 +171,39 @@ impl<'a> Staged<'a> {
         Ok(())
     }
 
-    fn erase(self, application: Option<MutexGuard<'_, ()>>) -> Result<()> {
+    fn erase<G>(self, hold_result: &impl Fn() -> Option<G>) -> Result<Outcome> {
         let saved = Saved::read(&self.parent, self.removal)?.ok_or_else(|| failure(CHANGED))?;
         let name = format!(".discard-{}", self.removal.nonce);
         if !self.erasing {
             self.directory()?;
+            let permission = if self.removal.automatic {
+                let Some(guard) = hold_result() else {
+                    drop(saved);
+                    self.restore()?;
+                    return Ok(Outcome::Kept(failure(CHANGED)));
+                };
+                Some(guard)
+            } else {
+                None
+            };
             rename(&self.parent, &self.name, &name)?;
+            drop(permission);
         }
-        drop(application);
         let dir = root(&self.parent, &name, self.copy)?.ok_or_else(|| failure(CHANGED))?;
         empty(&dir, Path::new(""), &saved)?;
         root(&self.parent, &name, self.copy)?.ok_or_else(|| failure(CHANGED))?;
         unlinkat(&self.parent, name.as_str(), AtFlags::REMOVEDIR)?;
         self.parent.sync_all()?;
-        saved.clear(&self.parent, self.removal)
+        saved.clear(&self.parent, self.removal)?;
+        Ok(Outcome::Removed)
     }
 }
 
 pub(crate) fn remove(approved: &[Approved]) -> Vec<Outcome> {
-    remove_if_applied(approved, || None)
+    remove_if_applied(approved, || None::<()>)
 }
 
-pub(crate) fn remove_if_applied<'a>(
-    approved: &[Approved],
-    hold_result: impl FnOnce() -> Option<MutexGuard<'a, ()>>,
-) -> Vec<Outcome> {
-    let mut application = None;
+pub(crate) fn remove_if_applied<G>(approved: &[Approved], hold_result: impl Fn() -> Option<G>) -> Vec<Outcome> {
     let staged: Vec<_> = approved.iter().map(Staged::open).collect();
     let checked = staged
         .iter()
@@ -207,11 +213,8 @@ pub(crate) fn remove_if_applied<'a>(
             Err(error) => Err(error.clone()),
         })
         .and_then(|()| {
-            if approved.iter().any(|item| item.removal.automatic) {
-                if approved.len() != 1 {
-                    return Err(failure(CHANGED));
-                }
-                application = Some(hold_result().ok_or_else(|| failure(CHANGED))?);
+            if approved.len() != 1 && approved.iter().any(|item| item.removal.automatic) {
+                return Err(failure(CHANGED));
             }
             Ok(())
         });
@@ -229,10 +232,7 @@ pub(crate) fn remove_if_applied<'a>(
                         Err(_) => Outcome::Interrupted,
                     };
                 }
-                match folder.erase(application.take()) {
-                    Ok(()) => Outcome::Removed,
-                    Err(_) => Outcome::Interrupted,
-                }
+                folder.erase(&hold_result).unwrap_or(Outcome::Interrupted)
             }
         })
         .collect()
@@ -277,7 +277,7 @@ mod tests {
         assert!(matches!(remove(&entries).as_slice(), [Outcome::Kept(_)]));
         assert!(path.join("page").exists());
         assert!(matches!(
-            remove_if_applied(&entries, || None).as_slice(),
+            remove_if_applied(&entries, || None::<()>).as_slice(),
             [Outcome::Kept(_)]
         ));
         assert!(path.join("page").exists());
@@ -287,6 +287,31 @@ mod tests {
             [Outcome::Removed]
         ));
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn retention_permission_covers_the_rename_and_ends_before_unlinking() {
+        struct Permission<'a>(&'a Path);
+        impl Drop for Permission<'_> {
+            fn drop(&mut self) {
+                assert_eq!(fs::read(self.0.join("page")).unwrap(), b"original");
+            }
+        }
+        let fixture = Fixture::repository();
+        let copy = made(&fixture);
+        let mut entries = approved(&[&copy]);
+        entries[0].removal.automatic = true;
+        let path = Path::new(&copy.working.path);
+        let nonce = &entries[0].removal.nonce;
+        let erasing = path.with_file_name(format!(".discard-{nonce}"));
+        let result = remove_if_applied(&entries, || {
+            assert!(path.with_file_name(format!(".review-{nonce}")).join("page").exists());
+            assert!(path.with_file_name(format!(".approved-{nonce}")).is_file());
+            assert!(!erasing.exists());
+            Some(Permission(&erasing))
+        });
+        assert!(matches!(result.as_slice(), [Outcome::Removed]));
+        assert!(!erasing.exists());
     }
 
     #[test]

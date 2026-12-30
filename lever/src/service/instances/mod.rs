@@ -650,8 +650,8 @@ impl Service {
         self.capabilities().capability_broadcast_if_changed()
     }
 
-    pub(super) fn settings_check(&self) -> impl Fn() -> bool + Send + Sync + 'static {
-        self.instances.settings.check_on_worker()
+    pub(super) fn copy_removal_check(&self) -> settings::CopyRemovalCheck {
+        self.instances.settings.copy_removal_check()
     }
 
     pub(super) fn settings_file_unchanged(&self) -> bool {

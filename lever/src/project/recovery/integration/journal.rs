@@ -143,6 +143,12 @@ fn save_result(
         return Err(missing());
     }
     if let Some((plan, selection)) = applied {
+        if receipt.state == IntegrationState::Applied {
+            tx.execute(
+                "UPDATE points SET at=?1 WHERE id IN (?2,?3)",
+                params![receipt.at, receipt.point, original(&receipt.point)],
+            )?;
+        }
         retention::remember(book, &tx, receipt, plan, selection)?;
     }
     if receipt.state.resolved() {
@@ -168,8 +174,7 @@ fn save_result(
     Ok(())
 }
 
-fn revision(receipt: &IntegrationReceipt, places: &Places<'_>) -> Result<String> {
-    let head = compare::head(&receipt.destination)?;
+fn result_files(receipt: &IntegrationReceipt, places: &Places<'_>) -> Result<BTreeMap<String, Version>> {
     let mut files = BTreeMap::new();
     for change in &receipt.selected {
         if !files.contains_key(&change.path) {
@@ -177,10 +182,15 @@ fn revision(receipt: &IntegrationReceipt, places: &Places<'_>) -> Result<String>
             if matches!(now, Now::Unusable) {
                 return Err(stale());
             }
-            files.insert(&change.path, Version::observed(&now));
+            files.insert(change.path.clone(), Version::observed(&now));
         }
     }
-    Ok(fingerprint((&head, files)))
+    Ok(files)
+}
+
+fn revision(receipt: &IntegrationReceipt, places: &Places<'_>) -> Result<String> {
+    let head = compare::head(&receipt.destination)?;
+    Ok(fingerprint((&head, result_files(receipt, places)?)))
 }
 
 fn same(receipt: &IntegrationReceipt, places: &Places<'_>) -> bool {
@@ -188,15 +198,23 @@ fn same(receipt: &IntegrationReceipt, places: &Places<'_>) -> bool {
 }
 
 fn verified_result(book: &Book, receipt: &IntegrationReceipt, places: &Places<'_>) -> bool {
-    let apply = original(&receipt.point);
     same(receipt, places)
-        && book.changes(&apply).is_ok_and(|changes| {
-            changes.len() == receipt.written.len()
-                && changes.iter().all(|change| {
-                    receipt.written.contains(&change.path)
-                        && matches!(restore::Target::review(places, book, &apply, change), Ok(Some(target)) if target.can_check())
-                })
-        })
+        && book
+            .changes(&original(&receipt.point))
+            .is_ok_and(|changes| verified_targets(book, receipt, places, &changes))
+}
+
+fn verified_targets(
+    book: &Book,
+    receipt: &IntegrationReceipt,
+    places: &Places<'_>,
+    changes: &[super::super::keep::Change],
+) -> bool {
+    let apply = original(&receipt.point);
+    changes.len() == receipt.written.len() && changes.iter().all(|change| {
+        receipt.written.contains(&change.path)
+            && matches!(restore::Target::review(places, book, &apply, change), Ok(Some(target)) if target.can_check())
+    })
 }
 
 pub(crate) struct ProjectFiles {
@@ -423,6 +441,9 @@ impl Job {
             receipt.state = IntegrationState::Unchanged;
         } else if receipt.left.is_empty() && same(&receipt, &places) {
             receipt.state = IntegrationState::Applied;
+            receipt.at = receipt
+                .at
+                .max(book.conn.query_row("SELECT unixepoch()", [], |row| row.get(0))?);
         }
         save_result(book, &receipt, Some((&self.plan, &selection)))?;
         Ok(IntegrationResult::Receipt(receipt))

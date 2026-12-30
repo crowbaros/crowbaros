@@ -26,7 +26,12 @@ fn complete(receipt: &IntegrationReceipt, source: &Source, edits: &CopyEdits) ->
         && selected.all(|change| change.blocked.is_none() && receipt.written.contains(&change.path))
 }
 
-fn evidence(receipt: &IntegrationReceipt, edits: &CopyEdits, changes: &[Change]) -> String {
+fn evidence(
+    receipt: &IntegrationReceipt,
+    edits: &CopyEdits,
+    changes: &[Change],
+    result: &BTreeMap<String, Version>,
+) -> String {
     fingerprint((
         &receipt.point,
         &receipt.project,
@@ -37,6 +42,7 @@ fn evidence(receipt: &IntegrationReceipt, edits: &CopyEdits, changes: &[Change])
         &receipt.written,
         edits,
         changes,
+        result,
     ))
 }
 
@@ -64,7 +70,7 @@ pub(super) fn remember(
                     start_id(&source.copy),
                     receipt.point,
                     revision,
-                    evidence(receipt, edits, &changes)
+                    evidence(receipt, edits, &changes, &selection.expected)
                 ],
             )?;
         }
@@ -78,7 +84,9 @@ impl Keeper {
         let mut query = book.conn.prepare(
             "SELECT a.copy,i.project,i.point,i.receipt->>'$.at'
              FROM copy_applications a JOIN integrations i ON i.point=a.point
-             WHERE a.copy>?1 AND i.receipt->>'$.state'='applied' ORDER BY a.copy LIMIT 32",
+             WHERE a.copy>?1 AND CASE WHEN json_valid(i.receipt) THEN
+               i.receipt->>'$.state'='applied' AND typeof(i.receipt->>'$.at')='integer'
+             ELSE 0 END ORDER BY a.copy LIMIT 32",
         )?;
         let applications = query.query_map([after], |row| {
             Ok(Application {
@@ -170,17 +178,18 @@ impl Application {
             return Ok(false);
         }
         let changes = book.changes(&apply)?;
-        if evidence(&receipt, &edits, &changes) != saved {
+        let places = Places::for_integration(&root, registered)?;
+        let result = result_files(&receipt, &places)?;
+        if evidence(&receipt, &edits, &changes, &result) != saved {
             return Ok(false);
         }
-        for change in changes {
+        for change in &changes {
             for entry in [change.before, change.after].into_iter().flatten() {
                 if book.contents(&entry.digest)?.is_none() {
                     return Ok(false);
                 }
             }
         }
-        let places = Places::for_integration(&root, registered)?;
-        Ok(verified_result(book, &receipt, &places))
+        Ok(verified_targets(book, &receipt, &places, &changes))
     }
 }

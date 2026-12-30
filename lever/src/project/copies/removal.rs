@@ -158,7 +158,7 @@ fn prepared_name(copy: &ProjectCopy) -> String {
     format!(".preparing-{}", copy.id)
 }
 
-fn measure(row: &mut ReviewedCopy, until: Instant) -> Result<String> {
+fn measure(row: &mut ReviewedCopy, until: Instant, automatic: bool) -> Result<String> {
     let copy = &row.copy;
     let opened = parent(copy)?;
     let dir = opened
@@ -172,7 +172,7 @@ fn measure(row: &mut ReviewedCopy, until: Instant) -> Result<String> {
         let name = prepared_name(copy);
         let prepared = root(parent, &name, copy)?;
         if prepared.is_some() {
-            if !matches!(copy.start, super::CopyStart::RecoveryPoint(_)) {
+            if automatic || !matches!(copy.start, super::CopyStart::RecoveryPoint(_)) {
                 return Err(failure("This copy is still being prepared. Wait for it to finish."));
             }
             path.set_file_name(name);
@@ -187,19 +187,34 @@ fn measure(row: &mut ReviewedCopy, until: Instant) -> Result<String> {
         row.work = CopyWork::Missing;
         return Ok("missing".into());
     };
-    let measured = inspect::measure(copy, &dir, &path, until, inventory::Inventory::default())?;
+    let measured = inspect::measure(
+        copy,
+        &dir,
+        &path,
+        until,
+        inventory::Inventory::default(),
+        automatic,
+    )?;
     row.bytes = Some(measured.bytes);
     row.work = measured.work;
     Ok(format!("{prefix}{}", measured.seal))
 }
 
-pub(super) fn inspect(mut review: CopyReview) -> Inspection {
+pub(crate) fn inspect(review: CopyReview) -> Inspection {
+    inspect_copies(review, false)
+}
+
+pub(crate) fn inspect_for_retention(review: CopyReview) -> Inspection {
+    inspect_copies(review, true)
+}
+
+fn inspect_copies(mut review: CopyReview, automatic: bool) -> Inspection {
     let until = Instant::now() + super::TIME_LIMIT;
     let seals = review
         .copies
         .iter_mut()
         .map(|row| {
-            measure(row, until).unwrap_or_else(|error| {
+            measure(row, until, automatic).unwrap_or_else(|error| {
                 let message = match error.message() {
                     REPLACED => REPLACED,
                     CHANGED => CHANGED,

@@ -312,6 +312,7 @@ pub(super) fn measure(
     working: &Path,
     until: Instant,
     inventory: Inventory,
+    automatic: bool,
 ) -> Result<Measured> {
     match under(dir, Path::new(UPDATE), INSPECT) {
         Ok(_) => return Err(failure(super::REVIEW_BACKUP)),
@@ -323,7 +324,7 @@ pub(super) fn measure(
     let git = copy
         .git
         .as_ref()
-        .map(|_| GitWork::read(copy, working, &mut ignores, until))
+        .map(|_| GitWork::read(copy, working, &mut ignores, until, automatic))
         .transpose()?;
     let mut walk = Walk {
         source,

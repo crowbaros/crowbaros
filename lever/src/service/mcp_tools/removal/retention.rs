@@ -1,9 +1,11 @@
-use super::{Done, Log, Pending, Plan, RequestOutcome, ReviewCopies, Service};
+use super::{Done, Log, Pending, Plan, RequestOutcome, ReviewCopies, Service, removal};
 use crate::project::recovery::Keeper;
 use crate::project::recovery::integration::{Application, Source};
 use crate::service::unix_now;
+use crate::settings::CopyRemovalCheck;
 use crowbar_protocol::lever::CopyRetention;
 use std::collections::VecDeque;
+use std::sync::MutexGuard;
 use std::time::{Duration, Instant};
 
 const INTERVAL: Duration = Duration::from_secs(3600);
@@ -30,7 +32,7 @@ impl Schedule {
 
 pub(super) struct Evidence {
     keeper: Keeper,
-    settings_current: Box<dyn Fn() -> bool + Send>,
+    settings: CopyRemovalCheck,
     application: Application,
     source: Source,
     registered: Vec<String>,
@@ -42,15 +44,16 @@ impl Evidence {
         self.period.expired(self.application.at, unix_now())
     }
 
-    pub(super) fn hold_result(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
+    pub(super) fn hold_result(&self) -> Option<(MutexGuard<'_, ()>, MutexGuard<'_, bool>)> {
         let held = self
             .application
             .hold_result(&self.keeper, &self.source, &self.registered)?;
-        (self.due() && (self.settings_current)()).then_some(held)
+        let settings = self.settings.hold()?;
+        self.due().then_some((held, settings))
     }
 
     fn inspect(self, plan: Plan) -> Option<Box<Checked>> {
-        let inspection = plan.inspect();
+        let inspection = removal::inspect_for_retention(plan.review.clone());
         if !inspection.clean()
             || !self
                 .application
@@ -143,7 +146,7 @@ impl Service {
         };
         let evidence = Evidence {
             keeper,
-            settings_current: Box::new(self.settings_check()),
+            settings: self.copy_removal_check(),
             application,
             source,
             registered,

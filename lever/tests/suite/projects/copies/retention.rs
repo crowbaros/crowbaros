@@ -293,6 +293,41 @@ fn only_an_expired_complete_application_still_matching_both_folders_can_release_
 }
 
 #[test]
+fn a_damaged_receipt_does_not_block_the_next_expired_copy() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    fs::create_dir(&book).unwrap();
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    let [damaged, malformed, ready] = drafts(&mut peer, &project);
+    let point = apply_file(&mut peer, &lever, &damaged, "damaged");
+    let broken = apply_file(&mut peer, &lever, &malformed, "malformed");
+    apply_file(&mut peer, &lever, &ready, "control");
+    let db = rusqlite::Connection::open(lever.state.join("recovery.db")).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE integrations SET receipt=json_remove(receipt,'$.at') WHERE point=?1",
+            [point.as_str().unwrap()]
+        )
+        .unwrap(),
+        1
+    );
+    assert_eq!(
+        db.execute(
+            "UPDATE integrations SET receipt='{' WHERE point=?1",
+            [broken.as_str().unwrap()]
+        )
+        .unwrap(),
+        1
+    );
+    choose(&mut peer, "forever", "one-day");
+    wait_removed(&lever, &ready["id"]);
+    assert_eq!(fs::read(working(&damaged).join("damaged")).unwrap(), b"damaged");
+    assert_eq!(fs::read(working(&malformed).join("malformed")).unwrap(), b"malformed");
+}
+
+#[test]
 fn the_person_can_read_retention_independently_of_the_storage_walk() {
     let dir = TempDir::new();
     let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
@@ -326,6 +361,126 @@ fn the_person_can_read_retention_independently_of_the_storage_walk() {
         frame["event"] == "instances" && frame["settings_error"].is_null()
     });
     assert_eq!(repaired["copy_retention"], "one-day");
+}
+
+#[test]
+fn staging_and_committing_the_same_result_preserve_retention_but_an_edited_result_stays() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    repo(&book);
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    let [committed, staged, changed, ready] = drafts(&mut peer, &project);
+    apply_file(&mut peer, &lever, &committed, "committed");
+    apply_file(&mut peer, &lever, &changed, "changed");
+    fs::write(book.join("changed"), "revised while committing").unwrap();
+    git(&book, &["add", "committed", "changed"]);
+    git(&book, &["commit", "-m", "Keep the result with a revision"]);
+    apply_file(&mut peer, &lever, &staged, "staged");
+    git(&book, &["add", "staged"]);
+    apply_file(&mut peer, &lever, &ready, "control");
+    let revision = git(&book, &["rev-parse", "HEAD"]);
+    choose(&mut peer, "forever", "seven-days");
+    wait_removed(&lever, &ready["id"]);
+    assert!(!working(&committed).exists());
+    assert!(!working(&staged).exists());
+    assert_eq!(fs::read(working(&changed).join("changed")).unwrap(), b"changed");
+    assert_eq!(git(&book, &["rev-parse", "HEAD"]), revision);
+    assert_eq!(git(&book, &["show", "HEAD:committed"]), "committed");
+    assert_eq!(git(&book, &["show", "HEAD:changed"]), "revised while committing");
+    assert_eq!(git(&book, &["show", ":staged"]), "staged");
+}
+
+#[test]
+fn local_tags_and_branches_keep_their_copies_even_when_the_commit_is_in_the_project() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    repo(&book);
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    let [tag, packed, branch, dangling, ready] = drafts(&mut peer, &project);
+    for (copy, name) in [
+        (&tag, "notes"),
+        (&packed, "packed"),
+        (&branch, "branch"),
+        (&dangling, "dangling"),
+        (&ready, "control"),
+    ] {
+        apply_file(&mut peer, &lever, copy, name);
+    }
+    git(working(&tag), &["tag", "-a", "draft", "-m", "only in this copy"]);
+    git(working(&packed), &["tag", "saved"]);
+    git(working(&packed), &["pack-refs", "--all", "--prune"]);
+    git(working(&branch), &["branch", "local"]);
+    git(working(&dangling), &["tag", "-a", "draft", "-m", "unreferenced notes"]);
+    let object = git(working(&dangling), &["rev-parse", "draft"]);
+    git(working(&dangling), &["tag", "-d", "draft"]);
+    choose(&mut peer, "forever", "seven-days");
+    wait_removed(&lever, &ready["id"]);
+    assert!(working(&tag).is_dir());
+    assert_eq!(
+        git(working(&tag), &["tag", "-l", "--format=%(contents)"]),
+        "only in this copy"
+    );
+    assert_eq!(git(working(&packed), &["tag", "-l"]), "saved");
+    assert_eq!(
+        git(
+            working(&branch),
+            &["branch", "--list", "--format=%(refname:short)", "local"]
+        ),
+        "local"
+    );
+    assert!(git(&book, &["tag", "-l"]).is_empty());
+    assert!(git(working(&dangling), &["cat-file", "tag", &object]).contains("unreferenced notes"));
+}
+
+#[test]
+fn a_plain_copy_keeps_the_last_version_of_an_unrelated_file() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    fs::create_dir(&book).unwrap();
+    fs::write(book.join("other"), "the old version").unwrap();
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    let [previous, ready] = drafts(&mut peer, &project);
+    apply_file(&mut peer, &lever, &previous, "page");
+    apply_file(&mut peer, &lever, &ready, "other");
+    choose(&mut peer, "forever", "seven-days");
+    wait_removed(&lever, &ready["id"]);
+    assert_eq!(fs::read(working(&previous).join("other")).unwrap(), b"the old version");
+    assert_eq!(fs::read(book.join("other")).unwrap(), b"other");
+    let saved = removal::review(&mut peer, &project, &previous["id"]);
+    assert_eq!(saved["copies"][0]["work"]["unique"]["paths"], json!(["other"]));
+}
+
+#[test]
+fn generated_and_ignored_files_outside_the_comparison_stay_for_manual_review() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    repo(&book);
+    fs::write(book.join(".gitignore"), "target/\nignored.bin\n").unwrap();
+    git(&book, &["add", ".gitignore"]);
+    git(&book, &["commit", "-m", "Ignore a build file"]);
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    let [generated, ignored, ready] = drafts(&mut peer, &project);
+    fs::create_dir(working(&generated).join("target")).unwrap();
+    fs::write(working(&generated).join("target/notes"), "keep this").unwrap();
+    apply_file(&mut peer, &lever, &generated, "generated");
+    apply_file(&mut peer, &lever, &ignored, "ignored");
+    fs::write(working(&ignored).join("ignored.bin"), "new work").unwrap();
+    apply_file(&mut peer, &lever, &ready, "control");
+    choose(&mut peer, "forever", "seven-days");
+    wait_removed(&lever, &ready["id"]);
+    assert_eq!(
+        fs::read(working(&generated).join("target/notes")).unwrap(),
+        b"keep this"
+    );
+    assert_eq!(fs::read(working(&ignored).join("ignored.bin")).unwrap(), b"new work");
 }
 
 #[test]

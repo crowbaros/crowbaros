@@ -13,6 +13,26 @@ fn applied(kit: &Kit) -> Application {
 }
 
 #[test]
+fn a_delayed_worker_starts_the_retention_period_when_the_application_succeeds() {
+    let kit = Kit::new(&[("page", b"start")], 1);
+    kit.edit(0, "page", "proposed");
+    let job = kit.job(kit.all());
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    assert!(job.at < before - 86_400);
+    let View::Receipt(receipt) = job.run(|| true).unwrap() else {
+        panic!()
+    };
+    assert_eq!(receipt.state, IntegrationState::Applied);
+    let application = kit.keeper.copy_applications("").unwrap().pop().unwrap();
+    assert!(application.at >= before, "retention started at {}", application.at);
+    assert_eq!(application.at, receipt.at);
+    assert!(application.matches_copy(&kit.keeper, &kit.plan.sources[0], &kit.plan.registered));
+}
+
+#[test]
 fn a_copy_needs_the_same_owner_turn_and_complete_saved_files_even_after_restart() {
     let mut kit = Kit::new(&[("page", b"start")], 1);
     kit.edit(0, "page", "proposed");

@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 pub use crowbar_protocol::lever::{
     ANTIGRAVITY_INSTANCE_ID, CLAUDE_CODE_INSTANCE_ID, CODEX_INSTANCE_ID, OPENCODE_INSTANCE_ID,
@@ -824,6 +825,19 @@ pub struct SettingsManager {
     last_raw: Option<Vec<u8>>,
     revisions: HashMap<String, String>,
     project_revision: u64,
+    retention_current: Arc<Mutex<bool>>,
+}
+
+pub(crate) struct CopyRemovalCheck {
+    retention_current: Arc<Mutex<bool>>,
+    file_current: Box<dyn Fn() -> bool + Send>,
+}
+
+impl CopyRemovalCheck {
+    pub(crate) fn hold(&self) -> Option<MutexGuard<'_, bool>> {
+        let guard = self.retention_current.try_lock().ok()?;
+        (*guard && (self.file_current)()).then_some(guard)
+    }
 }
 
 fn matches_saved_settings(path: &Path, expected: Option<&[u8]>) -> bool {
@@ -858,6 +872,7 @@ impl SettingsManager {
             last_raw,
             revisions: HashMap::new(),
             project_revision: 0,
+            retention_current: Arc::new(Mutex::new(true)),
         }
     }
 
@@ -873,6 +888,7 @@ impl SettingsManager {
             last_raw: None,
             revisions: HashMap::new(),
             project_revision: 0,
+            retention_current: Arc::new(Mutex::new(true)),
         }
     }
 
@@ -1003,15 +1019,34 @@ impl SettingsManager {
         }
     }
 
+    pub(crate) fn copy_removal_check(&self) -> CopyRemovalCheck {
+        CopyRemovalCheck {
+            retention_current: self.retention_current.clone(),
+            file_current: Box::new(self.check_on_worker()),
+        }
+    }
+
     /// Validates, atomically persists (when file-backed), and activates `next`.
     pub fn save(&mut self, mut next: LeverSettings) -> Result<(), String> {
         next.version = next.file_version();
         next.instances = next.instances.into_iter().map(normalize_instance).collect();
         ensure_builtins_present(&mut next.instances);
         validate_settings(&next)?;
+        let current = self.retention_current.clone();
+        let changing = (next.copy_retention != self.settings.copy_retention)
+            .then(|| {
+                current
+                    .try_lock()
+                    .map_err(|_| "Lever is finishing a copy removal. Choose the period again.")
+            })
+            .transpose()?;
         if let Some(path) = self.path.as_ref() {
             let raw = write_settings_file(path, &next)?;
             self.last_raw = Some(raw);
+        }
+        if let Some(mut active) = changing {
+            *active = false;
+            self.retention_current = Arc::new(Mutex::new(true));
         }
         self.activate(next);
         self.error = None;
@@ -1844,6 +1879,35 @@ mod tests {
             manager.save(loaded).unwrap();
             assert_eq!(std::fs::read(&path).unwrap(), before);
         }
+    }
+
+    #[test]
+    fn a_retention_save_cannot_pass_the_final_permission_before_the_removal_is_committed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut manager = SettingsManager::from_file(dir.path().join("lever.json"));
+        let mut next = manager.settings().clone();
+        next.copy_retention = CopyRetention::OneDay;
+        manager.save(next.clone()).unwrap();
+        let current = manager.copy_removal_check();
+        let queued = manager.copy_removal_check();
+        let (ready, held) = std::sync::mpsc::sync_channel(0);
+        let (release, wait) = std::sync::mpsc::sync_channel(0);
+        let worker = std::thread::spawn(move || {
+            let guard = current.hold().unwrap();
+            ready.send(()).unwrap();
+            wait.recv().unwrap();
+            drop(guard);
+        });
+        held.recv().unwrap();
+        next.copy_retention = CopyRetention::Forever;
+        let attempted = manager.save(next.clone());
+        release.send(()).unwrap();
+        worker.join().unwrap();
+        assert!(attempted.is_err());
+        assert_eq!(manager.settings().copy_retention, CopyRetention::OneDay);
+        manager.save(next).unwrap();
+        assert_eq!(manager.settings().copy_retention, CopyRetention::Forever);
+        assert!(queued.hold().is_none());
     }
 
     #[test]
