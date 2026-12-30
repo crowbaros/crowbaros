@@ -34,6 +34,10 @@ use wayland_client::{
     },
 };
 
+fn layout() -> (Bounds<gpui::Pixels>, f32) {
+    (Bounds::new(point(px(3.), px(4.)), size(px(400.), px(300.))), 2.)
+}
+
 struct Client;
 delegate_noop!(Client: ignore WlRegistry);
 delegate_noop!(Client: ignore WlCompositor);
@@ -264,11 +268,8 @@ impl Wire {
     }
 
     fn present(&self, adapter: &mut Adapter<()>) -> Vec<Change> {
-        adapter.before_present(
-            &self.surface,
-            Bounds::new(point(px(3.), px(4.)), size(px(400.), px(300.))),
-            2.,
-        );
+        let (geometry, scale) = layout();
+        adapter.before_present(&self.surface, geometry, scale);
         self.commit()
     }
 
@@ -361,26 +362,45 @@ fn the_presented_command_and_control_reach_the_same_window_and_stale_acts_do_not
         Notes { focus, draft: true }
     });
     let first = window.activate_a11y().unwrap();
-    stage(&mut adapter, first, window.last_a11y_commands());
+    stage(&mut adapter, first.clone(), window.last_a11y_commands());
     let frame = wire.present(&mut adapter);
     let save = by_name(&frame, "Save");
     let Some(Change::Offer(stamp)) = frame.last() else {
         panic!("no offer")
     };
     let click = wire::Action::Click.bits();
-    assert!(adapter.action(*stamp, "tree_test::Undo".into(), 0, 0).is_none());
     assert!(
         adapter
-            .action(*stamp, String::new(), save.id, wire::Action::Expand.bits())
+            .action(layout(), *stamp, "tree_test::Undo".into(), 0, 0)
             .is_none()
     );
     assert!(
         adapter
-            .action(*stamp, String::new(), save.id, click | wire::Action::Focus.bits())
+            .action(layout(), *stamp, String::new(), save.id, wire::Action::Expand.bits())
             .is_none()
     );
-    let command = adapter.action(*stamp, "tree_test::Save".into(), 0, 0).unwrap();
-    assert!(window.update(|w, cx| w.dispatch_tree_action(command, cx)));
+    assert!(
+        adapter
+            .action(
+                layout(),
+                *stamp,
+                String::new(),
+                save.id,
+                click | wire::Action::Focus.bits()
+            )
+            .is_none()
+    );
+    let (geometry, _) = layout();
+    assert!(
+        adapter
+            .action((geometry, 1.), *stamp, "tree_test::Save".into(), 0, 0)
+            .is_none()
+    );
+    stage(&mut adapter, first, window.last_a11y_commands());
+    assert!(window.update(|w, cx| {
+        w.refresh();
+        w.dispatch_tree_action(|| adapter.action(layout(), *stamp, "tree_test::Save".into(), 0, 0), cx)
+    }));
     window.run_until_parked();
     assert!(!notes.read_with(window, |notes, _| notes.draft));
     stage(
@@ -388,18 +408,30 @@ fn the_presented_command_and_control_reach_the_same_window_and_stale_acts_do_not
         window.last_a11y_tree_update().unwrap(),
         window.last_a11y_commands(),
     );
-    assert!(adapter.action(*stamp, String::new(), save.id, click).is_none());
+    assert!(
+        adapter
+            .action(layout(), *stamp, String::new(), save.id, click)
+            .is_none()
+    );
     let next = wire.present(&mut adapter);
     let Some(Change::Offer(updated)) = next.last() else {
         panic!("no new offer")
     };
     assert_ne!(stamp, updated);
-    assert!(adapter.action(*stamp, String::new(), save.id, click).is_none());
-    assert!(adapter.action(*updated, "tree_test::Save".into(), 0, 0).is_none());
-    let control = adapter
-        .action(*updated, String::new(), by_name(&next, "Undo").id, click)
-        .unwrap();
-    assert!(window.update(|w, cx| w.dispatch_tree_action(control, cx)));
+    assert!(
+        adapter
+            .action(layout(), *stamp, String::new(), save.id, click)
+            .is_none()
+    );
+    assert!(
+        adapter
+            .action(layout(), *updated, "tree_test::Save".into(), 0, 0)
+            .is_none()
+    );
+    let undo = by_name(&next, "Undo").id;
+    assert!(window.update(|w, cx| {
+        w.dispatch_tree_action(|| adapter.action(layout(), *updated, String::new(), undo, click), cx)
+    }));
     window.run_until_parked();
     assert!(notes.read_with(window, |notes, _| notes.draft));
 }

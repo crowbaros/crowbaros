@@ -308,11 +308,12 @@ an input op waits for its frame.
 ### tree-acts
 
 Version 2 of the app tree protocol lets GPUI offer a presented tree for
-acts (#1675). Each change has a fresh stamp. The Wayland adapter matches
-the surface, stamp and advertised command or control before it calls the
-window. A blocked window, a pending frame and a dirty or removed window
-all refuse. GPUI builds a named command without arguments and checks it
-on the current dispatch path or among the app listeners. A control act
+acts (#1675). Each change has a fresh stamp. GPUI redraws a dirty window
+before the Wayland adapter resolves the request. A hover repaint can leave
+the controls unchanged. A changed tree, size or scale, a different surface
+or stamp, or a blocked or removed window refuses the act. GPUI builds a
+named command without arguments and checks it on the current dispatch
+path or among the app listeners. A control act
 goes to the original AccessKit node through GPUI's accessibility dispatch.
 For a button with an ordinary click listener, GPUI calls that listener
 directly. Another element covering its center cannot receive the click.

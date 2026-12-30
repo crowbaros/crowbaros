@@ -46,7 +46,7 @@ fn the_scientific_command_and_the_advertised_seven_reach_calculator(cx: &mut Tes
     assert_eq!(initial.assert_visible(Role::Button, "Standard").selected, Some(true));
     assert!(win.last_a11y_commands().contains(&"calc::Scientific"));
     let command = WindowTreeAction::Command("calc::Scientific".into());
-    assert!(win.update(|w, cx| w.dispatch_tree_action(command, cx)));
+    assert!(win.update(|w, cx| w.dispatch_tree_action(|| Some(command), cx)));
     let scientific = assert_window_tree(win);
     assert_eq!(
         scientific.assert_visible(Role::Button, "Scientific").selected,
@@ -63,7 +63,7 @@ fn the_scientific_command_and_the_advertised_seven_reach_calculator(cx: &mut Tes
         target_tree: TreeId::ROOT,
         data: None,
     });
-    assert!(win.update(|w, cx| w.dispatch_tree_action(click, cx)));
+    assert!(win.update(|w, cx| w.dispatch_tree_action(|| Some(click), cx)));
     let done = assert_window_tree(win);
     assert_eq!(
         done.assert_visible(Role::TextInput, "Expression").value.as_deref(),
