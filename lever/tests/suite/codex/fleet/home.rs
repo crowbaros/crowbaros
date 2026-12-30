@@ -395,6 +395,11 @@ fn a_private_selection_is_refused_as_a_whole_without_echoing_its_contents() {
         "curl -u person:example-private https://example.org/",
         "curl --user=person:example-private https://example.org/",
         "Use Basic YTpi for example-private",
+        "Use Basic YTpi.",
+        "Set `Basic YTpi` for this request.",
+        "Set **Basic** *YTpi*.",
+        "alias deploy='TOKEN=example-private ./deploy'",
+        "https://example.org/#access_token=example-private",
         "https://person:example-private@example.org/",
         "https://example.org/search?q=1&token=example-private",
         "-----BEGIN EXAMPLE PRIVATE KEY-----",
@@ -409,7 +414,9 @@ fn a_private_selection_is_refused_as_a_whole_without_echoing_its_contents() {
     }
     let secret_name = "global/instructions/sk-example-private.md";
     let revision = save(&m.owner, secret_name, "Public text.", None);
-    rejected(&mut peer, m.sharing(selection(&revision, &[secret_name])));
+    write(&mut peer, m.sharing(selection(&revision, &[secret_name])));
+    let refusal = read(&mut peer).unwrap_err();
+    assert!(!refusal.contains("example-private"));
     let (_control, offer, remote) = m.share(selection(&revision, &[PERSONAL]));
     let mut forged = review_file(&remote, &offer, PERSONAL);
     forged.file.offer.selection = selection(&revision, &[PERSONAL, secret_name]);
@@ -423,4 +430,16 @@ fn a_private_selection_is_refused_as_a_whole_without_echoing_its_contents() {
     for machine in [&m.owner, &m.reader] {
         assert!(!machine.log_text().contains("example-private"));
     }
+}
+
+#[test]
+fn a_private_definition_is_identified_by_its_public_path_without_echoing_the_text() {
+    let m = Machines::new();
+    save(&m.owner, PERSONAL, "Public selection.", None);
+    let revision = save(&m.owner, STYLE, "Use token=example-private.", None);
+    let mut person = handshake(&m.owner.person);
+    write(&mut person, m.sharing(selection(&revision, &[PERSONAL, STYLE])));
+    let refusal = read(&mut person).unwrap_err();
+    assert!(refusal.contains(STYLE), "{refusal}");
+    assert!(!refusal.contains("example-private") && !refusal.contains(PERSONAL));
 }

@@ -118,3 +118,34 @@ pub(crate) fn in_definition(text: &str) -> bool {
     }
     false
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    #[test]
+    fn shared_basic_credentials_stay_private_in_prose_and_markdown() {
+        for text in [
+            "Use Basic YTpi.",
+            "Use (Basic YTpi), then stop.",
+            "Use \x60Basic YTpi\x60.",
+            "Use **Basic** _YTpi_.",
+            "Use Basic YTpiZQ==!",
+            "Use Basic YTpi…",
+        ] {
+            assert!(in_definition(text), "{text}");
+        }
+        assert!(!in_definition("Review the Basic steps and run the check."));
+    }
+
+    proptest! {
+        #[test]
+        fn shared_assignments_stay_private_after_a_delimiter(prefix in r"\S{0,64}") {
+            for delimiter in ['=', ':', '#'] {
+                let text = format!("{prefix}{delimiter}TOKEN=example-private");
+                prop_assert!(in_definition(&text));
+            }
+        }
+    }
+}

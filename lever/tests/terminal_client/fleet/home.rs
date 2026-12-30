@@ -10,6 +10,7 @@ const CHOICE: &str = "Type yes, skip or cancel: ";
 struct Review {
     keys: fs::File,
     child: Child,
+    unread: Vec<u8>,
 }
 
 impl Review {
@@ -23,13 +24,27 @@ impl Review {
             .stderr(screen)
             .spawn()
             .unwrap();
-        Self { keys, child }
+        Self {
+            keys,
+            child,
+            unread: Vec::new(),
+        }
     }
 
     fn until(&mut self, prompt: &str) -> String {
-        let mut shown = Vec::new();
-        screen_until(&mut self.keys, &mut shown, prompt);
-        String::from_utf8(shown).unwrap()
+        screen_until(&mut self.keys, &mut self.unread, prompt);
+        let end = self
+            .unread
+            .windows(prompt.len())
+            .position(|bytes| bytes == prompt.as_bytes())
+            .unwrap()
+            + prompt.len();
+        String::from_utf8(self.unread.drain(..end).collect()).unwrap()
+    }
+
+    fn command(&mut self, action: &str) -> String {
+        self.until(&format!("crowbar-agent fleet {action} "));
+        format!("fleet {action} {}", self.until("\n").trim_end())
     }
 
     fn answer(&mut self, answer: &str) {
@@ -67,6 +82,15 @@ fn edit(lab: &Lab, path: &str, text: &str) {
 
 fn catalog(lab: &Lab) -> Value {
     serde_json::from_str(&works(lab, &["home", "list", "--json"])).unwrap()
+}
+
+fn linked(owner: &Lab, visitor: &Lab, here: &str, there: &str) -> (String, String) {
+    let (id, peer) = pair(owner, visitor);
+    let (mut project_route, address) = route(owner, &peer, there);
+    review_in_terminal(visitor, &["fleet", "link", here, &id, &address, there], b"", b"yes\n");
+    project_route.child.kill().unwrap();
+    project_route.ended();
+    (id, peer)
 }
 
 #[test]
@@ -147,6 +171,79 @@ fn review_needs_a_fresh_choice_for_each_path_and_a_saved_removal() {
 }
 
 #[test]
+fn a_project_offer_prints_a_sync_command_that_reviews_the_exact_text_on_both_machines() {
+    let mut owner = Lab::empty();
+    let mut visitor = Lab::empty();
+    owner.start_lever(uid(), None);
+    visitor.start_lever(uid(), None);
+    let there = project(&owner, "Book");
+    let here = project(&visitor, "Drafts");
+    let (id, peer) = linked(&owner, &visitor, &here, &there);
+    let path = format!("project/{there}/instructions/style.md");
+    let text = "Don't use \"force\".\tUse a\\b.";
+    edit(&owner, &path, text);
+    let (mut sharing, address) = Review::share(&owner, &["fleet", "share-home", &peer, "127.0.0.1:0", &path], &path);
+    let suggested = sharing.command("sync-home");
+    assert_eq!(suggested, format!("fleet sync-home {id} {address} --project LOCAL"));
+    let command = suggested.replace(" LOCAL", &format!(" {here}"));
+    let mut review = Review::open(&visitor, &command.split_whitespace().collect::<Vec<_>>());
+    let preview = review.until(CHOICE);
+    assert!(preview.contains(text), "{preview}");
+    review.answer("skip\n");
+    assert!(review.child.wait().unwrap().success());
+    assert_eq!(catalog(&visitor)["paths"], json!([]));
+}
+
+#[test]
+fn a_terminal_review_keeps_printable_quotes_tabs_and_backslashes() {
+    let mut owner = Lab::empty();
+    let mut visitor = Lab::empty();
+    fs::create_dir(owner.directory.join("home")).unwrap();
+    owner.start_lever(uid(), None);
+    visitor.start_lever(uid(), None);
+    let (id, peer) = pair(&owner, &visitor);
+    let text = "Don't use \"force\".\tUse a\\b.";
+    edit(&owner, STYLE, text);
+    let (mut sharing, address) = Review::share(&owner, &["fleet", "share-home", &peer, "127.0.0.1:0", STYLE], text);
+    assert_eq!(sharing.command("sync-home"), format!("fleet sync-home {id} {address}"));
+    let mut review = Review::open(&visitor, &["fleet", "sync-home", &id, &address]);
+    assert!(review.until(CHOICE).contains(text));
+    review.answer("skip\n");
+    assert!(review.child.wait().unwrap().success());
+}
+
+#[test]
+fn a_mixed_offer_checks_the_receiving_project_before_the_first_global_choice() {
+    let mut owner = Lab::empty();
+    let mut visitor = Lab::empty();
+    owner.start_lever(uid(), None);
+    visitor.start_lever(uid(), None);
+    let there = project(&owner, "Book");
+    let here = project(&visitor, "Drafts");
+    let (id, peer) = linked(&owner, &visitor, &here, &there);
+    let path = format!("project/{there}/instructions/style.md");
+    edit(&owner, STYLE, "Global definitions.");
+    edit(&owner, &path, "Project definitions.");
+    let (_sharing, address) = Review::share(
+        &owner,
+        &["fleet", "share-home", &peer, "127.0.0.1:0", STYLE, &path],
+        &path,
+    );
+    let preview = request(&visitor, &json!({"op":"preview-project-archive","project":here}));
+    let archived = request(
+        &visitor,
+        &json!({"op":"archive-project","project":here,"revision":preview["revision"]}),
+    );
+    assert_eq!(archived["reply"], "project-archived", "{archived}");
+    assert!(works(&visitor, &["fleet", "links", &here]).contains(&id));
+    let mut review = Review::open(&visitor, &["fleet", "sync-home", &id, &address, "--project", &here]);
+    let text = review.until("Choose an available project");
+    assert!(!text.contains(CHOICE), "{text}");
+    assert!(!review.child.wait().unwrap().success());
+    assert_eq!(catalog(&visitor)["paths"], json!([]));
+}
+
+#[test]
 fn reviewed_project_preferences_have_a_separate_local_step_that_carries_no_trust() {
     let mut owner = Lab::empty();
     let mut visitor = Lab::empty();
@@ -161,22 +258,16 @@ fn reviewed_project_preferences_have_a_separate_local_step_that_carries_no_trust
         "scripts":[{"id":"prepare","name":"Prepare","command":"make prepare","run_on_copy_create":true}]});
     assert_eq!(request(&visitor, &own_action)["reply"], "project-updated");
     works(&owner, &["fleet", "save-project", &there, "--action", "check"]);
-    let (id, peer) = pair(&owner, &visitor);
-    let (mut project_route, address) = route(&owner, &peer, &there);
-    review_in_terminal(
-        &visitor,
-        &["fleet", "link", &here, &id, &address, &there],
-        b"",
-        b"yes\n",
-    );
-    project_route.child.kill().unwrap();
-    project_route.ended();
+    let (id, peer) = linked(&owner, &visitor, &here, &there);
     let source = format!("project/{there}/project.json");
     let target = format!("project/{here}/project.json");
+    let style = format!("project/{there}/instructions/style.md");
+    let mapped = format!("project/{here}/instructions/style.md");
+    edit(&owner, &style, "Check the headings.");
     let before = request(&visitor, &json!({"op":"list-projects"}));
     let (_sharing, address) = Review::share(
         &owner,
-        &["fleet", "share-home", &peer, "127.0.0.1:0", &source],
+        &["fleet", "share-home", &peer, "127.0.0.1:0", &source, &style],
         "make check",
     );
     assert_eq!(catalog(&visitor)["paths"], json!([]));
@@ -188,21 +279,24 @@ fn reviewed_project_preferences_have_a_separate_local_step_that_carries_no_trust
     );
     assert!(!text.contains("run_on_copy_create"));
     review.answer("yes\n");
+    let next = review.until(CHOICE);
+    assert!(next.contains(&mapped) && !next.contains("fleet use-project"), "{next}");
+    review.answer("yes\n");
+    let apply = review.command("use-project");
     assert!(review.child.wait().unwrap().success());
-    assert_eq!(catalog(&visitor)["paths"], json!([target]));
+    let paths = catalog(&visitor)["paths"].take();
+    assert!(paths.as_array().unwrap().contains(&json!(target)) && paths.as_array().unwrap().contains(&json!(mapped)));
     assert_eq!(request(&visitor, &json!({"op":"list-projects"})), before);
     let tip = catalog(&visitor);
-    works(
-        &visitor,
-        &[
-            "fleet",
-            "use-project",
-            &here,
-            &id,
-            tip["revision"].as_str().unwrap(),
-            "--from-local",
-        ],
+    assert_eq!(
+        apply,
+        format!(
+            "fleet use-project {here} {id} {} --from-local",
+            tip["revision"].as_str().unwrap()
+        )
     );
+    works(&visitor, &apply.split_whitespace().collect::<Vec<_>>());
+    assert!(text.contains("\"name\": \"Book\""), "{text}");
     let after = request(&visitor, &json!({"op":"list-projects"}));
     let local = &after["projects"][0];
     assert_eq!(local["id"], here);
