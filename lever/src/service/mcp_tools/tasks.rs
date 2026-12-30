@@ -1,5 +1,5 @@
 use super::super::decode::MainCaller;
-use super::super::delegation::{CHECKING_SIGN_IN, NO_ELIGIBLE_HARNESS, Proposal, TargetsQuery, takes_work};
+use super::super::delegation::{CHECKING_SIGN_IN, NO_ELIGIBLE_HARNESS, Proposal, TargetsQuery, has_delegate_choice};
 use super::super::instances::ProjectCheck;
 use super::super::proposed::RoleCall;
 use super::super::turns::WorkingTurn;
@@ -274,7 +274,13 @@ impl Service {
         else {
             return task_reply(outcome);
         };
-        let WireReply::DelegateTargets { capacity, targets, .. } = &mut choices else {
+        let WireReply::DelegateTargets {
+            capacity,
+            targets,
+            saved,
+            ..
+        } = &mut choices
+        else {
             return task_reply(outcome);
         };
         for target in &mut *targets {
@@ -291,19 +297,20 @@ impl Service {
             }
         }
         outcome.subscribe = None;
+        let local = has_delegate_choice(targets, saved.as_deref());
         let paired = if include_paired {
             self.paired_targets(thread)
         } else {
             Vec::new()
         };
         outcome.reply = Some(if !paired.is_empty() && capacity.is_some() {
-            if !targets.iter().any(takes_work) {
+            if !local {
                 targets.clear();
             }
             let mut reply = serde_json::json!(choices);
             reply["paired"] = serde_json::json!(paired);
             tool_json(&reply)
-        } else if !targets.iter().any(takes_work) {
+        } else if !local {
             let message = unavailable_message(targets, models_unread);
             tool_json(&serde_json::json!({"targets": [], "message": message}))
         } else if capacity.is_some() {

@@ -40,7 +40,7 @@ pub(super) use card::{Card, Proposal};
 pub(super) use order::{NoStart, PlannedStart};
 pub(super) use plan::DelegatePlans;
 pub(super) use recovery::NoRecovery;
-pub(super) use targets::{TargetsQuery, takes_work};
+pub(super) use targets::{TargetsQuery, has_delegate_choice};
 
 pub(super) struct DelegateCheck<'a> {
     pub(super) thread: Option<&'a str>,

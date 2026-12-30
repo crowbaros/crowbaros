@@ -10,7 +10,7 @@ use crate::agent_home::Roster;
 use crate::project::{ProjectError, StartFolders};
 use crowbar_protocol::lever::{
     DelegateAccess, DelegateModel, DelegateStatus, DelegateTarget, ErrorCode, HarnessInstanceConfig, InstanceState,
-    ProjectDelegation, ReadOnlyTarget, Reply,
+    ProjectDelegation, ReadOnlyTarget, Reply, SavedDelegates,
 };
 
 pub(in crate::service) struct TargetsQuery<'a> {
@@ -316,7 +316,7 @@ impl Service {
             _ => None,
         };
         let capacity = match query.thread.filter(|thread| {
-            targets.iter().any(takes_work)
+            has_delegate_choice(&targets, saved.as_deref())
                 || giving.is_some()
                     && query.instance.is_none()
                     && limits.is_some_and(<[_]>::is_empty)
@@ -352,7 +352,7 @@ impl Service {
         ScopedRoster { roster, project }: ScopedRoster<'_>,
         giving: &Giving<'_>,
         targets: &[DelegateTarget],
-    ) -> Option<Box<crowbar_protocol::lever::SavedDelegates>> {
+    ) -> Option<Box<SavedDelegates>> {
         if giving.limited.is_some() {
             return None;
         }
@@ -360,7 +360,7 @@ impl Service {
             Some(thread) => self.recorded().delegation_project(thread).ok()?,
             None => project,
         };
-        let mut saved = crowbar_protocol::lever::SavedDelegates {
+        let mut saved = SavedDelegates {
             revision: roster.revision.clone(),
             ..Default::default()
         };
@@ -658,10 +658,13 @@ impl Service {
     }
 }
 
-pub(in crate::service) fn takes_work(target: &DelegateTarget) -> bool {
-    target.status == DelegateStatus::Available
-        || target
-            .read_only
-            .as_ref()
-            .is_some_and(|limited| limited.status == DelegateStatus::Available)
+pub(in crate::service) fn has_delegate_choice(targets: &[DelegateTarget], saved: Option<&SavedDelegates>) -> bool {
+    saved.is_some_and(|saved| !saved.members.is_empty())
+        || targets.iter().any(|target| {
+            target.status == DelegateStatus::Available
+                || target
+                    .read_only
+                    .as_ref()
+                    .is_some_and(|limited| limited.status == DelegateStatus::Available)
+        })
 }

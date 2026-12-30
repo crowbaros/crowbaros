@@ -186,15 +186,21 @@ fn a_return_cannot_silently_gain_access_after_selection() {
     assert_eq!(sent["reply"], "queued", "{sent}");
 }
 
+fn refresh_catalog(pair: &mut Pair, model: &str, forbidden: &[&str], auto_unavailable: bool) {
+    pair.harness.take_calls();
+    let read = json!({"op":"models","instance":"fake","cwd":pair.project,"refresh":true});
+    let requested = pair.service.handle_request(3, true, false, &read, &mut pair.log);
+    assert!(requested.reply.is_none(), "{:?}", requested.reply);
+    asking::answer_catalog(pair, model, forbidden, auto_unavailable);
+}
+
 #[test]
 fn a_return_respects_the_harness_policy_for_the_childs_own_mode() {
     let (mut work, member) = finished_member("fake", "reviewer");
     let mode = work.choose_mode(&work.child.clone(), "plan");
     assert_eq!(mode["reply"], "mode-set", "{mode}");
     let pair = &mut work.pair;
-    let read = json!({"op":"models","instance":"fake","cwd":pair.project,"refresh":true});
-    pair.service.handle_request(3, true, false, &read, &mut pair.log);
-    asking::answer_models_without(pair, MODEL, &["plan"]);
+    refresh_catalog(pair, MODEL, &["plan"], false);
     let again = asking::with("fake", &json!({"role":"reviewer","continue_child":work.child}));
     let call = call_for(pair, "again", &[again]);
     refused(&pair.response(&call), "own policy");
@@ -298,18 +304,43 @@ fn a_fresh_reviewer_gaining_access_after_send_needs_confirmation_before_starting
     assert_eq!(asking::tasks(&work.pair), 0);
 }
 
-fn check_return_without_auto(start: &str, mode: &str) {
+fn reviewer_without_auto(start: &str, mode: &str, forbidden: &[&str]) -> (Working, Value) {
     let (mut work, mut prior) = finished_on(HarnessKind::ClaudeCode, start, "fake", "reviewer");
     let child = work.child.clone();
     if start != mode {
         assert_eq!(work.choose_mode(&child, mode)["reply"], "mode-set");
         prior["mode"] = json!(mode);
     }
-    let pair = &mut work.pair;
-    let read = json!({"op":"models","instance":"fake","cwd":pair.project,"refresh":true});
-    pair.service.handle_request(3, true, false, &read, &mut pair.log);
-    asking::answer_catalog(pair, MODEL, &[], true);
+    refresh_catalog(&mut work.pair, MODEL, forbidden, true);
     asking::parent_reports(&mut work, HarnessKind::ClaudeCode, "auto");
+    (work, prior)
+}
+
+#[test]
+fn the_bridge_lists_an_idle_reviewer_when_no_fresh_assignment_is_available() {
+    let (mut work, prior) = reviewer_without_auto("auto", "plan", &[asking::READS]);
+    let pair = &mut work.pair;
+    let listed = targets(pair);
+    assert_eq!(listed["saved"]["members"][0], prior, "{listed}");
+    let query = tool(pair, "main", "delegate_targets", json!({"instance":"fake"}));
+    let filtered = result(&pair.response(&query));
+    assert_eq!(filtered["saved"]["members"][0], prior, "{filtered}");
+    assert_eq!(filtered["capacity"], listed["capacity"]);
+    assert_ne!(filtered["targets"][0]["status"], "available");
+    assert_ne!(filtered["targets"][0]["read_only"]["status"], "available");
+    let again = asking::with("fake", &json!({"role":"reviewer","continue_child":prior["child"]}));
+    let request = json!({"op":"delegate","thread":work.parent,"turn":1,"key":"again","assignments":[again]});
+    let receipt = service_request(pair, &request);
+    assert_eq!(receipt["tasks"][0]["child"], prior["child"], "{receipt}");
+    assert_eq!(receipt["tasks"][0]["mode"], "plan");
+    let busy = result(&pair.response(&query));
+    assert_eq!(busy["targets"], json!([]), "{busy}");
+    assert!(busy.get("saved").is_none());
+}
+
+fn check_return_without_auto(start: &str, mode: &str) {
+    let (mut work, prior) = reviewer_without_auto(start, mode, &[]);
+    let child = work.child.clone();
     let listed = targets(&mut work.pair);
     let fresh = listed["targets"]
         .as_array()
@@ -345,9 +376,6 @@ fn a_reviewer_in_ask_first_can_return_when_its_model_cannot_start_in_auto() {
 #[test]
 fn a_return_still_requires_the_model_in_the_project_catalogue() {
     let (mut work, member) = finished_member("fake", "reviewer");
-    let pair = &mut work.pair;
-    let read = json!({"op":"models","instance":"fake","cwd":pair.project,"refresh":true});
-    pair.service.handle_request(3, true, false, &read, &mut pair.log);
-    asking::answer_models(pair, OTHER);
+    refresh_catalog(&mut work.pair, OTHER, &[], false);
     check_unavailable(&mut work, &member);
 }

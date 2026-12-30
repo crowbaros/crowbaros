@@ -6438,12 +6438,17 @@ cannot make the thread into a project. See the [caller checks](../docs/developme
    Discovery returns the sources and requirements. The instructions go
    only to the assigned child and the person reviewing the request.
 
+   A teammate can return even when the harness cannot take a fresh
+   assignment. Check `saved.members` for the teammate’s exact mode.
+
    With no instance filter an ordinary main session also sees `paired`
    when the person has [offered a destination](fleet-tasks.md#let-the-agent-hand-off-a-task)
    to this parent. Each entry gives a temporary `offer`, the machine's
    name and public ID, the destination `thread`, its last checked
    `capacity` and read-only `targets`. Reopening gives a new offer.
-   A pairing or linked project alone adds no targets.
+   A pairing or linked project alone adds no targets. Saved roles,
+   teams and returning teammates belong to local assignments. A
+   handoff takes a single read-only brief without any of them.
 
    If no choice is available, including after an instance filter, the
    bridge returns just an empty `targets` list and a `message` for the
@@ -12003,6 +12008,11 @@ turns finished and which requests the person had declined when they
 assigned the work. A proposal can name its own goal. Earlier links,
 assignments, Agent handoffs and pending Stops stay in the database
 that recorded them. Use the Lever that made it to follow up that work.
+
+Version 78 records the [role or team](#named-teams) the person chose
+for a message, each member's access and any choice to return to an
+earlier thread. The files that define roles and teams stay in the
+Agent's home. A new database leaves those files and their history intact.
 
 Some indexes are not part of the schema's text, because they only make reads
 faster. Lever adds any that are missing each time it opens its database, so a
