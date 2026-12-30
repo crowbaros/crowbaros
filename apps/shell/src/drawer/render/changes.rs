@@ -280,9 +280,6 @@ impl AgentSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        if let Some(stage) = &view.undo {
-            return self.undo_heading(stage, column, p, window, cx);
-        }
         let summary = view.summary;
         let heading = label(summary);
         let prompt = state

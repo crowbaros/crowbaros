@@ -73,11 +73,12 @@ impl AgentSurface {
         self.reveal_thread_button(button, window, cx)
     }
 
-    pub(super) fn undo_heading(
+    pub(in crate::drawer::render) fn undo_heading(
         &self,
         stage: &UndoView,
         column: f32,
         p: Palette,
+        entering: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -94,8 +95,8 @@ impl AgentSurface {
             .use_keyed_state("undo-back", cx, |_, cx| cx.focus_handle().tab_stop(true))
             .read(cx)
             .clone();
-        if back.is_some() {
-            self.focus_on_entry(&cancel, window, cx);
+        if entering && back.is_some() {
+            window.focus(&cancel, cx);
         }
         div()
             .flex_none()
@@ -295,6 +296,7 @@ impl AgentSurface {
             page = page.child(
                 div()
                     .id("undo-stale")
+                    .relative()
                     .role(Role::Status)
                     .aria_label(stale)
                     .text_color(rgb(p.warning()))

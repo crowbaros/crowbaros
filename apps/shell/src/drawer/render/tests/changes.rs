@@ -505,40 +505,60 @@ fn selective_undo_by_keyboard_shows_conflicts_disables_apply_and_leaves_the_draf
             "{label}"
         );
     }
-    for label in ["Cancel", "Turn 1", "Whole thread", "All 2 tasks"] {
-        if label != "Cancel" {
-            win.simulate_keystrokes("tab");
-            win.run_until_parked();
+    let confirm = |win: &mut VisualTestContext, stops: &[&str]| {
+        for (index, label) in stops.iter().enumerate() {
+            if index != 0 {
+                win.simulate_keystrokes("tab");
+                win.run_until_parked();
+            }
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(id, node)| *id == tree.focus && node.label() == Some(*label)),
+                "{label}"
+            );
         }
-        let tree = crowbar_ui::capture_window_tree(win).unwrap();
-        assert!(
-            tree.nodes
-                .iter()
-                .any(|(id, node)| *id == tree.focus && node.label() == Some(label)),
-            "{label}"
-        );
-    }
-    win.simulate_keystrokes("enter");
-    win.run_until_parked();
-    win.update(|w,cx| {
-        view.read(cx).model.clone().update(cx, |m,_| {
-            let Some(UndoView::Waiting { serial, applying: false, .. }) = m.agent.render_snapshot().changes.unwrap().undo else {
-                panic!("the group review did not start");
-            };
-            let review = serde_json::from_value(json!({
-                "thread":"parent","scope":{"kind":"group","group":"versions"},"turns":2,"digest":"ab","folders":["/Book"],"at":1,
-                "base":"/Book","files":[{"path":"chapter.txt","kind":"modified","outcome":"conflict","conflict":"changed-since"}],
-                "other_acts":1,"effects":[{"thread":"parent","turn":1,"title":"Send proof"}]
-            })).unwrap();
-            m.agent.handle_event(AgentEvent::FilesReviewed {serial, result:Ok(FileResult::Preview(Box::new(review)))});
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+    };
+    let review = |win: &mut VisualTestContext, stale: bool| {
+        win.update(|w, cx| {
+            view.read(cx).model.clone().update(cx, |m, _| {
+                let Some(UndoView::Waiting { serial, applying, .. }) = m.agent.render_snapshot().changes.unwrap().undo else {
+                    panic!("the group review did not start");
+                };
+                assert_eq!(applying, stale);
+                let chapter = if stale {
+                    json!({"path":"chapter.txt","kind":"modified","outcome":"conflict","conflict":"changed-since"})
+                } else {
+                    json!({"path":"chapter.txt","kind":"modified","outcome":"keeps-later-edits"})
+                };
+                let page = serde_json::from_value(json!({
+                    "thread":"parent","scope":{"kind":"group","group":"versions"},"turns":2,
+                    "digest":if stale {"changed"} else {"first"},"folders":["/Book"],"at":1,"stale":stale,
+                    "base":"/Book","files":[chapter,{"path":"key.txt","kind":"modified","outcome":"conflict","conflict":"shared"}],
+                    "other_acts":1,"effects":[{"thread":"crossing","turn":1,"title":"Send proof"}]
+                })).unwrap();
+                m.agent.handle_event(AgentEvent::FilesReviewed {
+                    serial,
+                    result: Ok(FileResult::Preview(Box::new(page))),
+                });
+            });
+            w.refresh();
         });
-        w.refresh();
-    });
-    win.run_until_parked();
+        win.run_until_parked();
+    };
+    confirm(win, &["Cancel", "Turn 1", "Whole thread", "All 2 tasks"]);
+    review(win, false);
+    confirm(win, &["Cancel", "Undo edits in 1 file"]);
+    review(win, true);
     view.read_with(win, |v, _| {
         let frame = v.frame.borrow();
         let controls = controls_on_display(&frame, 0.);
-        assert!(controls.iter().any(|item| item.id == "undo-conflict:0"));
+        for expected in ["undo-stale", "undo-conflict:0", "undo-conflict:1"] {
+            assert!(controls.iter().any(|item| item.id == expected), "{expected}");
+        }
         assert!(!frame.controls.iter().any(|(id, _, _)| id == "undo-apply"));
         for (id, area, _) in frame.controls.iter().filter(|(id, _, _)| id.starts_with("undo-")) {
             assert!(area.left() >= px(0.) && area.right() <= px(360.), "{id} {area:?}");

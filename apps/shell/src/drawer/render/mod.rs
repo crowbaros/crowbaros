@@ -221,12 +221,6 @@ impl AgentSurface {
         true
     }
 
-    fn focus_on_entry(&self, target: &gpui::FocusHandle, window: &mut Window, cx: &mut App) {
-        if self.focus.is_focused(window) {
-            window.focus(target, cx);
-        }
-    }
-
     fn accepts_request_keys(&self, window: &Window, cx: &App) -> bool {
         !(self.scroll.guard_request_keys && self.focus.is_focused(window))
             && !self.browsing_threads(window, cx)
@@ -1406,7 +1400,12 @@ impl Render for AgentSurface {
                 main.children(self.waiting_tasks(state, state.thread(), thread_width, p, cx))
             })
             .when_some(changes, |main, view| {
-                main.child(self.change_heading(state, view, column, p, window, cx))
+                let heading = if let Some(stage) = &view.undo {
+                    self.undo_heading(stage, column, p, self.focus.is_focused(window), window, cx)
+                } else {
+                    self.change_heading(state, view, column, p, window, cx)
+                };
+                main.child(heading)
             })
             .child({
                 let frame = self.frame.clone();
