@@ -91,6 +91,17 @@ fn pick(prefix: &str, choice: SavedChoice, state: &AgentState) -> Take {
     }
 }
 
+fn member_access(state: &AgentState, instance: &str, access: DelegateAccess) -> (String, String) {
+    match state
+        .delegate_targets()
+        .iter()
+        .find(|target| target.instance == instance && target.access == Some(access))
+    {
+        Some(target) => super::delegate_access(target, access, state),
+        None => (access.label().into(), access.description().into()),
+    }
+}
+
 fn returning(prefix: &str, saved: &SavedDelegates, member: &Teammate, state: &AgentState) -> (Item, String) {
     let source = saved
         .role(&member.target.instance, &member.role)
@@ -119,11 +130,10 @@ fn returning(prefix: &str, saved: &SavedDelegates, member: &Teammate, state: &Ag
         "Return",
         pick(prefix, choice, state),
     );
+    let (shown, allows) = member_access(state, &member.target.instance, member.access);
     row.explanation = Some(format!(
-        "Resume {} · {} · {}",
-        member.target.instance,
-        member.access.label(),
-        member.task
+        "Resume {} · {shown} · {allows} · {}",
+        member.target.instance, member.task
     ));
     (row, format!("return {label}"))
 }
@@ -275,7 +285,8 @@ fn manage(
                         picked: choice.members.clone(),
                     }),
                 );
-                row.explanation = Some(format!("{} · {}", member.target.instance, member.access.label()));
+                let (shown, allows) = member_access(state, &member.target.instance, member.access);
+                row.explanation = Some(format!("{} · {shown} · {allows}", member.target.instance));
                 menu.items.push(row);
             }
         }
@@ -357,6 +368,7 @@ impl MemberMenu<'_> {
         let Some(role) = self.saved.role(instance, self.role) else {
             return;
         };
+        let (shown, allows) = member_access(self.state, instance, access);
         let pinned = self.team.and_then(|team| team.members.get(self.index)?.target.as_ref());
         for model in models {
             for effort in model.efforts.iter().flatten() {
@@ -384,9 +396,9 @@ impl MemberMenu<'_> {
                 };
                 let id = format!("pick:{}:{instance}:{}:{effort}:{}", self.role, model.id, access.id());
                 let label = format!("{instance} · {}", model.id);
-                let mut row = item(id, label, access.label().into(), effort, self.take(&member));
+                let mut row = item(id, label, shown.clone(), effort, self.take(&member));
                 row.current = self.picked.get(self.index) == Some(&member);
-                row.explanation = Some(format!("{} · {}", role.details(), access.description()));
+                row.explanation = Some(format!("{allows} · {}", role.details()));
                 menu.items.push(row);
             }
         }

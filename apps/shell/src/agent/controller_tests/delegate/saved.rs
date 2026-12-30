@@ -68,6 +68,51 @@ fn manage(ctrl: &mut AgentController) {
 }
 
 #[test]
+fn saved_member_choices_show_the_same_access_and_warning_as_an_individual_delegate() {
+    let warning = "Nothing will review this delegate’s changes.";
+    for id in ["role:reviewer", "team:second-look"] {
+        let mut ctrl = start("Check @");
+        let mut targets = sample_delegate_targets();
+        targets[0].why = Some(warning.into());
+        ctrl.handle_event(AgentEvent::DelegateTargets {
+            saved: Some(Box::new(catalog())),
+            key: ctrl.state().delegate_targets_key(),
+            parent_mode: "auto".into(),
+            capacity: None,
+            targets,
+        });
+        let originals = ctrl.render_snapshot().menu.unwrap();
+        let individual = originals
+            .items
+            .iter()
+            .find(|item| item.id == "target:codex:gpt-5.4:high:parent")
+            .unwrap();
+        assert!(individual.detail.contains("Full access"));
+        let reported = individual.explanation.as_deref().unwrap();
+        assert!(reported.contains(warning));
+        let returning = originals
+            .items
+            .iter()
+            .find(|item| item.id == "return:child-one")
+            .unwrap();
+        let explanation = returning.explanation.as_deref().unwrap();
+        assert!(explanation.contains(&individual.detail) && explanation.contains(reported));
+        take(&mut ctrl, id);
+        let rows = ctrl.render_snapshot().menu.unwrap();
+        let models = rows
+            .items
+            .iter()
+            .filter(|item| item.id.starts_with("pick:"))
+            .collect::<Vec<_>>();
+        assert!(!models.is_empty());
+        for row in models {
+            assert_eq!(row.detail, individual.detail, "{id}");
+            assert!(row.explanation.as_deref().unwrap().contains(reported), "{id}");
+        }
+    }
+}
+
+#[test]
 fn a_file_role_and_skill_with_the_same_name_can_be_used_and_removed_independently() {
     let draft = "Check @\"/tmp/reviewer\" ";
     let mut ctrl = start(&format!("{draft}@reviewer"));
