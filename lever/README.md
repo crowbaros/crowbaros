@@ -6764,7 +6764,12 @@ can offer different roles and teams.
       {"name":"tester","source":null,"requires":"commands"}
     ]
   },
-  "teams":[{"name":"second-look","source":null,"members":[{"role":"researcher"},{"role":"reviewer"}]}]
+  "teams":[{"name":"second-look","source":null,"members":[{"role":"researcher"},{"role":"reviewer"}]}],
+  "members":[{
+    "team":"second-look","role":"reviewer","child":"t-review","task":"task-review",
+    "messages":true,"access":"files-only",
+    "target":{"instance":"example","model":"opencode/example-free","effort":"high"}
+  }]
 }}
 ```
 
@@ -6779,7 +6784,8 @@ A null `source` identifies an example. A personal definition names the
 selected file's contents. The catalogue's `revision` identifies the
 whole Agent home and is null for an empty home. An optional `problem`
 explains why a role or team cannot be chosen. `members` appears when
-this parent has a teammate it can resume. Filtering by harness narrows
+this parent has a teammate it can resume. Keep the teammate’s `access`
+and `messages` setting when returning to its `child`. Filtering by harness narrows
 targets, roles and returning teammates. A team’s availability still
 takes all its members’ harnesses into account.
 

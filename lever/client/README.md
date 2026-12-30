@@ -98,7 +98,7 @@ crowbar-agent targets THREAD [--harness ID]
                                        # show who can take a task and the access each
                                        # would have
 crowbar-agent delegate THREAD TURN --harness ID --model MODEL --effort LEVEL
-              [--key KEY] [--role NAME] [--purpose TEXT] [--access ACCESS] [--child ID]
+              [--key KEY] [--role NAME] [--purpose TEXT] [--access ACCESS] [--child ID [--messages on|off]]
               [--copy current|last-commit|remote-default|branch=NAME|commit=SHA|before=THREAD:TURN|none]
               [--exclude PATH]... [--branch NAME] [--compare-with COMMIT]
               [--context TEXT] [--file PATH]... [--done-when TEXT]
@@ -731,6 +731,7 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   | `--copy FROM`, `--exclude PATH`, `--branch NAME`, `--compare-with COMMIT` | [Its own copy of the project](#a-task-in-its-own-copy), or `--copy none` for the parent's folder |
   | `--role NAME` | Instructions from one of the roles in `targets` |
   | `--child ID` | The next step in an idle child of this parent |
+  | `--messages on` or `off` | Keep a returning read-only teammate’s message setting |
   | `--context TEXT` | Text to go with the brief |
   | `--file PATH` | A file or folder you expect the child to change. This sets no limit. Repeat it for each |
   | `--done-when TEXT`, `--stop-when TEXT` | [The result you need, or where to stop](../README.md#assignment-conditions) |
@@ -782,7 +783,10 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   keeps the access it has and stays in the folder or copy it works in. Each task
   keeps its own answer and link to the assigned turn. Leave the option out for a
   fresh child. To resume a teammate, use the same parent and project, and
-  repeat the same `--role`. For a reviewer whose ID is `t-child`, run
+  repeat the same `--role`. The **Return** line in `targets` gives the flags
+  to use. A read-only teammate keeps its message setting. Include
+  `--messages on` when the line shows it. For a reviewer whose ID is
+  `t-child`, run
 
   ```sh
   crowbar-agent delegate t-example 2 --harness codex --model gpt-5.5 --effort high --role reviewer --child t-child 'Also check the count after a restart.'

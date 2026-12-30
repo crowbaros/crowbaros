@@ -1651,13 +1651,16 @@ pub(crate) fn targets(lever: &mut Connection, thread: &str, instance: Option<&st
     if let Some(saved) = saved {
         for member in saved.members {
             println!(
-                "Return · {} · {} · {} · {} · {} · --child {}",
+                "Return · {} · {} · {} · {} · {} · --role {} --child {} --access {}{}",
                 plain(&member.role),
                 plain(&member.target.instance),
                 plain(&member.target.model),
                 plain(&member.target.effort),
                 plain(&member.task),
-                plain(&member.child)
+                plain(&member.role),
+                plain(&member.child),
+                member.access.id(),
+                if member.messages { " --messages on" } else { "" },
             );
         }
         for team in saved.teams {

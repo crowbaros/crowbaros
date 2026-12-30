@@ -3409,6 +3409,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
          opencode/example-free  high\n  \
          Give it a task with --access files-only\n\
          other  Other · Read-only delegates need Antigravity 1.5.30 or newer.\n\
+         Return · reviewer · example · opencode/example-free · high · task-review · --role reviewer --child t-review --access files-only --messages on\n\
          Team · second-look · CrowbarOS example · researcher, reviewer\n\
          Role · example · implementer · CrowbarOS example · Needs edits\n\
          Role · example · researcher · CrowbarOS example\n\

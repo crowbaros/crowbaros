@@ -128,7 +128,7 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
                                               show who can take a task and the access
                                               each would have
        crowbar-agent delegate THREAD TURN --harness ID --model MODEL --effort LEVEL
-                     [--key KEY] [--role NAME] [--purpose TEXT] [--access ACCESS] [--child ID]
+                     [--key KEY] [--role NAME] [--purpose TEXT] [--access ACCESS] [--child ID [--messages on|off]]
                      [--copy current|last-commit|remote-default|branch=NAME|commit=SHA|before=THREAD:TURN|none]
                      [--exclude PATH]... [--branch NAME] [--compare-with COMMIT]
                      [--context TEXT] [--file PATH]... [--done-when TEXT]
@@ -851,7 +851,7 @@ fn parse_delegate(args: &[String], alternatives: bool) -> Result<Command, String
     let usage = if alternatives {
         "Use alternatives THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--copy FROM] [--exclude PATH]... BRIEF BRIEF [BRIEF]."
     } else {
-        "Use delegate THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--role NAME] [--purpose TEXT] [--access ACCESS] [--child ID] [--copy FROM] [--exclude PATH]... [--branch NAME] [--compare-with COMMIT] [--context TEXT] [--file PATH]... [--done-when TEXT] [--stop-when TEXT] BRIEF."
+        "Use delegate THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--role NAME] [--purpose TEXT] [--access ACCESS] [--child ID [--messages on|off]] [--copy FROM] [--exclude PATH]... [--branch NAME] [--compare-with COMMIT] [--context TEXT] [--file PATH]... [--done-when TEXT] [--stop-when TEXT] BRIEF."
     };
     let [thread, turn, rest @ ..] = args else {
         return Err(usage.into());
@@ -907,6 +907,7 @@ fn parse_delegate(args: &[String], alternatives: bool) -> Result<Command, String
         let allowed = match name.as_str() {
             "--harness" | "--model" | "--effort" | "--key" | "--purpose" | "--child" | "--copy" | "--branch"
             | "--compare-with" | "--role" => valid(value),
+            "--messages" => matches!(value.as_str(), "on" | "off"),
             "--context" => text(value, MAX_ASSIGNMENT_BYTES),
             "--done-when" | "--stop-when" => text(value, MAX_CONDITION_BYTES),
             _ => false,
@@ -948,6 +949,16 @@ fn parse_delegate(args: &[String], alternatives: bool) -> Result<Command, String
     if matches!(workspace, Some(LaunchWorkspace::Copy(_))) && access.is_some_and(DelegateAccess::limited) {
         return Err("This asks for a copy and for read-only access. Leave out --copy or --access.".into());
     }
+    let messages = values.remove("--messages");
+    if messages.is_some()
+        && (!values.contains_key("--child")
+            || !values.contains_key("--role")
+            || !access.is_some_and(DelegateAccess::limited))
+    {
+        return Err(
+            "Use --messages only when returning to a read-only teammate with --role, --child and --access.".into(),
+        );
+    }
     let mut assignment = Assignment {
         role: values.remove("--role"),
         instance: values.remove("--harness").ok_or(usage)?,
@@ -983,7 +994,7 @@ fn parse_delegate(args: &[String], alternatives: bool) -> Result<Command, String
         turn,
         key: values.remove("--key").unwrap_or_default(),
         purpose,
-        messages: false,
+        messages: messages.as_deref() == Some("on"),
         earlier_turns: false,
         alternatives,
         report: if alternatives {
@@ -2317,6 +2328,32 @@ mod tests {
         assert_eq!(choice.brief, "Check the count");
         assert_eq!(choice.access, None);
         assert!(delegate(&["--role", "one", "--role", "two"]).is_err());
+    }
+
+    #[test]
+    fn returning_to_a_read_only_role_keeps_its_message_setting() {
+        let mut options = vec!["--role", "reviewer", "--access", "commands", "--child", "t-child"];
+        let expected = delegate(&options).unwrap();
+        assert!(!expected.messages);
+        options.extend(["--messages", "on"]);
+        let mut with_messages = expected.clone();
+        with_messages.messages = true;
+        assert_eq!(delegate(&options).unwrap(), with_messages);
+        options[7] = "off";
+        assert_eq!(delegate(&options).unwrap(), expected);
+        options[7] = "other";
+        assert!(delegate(&options).is_err());
+        options[7] = "on";
+        options[3] = "parent";
+        assert!(delegate(&options).is_err());
+        options[3] = "commands";
+        options.extend(["--messages", "off"]);
+        assert!(delegate(&options).is_err());
+        for omit in [0, 2, 4] {
+            let mut incomplete = options[..8].to_vec();
+            incomplete.drain(omit..omit + 2);
+            assert!(delegate(&incomplete).is_err());
+        }
     }
 
     #[test]
