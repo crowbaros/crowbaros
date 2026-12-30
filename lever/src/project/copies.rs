@@ -393,7 +393,15 @@ pub(crate) fn create(
     save: impl FnOnce(Box<ProjectCopy>) -> Result<()>,
 ) -> Result<Option<Observation>> {
     let source = source.into();
-    let made = make(request, &source, state, (cancel, deadline), changed, save);
+    let made = make(
+        request,
+        &source,
+        state,
+        (cancel, deadline),
+        changed,
+        save,
+        rustix::fs::syncfs,
+    );
     made.map_err(|error| match changed.get() {
         Some(changed) if error == failure(TIMEOUT) => changed.clone(),
         _ => error,
@@ -407,6 +415,7 @@ fn make(
     (cancel, deadline): (&AtomicBool, Instant),
     changed: &OnceLock<ProjectError>,
     save: impl FnOnce(Box<ProjectCopy>) -> Result<()>,
+    sync_state: impl FnOnce(File) -> rustix::io::Result<()>,
 ) -> Result<Option<Observation>> {
     let state = std::path::absolute(state)?;
     let mut tries = 0;
@@ -423,9 +432,12 @@ fn make(
             prepared => break prepared?,
         }
     };
+    let database_folder = open_folder(&state)?;
     check(cancel, deadline)?;
     save(Box::new(copy))?;
     stage.recorded();
+    check(cancel, deadline)?;
+    sync_state(database_folder)?;
     check(cancel, deadline)?;
     source.verify()?;
     stage.publish(|| check(cancel, deadline))?;

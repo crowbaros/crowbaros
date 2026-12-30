@@ -127,6 +127,37 @@ fn only_the_complete_copy_becomes_visible_and_no_existing_destination_is_replace
 }
 
 #[test]
+fn a_saved_copy_stays_hidden_if_flushing_its_record_fails() {
+    let fixture = Fixture::new();
+    let saved = OnceLock::new();
+    let result = make(
+        &request(),
+        &folder(&fixture.source).into(),
+        &fixture.state,
+        (&fixture.cancel, Instant::now() + TIME_LIMIT),
+        &OnceLock::new(),
+        |copy| {
+            saved.set(copy).unwrap();
+            Ok(())
+        },
+        |state| {
+            let copy = saved.get().unwrap();
+            assert_eq!(identity(&state).unwrap(), folder(&fixture.state).identity);
+            assert!(!Path::new(&copy.working.path).exists());
+            assert!(prepared_folder(copy).is_ok());
+            Err(rustix::io::Errno::IO)
+        },
+    );
+    assert_eq!(result.err(), Some(ProjectError::from(rustix::io::Errno::IO)));
+    let copy = saved.get().unwrap();
+    assert!(!Path::new(&copy.working.path).exists());
+    let prepared = prepared_folder(copy).unwrap();
+    assert_eq!(fs::read(Path::new(&prepared.path).join("page")).unwrap(), b"original");
+    set_aside(copy).unwrap().folder().unwrap().unwrap().remove().unwrap();
+    fixture.empty();
+}
+
+#[test]
 fn the_worker_checks_for_stop_and_timeout_after_the_last_directory_wait() {
     for stopped in [false, true] {
         let fixture = Fixture::new();
