@@ -1709,8 +1709,10 @@ impl AgentSurface {
             (None, place_mark)
         };
         let marks: Vec<_> = place_mark.into_iter().chain(access).collect();
-        let may_wrap =
-            whole_place.is_some() || remote.is_some() || matches!(activity, Activity::Waiting | Activity::Independent);
+        let may_wrap = whole_place.is_some() || remote.is_some() || activity == Activity::Waiting;
+        let independent = activity == Activity::Independent && !may_wrap;
+        let gap = px(if independent { 4. } else { 8. });
+        let title_width = p.grow(32.);
         let keeps_a_mark = never_clipped && !may_wrap;
 
         let (inline, progress) = if remote.is_some()
@@ -1728,13 +1730,14 @@ impl AgentSurface {
             .flex_1()
             .min_w_0()
             .when(may_wrap, |work| work.flex_basis(p.grow(160.)))
+            .when(independent, |work| work.min_w(title_width + gap + px(11.)))
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(gap)
             .child(
                 div()
                     .flex_shrink(1.)
-                    .min_w(p.grow(32.))
+                    .min_w(title_width)
                     .max_w(p.grow(240.))
                     .overflow_hidden()
                     .text_ellipsis()
@@ -1852,7 +1855,7 @@ impl AgentSurface {
             .when(may_wrap, gpui::Styled::items_start)
             .pl(px(4.))
             .py(px(4.))
-            .gap(px(8.))
+            .gap(gap)
             .text_size(p.interface.px(style::SMALL))
             .line_height(p.interface.line(18.))
             .child(
@@ -1873,7 +1876,7 @@ impl AgentSurface {
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap_x(px(8.))
+                    .gap_x(gap)
                     .child(work)
                     .child(status),
             );
