@@ -247,10 +247,18 @@ fn the_last_argument_can_be_a_number_or_contain_a_quoted_list_marker() {
         "Client(\n  api_key=\"$TOKEN\", # set in the environment\n  timeout=choose(\n    1)\n)",
         "Client(\n  api_key=\"$TOKEN\",\n  mode=\"1) Next step.\")",
         "run(\"tool\", \"--token\", \"$TOKEN\",\n  1)",
+        "run(\"tool\", \"--token\", \"$TOKEN\",\n  1)  # retry once",
         "Client(\n  api_key=\"$TOKEN\",\n  mode=choose(1, 2),\n)\n1) Next step.",
     ] {
         assert!(!in_definition(text), "{text}");
         assert!(in_definition(&text.replace("$TOKEN", "example-private")), "{text}");
+    }
+    for text in [
+        "Call helper(\nPASSWORD=\"$TOKEN\",mode=example-private\n  1)  # retry once",
+        "run(\"tool\", \"--token\", \"$TOKEN\" + \"example-private\",\n  1)  # retry once",
+        "run(\"tool\", \"--token\", \"$TOKEN\",\n  1)example-private",
+    ] {
+        assert!(in_definition(text), "{text}");
     }
 }
 
@@ -331,6 +339,8 @@ fn reference_only_examples_can_name_an_authentication_scheme_or_collection() {
     let mut blocked = Vec::new();
     for text in [
         r#"auth: { type: "bearer", token: "$TOKEN" }"#,
+        r#"{"auth": {"type": "bearer", "token": "$TOKEN"}}"#,
+        r#"auth: {type: "bearer", token: "$TOKEN"}"#,
         r#"secrets: { api_key: "$TOKEN" }"#,
         r#"tokens: { github: "$TOKEN" }"#,
         r#"cookies: { session: "$TOKEN" }"#,
@@ -344,10 +354,41 @@ fn reference_only_examples_can_name_an_authentication_scheme_or_collection() {
     }
     assert!(blocked.is_empty(), "{blocked:?}");
     for text in [
+        r#"{"auth": {"type": "bearer" example-private, "token": "$TOKEN"}}"#,
+        r#"auth: {type: "bearer", token: "$TOKEN-example-private"}"#,
         r#"auth: { type: "example-private", token: "$TOKEN" }"#,
         r#"auth: { type: "bearer", value: "example-private" }"#,
         r#"secrets: { app: "example-private" }"#,
         r#"secrets: { type: "bearer" }"#,
+    ] {
+        assert!(in_definition(text), "{text}");
+    }
+}
+
+#[test]
+fn colon_arguments_can_precede_a_comment_or_a_keyword_spread() {
+    let mut blocked = Vec::new();
+    for text in [
+        "Client(\n  apiKey: \"$API_KEY\", // set in the environment\n  timeout: 30,\n)",
+        "Client.new(\n  api_key: \"$API_KEY\",\n  # seconds\n  timeout: 30\n)",
+        r#"Client.new(api_key: "$API_KEY", **options)"#,
+        r#"request(params: { api_key: "$TOKEN" }, **options)"#,
+    ] {
+        if in_definition(text) {
+            blocked.push(text);
+        }
+        for replacement in ["example-private", "$TOKEN-example-private"] {
+            let private = text.replace("$TOKEN", replacement).replace("$API_KEY", replacement);
+            assert!(in_definition(&private), "{private}");
+        }
+    }
+    assert!(blocked.is_empty(), "{blocked:?}");
+    for text in [
+        "Client(apiKey: \"$API_KEY\", // comment\n  example-private)",
+        "Client.new(api_key: \"$API_KEY\",\n  # seconds\n  password: \"example-private\")",
+        r#"Client.new(api_key: "$API_KEY", **options-example-private)"#,
+        r#"request(params: { api_key: "$TOKEN" }, **options-example-private)"#,
+        r#"login(token: "$TOKEN",example-private)"#,
     ] {
         assert!(in_definition(text), "{text}");
     }
