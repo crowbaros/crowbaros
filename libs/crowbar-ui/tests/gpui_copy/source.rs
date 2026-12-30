@@ -574,7 +574,9 @@ fn a_wayland_dialog_holds_its_imported_parent_until_close() {
 #[test]
 fn app_trees_share_the_wayland_connection_and_only_leave_with_a_rendered_frame() {
     let client = source("gpui_linux/src/linux/wayland/client.rs");
-    assert!(client.contains("app_trees: globals.bind(&qh, 1..=1, ()).ok().map("));
+    assert!(client.contains("app_trees: globals.bind(&qh, 1..=2, ()).ok().map("));
+    let act = between(&client, "super::app_tree::wire::Event::Act {", "\n            }");
+    assert!(act.contains("w.handle_tree_action(stamp, command, node, action)"));
     let window = source("gpui_linux/src/linux/wayland/window.rs");
     let draw = between(&window, "fn draw(&self, scene: &Scene) {", "fn schedule_frame(");
     assert!(draw.contains("renderer.draw_with_before_present(scene, ||"));
