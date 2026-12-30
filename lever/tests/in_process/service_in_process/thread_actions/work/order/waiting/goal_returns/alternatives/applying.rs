@@ -39,11 +39,12 @@ fn reach_final_copy_check(versions: &mut Versions) {
     ready(pair, &idle);
 }
 
-fn change_during_scan(kind: &str) {
+fn change_during_scan(kind: &str, after_authorization: bool) {
     let mut versions = Versions::returned(false);
     let folder = Path::new(versions.group["tasks"][1]["copy"]["copy_path"].as_str().unwrap());
     fs::write(folder.join("z-figure"), vec![0; 1024 * 1024]).unwrap();
     versions.saved();
+    let idle = versions.work.pair.service.wait_poll_fds();
     reach_final_copy_check(&mut versions);
     let mut request = json!({"op":"change-goal","version":1,"project":versions.project,"thread":versions.thread,
         "key":format!("{:032x}",2),"change":{"kind":kind,"goal":versions.goal,"expected_revision":1}});
@@ -53,6 +54,10 @@ fn change_during_scan(kind: &str) {
     let pair = &mut versions.work.pair;
     let wake = pair.service.on_wake(&mut pair.log);
     assert!(wake.replies.iter().all(|reply| reply.peer_id != 40));
+    let release = after_authorization.then(|| {
+        ready(pair, &idle);
+        pair.service.hold_write_authorization_for_test()
+    });
     let changed = pair
         .service
         .handle_request(41, true, false, &request, &mut pair.log)
@@ -61,6 +66,9 @@ fn change_during_scan(kind: &str) {
     assert_eq!(changed["goal"]["revision"], 2, "{changed}");
     assert_eq!(changed["goal"]["change"], kind, "{changed}");
     assert_eq!(fs::read_to_string(pair.project.join("text")).unwrap(), ORIGINAL);
+    if let Some(release) = release {
+        release();
+    }
     let receipt = project_reply(&mut pair.service, &mut pair.log, 40);
     assert_eq!(
         receipt["state"], "unchanged",
@@ -73,13 +81,20 @@ fn change_during_scan(kind: &str) {
 
 #[test]
 fn goal_alternatives_stop_during_the_final_copy_check_leaves_the_project_untouched() {
-    change_during_scan("stop");
+    change_during_scan("stop", false);
+    change_during_scan("stop", true);
 }
 
 #[test]
-fn goal_alternatives_revising_the_instructions_during_the_final_copy_check_withdraws_apply() {
-    change_during_scan("correct");
-    change_during_scan("edit");
+fn goal_alternatives_correcting_the_instructions_during_the_final_copy_check_withdraws_apply() {
+    change_during_scan("correct", false);
+    change_during_scan("correct", true);
+}
+
+#[test]
+fn goal_alternatives_editing_the_instructions_during_the_final_copy_check_withdraws_apply() {
+    change_during_scan("edit", false);
+    change_during_scan("edit", true);
 }
 
 fn change_choice_during_apply(after_scan: bool) {

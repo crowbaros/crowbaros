@@ -554,6 +554,19 @@ impl Service {
         self.mcp.integrations.running.iter().map(|job| job.wake.as_raw_fd())
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn hold_write_authorization_for_test(&mut self) -> impl FnOnce() + use<> {
+        let mut running = std::mem::take(&mut self.mcp.integrations.running);
+        let [job] = running.as_mut_slice() else { panic!() };
+        let Ok(Update::Authorize(None, send)) = job.updates.try_recv() else {
+            panic!("Expected a request to write")
+        };
+        let granted = job.authorize(self, None);
+        self.mcp.integrations.running = running;
+        assert!(granted);
+        move || send.send(granted).unwrap()
+    }
+
     pub(in crate::service) fn advance_integrations(&mut self) -> Vec<(u64, RequestOutcome)> {
         let mut replies = Vec::new();
         for mut job in std::mem::take(&mut self.mcp.integrations.running) {
