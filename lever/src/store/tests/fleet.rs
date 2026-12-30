@@ -1,3 +1,5 @@
+mod titles;
+
 use super::*;
 use crowbar_protocol::lever::{
     DelegateAccess, DelegateStatus, FleetAssignment, FleetChild, FleetLimits, FleetMachine, FleetPair,
