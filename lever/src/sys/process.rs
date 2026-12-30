@@ -803,7 +803,7 @@ fn stat_fields(pid: u32) -> Option<Vec<String>> {
 }
 
 /// A process's state letter, or `None` when it is gone.
-pub(super) fn process_state(pid: u32) -> Option<char> {
+pub(crate) fn process_state(pid: u32) -> Option<char> {
     stat_fields(pid)?.first()?.chars().next()
 }
 
@@ -925,17 +925,32 @@ pub(crate) struct LiveProcess {
 
 impl LiveProcess {
     pub(crate) fn read(pid: u32) -> Option<Self> {
+        let (process, live) = Self::identity(pid)?;
+        live.then_some(process)
+    }
+
+    fn identity(pid: u32) -> Option<(Self, bool)> {
         let stat = read_stat(pid)?;
         let mut fields = stat.rsplit_once(')')?.1.split_ascii_whitespace();
-        if !live_process(fields.clone()) {
-            return None;
-        }
-        Some(Self {
+        let live = live_process(fields.clone());
+        let process = Self {
             pid,
             parent: fields.nth(1)?.parse().ok()?,
             group: fields.next()?.parse().ok()?,
             started: crowbar_ipc::process::start_time_from(&stat)?,
-        })
+        };
+        Some((process, live))
+    }
+
+    pub(crate) fn verified_parent_of_exit(pid: u32) -> Option<Self> {
+        let (child, false) = Self::identity(pid)? else {
+            return None;
+        };
+        if child.parent <= 1 || child.parent == std::process::id() {
+            return None;
+        }
+        let parent = Self::read(child.parent)?;
+        (parent.started <= child.started && Self::identity(pid) == Some((child, false))).then_some(parent)
     }
 
     pub(crate) fn verified_parent(self) -> Option<Self> {

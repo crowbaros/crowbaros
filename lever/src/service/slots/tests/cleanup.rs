@@ -265,7 +265,19 @@ fn one_cleanup_pass_keeps_an_exit_during_pidfd_attachment_out_of_a_new_turn() {
     stop_replacement(Replacement::Attaching);
 }
 
+#[test]
+fn one_cleanup_pass_keeps_a_reaped_exit_out_of_a_later_kernel_wait() {
+    stop_replacement(Replacement::Enumerated);
+}
+
+#[test]
+fn one_cleanup_pass_recognizes_an_unreaped_exit_in_a_different_session() {
+    stop_replacement(Replacement::Zombie);
+}
+
 enum Replacement {
+    Enumerated,
+    Zombie,
     Chain,
     Helper,
     Attaching,
@@ -346,18 +358,25 @@ fn stop_replacement(case: Replacement) {
         )
         .unwrap();
     let program = match case {
-        Replacement::Parked | Replacement::Attaching => {
+        Replacement::Parked | Replacement::Attaching | Replacement::Enumerated | Replacement::Zombie => {
             fs::write(
                 dir.join("nested.sh"),
                 r#"while [ ! -e "$WORK/release" ]; do :; done; exit 17"#,
             )
             .unwrap();
+            let prefix = if matches!(case, Replacement::Zombie) {
+                "setsid "
+            } else {
+                ""
+            };
             fs::write(
                 dir.join("next"),
-                r#"sh "$WORK/nested.sh" & echo $! > "$WORK/nested"
+                format!(
+                    r#"{prefix}sh "$WORK/nested.sh" & echo $! > "$WORK/nested"
 wait
 touch "$WORK/exited"
-exec sleep 30"#,
+exec sleep 30"#
+                ),
             )
             .unwrap();
             r#"sh "$WORK/next""#
@@ -461,11 +480,39 @@ sleep 30 & echo $! > "$WORK/last""#,
     .unwrap();
     drop(pass);
     let child = child.unwrap_or_else(|| fs::read_to_string(dir.join("child")).unwrap().trim().parse().unwrap());
-    if matches!(case, Replacement::Parked | Replacement::Attaching) {
+    if matches!(
+        case,
+        Replacement::Parked | Replacement::Attaching | Replacement::Enumerated | Replacement::Zombie
+    ) {
         until(|| fs::read_to_string(dir.join("nested")).is_ok_and(|pid| !pid.trim().is_empty()));
         let nested: u32 = fs::read_to_string(dir.join("nested")).unwrap().trim().parse().unwrap();
         until(|| sys::process_command(nested).as_deref() == Some("sh"));
         service.prime_turn_waits("thread");
+        if matches!(case, Replacement::Zombie | Replacement::Enumerated) {
+            let classified = if matches!(case, Replacement::Zombie) {
+                until(|| sys::process_group(nested) == Some(nested));
+                let exit = sys::PidFd::open(nested).unwrap();
+                sys::signal_pid(child, libc::SIGSTOP);
+                until(|| sys::process_state(child) == Some('T'));
+                fs::write(dir.join("release"), "").unwrap();
+                until(|| exit.has_exited());
+                let result = service.stopping_process("thread", nested);
+                sys::signal_pid(child, libc::SIGCONT);
+                until(|| dir.join("exited").exists());
+                result
+            } else {
+                service.enumerated_exit_for_test("thread", nested, || {
+                    fs::write(dir.join("release"), "").unwrap();
+                    until(|| dir.join("exited").exists());
+                })
+            };
+            sys::take_process_scans_for_test();
+            finish(&mut service, &mut log);
+            replacement.wait().unwrap();
+            fs::remove_dir_all(dir).unwrap();
+            assert!(classified, "lost the stopping group between enumeration and exit");
+            return;
+        }
         let request = serde_json::json!({"on":"process_exited","command":"sh","timeout_ms":5000});
         if matches!(case, Replacement::Attaching) {
             let work = dir.clone();

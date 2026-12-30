@@ -29,12 +29,12 @@ pub(crate) use fds::{
 #[cfg(test)]
 pub(crate) use process::{
     AFTER_HARNESS_SCAN, AFTER_PIDFD_OPEN, REFUSE_SIGNALS_TO, REFUSED_STOPS, disable_child_lists_for_test,
-    in_reaper_test, take_process_scans_for_test,
+    in_reaper_test, process_state, take_process_scans_for_test,
 };
 #[cfg(test)]
 use process::{
     CN_MSG_HEADER_LEN, NLMSG_HEADER_LEN, PROC_EVENT_DATA_OFFSET, PROC_EVENT_EXEC, PROC_EVENT_EXIT, PROC_EVENT_FORK,
-    parse_proc_events, process_state,
+    parse_proc_events,
 };
 pub(crate) use process::{
     CleanupPass, HeldTree, LiveProcess, boot_ticks, cleanup_pass, cleanup_started, command_arguments,

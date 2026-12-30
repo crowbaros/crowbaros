@@ -710,15 +710,45 @@ impl Service {
             .is_some_and(|(group, started)| self.harnesses.rechecking_member(thread, group, started))
     }
 
+    pub(super) fn wait_processes(
+        &self,
+        thread: &str,
+        harness: Option<u32>,
+        others: &[u32],
+    ) -> (Vec<u32>, HashSet<u32>) {
+        let mut stopping = HashSet::new();
+        let pids = self
+            .cgroups
+            .thread_children(thread, harness, others, |pid, group, started| {
+                if self.harnesses.rechecking_member(thread, group, started)
+                    || self.cgroups.ending_group(thread, group, started)
+                {
+                    stopping.insert(pid);
+                }
+            });
+        if self.harnesses.rechecking_stops() || self.cgroups.ending_processes() {
+            for &pid in &pids {
+                if !stopping.contains(&pid) && self.stopping_process(thread, pid) {
+                    stopping.insert(pid);
+                }
+            }
+        }
+        (pids, stopping)
+    }
+
     pub(super) fn stopping_process(&self, thread: &str, pid: u32) -> bool {
         if !self.harnesses.rechecking_stops() && !self.cgroups.ending_processes() {
             return false;
         }
         let mut next = crate::sys::LiveProcess::read(pid);
         if next.is_none() {
-            return self.harnesses.retired_stops.iter().any(|(&(group, birth), stop)| {
+            if self.harnesses.retired_stops.iter().any(|(&(group, birth), stop)| {
                 stop.thread == thread && crate::sys::pid_in_process_group_including_zombie(pid, group, birth)
-            }) || self.cgroups.ending_pid(thread, pid);
+            }) || self.cgroups.ending_pid(thread, pid)
+            {
+                return true;
+            }
+            next = crate::sys::LiveProcess::verified_parent_of_exit(pid);
         }
         for _ in 0..64 {
             let Some(process) = next else {

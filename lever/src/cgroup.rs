@@ -443,6 +443,12 @@ impl CgroupManager {
             .any(|(&(child, birth), owner)| pid == child && owner == thread && sys::start_time(pid) == Some(birth))
     }
 
+    pub(crate) fn ending_group(&self, thread: &str, group: u32, started: u64) -> bool {
+        self.ending_groups
+            .get(&(group, started))
+            .is_some_and(|owner| owner == thread)
+    }
+
     pub(crate) fn ending_processes(&self) -> bool {
         !self.ending_groups.is_empty() || !self.ending_children.is_empty()
     }
@@ -508,6 +514,16 @@ impl CgroupManager {
     /// placement was unavailable, and never admit a PID whose control group
     /// belongs to another thread.
     pub fn thread_child_pids(&self, thread_id: &str, harness_pid: Option<u32>, keep_harnesses: &[u32]) -> Vec<u32> {
+        self.thread_children(thread_id, harness_pid, keep_harnesses, |_, _, _| {})
+    }
+
+    pub(crate) fn thread_children(
+        &self,
+        thread_id: &str,
+        harness_pid: Option<u32>,
+        keep_harnesses: &[u32],
+        mut member: impl FnMut(u32, u32, u64),
+    ) -> Vec<u32> {
         let self_pid = std::process::id();
         let mut pids = Vec::new();
         if let Some(dir) = self.thread_dir(thread_id)
@@ -521,6 +537,7 @@ impl CgroupManager {
                     if self.pid_cgroup_owner(pid).is_some_and(|owner| owner != thread_id) {
                         continue;
                     }
+                    member(pid, pgid, started);
                     pids.push(pid);
                 }
             }

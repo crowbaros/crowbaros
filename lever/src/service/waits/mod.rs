@@ -442,8 +442,8 @@ impl Service {
             }
             if self.waits.proc_events.is_some() {
                 // Open ProcEvents before listing thread_child_pids so no child forked during setup can be missed.
-                let pids = self.cgroups.thread_child_pids(thread_id, harness_pid, &other_harnesses);
-                self.follow_wait_processes(thread_id, harness_pid, &pids);
+                let (pids, stopping) = self.wait_processes(thread_id, harness_pid, &other_harnesses);
+                self.waits.follow_processes(thread_id, harness_pid, &pids, &stopping);
             }
         }
         let (act_call_id, broadcasts) =
@@ -576,13 +576,26 @@ impl Service {
         (harness_pid, other_harnesses)
     }
 
-    fn follow_wait_processes(&mut self, thread: &str, harness: Option<u32>, pids: &[u32]) {
-        let stopping = pids
-            .iter()
-            .copied()
-            .filter(|&pid| self.stopping_process(thread, pid))
-            .collect();
-        self.waits.follow_processes(thread, harness, pids, &stopping);
+    #[cfg(test)]
+    pub(super) fn enumerated_exit_for_test(&mut self, thread: &str, pid: u32, reap: impl FnOnce()) -> bool {
+        let (pids, stopping) = self.wait_processes(thread, None, &[]);
+        assert!(pids.contains(&pid));
+        reap();
+        assert!(sys::start_time(pid).is_none());
+        self.waits.follow_processes(thread, None, &pids, &stopping);
+        self.waits.apply_proc_event(sys::ProcEvent::Exit {
+            pid,
+            status: ProcessExitStatus {
+                exit_code: Some(17),
+                signal: None,
+            },
+        });
+        let matcher = |pid| EventMatcher::ProcessExited { pid, command: None };
+        self.waits.find_buffered_process_match(thread, &matcher(None)).is_none()
+            && self
+                .waits
+                .find_buffered_process_match(thread, &matcher(Some(pid)))
+                .is_some_and(|event| event.status.exit_code == Some(17))
     }
 
     fn attach_thread_child_pidfds(
@@ -596,7 +609,7 @@ impl Service {
             return;
         }
         let existing: HashSet<u32> = watched.iter().map(|w| w.pidfd.pid()).collect();
-        let pids = self.cgroups.thread_child_pids(thread_id, harness_pid, other_harnesses);
+        let (pids, stopping) = self.wait_processes(thread_id, harness_pid, other_harnesses);
         for pid in pids {
             if watched.len() >= MAX_PIDFDS_PER_WAIT {
                 break;
@@ -604,7 +617,7 @@ impl Service {
             if existing.contains(&pid) {
                 continue;
             }
-            let pid_only = self.stopping_process(thread_id, pid);
+            let pid_only = stopping.contains(&pid);
             let cmd = sys::process_command(pid);
             if sys::is_mcp_bridge_process(pid, cmd.as_deref()) {
                 continue;
@@ -802,9 +815,9 @@ impl Service {
                 .iter()
                 .map(|w| w.pidfd.pid())
                 .collect();
-            let pids = self.cgroups.thread_child_pids(&tid, hpid, &others);
+            let (pids, stopping) = self.wait_processes(&tid, hpid, &others);
             if self.waits.proc_events.is_some() {
-                self.follow_wait_processes(&tid, hpid, &pids);
+                self.waits.follow_processes(&tid, hpid, &pids, &stopping);
             }
             let room = MAX_PIDFDS_PER_WAIT.saturating_sub(self.waits.active[idx].watched_pids.len());
             for pid in pids {
@@ -814,7 +827,7 @@ impl Service {
                 if existing.contains(&pid) {
                     continue;
                 }
-                let pid_only = self.stopping_process(&tid, pid);
+                let pid_only = stopping.contains(&pid);
                 let cmd = sys::process_command(pid);
                 if sys::is_mcp_bridge_process(pid, cmd.as_deref()) {
                     continue;
