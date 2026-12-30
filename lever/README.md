@@ -10361,12 +10361,22 @@ later run.
 
 See the [versioned capability checks](../docs/development/lever-subagent-controls-2026-12-30.md)
 and the [live Claude Code workflow check](../docs/development/lever-workflow-live-2026-12-30.md).
+
 Claude Code forwards ordinary helpers’ messages and acts. For a workflow,
 Lever follows complete records in the reader files while the workflow
 runs, then reads the last records before announcing completion. Only a
 reader identified in live progress on the checked version can receive
 Stop. File contents alone grant no controls. With ACP, only an explicit
 cancel grant on that child session permits Stop.
+
+Lever follows up to 1,024 readers per workflow and watches files for up
+to 16 workflows at once in one Claude Code session. It skips files over
+64 MiB and stops reading at a line over 8 MiB. Without a readable file
+it can show only what the harness reports in progress updates.
+
+The reader’s parent is part of the [database schema](#which-databases-lever-opens).
+On the first start with this schema, Lever opens an empty database.
+Earlier databases and project folders stay on disk.
 
 #### `stop-command`
 
