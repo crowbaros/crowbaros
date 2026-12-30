@@ -7,6 +7,7 @@
 
 use crate::factory;
 pub use crate::harness::resolve_executable;
+pub(crate) use crate::harness::task_failure::SIGN_IN_UNKNOWN;
 use crate::keyring::{KEYRING_LOCKED_DETAIL, Keyring, KeyringStatus, LockedKeyring};
 use crate::settings;
 use crate::sys::{WakePipe, WakeSender};
@@ -24,7 +25,6 @@ use std::time::Duration;
 const VERSION_TIMEOUT: Duration = Duration::from_secs(2);
 const ACCOUNT_TIMEOUT: Duration = Duration::from_secs(8);
 pub(crate) const ACCOUNT_CHECK_BUDGET: Duration = VERSION_TIMEOUT.saturating_add(ACCOUNT_TIMEOUT);
-pub(crate) const SIGN_IN_UNKNOWN: &str = "Lever couldn’t check sign-in. Choose Check harnesses in Lever Settings.";
 /// Maximum bytes read from a `--version` probe.
 const MAX_VERSION_BYTES: usize = 4096;
 
