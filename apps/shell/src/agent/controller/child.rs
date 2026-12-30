@@ -255,19 +255,23 @@ impl OpenChild {
         }));
     }
 
+    fn request_parent(&mut self, child: &str, parent: &str, effects: &mut Vec<AgentEffect>) {
+        self.waiting = Some(ParentRequest::Task {
+            child: child.to_owned(),
+            parent: parent.to_owned(),
+        });
+        effects.push(AgentEffect::SendLeverCommand(AgentCommand::TaskParent {
+            thread: child.to_owned(),
+        }));
+    }
+
     fn open(&mut self, child: &ResumedThread, effects: &mut Vec<AgentEffect>) {
         if let Some(side) = child.side.as_ref().filter(|s| !s.independent) {
             return self.open_side(&side.thread, effects);
         }
         self.clear();
         if let Some(link) = &child.parent {
-            self.waiting = Some(ParentRequest::Task {
-                child: child.thread.clone(),
-                parent: link.thread.clone(),
-            });
-            effects.push(AgentEffect::SendLeverCommand(AgentCommand::TaskParent {
-                thread: child.thread.clone(),
-            }));
+            self.request_parent(&child.thread, &link.thread, effects);
             if !child.working {
                 self.request(&child.thread, effects);
             }
@@ -380,6 +384,15 @@ impl OpenChild {
                 self.open_side(&side.thread, effects);
             }
             AgentEvent::Connected { resumed: None, .. } | AgentEvent::Disconnected => *self = Self::default(),
+            AgentEvent::ThreadRestored(thread)
+                if self.waiting.is_none()
+                    && state.connected()
+                    && !state.list_view()
+                    && state.task_parent().is_some_and(|link| &link.thread == thread)
+                    && let Some(child) = state.thread() =>
+            {
+                self.request_parent(child, thread, effects);
+            }
             AgentEvent::Lifecycle { thread, .. }
                 if state.thread() == Some(thread)
                     || state.side_parent() == Some(thread)

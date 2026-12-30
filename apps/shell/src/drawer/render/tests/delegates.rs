@@ -108,8 +108,25 @@ fn an_open_delegate_tracks_only_its_own_overlap_warnings_without_moving_focus(cx
 
 #[gpui::test]
 fn an_open_delegate_keeps_the_answer_and_stop_in_reach_when_edits_overlap(cx: &mut TestAppContext) {
-    let mut drawer = Drawer::open(cx, 420.);
-    drawer.win.simulate_resize(size(px(420.), px(480.)));
+    question_with_warnings(
+        Drawer::open(cx, 420.),
+        &[(420., 480.), (360., 540.), (420., 580.), (420., 640.)],
+    );
+}
+
+#[test]
+fn an_open_delegate_keeps_large_question_options_in_reach_when_edits_overlap() {
+    let (mut cx, model) = large_text_drawer(child_drawer);
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    question_with_warnings(
+        Drawer::with_model(&mut cx, 360., model),
+        &[(360., 540.), (360., 720.), (760., 800.)],
+    );
+}
+
+fn question_with_warnings(mut drawer: Drawer<'_>, sizes: &[(f32, f32)]) {
+    drawer.win.simulate_resize(size(px(sizes[0].0), px(sizes[0].1)));
     drawer.open_child();
     let options: Vec<_> = (1..=9)
         .map(|n| {
@@ -129,7 +146,7 @@ fn an_open_delegate_keeps_the_answer_and_stop_in_reach_when_edits_overlap(cx: &m
     drawer.type_draft("Include the restart case.");
     let scale = drawer.win.update(|w, _| f64::from(w.scale_factor()));
     assert!(drawer.composer_focused());
-    assert!(shown(drawer.win, Role::Button, "Submit answer")[0].y1 <= 480. * scale);
+    assert!(shown(drawer.win, Role::Button, "Submit answer")[0].y1 <= f64::from(sizes[0].1) * scale);
     row["overlaps"] = json!([
         {"thread":"sibling","title":"Add a restart test","evidence":"reported","files":["worker/store.rs"],"count":3},
         {"thread":"parent","evidence":"unattributed","files":["worker/store.rs"],"count":1},
@@ -137,7 +154,7 @@ fn an_open_delegate_keeps_the_answer_and_stop_in_reach_when_edits_overlap(cx: &m
             "files":["worker/retry.rs"],"count":1}
     ]);
     drawer.hear(&json!({"event":"task","thread":"parent","task":row}));
-    for (width, height) in [(420., 480.), (360., 540.), (420., 580.), (420., 640.)] {
+    for &(width, height) in sizes {
         drawer.win.simulate_resize(size(px(width), px(height)));
         drawer.win.run_until_parked();
         let stop = shown(drawer.win, Role::Button, "Stop task")[0];
@@ -322,6 +339,36 @@ fn an_open_delegate_can_choose_a_mode_by_keyboard_when_the_offer_arrives_after_e
     assert!(drawer.commands.try_iter().any(|command| matches!(command,
         AgentCommand::SetMode { thread, mode } if thread == "child" && mode == "ask-first")));
     assert!(drawer.composer_focused());
+}
+
+#[gpui::test]
+fn an_open_delegate_returns_focus_to_the_draft_when_work_starts_during_a_mode_choice(cx: &mut TestAppContext) {
+    use crate::agent::types::AgentCommand;
+    let mut drawer = Drawer::open(cx, 360.);
+    open_delegate(&mut drawer, DelegateAccess::Parent, false, false);
+    drawer.type_draft("Keep this draft");
+    drawer.win.simulate_keystrokes("tab enter shift-tab");
+    drawer.win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(drawer.win).unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(id, node)| *id == tree.focus && node.label() == Some("Ask first"))
+    );
+    drawer.hear(&json!({"event":"message","thread":"child","turn":2,"text":"Continue the test"}));
+    assert!(
+        drawer.win.debug_bounds("picker-panel").is_none(),
+        "{:?}",
+        drawer.labels()
+    );
+    assert!(drawer.composer_focused());
+    assert_eq!(drawer.draft(), "Keep this draft");
+    assert!(
+        !drawer
+            .commands
+            .try_iter()
+            .any(|command| matches!(command, AgentCommand::SetMode { .. }))
+    );
 }
 
 #[gpui::test]

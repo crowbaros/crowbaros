@@ -77,6 +77,57 @@ fn rows_shown(ctrl: &AgentController) -> Vec<&str> {
 }
 
 #[test]
+fn an_open_delegate_follows_a_restored_parent_into_the_next_assignment() {
+    let mut ctrl = drawer();
+    let owner = row("owner", None, "done");
+    let mut child = row("child", Some("owner"), "done");
+    list(&mut ctrl, &[owner.clone(), child.clone()]);
+    let mut initial = task("child", 1, 1, "done");
+    initial["overlaps"] = json!([{"thread":"owner","evidence":"reported","files":["before.md"],"count":1}]);
+    let source = record(
+        "owner",
+        None,
+        &json!([{"turn":1,"state":"done","message":"Check","tasks":[initial]}]),
+    );
+    open(
+        &mut ctrl,
+        record(
+            "child",
+            Some("owner"),
+            &json!([{"turn":1,"state":"done","message":"Fix"}]),
+        ),
+        Some(&source),
+    );
+    assert_eq!(ctrl.render_snapshot().overlaps()[0].files, ["before.md"]);
+    hear(&mut ctrl, json!({"event":"archived","thread":"owner","archived":true}));
+    assert!(ctrl.render_snapshot().overlaps().is_empty());
+    let restore = hear(&mut ctrl, json!({"event":"archived","thread":"owner","archived":false}));
+    assert!(
+        restore.iter().any(|effect| matches!(effect,
+        AgentEffect::SendLeverCommand(AgentCommand::TaskParent {thread}) if thread == "child")),
+        "{restore:?}"
+    );
+    hear(
+        &mut ctrl,
+        json!({"reply":"task-parent","thread":"child","parent":source}),
+    );
+    assert_eq!(ctrl.render_snapshot().overlaps()[0].files, ["before.md"]);
+    hear(
+        &mut ctrl,
+        json!({"event":"message","thread":"owner","turn":2,"text":"Continue"}),
+    );
+    child["parent"]["task"] = json!("next");
+    child["parent"]["turn"] = json!(2);
+    list(&mut ctrl, &[owner, child]);
+    assert!(ctrl.render_snapshot().overlaps().is_empty());
+    let mut next = task("next", 2, 2, "working");
+    next["child"]["thread"] = json!("child");
+    next["overlaps"] = json!([{"thread":"owner","evidence":"reported","files":["next.md"],"count":1}]);
+    hear(&mut ctrl, json!({"event":"task","thread":"owner","task":next}));
+    assert_eq!(ctrl.render_snapshot().overlaps()[0].files, ["next.md"]);
+}
+
+#[test]
 fn a_branch_has_one_row_whose_counts_and_questions_cover_every_level() {
     let mut ctrl = drawer();
     branch(&mut ctrl, "working", "waiting");

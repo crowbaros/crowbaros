@@ -1027,7 +1027,13 @@ impl AgentSurface {
             };
             (target, focus)
         });
-        if let Some((id, focus)) = mode_focus
+        if locked && delegate.is_some() {
+            cx.defer_in(window, |this, w, cx| {
+                if this.mode_only_picker(cx) {
+                    this.close_picker(false, w, cx);
+                }
+            });
+        } else if let Some((id, focus)) = mode_focus
             && (locked || !waiting && !available_modes.contains(&id))
             && focus.is_focused(window)
         {
