@@ -201,6 +201,14 @@ impl Service {
             .collect()
     }
 
+    pub(in crate::service) fn handoff_open(&self, offer: &str) -> bool {
+        self.peers
+            .handoffs
+            .routes
+            .values()
+            .any(|route| route.active && route.offer.id == offer)
+    }
+
     pub(in crate::service) fn handoff_assignment(
         &mut self,
         parent: &str,

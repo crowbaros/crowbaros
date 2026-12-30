@@ -78,7 +78,7 @@ fn receipt(request: &DelegateGroup, group: String, tasks: &[TaskSummary]) -> Del
         .map(|task| DelegateMember {
             task: task.id.clone(),
             outcome: match (&task.child, &task.fleet) {
-                (None, Some(fleet)) => DelegateOutcome::Paired {
+                (None, Some(fleet)) if request.is_outgoing() => DelegateOutcome::Paired {
                     access: task.access,
                     fleet: fleet.clone(),
                 },
@@ -90,7 +90,7 @@ fn receipt(request: &DelegateGroup, group: String, tasks: &[TaskSummary]) -> Del
                     overlaps: task.overlaps.clone(),
                     copy: task.copy.clone(),
                 },
-                (None, None) if task.waits_to_start() => DelegateOutcome::Waits {
+                (None, _) if task.waits_to_start() => DelegateOutcome::Waits {
                     project_limit: task.project_limit,
                     needs: task.needs.clone(),
                     after: task.after.iter().map(|before| before.task.clone()).collect(),
@@ -99,7 +99,7 @@ fn receipt(request: &DelegateGroup, group: String, tasks: &[TaskSummary]) -> Del
                     why: task.why.clone(),
                     copy: task.copy.clone(),
                 },
-                (None, None) => DelegateOutcome::Refused {
+                (None, _) => DelegateOutcome::Refused {
                     refusal: task.error.clone().unwrap_or_else(|| {
                         if !task.unstarted() {
                             "The child that took this work was deleted.".into()
@@ -1014,7 +1014,7 @@ impl Store {
             {
                 self.allow_unreviewed(&request.thread, mode)?;
             }
-            let person_chose = by_person || self.chosen_on_turn(&request.thread, request.turn)?;
+            let person_chose = by_person || request.is_outgoing() || self.chosen_on_turn(&request.thread, request.turn)?;
             for task in &request.replaces {
                 self.conn
                     .execute(

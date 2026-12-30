@@ -351,7 +351,14 @@ impl Service {
     pub(super) fn expire_confirmations(&mut self, log: &mut Log) -> Vec<Broadcast> {
         let now = boottime();
         let mut events = self.expire_private_requests(now, log);
-        let due = |held: &Confirmation| held.deadline().is_some_and(|at| at <= now);
+        let due = |held: &Confirmation| match held {
+            Confirmation::Action(action) if action.tool == mcp::TOOL_DELEGATE => action
+                .arguments
+                .get("paired")
+                .and_then(Value::as_str)
+                .is_some_and(|offer| !self.handoff_open(offer)),
+            _ => held.deadline().is_some_and(|at| at <= now),
+        };
         let held = self.mcp.confirmations.iter();
         let expired: Vec<_> = held.filter_map(|(&peer, held)| due(held).then_some(peer)).collect();
         for peer in expired {
@@ -360,6 +367,10 @@ impl Service {
                 Some(Confirmation::Thread(_)) => events.extend(self.expire_thread_request(peer, log)),
                 Some(Confirmation::Search(_)) => events.extend(self.withdraw_search(peer, log)),
                 Some(Confirmation::Note(_)) => events.extend(self.expire_note(peer, log)),
+                Some(Confirmation::Action(_)) => events.extend(self.withdraw_requests(
+                    |waiting| waiting.target == super::turns::RequestTarget::Bridge(peer),
+                    log,
+                )),
                 _ => {}
             }
         }

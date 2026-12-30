@@ -393,6 +393,12 @@ fn the_owner_keeps_the_member_and_group_position_bound_after_deletion() {
     store.finish_task("child", 1, 14).unwrap();
     store.finish_turn("owner", 1, &TurnState::Done, None, 15).unwrap();
     store.delete_thread("child", 16).unwrap();
+    let (saved, same) = store.prior_group(&request).unwrap().unwrap();
+    assert!(same);
+    assert!(matches!(
+        saved.tasks[0].outcome,
+        crowbar_protocol::lever::DelegateOutcome::Refused { .. }
+    ));
     assert!(matches!(store.fleet_result(&task.id),
         Ok(IncomingResult::Deleted { child: FleetChild { thread, turn: 1 }, independent: false }) if thread == "child"
     ));

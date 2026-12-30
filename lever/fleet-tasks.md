@@ -34,9 +34,12 @@ details out of the brief and conditions. A Model there can receive them
 and files it reads on that machine. The parent's history, files, folder
 and permissions stay here.
 
-Ctrl+C withdraws the offer and stops following results. Already accepted
-work can continue. To resume, reopen both routes as needed with the
-same pairing, parent and destination thread. The address can change.
+Ctrl+C on the parent machine withdraws the offer, dismisses its pending
+approvals and stops following results. Already accepted work can continue.
+To resume, reopen both routes as needed with the same pairing, parent
+and destination thread. The address can change. Even if there are no
+new targets, the route can still follow existing work. Reopen it to
+refresh the target list after changing settings.
 Lever checks previously contacted handoffs and sends outstanding Stops.
 It never resends a brief on its own. If delivery is still unconfirmed,
 check the owner first. An explicit `fleet sync` can start the saved task

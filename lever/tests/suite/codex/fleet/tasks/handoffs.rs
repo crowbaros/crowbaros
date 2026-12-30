@@ -83,12 +83,23 @@ impl Machine {
         (turn, card)
     }
 
-    fn respond(&mut self, turn: u64, card: &Value, choice: &str) -> Value {
+    fn answer_card(&self, card: &Value, choice: &str) {
         let mut person = handshake(&self.lever.person);
         let answer = json!({"op":"answer","thread":self.thread,"request":card["request"],"answer":choice});
         let reply = call(&mut person, answer);
         assert_eq!(reply["reply"], "ok", "{reply}");
+    }
+
+    fn respond(&mut self, turn: u64, card: &Value, choice: &str) -> Value {
+        self.answer_card(card, choice);
         tool_results(&mut self.person, &self.thread, turn)["replies"].take()
+    }
+
+    fn withdrawn(&mut self, turn: u64, card: &Value) {
+        let result = tool_results(&mut self.person, &self.thread, turn);
+        assert!(result["replies"][0]["error"].is_string(), "{result}");
+        let answer = json!({"op":"answer","thread":self.thread,"request":card["request"],"answer":"once"});
+        assert_eq!(call(&mut self.person, answer)["reply"], "error");
     }
 }
 
@@ -279,16 +290,14 @@ fn closing_the_persons_route_or_removing_the_pair_invalidates_an_open_approval()
     let first = origin.offer(&owner, &pair);
     let (turn, card) = origin.propose(json!([give(&first, "wait")]));
     drop(offered);
+    origin.withdrawn(turn, &card);
     let mut reopened = open(&origin, &owner, &pair, address);
-    let refused = origin.respond(turn, &card, "once");
-    assert!(refused[0]["error"].is_string(), "{refused}");
     let next = origin.offer(&owner, &pair);
     assert_ne!(first, next);
     let (turn, card) = origin.propose(json!([give(&next, "wait")]));
     revoke(&origin.lever, &pair);
     assert!(read(&mut reopened).is_err());
-    let refused = origin.respond(turn, &card, "once");
-    assert!(refused[0]["error"].is_string(), "{refused}");
+    origin.withdrawn(turn, &card);
     assert!(origin.tasks().is_empty());
     assert!(owner.tasks().is_empty());
     assert!(origin.ask_agent(json!([targets()]))[0].get("paired").is_none());
@@ -374,17 +383,26 @@ fn both_machines_recheck_delegation_after_the_card_opens() {
     assert!(origin.ask_agent(json!([targets()]))[0].get("paired").is_none());
     let restore = json!({"op":"set-project-delegation","expected":rules,"projects":[]});
     assert_eq!(call(&mut person, restore)["reply"], "ok");
-    let (turn, card) = origin.propose(json!([give(&offered, "wait")]));
+    let (turn, card) = origin.propose(json!([give(&offered, "wait"), bridge_assignment("local", "wait")]));
     let disabled = json!({"disabled":["fixture"]});
     let settings = json!({"op":"set-delegation","expected":{},"delegation":disabled});
     assert_eq!(call(&mut owner.person, settings)["reply"], "ok");
-    let denied = origin.respond(turn, &card, "once");
+    origin.answer_card(&card, "once");
+    let local = read_until(&mut origin.person, |frame| {
+        frame["event"] == "request" && frame["state"] == "waiting"
+            || matches!(frame["event"].as_str(), Some("failed" | "done"))
+    });
+    assert_eq!(local["title"], crowbar_protocol::lever::give_work_title(1), "{local}");
+    assert!(local["detail"].as_str().unwrap().contains(&pair.peer.name), "{local}");
+    let denied = origin.respond(turn, &local, "no");
+    assert!(denied[1]["error"].is_string(), "{denied}");
     let task = &denied[0]["tasks"][0];
     assert_eq!(task["fleet"]["state"], "refused", "{denied}");
     assert!(task["fleet"].get("child").is_none());
     assert!(owner.tasks().is_empty());
     let delivered = groups::report(&mut origin.person, &origin.thread, turn);
     assert_eq!(delivered[0]["fleet"]["state"], "refused");
+    assert_eq!(delivered[0]["person_chose_target"], true);
     assert_eq!(delivered[0]["id"], task["task"]);
     let settings = json!({"op":"set-delegation","expected":disabled,"delegation":{}});
     assert_eq!(call(&mut owner.person, settings)["reply"], "ok");
@@ -393,6 +411,7 @@ fn both_machines_recheck_delegation_after_the_card_opens() {
         State::Refused
     );
     assert!(!owner.directory.0.join("reviews").exists());
+    assert!(!origin.directory.0.join("reviews").exists());
 }
 
 #[test]
