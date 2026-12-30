@@ -308,7 +308,7 @@ impl Contact {
             Self::Receipt => eprintln!("Could not check the receipt. No assignment or Stop was sent."),
             Self::Decide => eprintln!("Could not check the question. No assignment or answer was sent."),
             Self::Stop => eprintln!(
-                "Stop unconfirmed. Request Stop again on the same machine with crowbar-agent fleet stop {} {} IP:PORT.",
+                "Stop unconfirmed. Request Stop again on the same machine.\n  crowbar-agent fleet stop {} {} IP:PORT",
                 thread.escape_debug(),
                 task.escape_debug()
             ),

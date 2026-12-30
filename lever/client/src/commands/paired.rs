@@ -1,50 +1,60 @@
 use crate::connection::{Connection, plain};
 use crate::render::goal_delivery_advice;
 use crowbar_protocol::lever::{
-    ClientRequest, FleetGoal, FleetTaskState, FleetTaskView, GOAL_VERSION, GoalState, ProjectGoals, Reply, TaskSummary,
+    ClientRequest, FleetTaskState, FleetTaskView, GOAL_VERSION, GoalState, ProjectGoals, Reply, TaskSummary,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map::Entry};
 use std::io::Result;
 
 #[derive(Default)]
 pub(super) struct Actions {
-    current: BTreeMap<(String, String), BTreeMap<String, FleetTaskView>>,
+    current: BTreeMap<String, BTreeMap<String, FleetTaskView>>,
 }
 
-fn current(lever: &mut Connection, thread: &str, goal: &FleetGoal) -> Result<BTreeMap<String, FleetTaskView>> {
-    let query = ProjectGoals {
+fn open_assignments(lever: &mut Connection, thread: &str, project: &str) -> Result<BTreeMap<String, FleetTaskView>> {
+    let mut query = ProjectGoals {
         version: GOAL_VERSION,
-        project: goal.project.clone(),
+        project: project.into(),
         thread: thread.into(),
-        goal: Some(goal.goal.clone()),
+        goal: None,
         source_turn: None,
         after: None,
         request: None,
     };
     let mut tasks = BTreeMap::new();
-    if let Reply::ProjectGoals(mut page) = lever.request(&ClientRequest::ProjectGoals(query))?
-        && page.version == GOAL_VERSION
-        && page.project == goal.project
-        && page.thread == thread
-        && page.goal.as_ref() == Some(&goal.goal)
-        && let Some(row) = page
-            .goals
-            .first()
-            .filter(|row| row.goal == goal.goal && row.state == GoalState::Open)
-        && let Some(status) = page.status.remove(&goal.goal)
-    {
-        for task in status.tasks {
-            if task.thread == thread
-                && let Some(paired) = task.paired
-                && paired.revision == row.revision
-                && !paired.unlinked
-                && !paired.independent()
-            {
-                tasks.insert(task.id, paired.view);
+    loop {
+        let Reply::ProjectGoals(mut page) = lever.request(&ClientRequest::ProjectGoals(query.clone()))? else {
+            return Ok(BTreeMap::new());
+        };
+        if page.version != GOAL_VERSION
+            || page.project != project
+            || page.thread != thread
+            || page.goal.is_some()
+            || page.next.is_some_and(|next| next <= query.after.unwrap_or_default())
+        {
+            return Ok(BTreeMap::new());
+        }
+        for row in page.goals.iter().filter(|row| row.state == GoalState::Open) {
+            let Some(status) = page.status.remove(&row.goal) else {
+                continue;
+            };
+            for task in status.tasks {
+                if task.thread == thread
+                    && let Some(paired) = task.paired
+                    && paired.revision == row.revision
+                    && !paired.unlinked
+                    && !paired.independent()
+                    && paired.can_contact(row.revision)
+                {
+                    tasks.insert(task.id, paired.view);
+                }
             }
         }
+        query.after = page.next;
+        if query.after.is_none() {
+            return Ok(tasks);
+        }
     }
-    Ok(tasks)
 }
 
 impl Actions {
@@ -73,10 +83,9 @@ impl Actions {
             (None, Question) => Some("decide"),
             (None, _) => Some("sync"),
             (Some(goal), Unsent | Question | Unconfirmed) if attached && (state == Question || child.is_none()) => {
-                let key = (goal.project.clone(), goal.goal.clone());
-                let current = match self.current.entry(key) {
-                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                    std::collections::btree_map::Entry::Vacant(entry) => entry.insert(current(lever, thread, goal)?),
+                let current = match self.current.entry(goal.project.clone()) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => entry.insert(open_assignments(lever, thread, &goal.project)?),
                 };
                 match (current.get(&task.id) == Some(view), state) {
                     (true, Unconfirmed) => {
