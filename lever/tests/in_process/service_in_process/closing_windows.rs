@@ -620,7 +620,7 @@ fn a_fulcrum_that_hangs_leaves_the_windows_it_last_told_of() {
         assert_eq!(desk.answer(true)["code"], "refused");
         desk.is_kept();
         assert_eq!(desk.closing()["revision"], reply["revision"], "the wait goes on");
-        drop(silent);
+        rustix::net::shutdown(&silent, rustix::net::Shutdown::Both).unwrap();
         assert_eq!(desk.answer(true)["reply"], "archived", "nobody listens any more");
     }
 }

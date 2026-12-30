@@ -16,36 +16,41 @@ fn ready(pair: &Pair, previous: &[i32]) {
     assert_eq!(waiting[0].revents & libc::POLLNVAL, 0);
 }
 
-fn reach_final_copy_check(versions: &mut Versions) {
+fn idle(versions: &mut Versions) -> Vec<i32> {
+    versions.work.compared(&versions.thread, 3);
+    versions.work.pair.service.wait_poll_fds()
+}
+
+fn reach_final_copy_check(versions: &mut Versions) -> Vec<i32> {
     let (selected, preview) = versions.preview(1);
     assert_eq!(preview["files"].as_array().unwrap().len(), 1, "{preview}");
     let apply = json!({"op":"integrate-copies","project":versions.project,
         "goal":{"goal":versions.goal,"expected_revision":1},
         "action":{"type":"apply","copies":versions.copies(),"selected":selected,"preview":preview["digest"]}});
+    let idle = idle(versions);
     let pair = &mut versions.work.pair;
-    let idle = pair.service.wait_poll_fds();
     let start = pair.service.handle_request(40, true, false, &apply, &mut pair.log);
     assert_eq!(start.reply, None);
     let deadline = Instant::now() + LIMIT;
     while pair.count("goal_integrations") == 0 {
+        ready(pair, &idle);
         let wake = pair.service.on_wake(&mut pair.log);
         assert!(wake.replies.iter().all(|reply| reply.peer_id != 40));
         assert!(
             Instant::now() < deadline,
             "Apply did not link the destination to the goal"
         );
-        std::thread::yield_now();
     }
     ready(pair, &idle);
+    idle
 }
 
 fn change_during_scan(kind: &str, after_authorization: bool) {
     let mut versions = Versions::returned(false);
     let folder = Path::new(versions.group["tasks"][1]["copy"]["copy_path"].as_str().unwrap());
-    fs::write(folder.join("z-figure"), vec![0; 1024 * 1024]).unwrap();
+    fs::write(folder.join("z-figure"), "a".repeat(512 * 1024)).unwrap();
     versions.saved();
-    let idle = versions.work.pair.service.wait_poll_fds();
-    reach_final_copy_check(&mut versions);
+    let idle = reach_final_copy_check(&mut versions);
     let mut request = json!({"op":"change-goal","version":1,"project":versions.project,"thread":versions.thread,
         "key":format!("{:032x}",2),"change":{"kind":kind,"goal":versions.goal,"expected_revision":1}});
     if kind != "stop" {
@@ -99,8 +104,7 @@ fn goal_alternatives_editing_the_instructions_during_the_final_copy_check_withdr
 
 fn hold_grant(versions: &mut Versions) -> impl FnOnce() + use<> {
     versions.saved();
-    let idle = versions.work.pair.service.wait_poll_fds();
-    reach_final_copy_check(versions);
+    let idle = reach_final_copy_check(versions);
     let pair = &mut versions.work.pair;
     let wake = pair.service.on_wake(&mut pair.log);
     assert!(wake.replies.iter().all(|reply| reply.peer_id != 40));
@@ -198,7 +202,8 @@ fn goal_alternatives_archiving_the_parent_withdraws_a_granted_recovery() {
     let file = pair.project.join("text");
     let saved = fs::read(&file).unwrap();
     assert_ne!(saved, ORIGINAL.as_bytes());
-    let idle = pair.service.wait_poll_fds();
+    let idle = idle(&mut versions);
+    let pair = &mut versions.work.pair;
     let start = pair.service.handle_request(40, true, false, &request, &mut pair.log);
     assert_eq!(start.reply, None);
     ready(pair, &idle);
@@ -304,8 +309,7 @@ fn assert_unchanged_history(mut versions: Versions) {
 fn change_choice_during_apply(after_scan: bool) {
     let mut versions = Versions::returned(false);
     let saved = versions.saved();
-    let idle = versions.work.pair.service.wait_poll_fds();
-    reach_final_copy_check(&mut versions);
+    let idle = reach_final_copy_check(&mut versions);
     let pair = &mut versions.work.pair;
     let mut choice = json!({"op":"versions","thread":versions.thread,"group":versions.group["group"],
         "review":saved["review"],"selected":[]});

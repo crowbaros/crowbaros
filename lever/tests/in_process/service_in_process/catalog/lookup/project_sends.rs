@@ -18,6 +18,7 @@ fn assert_continued(handle: &FakeHarnessHandle) {
 
 fn resumed_session(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, thread: &str, effort: &str) {
     start_neon(svc, handle, log, thread, "main", "plan", effort);
+    wait_for_project_prompt(svc, handle, log, thread, 2);
     assert_continued(handle);
 }
 

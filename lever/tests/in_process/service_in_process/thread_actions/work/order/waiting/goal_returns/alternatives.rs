@@ -70,6 +70,7 @@ impl Versions {
     }
 
     fn review(&mut self) -> Value {
+        self.work.all_compared();
         let request = json!({"op":"versions","thread":self.thread,"group":self.group["group"]});
         let answer = by_person(&mut self.work.pair, &request);
         assert_eq!(answer["reply"], "versions", "{answer}");

@@ -24,6 +24,9 @@ fn a_ready_task_asks_the_person_to_write_until_they_have_done_it() {
     plan.rest();
     assert!(plan.row(1).get("needs").is_none());
     plan.ends(0, "Twelve calls.", TurnOutcome::Done);
+    plan.until("the task asks for a message", |plan| {
+        plan.told.iter().any(|task| task["needs"] == "message")
+    });
     plan.waits(1);
     assert_eq!(plan.row(1)["needs"], "message");
     assert_eq!(told_last(&mut plan)["needs"], "message");
@@ -31,6 +34,9 @@ fn a_ready_task_asks_the_person_to_write_until_they_have_done_it() {
     assert_eq!(told_last(&mut plan), Value::Null);
 
     writes(&mut plan);
+    plan.until("the task asks no more", |plan| {
+        plan.told.iter().any(|task| task.get("needs").is_none())
+    });
     let told = told_last(&mut plan);
     assert!(told["state"] == "starting" && told.get("needs").is_none(), "{told}");
     parent_reports(&mut plan.working, HarnessKind::Codex, WORKSPACE);

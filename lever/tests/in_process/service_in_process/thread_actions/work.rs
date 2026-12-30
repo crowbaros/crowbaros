@@ -382,6 +382,13 @@ impl Working {
         )
     }
 
+    fn comparing(&self, thread: &str, turn: u64) -> bool {
+        self.pair
+            .service
+            .comparisons_for_test()
+            .contains(&(thread.to_owned(), turn))
+    }
+
     fn mode(&self) -> String {
         self.text("SELECT mode FROM threads WHERE id=?1", &self.child)
     }
