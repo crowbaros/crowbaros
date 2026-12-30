@@ -116,6 +116,37 @@ fn killing_one_harness_leaves_another_harness_and_its_children_alive() {
 }
 
 #[test]
+fn one_cleanup_pass_can_find_stop_and_reap_a_non_utf8_process() {
+    use std::io::{BufRead, BufReader};
+
+    if !in_reaper_test() {
+        return;
+    }
+    let mut child = spawn_harness(
+        "sh",
+        &["-c".into(), r#"printf 'x)\377' > /proc/self/comm; echo ready; read line"#.into()],
+        &[],
+        &[],
+    )
+    .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    assert_eq!(line.trim(), "ready");
+    let pid = child.id();
+    assert!(std::fs::read(format!("/proc/{pid}/comm")).unwrap().contains(&255));
+    let started = start_time(pid).unwrap();
+    let _pass = cleanup_pass();
+    assert_eq!(live_of_harness(pid, started, &[]), [pid]);
+    kill_process_group(pid, started, &[]);
+    wait_until_gone(pid);
+    let reaped = reap_orphans_with_info(&[]);
+    assert_eq!(reaped.len(), 1);
+    assert_eq!(reaped[0].pid, pid);
+    assert_eq!(reaped[0].start_time, Some(started));
+    assert_eq!(reaped[0].status.signal, Some(libc::SIGKILL));
+}
+
+#[test]
 fn one_cleanup_pass_reaps_newly_adopted_children_without_task_child_lists() {
     use std::io::{BufRead, BufReader};
 

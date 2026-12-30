@@ -732,7 +732,10 @@ pub fn has_other_threads(pid: u32) -> bool {
 }
 
 fn read_stat(pid: u32) -> Option<String> {
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()
+    let mut stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+    let end = stat.iter().rposition(|&byte| byte == b')')?;
+    stat.drain(..end);
+    String::from_utf8(stat).ok()
 }
 
 fn stat_fields_from(stat: &str) -> Option<Vec<&str>> {
@@ -812,7 +815,7 @@ pub fn process_group(pid: u32) -> Option<u32> {
 
 /// When a process started, in clock ticks since boot.
 pub fn start_time(pid: u32) -> Option<u64> {
-    crowbar_ipc::process::start_time(pid)
+    crowbar_ipc::process::start_time_from(&read_stat(pid)?)
 }
 
 /// Builds the set of PIDs belonging to workers or other active harnesses
