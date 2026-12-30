@@ -54,6 +54,68 @@ proposes a local replacement, Lever asks even when the instance, Model
 and effort have the same names. Check the proposed access on the card.
 Declining leaves your choice and other assignments in place.
 
+## Send part of a project goal
+
+[Link the projects](linked-projects.md#choose-the-folders) first. Keep the
+goal in its project conversation. On the machine that will do the work,
+open `crowbar-agent fleet accept ID THREAD IP:PORT` for the originating
+machine and a thread in the linked folder or one of its managed copies.
+Use the address this command prints. A project sharing route does not
+accept assignments. Pairing, linking and checking a destination start no
+work.
+
+In the originating conversation press **Ctrl+Shift+G**, select the open
+goal and choose **Send to machine** (**L**). Choose the linked machine.
+Enter the address and press **Enter**. Check the machine, project folder,
+copy if any, thread and available places. Choose a harness, Model, effort
+and read-only access together. Write just the brief the other machine
+needs. **Enter** inserts a new line. **Ctrl+Enter** sends. **Back to goals**
+puts an unfinished brief aside. Resume it from the same conversation.
+
+In the terminal on the originating machine use the local project ID for
+`LOCAL` and the other machine's full ID for `ID`.
+
+1. Run `crowbar-agent project LOCAL --status` for the goal ID and revision.
+2. Run `crowbar-agent fleet goal-targets LOCAL ID IP:PORT`. Check the same
+   choices as in the drawer. Copy the value printed beside **Target**.
+   It identifies the reviewed pairing, thread, project folder and copy.
+3. Run
+   `crowbar-agent fleet assign-goal LOCAL ID IP:PORT TARGET GOAL REV KEY INSTANCE MODEL EFFORT ACCESS BRIEF`.
+   Use the reviewed target, current goal revision and one offered combination.
+   Use a fresh key for new work and quote the brief as one argument.
+   Keep the printed parent, group and task IDs.
+
+Lever saves the assignment on the originating machine before sending it.
+The other machine receives the brief, choices and identifying information.
+The goal text, conversation history, Side questions, files, secrets,
+shares and root allowances stay where they are. Keep private information
+out of the brief. The receiving machine checks the folder and copy again
+and runs the child under its own limits.
+
+Read the goal in the drawer or repeat `crowbar-agent project LOCAL --status`.
+The originating machine keeps the goal, revision and receipt. The assigned
+machine owns the child, its decisions and its answer. A test command shown
+with the assignment was observed on that child's turn in the named folder
+or copy. **Test command finished** records the command's completion.
+It cannot establish that every test passed or that anything was checked in
+the local project. No files are copied back. The person decides whether
+the result meets the goal.
+
+Choose **Reconnect** and enter the current address from `fleet accept`,
+or run `crowbar-agent fleet sync PARENT TASK IP:PORT`. After a lost
+acknowledgment this may deliver the saved assignment for the first time.
+It keeps the original identity. If the goal revision or link changed, check
+the old task before choosing new work. A protected request still needs the
+person on the machine that issued it.
+
+To stop this goal, press **S** on the selected goal or run
+`crowbar-agent project LOCAL --stop-goal GOAL --expect REV`. Unsent work
+ends here. For a task that may have arrived, choose **Follow up Stop**
+or run `fleet sync` with the original parent and task. The goal stays
+stopped even if an answer arrives first. Until the owner confirms the
+outcome, work may still be running. After revocation, check the assigned
+machine directly. A new pairing cannot take over the old task.
+
 ## Reconnect, answer or stop
 
 Closing a route leaves accepted work running. Open `fleet accept` again
@@ -121,6 +183,30 @@ the available results and identifies any unknown outcomes. Reading a result
 or repeating a contact cannot schedule a second copy. The usual recovery
 rules hold reports after an interruption. Check the parent before releasing
 a held report. A stopped group never restarts itself.
+
+## Project goal requests
+
+On the surface or person socket, `op` `linked-project` with `action`
+`goal-task` takes an `operation` and returns a `fleet` reply. Its `kind`
+selects one step.
+
+- `targets` takes the saved `link` and current assignment `address`. The
+  destination returns a `linked` target with its ID, verified project
+  place and optional copy alongside the available read-only choices.
+- `assign` takes the goal conversation's `thread`, original `turn`, a
+  submission `key` and one `assignment`. Its `goal` carries the local
+  `project`, `goal` ID, `revision`, destination `place` and optional
+  `copy`. The origin checks the pairing, link, conversation and revision.
+  This step only saves the member.
+- `sync` takes the originating `thread`, saved `task` and current
+  `address`. The service chooses Start, Status or Stop from the record.
+  The receipt must match the immutable member including its goal binding.
+
+The project goal's task has a `paired` entry with its origin, assigned
+revision, target, access and last confirmed view. The remote child is
+inside that view. It cannot be opened as a local thread. A returned
+`check` belongs to the assigned child alone. Withheld or deleted answers
+carry no check. Older members without a goal binding keep their identity.
 
 ## Person socket
 

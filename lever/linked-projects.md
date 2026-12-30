@@ -48,6 +48,12 @@ Unlinking removes the association on this machine. Ctrl+C on the owner
 ends access through that route. [Removing the pairing](fleet.md#answer-one-question)
 revokes trust and requires a new pairing and a new link.
 
+For a [read-only assignment on a project goal](fleet-tasks.md#send-part-of-a-project-goal),
+keep the goal open here and use **Send to machine**. The other person
+offers a thread with `fleet accept`. The saved link identifies the project
+but gives no right to start an assignment. Its receipt comes back to the
+goal, including which copy the other machine checked.
+
 ## Start, read and reply
 
 On **Paired machines**, choose **New thread here** for the local project

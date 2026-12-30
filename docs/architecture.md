@@ -2433,6 +2433,16 @@ Lever to inspect or settle a request on its service loop.
   prevents another start. An independent child keeps its origin machine
   and assignment IDs. The parent cannot be deleted while an attached
   assignment has no outcome and its local wait remains open.
+- A [linked goal assignment](../lever/fleet-tasks.md#send-part-of-a-project-goal)
+  binds the original project conversation, goal and revision to the
+  member, confirmed pairing, offered thread, project folder identity
+  and optional managed copy. The assignment route checks those folders
+  on the receiving machine. An address can change without changing the
+  member. The originating machine commits the goal route with the
+  outbox entry and rechecks the revision and link before starting work.
+  The receiving machine keeps its own task and decision records. Its
+  receipt can report a test command's state from the exact child turn.
+  That observation stays separate from checks in the originating project.
 - Stop ends unsent members locally. Once contacted, a member's Stop stays
   unconfirmed until the destination responds. The person can close an
   unconfirmed member locally with an unknown outcome. This releases its

@@ -1107,6 +1107,17 @@ another. The receipt gives the command to reopen it on the owner.
 Use `fleet resolve LOCAL ID KEY` if the connection drops. A project
 link is separate from an ordinary question route.
 
+To [send part of a project goal](../fleet-tasks.md#send-part-of-a-project-goal),
+run `crowbar-agent project LOCAL --status` and check the current revision.
+The owner offers a thread with `fleet accept`. Use its address with
+`crowbar-agent fleet goal-targets LOCAL ID IP:PORT`, review the target
+and limits, then run
+`crowbar-agent fleet assign-goal LOCAL ID IP:PORT TARGET GOAL REV KEY INSTANCE MODEL EFFORT ACCESS BRIEF`.
+The task ID belongs to the originating conversation. Use
+`crowbar-agent fleet sync PARENT TASK IP:PORT` to check its result or
+follow up a pending Stop. The assigned machine keeps its files and owns
+the check. A new pairing cannot confirm old work.
+
 ## Personal instructions and skills
 
 Save instructions, skills and [project preferences](../linked-projects.md#carry-reviewed-definitions)
