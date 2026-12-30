@@ -527,7 +527,13 @@ fn an_unanswered_refresh_preserves_the_account_until_a_real_sign_out() {
     let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::SignedIn, extra);
     gate.release();
     catalog::settle_instances(&mut pair.service, &mut pair.log);
-    let account = |pair: &mut Pair| person(pair, &json!({"op":"instances"}))["instances"][1].clone();
+    let account = |pair: &mut Pair| {
+        pair.service
+            .handle_request(PERSON, true, false, &json!({"op":"instances"}), &mut pair.log)
+            .reply
+            .unwrap()["instances"][1]
+            .clone()
+    };
     let signed_in = account(&mut pair);
     assert_eq!(signed_in["state"], "signed-in");
     assert_eq!(signed_in["signed_in_as"], "person@example.org");
