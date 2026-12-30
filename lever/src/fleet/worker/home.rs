@@ -11,7 +11,15 @@ use std::path::Path;
 use std::sync::mpsc;
 
 impl Worker {
-    fn check_definition(&self, offer: &HomeOffer, text: Option<&str>) -> Result<()> {
+    pub(super) fn check_definition(&self, offer: &HomeOffer, text: Option<&str>) -> Result<()> {
+        if offer
+            .selection
+            .definitions
+            .iter()
+            .any(|entry| crate::credentials::in_definition(&entry.path.to_string()))
+        {
+            return Err(Failure::HomePrivate);
+        }
         let (reply, result) = mpsc::channel();
         self.notify(News::CheckHome {
             offer: Box::new(offer.clone()),

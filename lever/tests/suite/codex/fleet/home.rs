@@ -411,6 +411,12 @@ fn a_private_selection_is_refused_as_a_whole_without_echoing_its_contents() {
     let revision = save(&m.owner, secret_name, "Public text.", None);
     rejected(&mut peer, m.sharing(selection(&revision, &[secret_name])));
     let (_control, offer, remote) = m.share(selection(&revision, &[PERSONAL]));
+    let mut forged = review_file(&remote, &offer, PERSONAL);
+    forged.file.offer.selection = selection(&revision, &[PERSONAL, secret_name]);
+    let mut reader = handshake(&m.reader.person);
+    write(&mut reader, FleetRequest::ReviewHome(Box::new(forged)));
+    let refusal = read(&mut reader).unwrap_err();
+    assert!(refusal.contains("Keep private values") && !refusal.contains("example-private"));
     let (mut session, review) = m.preview(&review_file(&remote, &offer, PERSONAL));
     assert_eq!(apply(&mut session, &review)["result"], "saved");
     assert_eq!(catalog(&m.reader)["paths"], json!([PERSONAL]));

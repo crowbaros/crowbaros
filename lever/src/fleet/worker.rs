@@ -7,8 +7,8 @@ use super::transport::{self, Channel, Key, Role, accept, connect, decode, encode
 use super::trust::{Trust, valid_name};
 use super::{Failure, Result};
 use crowbar_protocol::lever::{
-    FleetCall, FleetDestination, FleetMachine, FleetPair, FleetReply, FleetReport, FleetRequest, FleetTaskReport,
-    SecretValue,
+    FleetCall, FleetDestination, FleetHomeReport, FleetMachine, FleetPair, FleetReply, FleetReport, FleetRequest,
+    FleetTaskReport, SecretValue,
 };
 pub(crate) use projects::{ProjectContact, ProjectJob};
 use serde::{Deserialize, Serialize};
@@ -276,6 +276,11 @@ impl Worker {
             Ok(response)
         });
         let response = confirmed_report(pair, &operation, received)?;
+        if let FleetReport::Home(report) = &response
+            && let FleetHomeReport::Offered(offer) = report.as_ref()
+        {
+            self.check_definition(offer, None)?;
+        }
         Ok(FleetReply::Received { destination, response })
     }
 

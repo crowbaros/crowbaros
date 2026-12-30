@@ -34,9 +34,6 @@ pub(crate) fn selected(home: &Path, selection: &HomeSelection) -> Result<SharedF
     let mut files = BTreeMap::new();
     for entry in &selection.definitions {
         let path = &entry.path;
-        if crate::credentials::in_definition(&path.to_string()) {
-            return Err(refused("Choose a definition without credentials in its name."));
-        }
         let text = match (&entry.removed_at, catalog.get(path)) {
             (None, Some(id)) => {
                 let text = history::read_blob(&repo, path, *id)?;
