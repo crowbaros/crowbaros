@@ -46,6 +46,7 @@ Their [build](../../base/README.md#what-the-host-needs) replaces
 | [Fork and Branch from here](#review-a-fork) | `lab/void/desktop_check.py --only forks` | Ten `drawer-forks-*.png` frames, a live source, two pinned histories, a separate copy and both links after restart |
 | [Thread links in answers](#review-a-thread-link) | `lab/void/desktop_check.py --only thread-links` | Four `drawer-links-*.png` frames, the current title, keyboard focus, both jumps and deletion |
 | [File links in answers](#review-a-file-link) | `lab/void/desktop_check.py --only file-links` | Eight `drawer-file-links-*.png` frames, the keyboard menu, Editor, Files and a missing path |
+| [Undo selected changes](#undo-selected-changes) | `lab/void/desktop_check.py --only selective-undo` | Seven `drawer-undo-*.png` frames, scope, cancellation, stale conflict, result and recovery |
 | [Files changed during a turn](#review-changes-during-a-turn) | `lab/void/desktop_check.py --only turn-changes` | Nine `drawer-changes-*.png` frames, conversation, files, empty turn, text diff, saved draft, restart, long lines, scrolling and keyboard focus |
 | [Project moves and folder recovery](#review-project-moves-and-folder-recovery) | `lab/void/desktop_check.py --only project-moves` | Nine `drawer-moves-*.png` frames, selected text, Undo, a lost reply and folder identity checks |
 | [Project history](#review-project-history) | `lab/void/desktop_check.py --only project-history` | Four `drawer-*.png` frames, scoped tool results and a selected passage |
@@ -1121,6 +1122,24 @@ Open `drawer-changes-*.png` in order.
 | Click Back to thread, send the draft, open Changes and select the first file | 07-layout | The long path and paragraph wrap, the status remains visible, and the list includes a deletion and nine added pages. |
 | Press End and open the last page | 08-last | The chapter folds. The last page and its added line appear above the composer. |
 | Press Shift+Tab and Enter | 09-keyboard | The preceding file opens and the keyboard focus ring stays on its header. |
+
+### Undo selected changes
+
+Run `lab/void/desktop_check.py --only selective-undo`. The
+[scenario](scenarios/selective_undo.py) uses the scripted Codex harness
+in a disposable guest. Two tasks report separate edits. The harness
+records **Send proof** without sending anything. A later edit changes
+another line in the chapter. Open `drawer-undo-*.png` in order.
+
+| Input | Frame | What to look for |
+| --- | --- | --- |
+| Open Changes and Preview undo | 01-choices | Turn, thread, group and both tasks are reachable. |
+| Tab to the group and press Enter | 02-group | The chapter keeps later edits, the key can go back and the outside effect remains. |
+| Press Esc | 03-cancel | The comparison returns with focus on **Preview undo**. All three files remain as they were. |
+| Press Enter, choose the group again, edit the key elsewhere, then confirm by keyboard | 04-conflict | Nothing went back. The new preview leaves the key in place and agrees with the terminal. |
+| Tab to confirm and press Enter | 05-result | Only the chapter went back. Its later line and the unrelated file remain. |
+| Review taking the undo back | 06-take-back | The saved restore lists only the chapter and offers no link back to itself. |
+| Confirm by keyboard | 07-returned | The chapter edit is back. The key and later work are untouched. |
 
 ### Review a fork
 

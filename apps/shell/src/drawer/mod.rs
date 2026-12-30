@@ -2533,6 +2533,9 @@ impl AgentSurface {
             return;
         }
         self.question_advance_task = None;
+        if matches!(action, ThreadAction::UndoFiles(_)) {
+            self.scroll.changes.set_offset(Point::default());
+        }
         let action = if let ThreadAction::AskMove(None) = action {
             let excerpt = self.selection_pill_snapshot().map(|s| s.extracted.plain.into());
             self.clear_text_selection(cx);

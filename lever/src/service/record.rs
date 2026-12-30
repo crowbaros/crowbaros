@@ -264,20 +264,31 @@ impl<'a> Recorded<'a> {
         self.store.recovery_points()
     }
 
+    pub(super) fn recovery_turns(
+        &self,
+        request: &crowbar_protocol::lever::PreviewRecoveryPoint,
+    ) -> Result<crate::store::SelectedTurns, ProjectError> {
+        if self.being_deleted(&request.thread) {
+            return Ok(Default::default());
+        }
+        self.store.recovery_turns(&request.thread, request.turn, &request.scope)
+    }
+
     pub(super) fn goal_application_points(&self, goal: Option<&str>) -> Result<Vec<String>, ProjectError> {
         self.store.goal_application_points(goal)
     }
 
-    pub(super) fn recovery_point(&self, target: &crate::store::ChangeTarget) -> Result<Option<String>, ProjectError> {
-        self.store.recovery_point(target)
+    pub(super) fn turn_point(
+        &self,
+        thread: &str,
+        turn: u64,
+        project: &str,
+    ) -> Result<Option<(i64, String)>, ProjectError> {
+        self.store.turn_point(thread, turn, project)
     }
 
     pub(super) fn turn_reports(&self, turn: i64) -> crate::project::recovery::ReadReports {
         self.store.turn_reports(turn)
-    }
-
-    pub(super) fn reported_edits(&self, target: &crate::store::ChangeTarget) -> crate::project::recovery::ReadReports {
-        self.store.reported_edits(target)
     }
 
     pub(super) fn project_start(&self, id: &str) -> Result<(String, ProjectStart), ProjectError> {

@@ -1033,6 +1033,18 @@ for line in sys.stdin:
             subprocess.Popen([sys.executable, "probe.py"], cwd=cwd, stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             done("Preparing.")
+        elif delegate and text in ("Update the crossing", "Correct the key") and (home / "review-edits").exists():
+            first = text == "Update the crossing"
+            path = Path(cwd) / ("chapter.txt" if first else "key.txt")
+            change = {"type": "fileChange", "id": "page", "changes": [{"path": str(path)}]}
+            emit("item/started", turnId=str(turn), item=change)
+            path.write_text("The ferry leaves at noon.\nBoard at the pier.\nBring a map.\n" if first else "East\n")
+            emit("item/completed", turnId=str(turn), item=dict(change, status="completed"))
+            if first:
+                tool = {"type": "mcpToolCall", "id": "proof", "tool": "Send proof"}
+                emit("item/started", turnId=str(turn), item=tool)
+                emit("item/completed", turnId=str(turn), item=dict(tool, status="completed"))
+            done("Updated the crossing." if first else "Corrected the key.")
         elif text.startswith("Run here: "):
             command = text.removeprefix("Run here: ")
             emit("item/started", turnId=str(turn), item={"type": "commandExecution", "id": "act", "command": command})

@@ -37,10 +37,11 @@ crowbar-agent notes PROJECT [--search WORDS] [--kind KIND]
 crowbar-agent notes PROJECT add KIND [--source S] TEXT
 crowbar-agent notes PROJECT edit NOTE --expect REV [--kind KIND] [--source S|--no-source] [TEXT]
 crowbar-agent notes PROJECT forget NOTE --expect REV
-crowbar-agent files-before THREAD TURN [--undo RESTORE]
-                                       # which files can go back to before a turn
-crowbar-agent files-before THREAD TURN [--undo RESTORE] --restore PREVIEW [--include FILE]...
-                                       # put them back as that preview showed
+crowbar-agent files-before THREAD TURN [--file PATH [--line LINE]]
+crowbar-agent files-before PARENT --task TASK
+crowbar-agent files-before PARENT --group GROUP
+crowbar-agent files-before THREAD --all-turns
+              [--undo RESTORE] [--restore PREVIEW]
 crowbar-agent copies PROJECT [--folder DIR]
                                        # show copies, threads, disk use and unique work
 crowbar-agent integrate PROJECT COPY [COPY]... [--for-goal GOAL --expect N]
@@ -401,6 +402,27 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   [run in a new copy](../README.md#setup-during-launch) has them reviewed
   before the message goes. Use `--copy none` or a copy from `copies` to
   start without them.
+- **[Undo selected changes](../README.md#preview-recovery-point-and-restore-recovery-point).**
+  Run `crowbar-agent files-before THREAD 3` to review a turn. Add
+  `--file 'chapter one.txt'` to choose one path. If the file has several
+  edits, add `--line` with a starting line shown in the file preview.
+  Use `--all-turns` in place of the number to review a thread.
+  For assigned work, get the IDs with `crowbar-agent tasks PARENT` and
+  use `crowbar-agent files-before PARENT --task TASK` or
+  `crowbar-agent files-before PARENT --group GROUP`.
+
+  Read the folder names, files, conflicts and tool effects. Work in a
+  separate copy goes back there. Other files, messages and outside effects
+  stay. Stop here to cancel. To confirm, run the printed command with
+  `--restore PREVIEW`. A stale preview makes no changes and prints the
+  current choices. A whole turn alone allows `--include FILE` for an
+  uncertain author or an interrupted turn. Edits that overlap later ones
+  stay in place.
+
+  After a restore, follow the printed command with `--undo RESTORE` to
+  review taking it back. This needs its own confirmation. After an
+  interruption, review the same selection to see what went back, what
+  remains and the saved restore.
 - <a id="keeping-changes-from-copies"></a>**Keeping changes from copies.**
   Find the copy IDs with `crowbar-agent copies Book`. Compare one to three
   copies made from the same folder. The commands below use example IDs.

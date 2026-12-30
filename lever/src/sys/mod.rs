@@ -23,7 +23,9 @@ pub use fds::{
     LockError, chmod, current_uid, fchmod, lock_exclusive, peer_uid, poll, random_hex, remove_stale_socket,
     set_nonblocking,
 };
-pub(crate) use fds::{WakePipe, WakeSender, civil_from_days, days_from_civil, normalize_lexical, ready_now, real_path};
+pub(crate) use fds::{
+    WakePipe, WakeSender, civil_from_days, days_from_civil, normalize_lexical, ready_now, real_edits,
+};
 #[cfg(test)]
 use process::{
     CN_MSG_HEADER_LEN, NLMSG_HEADER_LEN, PROC_EVENT_DATA_OFFSET, PROC_EVENT_EXEC, PROC_EVENT_EXIT, PROC_EVENT_FORK,

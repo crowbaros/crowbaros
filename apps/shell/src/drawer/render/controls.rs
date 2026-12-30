@@ -336,6 +336,25 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
             ..
         } => format!("read-act:{turn}:{act}"),
         ThreadAction::Context(turn) => format!("context:{turn}"),
+        ThreadAction::UndoFiles(action) => {
+            use agent::controller::UndoAction;
+            use crowbar_protocol::lever::RecoveryScope;
+            match action {
+                UndoAction::Choose => "undo-choose".into(),
+                UndoAction::Cancel => "undo-cancel".into(),
+                UndoAction::Select(RecoveryScope::Turn) => "undo-turn".into(),
+                UndoAction::Select(RecoveryScope::Thread) => "undo-thread".into(),
+                UndoAction::Select(RecoveryScope::Task { task }) => format!("undo-task:{task}"),
+                UndoAction::Select(RecoveryScope::Group { group }) => format!("undo-group:{group}"),
+                UndoAction::Select(RecoveryScope::Change { path, line: None }) => {
+                    format!("undo-file:{}", gpui::hash(path))
+                }
+                UndoAction::Select(RecoveryScope::Change { line: Some(line), .. }) => format!("undo-line:{line}"),
+                UndoAction::TakeBack(id) => format!("undo-restore:{id}"),
+                UndoAction::Apply(_) => "undo-apply".into(),
+                UndoAction::Retry => "undo-refresh".into(),
+            }
+        }
         ThreadAction::ChangeView => "change-view".into(),
         ThreadAction::Changes { turn, file: None, .. } => format!("changes:{turn}"),
         ThreadAction::Changes {

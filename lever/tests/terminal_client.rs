@@ -3596,6 +3596,12 @@ impl GivesCopies {
                 "default_model":"writer",
                 "modes":true,
                 "turns":[
+                    {"match":"Revise the outline","steps":[
+                        {"kind":"text","text":"Editing the outline"},
+                        {"kind":"await_file","path":go},
+                        {"kind":"act","id":"change","tool_kind":"edit","title":"Revise text","status":"completed","raw_input":{"path":book.join("text")}},
+                        {"kind":"act","id":"send","tool_kind":"other","title":"Send proof","status":"completed"}
+                    ]},
                     {"match":"Change it","steps":[{"kind":"await_file","path":go},{"kind":"text","text":"{cwd}"}]},
                     {"steps":[{"kind":"text","text":"ready"}]}
                 ]
@@ -3659,6 +3665,58 @@ impl GivesCopies {
     fn children(&mut self) -> usize {
         self.ask(json!({"op":"list"}))["threads"].as_array().unwrap().len() - 1
     }
+}
+
+#[test]
+fn selective_undo_in_the_terminal_previews_conflicts_rechecks_and_takes_back_an_undo() {
+    let gives = GivesCopies::new();
+    let text = gives.book.join("text");
+    fs::write(&text, "one\ntwo\nthree\n").unwrap();
+    let mut writing = Running::start(gives.agent(&["--resume", &gives.thread, "Revise the outline"]));
+    writing.wait_for_out("Editing the outline");
+    fs::write(&text, "revised\ntwo\nthree\n").unwrap();
+    fs::write(gives.lab.directory.join("go"), "").unwrap();
+    assert_eq!(writing.ended(), 0);
+    let choice = ["files-before", &gives.thread, "--all-turns"];
+    let review = gives.run(&choice);
+    assert_eq!(review.status, 0, "{review:?}");
+    assert!(
+        review.out.contains("text  put back") && review.out.contains("Send proof"),
+        "{review:?}"
+    );
+    let token = |result: &Ran, option: &str| {
+        result
+            .out
+            .split_once(option)
+            .unwrap_or_else(|| panic!("{result:?}"))
+            .1
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    let apply = |review: &Ran| gives.run(&[&choice[..], &["--restore", &token(review, "--restore ")]].concat());
+    fs::write(&text, "mine\ntwo\nthree\n").unwrap();
+    let stale = apply(&review);
+    assert_ne!(stale.status, 0, "{stale:?}");
+    assert!(
+        stale.out.contains("Nothing was changed") && stale.out.contains("text  stays"),
+        "{stale:?}"
+    );
+    assert!(!stale.out.contains("--restore") && !stale.out.contains("--include"));
+    assert_eq!(fs::read_to_string(&text).unwrap(), "mine\ntwo\nthree\n");
+    fs::write(&text, "revised\ntwo\nmine\n").unwrap();
+    let seen = gives.run(&choice);
+    assert!(seen.out.contains("keeping later edits"), "{seen:?}");
+    let done = apply(&seen);
+    assert_eq!(done.status, 0, "{done:?}");
+    assert_eq!(fs::read_to_string(&text).unwrap(), "one\ntwo\nmine\n");
+    let receipt = token(&done, "--undo ");
+    let undo = [&choice[..], &["--undo", &receipt]].concat();
+    let seen = gives.run(&undo);
+    let taken_back = gives.run(&[&undo[..], &["--restore", &token(&seen, "--restore ")]].concat());
+    assert_eq!(taken_back.status, 0, "{taken_back:?}");
+    assert_eq!(fs::read_to_string(text).unwrap(), "revised\ntwo\nmine\n");
 }
 
 #[test]

@@ -215,6 +215,19 @@ impl AgentSurface {
             && !self.model.read(cx).agent.header_menu_open()
     }
 
+    fn undo_entry(&self, reviewing: bool, window: &mut Window, cx: &mut Context<Self>) -> FocusHandle {
+        let entry = window.use_keyed_state("undo-entry", cx, |_, cx| {
+            (cx.focus_handle().tab_stop(true), std::cell::Cell::new(false))
+        });
+        let (target, previous) = entry.read(cx);
+        let returning = previous.replace(reviewing) && !reviewing;
+        let target = target.clone();
+        if returning && self.focus.is_focused(window) {
+            window.focus(&target, cx);
+        }
+        target
+    }
+
     fn restore_task_focus(&mut self, state: &agent::AgentState, window: &mut Window, cx: &mut Context<Self>) {
         super::focus::TaskFocus::keep_way_back(&mut self.scroll.task_focus, state);
         let Some(saved) = self.scroll.task_focus.last_mut() else {
@@ -1009,8 +1022,14 @@ impl Render for AgentSurface {
                 body = body.child(self.thread_rows(&controller, None, p, window, cx));
             }
         } else if let Some(view) = changes {
-            let selection = self.selection_render_ctx(state, &reading, p, cx);
-            body = body.pt_0().child(self.change_page(view, &selection, p, window, cx));
+            let target = self.undo_entry(view.undo.is_some(), window, cx);
+            let page = if let Some(stage) = &view.undo {
+                self.undo_page(state, view, stage, p, window, cx)
+            } else {
+                let selection = self.selection_render_ctx(state, &reading, p, cx);
+                self.change_page(view, &selection, &target, p, window, cx)
+            };
+            body = body.pt_0().child(page);
         } else if state.turns().is_empty()
             && let Some(notice) = self.history_notice(&controller, column, p, cx)
         {
@@ -1379,7 +1398,12 @@ impl Render for AgentSurface {
                 main.children(self.waiting_tasks(state, state.thread(), thread_width, p, cx))
             })
             .when_some(changes, |main, view| {
-                main.child(self.change_heading(state, view, column, p, window, cx))
+                let heading = if let Some(stage) = &view.undo {
+                    self.undo_heading(stage, column, p, self.focus.is_focused(window), window, cx)
+                } else {
+                    self.change_heading(state, view, column, p, window, cx)
+                };
+                main.child(heading)
             })
             .child({
                 let frame = self.frame.clone();
