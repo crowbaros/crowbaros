@@ -97,6 +97,12 @@ struct Departure {
     process: Departing,
 }
 
+enum RetiredWork {
+    None,
+    Commands,
+    Recheck(Vec<(u32, u64)>),
+}
+
 pub(super) enum Held {
     /// Start a harness of the instance in the thread's slot.
     Start {
@@ -161,6 +167,7 @@ pub(super) struct HarnessSlots {
     session_clock: super::later::SessionClock,
     departures: Vec<Departure>,
     held_kills: Vec<crate::sys::HeldTree>,
+    retired_stops: BTreeMap<(u32, u64), (String, Instant)>,
     held: BTreeMap<String, Held>,
     disputed_sessions: HashSet<(String, String)>,
     pending_orphan_archives: Vec<PendingOrphanArchive>,
@@ -1826,26 +1833,44 @@ impl Service {
         active.chain(
             self.cgroups
                 .retired_threads()
-                .filter(|thread| self.retired_work(thread))
+                .filter(|thread| !matches!(self.retired_work(thread), RetiredWork::None))
                 .cloned(),
         )
     }
 
-    fn retired_work(&self, thread: &str) -> bool {
+    fn retired_work(&self, thread: &str) -> RetiredWork {
         if !self.cgroups.retired(thread) {
-            return false;
+            return RetiredWork::None;
         }
         let _pass = crate::sys::cleanup_pass();
         let active = self
             .thread_harness(thread)
             .and_then(|harness| harness.pid().zip(harness.start_time()));
         let keep = self.active_harness_pids(None);
-        processes::has_commands(self.cgroups.retired_pids(thread, active, &keep))
+        if processes::has_commands(self.cgroups.retired_pids(thread, active, &keep)) {
+            return RetiredWork::Commands;
+        }
+        let groups = self.cgroups.groups_to_recheck(thread, &keep);
+        if groups.is_empty() {
+            RetiredWork::None
+        } else {
+            RetiredWork::Recheck(groups)
+        }
     }
 
     pub(super) fn stop_process_group(&mut self, thread: &str) -> bool {
-        if self.retired_work(thread) {
-            return true;
+        match self.retired_work(thread) {
+            RetiredWork::Commands => return true,
+            RetiredWork::Recheck(groups) => {
+                let next = Instant::now() + Duration::from_millis(1);
+                for group in groups {
+                    self.harnesses
+                        .retired_stops
+                        .entry(group)
+                        .or_insert_with(|| (thread.to_owned(), next));
+                }
+            }
+            RetiredWork::None => {}
         }
         let record = self.recorded();
         let commands = record.has_moved_command(thread);
@@ -2406,6 +2431,7 @@ impl Service {
             .held_kills
             .iter()
             .map(|tree| tree.next)
+            .chain(self.harnesses.retired_stops.values().map(|&(_, next)| next))
             .chain(self.cgroups.next_fallback_check())
             .min()
     }
@@ -2443,7 +2469,27 @@ impl Service {
             .extend(self.cgroups.kill_thread_group(thread, keep));
     }
 
+    fn recheck_retired_stops(&mut self, began: Instant) {
+        for (group, (thread, next)) in std::mem::take(&mut self.harnesses.retired_stops) {
+            if next > began {
+                self.harnesses.retired_stops.insert(group, (thread, next));
+                continue;
+            }
+            let keep = self.active_harness_pids(None);
+            let (pgid, started) = group;
+            if crate::sys::original_group_remains(pgid, started, &keep)
+                && processes::has_commands(crate::sys::live_of_harness(pgid, started, &keep))
+            {
+                self.harnesses
+                    .held_kills
+                    .extend(self.cgroups.stop_retired_group(&thread, group, &keep));
+                self.retired_child_exited(&thread);
+            }
+        }
+    }
+
     fn advance_fallback_kills(&mut self, began: Instant) {
+        self.recheck_retired_stops(began);
         if self.cgroups.next_fallback_check().is_some_and(|at| at <= began) {
             let keep = self.active_harness_pids(None);
             self.cgroups.retry_fallback_kills(&keep);
@@ -2565,7 +2611,7 @@ impl Service {
             let key = HarnessKey::Thread(thread.into());
             let keep = self.active_harness_pids(Some(&key));
             self.forget_thread_group_if_gone(&key, &keep);
-            if self.thread_harness(thread).is_some() && !self.retired_work(thread) {
+            if self.thread_harness(thread).is_some() && matches!(self.retired_work(thread), RetiredWork::None) {
                 self.cgroups.clear_retired(thread);
             }
         }
@@ -3542,8 +3588,8 @@ mod tests {
         assert!(service.threads_with_processes().next().is_none());
         assert!(!service.stop_process_group("thread"));
         assert_eq!(
-            service.cgroups.thread_id_for_pid(replacement.id()).as_deref(),
-            Some("thread")
+            service.classify_sender(cleanup::peer(replacement.id())),
+            crate::service::RequestSender::Thread("thread".into())
         );
         assert!(replacement.try_wait().unwrap().is_none());
         replacement.wait().unwrap();

@@ -628,6 +628,7 @@ impl Service {
         for tid in retired {
             self.retired_child_exited(&tid);
         }
+        self.cgroups.forget_reaped_groups();
     }
 
     pub(super) fn drain_thread_watchers(&mut self) {

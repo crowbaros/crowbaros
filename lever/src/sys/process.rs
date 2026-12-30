@@ -878,6 +878,12 @@ pub fn process_group(pid: u32) -> Option<u32> {
     stat_fields(pid)?.get(2)?.parse().ok()
 }
 
+pub(crate) fn group_and_start(pid: u32) -> Option<(u32, u64)> {
+    let stat = read_stat(pid)?;
+    let group = stat_fields_from(&stat)?.get(2)?.parse().ok()?;
+    Some((group, crowbar_ipc::process::start_time_from(&stat)?))
+}
+
 /// When a process started, in clock ticks since boot.
 pub fn start_time(pid: u32) -> Option<u64> {
     crowbar_ipc::process::start_time_from(&read_stat(pid)?)
@@ -971,6 +977,18 @@ pub(crate) fn original_group_remains(pgid: u32, started: u64, keep: &[u32]) -> b
         && !keep.contains(&pgid)
         && !worker_children().contains(&pgid)
         && start_time(pgid).is_none_or(|leader| leader == started)
+}
+
+pub(crate) fn group_needs_recheck(pgid: u32, started: u64, keep: &[u32]) -> bool {
+    needs_fresh_scan()
+        && original_group_remains(pgid, started, keep)
+        && ProcessTree::current(|tree| {
+            tree.groups.get(&pgid).is_none_or(|members| {
+                members
+                    .iter()
+                    .any(|&(pid, birth)| live_session(pid).is_none_or(|(_, now)| now != birth))
+            })
+        })
 }
 
 fn live_session(pid: u32) -> Option<(u32, u64)> {

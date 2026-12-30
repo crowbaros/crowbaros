@@ -32,9 +32,9 @@ use process::{
     parse_proc_events, process_state,
 };
 pub(crate) use process::{
-    CleanupPass, HeldTree, boot_ticks, cleanup_pass, cleanup_started, command_arguments, is_harness_helper,
-    is_mcp_bridge_process, limit_allocator_arenas, original_group_remains, parent_group_session, pid_is_dead,
-    retry_process_group,
+    CleanupPass, HeldTree, boot_ticks, cleanup_pass, cleanup_started, command_arguments, group_and_start,
+    group_needs_recheck, is_harness_helper, is_mcp_bridge_process, limit_allocator_arenas, original_group_remains,
+    parent_group_session, pid_is_dead, retry_process_group,
 };
 pub use process::{
     PidFd, ProcEvent, ProcEventBatch, ProcEvents, ProcessExitStatus, ReapedOrphan, become_subreaper,

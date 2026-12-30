@@ -1370,8 +1370,11 @@ impl Service {
         let Some(peer) = peer else {
             return RequestSender::Unknown;
         };
-        request_sender(peer.start_time, crate::sys::start_time(peer.pid), || {
-            self.cgroups.thread_id_for_pid(peer.pid)
+        let Some((group, started)) = crate::sys::group_and_start(peer.pid) else {
+            return RequestSender::Unknown;
+        };
+        request_sender(peer.start_time, Some(started), || {
+            self.cgroups.thread_id_for_pid(peer.pid, group, started)
         })
     }
 
