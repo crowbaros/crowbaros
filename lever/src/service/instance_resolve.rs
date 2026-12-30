@@ -24,7 +24,7 @@ pub(super) enum InstanceUse {
     Work,
     Send,
     ActiveTurn,
-    Session,
+    Saved,
     Access,
 }
 
@@ -65,6 +65,7 @@ impl Service {
     pub(super) fn instance_status(&self, inst: &HarnessInstanceConfig) -> HarnessInstanceStatus {
         let probe = self.instances.probe_of(&inst.id).cloned().unwrap_or(if !inst.enabled {
             ProbeResult {
+                local_signin_only: false,
                 account: None,
                 installed: false,
                 state: InstanceState::Off,
@@ -77,6 +78,7 @@ impl Service {
             }
         } else {
             ProbeResult {
+                local_signin_only: false,
                 account: None,
                 installed: true,
                 state: factory::describe(inst.kind).unknown_signin_state(),
@@ -451,7 +453,11 @@ impl Service {
         id: &str,
         recorded_name: Option<&str>,
     ) -> Result<HarnessInstanceConfig, RequestOutcome> {
-        self.resolve_instance(id, true, recorded_name, InstanceUse::Session)
+        self.resolve_instance(id, true, recorded_name, InstanceUse::Saved)
+    }
+
+    pub(super) fn resolve_saved_offer(&self, id: &str) -> Result<HarnessInstanceConfig, RequestOutcome> {
+        self.resolve_instance(id, false, None, InstanceUse::Saved)
     }
 
     pub(super) fn resolve_access_instance(&self, id: &str) -> Result<HarnessInstanceConfig, RequestOutcome> {
@@ -502,7 +508,7 @@ impl Service {
                 return Err(error_outcome(ErrorCode::UnsupportedVersion, &detail));
             }
             InstanceState::Locked => {
-                if keyring_probed || matches!(purpose, InstanceUse::Work | InstanceUse::Session) {
+                if keyring_probed || matches!(purpose, InstanceUse::Work | InstanceUse::Saved) {
                     return Err(error_outcome(
                         ErrorCode::Locked,
                         &format!(
@@ -546,13 +552,14 @@ impl Service {
         &self,
         requested: Option<&str>,
     ) -> Result<HarnessInstanceConfig, RequestOutcome> {
-        if let Some(id) = requested {
-            return self.resolve_runnable_instance(id, false, None);
-        }
-        let Some(id) = self.default_instance_id() else {
-            return Err(error_outcome(ErrorCode::NoHarness, "No harness is available."));
-        };
-        self.resolve_runnable_instance(&id, false, None)
+        self.resolve_runnable_instance(&self.query_instance_id(requested)?, false, None)
+    }
+
+    pub(super) fn query_instance_id(&self, requested: Option<&str>) -> Result<String, RequestOutcome> {
+        requested
+            .map(str::to_owned)
+            .or_else(|| self.default_instance_id())
+            .ok_or_else(|| error_outcome(ErrorCode::NoHarness, "No harness is available."))
     }
 
     pub(super) fn last_pick(&self) -> &LastPick {

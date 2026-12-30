@@ -23,6 +23,7 @@ struct ReadyProber;
 impl InstanceProber for ReadyProber {
     fn probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {
         ProbeResult {
+            local_signin_only: false,
             account: None,
             installed: true,
             state: if instance.enabled {

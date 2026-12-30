@@ -788,7 +788,8 @@ impl Service {
                                         },
                                     );
                             let known = self.instances.probed.get(&id);
-                            if res.state == InstanceState::SignInUnknown
+                            if (res.state == InstanceState::SignInUnknown
+                                || res.local_signin_only && res.signed_in_as.is_none())
                                 && let Some(active) = known
                                 && active.state == InstanceState::SignedIn
                                 && active.sensitive_env_set == res.sensitive_env_set

@@ -729,7 +729,8 @@ Harness instances are never passed on Lever's command line.
   `checking-sign-in` during the first account check. This can also
   happen after unlocking the keyring. A routine refresh keeps the last
   answer while it runs. If the check returns no answer, Lever keeps a
-  known sign-in for the same launch settings and set of keys. Changing
+  known sign-in for the same launch settings and set of keys. This includes
+  the account name when local credentials give no name. Changing
   how the instance starts, including replacing a keyring value in Lever
   Settings, calls for a fresh check. An older session cannot answer it.
   Without a known sign-in or local evidence of one, a check that gets no
@@ -6751,6 +6752,10 @@ a secret through Lever, disabling the instance or removing it discards
 its saved offers. A `models` refresh with a `cwd` replaces that folder's
 offers. A refresh without a `cwd` clears every folder for the instance,
 for example after sign-in.
+
+While sign-in is unknown, `models` can still return a saved offer for the
+folder. You can remember an access mode from that offer. Lever refuses a
+refresh or a request that needs a new probe until it can check sign-in.
 
 A probe or a live session updates Models, modes, efforts and switches. Claude Code
 and Codex can report efforts for all Models together. ACP reports the

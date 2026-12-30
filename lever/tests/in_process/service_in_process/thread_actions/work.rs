@@ -563,6 +563,62 @@ fn a_live_session_confirming_sign_in_after_a_timeout_restarts_a_waiting_queue() 
     assert_eq!(pair.count("queued WHERE state='queued'"), 0);
 }
 
+fn codex_offer_before_timeout() -> Pair {
+    use crowbar_protocol::lever::InstanceState;
+    let extra = vec![json!({"id":"work","name":"Work","kind":"codex","program":"example"})];
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::SignInUnknown, extra);
+    let models = json!({"op":"models","instance":"work","cwd":pair.project});
+    assert!(
+        pair.service
+            .handle_request(PERSON, false, false, &models, &mut pair.log)
+            .reply
+            .is_none()
+    );
+    pair.wait_for(|c| matches!(c, RecordedCall::Spawn { .. }));
+    pair.selected(HarnessEvent::Initialized);
+    pair.wait_for(|c| matches!(c, RecordedCall::ProbeModels { .. }));
+    let offered = pair.catalog_for(PERSON, MODEL, &["read-only"]);
+    assert_eq!(offered["reply"], "models");
+    assert_eq!(offered["steering"], true);
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    let status = person(&mut pair, &json!({"op":"status"}));
+    assert_eq!(status["harnesses"][1]["state"], "sign-in-unknown");
+    pair.harness.take_calls();
+    pair
+}
+
+#[test]
+fn an_unanswered_sign_in_check_keeps_the_saved_steering_offer_without_probing() {
+    let mut pair = codex_offer_before_timeout();
+    let mut models = json!({"op":"models","instance":"work","cwd":pair.project});
+    let cached = person(&mut pair, &models);
+    assert_eq!(cached["reply"], "models", "{}", cached["code"]);
+    assert_eq!(cached["steering"], true);
+    assert_eq!(cached["models"][0]["id"], MODEL);
+    models["refresh"] = json!(true);
+    assert_eq!(person(&mut pair, &models)["code"], "refused");
+    let miss = json!({"op":"models","instance":"work"});
+    assert_eq!(person(&mut pair, &miss)["code"], "refused");
+    assert!(pair.harness.take_calls().is_empty());
+}
+
+#[test]
+fn an_unanswered_sign_in_check_allows_remembering_only_an_offered_mode() {
+    let mut pair = codex_offer_before_timeout();
+    let mut request =
+        json!({"op":"remember-mode","instance":"work","cwd":pair.project,"model":MODEL,"mode":"read-only"});
+    let answer = person(&mut pair, &request);
+    assert_eq!(answer["reply"], "ok", "{}", answer["code"]);
+    request["mode"] = json!("workspace-write");
+    assert_eq!(person(&mut pair, &request)["code"], "invalid-mode");
+    assert_eq!(
+        pair.service.settings_snapshot().new_thread.remembered_modes["work"],
+        "read-only"
+    );
+    assert!(pair.harness.take_calls().is_empty());
+}
+
 #[test]
 fn an_unanswered_sign_in_check_keeps_an_active_turns_access_choice_open() {
     use crowbar_protocol::lever::InstanceState;

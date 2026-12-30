@@ -2419,6 +2419,7 @@ impl crowbar_lever::probe::InstanceProber for GatedProber {
             InstanceState::NotSignedIn
         };
         crowbar_lever::probe::ProbeResult {
+            local_signin_only: false,
             account: None,
             installed: true,
             state,
@@ -2452,6 +2453,7 @@ impl crowbar_lever::probe::InstanceProber for GatedProber {
             }
         };
         crowbar_lever::probe::ProbeResult {
+            local_signin_only: false,
             account: None,
             installed: state != InstanceState::NotInstalled,
             state,

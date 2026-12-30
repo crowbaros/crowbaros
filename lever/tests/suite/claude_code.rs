@@ -213,6 +213,35 @@ fn a_first_account_check_that_times_out_leaves_sign_in_unknown_until_a_reply() {
 }
 
 #[test]
+fn a_claude_refresh_without_an_account_reply_keeps_a_known_identity_with_local_credentials() {
+    let dir = TempDir::new();
+    let (_lever, mut peer) = configured_parent_in(&dir.0, json!({}), &dir.0, &[], NO_CLAUDE_SIGN_IN);
+    peer.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let account = dir.0.join("account");
+    let first = call(&mut peer, json!({"op":"instances"}));
+    assert_eq!(first["instances"][0]["signed_in_as"], "person@example.org");
+    std::fs::write(account.join(".credentials.json"), r#"{"fixture":true}"#).unwrap();
+    let gate = account.join("hold-account");
+    std::fs::write(&gate, "").unwrap();
+    let refresh = |peer: &mut UnixStream| call(peer, json!({"op":"check-instances"}))["instances"][0].clone();
+    let missed = refresh(&mut peer);
+    std::fs::remove_file(gate).unwrap();
+    assert_eq!(missed["state"], "signed-in");
+    assert_eq!(missed["signed_in_as"], "person@example.org");
+    let reply = account.join("account.json");
+    std::fs::write(&reply, r#"{"tokenSource":"oauth"}"#).unwrap();
+    let anonymous = refresh(&mut peer);
+    assert_eq!(anonymous["state"], "signed-in");
+    assert!(anonymous["signed_in_as"].is_null());
+    write_stub_account(&account, "new@example.org");
+    assert_eq!(refresh(&mut peer)["signed_in_as"], "new@example.org");
+    std::fs::write(reply, r#"{"tokenSource":"none"}"#).unwrap();
+    let signed_out = refresh(&mut peer);
+    assert_eq!(signed_out["state"], "not-signed-in");
+    assert!(signed_out["signed_in_as"].is_null());
+}
+
+#[test]
 fn a_session_started_before_a_launch_edit_cannot_answer_the_new_sign_in_check() {
     let dir = TempDir::new();
     let (_lever, mut peer) = configured_parent_in(&dir.0, json!({}), &dir.0, &[], NO_CLAUDE_SIGN_IN);

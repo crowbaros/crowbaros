@@ -314,6 +314,7 @@ struct ReadyVersion(&'static str);
 impl InstanceProber for ReadyVersion {
     fn quick_probe(&self, _: &HarnessInstanceConfig) -> ProbeResult {
         ProbeResult {
+            local_signin_only: false,
             account: None,
             installed: true,
             state: InstanceState::Ready,

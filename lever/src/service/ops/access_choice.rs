@@ -71,7 +71,7 @@ impl Service {
         model: Option<&str>,
         mode: &str,
     ) -> RequestOutcome {
-        if let Err(outcome) = self.resolve_query_instance(Some(instance)) {
+        if let Err(outcome) = self.resolve_saved_offer(instance) {
             return outcome;
         }
         let dir = self.models_dir(instance, cwd);
