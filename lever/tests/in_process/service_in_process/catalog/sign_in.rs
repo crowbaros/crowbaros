@@ -950,7 +950,7 @@ fn a_model_probe_confirms_the_account_while_the_first_saved_key_is_being_checked
     std::fs::write(&wait, "").unwrap();
     let set = json!({"op":"set-instance-secret","instance":"work","name":"PRIVATE_FLAG","value":"example"});
     assert_eq!(rig.ask(&set)["reply"], "instance");
-    rig.handle.set_signed_in_as("person@example.org");
+    rig.handle.confirm_account("person@example.org");
     read_catalog(
         &mut rig.svc,
         &rig.handle,
@@ -963,6 +963,77 @@ fn a_model_probe_confirms_the_account_while_the_first_saved_key_is_being_checked
     std::fs::remove_file(wait).unwrap();
     assert_eq!(pending["harnesses"][0]["state"], "signed-in");
     assert_eq!(rig.settled()["signed_in_as"], "person@example.org");
+}
+
+#[test]
+fn a_model_probe_that_reads_an_externally_added_key_keeps_its_account_and_offer() {
+    for earlier_check in [false, true] {
+        let mut rig = claude_account(Some("PRIVATE_FLAG"));
+        assert_eq!(rig.settled()["signed_in_as"], "old@example.org");
+        let wait = rig.dir.0.join("claude.wait");
+        if earlier_check {
+            let calls = rig.dir.0.join("claude.calls");
+            let count = || std::fs::read_to_string(&calls).unwrap().lines().count();
+            let before = count();
+            std::fs::write(&wait, "").unwrap();
+            let request = json!({"op":"check-instances"});
+            assert!(
+                rig.svc
+                    .handle_request(9, true, false, &request, &mut rig.log)
+                    .reply
+                    .is_none()
+            );
+            rig.wait_until("the older check never started", |_| count() > before);
+        }
+        rig.keyring.seed("work", "PRIVATE_FLAG", "example");
+        rig.handle.confirm_account("person@example.org");
+        read_catalog(
+            &mut rig.svc,
+            &rig.handle,
+            &mut rig.log,
+            &common::home_dir(),
+            "alpha",
+            "high",
+        );
+        if earlier_check {
+            std::fs::remove_file(wait).unwrap();
+        }
+        assert_eq!(rig.settled()["signed_in_as"], "person@example.org");
+        let checked = &rig.ask(&json!({"op":"check-instances"}))["instances"][0];
+        assert_eq!(checked["signed_in_as"], "person@example.org");
+        assert_eq!(checked["sensitive_env_set"], json!(["PRIVATE_FLAG"]));
+        let models = json!({"op":"models","instance":"work"});
+        let cached = rig
+            .svc
+            .handle_request(8, true, false, &models, &mut rig.log)
+            .reply
+            .unwrap();
+        assert_eq!(cached["default"], "alpha");
+        assert_eq!(rig.handle.spawns(), 1);
+        let mut rig = rig.restarted();
+        rig.settled();
+        assert_eq!(rig.ask(&models)["default"], "alpha");
+        assert_eq!(rig.handle.spawns(), 0);
+    }
+}
+
+#[test]
+fn a_send_that_reads_changed_keys_retires_only_the_older_sessions() {
+    let mut rig = codex_with_account(MemoryKeyring::unlocked(), true);
+    assert_eq!(rig.settled()["state"], "signed-in");
+    let send = json!({"op":"send","instance":"work","text":"hello","mode":"read-only","cwd":common::home_dir()});
+    let first = rig.ask(&send);
+    let old = first["thread"].as_str().unwrap();
+    drive_harness_start(&mut rig.svc, &mut rig.log, old);
+    assert!(!rig.svc.thread_harness_stale(old));
+    rig.keyring.seed("work", "API_KEY", "example");
+    let second = rig.ask(&send);
+    let new = second["thread"].as_str().unwrap();
+    drive_harness_start(&mut rig.svc, &mut rig.log, new);
+    assert!(rig.svc.thread_harness_stale(old));
+    assert!(!rig.svc.thread_harness_stale(new));
+    assert_eq!(rig.check()["sensitive_env_set"], json!(["API_KEY"]));
+    assert!(!rig.svc.thread_harness_stale(new));
 }
 
 #[test]
@@ -1177,7 +1248,7 @@ fn a_keyring_change_cannot_keep_an_old_sign_in_or_restore_it_from_a_session() {
         let missed = rig.check();
         assert_eq!(missed["state"], "sign-in-unknown", "{observed}");
         assert!(missed["signed_in_as"].is_null(), "{observed}");
-        rig.handle.set_signed_in_as("work@example.org");
+        rig.handle.confirm_account("work@example.org");
         drive_init_and_session(&mut rig.svc, &rig.handle, &mut rig.log, thread, "old", "read-only");
         let after_session = rig.settled();
         assert_eq!(after_session["state"], "sign-in-unknown", "{observed}");

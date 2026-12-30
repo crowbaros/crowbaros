@@ -923,6 +923,10 @@ impl Service {
         self.store.instance_provider_models_seen(instance_id).unwrap_or(false)
     }
 
+    fn forget_catalogs(&mut self, instance: &str, log: &mut Log) {
+        self.catalog.forget_instance_offers(&self.store, instance, log);
+    }
+
     /// Whether a thread has an act as root waiting on the person.
     fn has_root_ask(&self, thread_id: &str) -> bool {
         self.root_asks.has_work_for_thread(thread_id)

@@ -111,7 +111,6 @@ struct Inner {
     processes: HashMap<String, crowbar_lever::channel::PeerProcess>,
     session_process_cwds: HashMap<String, std::path::PathBuf>,
     capabilities: HarnessCapabilities,
-    signed_in_as: Option<&'static str>,
     decline_steer: bool,
     background_work: bool,
     session_wait: Option<Arc<WaitWire>>,
@@ -293,8 +292,11 @@ impl FakeHarnessHandle {
         self.inner.lock().unwrap().decline_steer = decline;
     }
 
-    pub(crate) fn set_signed_in_as(&self, account: &'static str) {
-        self.inner.lock().unwrap().signed_in_as = Some(account);
+    pub(crate) fn confirm_account(&self, account: &str) {
+        self.push_event(HarnessEvent::AccountChecked {
+            authenticated: true,
+            signed_in_as: Some(account.to_owned()),
+        });
     }
 
     pub(crate) fn set_planning(&self, thread: &str, on: bool) {
@@ -577,7 +579,9 @@ impl FakeHarness {
 
     fn event_belongs_to_self(&self, ev: &HarnessEvent) -> bool {
         match ev {
-            HarnessEvent::Initialized | HarnessEvent::InitializeFailed { .. } => !self.initialized,
+            HarnessEvent::AccountChecked { .. } | HarnessEvent::Initialized | HarnessEvent::InitializeFailed { .. } => {
+                !self.initialized
+            }
             HarnessEvent::PromptSuggestion { session_id, .. }
             | HarnessEvent::Compaction { session_id, .. }
             | HarnessEvent::ContextUsage { session_id, .. } => self.session_to_thread.contains_key(session_id),
@@ -815,10 +819,6 @@ impl Harness for FakeHarness {
 
     fn is_initialized(&self) -> bool {
         self.initialized
-    }
-
-    fn signed_in_as(&self) -> Option<&str> {
-        self.handle.inner.lock().unwrap().signed_in_as
     }
 
     fn capabilities(&self) -> HarnessCapabilities {

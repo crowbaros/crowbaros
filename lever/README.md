@@ -730,7 +730,9 @@ Harness instances are never passed on Lever's command line.
   happen after unlocking the keyring. A routine refresh keeps the last
   answer while it runs. If the check returns no answer, Lever keeps the
   last answer the harness gave for the same launch settings and set of
-  keys, including an explicit sign-out. A local file cannot replace a
+  keys, including an explicit sign-out. Starting a session or reading
+  Models can give Lever a fresh account answer. Changing the permission
+  mode cannot restore an earlier sign-in. A local file cannot replace a
   name the harness reported or supply one it left out. If Lever relies on
   local credentials alone, it looks for them again on each check.
   Changing how the instance starts, adding or removing a key in the keyring,

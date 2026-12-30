@@ -362,12 +362,10 @@ impl Service {
         self.resolve_harness_config_and_keys(id).map(|(config, _)| config)
     }
 
-    pub(super) fn resolve_launch_config(&mut self, id: &str) -> Result<HarnessConfig, KeyringError> {
+    pub(super) fn read_launch_config(&mut self, id: &str) -> Result<(HarnessConfig, bool), KeyringError> {
         let (config, keys) = self.resolve_harness_config_and_keys(id)?;
-        if let Some(keys) = keys {
-            self.instances.record_launch_keys(id, keys);
-        }
-        Ok(config)
+        let changed = keys.is_some_and(|keys| self.instances.record_launch_keys(id, keys));
+        Ok((config, changed))
     }
 
     fn resolve_harness_config_and_keys(&self, id: &str) -> Result<(HarnessConfig, Option<Vec<String>>), KeyringError> {

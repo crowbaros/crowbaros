@@ -790,10 +790,6 @@ impl Harness for ClaudeHarness {
         }
     }
 
-    fn signed_in_as(&self) -> Option<&str> {
-        self.signed_in_as.as_deref()
-    }
-
     fn is_in_cgroup(&self) -> bool {
         self.in_cgroup
     }

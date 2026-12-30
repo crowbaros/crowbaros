@@ -799,6 +799,10 @@ impl SubagentLaunch {
 /// service layer.
 #[derive(Debug, Clone)]
 pub enum HarnessEvent {
+    AccountChecked {
+        authenticated: bool,
+        signed_in_as: Option<String>,
+    },
     PromptSuggestion {
         session_id: String,
         turn: u64,
@@ -1270,10 +1274,6 @@ pub trait Harness {
     }
     /// Earliest internal deadline the harness needs Lever's loop to wake for.
     fn next_timeout(&self) -> Option<Duration> {
-        None
-    }
-    /// Who is signed in on this harness session, if the harness reports it.
-    fn signed_in_as(&self) -> Option<&str> {
         None
     }
     /// Whether the harness child was placed inside its thread cgroup.

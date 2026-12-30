@@ -274,6 +274,19 @@ impl Service {
                     None => self.steer_uncertain(steer, log),
                 }
             }
+            HarnessEvent::AccountChecked {
+                authenticated,
+                signed_in_as,
+            } => {
+                let Some((id, _)) = self.harnesses.current_harness(key) else {
+                    return Effects::default();
+                };
+                let id = id.to_owned();
+                Effects {
+                    broadcasts: self.note_harness_account(&id, authenticated, signed_in_as, log),
+                    replies: Vec::new(),
+                }
+            }
             HarnessEvent::Initialized => self.on_initialized(key, log),
             HarnessEvent::InitializeFailed { failure } => self.on_initialize_failed(key, &failure, log),
             HarnessEvent::ModelsProbed { cwd, result } => {
@@ -679,16 +692,15 @@ impl Service {
         }
     }
 
+    fn note_steering(&mut self, key: &HarnessKey) {
+        if let Some((id, harness)) = self.harnesses.current_harness(key) {
+            self.catalog.note_steering(id, harness.capabilities().supports_steering);
+        }
+    }
+
     fn on_initialized(&mut self, key: &HarnessKey, log: &mut Log) -> Effects {
         let mut effects = Effects::default();
-        if let Some(inst_id) = self.harnesses.instance_of(key).map(str::to_string)
-            && let Some((steering, who)) = self.harnesses.steering_and_sign_in(key)
-        {
-            self.catalog.note_steering(&inst_id, steering);
-            effects
-                .broadcasts
-                .extend(self.note_harness_signed_in_as(&inst_id, who.as_deref(), log));
-        }
+        self.note_steering(key);
         self.recheck_deferred_fork_discards();
         match key {
             HarnessKey::Thread(tid) => {
@@ -892,14 +904,7 @@ impl Service {
         }
         self.sync_fallback_pid(&thread_key);
         let instance_id = self.slot_instance_id(&thread_key);
-        if let Some(ref inst_id) = instance_id
-            && let Some((steering, who)) = self.harnesses.steering_and_sign_in(&thread_key)
-        {
-            self.catalog.note_steering(inst_id, steering);
-            effects
-                .broadcasts
-                .extend(self.note_harness_signed_in_as(inst_id, who.as_deref(), log));
-        }
+        self.note_steering(&thread_key);
         let slot_stale = self.harnesses.is_env_stale(&thread_key);
         let live_catalog_modes = catalog.as_ref().map(|c| c.modes.clone());
         let offered: Option<Vec<String>> = catalog
@@ -1545,14 +1550,7 @@ impl Service {
         let thread_key = HarnessKey::Thread(thread_id.to_string());
         self.sync_fallback_pid(&thread_key);
         let instance_id = self.slot_instance_id(&thread_key);
-        if let Some(ref inst_id) = instance_id
-            && let Some((steering, who)) = self.harnesses.steering_and_sign_in(&thread_key)
-        {
-            self.catalog.note_steering(inst_id, steering);
-            effects
-                .broadcasts
-                .extend(self.note_harness_signed_in_as(inst_id, who.as_deref(), log));
-        }
+        self.note_steering(&thread_key);
         let slot_stale = self.harnesses.is_env_stale(&thread_key);
         if !slot_stale
             && !self.recorded().holds_old_session(thread_id)

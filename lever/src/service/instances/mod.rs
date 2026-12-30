@@ -53,7 +53,7 @@ pub(super) struct InstanceCoordinator {
     probe_runner: Option<ProbeRunner>,
     probed: HashMap<String, ProbeResult>,
     before_lock: HashMap<String, ProbeResult>,
-    first_checks: HashSet<String>,
+    first_checks: HashMap<String, u64>,
     changed_names: HashSet<String>,
     /// Peers waiting for an `instances` or `check-instances` reply once the
     /// probe generation `>= target_gen` finishes: `(peer_id, is_person, target_gen)`.
@@ -101,6 +101,18 @@ pub(super) struct InstanceCoordinator {
 
 fn checks_sign_in(inst: &HarnessInstanceConfig) -> bool {
     inst.enabled && inst.kind.tracks_signin() && factory::describe(inst.kind).probe_account.is_some()
+}
+
+fn same_keys(previous: &[String], current: &[String]) -> bool {
+    previous.len() == current.len() && current.iter().all(|key| previous.contains(key))
+}
+
+fn clear_account_answer(probe: &mut ProbeResult) {
+    probe.account = None;
+    probe.signed_in_as = None;
+    probe.has_account_answer = false;
+    probe.state = InstanceState::NotSignedIn;
+    probe.state_detail = None;
 }
 
 fn keep_account_answer(probe: &mut ProbeResult, confirmed: ProbeResult) {
@@ -186,7 +198,7 @@ impl InstanceCoordinator {
             probed.insert(inst.id.clone(), prober.quick_probe(inst));
         }
         let mut probe_runner = ProbeRunner::new(prober).ok();
-        let mut first_checks = HashSet::new();
+        let mut first_checks = HashMap::new();
         let mut requested_gen = 0;
         let mut settings_probe_gen = 0;
         if run_initial_probe
@@ -209,7 +221,7 @@ impl InstanceCoordinator {
                     .instances
                     .iter()
                     .filter(|inst| checks_sign_in(inst))
-                    .map(|inst| inst.id.clone()),
+                    .map(|inst| (inst.id.clone(), 0)),
             );
             requested_gen = runner.request_probe(settings.settings().instances.clone());
             if settings_probe_gen == 0 {
@@ -374,7 +386,11 @@ impl InstanceCoordinator {
     }
 
     pub(super) fn checking_sign_in(&self, id: &str) -> bool {
-        self.first_checks.contains(id)
+        self.first_checks.contains_key(id)
+    }
+
+    fn predates_launch(&self, id: &str, generation: u64) -> bool {
+        self.first_checks.get(id).is_some_and(|first| generation < *first)
     }
 
     fn reconcile_sign_in_keys(&mut self, id: &str, locked: bool, keys: &[String]) -> (bool, Option<ProbeResult>) {
@@ -394,21 +410,24 @@ impl InstanceCoordinator {
         let Some(previous) = self.before_lock.remove(id).or_else(|| previous.cloned()) else {
             return (false, None);
         };
-        if previous.sensitive_env_set.len() != keys.len()
-            || keys.iter().any(|key| !previous.sensitive_env_set.contains(key))
-        {
+        if !same_keys(&previous.sensitive_env_set, keys) {
             return (true, None);
         }
         (false, previous.has_account_answer.then_some(previous))
     }
 
     fn mark_sign_in_check(&mut self, inst: &HarnessInstanceConfig) -> bool {
-        self.probe_runner.is_some()
+        if self.probe_runner.is_some()
             && checks_sign_in(inst)
             && self
                 .probe_of(&inst.id)
                 .is_some_and(|probe| matches!(probe.state, InstanceState::NotSignedIn | InstanceState::SignedIn))
-            && self.first_checks.insert(inst.id.clone())
+            && let std::collections::hash_map::Entry::Vacant(check) = self.first_checks.entry(inst.id.clone())
+        {
+            check.insert(0);
+            return true;
+        }
+        false
     }
 
     fn probing(&self) -> bool {
@@ -431,13 +450,28 @@ impl InstanceCoordinator {
             .map_or(inst.sensitive_env.is_empty(), |p| p.keyring_probed)
     }
 
-    pub(super) fn record_launch_keys(&mut self, id: &str, keys: Vec<String>) {
-        if let Some(probe) = self.probed.get_mut(id)
-            && (!probe.keyring_probed || probe.keyring_locked)
-        {
-            probe.sensitive_env_set = keys;
-            probe.keyring_probed = true;
+    pub(super) fn record_launch_keys(&mut self, id: &str, keys: Vec<String>) -> bool {
+        let Some(inst) = self.settings.settings().instance(id) else {
+            return false;
+        };
+        let Some(probe) = self.probed.get_mut(id) else {
+            return false;
+        };
+        let known = probe.keyring_probed && !probe.keyring_locked;
+        if known && (!checks_sign_in(inst) || same_keys(&probe.sensitive_env_set, &keys)) {
+            return false;
         }
+        probe.sensitive_env_set = keys;
+        probe.keyring_probed = true;
+        if !known {
+            return false;
+        }
+        clear_account_answer(probe);
+        if let Some(runner) = self.probe_runner.as_mut() {
+            self.requested_gen = runner.request_probe(vec![inst.clone()]);
+            self.first_checks.insert(id.to_owned(), self.requested_gen);
+        }
+        true
     }
 
     /// Reads an instance's secrets from the keyring, as the environment its
@@ -454,7 +488,10 @@ impl InstanceCoordinator {
     /// Notes who a live harness session says is signed in to an instance,
     /// and says whether that changed what Lever holds of it. An instance
     /// that is not installed, unsupported, off, or locked stays as it is.
-    pub(super) fn note_signed_in_as(&mut self, instance_id: &str, who: &str) -> bool {
+    pub(super) fn note_account(&mut self, instance_id: &str, authenticated: bool, who: Option<String>) -> bool {
+        let Some(instance) = self.settings.settings().instance(instance_id) else {
+            return false;
+        };
         let Some(probe) = self.probed.get_mut(instance_id) else {
             return false;
         };
@@ -467,13 +504,19 @@ impl InstanceCoordinator {
         ) {
             return false;
         }
-        let next_who = Some(who.to_string());
+        let state =
+            if authenticated || crate::probe::sensitive_env_implies_signin(instance.kind, &probe.sensitive_env_set) {
+                InstanceState::SignedIn
+            } else {
+                InstanceState::NotSignedIn
+            };
         probe.has_account_answer = true;
-        if probe.state == InstanceState::SignedIn && probe.signed_in_as == next_who {
+        if probe.state == state && probe.signed_in_as == who {
             return false;
         }
-        probe.state = InstanceState::SignedIn;
-        probe.signed_in_as = next_who;
+        probe.state = state;
+        probe.signed_in_as = who;
+        probe.account = None;
         probe.state_detail = None;
         true
     }
@@ -657,20 +700,18 @@ impl Service {
         self.instances.probing() || self.instances.probed.values().any(|p| p.keyring_locked)
     }
 
-    pub(super) fn note_harness_signed_in_as(
+    pub(super) fn note_harness_account(
         &mut self,
         instance_id: &str,
-        who: Option<&str>,
+        authenticated: bool,
+        who: Option<String>,
         log: &mut Log,
     ) -> Vec<Broadcast> {
-        let Some(who) = who.map(str::trim).filter(|s| !s.is_empty()) else {
-            return Vec::new();
-        };
         let was_unknown = self
             .instances
             .probe_of(instance_id)
             .is_some_and(|probe| probe.state == InstanceState::SignInUnknown);
-        if !self.instances.note_signed_in_as(instance_id, who) {
+        if !self.instances.note_account(instance_id, authenticated, who) {
             return Vec::new();
         }
         if was_unknown {
@@ -815,7 +856,10 @@ impl Service {
             match batch.results {
                 ProbeBatchResults::Full(results) => {
                     for (id, mut res) in results {
-                        let first = self.instances.first_checks.remove(&id);
+                        if self.instances.predates_launch(&id, batch.generation) {
+                            continue;
+                        }
+                        let first = self.instances.first_checks.remove(&id).is_some();
                         let (keys_changed, confirmed) =
                             self.instances
                                 .reconcile_sign_in_keys(&id, res.keyring_locked, &res.sensitive_env_set);
@@ -864,6 +908,9 @@ impl Service {
                 }
                 ProbeBatchResults::KeyringOnly(results) => {
                     for (id, kr) in results {
+                        if self.instances.predates_launch(&id, batch.generation) {
+                            continue;
+                        }
                         let Some(inst) = self.instance_config(&id).cloned() else {
                             continue;
                         };
@@ -890,11 +937,7 @@ impl Service {
                                 if let Some(confirmed) = confirmed {
                                     keep_account_answer(existing, confirmed);
                                 } else {
-                                    existing.account = None;
-                                    existing.signed_in_as = None;
-                                    existing.has_account_answer = false;
-                                    existing.state = InstanceState::NotSignedIn;
-                                    existing.state_detail = None;
+                                    clear_account_answer(existing);
                                 }
                             } else if inst.enabled {
                                 if kr.keyring_locked
@@ -1130,7 +1173,7 @@ impl Service {
                 new_probed.insert(inst.id.clone(), existing.clone());
             } else if let Some(runner) = self.instances.probe_runner.as_ref() {
                 if checks_sign_in(inst) {
-                    self.instances.first_checks.insert(inst.id.clone());
+                    self.instances.first_checks.insert(inst.id.clone(), 0);
                 } else {
                     self.instances.first_checks.remove(&inst.id);
                 }

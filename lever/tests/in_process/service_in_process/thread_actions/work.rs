@@ -549,7 +549,7 @@ fn a_live_session_confirming_sign_in_after_a_timeout_restarts_a_waiting_queue() 
     finish_turn(&mut pair.service, &pair.harness, &mut pair.log, thread, 1);
     pair.service.on_wake(&mut pair.log);
     assert_eq!(pair.count("queued WHERE state='queued'"), 1);
-    pair.harness.set_signed_in_as("person@example.org");
+    pair.harness.confirm_account("person@example.org");
     drive_init_and_session(
         &mut pair.service,
         &pair.harness,
