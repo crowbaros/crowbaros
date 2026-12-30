@@ -121,7 +121,8 @@ impl Proposal {
             Some(saved) => {
                 saved.messages == request.messages
                     && (request.team.is_none() || matches_team(saved, request))
-                    && matches!(saved.members.as_slice(), [pick] if self.matches_member(pick, index))
+                    && matches!(saved.members.as_slice(), [pick]
+                        if (pick.access.limited() || pick.mode.is_some()) && self.matches_member(pick, index))
             }
             None => {
                 request.team.is_none()

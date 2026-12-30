@@ -644,6 +644,7 @@ pub(crate) enum DelegatePlan {
     },
     Refused {
         access: DelegateAccess,
+        chosen_mode: Option<String>,
         reason: String,
     },
 }

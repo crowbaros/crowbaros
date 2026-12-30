@@ -49,7 +49,11 @@ fn send_fresh(work: &mut Working, mode: &str) -> Value {
 }
 
 fn send_member(work: &mut Working, member: Value) -> Value {
-    let pick = json!({"kind":"saved","choice":{"members":[member]}});
+    send_choice(work, json!({"members":[member]}))
+}
+
+fn send_choice(work: &mut Working, choice: Value) -> Value {
+    let pick = json!({"kind":"saved","choice":choice});
     let request = json!({"op":"send","thread":work.parent,"text":"Check again.","delegate":pick});
     let pair = &mut work.pair;
     pair.service
@@ -187,8 +191,12 @@ fn a_return_cannot_silently_gain_access_after_selection() {
 }
 
 fn refresh_catalog(pair: &mut Pair, model: &str, forbidden: &[&str], auto_unavailable: bool) {
+    refresh_instance(pair, "fake", model, forbidden, auto_unavailable);
+}
+
+fn refresh_instance(pair: &mut Pair, instance: &str, model: &str, forbidden: &[&str], auto_unavailable: bool) {
     pair.harness.take_calls();
-    let read = json!({"op":"models","instance":"fake","cwd":pair.project,"refresh":true});
+    let read = json!({"op":"models","instance":instance,"cwd":pair.project,"refresh":true});
     let requested = pair.service.handle_request(3, true, false, &read, &mut pair.log);
     assert!(requested.reply.is_none(), "{:?}", requested.reply);
     asking::answer_catalog(pair, model, forbidden, auto_unavailable);
@@ -378,4 +386,89 @@ fn a_return_still_requires_the_model_in_the_project_catalogue() {
     let (mut work, member) = finished_member("fake", "reviewer");
     refresh_catalog(&mut work.pair, OTHER, &[], false);
     check_unavailable(&mut work, &member);
+}
+
+#[test]
+fn a_partial_model_refusal_preserves_the_mode_of_the_original_choice() {
+    let mut work = asking::parent_on(HarnessKind::ClaudeCode, "auto");
+    let parent = work.parent.clone();
+    let assignments = [
+        asking::with("antigravity", &json!({"role":"researcher"})),
+        asking::with("claude", &json!({"role":"reviewer"})),
+    ];
+    let members = assignments.each_ref().map(|a| {
+        json!({
+            "role":a["role"], "access":"parent", "mode":"auto",
+            "target":{"instance":a["instance"],"model":a["model"],"effort":"high"}
+        })
+    });
+    let sent = send_choice(&mut work, json!({"team":"second-look","members":members}));
+    assert_eq!(sent["reply"], "queued", "{sent}");
+    work.finishes(&parent, 1);
+    work.prompt_in(&parent, 2).unwrap();
+    let mut call = team_call(&work.pair, "second-look", "team", &assignments);
+    call["arguments"]["report"] = json!("group");
+    assert_eq!(work.pair.begin(&call), None);
+    let first = work.auto_receipt("team");
+    assert_eq!(first["tasks"].as_array().unwrap().len(), 2, "{first}");
+    for task in first["tasks"].as_array().unwrap() {
+        assert_eq!(task["mode"], "auto", "{first}");
+        let child = task["child"].as_str().unwrap();
+        work.prompt_in(child, 1).unwrap();
+        work.pair.selected(HarnessEvent::PromptFinished {
+            thread_id: child.into(),
+            turn: 1,
+            outcome: TurnOutcome::Failed("No result".into()),
+        });
+        work.rows_until(|work| work.task_of(child) == "failed");
+    }
+    work.finishes(&parent, 2);
+    work.prompt_in(&parent, 3).unwrap();
+    refresh_instance(&mut work.pair, "antigravity", "gemini-4-neon", &[], false);
+    refresh_instance(&mut work.pair, "claude", OTHER, &[], false);
+    let retry = call_for(&work.pair, "both", &assignments);
+    assert_eq!(work.pair.begin(&retry), None);
+    let partial = work.auto_receipt("both");
+    assert_eq!(partial["tasks"][0]["mode"], "auto", "{partial}");
+    assert!(partial["tasks"][1]["refusal"].is_string(), "{partial}");
+    refresh_instance(&mut work.pair, "claude", "sonnet", &[], false);
+    asking::parent_reports(&mut work, HarnessKind::ClaudeCode, FULL);
+    let retry = call_for(&work.pair, "review", &assignments[1..]);
+    let card = work.pair.request(&retry);
+    let detail = card["detail"].as_str().unwrap();
+    assert!(detail.contains("Auto") && detail.contains("Full access"), "{detail}");
+    assert_eq!(work.pair.answer(&card, "no")["reply"], "ok");
+    refused(&work.pair.next(), "declined");
+    assert_eq!(asking::tasks(&work.pair), 4);
+    asking::parent_reports(&mut work, HarnessKind::ClaudeCode, "auto");
+    let retry = call_for(&work.pair, "same-mode", &assignments[1..]);
+    assert_eq!(work.pair.begin(&retry), None);
+    let started = work.auto_receipt("same-mode");
+    assert_eq!(started["tasks"][0]["mode"], "auto", "{started}");
+}
+
+#[test]
+fn a_role_refused_before_a_mode_was_chosen_needs_confirmation_to_start() {
+    let mut work = asking::parent_on(HarnessKind::ClaudeCode, "plan");
+    let requests = [assignment("researcher", MODEL), assignment("implementer", MODEL)];
+    let call = json!({"op":"delegate","thread":work.parent,"turn":1,"key":"initial","assignments":requests});
+    let first = service_request(&mut work.pair, &call);
+    assert_eq!(first["tasks"][0]["mode"], "plan", "{first}");
+    assert!(
+        first["tasks"][1]["refusal"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("edit files")),
+        "{first}"
+    );
+    asking::parent_reports(&mut work, HarnessKind::ClaudeCode, FULL);
+    let retry = call_for(&work.pair, "work", &requests[1..]);
+    let card = work.pair.request(&retry);
+    let detail = card["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("implementer") && detail.contains("Full access"),
+        "{detail}"
+    );
+    assert_eq!(work.pair.answer(&card, "no")["reply"], "ok");
+    refused(&work.pair.next(), "declined");
+    assert_eq!(asking::tasks(&work.pair), 2);
 }

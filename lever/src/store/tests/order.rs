@@ -958,6 +958,7 @@ fn an_order_names_earlier_tasks_that_can_start_and_a_group_without_that_is_not_s
     begin_thread(&store, "parent", "Plan");
     let refused = || DelegatePlan::Refused {
         access: LIMITED,
+        chosen_mode: None,
         reason: "Not here.".into(),
     };
     let waits = || DelegatePlan::Waits {

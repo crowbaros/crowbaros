@@ -50,9 +50,10 @@ pub(super) fn assigned_role(
                 effort: assignment.effort.clone(),
             },
             access: plan.access(),
-            mode: (!plan.access().limited())
-                .then(|| plan.mode())
-                .filter(|mode| !mode.is_empty()),
+            mode: match plan {
+                DelegatePlan::Refused { chosen_mode, .. } => chosen_mode.clone(),
+                _ => (!plan.access().limited()).then(|| plan.mode()),
+            },
             continue_child: assignment.continue_child.clone(),
         }],
     });

@@ -540,8 +540,16 @@ impl Service {
                 }
             }
             if let Proposed::Refused { access, reason, .. } = member {
+                let chosen_mode = match &check.proposed[index] {
+                    Proposed::Start {
+                        given: Given::Parent(mode),
+                        ..
+                    } if !access.limited() => Some(mode.clone()),
+                    _ => None,
+                };
                 plans.push(DelegatePlan::Refused {
                     access: *access,
+                    chosen_mode,
                     reason: reason.clone(),
                 });
             }

@@ -3636,6 +3636,7 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
     };
     let refused = DelegatePlan::Refused {
         access: crowbar_protocol::lever::DelegateAccess::FilesOnly,
+        chosen_mode: None,
         reason: "Unavailable".into(),
     };
     let plans = [launch("one"), refused, launch("three")];

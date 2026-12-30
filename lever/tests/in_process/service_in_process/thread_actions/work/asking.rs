@@ -899,7 +899,7 @@ impl Working {
         self.auto_receipt(key)
     }
 
-    fn auto_receipt(&mut self, key: &str) -> Value {
+    pub(super) fn auto_receipt(&mut self, key: &str) -> Value {
         let pair = &mut self.pair;
         let children = |pair: &Pair| {
             pair.db
@@ -924,6 +924,7 @@ impl Working {
         let mut result = None;
         let mut collect = |effects: Effects| {
             for reply in effects.replies.into_iter().filter(|r| r.peer_id == TOOL) {
+                assert_eq!(reply.message["ok"], true, "{key}: {}", reply.message);
                 assert!(result.replace(reply.message).is_none());
             }
             assert!(!effects.broadcasts.iter().any(|b| b.message["event"] == "request"));
