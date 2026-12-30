@@ -55,7 +55,7 @@ pub(crate) const SHOW_CHANGES: &str = concat!(
     r#"export GIT_INDEX_FILE="$d/index" && "#,
     "git read-tree lever-start $(git rev-parse -q --verify HEAD) && ",
     r#"export GIT_OBJECT_DIRECTORY="$d" && "#,
-    "{ git add -A --ignore-errors; GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects git diff --cached lever-start; })",
+    "{ git add -AN --ignore-errors; GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects git diff lever-start; })",
 );
 const NO_SPACE: &str =
     "There is not enough free space for this copy. Free some space and try again, or choose another place to work.";

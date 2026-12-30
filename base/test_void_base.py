@@ -1254,7 +1254,7 @@ class Desktop(BuildFixture):
             'export GIT_INDEX_FILE="$d/index" && '
             'git read-tree lever-start $(git rev-parse -q --verify HEAD) && '
             'export GIT_OBJECT_DIRECTORY="$d" && '
-            '{ git add -A --ignore-errors; GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects git diff --cached lever-start; })'
+            '{ git add -AN --ignore-errors; GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects git diff lever-start; })'
         )
         self.assertIn(shows, told)
         self.assertIn('Never delete a file here only because a copy lacks it.', ' '.join(delegation.split()))

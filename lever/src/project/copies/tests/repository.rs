@@ -96,7 +96,7 @@ pub(super) fn changed_in(copy: &Path, global: Option<&Path>) -> BTreeMap<PathBuf
 }
 
 fn shown_in(copy: &Path, global: Option<&Path>) -> (BTreeMap<PathBuf, char>, String) {
-    let shows = SHOW_CHANGES.replace("--cached", "--cached --name-status --no-renames -z");
+    let shows = SHOW_CHANGES.replace("git diff ", "git diff --name-status --no-renames -z ");
     let index = fs::read(copy.join(".git/index")).unwrap();
     let out = in_repository("sh", copy, global).args(["-c", &shows]).output().unwrap();
     let said = String::from_utf8_lossy(&out.stderr).into_owned();
@@ -1520,12 +1520,14 @@ fn retention_review_after_showing_a_diff_finds_no_temporary_index_or_loose_blobs
 
     let fixture = Fixture::repository();
     put(&fixture.source, "kept", "already in the object store");
+    put(&fixture.source, "kept.log", "one\r\ntwo\r\n");
     fixture.commit("first");
     let copy = fixture.given();
     let path = at(&copy);
     put(path, "page", "revised");
     put(path, "next", "new page");
     put(path, "duplicate", "already in the object store");
+    put(path, ".git/info/attributes", "* text=auto\n");
     let original = git_files(&copy.working).unwrap();
     let tmp = fixture.root.join("temporary files");
     fs::create_dir(&tmp).unwrap();
@@ -1540,6 +1542,7 @@ fn retention_review_after_showing_a_diff_finds_no_temporary_index_or_loose_blobs
     assert!(shown.status.success(), "{}", String::from_utf8_lossy(&shown.stderr));
     let diff = String::from_utf8(shown.stdout).unwrap();
     assert!(diff.contains("+revised") && diff.contains("+new page"), "{diff}");
+    assert!(!diff.contains("kept.log"), "{diff}");
     assert_eq!(git_files(&copy.working).unwrap(), original);
     assert!(fs::read_dir(&tmp).unwrap().next().is_none());
     git(path, &["update-ref", "-d", "refs/lever-start"]);

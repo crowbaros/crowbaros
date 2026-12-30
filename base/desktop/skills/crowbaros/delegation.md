@@ -295,7 +295,7 @@ For an independent inspection of a Git copy, run this in its `copy_path`.
   export GIT_INDEX_FILE="$d/index" &&
   git read-tree lever-start $(git rev-parse -q --verify HEAD) &&
   export GIT_OBJECT_DIRECTORY="$d" &&
-  { git add -A --ignore-errors; GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects git diff --cached lever-start; })
+  { git add -AN --ignore-errors; GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects git diff lever-start; })
 ```
 
 An error names what Git could not read. The diff leaves out new files that Git
