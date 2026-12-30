@@ -1203,6 +1203,21 @@ impl Service {
         })
     }
 
+    pub(in super::super) fn has_pending_retry(&self, request: &DelegateGroup) -> bool {
+        let checking = self.instances.projects.iter().filter_map(|job| match &job.request {
+            Some((_, ProjectCheck::Assign(check))) => Some(check.request.as_ref()),
+            _ => None,
+        });
+        checking.chain(self.preparing_groups()).any(|pending| {
+            pending.thread == request.thread
+                && (pending.turn != request.turn || pending.key != request.key)
+                && request
+                    .retries
+                    .iter()
+                    .any(|id| pending.retries.contains(id) || pending.replaces.contains(id))
+        })
+    }
+
     pub(in super::super) fn has_pending_assign(&self, thread: &str, turn: u64, key: &str) -> bool {
         self.instances.projects.iter().any(|job| {
             matches!(

@@ -523,7 +523,9 @@ impl Store {
             .prepare(&standing_choices_of(
                 "t.id,t.instance,t.model,t.effort,t.limited_to AS limited_to,
                  (SELECT summary FROM fleet_outbox WHERE task=t.id) AS remote,
-                 (SELECT value->>'$.choice' FROM meta WHERE key='task_role:'||t.id) AS choice",
+                 (SELECT value->>'$.choice' FROM meta WHERE key='task_role:'||t.id) AS choice,
+                 t.replaced_turn IS NOT NULL OR
+                     (SELECT value->>'$.retried_by' FROM meta WHERE key='task_role:'||t.id) IS NOT NULL AS retried",
             ))
             .map_err(failed)?
             .query_map(params![thread, turn as i64], |row| {
@@ -534,6 +536,7 @@ impl Store {
                     .transpose()?;
                 Ok(StandingChoice {
                     task: row.get(0)?,
+                    retried: row.get("retried")?,
                     target,
                     remote: row
                         .get::<_, Option<String>>("remote")?
@@ -1191,6 +1194,9 @@ impl Store {
                         "INSERT INTO meta (key,value) VALUES ('task_role:'||?1,?2)",
                         params![id, data],
                     ).map_err(|e| format!("could not save the task’s role: {e}"))?;
+                    if state != "refused" && let Some(prior) = request.retries.get(index) {
+                        self.record_retry(prior, &id)?;
+                    }
                 }
                 if let Some(fleet) = &request.fleet {
                     self.bind_fleet_task(fleet, &request.thread, request.turn, &group, &id, index)?;

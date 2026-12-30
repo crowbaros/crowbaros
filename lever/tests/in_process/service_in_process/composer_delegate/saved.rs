@@ -326,30 +326,31 @@ fn require_replacement(parent: &mut Parent, choices: Value) {
     require_review(parent, choices, "Requested: Role reviewer");
 }
 
-fn require_review(parent: &mut Parent, choices: Value, requested: &str) {
-    let before = task_count(&parent.db);
-    let call = delegate_call(&parent.auth, "replacement", choices);
+fn receipt_or_card(parent: &mut Parent, key: &str, choices: Value) -> Result<Value, Value> {
+    let call = delegate_call(&parent.auth, key, choices);
     let asked = parent.svc.handle_request(2, false, true, &call, &mut parent.log);
     assert!(asked.reply.is_none(), "{:?}", asked.reply);
     let deadline = std::time::Instant::now() + LIMIT;
     loop {
         let effects = parent.svc.on_wake(&mut parent.log);
-        for reply in effects.replies {
-            assert_ne!(
-                reply.peer_id, 2,
-                "Substitution went through without approval: {}",
-                reply.message
-            );
+        if let Some(reply) = effects.replies.into_iter().find(|reply| reply.peer_id == 2) {
+            assert_eq!(reply.message["ok"], true, "{}", reply.message);
+            return Ok(serde_json::from_str(reply.message["text"].as_str().unwrap()).unwrap());
         }
         if let Some(card) = effects.broadcasts.into_iter().find(|b| b.message["event"] == "request") {
-            let text = card.message["detail"].as_str().unwrap();
-            assert!(text.contains(requested), "{text}");
-            assert_eq!(parent.answers(&card.message["request"], "no")["ok"], false);
-            break;
+            return Err(card.message);
         }
         assert!(std::time::Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(1));
     }
+}
+
+fn require_review(parent: &mut Parent, choices: Value, requested: &str) {
+    let before = task_count(&parent.db);
+    let card = receipt_or_card(parent, "replacement", choices).expect_err("Substitution went through without approval");
+    let text = card["detail"].as_str().unwrap();
+    assert!(text.contains(requested), "{text}");
+    assert_eq!(parent.answers(&card["request"], "no")["ok"], false);
     assert_eq!(task_count(&parent.db), before);
 }
 
@@ -388,13 +389,45 @@ fn a_failed_reviewer_cannot_be_replaced_or_duplicated_in_its_report() {
     assert_eq!(report["state"], "failed");
     require_replacement(&mut parent, assignment_for("researcher"));
     require_replacement(&mut parent, two_reviewers());
+    let retry = receipt_or_card(&mut parent, "next", assignment_for("reviewer")).unwrap();
+    assert!(parent.chose(&retry));
+    require_replacement(&mut parent, assignment_for("reviewer"));
     parent.svc.shutdown(&mut parent.log).unwrap();
 }
 
 #[test]
-fn the_failed_member_of_a_team_can_retry_alone_without_replacing_the_choice() {
+fn a_retry_that_could_not_be_saved_keeps_the_original_choice_available() {
     let dir = TempDir::new();
     let mut parent = whenever_useful(&dir);
+    begin_reviewer(&mut parent, 2);
+    let first = parent.gives("first", assignment_for("reviewer"));
+    parent.child_ends(&first, failed());
+    parent.reported(2);
+    parent
+        .db
+        .execute_batch(
+            "CREATE TRIGGER reject_role_retry AFTER UPDATE ON meta
+             WHEN NEW.key LIKE 'task_role:%' AND NEW.value->>'$.retried_by' IS NOT NULL
+             BEGIN SELECT RAISE(ABORT,'full'); END",
+        )
+        .unwrap();
+    let request = delegate_call(&parent.auth, "retry", assignment_for("reviewer"));
+    let reply = parent
+        .svc
+        .handle_request(2, false, true, &request, &mut parent.log)
+        .reply
+        .unwrap_or_else(|| project_reply(&mut parent.svc, &mut parent.log, 2));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(task_count(&parent.db), 1);
+    parent.db.execute_batch("DROP TRIGGER reject_role_retry").unwrap();
+    let retry = receipt_or_card(&mut parent, "retry", assignment_for("reviewer")).unwrap();
+    assert!(parent.chose(&retry));
+    assert_eq!(task_count(&parent.db), 2);
+    require_replacement(&mut parent, assignment_for("reviewer"));
+    parent.svc.shutdown(&mut parent.log).unwrap();
+}
+
+fn start_team(parent: &mut Parent, together: bool) -> [Value; 2] {
     let picked = choice();
     let sent = send(&mut parent.svc, &mut parent.log, &parent.thread, &picked);
     assert_eq!(sent["turn"], 2, "{sent}");
@@ -403,7 +436,9 @@ fn the_failed_member_of_a_team_can_retry_alone_without_replacing_the_choice() {
     let review = assignment_for("reviewer");
     let mut call = delegate_call(&parent.auth, "team", json!([research[0], review[0]]));
     call["arguments"]["team"] = json!("second-look");
-    call["arguments"]["report"] = json!("group");
+    if together {
+        call["arguments"]["report"] = json!("group");
+    }
     let answer = parent
         .svc
         .handle_request(2, false, true, &call, &mut parent.log)
@@ -411,14 +446,58 @@ fn the_failed_member_of_a_team_can_retry_alone_without_replacing_the_choice() {
         .unwrap_or_else(|| project_reply(&mut parent.svc, &mut parent.log, 2));
     assert_eq!(answer["ok"], true, "{answer}");
     let group: Value = serde_json::from_str(answer["text"].as_str().unwrap()).unwrap();
-    let member = |i: usize| json!({"tasks":[group["tasks"][i]]});
-    parent.child_ends(&member(0), TurnOutcome::Done);
-    parent.child_ends(&member(1), failed());
+    [0, 1].map(|i| json!({"tasks":[group["tasks"][i]]}))
+}
+
+#[test]
+fn the_failed_member_of_a_team_can_retry_alone_without_replacing_the_choice() {
+    let dir = TempDir::new();
+    let mut parent = whenever_useful(&dir);
+    let [research, review] = start_team(&mut parent, true);
+    parent.child_ends(&research, TurnOutcome::Done);
+    parent.child_ends(&review, failed());
     let (report, _) = parent.reported(2);
     assert!(report.contains("failed") && report.contains("done"), "{report}");
-    require_review(&mut parent, research, "Requested: Team second-look");
-    let retry = parent.gives("retry", review);
+    require_review(&mut parent, assignment_for("researcher"), "Requested: Team second-look");
+    let retry = parent.gives("retry", assignment_for("reviewer"));
     assert!(parent.chose(&retry));
-    assert_ne!(retry["tasks"][0]["child"], group["tasks"][1]["child"]);
+    assert_ne!(retry["tasks"][0]["child"], review["tasks"][0]["child"]);
+    parent.svc.shutdown(&mut parent.log).unwrap();
+}
+
+#[test]
+fn a_running_retry_cannot_be_duplicated_on_another_members_result_turn() {
+    for index in [0, 1] {
+        let dir = TempDir::new();
+        let mut parent = whenever_useful(&dir);
+        let members = start_team(&mut parent, false);
+        let role = ["researcher", "reviewer"][index];
+        parent.child_ends(&members[index], failed());
+        let (_, report) = parent.reported(2);
+        assert_eq!(report["state"], "failed", "{report}");
+        let retry = parent.gives("retry", assignment_for(role));
+        assert!(parent.chose(&retry));
+        parent.child_ends(&members[1 - index], TurnOutcome::Done);
+        let (_, report) = parent.reported(3);
+        assert_eq!(report["state"], "done", "{report}");
+        require_review(&mut parent, assignment_for(role), "Requested: Team second-look");
+        parent.svc.shutdown(&mut parent.log).unwrap();
+    }
+}
+
+#[test]
+fn a_group_report_allows_one_separate_retry_for_each_failed_member() {
+    let dir = TempDir::new();
+    let mut parent = whenever_useful(&dir);
+    for member in start_team(&mut parent, true) {
+        parent.child_ends(&member, failed());
+    }
+    parent.reported(2);
+    for role in ["researcher", "reviewer"] {
+        let retry =
+            receipt_or_card(&mut parent, role, assignment_for(role)).expect("An exact retry needed confirmation");
+        assert!(parent.chose(&retry));
+        require_review(&mut parent, assignment_for(role), "Requested: Team second-look");
+    }
     parent.svc.shutdown(&mut parent.log).unwrap();
 }

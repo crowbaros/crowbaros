@@ -196,6 +196,7 @@ pub(crate) enum TaskEvidence<'a> {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct StandingChoice {
     pub task: String,
+    pub retried: bool,
     pub target: TurnDelegate,
     pub remote: Option<Box<FleetTaskView>>,
 }
@@ -291,6 +292,8 @@ pub(crate) struct DelegateGroup {
     pub assignments: Vec<Assignment>,
     #[serde(skip)]
     pub replaces: Vec<String>,
+    #[serde(skip)]
+    pub retries: Vec<String>,
 }
 
 impl From<DelegateRequest> for DelegateGroup {
@@ -314,6 +317,7 @@ impl From<DelegateRequest> for DelegateGroup {
             report: request.report,
             assignments: request.assignments,
             replaces: Vec::new(),
+            retries: Vec::new(),
         }
     }
 }
@@ -398,6 +402,7 @@ impl DelegateGroup {
             alternatives: false,
             history: None,
             replaces: Vec::new(),
+            retries: Vec::new(),
         }
     }
 

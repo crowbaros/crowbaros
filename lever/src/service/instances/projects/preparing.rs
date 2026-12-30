@@ -228,6 +228,11 @@ impl Service {
         self.listened_to().flat_map(|entry| &entry.shared).map(String::as_str)
     }
 
+    pub(super) fn preparing_groups(&self) -> impl Iterator<Item = &DelegateGroup> {
+        self.listened_to()
+            .filter_map(|entry| entry.check.as_ref().map(|check| check.request.as_ref()))
+    }
+
     pub(in crate::service) fn prepares_another(&self, thread: &str, turn: u64, key: &str) -> bool {
         self.listened_to()
             .any(|Preparing { request, .. }| request.thread == thread && request.turn == turn && request.key != key)
