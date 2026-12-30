@@ -59,6 +59,13 @@ pub(super) fn details(
                 .relative()
                 .child(surface.visible_control(id)),
         );
+    if let Some(reason) = &task.waiting {
+        body = body.child(
+            line(reason.clone(), p.text, p)
+                .role(Role::Status)
+                .aria_label(reason.clone()),
+        );
+    }
     for detail in paired.details(goal.revision) {
         body = body.child(line(detail, p.text, p));
     }
