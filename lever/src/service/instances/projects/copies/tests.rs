@@ -362,6 +362,13 @@ fn a_recovery_point_must_still_belong_to_the_same_readable_turn_at_publication()
         let keeper = desk.service.recovery_keeper().unwrap();
         let target = desk.service.recorded().change_target(PARENT, 1).unwrap().unwrap();
         let point = desk.service.record().begin_recovery_point(&target).unwrap();
+        desk.sql("UPDATE threads SET title='<shared-clipboard>omit</shared-clipboard>'");
+        let choices = desk
+            .service
+            .recorded()
+            .copy_choices(&desk.project, std::slice::from_ref(&point))
+            .unwrap();
+        assert_eq!(choices[0].title, "Untitled thread");
         let mut snapshot = history::capture(&target.scope, &[], history::TimeLimits::new(LIMIT, LIMIT));
         assert!(keeper.save_start(Start {
             point,

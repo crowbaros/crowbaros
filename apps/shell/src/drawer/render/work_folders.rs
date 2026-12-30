@@ -4,7 +4,7 @@ mod versions;
 use super::*;
 use crate::agent::controller::{DraftPlace, FolderAction, FolderPicker, StartsIn, WorkPlace, left_out};
 use crate::drawer::focus::{reveal_picker_row, track_picker_focus_with};
-use crowbar_protocol::lever::{CopyStart, GitStarts, ProjectCopy, ProjectCopyStatus, ReviewCopies};
+use crowbar_protocol::lever::{CopyStart, GitStarts, ProjectCopyStatus, ReviewCopies};
 
 const SHOWN_BRANCHES: usize = 5;
 const SHOWN_POINTS: usize = 3;
@@ -56,10 +56,6 @@ fn unchecked(reason: &str, checking: bool) -> String {
     } else {
         format!("Lever can’t tell who else works here. {reason}")
     }
-}
-
-fn copy_leaves_out(copy: &ProjectCopy) -> String {
-    left_out(&copy.left_out().collect::<Vec<_>>())
 }
 
 fn what_a_copy_takes(plain_folder: bool) -> &'static str {
@@ -134,7 +130,7 @@ fn saved_copy(row: &ProjectCopyStatus, chosen: bool, home: Option<&str>) -> Choi
     if let Some(git) = &copy.git {
         choice = choice.detail(format!("New branch {}", git.branch));
     }
-    choice = choice.detail(copy_leaves_out(copy));
+    choice = choice.detail(left_out(copy));
     choice.chosen = chosen;
     choice.held = row.unavailable().filter(|_| !chosen);
     choice
@@ -891,7 +887,7 @@ impl AgentSurface {
             DraftPlace::Copy(copy) => {
                 glyph = icon("copy", p.muted, 14.);
                 let path = display_folder_path(&copy.working.path, controller.project.browse_home.as_deref());
-                let mut about = copy_leaves_out(copy);
+                let mut about = left_out(copy);
                 if let CopyStart::RecoveryPoint(point) = &copy.start {
                     about = format!("{}. {about}", point.describe());
                 }

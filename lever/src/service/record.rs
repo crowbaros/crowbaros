@@ -280,7 +280,8 @@ impl<'a> Recorded<'a> {
         let mut choices = self.store.copy_choices(project, points)?;
         choices.retain(|choice| choice.point.valid() && self.ordinary_thread(&choice.point.thread));
         for choice in &mut choices {
-            choice.title = crate::fulcrum::strip_share_fences(&choice.title);
+            let title = crate::fulcrum::strip_share_fences(&choice.title);
+            choice.title = crowbar_protocol::lever::MessageSender::title_line(&title);
         }
         Ok(choices)
     }
