@@ -1110,6 +1110,27 @@ mod tests {
     }
 
     #[test]
+    fn stopping_a_caller_discards_its_launch_check_even_if_the_peer_stays_connected() {
+        let mut fx = Fixture::new("stop-caller", false);
+        let pending = fx.pending_launch(
+            fx.launch_args(Some(LaunchWorkspace::Copy(Box::default())), "stop-caller"),
+            Some(fx.fake_source("t-caller")),
+            Workspace::Create(Box::new(fx.copy_request("launch-stopcaller"))),
+            Stage::Opening,
+        );
+        assert!(fx.service.check_launch(1, pending).reply.is_none());
+        assert_eq!(fx.service.project_check_fds().count(), 1);
+        fx.service.cancel_launches(Some("t-caller"), Some(1));
+        assert!(!fx.service.mcp.launches.contains_key(&1));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while fx.service.project_check_fds().next().is_some() {
+            assert!(fx.service.checked_projects().is_empty());
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
     fn explicit_cancel_forgets_registered_checks_and_rejects_conflicting_opening_launches() {
         let mut fx = Fixture::new("cancel-opening", false);
         let args = fx.launch_args(Some(LaunchWorkspace::Copy(Box::default())), "race-cancel");
