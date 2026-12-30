@@ -234,6 +234,56 @@ fn goal_alternatives_two_groups_on_the_same_turn_need_an_explicit_group() {
     assert_eq!((versions.review, versions.selected), (None, None));
 }
 
+#[gpui::test]
+fn goal_alternatives_a_group_beyond_the_latest_tasks_is_reachable_from_the_keyboard(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = drawer_test_model(cx);
+    let (tx, commands) = CommandSender::capture_commands();
+    model.update(cx, |m, _| {
+        m.agent = conversation();
+        m.agent_tx = Some(tx);
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_keystrokes("ctrl-shift-g");
+    win.run_until_parked();
+    let mut reply = listed(&goals(&commands));
+    let status = &mut reply["status"]["g-map"];
+    status["tasks"] = json!([]);
+    status["more_tasks"] = json!(true);
+    status["version_groups"] = json!([{"thread":"t-1","turn":2,"group":"maps"}]);
+    deliver(&view, win, reply);
+    assert!(has(win, Role::Link, "Compare versions"));
+    win.simulate_keystrokes("a");
+    let (key, first) = request(commands.try_iter());
+    assert_eq!((first.review, first.selected), (None, None));
+    deliver_event(&view, win, versions(key, review(true)));
+    assert!(has(win, Role::Button, "Compare changes"));
+}
+
+#[test]
+fn goal_alternatives_a_hidden_group_prevents_the_single_group_shortcut() {
+    let mut agent = conversation();
+    let query = read(act(&mut agent, GoalAction::Open));
+    let mut reply = listed(&query);
+    let status = &mut reply["status"]["g-map"];
+    status["more_tasks"] = json!(true);
+    status["version_groups"] = json!([{"thread":"t-1","turn":2,"group":"maps"},
+        {"thread":"t-1","turn":1,"group":"earlier"}]);
+    agent.handle_event(parse_agent_event(&reply).unwrap());
+    let panel = agent.project().goals().unwrap();
+    let status = &panel.status["g-map"];
+    assert!(status.single_version_group().is_none());
+    let target = GoalTarget::from(panel.current().unwrap());
+    let older = GoalCopies::Versions {
+        thread: "t-1".into(),
+        group: "earlier".into(),
+    };
+    let effects = act(&mut agent, GoalAction::Copies(target, older));
+    request_for(commands(effects), "earlier");
+}
+
 #[test]
 fn goal_alternatives_reject_another_goal_or_a_comparison_from_an_earlier_decision() {
     for wrong_goal in [true, false] {
