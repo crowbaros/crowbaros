@@ -82,16 +82,22 @@ fn goal_alternatives_revising_the_instructions_during_the_final_copy_check_withd
     change_during_scan("edit");
 }
 
-#[test]
-fn goal_alternatives_cannot_clear_the_choice_as_its_final_write_is_authorized() {
+fn change_choice_during_apply(after_scan: bool) {
     let mut versions = Versions::returned(false);
     let saved = versions.saved();
+    let idle = versions.work.pair.service.wait_poll_fds();
     reach_final_copy_check(&mut versions);
-    let clear = json!({"op":"versions","thread":versions.thread,"group":versions.group["group"],
-        "review":saved["review"],"selected":[]});
     let pair = &mut versions.work.pair;
+    let mut choice = json!({"op":"versions","thread":versions.thread,"group":versions.group["group"],
+        "review":saved["review"],"selected":[]});
+    if after_scan {
+        let wake = pair.service.on_wake(&mut pair.log);
+        assert!(wake.replies.iter().all(|reply| reply.peer_id != 40));
+        ready(pair, &idle);
+        choice["selected"] = json!([versions.group["tasks"][1]["task"]]);
+    }
     let applying = pair.service.wait_poll_fds();
-    let start = pair.service.handle_request(41, true, false, &clear, &mut pair.log);
+    let start = pair.service.handle_request(41, true, false, &choice, &mut pair.log);
     assert_eq!(start.reply, None);
     ready(pair, &applying);
     assert_eq!(fs::read_to_string(pair.project.join("text")).unwrap(), ORIGINAL);
@@ -110,7 +116,7 @@ fn goal_alternatives_cannot_clear_the_choice_as_its_final_write_is_authorized() 
     );
     assert_eq!(
         answer["reply"], "error",
-        "Clear succeeded on the same wake as authorization: {answer}"
+        "The choice changed on the same wake as authorization: {answer}"
     );
     assert!(
         answer["message"]
@@ -128,4 +134,10 @@ fn goal_alternatives_cannot_clear_the_choice_as_its_final_write_is_authorized() 
             .iter()
             .all(|row| row["alternative"]["chosen"].is_null())
     );
+}
+
+#[test]
+fn goal_alternatives_cannot_change_the_choice_on_either_side_of_the_final_copy_check() {
+    change_choice_during_apply(false);
+    change_choice_during_apply(true);
 }
