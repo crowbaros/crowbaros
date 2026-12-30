@@ -51,7 +51,7 @@ fn unavailable_working_folder(error: &io::Error) -> bool {
     matches!(
         error.kind(),
         io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied | io::ErrorKind::NotConnected
-    )
+    ) || error.raw_os_error() == Some(libc::ESRCH)
 }
 
 fn idle_harness_processes(harnesses: &[(u32, u64)]) -> HashMap<u32, u64> {
@@ -1407,10 +1407,11 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
-    fn a_disconnected_working_folder_does_not_block_unrelated_copy_reviews() {
-        assert!(unavailable_working_folder(&io::Error::from_raw_os_error(
-            libc::ENOTCONN
-        )));
+    fn unavailable_process_folders_do_not_block_unrelated_copy_reviews() {
+        for code in [libc::ENOENT, libc::EACCES, libc::ENOTCONN, libc::ESRCH] {
+            let error = io::Error::from_raw_os_error(code);
+            assert!(unavailable_working_folder(&error), "{error}");
+        }
         assert!(!unavailable_working_folder(&io::Error::from_raw_os_error(libc::EIO)));
     }
 
