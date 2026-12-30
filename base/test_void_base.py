@@ -1415,6 +1415,15 @@ esac
                        '`unavailable`', 'names the tool to call', 'do not report them as empty'):
             self.assertIn(phrase, opening)
 
+    def test_installed_guide_distinguishes_personal_and_shared_skills(self):
+        self.install_skills()
+        guide = self.work / 'staging/usr/share/crowbaros/skills/crowbaros/system.md'
+        opening = ' '.join(guide.read_text().split('\n## ', 1)[0].split())
+        for phrase in ('Personal skills', "Agent's home", '`read_personal_skill`', 'Lever Settings',
+                       '`crowbar-agent home`', 'shared skills', '`~/.agents/skills/`'):
+            self.assertIn(phrase, opening)
+        self.assertNotIn('Personal skills live in `~/.agents/skills/`', opening)
+
     def test_wallpaper_guide_uses_the_threads_generator_and_returns_one_result_for_review(self):
         self.install_skills()
         guide = self.work / 'staging/usr/share/crowbaros/skills/crowbaros/system.md'
