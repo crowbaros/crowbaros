@@ -550,6 +550,9 @@ fn preview_after_access_returns(
     let handle = win.update(|w, _| w.window_handle());
     model.update(win, |m, _| m.agent_window = Some(handle));
     let number = show(&view, win, &mut peer, "left");
+    let toggle = control_bounds(&view, win, "task-preview:left").unwrap();
+    let point = gpui::point(toggle.left() + px(22.), toggle.center().y);
+    win.simulate_mouse_move(point, None, Default::default());
     win.cx.update(|cx| {
         crate::handle_events(&model, vec![end_event(number, false), lost, back], cx);
     });
@@ -559,6 +562,9 @@ fn preview_after_access_returns(
     assert_eq!(colour(&view, win, number), None);
     assert!(!has(win, Role::Status, "Preview unavailable"));
     assert!(has(win, Role::Button, "Preview workspace for left"));
+    super::super::projects::show_tip(win);
+    assert!(win.debug_bounds("Tip: Hide workspace preview for left").is_none());
+    assert!(win.debug_bounds("Tip: Preview workspace for left").is_some());
     assert_ne!(show(&view, win, &mut peer, "left"), number);
 }
 

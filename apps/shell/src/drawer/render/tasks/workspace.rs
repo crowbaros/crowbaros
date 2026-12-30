@@ -293,11 +293,12 @@ impl AgentSurface {
             .read(cx)
             .clone();
         let ink = evidence::link_ink(p);
+        let tip = style::Tip::new(name.clone(), p).live(("task-workspace-tip", gpui::hash(&id)), window, cx);
         div()
             .id(("task-window", gpui::hash(&(&id, identity))))
             .relative()
             .role(Role::Button)
-            .aria_label(name.clone())
+            .aria_label(name)
             .tab_index(0)
             .track_focus(&focus)
             .flex_none()
@@ -317,7 +318,7 @@ impl AgentSurface {
             .hover(move |s| s.bg(rgb(style::hover_fill(p))))
             .active(move |s| s.bg(rgb(p.surface)))
             .child(self.workspace_control(id, focus))
-            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(name.clone(), p)).into())
+            .tooltip(move |_, _| tip.clone().into())
             .on_mouse_down(MouseButton::Left, |_, w, cx| {
                 w.prevent_default();
                 cx.stop_propagation();
