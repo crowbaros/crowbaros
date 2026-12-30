@@ -2068,9 +2068,9 @@ pub(super) fn scene(name: &str) -> Scene {
         "delegates-waiting" | "delegates-waiting-held" | "delegates-waiting-message" | "delegates-project-queue" => {
             waiting_delegates(name)
         }
-        "subagent-workflow" | "subagent-reader" | "subagent-message" | "subagent-read-only" => {
+        "subagent-workflow" | "subagent-waiting" | "subagent-reader" | "subagent-message" | "subagent-read-only" => {
             let mut then = vec![Then::AnswerCommands];
-            if name != "subagent-workflow" {
+            if !matches!(name, "subagent-workflow" | "subagent-waiting") {
                 then.push(action(ThreadAction::Subagent("red".into())));
             }
             Scene {

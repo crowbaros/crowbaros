@@ -220,6 +220,7 @@ pub(crate) const SCENES: &[&str] = &[
     "subagents",
     "subagents-open",
     "subagent-workflow",
+    "subagent-waiting",
     "subagent-reader",
     "subagent-message",
     "subagent-read-only",
@@ -1375,7 +1376,8 @@ mod tests {
                         assert!(display.draft.contains("A restart resets the retry count."));
                     }
                 }
-                "subagent-workflow" | "subagent-reader" | "subagent-read-only" | "subagent-message" => {
+                "subagent-workflow" | "subagent-waiting" | "subagent-reader" | "subagent-read-only"
+                | "subagent-message" => {
                     assert!(state.instance_unusable().is_none());
                     let (turn, reader) = state.find_subagent("red").unwrap();
                     let controls = reader.controls.as_ref().unwrap();
@@ -1383,11 +1385,17 @@ mod tests {
                     assert_eq!(controls.stop, name != "subagent-read-only");
                     assert_eq!(
                         controller.open_subagent_showing(),
-                        (name != "subagent-workflow").then_some("red")
+                        (!matches!(name, "subagent-workflow" | "subagent-waiting")).then_some("red")
                     );
-                    if matches!(name, "subagent-workflow" | "subagent-reader") {
+                    if matches!(name, "subagent-workflow" | "subagent-waiting" | "subagent-reader") {
                         assert_eq!(turn.subagents.len(), 3);
                         assert_eq!(reader.parent.as_deref(), Some("survey"));
+                        assert_eq!(
+                            turn.requests
+                                .iter()
+                                .any(|request| request.subagent.as_deref() == Some("red")),
+                            name == "subagent-waiting"
+                        );
                     }
                 }
                 "subagent-work"

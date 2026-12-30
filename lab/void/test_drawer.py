@@ -93,7 +93,7 @@ class ProjectGallery(unittest.TestCase):
                 ('workflow', []), ('reader-focus', back(2)), ('reader', ['Return']),
                 ('stop-focus', back(dividers + 1)), ('stopped', ['Return']), ('sibling', ['Escape']),
                 ('message', []), ('message-focus', back(dividers + 2)), ('draft', ['Check the maps too.']),
-                ('sent', ['Return']), ('read-only', []),
+                ('sent', ['Return']), ('read-only', []), ('waiting', []),
             ])
 
     def test_delegate_captures_follow_focus_selection_and_typing_back_in_the_draft(self):

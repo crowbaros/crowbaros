@@ -336,6 +336,8 @@ def subagent_controls(*args):
         capture(9, 'sent', channels=300)
     with gallery_scene('subagent-read-only', *args) as (_, capture, _, _):
         capture(10, 'read-only')
+    with gallery_scene('subagent-waiting', *args) as (_, capture, _, _):
+        capture(11, 'waiting')
 
 
 def delegates(*args):
@@ -409,7 +411,7 @@ def main(argv=None):
 
     layouts = LAYOUTS
     if options.subagent_controls:
-        prefix, check, steps = 'subagent-controls', subagent_controls, 11
+        prefix, check, steps = 'subagent-controls', subagent_controls, 12
         layouts = (LAYOUTS[0], ('drawer', 360, 'large'), LAYOUTS[-1])
     elif options.delegates:
         prefix, check, steps = 'delegates', delegates, 19

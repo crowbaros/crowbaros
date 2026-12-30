@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT
-use super::fixtures::{HOME, act, resumed, turn};
+use super::fixtures::{HOME, act, answers, resumed, turn};
 use crate::agent::{
     AgentEvent,
-    types::{ActState, ResumedThread, Subagent, SubagentMessage, SubagentState, SubagentTarget, TurnState, unix_now},
+    types::{
+        ActState, Request, RequestState, ResumedThread, Subagent, SubagentMessage, SubagentState, SubagentTarget,
+        TurnState, unix_now,
+    },
 };
 use crowbar_protocol::lever::SubagentControls;
 
@@ -99,6 +102,31 @@ pub(super) fn thread(scene: &str) -> ResumedThread {
             group.acts.clear();
             first.parent = Some(group.id.clone());
             second.parent = Some(group.id.clone());
+            if scene == "subagent-waiting" {
+                let now = unix_now();
+                check.started = Some(now - 7300);
+                group.started = Some(now - 7250);
+                first.started = Some(now - 7245);
+                first.messages.truncate(1);
+                first.acts[0].state = ActState::Pending;
+                check.requests.push(Request {
+                    id: "read".into(),
+                    act: Some(first.acts[0].id.clone()),
+                    subagent: Some(first.id.clone()),
+                    kind: "permission".into(),
+                    title: "Read the first volume".into(),
+                    detail: first.acts[0].title.clone(),
+                    path: None,
+                    answers: answers(),
+                    questions: Vec::new(),
+                    secret: None,
+                    choice: None,
+                    note: None,
+                    state: RequestState::Waiting,
+                    answer: None,
+                    sending: None,
+                });
+            }
             check.subagents = vec![group, first, second];
             ("claude-code", "Claude Code")
         }

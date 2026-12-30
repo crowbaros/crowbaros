@@ -599,7 +599,9 @@ Each theme covers the 360 px drawer with default and large text and the
 3. Check the focus on **Message this subagent**, the draft and **Send**.
    After Enter, the message should appear as **You** and the box should
    be empty. Check the parent’s composer in the wide window.
-4. Read the reason on the final helper. It should offer neither control.
+4. Read the reason on the OpenCode helper. It should offer neither control.
+5. Check the first reader’s **Waiting for you** badge and its two-hour
+   timer. The seconds should fit even with large text in the narrow drawer.
 
 ### Review paired assignments
 
