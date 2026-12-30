@@ -72,6 +72,8 @@ fn a_model_lookup_with_no_running_session_times_out_without_changing_the_thread(
             };
             assert_eq!(models.peer_id, 3);
             assert_eq!(models.message["reply"], "models");
+        } else {
+            assert!(handle.calls().contains(&RecordedCall::KilledTree));
         }
         let after = svc.handle_request(1, true, false, &resume, &mut log).reply.unwrap();
         assert_eq!(after["model"], before["model"], "{after}");

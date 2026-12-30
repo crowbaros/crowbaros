@@ -2628,6 +2628,11 @@ ACP today:
   The thread keeps the Model, mode, effort and switches its record shows, and
   its next message starts a fresh harness on them. A turn that still works has
   no limit: the person can stop it.
+  When a thread has no running session and Lever needs a list of Models
+  to check a change, the same time limit applies to the lookup. If it
+  expires, Lever refuses that change with `harness-error` and releases
+  the thread. Other readers of the list keep their requests. A late list
+  cannot apply the refused change.
 - **Lever reads at most 256 KiB from the harness each time it wakes**, so a
   harness that never stops writing holds back neither Lever's peers nor a stop
   signal. A harness that writes more than 16 MiB with no line end is stopped,

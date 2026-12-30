@@ -98,6 +98,7 @@ pub(super) struct ModelChange {
     pub(super) thread_id: String,
     pub(super) model: String,
     pub(super) requested_instance: bool,
+    asked: Instant,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -683,7 +684,9 @@ impl CatalogState {
     /// Model, mode, effort or switches.
     pub(super) fn min_change_wait(&self, stop_timeout: Duration) -> Option<Duration> {
         self.unanswered_changes()
-            .map(|(_, asked, _)| stop_timeout.saturating_sub(asked.elapsed()))
+            .map(|(_, asked, _)| asked)
+            .chain(self.model_lookups().map(|change| change.asked))
+            .map(|asked| stop_timeout.saturating_sub(asked.elapsed()))
             .min()
     }
 
@@ -694,14 +697,50 @@ impl CatalogState {
             .collect()
     }
 
+    fn model_lookups(&self) -> impl Iterator<Item = &ModelChange> {
+        self.by_instance
+            .values()
+            .flat_map(|c| &c.probes)
+            .flat_map(|p| &p.readers)
+            .filter_map(|r| match r {
+                Reader::SetModel(change) => Some(change),
+                _ => None,
+            })
+    }
+
+    fn expire_model_lookups(&mut self, timeout: Duration, replies: &mut Vec<PeerReply>) -> Vec<HarnessKey> {
+        let now = Instant::now();
+        let overdue = |change: &ModelChange| now.duration_since(change.asked) >= timeout;
+        if !self.model_lookups().any(overdue) {
+            return Vec::new();
+        }
+        let mut unused = Vec::new();
+        for (instance, catalog) in &mut self.by_instance {
+            let mut expired = false;
+            catalog.probes.retain_mut(|probe| {
+                probe.forget(|reader| {
+                    let Reader::SetModel(change) = reader else { return false };
+                    if !overdue(change) {
+                        return false;
+                    }
+                    expired = true;
+                    replies.extend(reader.refusal(
+                        &ErrorCode::HarnessError,
+                        "The harness did not list its Models in time. The thread kept its Model.",
+                    ));
+                    true
+                })
+            });
+            if expired && catalog.probes.iter().all(|p| p.readers.is_empty()) {
+                unused.push(HarnessKey::Probe(instance.clone()));
+            }
+        }
+        unused
+    }
+
     pub(super) fn has_pending_set_model(&self, thread_id: &str) -> bool {
         self.pending_set_models.iter().any(|p| p.thread_id == thread_id)
-            || self
-                .by_instance
-                .values()
-                .flat_map(|c| &c.probes)
-                .flat_map(|p| &p.readers)
-                .any(|r| matches!(r, Reader::SetModel(change) if change.thread_id == thread_id))
+            || self.model_lookups().any(|change| change.thread_id == thread_id)
     }
 
     pub(super) fn has_mode_in_flight(&self, thread_id: &str) -> bool {
@@ -1969,6 +2008,7 @@ impl Service {
             thread_id: thread_id.to_string(),
             model: model.to_string(),
             requested_instance: requested_instance.is_some(),
+            asked: Instant::now(),
         };
         self.request_probe(&target_id, Probe::models(dir), None, Reader::SetModel(change));
         RequestOutcome {
@@ -2490,6 +2530,14 @@ impl Service {
     /// is held until then, and what its session is on is not known.
     pub(super) fn kill_harnesses_overdue_to_change(&mut self, log: &mut Log) -> Effects {
         let mut effects = Effects::default();
+        for key in self
+            .catalog
+            .expire_model_lookups(self.stop_timeout, &mut effects.replies)
+        {
+            if !self.discovery.has_active_work_for(&key) {
+                effects.extend(self.kill_harness_slot(&key, "it did not list its Models in time", log));
+            }
+        }
         for (thread, why) in self.catalog.overdue_changes(self.stop_timeout) {
             if self.thread_harness(&thread).is_some() {
                 effects.extend(self.kill_harness_slot(&HarnessKey::Thread(thread), why, log));

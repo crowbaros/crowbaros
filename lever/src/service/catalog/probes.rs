@@ -133,7 +133,7 @@ impl PendingProbe {
         self.expected.as_deref().map(super::FolderFingerprint::checked)
     }
 
-    pub(super) fn forget(&mut self, remove: &impl Fn(&Reader) -> bool) -> bool {
+    pub(super) fn forget(&mut self, mut remove: impl FnMut(&Reader) -> bool) -> bool {
         self.readers.retain(|r| !remove(r));
         if !self.readers.is_empty() {
             return true;
