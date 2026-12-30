@@ -1673,6 +1673,14 @@ fn an_empty_thread_keeps_model_setup_and_reconnection_help(cx: &mut gpui::TestAp
     use crate::agent::{AgentEvent, wire::parse_agent_event};
     use gpui::{Role, px, size};
     let model = new_thread_before_inventory(cx);
+    model.update(cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&serde_json::json!({
+                "event":"threads","threads":[{"thread":"saved","title":"Other work","turns":1}]
+            }))
+            .unwrap(),
+        );
+    });
     let (_, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
     win.simulate_resize(size(px(360.), px(480.)));
@@ -1680,6 +1688,14 @@ fn an_empty_thread_keeps_model_setup_and_reconnection_help(cx: &mut gpui::TestAp
         (
             parse_agent_event(&serde_json::json!({
                 "reply":"models","instance":"opencode","supported":true,"models":[]
+            }))
+            .unwrap(),
+            "No Model available",
+            true,
+        ),
+        (
+            parse_agent_event(&serde_json::json!({
+                "reply":"error","code":"no-model","message":"The selected Model is unavailable."
             }))
             .unwrap(),
             "No Model available",
@@ -1696,7 +1712,8 @@ fn an_empty_thread_keeps_model_setup_and_reconnection_help(cx: &mut gpui::TestAp
                 .iter()
                 .any(|(_, n)| n.role() == role && n.label() == Some(label))
         };
-        assert!(shows(Role::Heading, title), "{title}");
+        let labels: Vec<_> = tree.nodes.iter().filter_map(|(_, n)| n.label()).collect();
+        assert!(shows(Role::Heading, title), "{title} in {labels:?}");
         assert_eq!(shows(Role::Button, "Open Lever Settings"), settings);
     }
 }
