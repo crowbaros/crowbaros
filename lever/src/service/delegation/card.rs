@@ -50,12 +50,12 @@ fn same_target(target: &TurnDelegate, choice: &Assignment) -> bool {
 fn describe_handoff(group: &DelegateGroup, task: &FleetAssignment) -> String {
     let mut text = task.handoff_detail(&group.thread);
     if let Some(purpose) = &group.purpose {
-        let _ = write!(text, "\n\nGroup on this machine\n{purpose}");
+        let _ = write!(text, "\n\nGroup on this machine\n{purpose:?}");
     }
     if let Some(goal) = &group.goal {
         let _ = write!(
             text,
-            "\nGoal on this machine · {} · Revision {}",
+            "\n\nGoal on this machine\n{:?} · Revision {}",
             goal.goal, goal.expected_revision
         );
     }

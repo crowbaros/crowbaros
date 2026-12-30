@@ -396,7 +396,7 @@ fn stop_and_resume_show_the_selected_work_while_busy_and_reject_stale_controls(c
             d.win,
             Role::Status,
             &format!(
-                "Stop is pending on another machine. Run crowbar-agent tasks {thread} and use fleet sync for each task marked “Stop requested”."
+                "Stop is pending on another machine. Run crowbar-agent tasks {thread}. Keep handoffs open for the Agent’s tasks. Otherwise use fleet sync for each task marked “Stop requested”."
             )
         ));
     }

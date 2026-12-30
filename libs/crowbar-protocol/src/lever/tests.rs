@@ -3494,6 +3494,16 @@ fn a_waiting_task_says_what_it_waits_for_until_it_ends() {
 }
 
 #[test]
+fn a_paired_stop_below_an_ended_task_can_still_travel_by_handoff_or_sync() {
+    let mut wire = serde_json::to_value(held_assignment()).unwrap();
+    wire["delegates"] = json!({"working":0,"pending_stops":["reader"]});
+    let task: TaskSummary = serde_json::from_value(wire).unwrap();
+    assert_eq!(task.pending_stop_threads("parent").collect::<Vec<_>>(), ["reader"]);
+    let notice = task.delegates_status().unwrap();
+    assert!(notice.contains("Keep handoffs open") && notice.contains("fleet sync"));
+}
+
+#[test]
 fn a_delegate_waiting_to_answer_has_already_started() {
     let mut wire = serde_json::to_value(held_assignment()).unwrap();
     wire["state"] = json!("working");

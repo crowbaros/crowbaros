@@ -5141,6 +5141,39 @@ fn a_paired_task_keeps_the_machine_and_the_action_even_when_the_child_is_not_loc
 }
 
 #[test]
+fn stop_group_help_and_task_rows_agree_on_handoffs_and_manual_assignments() {
+    use super::tasks::{paired_task_note, stop_group_help};
+    use crowbar_protocol::lever::TaskSummary;
+    use serde_json::json;
+    for handoff in [false, true] {
+        let mut wire = json!({
+            "id":"review","group":"checks","turn":7,"position":0,"purpose":"Check the draft",
+            "access":"files-only","mode":"read-only+never","instance":"work","model":"example","started":1,
+            "state":"working",
+            "fleet":{"direction":"outgoing","machine":{"name":"Desk","id":"abcdefgh1234"},
+                "thread":"anchor","handoff":handoff,"state":"stopping","child":{"thread":"parent","turn":1}}
+        });
+        let task: TaskSummary = serde_json::from_value(wire.clone()).unwrap();
+        let row = paired_task_note(&task).unwrap();
+        let help = stop_group_help(&[task]);
+        for message in [row.as_str(), help] {
+            assert!(message.contains("fleet sync"), "{message}");
+            assert_eq!(message.contains("Keep handoffs open"), handoff, "{message}");
+        }
+        wire["fleet"]["unconfirmed"] = json!(true);
+        wire["fleet"]["state"] = json!("unsent");
+        wire["fleet"]["child"] = serde_json::Value::Null;
+        let task: TaskSummary = serde_json::from_value(wire).unwrap();
+        assert_eq!(
+            paired_task_note(&task)
+                .unwrap()
+                .contains("fleet sync can send the brief"),
+            handoff
+        );
+    }
+}
+
+#[test]
 fn paired_result_notices_stay_visible_even_for_stopped_or_failed_work() {
     use super::tasks::task_preview;
     use crowbar_protocol::lever::{FleetResultNotice, TaskSummary};

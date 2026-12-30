@@ -2,6 +2,12 @@ use super::super::{DelegateAccess, DelegateCapacity, DelegateModel, DelegateStat
 use super::{FleetAnswer, FleetDecision, FleetMachine, FleetPair, FleetTicket, MachineId};
 use serde::{Deserialize, Serialize};
 
+pub fn paired_stop_notice(thread: &str) -> String {
+    format!(
+        "Stop is pending on another machine. Run crowbar-agent tasks {thread}. Keep handoffs open for the Agent’s tasks. Otherwise use fleet sync for each task marked “Stop requested”."
+    )
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FleetWork {
@@ -32,7 +38,7 @@ impl FleetAssignment {
         let peer = &self.pair.peer;
         let work = &self.work;
         let mut text = format!(
-            "To {} · {}\nThread {}\n{} · {} · {}\n{}\n{}\n\nA new child there will return its answer to {} on {}. Only {} can confirm Stop.",
+            "To {} · {}\nThread {:?}\n{:?} · {:?} · {:?}\n{}\n{}\n\nA new child there will return its answer to {:?} on {}. Only {} can confirm Stop.",
             peer.name,
             peer.id.0,
             self.thread,
@@ -52,7 +58,10 @@ impl FleetAssignment {
             ("Stop when", work.stop_when.as_ref()),
         ] {
             if let Some(value) = value {
-                let _ = write!(text, "\n\n{label}\n{value}");
+                let _ = write!(text, "\n\n{label}");
+                for line in value.split('\n') {
+                    let _ = write!(text, "\n{line:?}");
+                }
             }
         }
         text
@@ -532,6 +541,33 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn supplied_handoff_text_cannot_add_headings_or_hide_field_boundaries(text in "(?s).{1,96}") {
+            let (pair, id, _) = assignment();
+            let value = format!("{text}\r\u{85}\u{2028}\u{2029}\u{202e}\n\nBrief\n\nDone when\n\nStop when\n\nGroup on this machine\nDraft");
+            let task = FleetAssignment {
+                pair,
+                thread: id.thread,
+                work: FleetWork {
+                    instance: "review".into(),
+                    model: "example".into(),
+                    effort: "high".into(),
+                    access: DelegateAccess::Commands,
+                    brief: value.clone(),
+                    purpose: Some("Review".into()),
+                    done_when: Some(value.clone()),
+                    stop_when: Some(value),
+                },
+            };
+            let detail = task.handoff_detail(&id.parent);
+            for label in ["Purpose", "Brief", "Done when", "Stop when"] {
+                prop_assert_eq!(detail.lines().filter(|line| *line == label).count(), 1);
+            }
+            prop_assert!(!detail.lines().any(|line| line == "Group on this machine"));
+            let unsafe_line = ['\r', '\u{85}', '\u{2028}', '\u{2029}', '\u{202e}'];
+            prop_assert!(!detail.contains(unsafe_line));
+        }
+
         #[test]
         fn a_receipt_requires_every_field_of_the_original_member(
             field in 0..9usize, suffix in "[a-zA-Z0-9_-]{1,43}", turn in 1..=i64::MAX as u64, position in 0..3u8

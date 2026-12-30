@@ -169,7 +169,9 @@ fn goal_shutdown_terminal_names_each_thread_that_can_confirm_a_paired_stop() {
         let shown = client.out.lock().unwrap();
         for thread in ["t-book", "t-reader"] {
             assert!(
-                shown.contains(&format!("crowbar-agent tasks {thread} and use fleet sync")),
+                shown.contains(&format!("crowbar-agent tasks {thread}"))
+                    && shown.contains("Keep handoffs open")
+                    && shown.contains("fleet sync"),
                 "{shown}"
             );
         }

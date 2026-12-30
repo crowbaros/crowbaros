@@ -80,6 +80,56 @@ fn the_parent_offers_only_the_machine_and_thread_that_the_terminal_verified() {
 }
 
 #[test]
+fn tasks_and_stop_group_explain_which_handoff_contacts_the_person_can_make() {
+    let lab = Lab::empty();
+    let socket = lab.directory.join("runtime/crowbar-lever");
+    fs::create_dir_all(&socket).unwrap();
+    let listener = UnixListener::bind(socket.join("person")).unwrap();
+    for args in [&["tasks", "book"][..], &["stop-group", "book", "proof"]] {
+        let mut client = Running::start(lab.agent(args));
+        let (mut peer, _) = listener.accept().unwrap();
+        assert_eq!(read_framed(&mut peer), json!({"version":1}));
+        write_framed(&mut peer, &json!({"version":1}));
+        let stop = args[0] == "stop-group";
+        if stop {
+            assert_eq!(
+                read_framed(&mut peer),
+                json!({"op":"stop-group","thread":"book","group":"proof"})
+            );
+            write_framed(&mut peer, &json!({"reply":"ok"}));
+        }
+        assert_eq!(read_framed(&mut peer), json!({"op":"tasks","thread":"book"}));
+        let task = |id, group, state| {
+            json!({
+                "access":"files-only","id":id,"group":group,"turn":1,"position":0,"state":"working",
+                "instance":"work","model":"example","started":1,
+                "fleet":{"direction":"outgoing","machine":{"name":"Desk","id":"abcdefgh1234"},
+                    "thread":"reader","handoff":true,"state":state,"unconfirmed":true}
+            })
+        };
+        write_framed(
+            &mut peer,
+            &json!({"reply":"tasks","thread":"book","tasks":[
+                task("read","proof","stopping"), task("check","review","unsent")
+            ]}),
+        );
+        drop(peer);
+        assert_eq!(client.ended(), 0);
+        let shown = if stop { &client.err } else { &client.out }.lock().unwrap();
+        assert!(
+            shown.contains("Keep handoffs open") && shown.contains("fleet sync"),
+            "{shown}"
+        );
+        if !stop {
+            assert!(
+                shown.contains("If the brief never arrived, fleet sync can send it."),
+                "{shown}"
+            );
+        }
+    }
+}
+
+#[test]
 fn deciding_on_a_paired_assignment_only_asks_for_its_question() {
     let lab = Lab::empty();
     let socket = lab.directory.join("runtime/crowbar-lever");
