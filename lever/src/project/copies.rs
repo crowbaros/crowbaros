@@ -375,7 +375,7 @@ fn confirm_saved(copy: &ProjectCopy, stage: &File, read: Option<&ReadSaved>, dea
 }
 
 fn confirm_rules<T>(
-    guard: &Option<(T, RuleWatch)>,
+    guard: Option<&(T, RuleWatch)>,
     source: impl FnOnce() -> Result<File>,
     check: impl Fn() -> Result<()>,
 ) -> Result<()> {
@@ -419,7 +419,7 @@ fn publish_recorded<T>(
             verify(&copy.source)?;
             watch.map(|rules| Ok((permit()?, rules))).transpose()
         },
-        |guard| confirm_rules(guard, || verify(&copy.source), check_deadline),
+        |guard| confirm_rules(guard.as_ref(), || verify(&copy.source), check_deadline),
     )
 }
 
@@ -594,7 +594,7 @@ fn make<P: FnOnce() -> Result<T>, T>(
             check(cancel, deadline)?;
             Ok(Some((permit()?, watch)))
         },
-        |guard| confirm_rules(guard, || source.verify(), || check(cancel, deadline)),
+        |guard| confirm_rules(guard.as_ref(), || source.verify(), || check(cancel, deadline)),
     )?;
     Ok(read)
 }
