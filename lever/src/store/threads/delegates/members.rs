@@ -60,6 +60,7 @@ impl Store {
                 JOIN meta m ON m.key='task_role:'||t.id
                 JOIN meta p ON p.key='task_project:'||g.id AND p.value=?2
                 WHERE g.parent_thread=?1 AND t.state<>'refused'
+                  AND (t.child_thread IS NOT NULL OR t.deleted_prompt_may_have_been_sent IS NOT NULL)
             )
             SELECT r.team,r.role,r.child_thread,r.id,r.limited_to,r.instance,r.model,r.effort
             FROM ranked r JOIN threads c ON c.id=r.child_thread JOIN threads giver ON giver.id=?1

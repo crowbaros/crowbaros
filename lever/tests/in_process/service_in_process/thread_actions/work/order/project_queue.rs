@@ -113,6 +113,33 @@ fn child_of(working: &Working, task: &str) -> String {
 }
 
 #[test]
+fn a_stopped_project_wait_never_hides_the_last_idle_reviewer() {
+    let mut review = assign("fake");
+    review["role"] = json!("reviewer");
+    let mut plan = limited(std::slice::from_ref(&review));
+    plan.finish(0, "All citations checked.");
+    let child = plan.child(0).unwrap();
+    let query = json!({"op":"delegate-targets","thread":plan.working.parent});
+    let check = |plan: &mut Plan| {
+        let listed = by_person(&mut plan.working.pair, &query);
+        assert_eq!(listed["saved"]["members"][0]["child"], child);
+    };
+    check(&mut plan);
+    let other = plan.working.pair.target.clone();
+    give_to(&mut plan.working, &other, "busy");
+    let queued = plan.give(&json!({"key":"another","assignments":[review]}));
+    let task = &queued["tasks"][0];
+    assert_eq!(task["project_limit"], 1, "{queued}");
+    assert!(task["child"].is_null());
+    check(&mut plan);
+    assert_eq!(plan.call("cancel_task", json!({"task":task["task"]}))["ok"], true);
+    let result = plan.call("task_result", json!({"task":task["task"]}));
+    let result: Value = serde_json::from_str(result["text"].as_str().unwrap()).unwrap();
+    assert_eq!(result["state"], "stopped");
+    check(&mut plan);
+}
+
+#[test]
 fn the_next_parent_in_the_project_starts_once_even_when_both_retry_their_keys() {
     let mut plan = limited(&[assign("fake")]);
     let second = plan.working.pair.target.clone();
