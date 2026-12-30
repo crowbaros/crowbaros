@@ -90,10 +90,6 @@ impl Recorder<'_> {
         self.store.save_threads(destination, after, page)
     }
 
-    pub(in crate::service) fn forget_thread_route(&self, pair: &FleetPair) -> Result<(), ProjectError> {
-        self.store.forget_thread_route(pair)
-    }
-
     pub(in crate::service) fn release_thread(&mut self, review: &ReviewThreadMove) -> Result<Vec<u8>, ProjectError> {
         let body = self
             .store

@@ -335,12 +335,6 @@ fn project_items(
                     ThreadAction::Archived,
                 ));
             }
-            items.push(action(
-                "link",
-                "Paired threads",
-                "Browse all machines or move a thread · Alt+T",
-                ThreadAction::PairedThreads,
-            ));
             items
         }
         ProjectPanel::Hidden => proj

@@ -221,6 +221,15 @@ fn every_owner_has_a_separate_inventory_including_no_project_offline_and_equal_i
     assert_eq!(list_threads(&reader, Some(&second.pair), None).0, other_rows);
     assert_eq!(list_threads(&reader, None, None).0, local);
     revoke(&reader, &to.pair);
+    let db = rusqlite::Connection::open(reader.database()).unwrap();
+    let saved: i64 = db
+        .query_row(
+            "SELECT count(*) FROM meta WHERE key='thread_route:'||?1 OR instr(key,'thread_rows:'||?1||':')=1",
+            [&pair.pairing],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(saved, 0);
     assert!(
         ask(
             &reader,

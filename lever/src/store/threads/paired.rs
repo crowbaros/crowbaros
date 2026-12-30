@@ -164,7 +164,7 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn forget_thread_route(&self, pair: &FleetPair) -> Result<(), ProjectError> {
+    pub(super) fn forget_thread_route(&self, pair: &FleetPair) -> rusqlite::Result<()> {
         let prefix = format!("thread_rows:{}:", pair.pairing);
         self.conn.execute(
             "DELETE FROM meta WHERE key=?1 OR (key>?2 AND key<?3)",

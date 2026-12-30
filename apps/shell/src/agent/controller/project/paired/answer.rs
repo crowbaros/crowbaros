@@ -93,47 +93,43 @@ impl PairedView {
         }
         true
     }
-}
 
-impl ProjectFormState {
-    pub(in crate::agent::controller) fn hear_paired(
+    pub(in crate::agent::controller::project) fn hear(
         &mut self,
+        sequence: &mut u64,
         serial: u64,
         outcome: Result<Box<PairedAnswer>, String>,
     ) -> Vec<AgentEffect> {
-        let ProjectPanel::Paired(view) = &mut self.panel else {
-            return Vec::new();
-        };
         let mut effects = Vec::new();
-        if view.pending.as_ref().is_some_and(|(key, _)| *key == serial) {
-            let Some((_, job)) = view.pending.take() else {
+        if self.pending.as_ref().is_some_and(|(key, _)| *key == serial) {
+            let Some((_, job)) = self.pending.take() else {
                 return effects;
             };
             if outcome.is_err()
                 && let PairedJob::Call(Request::Open { destination, .. }) = job.as_ref()
-                && let Some(row) = view
+                && let Some(row) = self
                     .owners
                     .iter_mut()
                     .find(|row| row.online().as_ref() == Some(destination))
             {
                 row.list = None;
-                view.page = PairedPage::Index;
+                self.page = PairedPage::Index;
             }
             let moving = matches!(job.as_ref(), PairedJob::Call(Request::Move { .. }));
             let first = matches!(job.as_ref(), PairedJob::Call(Request::Owners {}));
-            if let Err(message) = outcome.and_then(|answer| view.accept(serial, *job, *answer)) {
+            if let Err(message) = outcome.and_then(|answer| self.accept(serial, *job, *answer)) {
                 if moving {
-                    view.refresh(&mut self.paired_sequence, &mut effects);
+                    self.refresh(sequence, &mut effects);
                 }
-                view.error = Some(message);
+                self.error = Some(message);
             }
             if !first {
                 focus(&mut effects);
             }
-        } else if !view.loaded(serial, outcome) {
+        } else if !self.loaded(serial, outcome) {
             return effects;
         }
-        view.next_owners(&mut self.paired_sequence, &mut effects);
+        self.next_owners(sequence, &mut effects);
         effects.push(AgentEffect::NotifyDrawer);
         effects
     }

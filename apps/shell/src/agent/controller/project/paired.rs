@@ -1,6 +1,6 @@
 mod answer;
 
-use super::{AgentCommand, AgentEffect, FocusTarget, ProjectFormState, ProjectPanel};
+use super::{AgentCommand, AgentEffect, FocusTarget};
 use crate::agent::controller::{PairedAction as Pick, ThreadAction};
 use crate::agent::types::{PairedAnswer, PairedJob};
 use crowbar_protocol::lever::{
@@ -149,7 +149,7 @@ impl PairedView {
         self.error = None;
     }
 
-    fn refresh(&mut self, sequence: &mut u64, effects: &mut Vec<AgentEffect>) {
+    pub(super) fn refresh(&mut self, sequence: &mut u64, effects: &mut Vec<AgentEffect>) {
         self.page = PairedPage::Index;
         self.owners.clear();
         self.begin(sequence, PairedJob::Call(Request::Owners {}), effects);
@@ -249,109 +249,85 @@ impl PairedView {
         };
         Some(PairedJob::Call(request))
     }
-}
 
-impl ProjectFormState {
-    pub(crate) fn paired(&self) -> Option<&PairedView> {
-        if let ProjectPanel::Paired(view) = &self.panel {
-            Some(view)
-        } else {
-            None
-        }
-    }
-
-    pub(in crate::agent::controller) fn start_paired(&mut self, effects: &mut Vec<AgentEffect>) -> ProjectPanel {
-        let mut view = Box::<PairedView>::default();
-        view.refresh(&mut self.paired_sequence, effects);
-        ProjectPanel::Paired(view)
-    }
-
-    pub(super) fn disconnect_paired(&mut self) -> bool {
-        let ProjectPanel::Paired(view) = &mut self.panel else {
-            return false;
-        };
-        let message = if view.moving() {
+    pub(super) fn disconnect(&mut self) {
+        let message = if self.moving() {
             UNCONFIRMED
         } else {
             "Lever is offline. Refresh Paired threads when it reconnects."
         };
-        view.pending = None;
-        view.owners.clear();
-        view.page = PairedPage::Index;
-        view.error = Some(message.into());
-        true
+        self.pending = None;
+        self.owners.clear();
+        self.page = PairedPage::Index;
+        self.error = Some(message.into());
     }
 
-    pub(in crate::agent::controller) fn act_paired(
+    pub(super) fn act(
         &mut self,
+        sequence: &mut u64,
         action: Pick,
         blocked: impl Fn(&str) -> bool,
         effects: &mut Vec<AgentEffect>,
     ) -> Option<ThreadAction> {
-        let ProjectPanel::Paired(view) = &mut self.panel else {
-            return None;
-        };
-        let sequence = &mut self.paired_sequence;
         effects.push(AgentEffect::NotifyDrawer);
         if let Pick::Input(text) = action {
-            match &mut view.page {
+            match &mut self.page {
                 PairedPage::Index => {
-                    view.query = text;
-                    for row in &mut view.owners {
+                    self.query = text;
+                    for row in &mut self.owners {
                         row.visible = SHOW;
                     }
                 }
                 PairedPage::Address { text: address, .. } => {
                     *address = text;
-                    view.pending = None;
-                    view.error = None;
+                    self.pending = None;
+                    self.error = None;
                 }
                 _ => (),
             }
             return None;
         }
         if action == Pick::Back {
-            if view.moving() || matches!(view.page, PairedPage::Index) {
+            if self.moving() || matches!(self.page, PairedPage::Index) {
                 return Some(ThreadAction::CancelMakeProject);
             }
-            view.pending = None;
-            view.error = None;
-            if matches!(view.page, PairedPage::Moved { .. }) {
-                view.refresh(sequence, effects);
+            self.pending = None;
+            self.error = None;
+            if matches!(self.page, PairedPage::Moved { .. }) {
+                self.refresh(sequence, effects);
             } else {
-                view.page = PairedPage::Index;
+                self.page = PairedPage::Index;
             }
             focus(effects);
             return None;
         }
-        if view.busy() {
+        if self.busy() {
             return None;
         }
-        view.error = None;
+        self.error = None;
         if let Pick::More(pairing) = &action
-            && matches!(view.page, PairedPage::Index)
+            && matches!(self.page, PairedPage::Index)
         {
-            let owner = view.owners.iter_mut().find(|row| row.pairing() == pairing.as_deref())?;
+            let owner = self.owners.iter_mut().find(|row| row.pairing() == pairing.as_deref())?;
             owner.visible = owner.visible.saturating_add(SHOW);
             return None;
         }
-        if matches!(view.page, PairedPage::Index)
+        if matches!(self.page, PairedPage::Index)
             && let Pick::Local(id) = action
         {
-            let here = view.here()?;
+            let here = self.here()?;
             let row = here.threads.iter().find(|row| row.thread == id)?;
             let action = if row.archived {
                 ThreadAction::ArchivedThread(id)
             } else {
                 ThreadAction::Open(id)
             };
-            self.close();
             return Some(action);
         }
         if action == Pick::Refresh {
-            view.refresh(sequence, effects);
-        } else if let Some(job) = view.action(action, blocked) {
-            view.begin(sequence, job, effects);
+            self.refresh(sequence, effects);
+        } else if let Some(job) = self.action(action, blocked) {
+            self.begin(sequence, job, effects);
         }
         focus(effects);
         None
