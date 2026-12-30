@@ -316,33 +316,43 @@ fn goal_alternatives_a_group_beyond_the_latest_tasks_is_reachable_from_the_keybo
     deliver(&view, win, reply.clone());
     assert!(has(win, Role::Link, "Compare versions"));
     win.simulate_keystrokes("a");
-    let (key, first) = request(commands.try_iter());
-    assert_eq!((first.review, first.selected), (None, None));
-    deliver_event(&view, win, versions(key, review(true)));
-    assert!(has(win, Role::Button, "Compare changes"));
-    activate(win, "Open thread · Ending · Copy copy-Long");
-    assert!(
-        commands
+    let mut another_group = reply.clone();
+    another_group["status"]["g-map"]["version_groups"] = json!([
+        {"thread":"t-1","turn":2,"group":"newer"},
+        {"thread":"t-1","turn":2,"group":"maps"}
+    ]);
+    for (mut reply, focus) in [
+        (reply, "Compare versions"),
+        (another_group, "Group 2 · Compare versions · Turn 2 · maps"),
+    ] {
+        let (key, first) = request(commands.try_iter());
+        assert_eq!((first.review, first.selected), (None, None));
+        deliver_event(&view, win, versions(key, review(true)));
+        assert!(has(win, Role::Button, "Compare changes"));
+        activate(win, "Open thread · Ending · Copy copy-Long");
+        assert!(
+            commands
+                .try_iter()
+                .any(|command| matches!(command, AgentCommand::Select {thread: Some(id)} if id=="Long"))
+        );
+        deliver(&view, win, revised_child());
+        win.simulate_keystrokes("alt-left");
+        win.run_until_parked();
+        let back = commands
             .try_iter()
-            .any(|command| matches!(command, AgentCommand::Select {thread: Some(id)} if id=="Long"))
-    );
-    deliver(&view, win, revised_child());
-    win.simulate_keystrokes("alt-left");
-    win.run_until_parked();
-    let back = commands
-        .try_iter()
-        .find_map(|command| match command {
-            AgentCommand::OpenHistory { request, link } if link.thread == "t-1" => Some(request),
-            _ => None,
-        })
-        .unwrap();
-    deliver(&view, win, parent_history(back));
-    reply["request"] = json!(goals(&commands).request);
-    deliver(&view, win, reply);
-    model.read_with(win, |m, _| assert_eq!(m.agent.current_draft(), "Keep my draft"));
-    focus_is(win, "Compare versions");
-    win.simulate_keystrokes("enter");
-    win.run_until_parked();
+            .find_map(|command| match command {
+                AgentCommand::OpenHistory { request, link } if link.thread == "t-1" => Some(request),
+                _ => None,
+            })
+            .unwrap();
+        deliver(&view, win, parent_history(back));
+        reply["request"] = json!(goals(&commands).request);
+        deliver(&view, win, reply);
+        model.read_with(win, |m, _| assert_eq!(m.agent.current_draft(), "Keep my draft"));
+        focus_is(win, focus);
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+    }
     request(commands.try_iter());
 }
 
