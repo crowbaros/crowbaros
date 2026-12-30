@@ -159,6 +159,14 @@ pub(crate) fn access_name(access: DelegateAccess, mode: &str) -> String {
     }
 }
 
+pub(crate) fn goal_delivery_advice(thread: &str, task: &str) -> String {
+    let parent = plain(thread);
+    let task = plain(task);
+    format!(
+        "  crowbar-agent fleet receipt {parent} {task} IP:PORT\n  Retrying delivery may start the saved assignment if it never arrived.\n  crowbar-agent fleet sync {parent} {task} IP:PORT"
+    )
+}
+
 pub(crate) fn task_origin(parent: &TaskParent) -> String {
     let source = parent
         .fleet

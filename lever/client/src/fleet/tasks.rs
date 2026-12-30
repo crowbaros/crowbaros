@@ -298,20 +298,12 @@ fn assign(lever: &mut Connection, thread: &str, turn: u64, key: &str, members: &
     Ok(result)
 }
 
-pub(crate) fn goal_delivery_advice(thread: &str, task: &str) -> String {
-    let parent = plain(thread);
-    let task = plain(task);
-    format!(
-        "  crowbar-agent fleet receipt {parent} {task} IP:PORT\n  Retrying delivery may start the saved assignment if it never arrived.\n  crowbar-agent fleet sync {parent} {task} IP:PORT"
-    )
-}
-
 impl Contact {
     fn unconfirmed(self, thread: &str, task: &str) {
         match self {
             Self::SendGoal => {
                 eprintln!("Assignment unconfirmed. Check the receipt on the same machine first.");
-                eprintln!("{}", goal_delivery_advice(thread, task));
+                eprintln!("{}", crate::render::goal_delivery_advice(thread, task));
             }
             Self::Receipt => eprintln!("Could not check the receipt. No assignment or Stop was sent."),
             Self::Decide => eprintln!("Could not check the question. No assignment or answer was sent."),

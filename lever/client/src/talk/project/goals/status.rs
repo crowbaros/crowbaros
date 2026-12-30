@@ -123,7 +123,7 @@ pub(super) fn show(thread: &str, status: &GoalStatus, queue: Option<&super::Proj
                 }
                 let linked = paired.can_contact(goal.revision);
                 if linked && state == FleetTaskState::Unconfirmed && !paired.check_only(goal.revision) {
-                    println!("{}", crate::fleet::goal_delivery_advice(&task.thread, &task.id));
+                    println!("{}", crate::render::goal_delivery_advice(&task.thread, &task.id));
                     continue;
                 }
                 let operation = if !paired.independent()

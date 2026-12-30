@@ -2,8 +2,6 @@ mod preferences;
 mod projects;
 mod tasks;
 
-pub(crate) use tasks::goal_delivery_advice;
-
 use crate::commands::confirm;
 use crate::connection::{Connection, Happening, PrivateInput, Typing, plain};
 use crate::ended::Ended;
