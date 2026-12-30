@@ -647,3 +647,41 @@ fn deleting_the_remote_child_replaces_its_answer_and_check_on_the_next_contact()
         assert!(!status.contains(stale), "{status}");
     }
 }
+
+#[test]
+fn a_private_side_in_the_project_cannot_send_work_or_supply_context_to_the_other_machine() {
+    let mut work = Linked::new();
+    let mut drawer = handshake(&work.origin.lever.surface);
+    let private = "Which ending should we leave out of the review?";
+    let opened = call(
+        &mut drawer,
+        json!({
+            "op":"ask-side","draft_key":format!("{:032x}",8),"text":private,
+            "source":{"thread":work.origin.thread,"instance":"fixture","model":"fixture","effort":"high",
+                "cwd":work.origin.directory.0.join("Book"),"project":work.read["project"]}
+        }),
+    );
+    assert_eq!(opened["reply"], "sent", "{opened}");
+    let side = opened["thread"].as_str().unwrap();
+    assert_eq!(text_of(&turn_events(&mut drawer, side, 1)), "answered");
+    assert_eq!(resume(&mut drawer, side)["side"]["thread"], work.origin.thread);
+    let mut wrong = work.request("side", "Read the index");
+    wrong["operation"]["thread"] = json!(side);
+    assert_eq!(call(&mut drawer, wrong)["reply"], "error");
+    let (_route, address) = work.owner.route(&work.pair);
+    let task = work.assign("index", "Check assigned folder");
+    work.sync(&task, address);
+    work.owner.wait_for("done", 1);
+    let done = work.sync(&task, address);
+    assert_eq!(done["response"]["state"], "done", "{done}");
+    let child = done["response"]["child"]["thread"].as_str().unwrap();
+    let record = resume(&mut work.owner.person, child);
+    assert_eq!(record["turns"][0]["message"], "Check assigned folder");
+    assert!(!record.to_string().contains(private));
+    assert!(!done.to_string().contains(private));
+    let reviews = std::fs::read_to_string(work.owner.directory.0.join("reviews")).unwrap();
+    assert_eq!(reviews.lines().collect::<Vec<_>>(), ["Check assigned folder"]);
+    let guide = std::fs::read_to_string(work.owner.directory.0.join("guides")).unwrap_or_default();
+    assert!(!guide.contains(private));
+    assert_eq!(work.owner.tasks().len(), 1);
+}
