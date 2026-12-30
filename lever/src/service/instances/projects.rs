@@ -1063,6 +1063,37 @@ impl PendingProject {
         }
     }
 
+    fn cancel_assignment(&mut self, reason: &str, matches: impl FnOnce(&DelegateGroup) -> bool) -> Option<PeerReply> {
+        let (Some(peer), check) = self.request.as_ref()? else {
+            return None;
+        };
+        let (request, incoming, tool) = match check {
+            ProjectCheck::ReadRoles { request, bridge, .. } => (request, None, bridge.is_some()),
+            ProjectCheck::Assign(check) => (&check.request, check.incoming.as_ref(), check.caller.is_some()),
+            _ => return None,
+        };
+        if !matches(request) {
+            return None;
+        }
+        let reply = if let Some(incoming) = incoming {
+            let _ = incoming.reply.send(crowbar_protocol::lever::FleetReport::Stale {});
+            None
+        } else {
+            let message = if tool {
+                mcp_result(false, reason.into(), None)
+            } else {
+                error_reply(ErrorCode::Refused, reason)
+            };
+            Some(PeerReply {
+                peer_id: *peer,
+                message,
+                subscribe: None,
+            })
+        };
+        self.request = None;
+        reply
+    }
+
     fn poll(
         &mut self,
         now: Instant,
@@ -1495,35 +1526,12 @@ impl Service {
                 pending.request = None;
                 continue;
             }
-            let Some((Some(peer), check)) = &pending.request else {
-                continue;
-            };
-            let (request, incoming, tool) = match check {
-                ProjectCheck::ReadRoles { request, bridge, .. } => (request, None, bridge.is_some()),
-                ProjectCheck::Assign(check) => (&check.request, check.incoming.as_ref(), check.caller.is_some()),
-                _ => continue,
-            };
-            if thread.is_some_and(|id| id != request.thread)
-                || turn.is_some_and(|n| n != request.turn || request.is_from_peer())
-            {
-                continue;
-            }
-            if let Some(incoming) = incoming {
-                let _ = incoming.reply.send(crowbar_protocol::lever::FleetReport::Stale {});
-            } else {
-                let reason = "The task was stopped before it began.";
-                let message = if tool {
-                    mcp_result(false, reason.into(), None)
-                } else {
-                    error_reply(ErrorCode::Refused, reason)
-                };
-                replies.push(PeerReply {
-                    peer_id: *peer,
-                    message,
-                    subscribe: None,
-                });
-            }
-            pending.request = None;
+            replies.extend(
+                pending.cancel_assignment("The task was stopped before it began.", |request| {
+                    thread.is_none_or(|id| id == request.thread)
+                        && turn.is_none_or(|n| n == request.turn && !request.is_from_peer())
+                }),
+            );
         }
         self.reply_later_all(replies);
     }

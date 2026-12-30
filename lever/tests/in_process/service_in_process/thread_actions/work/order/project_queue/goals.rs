@@ -131,6 +131,40 @@ fn finish_next(plan: &mut Plan, book: &Conversation, id: &str, left: usize) {
 }
 
 #[test]
+fn stopping_or_correcting_a_goal_withdraws_its_pending_role_lookup() {
+    for change in ["stop", "correct", "stop another goal"] {
+        let mut plan = limited(&[assign("fake")]);
+        let book = Conversation::open(&mut plan);
+        let session = plan.working.turn_to(&book.thread);
+        let pair = &mut plan.working.pair;
+        let mut member = step("fake", "citations", &[]);
+        member["role"] = json!("reviewer");
+        let args = json!({"key":"check","goal":{"goal":book.goals[0],"expected_revision":1},
+            "assignments":[member]});
+        let call = tool(pair, &session, "delegate", args);
+        assert_eq!(pair.begin(&call), None);
+        let action = match change {
+            "stop" => json!({"kind":"stop","goal":book.goals[0],"expected_revision":1}),
+            "correct" => json!({"kind":"correct","goal":book.goals[0],"expected_revision":1,
+                "text":"Check the footnotes only."}),
+            _ => json!({"kind":"stop","goal":book.goals[1],"expected_revision":1}),
+        };
+        let update = json!({"op":"change-goal","version":1,"project":book.project,"thread":book.thread,
+            "key":format!("{:032x}", 4),"change":action});
+        let saved = person(pair, &update);
+        assert_eq!(saved["reply"], "goal-changed", "{saved}");
+        let reply = pair.next();
+        if change == "stop another goal" {
+            assert_eq!(receipt(&reply)["tasks"][0]["project_limit"], 1);
+            assert_eq!(pair.count("tasks"), 2);
+        } else {
+            refused(&reply, "stopped before it began");
+            assert_eq!(pair.count("tasks"), 1);
+        }
+    }
+}
+
+#[test]
 fn two_goals_and_an_independent_parent_drain_in_order_while_messages_and_another_project_proceed() {
     let mut plan = limited(&[assign("fake")]);
     let book = Conversation::open(&mut plan);

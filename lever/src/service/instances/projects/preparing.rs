@@ -363,20 +363,16 @@ impl Service {
 
     pub(in crate::service) fn cancel_goal_checks(&mut self, thread: &str, goal: &str) {
         self.end_preparing(|_, entry| entry.request.thread == thread && entry.goal.as_deref() == Some(goal));
-        let mut replies = Vec::new();
-        for pending in &mut self.instances.projects {
-            if let Some((Some(peer), ProjectCheck::Assign(check))) = &pending.request
-                && check.request.thread == thread
-                && check.request.goal.as_ref().is_some_and(|work| work.goal == goal)
-            {
-                replies.push(PeerReply {
-                    peer_id: *peer,
-                    message: mcp_result(false, STOPPED.into(), None),
-                    subscribe: None,
-                });
-                pending.request = None;
-            }
-        }
+        let replies = self
+            .instances
+            .projects
+            .iter_mut()
+            .filter_map(|pending| {
+                pending.cancel_assignment(STOPPED, |request| {
+                    request.thread == thread && request.goal.as_ref().is_some_and(|work| work.goal == goal)
+                })
+            })
+            .collect::<Vec<_>>();
         self.reply_later_all(replies);
     }
 
