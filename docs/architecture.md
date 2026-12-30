@@ -2497,6 +2497,30 @@ Lever to inspect or settle a request on its service loop.
   prevents another start. An independent child keeps its origin machine
   and assignment IDs. The parent cannot be deleted while an attached
   assignment has no outcome and its local wait remains open.
+- A [linked goal assignment](../lever/fleet-tasks.md#send-part-of-a-project-goal)
+  binds the original project conversation, goal and revision to the
+  member, confirmed pairing, offered thread, project folder identity
+  and optional managed copy. The assignment route checks those folders
+  on the receiving machine. An address can change without changing the
+  member. The originating machine commits the goal route with the
+  outbox entry and rechecks the revision and link before starting work.
+  A status request can only read a receipt, even after a link is restored.
+  The original message identifies the goal's source. At assignment,
+  `goal_routes` records the latest completion sequence for this goal in
+  its conversation and the IDs of requests already declined there.
+  A retry keeps both. Lever saves a delegation proposal's target in
+  `requests.proposed_goal` with the request. A single message without
+  a goal of its own can propose work for several goals. Each decline
+  belongs to the goal named by that proposal.
+  Before returning the report and before dispatch,
+  Lever checks for later interruptions by completion order and for
+  newly declined requests by ID. Either holds the result. A helper's
+  request can outlive its turn, a newer report can finish before a
+  waiting prompt and a harness can reopen a finished turn. Thread
+  Stop still applies. Local groups and waits keep their source checks.
+  The receiving machine keeps its own task and decision records. Its
+  receipt can report a test command's state from the exact child turn.
+  That observation stays separate from checks in the originating project.
 - The person can offer one verified assignment route to a named parent
   with [handoffs](../lever/fleet-tasks.md#let-the-agent-hand-off-a-task).
   Only its verified ordinary main session can select the temporary offer.

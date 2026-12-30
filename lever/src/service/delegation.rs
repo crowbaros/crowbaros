@@ -719,7 +719,7 @@ impl Service {
         if request.is_outgoing() {
             self.check_read_only_brief(request)?;
         }
-        if !request.is_from_peer()
+        if request.inherits_turn_goal()
             && record.goal_turn(&request.thread, request.turn).map_err(storage)? == crate::store::GoalTurn::Closed
         {
             return Err(error_outcome(

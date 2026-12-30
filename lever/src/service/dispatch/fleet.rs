@@ -14,7 +14,7 @@ use crate::fleet::{Failure, Route, Update};
 use crate::log::Log;
 use crowbar_protocol::lever::{
     ErrorCode, FleetAnswer, FleetCall, FleetChoice, FleetDecision, FleetQuestion, FleetReply, FleetReport,
-    FleetRequest, FleetTicket, Reply, RequestState,
+    FleetRequest, FleetTicket, Reply, RequestState, fleet_message_fits,
 };
 use std::collections::{BTreeMap, HashSet};
 
@@ -172,9 +172,9 @@ impl Service {
             _ => crate::fleet::ProjectJob::None,
         };
         if let FleetRequest::Contact { operation, .. } = &request
-            && !self.can_send_to_peer(operation)
+            && let Err(reason) = self.check_peer_message(operation)
         {
-            return wire::error_outcome(ErrorCode::Refused, "Keep private or oversized answers on this machine.");
+            return wire::error_outcome(ErrorCode::Refused, reason);
         }
         let Some(state) = self.store_dir() else {
             return wire::error_outcome(ErrorCode::StorageError, "Lever could not open the fleet record.");
@@ -280,11 +280,20 @@ impl Service {
     }
 
     fn can_send_to_peer(&mut self, value: &impl serde::Serialize) -> bool {
+        self.check_peer_message(value).is_ok()
+    }
+
+    fn check_peer_message(&mut self, value: &impl serde::Serialize) -> Result<(), &'static str> {
+        let fields =
+            serde_json::to_value(value).map_err(|_| "Could not prepare this message for the assigned machine.")?;
+        if !fleet_message_fits(&fields) {
+            return Err("The complete message exceeds 40 KiB. Shorten it before sending.");
+        }
         let secrets = self.secret_files();
-        serde_json::to_value(value).is_ok_and(|fields| {
-            serde_json::to_vec(&fields).is_ok_and(|body| body.len() <= 40 * 1024)
-                && public_fields(&fields, &|text| !secrets.private_on_this_machine(text))
-        })
+        if !public_fields(&fields, &|text| !secrets.private_on_this_machine(text)) {
+            return Err("Keep private information on this machine.");
+        }
+        Ok(())
     }
 
     fn live_decision(&mut self, route: &Route, id: &str) -> Option<FleetDecision> {

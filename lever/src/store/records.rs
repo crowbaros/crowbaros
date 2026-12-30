@@ -302,6 +302,20 @@ impl DelegateGroup {
         matches!(self.fleet, Some(FleetGroup::Incoming { .. }))
     }
 
+    pub(crate) fn inherits_turn_goal(&self) -> bool {
+        !self.is_from_peer() && self.linked_goal().is_none()
+    }
+
+    pub(crate) fn linked_goal(&self) -> Option<(&FleetPair, &crowbar_protocol::lever::FleetGoal)> {
+        let FleetGroup::Outgoing(members) = self.fleet.as_ref()? else {
+            return None;
+        };
+        let [member] = members.as_slice() else {
+            return None;
+        };
+        Some((&member.pair, member.goal.as_deref()?))
+    }
+
     pub(crate) fn for_fleet(
         thread: String,
         turn: u64,
@@ -324,6 +338,16 @@ impl DelegateGroup {
             after: Vec::new(),
             workspace: None,
         };
+        let goal =
+            match &fleet {
+                FleetGroup::Outgoing(members) => members.first().and_then(|member| member.goal.as_ref()).map(|scope| {
+                    crowbar_protocol::lever::GoalWork {
+                        goal: scope.goal.clone(),
+                        expected_revision: scope.revision,
+                    }
+                }),
+                FleetGroup::Handoff { .. } | FleetGroup::Incoming { .. } => None,
+            };
         let assignments = match &fleet {
             FleetGroup::Outgoing(tasks) => tasks.iter().map(|task| choice(&task.work)).collect(),
             FleetGroup::Handoff { assignment, .. } => vec![choice(&assignment.work)],
@@ -335,7 +359,7 @@ impl DelegateGroup {
             key,
             purpose,
             assignments,
-            goal: None,
+            goal,
             inherited_goal: false,
             allow_unreviewed: None,
             fleet: Some(fleet),

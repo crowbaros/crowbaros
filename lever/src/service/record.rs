@@ -562,7 +562,9 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn check_goal_route(&self, request: &DelegateGroup) -> Result<(), ProjectError> {
-        if request.goal.is_some() {
+        if let Some((_, goal)) = request.linked_goal() {
+            self.check_goal_owner(&goal.project, &request.thread)?;
+        } else if request.goal.is_some() {
             self.routing_source(&request.thread, request.turn)?;
         }
         self.store.check_goal_route(request)
@@ -1166,11 +1168,13 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn turn_stopping(&self, thread_id: &str, turn: u64) -> bool {
-        self.goal_closed(thread_id, turn)
-            || self
-                .turns
-                .working_turn(thread_id)
-                .is_some_and(|active| active.turn == turn && active.stop_asked.is_some())
+        self.goal_closed(thread_id, turn) || self.turn_stop_asked(thread_id, turn)
+    }
+
+    pub(super) fn turn_stop_asked(&self, thread_id: &str, turn: u64) -> bool {
+        self.turns
+            .working_turn(thread_id)
+            .is_some_and(|active| active.turn == turn && active.stop_asked.is_some())
     }
 
     pub(super) fn session_turn(&self, thread: &str) -> Option<u64> {
@@ -4997,6 +5001,16 @@ impl<'a> Recorder<'a> {
         target: super::turns::RequestTarget,
         log: &mut Log,
     ) -> Result<Broadcast, (ErrorCode, &'static str)> {
+        self.request_for_goal(request, target, None, log)
+    }
+
+    pub(super) fn request_for_goal(
+        &mut self,
+        request: &NewRequest<'_>,
+        target: super::turns::RequestTarget,
+        proposed_goal: Option<&str>,
+        log: &mut Log,
+    ) -> Result<Broadcast, (ErrorCode, &'static str)> {
         if matches!(target, super::turns::RequestTarget::Bridge(_))
             && [Some(request.title), request.detail, request.path]
                 .into_iter()
@@ -5015,7 +5029,7 @@ impl<'a> Recorder<'a> {
             path: path.as_deref(),
             ..*request
         };
-        self.hold_request(&safe, target, |_| {}, log)
+        self.keep_request(&safe, target, proposed_goal, |_| {}, log)
             .map(|(_, event)| event)
             .ok_or((ErrorCode::StorageError, "Could not record the request."))
     }
@@ -5027,11 +5041,27 @@ impl<'a> Recorder<'a> {
         show: impl FnOnce(&mut RequestRecord),
         log: &mut Log,
     ) -> Option<(String, Broadcast)> {
+        self.keep_request(request, target, None, show, log)
+    }
+
+    fn keep_request(
+        &mut self,
+        request: &NewRequest<'_>,
+        target: super::turns::RequestTarget,
+        proposed_goal: Option<&str>,
+        show: impl FnOnce(&mut RequestRecord),
+        log: &mut Log,
+    ) -> Option<(String, Broadcast)> {
         let inserted = if matches!(target, super::turns::RequestTarget::Access) {
             self.turns
                 .working_prompt(request.thread_id, request.turn_number)?
                 .access_binding()
-                .and_then(|binding| self.store.insert_waiting_request(request, unix_now(), Some(&binding)))
+                .and_then(|binding| {
+                    self.store
+                        .insert_waiting_request(request, unix_now(), Some(&binding), None)
+                })
+        } else if let Some(goal) = proposed_goal {
+            self.store.insert_waiting_request(request, unix_now(), None, Some(goal))
         } else {
             self.store.insert_request(request, unix_now())
         };

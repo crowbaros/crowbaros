@@ -433,6 +433,13 @@ The person can go from a goal to the original message, a request or
 the work behind a result and return to the same place and draft.
 The saved record is available even with every harness offline.
 
+A person can give part of a goal to a linked project on a paired
+machine. They choose the machine, folder or copy, harness and read-only
+limits, then write the brief. The original conversation keeps the goal
+and shows the assignment's revision, answer and where it was checked.
+The machines keep their own files and permissions. A Stop that may not
+have reached the other machine stays visible until its outcome is known.
+
 Coming back to a project, the person can see which instructions still
 apply, what the Agent did and what Lever observed. A change to an
 observed file or an unavailable source is marked when they check again.

@@ -5,7 +5,7 @@ use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-pub(super) const SCHEMA_VERSION: u32 = 76;
+pub(super) const SCHEMA_VERSION: u32 = 77;
 
 pub(super) fn file_name(version: u32, schema: &str) -> String {
     let digest = format!("{:x}", Sha256::digest(schema));
@@ -396,7 +396,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          SELECT w.*,coalesce(w.copy_id,t.goal_copy_id) AS work_copy
          FROM main.goal_turns w LEFT JOIN main.tasks t ON t.id=w.assignment;
          CREATE TEMP VIEW goal_denials AS
-         SELECT id,thread_id,turn_number FROM main.requests
+         SELECT id,thread_id,turn_number,proposed_goal FROM main.requests
          WHERE state='answered' AND kind NOT IN ('question','keep_note') AND answer IN ('no','never','declined');
          CREATE TEMP VIEW declined_assignments AS
          SELECT t.id AS task,r.thread_id,r.turn_number FROM main.tasks t
@@ -458,7 +458,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          WHEN EXISTS (SELECT 1 FROM goal_denials WHERE id=NEW.id)
          BEGIN
              INSERT INTO changed_recoveries SELECT id FROM held_goal_reports
-             WHERE parent_thread=NEW.thread_id AND (parent_turn=NEW.turn_number OR goal IN (
+             WHERE parent_thread=NEW.thread_id AND (parent_turn=NEW.turn_number OR goal=NEW.proposed_goal OR goal IN (
                  SELECT goal FROM main.goal_turns WHERE thread=NEW.thread_id AND turn=NEW.turn_number))
              UNION ALL
              SELECT g.id FROM declined_assignments r JOIN main.tasks t ON t.id=r.task
@@ -939,6 +939,7 @@ CREATE TABLE requests (
     turn_number INTEGER NOT NULL,
     act_id TEXT,
     subagent_id TEXT,
+    proposed_goal TEXT REFERENCES project_goals(id) ON DELETE SET NULL,
     kind TEXT NOT NULL,
     title TEXT NOT NULL,
     detail TEXT,
@@ -1491,6 +1492,9 @@ CREATE TABLE goal_routes (
     group_id TEXT PRIMARY KEY NOT NULL REFERENCES task_groups(id) ON DELETE CASCADE,
     goal TEXT NOT NULL,
     revision INTEGER NOT NULL,
+    linked_after_completion INTEGER CHECK(linked_after_completion>=0),
+    linked_prior_denials TEXT CHECK(linked_prior_denials IS NULL OR json_type(linked_prior_denials)='array'),
+    CHECK((linked_after_completion IS NULL)=(linked_prior_denials IS NULL)),
     FOREIGN KEY(goal,revision) REFERENCES goal_revisions(goal,revision) ON DELETE CASCADE
 );
 CREATE INDEX groups_by_goal ON goal_routes(goal,revision);

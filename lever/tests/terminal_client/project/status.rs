@@ -6,6 +6,36 @@ fn goal(id: &str, text: &str, state: &str) -> Value {
 }
 
 #[test]
+fn a_lost_handoff_warns_that_sync_can_send_the_brief_before_offering_the_command() {
+    let lab = Lab::empty();
+    let (mut client, mut peer) = project_connection(&lab, &["project", "Book", "--status"]);
+    project_list(
+        &mut peer,
+        json!([{"thread":"t-book","project":"book","conversation":true,"cwd":"/book","mode":"ask-first"}]),
+    );
+    assert_eq!(read_framed(&mut peer)["op"], "project-goals");
+    let reply = json!({"reply":"project-goals","project":"book","thread":"t-book","version":1,"idle":false,
+        "goals":[goal("g-review","Check the index","open")],
+        "status":{"g-review":{"kind":"waiting","next":"Check the assignment.","tasks":[
+            {"id":"task-review","group":"group-review","thread":"t-book","turn":2,"state":"working",
+                "paired":{"origin":{"id":"A","name":"Reader"},"revision":1,"instance":"fixture",
+                    "model":"fixture","effort":"high","access":"commands",
+                    "view":{"direction":"outgoing","machine":{"id":"B","name":"Writer"},"thread":"t-owner",
+                        "state":"unsent","unconfirmed":true,"handoff":true}}}]}}});
+    write_framed(&mut peer, &reply);
+    assert_eq!(client.ended(), 0);
+    let shown = client.out.lock().unwrap();
+    let sync = shown.find("fleet sync t-book task-review IP:PORT").unwrap();
+    assert!(!shown.contains("fleet receipt"), "{shown}");
+    assert!(
+        shown
+            .find("Check the owner first. If the brief never arrived, fleet sync can send it.")
+            .is_some_and(|warning| warning < sync),
+        "{shown}"
+    );
+}
+
+#[test]
 fn goal_status_terminal_ranks_across_pages_and_names_the_same_requests_results_and_sources() {
     let lab = Lab::empty();
     let (mut client, mut peer) = project_connection(&lab, &["project", "Book", "--status"]);

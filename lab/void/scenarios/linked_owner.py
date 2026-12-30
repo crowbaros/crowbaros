@@ -68,6 +68,44 @@ def wait_for(file, lever):
         time.sleep(0.1)
 
 
+def reader(root, owner, metadata):
+    folder = metadata['folder']
+    (root / 'limited-tools').write_text('[]')
+    with person(owner) as (send, receive):
+        send(op='models', instance='fixture', cwd=folder)
+        receive()
+        send(op='send', project=metadata['project'], cwd=folder, instance='fixture',
+             mode='unrestricted', text='Read the index')
+        thread = receive()['thread']
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            send(op='resume', thread=thread)
+            if receive()['turns'][0]['state'] == 'done':
+                return thread
+            time.sleep(0.1)
+    raise RuntimeError('The offered thread did not finish opening')
+
+
+@contextmanager
+def accepting(owner, selected, metadata):
+    if 'thread' not in metadata:
+        yield metadata
+        return
+    with person(owner) as (send, receive):
+        thread = metadata['thread']
+        send(op='fleet', action='accept-tasks', pair=selected, thread=thread, listen='127.0.0.1:0')
+        route = receive()
+        if (not route['address'].startswith('127.0.0.1:') or route['thread'] != thread or route['pair'] != selected):
+            raise ValueError('Expected the selected assignment route on loopback')
+        send(op='fleet', action='wait')
+        yield dict(metadata, task_address=route['address'])
+
+
+def announce(root, name, data):
+    (root / 'reply.tmp').write_text(json.dumps(data))
+    (root / 'reply.tmp').rename(root / name)
+
+
 def serve(root, visitor, route):
     folder = root / 'Stories'
     runtime = root / 'runtime'
@@ -102,11 +140,24 @@ def serve(root, visitor, route):
                     raise ValueError('Expected a loopback route')
                 send(op='fleet', action='wait')
                 metadata = dict(address=address, project=project, machine=selected['local']['id'], folder=str(folder))
-                (root / 'ready.tmp').write_text(json.dumps(metadata))
-                (root / 'ready.tmp').rename(root / 'ready')
-                wait_for(root / 'disconnect', lever)
+                if (root / 'tasks').exists():
+                    metadata['thread'] = reader(root, owner, metadata)
+                with accepting(owner, selected, metadata) as offered:
+                    announce(root, 'ready', offered)
+                    wait_for(root / 'disconnect', lever)
             (root / 'offline').touch()
-            wait_for(root / 'finish', lever)
+            if 'thread' in metadata:
+                wait_for(root / 'reconnect', lever)
+                with accepting(owner, selected, metadata) as offered:
+                    announce(root, 'returned', offered)
+                    wait_for(root / 'disconnect-stop', lever)
+                (root / 'stop-offline').touch()
+                wait_for(root / 'follow-up', lever)
+                with accepting(owner, selected, metadata) as offered:
+                    announce(root, 'stop-ready', offered)
+                    wait_for(root / 'finish', lever)
+            else:
+                wait_for(root / 'finish', lever)
         finally:
             lever.terminate()
             try:

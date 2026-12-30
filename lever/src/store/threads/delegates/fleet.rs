@@ -1,5 +1,7 @@
 use crate::store::{FleetGroup, Store, fleet_digest, fleet_slot};
-use crowbar_protocol::lever::{FleetTaskId, FleetTaskState, FleetTaskView};
+use crowbar_protocol::lever::{
+    FleetCall, FleetTaskCall, FleetTaskId, FleetTaskState, FleetTaskView, fleet_message_fits,
+};
 use rusqlite::params;
 
 fn saved(value: &impl serde::Serialize) -> Result<String, String> {
@@ -27,6 +29,7 @@ impl Store {
                 .ok_or("Missing task destination.")?;
                 let pair = &choice.pair;
                 let id = FleetTaskId {
+                    goal: choice.goal.clone(),
                     origin: pair.local.id.clone(),
                     destination: pair.peer.id.clone(),
                     pairing: pair.pairing.clone(),
@@ -40,7 +43,16 @@ impl Store {
                 if !id.goes_to(pair) || !choice.work.access.limited() {
                     return Err("Check the destination and access for this assignment.".into());
                 }
+                let operation = FleetCall::Task(Box::new(FleetTaskCall::Start {
+                    id: id.clone(),
+                    work: choice.work.clone(),
+                }));
+                if !fleet_message_fits(&operation) {
+                    return Err("The complete assignment exceeds 40 KiB. Shorten the brief before sending.".into());
+                }
                 let summary = FleetTaskView::Outgoing {
+                    goal: id.goal.clone(),
+                    check: None,
                     machine: pair.peer.clone(),
                     thread: choice.thread.clone(),
                     handoff: matches!(fleet, FleetGroup::Handoff { .. }),
@@ -63,6 +75,7 @@ impl Store {
                     return Err("The incoming assignment no longer matches this route.".into());
                 }
                 let summary = FleetTaskView::Incoming {
+                    goal: id.goal.clone(),
                     machine: pair.peer.clone(),
                     parent: id.parent.clone(),
                     turn: id.turn,

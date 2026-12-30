@@ -43,6 +43,9 @@ usage: crowbar-agent fleet list                         show this machine and it
        crowbar-agent fleet inspect ID IP:PORT
        crowbar-agent fleet link LOCAL ID IP:PORT PROJECT
        crowbar-agent fleet links [LOCAL]
+       crowbar-agent fleet receipt PARENT TASK IP:PORT  check a linked task without starting or stopping it
+       crowbar-agent fleet goal-targets LOCAL ID IP:PORT
+       crowbar-agent fleet assign-goal LOCAL ID IP:PORT TARGET GOAL REV KEY INSTANCE MODEL EFFORT ACCESS BRIEF
        crowbar-agent fleet unlink LOCAL ID
        crowbar-agent fleet threads LOCAL ID [QUERY]
        crowbar-agent fleet open LOCAL ID THREAD [BEFORE]
@@ -60,6 +63,10 @@ Offline machines show their last saved threads.
 For project commands, LOCAL is a project ID here. PROJECT and THREAD belong to the folder owner.
 Run link in a terminal. Check the folder and its ID against inspect, then type yes at the prompt.
 Use a new KEY for each message. If a receipt is missing, use resolve with the same KEY.
+
+For a goal use the address from fleet accept. Inspect it with goal-targets before assign-goal.
+Use the displayed TARGET and the GOAL and REV from project LOCAL --status.
+Keep the goal brief within 24 KiB. It travels with the choices and IDs. The conversation stays here.
 
 Give one to three members. Each MEMBER is
 ID IP:PORT THREAD INSTANCE MODEL EFFORT ACCESS BRIEF
@@ -144,7 +151,9 @@ pub(crate) fn parse(args: &[String]) -> Result<Action, String> {
             id,
             Operation::Handoffs((*parent).into(), address(at)?, (*thread).into()),
         ),
-        ["stop", _, _, _] | ["assign" | "sync" | "decide" | "close", ..] => tasks::parse(&words).map(Action::Task),
+        ["stop", _, _, _] | ["assign" | "sync" | "receipt" | "decide" | "close", ..] => {
+            tasks::parse(&words).map(Action::Task)
+        }
 
         ["list"] => Ok(Action::List),
         ["offer", name, bind] if !name.trim().is_empty() => Ok(Action::Offer((*name).into(), address(bind)?)),
@@ -192,7 +201,7 @@ pub(crate) fn execute(lever: &mut Connection, action: &Action) -> io::Result<End
     if matches!(
         action,
         Action::Threads(threads::Action::Move(..))
-            | Action::Task(tasks::Command::Decide(..))
+            | Action::Task(tasks::Command::Contact(tasks::Contact::Decide, ..))
             | Action::Offer(..)
             | Action::Pair(..)
             | Action::Peer(_, Operation::Answer(_) | Operation::Remove)
@@ -660,6 +669,34 @@ mod tests {
     }
 
     #[test]
+    fn a_linked_brief_is_limited_in_bytes_before_contacting_the_machine() {
+        let peer = "A".repeat(43);
+        let target = "a".repeat(64);
+        let assign = |brief: &str| {
+            read(&[
+                "fleet",
+                "assign-goal",
+                "project",
+                &peer,
+                "127.0.0.1:4200",
+                &target,
+                "goal",
+                "1",
+                "key",
+                "reader",
+                "fixture",
+                "high",
+                "commands",
+                brief,
+            ])
+        };
+        let mut brief = "é".repeat(12 * 1024);
+        assert!(matches!(assign(&brief), Ok(Command::Fleet(Action::Project(_)))));
+        brief.push('a');
+        assert!(assign(&brief).unwrap_err().contains("24 KiB"));
+    }
+
+    #[test]
     fn paired_tasks_require_an_exact_target_and_one_to_three_complete_members() {
         let desk = "A".repeat(43);
         let at = "127.0.0.1:4200";
@@ -712,7 +749,7 @@ mod tests {
             read(&["fleet", "stop", "local", &desk, "thread", "1"]),
             Ok(Command::Fleet(Action::Project(_)))
         ));
-        for action in ["sync", "stop", "decide"] {
+        for action in ["sync", "receipt", "stop", "decide"] {
             assert!(matches!(
                 read(&["fleet", action, "parent", "task", at]),
                 Ok(Command::Fleet(Action::Task(_)))

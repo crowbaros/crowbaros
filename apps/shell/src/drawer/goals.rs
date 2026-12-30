@@ -1,11 +1,12 @@
 use super::{AgentSurface, ThreadAction};
 use crate::agent::AgentIntent;
 use crate::agent::controller::{
-    GoalAction, GoalCopies, GoalPasteErrors, GoalPlace, GoalTarget, GoalWords, GoalsPanel, PasteFailure,
+    GoalAction, GoalCopies, GoalPasteErrors, GoalPlace, GoalTarget, GoalWords, GoalsPanel, PairedGoalAction,
+    PasteFailure,
 };
 use crate::composer::Composer;
 use crate::theme::Palette;
-use crowbar_protocol::lever::{GoalDestination, GoalLink, GoalState, MAX_GOAL_BYTES};
+use crowbar_protocol::lever::{GoalDestination, GoalLink, GoalState, MAX_GOAL_BYTES, MAX_PAIRED_BRIEF_BYTES};
 use gpui::{prelude::*, *};
 use std::{cell::Cell, rc::Rc};
 
@@ -17,6 +18,8 @@ const FIELDS: [(&str, &str); 3] = [
 
 pub(super) struct GoalForm {
     pub(super) fields: [Entity<Composer>; 3],
+    pub(super) brief: Entity<Composer>,
+    _brief_changed: Subscription,
     pub(super) restored: Cell<Option<u64>>,
     pub(super) placed: Rc<Cell<Option<(usize, Pixels)>>>,
     _changed: [Subscription; 3],
@@ -32,7 +35,21 @@ impl GoalForm {
                 field
             })
         });
+        let brief = cx.new(|cx| {
+            let mut field = Composer::for_note(
+                "Assignment brief",
+                "What should this machine check?",
+                MAX_PAIRED_BRIEF_BYTES,
+                scroll,
+                cx,
+            );
+            field.require_whole_paste();
+            field.palette = palette;
+            field
+        });
         Self {
+            _brief_changed: cx.observe(&brief, |this, _, cx| this.brief_changed(cx)),
+            brief,
             _changed: fields
                 .each_ref()
                 .map(|field| cx.observe(field, |this, _, cx| this.goal_field_changed(cx))),
@@ -43,7 +60,7 @@ impl GoalForm {
     }
 
     pub(super) fn set_palette(&self, palette: Palette, cx: &mut App) {
-        for field in &self.fields {
+        for field in self.fields.iter().chain([&self.brief]) {
             field.update(cx, |field, _| field.palette = palette);
         }
     }
@@ -100,6 +117,16 @@ impl GoalForm {
         }
     }
 
+    pub(super) fn can_send_brief(&self, form: &crate::agent::controller::PairedForm, cx: &App) -> bool {
+        let field = self.brief.read(cx);
+        form.writing()
+            && form.brief_ready()
+            && form.brief == field.text()
+            && !field.is_composing()
+            && !field.has_context_menu()
+            && field.unresolved_paste().is_none()
+    }
+
     pub(super) fn focused(&self, window: &Window, cx: &App) -> Option<&Entity<Composer>> {
         self.fields
             .iter()
@@ -144,6 +171,7 @@ fn list_key(panel: &GoalsPanel, key: &str) -> Option<GoalAction> {
             GoalCopies::versions(panel.status.get(&current.goal)?.single_version_group()?),
         )),
         "p" if current.state == GoalState::Open => Some(GoalAction::Copies(target, GoalCopies::Project)),
+        "l" if current.state == GoalState::Open => Some(GoalAction::Paired(PairedGoalAction::SendTo(target))),
         "v" => Some(GoalAction::Copies(
             target,
             GoalCopies::Result(panel.status.get(&current.goal)?.integration.as_ref()?.point.clone()),
@@ -196,6 +224,23 @@ fn read_link(panel: &GoalsPanel, key: &str, offset: Pixels) -> Option<GoalAction
 }
 
 impl AgentSurface {
+    fn brief_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(form) = self
+            .goals_panel(cx)
+            .and_then(|g| g.paired.as_ref())
+            .filter(|f| f.writing())
+        {
+            let field = self.goal_form().brief.read(cx);
+            let text = field.text();
+            let error = field.unresolved_paste();
+            if form.brief != text || form.paste_error != error {
+                let update = ThreadAction::Goal(GoalAction::Paired(PairedGoalAction::Brief(text, error)));
+                self.update_project_field(AgentIntent::Action(update), cx);
+            }
+            cx.notify();
+        }
+    }
+
     fn goal_field_changed(&mut self, cx: &mut Context<Self>) {
         if let Some(panel) = self.goals_panel(cx).filter(|panel| panel.editing()) {
             let words = self.goal_form().words(cx);
@@ -213,6 +258,13 @@ impl AgentSurface {
     }
 
     pub(super) fn goal_menu(&self, window: &Window, cx: &App) -> Option<Deferred> {
+        if self
+            .goals_panel(cx)
+            .and_then(|g| g.paired.as_ref())
+            .is_some_and(|f| f.writing())
+        {
+            return Composer::context_menu_overlay(&self.goal_form().brief, window, cx);
+        }
         let _ = self.goals_panel(cx).filter(|panel| panel.editing())?;
         Composer::context_menu_overlay(self.goal_form().focused(window, cx)?, window, cx)
     }
@@ -227,7 +279,33 @@ impl AgentSurface {
         if plain && matches!(key, "pageup" | "pagedown") {
             return self.scroll_project_review(key, cx);
         }
-        let action = if panel.editing() {
+        let action = if let Some(form) = &panel.paired {
+            let field = &self.goal_form().brief;
+            let writing = field.focus_handle(cx).is_focused(window);
+            if key != "enter" || form.pending.is_some() {
+                return false;
+            }
+            if form.addressing() && plain && self.project_search_focused(window, cx) {
+                if self.composing_search(cx) {
+                    return true;
+                }
+                GoalAction::Paired(PairedGoalAction::Check)
+            } else if form.writing() && writing && !field.read(cx).is_composing() && !field.read(cx).has_context_menu()
+            {
+                if plain {
+                    if !event.is_held {
+                        field.update(cx, Composer::insert_newline);
+                    }
+                    return true;
+                }
+                if modifiers != Modifiers::control() {
+                    return false;
+                }
+                GoalAction::Paired(PairedGoalAction::Send)
+            } else {
+                return false;
+            }
+        } else if panel.editing() {
             let form = self.goal_form();
             if key == "c" && modifiers == Modifiers::alt() {
                 GoalAction::Cancel

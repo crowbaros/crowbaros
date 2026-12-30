@@ -12,6 +12,7 @@ use std::sync::mpsc;
 fn inspect(service: &mut Service, route: &Route, peer: u64) -> mpsc::Receiver<FleetReport> {
     let (reply, result) = mpsc::channel();
     let id = FleetTaskId {
+        goal: None,
         origin: route.pair.peer.id.clone(),
         destination: route.pair.local.id.clone(),
         pairing: route.pair.pairing.clone(),
@@ -165,6 +166,7 @@ fn handoff(origin: &mut Service, log: &mut Log, assignment: FleetAssignment, key
 
 fn work_for(destination: &FleetDestination, thread: &str) -> FleetAssignment {
     FleetAssignment {
+        goal: None,
         pair: destination.pair.clone(),
         thread: thread.into(),
         work: FleetWork {
@@ -293,6 +295,7 @@ fn a_busy_status_check_does_not_interrupt_a_siblings_pending_stop() {
     let offer = FleetReply::Received {
         destination,
         response: FleetReport::Task(Box::new(FleetTaskReport::Targets {
+            linked: None,
             thread: target.thread.clone(),
             capacity: None,
             targets: Vec::new(),

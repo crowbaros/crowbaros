@@ -101,6 +101,7 @@ impl Handoffs {
             return false;
         };
         let FleetTaskReport::Targets {
+            linked: None,
             thread,
             capacity,
             targets,
@@ -277,7 +278,12 @@ impl Service {
         };
         Ok(FleetGroup::Handoff {
             offer,
-            assignment: Box::new(FleetAssignment { pair, thread, work }),
+            assignment: Box::new(FleetAssignment {
+                pair,
+                thread,
+                work,
+                goal: None,
+            }),
         })
     }
 

@@ -300,7 +300,7 @@ fn delete(machine: &mut Machine, thread: &str) {
     assert_eq!(reply["reply"], "deleted", "{reply}");
 }
 
-fn detach(owner: &mut Machine, child: &str) {
+pub(super) fn detach(owner: &mut Machine, child: &str) {
     let task = owner
         .tasks()
         .into_iter()

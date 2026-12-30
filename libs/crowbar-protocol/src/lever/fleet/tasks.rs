@@ -1,5 +1,8 @@
 use super::super::{DelegateAccess, DelegateCapacity, DelegateModel, DelegateStatus};
-use super::{FleetAnswer, FleetDecision, FleetMachine, FleetPair, FleetTicket, MachineId};
+use super::{
+    FleetAnswer, FleetCopy, FleetDecision, FleetGoal, FleetMachine, FleetPair, FleetTicket, LinkedTarget, MachineId,
+    ProjectPlace,
+};
 use serde::{Deserialize, Serialize};
 
 pub fn paired_stop_notice(thread: &str) -> String {
@@ -27,6 +30,8 @@ pub struct FleetWork {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FleetAssignment {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<Box<FleetGoal>>,
     pub pair: FleetPair,
     pub thread: String,
     pub work: FleetWork,
@@ -36,6 +41,8 @@ pub struct FleetAssignment {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FleetTaskId {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<Box<FleetGoal>>,
     pub origin: MachineId,
     pub destination: MachineId,
     pub pairing: String,
@@ -57,6 +64,7 @@ impl FleetTaskId {
             && self.turn > 0
             && self.turn <= i64::MAX as u64
             && self.position < 3
+            && self.goal.as_ref().is_none_or(|goal| goal.valid_for(pair))
             && valid(&self.parent)
             && valid(&self.group)
             && valid(&self.task)
@@ -170,6 +178,8 @@ impl FleetTaskState {
 #[serde(tag = "direction", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum FleetTaskView {
     Incoming {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        goal: Option<Box<FleetGoal>>,
         machine: FleetMachine,
         parent: String,
         turn: u64,
@@ -178,6 +188,10 @@ pub enum FleetTaskView {
         position: u8,
     },
     Outgoing {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        goal: Option<Box<FleetGoal>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        check: Option<FleetCheck>,
         machine: FleetMachine,
         thread: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -206,6 +220,8 @@ impl FleetTaskView {
 
     pub(crate) fn advances_result(&self, previous: &Self) -> bool {
         let Self::Outgoing {
+            goal,
+            check,
             machine,
             thread,
             handoff,
@@ -219,6 +235,8 @@ impl FleetTaskView {
             return false;
         };
         let Self::Outgoing {
+            goal: old_goal,
+            check: old_check,
             machine: old_machine,
             thread: old_thread,
             handoff: was_handoff,
@@ -234,6 +252,12 @@ impl FleetTaskView {
         state.ended()
             && handoff == was_handoff
             && (machine, thread, state, child) == (old_machine, old_thread, old_state, old_child)
+            && goal == old_goal
+            && if notice.is_some() {
+                check.is_none()
+            } else {
+                check == old_check
+            }
             && (!was_independent || *independent)
             && (notice.is_some_and(|next| next.replaces(*old_notice))
                 || notice == old_notice && *independent && !was_independent)
@@ -257,6 +281,17 @@ impl FleetTaskView {
     pub fn details(&self) -> String {
         use std::fmt::Write;
         let mut text = format!("{} · {}", self.machine().name, self.machine().id.0);
+        if let Self::Incoming { goal: Some(goal), .. } | Self::Outgoing { goal: Some(goal), .. } = self {
+            let _ = write!(
+                text,
+                " · goal {} revision {} in {} · project {} · {}",
+                goal.goal,
+                goal.revision,
+                goal.project,
+                goal.place.project,
+                goal.location()
+            );
+        }
         match self {
             Self::Incoming {
                 parent,
@@ -273,12 +308,16 @@ impl FleetTaskView {
                 child,
                 limits,
                 independent,
+                check,
                 ..
             } => {
                 if *handoff {
                     text.push_str(" · Agent handoff");
                 }
                 let _ = write!(text, " · destination {thread}");
+                if let Some(check) = check {
+                    let _ = write!(text, " · {} on {}", check.label(), self.machine().name);
+                }
                 if let Some(child) = child {
                     let _ = write!(text, " · child {} turn {}", child.thread, child.turn);
                 }
@@ -312,6 +351,8 @@ impl FleetTaskView {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FleetTaskReceipt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<FleetCheck>,
     pub id: FleetTaskId,
     pub state: FleetTaskState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -335,6 +376,8 @@ impl FleetTaskReceipt {
         &self.id == id
             && id.goes_to(pair)
             && !matches!(self.state, State::Unsent | State::OutcomeUnknown)
+            && (self.check.is_none()
+                || (id.goal.is_some() && self.child.is_some() && self.state.ended() && self.notice.is_none()))
             && self
                 .notice
                 .is_none_or(|notice| self.result.as_deref() == Some(notice.text()))
@@ -377,6 +420,9 @@ impl FleetTaskReceipt {
 #[serde(tag = "operation", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum FleetTaskCall {
     Targets {},
+    LinkedTargets {
+        place: ProjectPlace,
+    },
     Start {
         id: FleetTaskId,
         work: FleetWork,
@@ -398,15 +444,36 @@ pub enum FleetTaskCall {
 impl FleetTaskCall {
     pub fn id(&self) -> Option<&FleetTaskId> {
         match self {
-            Self::Targets {} => None,
+            Self::Targets {} | Self::LinkedTargets { .. } => None,
             Self::Start { id, .. } | Self::Status { id } | Self::Stop { id } | Self::Answer { id, .. } => Some(id),
         }
     }
 
     pub fn accepts(&self, pair: &FleetPair, report: &FleetTaskReport) -> bool {
         match (self, report) {
-            (Self::Targets {}, FleetTaskReport::Targets { thread, targets, .. }) => {
-                !thread.trim().is_empty()
+            (
+                Self::Targets {} | Self::LinkedTargets { .. },
+                FleetTaskReport::Targets {
+                    thread,
+                    targets,
+                    linked,
+                    ..
+                },
+            ) => {
+                let matches = match self {
+                    Self::LinkedTargets { place: expected } => {
+                        expected.owner == pair.peer.id
+                            && linked.as_ref().is_some_and(|offer| {
+                                &offer.place == expected
+                                    && offer.copy.as_ref().is_none_or(FleetCopy::valid)
+                                    && offer.id.len() == 64
+                                    && offer.id.bytes().all(|b| b.is_ascii_hexdigit())
+                            })
+                    }
+                    _ => linked.is_none(),
+                };
+                matches
+                    && !thread.trim().is_empty()
                     && !thread.contains(char::is_control)
                     && thread.len() <= 128
                     && targets.iter().enumerate().all(|(index, target)| {
@@ -443,11 +510,35 @@ impl FleetTaskCall {
 pub enum FleetTaskReport {
     Busy {},
     Targets {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        linked: Option<Box<LinkedTarget>>,
         thread: String,
         capacity: Option<DelegateCapacity>,
         targets: Vec<FleetTarget>,
     },
     Receipt(Box<FleetTaskReceipt>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FleetCheck {
+    Finished,
+    Failed,
+    Stopped,
+    Interrupted,
+    Unknown,
+}
+
+impl FleetCheck {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Finished => "Test command finished",
+            Self::Failed => "Test command failed",
+            Self::Stopped => "Test command stopped",
+            Self::Interrupted => "Test command interrupted",
+            Self::Unknown => "Test command status unavailable",
+        }
+    }
 }
 
 #[cfg(test)]
@@ -468,6 +559,7 @@ mod tests {
             pairing: "p".repeat(43),
         };
         let id = FleetTaskId {
+            goal: None,
             origin: pair.local.id.clone(),
             destination: pair.peer.id.clone(),
             pairing: pair.pairing.clone(),
@@ -479,6 +571,7 @@ mod tests {
             thread: "owner".into(),
         };
         let receipt = FleetTaskReceipt {
+            check: None,
             id: id.clone(),
             state: FleetTaskState::Working,
             child: Some(FleetChild {
@@ -511,6 +604,7 @@ mod tests {
             let (pair, id, _) = assignment();
             let value = format!("{text}\r\u{85}\u{2028}\u{2029}\u{202e}\n\nBrief\n\nDone when\n\nStop when\n\nGroup on this machine\nDraft");
             let task = FleetAssignment {
+                goal: None,
                 pair,
                 thread: id.thread,
                 work: FleetWork {
@@ -561,6 +655,48 @@ mod tests {
             let report = FleetTaskReport::Receipt(Box::new(receipt));
             for call in [FleetTaskCall::Status { id: id.clone() }, FleetTaskCall::Stop { id }] {
                 prop_assert!(!call.accepts(&pair, &report));
+            }
+        }
+
+        #[test]
+        fn a_linked_receipt_keeps_both_projects_revision_and_the_checked_copy(
+            field in 0..12usize, suffix in "[a-zA-Z0-9_-]{1,43}", revision in 1..=i64::MAX as u64
+        ) {
+            let (pair,mut id,mut receipt)=assignment();
+            id.goal=Some(Box::new(FleetGoal{
+                project:"local".into(),goal:"review".into(),revision,
+                place:ProjectPlace{owner:pair.peer.id.clone(),project:"book".into(),folder:"/book".into(),identity:"folder".into()},
+                copy:Some(FleetCopy{id:"draft".into(),folder:"/draft".into(),identity:"copy".into()}),
+            }));
+            receipt.id=id.clone();
+            receipt.check=Some(FleetCheck::Finished);
+            prop_assert!(!receipt.matches(&id,&pair));
+            receipt.state=FleetTaskState::Done;
+            prop_assert!(receipt.matches(&id,&pair));
+            receipt.notice=Some(FleetResultNotice::Withheld);
+            receipt.result=Some(FleetResultNotice::Withheld.text().into());
+            prop_assert!(!receipt.matches(&id,&pair));
+            receipt.notice=None;
+            receipt.result=None;
+            let goal=receipt.id.goal.as_mut().unwrap();
+            match field {
+                0 => goal.project.push_str(&suffix),
+                1 => goal.goal.push_str(&suffix),
+                2 => goal.revision+=1,
+                3 => goal.place.owner.0.push_str(&suffix),
+                4 => goal.place.project.push_str(&suffix),
+                5 => goal.place.folder.push_str(&suffix),
+                6 => goal.place.identity.push_str(&suffix),
+                7 => goal.copy.as_mut().unwrap().id.push_str(&suffix),
+                8 => goal.copy.as_mut().unwrap().folder.push_str(&suffix),
+                9 => goal.copy.as_mut().unwrap().identity.push_str(&suffix),
+                10 => goal.copy=None,
+                _ => receipt.id.goal=None,
+            }
+            prop_assert!(!receipt.matches(&id,&pair));
+            let report=FleetTaskReport::Receipt(Box::new(receipt));
+            for call in [FleetTaskCall::Status{id:id.clone()},FleetTaskCall::Stop{id}] {
+                prop_assert!(!call.accepts(&pair,&report));
             }
         }
 

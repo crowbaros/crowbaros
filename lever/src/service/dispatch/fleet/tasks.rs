@@ -7,7 +7,8 @@ use crate::service::instances::{FolderRules, ProjectCheck, ProjectResult};
 use crate::store::{DelegateGroup, FleetGroup, OutgoingTask};
 use crowbar_protocol::lever::{
     DelegateStatus, ErrorCode, FleetCall, FleetDestination, FleetLimits, FleetReply, FleetReport, FleetRequest,
-    FleetTaskCall, FleetTaskReceipt, FleetTaskReport, FleetTaskState, FleetTaskView, Reply,
+    FleetTaskCall, FleetTaskReceipt, FleetTaskReport, FleetTaskState, FleetTaskView, LinkedGoalTask,
+    MAX_PAIRED_BRIEF_BYTES, Reply,
 };
 pub(in crate::service::dispatch) use handoffs::Handoffs;
 use std::net::SocketAddr;
@@ -42,6 +43,75 @@ fn request(destination: FleetDestination, call: FleetTaskCall) -> FleetRequest {
 }
 
 impl Service {
+    pub(super) fn handle_linked_task(&mut self, peer: u64, operation: LinkedGoalTask) -> wire::RequestOutcome {
+        let status_only = matches!(operation, LinkedGoalTask::Status { .. });
+        let action = match operation {
+            LinkedGoalTask::Targets { link, address } => {
+                if link.place.owner != link.destination.pair.peer.id
+                    || !self
+                        .recorded()
+                        .project_links(Some(&link.local))
+                        .is_ok_and(|links| links.contains(&link))
+                    || !self
+                        .recorded()
+                        .launch_project(Some(&link.local), None)
+                        .is_ok_and(|project| project.id == link.local)
+                {
+                    return refused("Check the saved link and restore the project before inspecting this destination.");
+                }
+                let destination = FleetDestination {
+                    pair: link.destination.pair,
+                    address,
+                };
+                return self.submit_fleet(
+                    peer,
+                    request(destination, FleetTaskCall::LinkedTargets { place: link.place }),
+                );
+            }
+            LinkedGoalTask::Assign {
+                thread,
+                turn,
+                key,
+                assignment,
+            } => {
+                if assignment.goal.is_none() {
+                    return refused("Choose an open goal and a linked project.");
+                }
+                FleetRequest::Assign {
+                    thread,
+                    turn,
+                    key,
+                    purpose: None,
+                    assignments: vec![*assignment],
+                }
+            }
+            LinkedGoalTask::Status { thread, task, address } | LinkedGoalTask::Sync { thread, task, address } => {
+                let saved = match self.saved_member(&thread, &task) {
+                    Ok(saved) if saved.id.goal.is_some() => saved,
+                    Ok(_) => return refused("Choose an assignment for a linked project."),
+                    Err(outcome) => return outcome,
+                };
+                if status_only {
+                    if saved.contact == 0 {
+                        return refused("This assignment was never sent. There is no receipt to check.");
+                    }
+                    if saved.summary.status() == Some(FleetTaskState::OutcomeUnknown) {
+                        return refused("The local wait ended. Check the outcome on the assigned machine.");
+                    }
+                    let id = saved.id.clone();
+                    return self.contact_member(peer, saved, address, FleetTaskCall::Status { id });
+                }
+                FleetRequest::SyncTask {
+                    thread,
+                    task,
+                    address,
+                    stop: false,
+                }
+            }
+        };
+        self.handle_fleet_task(peer, action)
+    }
+
     pub(super) fn handle_fleet_task(&mut self, peer: u64, action: FleetRequest) -> wire::RequestOutcome {
         match action {
             FleetRequest::Handoffs {
@@ -59,11 +129,19 @@ impl Service {
                 purpose,
                 assignments,
             } => {
+                if assignments.len() != 1 && assignments.iter().any(|member| member.goal.is_some()) {
+                    return refused("Choose one linked project for this goal assignment.");
+                }
                 if assignments.iter().any(|member| !member.work.access.limited()) {
                     return refused("Choose read-only access offered by the destination.");
                 }
-                if assignments.iter().any(|member| !self.can_send_to_peer(member)) {
-                    return refused("Keep private or oversized assignments on this machine.");
+                for member in &assignments {
+                    if member.goal.is_some() && member.work.brief.len() > MAX_PAIRED_BRIEF_BYTES {
+                        return refused("Shorten the brief to 24 KiB or less for a linked assignment.");
+                    }
+                    if let Err(reason) = self.check_peer_message(member) {
+                        return refused(reason);
+                    }
                 }
                 let group = DelegateGroup::for_fleet(thread, turn, key, purpose, FleetGroup::Outgoing(assignments));
                 if let Err(outcome) = crate::service::decode::validate_group(&group) {
@@ -200,6 +278,7 @@ impl Service {
             FleetReply::StoppedBeforeSending {
                 pair: saved.pair,
                 receipt: Box::new(FleetTaskReceipt {
+                    check: None,
                     id: saved.id,
                     state,
                     child: None,
@@ -288,8 +367,9 @@ impl Service {
         call: FleetTaskCall,
     ) -> wire::RequestOutcome {
         let stop = matches!(call, FleetTaskCall::Stop { .. });
-        if !self.can_send_to_peer(&call) {
-            return refused("Keep private or oversized assignments and answers on this machine.");
+        let operation = FleetCall::Task(Box::new(call));
+        if let Err(reason) = self.check_peer_message(&operation) {
+            return refused(reason);
         }
         let Ok((contact, event)) = self.record().fleet_contact(&saved, stop) else {
             return wire::error_outcome(ErrorCode::StorageError, "Lever could not save the assignment’s status.");
@@ -299,7 +379,7 @@ impl Service {
             address,
         };
         let offer = self.peers.handoffs.contact_offer(&saved.id, &destination);
-        let mut outcome = self.submit_fleet(peer, request(destination, call));
+        let mut outcome = self.submit_fleet(peer, FleetRequest::Contact { destination, operation });
         if outcome.reply.is_none() {
             self.peers.task_contacts.insert(
                 peer,

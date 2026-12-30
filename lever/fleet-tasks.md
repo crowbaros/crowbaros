@@ -66,6 +66,11 @@ a brief on its own. Check the owner first. An explicit `fleet sync` can
 send the brief and start the saved task, including when the destination
 was too busy to check it. Use the same task ID.
 
+If a handoff for a goal is unconfirmed and no child is known,
+`crowbar-agent tasks PARENT` and `crowbar-agent project LOCAL --status`
+warn you before offering a retry. Only [assignments you send to a linked
+project](#send-part-of-a-project-goal) support `fleet receipt`.
+
 If verification fails, the listener no longer accepts work for this
 thread or you remove the pairing on the parent machine, the route
 closes. A failed `fleet sync` to a different address leaves the open
@@ -125,6 +130,126 @@ proposes a local replacement, Lever asks even when the instance, Model
 and effort have the same names. Check the proposed access on the card.
 Declining leaves your choice and other assignments in place.
 
+## Send part of a project goal
+
+[Link the projects](linked-projects.md#choose-the-folders) first. Keep the
+goal in its project conversation. On the machine that will do the work,
+open `crowbar-agent fleet accept ID THREAD IP:PORT` for the originating
+machine and a thread in the linked folder or one of its managed copies.
+Use the address this command prints. A project sharing route does not
+accept assignments. Pairing, linking and checking a destination start no
+work. An open [Agent handoff route](#let-the-agent-hand-off-a-task)
+can use the same destination. It follows only the Agent’s handoffs.
+Check the linked assignment and follow up its Stop from the goal or
+the terminal.
+
+In the originating conversation press **Ctrl+Shift+G**, select the open
+goal and choose **Send to machine** (**L**). Choose the linked machine.
+Enter the address and press **Enter**. Check the machine, project folder,
+copy if any, thread and available places. Choose a harness, Model, effort
+and read-only access together. Write just the brief the other machine
+needs. Keep it within 24 KiB. The complete assignment, including its
+identifiers, paths and JSON escaping, must fit in 40 KiB. Shorten the
+brief if Lever says the whole assignment is too large. **Enter** inserts
+a new line. **Ctrl+Enter** sends. **Back to goals** puts an unfinished
+brief aside. Resume it from the same conversation.
+
+In the terminal on the originating machine use the local project ID for
+`LOCAL` and the other machine's full ID for `ID`.
+
+1. Run `crowbar-agent project LOCAL --status` for the goal ID and revision.
+2. Run `crowbar-agent fleet goal-targets LOCAL ID IP:PORT`. Check the same
+   choices as in the drawer. Copy the value printed beside **Target**.
+   It identifies the reviewed pairing, thread, project folder and copy.
+3. Run
+   `crowbar-agent fleet assign-goal LOCAL ID IP:PORT TARGET GOAL REV KEY INSTANCE MODEL EFFORT ACCESS BRIEF`.
+   Use the reviewed target, current goal revision and one offered combination.
+   Use a fresh key for new work and quote the brief as one argument.
+   Keep the printed parent, group and task IDs. If contact fails, use
+   the printed `fleet receipt` command to check delivery first. If you
+   missed the IDs, look for them in `project LOCAL --status`.
+
+Lever saves the assignment on the originating machine before sending it.
+The selected goal owns the assignment and receives its result.
+A decline or failure that happened before you assigned this work
+cannot hold up its report. You can also send new work after resuming a
+stopped goal. If you stopped the whole conversation, send a new message
+there first. Stopping another goal leaves this one alone, even if both
+came from the same message.
+
+The other machine receives the brief, choices and identifying information.
+The goal text, conversation history, Side questions, files, secrets,
+shares and root allowances stay where they are. Keep private information
+out of the brief. The receiving machine checks the folder and copy again
+and runs the child under its own limits.
+
+Read the goal in the drawer or repeat `crowbar-agent project LOCAL --status`.
+The originating machine keeps the goal, revision and receipt. The assigned
+machine owns the child, its decisions and its answer. A test command shown
+with the assignment was observed on that child's turn in the named folder
+or copy. **Test command finished** records the command's completion.
+It cannot establish that every test passed or that anything was checked in
+the local project. No files are copied back. The person decides whether
+the result meets the goal.
+
+The assigned machine can finish even when the conversation cannot take
+its report. For example, you might decline a request for this goal
+after you assign the work. That includes a request already waiting
+when you made the assignment, even if a helper asked on a turn that
+has ended. If a message led to several goals, declining a proposal
+for one of them holds only that goal's report.
+An interruption after assignment can also hold the report,
+even when a newer turn finished first. Look for **Report on hold**
+beside the answer and check the reason. Open the original conversation or run
+`crowbar-agent tasks PARENT` for [recovery choices](README.md#recover-tasks).
+
+After a lost acknowledgment, choose **Reconnect** and enter the current
+address from `fleet accept`. Press **Enter** for **Check assignment** or
+run `crowbar-agent fleet receipt PARENT TASK IP:PORT`. Both actions only
+ask for a receipt. They cannot start or stop work, even if someone
+restores the link while the form is open.
+
+If delivery is still uncertain and you want to send the same assignment
+again, choose **Retry contact** or run
+`crowbar-agent fleet sync PARENT TASK IP:PORT`. These may start the saved
+assignment if it never arrived. They keep the original task ID.
+Repeating `assign-goal` with the same choices and key can also start
+work. It recovers the original task ID even when that task took the
+destination's last place.
+
+`crowbar-agent tasks PARENT` shows the receipt command before the retry
+and explains what retrying can start. If the task already has a child,
+the link is missing or the goal changed, check the receipt. A saved
+task that never left this machine has no remote receipt.
+
+A saved brief cannot start after a goal edit or while its link is missing.
+Without a receipt, delivery stays unconfirmed. Use **Stop group** in the
+conversation or `crowbar-agent stop-group PARENT GROUP` to cancel just
+this assignment. After any contact attempt, reconnect to confirm Stop.
+Answer earlier requests on the assigned machine after changing the goal
+or link. A protected request always needs the person on the machine
+that issued it.
+
+To stop this goal, press **S** on the selected goal or run
+`crowbar-agent project LOCAL --stop-goal GOAL --expect REV`. Unsent work
+ends here. For a task that may have arrived, choose **Follow up Stop**
+or run `fleet sync` with the original parent and task. The goal stays
+stopped even if an answer arrives first. Until the owner confirms the
+outcome, work may still be running. After revocation, check the assigned
+machine directly. A new pairing cannot take over the old task.
+
+If the person on the assigned machine makes the child independent,
+the next contact marks it **Independent** on the goal. The receipt
+keeps the owner, child and any returned answer and check. Stop on the
+goal no longer controls that thread. Follow it on its own machine.
+If the original assignment still owes a result, choose **Check result**
+or run `fleet receipt` with the same parent and task IDs. This checks
+only the original assignment. While the goal is waiting for the result,
+both views keep it ahead of completed assignments. The goal shows
+up to eight tasks. Active linked assignments you can still control
+come before independent ones. Run `crowbar-agent tasks PARENT` for
+the full list in this conversation.
+
 ## Reconnect, answer or stop
 
 Reconnect uses each machine's saved assignments. Before switching to a
@@ -151,11 +276,17 @@ another check. A protected request stays on the owning machine. If an
 answer has no receipt, check the request again before trying to answer.
 
 Use `crowbar-agent fleet stop PARENT TASK IP:PORT` for just that assignment.
+If the terminal loses contact while requesting Stop, repeat `fleet stop`
+with the same parent and task on the same machine. Check
+`crowbar-agent tasks PARENT`. Use `fleet sync` to follow up a Stop only
+when the task says **Stop requested**. Otherwise Sync could send the
+assignment for the first time.
+
 For an Agent handoff, the parent can use `cancel_task` with the task or
 group ID. This stops the one-member group and suppresses its pending
 report, even if the answer is already here. You can still read the answer.
-For a terminal assignment, the Agent can stop its group. Only the
-person can stop just one member of a terminal group.
+For an assignment you made in the drawer or terminal, the Agent
+can stop its group. Only you can stop just one member of that group.
 Stop a whole group in the drawer or with
 `crowbar-agent stop-group PARENT GROUP`. Stopping the parent also suppresses
 the automatic report. Stop ends any unsent members in scope locally, even
@@ -203,6 +334,41 @@ the available results and identifies any unknown outcomes. Reading a result
 or repeating a contact cannot schedule a second copy. The usual recovery
 rules hold reports after an interruption. Check the parent before releasing
 a held report. A stopped group never restarts itself.
+
+## Project goal requests
+
+On the surface or person socket, `op` `linked-project` with `action`
+`goal-task` takes an `operation` and returns a `fleet` reply. Its `kind`
+selects one step.
+
+- `targets` takes the saved `link` and current assignment `address`. The
+  destination returns a `linked` target with its ID, verified project
+  place and optional copy alongside the available read-only choices.
+- `assign` takes the goal conversation's `thread`, original `turn`, a
+  submission `key` and one `assignment`. Its `goal` carries the local
+  `project`, `goal` ID, `revision`, destination `place` and optional
+  `copy`. The origin checks the pairing, link, conversation and revision.
+  This step only saves the member.
+- `status` takes the originating `thread`, saved `task` and current
+  `address`. It asks only for Status and requires a prior contact attempt.
+- `sync` takes the same fields. The service chooses Start, Status or Stop
+  from the record.
+  The receipt must match the immutable member including its goal binding.
+
+The project goal's task has a `paired` entry with its origin, assigned
+revision, target, access and last confirmed view. The `unlinked` flag
+indicates that the original project and pairing no longer match a saved
+link on this machine. The remote child is inside that view. It cannot
+be opened as a local thread. A returned `check` belongs to the assigned
+child alone. Withheld or deleted answers carry no check. Older members
+without a goal binding keep their identity. A task's `waiting` field
+can explain why the conversation has held the report after the
+assignment ended.
+
+See the [scripted checks](../docs/development/lever-linked-goals-2026-12-30.md)
+for the drawer and terminal paths through an uncertain delivery, a retry
+and an offline Stop. The [report and handoff checks](../docs/development/lever-linked-goal-reports-2026-12-30.md)
+cover held answers, late decisions and a Stop on a shared route.
 
 ## Person socket
 

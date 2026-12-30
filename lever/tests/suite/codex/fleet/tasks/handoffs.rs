@@ -13,7 +13,7 @@ fn handoffs(origin: &Machine, owner: &Machine, pair: &FleetPair, address: Socket
     }
 }
 
-fn open(origin: &Machine, owner: &Machine, pair: &FleetPair, address: SocketAddr) -> UnixStream {
+pub(super) fn open(origin: &Machine, owner: &Machine, pair: &FleetPair, address: SocketAddr) -> UnixStream {
     let mut route = handshake(&origin.lever.person);
     let FleetReply::Received {
         destination,
@@ -42,6 +42,12 @@ fn relayed(origin: &Machine, owner: &Machine, pair: &FleetPair, address: SocketA
     assert!(matches!(read(&mut control), Ok(FleetReply::Received { .. })));
     write(&mut control, FleetRequest::Wait {});
     (control, proxy)
+}
+
+pub(super) fn approve(origin: &mut Machine, owner: &Machine, pair: &FleetPair, brief: &str) -> (u64, Value) {
+    let offer = origin.offer(owner, pair);
+    let (turn, card) = origin.propose(json!([give(&offer, brief)]));
+    (turn, origin.respond(turn, &card, "once"))
 }
 
 fn give(offer: &str, brief: &str) -> Value {
@@ -994,9 +1000,7 @@ fn a_saved_stop_reaches_only_the_bound_child_after_the_parent_restarts_and_recon
     let pair = pair_machines(&origin.lever, &owner.lever);
     let (accepted, address) = owner.route(&pair);
     let control = open(&origin, &owner, &pair, address);
-    let offer = origin.offer(&owner, &pair);
-    let (turn, card) = origin.propose(json!([give(&offer, "wait")]));
-    let receipt = origin.respond(turn, &card, "once");
+    let (turn, receipt) = approve(&mut origin, &owner, &pair, "wait");
     let task = &receipt[0]["tasks"][0];
     assert_eq!(task["fleet"]["state"], "working", "{receipt}");
     let id = &task["task"];

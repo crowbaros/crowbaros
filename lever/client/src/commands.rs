@@ -3,6 +3,7 @@
 //! and thread lifecycle (archive/delete).
 
 mod decisions;
+mod paired;
 mod versions;
 
 use crate::connection::{Connection, Happening, Typing, plain};
@@ -15,7 +16,7 @@ use crate::render::{
 use crowbar_protocol::lever::{
     Assignment, BranchCapacity, CancelCapabilityRequest, CapabilityAvailability, CapabilityBackend,
     CapabilityResolvedTarget, CapabilityTarget, ClientRequest, CopyOffer, DelegateAccess, DelegateDepth, DelegateModel,
-    DelegateOutcome, DelegateRequest, DelegateStatus, DelegateTarget, ErrorCode, Event, FleetTaskState, FleetTaskView,
+    DelegateOutcome, DelegateRequest, DelegateStatus, DelegateTarget, ErrorCode, Event, FleetTaskView,
     GenerateImageRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig,
     InstancesSnapshot, LaunchThread, LaunchWorkspace, ModelInfo, NewThreadStart, ProviderKeyStatus, REPEAT_WARNING,
     RecoverTasks, RecoveryAction, RemoveCopies, Reply, ReviewCopies, SHARE_INSTEAD, TaskHistory, TaskOverlap,
@@ -1160,6 +1161,7 @@ pub(crate) fn recover(
 }
 
 pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
+    let mut paired = paired::Actions::default();
     let mut before = None;
     let mut folders = None;
     loop {
@@ -1208,49 +1210,8 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
             for task in tasks {
                 let shared = folders.as_ref().and_then(|folders| folders.of_task(task, thread));
                 println!("  {}", task_line_in(task, status, shared));
-                if task.state.is_active()
-                    && let Some(status) = task.fleet.as_deref().and_then(FleetTaskView::status)
-                {
-                    if let Some(FleetTaskView::Outgoing {
-                        handoff: true, child, ..
-                    }) = task.fleet.as_deref()
-                    {
-                        match status {
-                            FleetTaskState::Stopping => {
-                                println!("    Keep handoffs open or use fleet sync to check Stop.");
-                            }
-                            FleetTaskState::Unconfirmed if child.is_none() => {
-                                println!(
-                                    "    Check the owner first. If the brief never arrived, fleet sync can send it."
-                                );
-                            }
-                            _ => (),
-                        }
-                    }
-                    let command = if status == FleetTaskState::Question {
-                        "decide"
-                    } else {
-                        "sync"
-                    };
-                    println!(
-                        "    crowbar-agent fleet {command} {} {} IP:PORT",
-                        plain(thread),
-                        plain(&task.id)
-                    );
-                    if !task.independent && !task.group_stopped && status != FleetTaskState::Stopping {
-                        println!(
-                            "    crowbar-agent fleet stop {} {} IP:PORT",
-                            plain(thread),
-                            plain(&task.id)
-                        );
-                    }
-                    if matches!(
-                        task.fleet.as_deref(),
-                        Some(FleetTaskView::Outgoing { unconfirmed: true, .. })
-                    ) {
-                        println!("    To end only the local wait, use this command. Work may still be running there.");
-                        println!("    crowbar-agent fleet close {} {}", plain(thread), plain(&task.id));
-                    }
+                if task.state.is_active() {
+                    paired.show(lever, thread, task)?;
                 }
                 if let Some(choice) = task.alternative().and_then(|version| version.chosen.as_ref()) {
                     println!(

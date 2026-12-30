@@ -8,6 +8,7 @@ struct Draft {
     project: String,
     thread: String,
     edit: Option<GoalEdit>,
+    paired: Option<Box<super::PairedForm>>,
     pending: Option<Box<ChangeGoal>>,
     resume: bool,
     error: Option<String>,
@@ -29,8 +30,13 @@ pub(crate) struct GoalDrafts(Arc<Vec<Draft>>);
 impl GoalDrafts {
     pub(in super::super) fn put_away(&mut self, panel: &mut GoalsPanel, resume: bool) {
         let edit = panel.edit.take();
+        let paired = panel
+            .paired
+            .take()
+            .filter(|f| !f.brief.trim().is_empty() || f.paste_error.is_some());
         let pending = panel.pending.take();
         if pending.is_none()
+            && paired.is_none()
             && edit
                 .as_ref()
                 .is_none_or(|edit| !edit.changed && !edit.needs_paste_correction())
@@ -41,6 +47,7 @@ impl GoalDrafts {
             project: panel.project.clone(),
             thread: panel.thread.clone(),
             edit,
+            paired,
             pending,
             resume,
             error: None,
@@ -59,8 +66,31 @@ impl GoalDrafts {
         self.0.iter().any(|draft| draft.waiting_for(key))
     }
 
+    pub(in super::super) fn disconnect(&mut self) {
+        for draft in Arc::make_mut(&mut self.0) {
+            if let Some(form) = &mut draft.paired
+                && form.pending.take().is_some()
+            {
+                draft.error = Some("Lever disconnected. Check the saved assignment before trying again.".into());
+            }
+        }
+    }
+
     pub(in super::super) fn hear(&mut self, event: &GoalsEvent) {
         match event {
+            GoalsEvent::Paired { serial, result } => {
+                Arc::make_mut(&mut self.0).retain_mut(|draft| {
+                    if let Some(form) = draft.paired.as_mut().filter(|f| f.pending == Some(*serial)) {
+                        if let Err(message) = result {
+                            form.pending = None;
+                            draft.error = Some(message.clone());
+                        } else {
+                            return false;
+                        }
+                    }
+                    true
+                });
+            }
             GoalsEvent::Saved(saved) if saved.version == GOAL_VERSION => {
                 Arc::make_mut(&mut self.0).retain(|draft| {
                     draft.project != saved.project || draft.thread != saved.thread || !draft.waiting_for(&saved.key)
@@ -92,11 +122,16 @@ impl GoalDrafts {
     fn restore(&mut self, index: usize, panel: &mut GoalsPanel) {
         let draft = Arc::make_mut(&mut self.0).remove(index);
         panel.edit = draft.edit;
+        panel.paired = draft.paired;
         panel.pending = draft.pending;
         panel.retry = panel.pending.is_some();
         panel.error = draft.error;
-        let target = panel.edit.as_ref().and_then(|edit| edit.target.clone()).or_else(|| {
-            match &panel.pending.as_ref()?.change {
+        let target = panel
+            .paired
+            .as_ref()
+            .map(|f| f.goal.clone())
+            .or_else(|| panel.edit.as_ref().and_then(|edit| edit.target.clone()))
+            .or_else(|| match &panel.pending.as_ref()?.change {
                 GoalChange::Stop {
                     goal,
                     expected_revision,
@@ -117,8 +152,7 @@ impl GoalDrafts {
                     revision: *expected_revision,
                 }),
                 _ => None,
-            }
-        });
+            });
         if target.is_some() {
             panel.selected = target;
         }

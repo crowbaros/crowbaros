@@ -81,6 +81,37 @@ impl GoalPlace {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PairedGoalAction {
+    SendTo(GoalTarget),
+    Reconnect(GoalTarget, String),
+    Machine(String),
+    Address(String),
+    Check,
+    RetryContact,
+    Choose(usize),
+    Change,
+    Brief(String, Option<PasteFailure>),
+    Send,
+}
+
+impl PairedGoalAction {
+    fn control(&self) -> String {
+        match self {
+            Self::SendTo(_) => "goal-machine".into(),
+            Self::Reconnect(_, id) => format!("goal-reconnect:{id}"),
+            Self::Machine(id) => format!("goal-machine:{id}"),
+            Self::Address(_) => "goal-address".into(),
+            Self::Check => "goal-check-machine".into(),
+            Self::RetryContact => "goal-retry-contact".into(),
+            Self::Change => "goal-change-harness".into(),
+            Self::Choose(index) => format!("goal-harness:{index}"),
+            Self::Brief(..) => "goal-brief".into(),
+            Self::Send => "goal-send".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum GoalCopies {
     Project,
     Result(String),
@@ -98,6 +129,7 @@ impl GoalCopies {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum GoalAction {
+    Paired(PairedGoalAction),
     Open,
     View(String),
     Record { thread: String, turn: u64 },
@@ -131,6 +163,7 @@ impl GoalAction {
     pub(crate) fn control(&self) -> String {
         match self {
             Self::Open => "project-goals".into(),
+            Self::Paired(action) => action.control(),
             Self::View(_) => "staged-goal".into(),
             Self::Record { turn, .. } => format!("record-goal:{turn}"),
             Self::Add(_) => "goal-add".into(),

@@ -1,5 +1,6 @@
 mod capacity;
 mod details;
+mod paired;
 
 use super::*;
 use crate::agent::controller::{GoalAction, GoalCopies, GoalEdit, GoalTarget, GoalsPanel};
@@ -11,6 +12,14 @@ use crowbar_protocol::lever::{GoalDestination, GoalLink, GoalRevision, GoalState
 const SESSION_JOBS: &str = "Scheduled jobs continue. Stop thread ends them.";
 
 pub(super) fn title(goals: &GoalsPanel, project: &ProjectFormState) -> String {
+    if let Some(form) = &goals.paired {
+        return if matches!(form.step, crate::agent::controller::PairedStep::Reconnect { .. }) {
+            paired::address_action(form).0
+        } else {
+            "Send to a linked project"
+        }
+        .into();
+    }
     if goals.ready
         && let Some(edit) = &goals.edit
     {
@@ -34,6 +43,14 @@ pub(super) fn title(goals: &GoalsPanel, project: &ProjectFormState) -> String {
 pub(super) fn shortcuts(goals: &GoalsPanel) -> &'static [&'static str] {
     if goals.saving() || !goals.ready {
         &["Esc close"]
+    } else if let Some(form) = &goals.paired {
+        if form.writing() {
+            &["Ctrl+Enter send", "Esc back"]
+        } else if form.addressing() {
+            paired::address_action(form).1
+        } else {
+            &["Tab next", "PgUp/Dn read", "Esc back"]
+        }
     } else if goals.retry {
         &["PgUp/Dn read", "Enter retry", "Esc close"]
     } else if goals.conflict().is_some() {
@@ -199,6 +216,13 @@ fn revision_actions(
             );
         }
         if row.state == GoalState::Open {
+            actions = actions.child(control(
+                "goal-machine",
+                "Send to machine",
+                "L",
+                GoalAction::Paired(crate::agent::controller::PairedGoalAction::SendTo(target.clone())),
+                true,
+            ));
             actions = actions.child(
                 control(
                     "goal-copies",
@@ -378,13 +402,7 @@ fn row(
             item = item.child(line(format!("{name}  {text}"), p.text, p));
         }
     }
-    if goals.history.is_none()
-        && goal.routes.is_empty()
-        && goal.continuations.is_empty()
-        && activity.is_none_or(|row| row.integration.is_none())
-        && goal.scope.is_none()
-        && goal.state == GoalState::Open
-    {
+    if goals.history.is_none() && !goal.has_activity(activity) && goal.state == GoalState::Open {
         item = item.child(line("No message or assignment sent for this goal.", p.muted, p));
     }
     for work in &goal.continuations {
@@ -744,6 +762,8 @@ pub(super) fn panel(
                 ))
                 .into_any_element(),
         );
+    } else if let Some(form) = &goals.paired {
+        parts.extend(paired::form(surface, goals, form, p, window, cx));
     } else if let Some(edit) = &goals.edit {
         parts.extend(editor(surface, goals, edit, p, window, cx));
     } else {

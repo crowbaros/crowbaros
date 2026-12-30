@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+mod paired;
+
 use super::{
     AgentEvent, ClientRequest, FramedStream, INIT_DEADLINE, MAX_FRAME, Reply, SURFACE_VERSION, Sender,
     read_message_before, read_reply,
@@ -528,6 +530,8 @@ fn reply_before(stream: &mut FramedStream, deadline: Instant) -> Option<Reply> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    mod paired;
+
     use super::*;
     use crowbar_ipc::frames::{encode_frame, state_version};
     use crowbar_protocol::lever::{CopyStart, ProjectInfo, ProjectPage, ProjectScript, ProjectScriptStatus};

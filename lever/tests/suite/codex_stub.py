@@ -208,6 +208,9 @@ def call_tools(bridge, calls):
             call["_meta"] = {"sessionId": sid}
             if caller != "absent":
                 call["_meta"]["threadId"] = sid if caller == "main" else caller
+            if call.get("arguments", {}).get("goal") == "receipt":
+                goal = replies[-1]["goal"]
+                call["arguments"]["goal"] = {"goal": goal["goal"], "expected_revision": goal["revision"]}
             if call.get("arguments", {}).get("task") == "receipt":
                 call["arguments"]["task"] = task
             if group and call.get("arguments", {}).get("group") == "receipt":
@@ -400,8 +403,8 @@ for line in sys.stdin:
         continue
     if method is None:
         response = frame["result"]
-        if frame["id"] == "child-confirm":
-            assert response == {"decision":"accept"}
+        if frame["id"] in ("child-confirm", "child-decline"):
+            assert response == {"decision": "accept" if frame["id"] == "child-confirm" else "decline"}
             emit("turn/completed",threadId="worker",turn={"id":"work","status":"completed"})
             continue
         if frame["id"] == "draft":
@@ -1096,10 +1099,10 @@ for line in sys.stdin:
                 settings["environments"][0]["runtimeWorkspaceRoots"].append("/elsewhere")
             emit("thread/settings/updated", threadSettings=settings)
             done("after settings")
-        elif text == "child":
+        elif text in ("child", "decline helper"):
             emit("thread/started",thread={"id":"worker","parentThreadId":sid,"agentNickname":"Helper"})
             emit("turn/started",threadId="worker",turn={"id":"work"})
-            send(id="child-confirm",method="item/commandExecution/requestApproval",
+            send(id="child-confirm" if text == "child" else "child-decline",method="item/commandExecution/requestApproval",
                  params={"threadId":"worker","turnId":"work","itemId":"cmd","command":"pwd","cwd":"/tmp"})
             done("parent complete")
         elif text == "delayed":
@@ -1109,6 +1112,12 @@ for line in sys.stdin:
             send(id="command", method="item/commandExecution/requestApproval",
                  params={"command": "pwd", "cwd": "/tmp", "threadId": sid, "turnId": str(turn),
                          "itemId": "act", "reason": reason, "availableDecisions": ["accept", "decline"]})
+        elif delegate and text in ("Check assigned folder", "Fail assigned check"):
+            check = {"type": "commandExecution", "id": "check", "command": "cargo test"}
+            emit("item/started", turnId=str(turn), item=check)
+            status = "completed" if text == "Check assigned folder" else "failed"
+            emit("item/completed", turnId=str(turn), item={**check, "status": status})
+            done("Read the findings")
         elif delegate and text == "lost command":
             emit("item/started", turnId=str(turn), item={"type": "commandExecution", "id": "check", "command": "cargo test"})
             sys.exit()

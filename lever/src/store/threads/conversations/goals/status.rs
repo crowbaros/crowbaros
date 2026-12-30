@@ -1,6 +1,7 @@
 mod continuations;
 mod decisions;
 mod evidence;
+mod paired;
 
 use super::{GoalRequest, GoalRevision, GoalState, ProjectError};
 use crate::store::threads::{ATTACHED_BRANCH, from_json, single_line_preview};
@@ -29,7 +30,8 @@ const VISIBLE_TASKS: &str = "WHERE w.goal=?1
             AND p.thread NOT IN (SELECT value FROM json_each(?3))))
     AND NOT EXISTS (SELECT 1 FROM fleet_inbox f WHERE f.task=t.id)
     AND NOT EXISTS (SELECT 1 FROM promotions p WHERE p.child_thread=t.child_thread)
-    AND NOT EXISTS (SELECT 1 FROM fleet_outbox f WHERE f.task=t.id AND f.summary->>'$.independent')";
+    AND NOT EXISTS (SELECT 1 FROM fleet_outbox f WHERE f.task=t.id
+        AND f.binding->'$.goal' IS NULL AND f.summary->>'$.independent')";
 
 pub(super) struct Activity<'a> {
     db: &'a Connection,
@@ -246,7 +248,7 @@ impl<'a> Activity<'a> {
             status.more_version_groups = status.version_groups.len() > VERSION_GROUPS;
             status.version_groups.truncate(VERSION_GROUPS);
             if let Some(queue) = queue {
-                for task in &mut status.tasks {
+                for task in status.tasks.iter_mut().filter(|task| task.paired.is_none()) {
                     if let Some(live) = queue.for_goal(Some(&goal.goal)).find(|a| a.task == task.id) {
                         task.waiting.clone_from(&live.waiting_for);
                     }
@@ -415,9 +417,16 @@ impl<'a> Activity<'a> {
                                 OR later.assignment IS NULL OR later.assignment=t.id)
                      )
                      THEN edits.file_count END,
-                w.revision,t.copy->>'$.alternative.decision',t.copy->>'$.alternative.chosen' AS chosen
+                w.revision,t.copy->>'$.alternative.decision',t.copy->>'$.alternative.chosen' AS chosen,
+                f.summary AS fleet,f.pair AS pairing,link.link AS saved_link,substr(f.answer,1,512) AS excerpt,
+                t.instance,t.model,t.effort,t.limited_to,
+                t.ended_at IS NULL AND t.stop_scope IS NOT NULL AS stopping,
+                CASE WHEN g.delivery='held' AND w.revision>?4 AND f.binding->'$.goal' IS NOT NULL
+                     AND t.ended_at IS NOT NULL THEN coalesce((SELECT held FROM goal_wakes WHERE group_id=g.id),'') END AS held_report
              FROM goal_group_origins w JOIN task_groups g ON g.id=w.group_id
              JOIN tasks t ON t.group_id=g.id
+             LEFT JOIN fleet_outbox f ON f.task=t.id
+             LEFT JOIN project_links link ON link.local=f.binding->>'$.goal.project' AND link.owner=f.binding->>'$.destination'
              LEFT JOIN visible c ON c.thread=t.child_thread AND c.turn=t.child_turn AND c.assignment=t.id
              LEFT JOIN threads h ON h.id=c.thread
              LEFT JOIN project_copies p ON p.id=h.copy_id
@@ -425,13 +434,23 @@ impl<'a> Activity<'a> {
              LEFT JOIN turn_changes edits ON edits.turn_id=child.id AND edits.project=?2
              LEFT JOIN start_needs n ON n.task=t.id
              {VISIBLE_TASKS}
-             ORDER BY w.revision>?4 AND t.ended_at IS NULL DESC,g.seq DESC,t.position LIMIT ?5"
+             ORDER BY f.task IS NOT NULL AND t.ended_at IS NULL AND NOT (f.summary->>'$.independent')
+                      AND (t.stop_scope IS NOT NULL OR f.summary->>'$.state' IN ('local-decision','question')) DESC,
+                      f.binding->'$.goal' IS NOT NULL AND t.ended_at IS NULL AND NOT (f.summary->>'$.independent') DESC,
+                      w.revision>?4 AND t.ended_at IS NULL DESC,
+                      held_report IS NOT NULL DESC,
+                      g.seq DESC,t.position LIMIT ?5"
             ))?
             .query_map(
                 params![goal, self.project, self.unavailable, closed as i64, TASKS as i64 + 1],
                 |row| {
+                    let group = row.get::<_, String>(1)?;
+                    let thread = row.get::<_, String>(2)?;
                     let state = TaskState::from(row.get::<_, String>(4)?);
-                    let waiting = if state == TaskState::Starting {
+                    let paired = paired::assignment(row)?;
+                    let waiting = if let Some(held) = row.get::<_, Option<String>>("held_report")? {
+                        Some(paired::held_report(self.db, &thread, &group, &held)?)
+                    } else if paired.is_none() && state == TaskState::Starting {
                         let need = row.get::<_, Option<String>>(9)?.map(StartNeed::from);
                         let reason = task_start_status(need.as_ref(), row.get(10)?, row.get(12)?);
                         if reason.is_none() && row.get::<_, bool>(11)? {
@@ -461,10 +480,11 @@ impl<'a> Activity<'a> {
                         None => None,
                     };
                     Ok(GoalTask {
+                        paired,
                         id: row.get(0)?,
-                        group: row.get(1)?,
+                        group,
                         version,
-                        thread: row.get(2)?,
+                        thread,
                         turn: row.get::<_, i64>(3)? as u64,
                         state,
                         purpose: preview(row.get(5)?),
@@ -496,6 +516,9 @@ fn attention(goal: &GoalRevision, status: &GoalStatus, closed: u64, later_failur
             _ => "Check the requests in the drawer and on the desktop.".into(),
         };
         return (Decision, next);
+    }
+    if let Some(next) = paired::attention(status, closed, goal.revision) {
+        return next;
     }
     if goal.state == GoalState::AwaitingReview {
         return (Review, "Review the result and decide what to keep.".into());
@@ -534,6 +557,15 @@ fn attention(goal: &GoalRevision, status: &GoalStatus, closed: u64, later_failur
             "Compare the saved changes with the current instructions."
         };
         return (Review, next.into());
+    }
+    if status.result.is_none()
+        && let Some(paired) = status
+            .tasks
+            .iter()
+            .filter_map(|task| task.paired.as_ref())
+            .find(|p| p.revision > closed)
+    {
+        return (Review, paired.next(goal.revision).into());
     }
     if let Some(result) = &status.result
         && result.revision > closed

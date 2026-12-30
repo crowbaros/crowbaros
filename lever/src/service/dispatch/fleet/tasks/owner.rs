@@ -233,11 +233,40 @@ impl Service {
         let offers = self.fleet_offers(&incoming.route.thread, folders, result);
         let mut assigned = None;
         let report = match incoming.call.id() {
-            None => FleetTaskReport::Targets {
-                thread: incoming.route.thread.clone(),
-                capacity: offers.capacity,
-                targets: offers.targets.iter().filter_map(offered).collect(),
-            },
+            None => {
+                let linked = if let FleetTaskCall::LinkedTargets { place } = incoming.call.as_ref() {
+                    let Ok(copy) = self.linked_task_copy(&incoming.route.thread, place, result) else {
+                        let _ = incoming.reply.send(FleetReport::Stale {});
+                        return;
+                    };
+                    if place.owner != incoming.route.pair.local.id {
+                        let _ = incoming.reply.send(FleetReport::Invalid {});
+                        return;
+                    }
+                    let Ok(id) = crate::fleet::linked_target_id(
+                        &incoming.route.pair,
+                        &incoming.route.thread,
+                        place,
+                        copy.as_ref(),
+                    ) else {
+                        let _ = incoming.reply.send(FleetReport::Invalid {});
+                        return;
+                    };
+                    Some(Box::new(crowbar_protocol::lever::LinkedTarget {
+                        id,
+                        place: place.clone(),
+                        copy,
+                    }))
+                } else {
+                    None
+                };
+                FleetTaskReport::Targets {
+                    linked,
+                    thread: incoming.route.thread.clone(),
+                    capacity: offers.capacity,
+                    targets: offers.targets.iter().filter_map(offered).collect(),
+                }
+            }
             Some(id) => {
                 let work = match incoming.call.as_ref() {
                     FleetTaskCall::Start { work, .. } => Some(work),
@@ -248,6 +277,7 @@ impl Service {
                     return;
                 };
                 let mut receipt = FleetTaskReceipt {
+                    check: None,
                     id: id.clone(),
                     state: FleetTaskState::Unconfirmed,
                     child: None,
@@ -265,11 +295,16 @@ impl Service {
                     IncomingAssignment::Unknown => (),
                     IncomingAssignment::Closed(state) => receipt.state = state,
                     IncomingAssignment::Accepted(task) => {
-                        receipt.limits.status = if result.folder().is_some_and(|folder| {
-                            self.recorded()
-                                .task_folder_matches(&id.thread, folder, TaskEvidence::Result(&task.id))
-                                .unwrap_or(false)
-                        }) {
+                        let selected = id.goal.as_ref().is_none_or(|goal| {
+                            self.linked_task_copy(&id.thread, &goal.place, result)
+                                .is_ok_and(|copy| copy == goal.copy)
+                        });
+                        receipt.limits.status = if selected
+                            && result.folder().is_some_and(|folder| {
+                                self.recorded()
+                                    .task_folder_matches(&id.thread, folder, TaskEvidence::Result(&task.id))
+                                    .unwrap_or(false)
+                            }) {
                             offers.status(&task)
                         } else {
                             DelegateStatus::ProjectUnavailable
@@ -281,7 +316,10 @@ impl Service {
                                 return;
                             };
                             match result {
-                                IncomingResult::Answer(answer) => {
+                                IncomingResult::Answer(answer, check) => {
+                                    if id.goal.is_some() {
+                                        receipt.check = check;
+                                    }
                                     receipt.result = answer;
                                     assigned = Some(task.id);
                                 }
@@ -311,6 +349,7 @@ impl Service {
             {
                 let notice = FleetResultNotice::Withheld;
                 receipt.notice = Some(notice);
+                receipt.check = None;
                 receipt.result = Some(notice.text().into());
             }
             if !self.can_send_to_peer(&response) {

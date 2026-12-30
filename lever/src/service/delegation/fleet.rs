@@ -5,9 +5,59 @@ use super::{
 };
 use crate::fleet::IncomingTask;
 use crate::store::{FleetGroup, OutgoingTask};
-use crowbar_protocol::lever::DelegateAccess;
+use crowbar_protocol::lever::{DelegateAccess, FleetCopy, ProjectPlace};
 
 impl Service {
+    pub(in crate::service) fn linked_task_copy(
+        &self,
+        thread: &str,
+        place: &ProjectPlace,
+        result: &ProjectResult,
+    ) -> Result<Option<FleetCopy>, RequestOutcome> {
+        let changed = || refused("Check the selected project, folder and copy on the assigned machine.");
+        let record = self.recorded();
+        let folder = result.folder().ok_or_else(changed)?;
+        let folders = result.launch_folders().ok_or_else(changed)?;
+        let project = record
+            .launch_project(Some(&place.project), None)
+            .map_err(|_| changed())?;
+        if project.id != place.project
+            || project.folder.path != place.folder
+            || record.side_origin(thread).map_err(|_| changed())?.is_some()
+            || record.copy_for_thread(thread).map_err(|_| changed())? != result.checked_copy
+            || record
+                .verified_project(thread, &folder.cwd, folders)
+                .map_err(|_| changed())?
+                .as_ref()
+                != Some(&place.project)
+            || !folders.first().is_some_and(|f| f.is(&folder.cwd, &folder.identity))
+        {
+            return Err(changed());
+        }
+        let (source, copy) = if let Some((copy, _)) = &result.checked_copy {
+            if copy.project != project.id
+                || !copy.source.is(&project.folder.path, &project.folder.identity)
+                || !copy.working.is(&folder.cwd, &folder.identity)
+            {
+                return Err(changed());
+            }
+            (
+                result.paired_source.as_slice(),
+                Some(FleetCopy {
+                    id: copy.id.clone(),
+                    folder: folder.cwd.clone(),
+                    identity: crate::store::LinkedMessage::identity(folders),
+                }),
+            )
+        } else {
+            (folders, None)
+        };
+        if source.first() != Some(&project.folder) || crate::store::LinkedMessage::identity(source) != place.identity {
+            return Err(changed());
+        }
+        Ok(copy)
+    }
+
     pub(in crate::service) fn check_fleet_assignment(
         &mut self,
         peer: u64,
@@ -63,7 +113,7 @@ impl Service {
             return Err(refused("Choose read-only access within this parent’s limits."));
         }
         if !self.allows_paired_work(thread)
-            || self.recorded().stop_caught(thread, turn)
+            || self.recorded().turn_stop_asked(thread, turn)
             || self.delegation_settings().is_none()
         {
             return Err(refused(
@@ -134,6 +184,25 @@ impl Service {
             return Err(refused(
                 "The assignment or its folder changed. Check the task before sending.",
             ));
+        }
+        if let Some(goal) = &task.id.goal {
+            let work = crowbar_protocol::lever::GoalWork {
+                goal: goal.goal.clone(),
+                expected_revision: goal.revision,
+            };
+            let record = self.recorded();
+            if !record
+                .project_links(Some(&goal.project))
+                .is_ok_and(|links| links.iter().any(|link| goal.matches(&task.pair, link)))
+                || !record.is_goal_conversation(thread)
+                || record.check_goal_work(&goal.project, thread, &work).is_err()
+            {
+                return Err(refused(
+                    "The goal or link changed. Check the original assignment on its machine.",
+                ));
+            }
+        } else if self.recorded().goal_closed(thread, task.id.turn) {
+            return Err(refused("This goal revision is closed. No more tasks can start for it."));
         }
         self.paired_access(&parent, thread, task.id.turn, task.work.access, folders, result)?;
         let directory = self.delegate_directory(Some(thread), &parent.cwd, result)?;

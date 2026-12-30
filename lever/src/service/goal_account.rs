@@ -76,10 +76,31 @@ fn observations(thread: &str, status: &GoalStatus) -> Value {
         .tasks
         .iter()
         .map(|task| {
-            json!({
+            let mut item = json!({
                 "id":task.id,"group":task.group,"thread":task.thread,"turn":task.turn,
                 "child":task.child,"copy":task.copy,"state":task.state,
-            })
+            });
+            if let Some(paired) = &task.paired
+                && let crowbar_protocol::lever::FleetTaskView::Outgoing {
+                    machine,
+                    thread,
+                    goal,
+                    child,
+                    check,
+                    ..
+                } = &paired.view
+            {
+                item["paired"] = json!({
+                    "revision":paired.revision,"origin":paired.origin.id,"owner":machine.id,
+                    "project":goal.as_ref().map(|g|&g.place.project),
+                    "copy":goal.as_ref().and_then(|g|g.copy.as_ref()).map(|c|&c.id),
+                    "thread":thread,"child":child,"state":paired.view.status(),"check_on_owner":check,
+                });
+                if paired.independent() {
+                    item["paired"]["independent"] = json!(true);
+                }
+            }
+            item
         })
         .collect();
     let result = status.result.as_ref().map(|result| {
@@ -212,6 +233,35 @@ mod tests {
         assert_eq!(summary["evidence"].as_array().unwrap().len(), 4);
         assert!(!prompt.contains("hidden-note"));
         assert_eq!(summary["earlier_evidence"], true);
+    }
+
+    #[test]
+    fn a_paired_check_in_the_goal_account_keeps_its_owner_without_replaying_the_answer_or_paths() {
+        let mut page = page("Check the references");
+        let task = &mut page.status.get_mut("g-0").unwrap().tasks[0];
+        task.paired = Some(serde_json::from_value(json!({
+            "origin":{"id":"local","name":"hidden-reader"},"revision":2,"instance":"hidden-instance",
+            "model":"hidden-model","effort":"high","access":"commands","excerpt":"hidden-result",
+            "view":{"direction":"outgoing","machine":{"id":"remote","name":"hidden-writer"},
+                "thread":"remote-parent","child":{"thread":"book","turn":1},"state":"done","check":"failed","independent":true,
+                "goal":{"project":"p-book","goal":"g-0","revision":2,
+                    "place":{"owner":"remote","project":"p-peer","folder":"/hidden-place","identity":"hidden-primary"},
+                    "copy":{"id":"draft","folder":"/hidden-draft","identity":"hidden-copy"}}}
+        })).unwrap());
+        let prompt = handoff(page, true);
+        let data: Value = serde_json::from_str(prompt.lines().next_back().unwrap()).unwrap();
+        let status = &data["goals"][0]["status"];
+        assert!(status["check"].is_null());
+        let task = &status["tasks"][0];
+        assert!(task["child"].is_null() && task["copy"].is_null());
+        assert_eq!(
+            task["paired"],
+            json!({
+                "revision":2,"origin":"local","owner":"remote","project":"p-peer","copy":"draft",
+                "thread":"remote-parent","child":{"thread":"book","turn":1},"state":"done","check_on_owner":"failed","independent":true
+            })
+        );
+        assert!(!prompt.contains("hidden-"));
     }
 
     #[test]

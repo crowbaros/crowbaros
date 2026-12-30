@@ -6,7 +6,7 @@ use crowbar_protocol::lever::{
     FleetResultNotice, FleetTaskId, FleetTaskReceipt, FleetTaskState as State, FleetTaskView, FleetWork, MachineId,
 };
 
-fn pair(peer: &str) -> FleetPair {
+pub(super) fn pair(peer: &str) -> FleetPair {
     let machine = |id: &str| FleetMachine {
         id: MachineId(id.repeat(43)),
         name: "Desk".into(),
@@ -18,7 +18,7 @@ fn pair(peer: &str) -> FleetPair {
     }
 }
 
-fn work() -> FleetWork {
+pub(super) fn work() -> FleetWork {
     FleetWork {
         instance: "work".into(),
         model: "example".into(),
@@ -48,6 +48,7 @@ fn assign_on_turn(store: &Store, turn: u64, peers: &[(&str, DelegateAccess)]) ->
     let members = peers
         .iter()
         .map(|&(id, access)| FleetAssignment {
+            goal: None,
             pair: pair(id),
             thread: "owner".into(),
             work: FleetWork { access, ..work() },
@@ -77,6 +78,7 @@ fn assign_on_turn(store: &Store, turn: u64, peers: &[(&str, DelegateAccess)]) ->
             assert!(task.child.is_none());
             assert_eq!(saved.summary.status(), Some(State::Unsent));
             FleetTaskReceipt {
+                check: None,
                 id: saved.id,
                 state: State::Working,
                 child: Some(FleetChild {
@@ -346,6 +348,7 @@ fn the_owner_keeps_the_member_and_group_position_bound_after_deletion() {
     begin_thread(&store, "owner", "Read here");
     let pair = pair("B");
     let id = FleetTaskId {
+        goal: None,
         origin: pair.local.id.clone(),
         destination: pair.peer.id.clone(),
         pairing: pair.pairing.clone(),
@@ -419,6 +422,107 @@ fn the_owner_keeps_the_member_and_group_position_bound_after_deletion() {
         )
         .unwrap();
     assert!(forgotten);
+}
+
+#[test]
+fn an_existing_pairing_reconciles_a_member_saved_without_a_goal_or_check() {
+    let store = store_in_temp("original-fleet-record");
+    let mut receipt = assign(&store, &["B"]).pop().unwrap();
+    let id = &receipt.id;
+    let old = format!(
+        r#"{{"origin":"{}","destination":"{}","pairing":"{}","parent":"parent","turn":1,"group":"{}","task":"{}","position":0,"thread":"owner"}}"#,
+        id.origin.0, id.destination.0, id.pairing, id.group, id.task
+    );
+    assert_eq!(serde_json::to_string(id).unwrap(), old);
+    let summary =
+        serde_json::json!({"direction":"outgoing","machine":pair("B").peer,"thread":"owner","state":"unsent"});
+    store
+        .conn
+        .execute(
+            "UPDATE fleet_outbox SET binding=?1,summary=?2 WHERE task=?3",
+            rusqlite::params![old, summary.to_string(), id.task],
+        )
+        .unwrap();
+    let saved = stored(&store, &id.task);
+    assert_eq!(saved.id, *id);
+    assert_eq!(saved.summary.status(), Some(State::Unsent));
+    receipt.state = State::Done;
+    receipt.result = Some("Finding".into());
+    let sequence = contact(&store, &receipt);
+    let result = store.reconcile_fleet(sequence, &receipt, 13).unwrap().unwrap();
+    assert_eq!(result.assignment.1.excerpt.as_deref(), Some("Finding"));
+    assert!(
+        store
+            .reconcile_fleet(contact(&store, &receipt), &receipt, 14)
+            .unwrap()
+            .is_none()
+    );
+}
+
+fn handoff(offer: &str, pair: FleetPair, thread: &str, work: FleetWork) -> DelegateGroup {
+    DelegateGroup::for_fleet(
+        "parent".into(),
+        1,
+        "hand-off".into(),
+        None,
+        FleetGroup::Handoff {
+            offer: offer.into(),
+            assignment: Box::new(FleetAssignment {
+                goal: None,
+                pair,
+                thread: thread.into(),
+                work,
+            }),
+        },
+    )
+}
+
+#[test]
+fn the_store_for_linked_goal_receipts_leaves_the_previous_fleet_database_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let earlier: String = schema::SCHEMA
+        .split_inclusive('\n')
+        .filter(|line| {
+            !line.contains("linked_after_completion")
+                && !line.contains("linked_prior_denials")
+                && !line.contains("proposed_goal")
+        })
+        .collect();
+    assert_ne!(earlier, schema::SCHEMA);
+    let previous = dir.path().join(schema::file_name(76, &earlier));
+    rusqlite::Connection::open(&previous)
+        .unwrap()
+        .execute_batch(&earlier)
+        .unwrap();
+    let old = Store::open(&previous, 1).unwrap();
+    let receipt = assign(&old, &["B"]).pop().unwrap();
+    let offered = handoff("first", pair("B"), "owner", work());
+    let plans = [DelegatePlan::Paired {
+        access: DelegateAccess::Commands,
+    }];
+    let (saved, _) = old
+        .begin_group(&offered, &folder(), &plans, admission(false, 13))
+        .unwrap();
+    let task = &saved.tasks[0].task;
+    old.fleet_contact(&stored(&old, task), false).unwrap();
+    old.close().unwrap();
+    let bytes = std::fs::read(&previous).unwrap();
+
+    let path = database_in(dir.path());
+    assert_ne!(path, previous);
+    assert_ne!(path, dir.path().join(schema::file_name(76, schema::SCHEMA)));
+    let current = Store::open(&path, 2).unwrap();
+    assert!(current.list_threads().unwrap().is_empty());
+    current.close().unwrap();
+    assert_eq!(std::fs::read(&previous).unwrap(), bytes);
+    let reopened = Store::open(&previous, 3).unwrap();
+    assert_eq!(stored(&reopened, &receipt.id.task).id, receipt.id);
+    assert_eq!(
+        reopened.open_handoffs("parent", &pair("B"), "owner").unwrap(),
+        std::slice::from_ref(task)
+    );
+    assert!(stored(&reopened, task).id.goal.is_none());
+    reopened.close().unwrap();
 }
 
 #[test]
@@ -535,23 +639,7 @@ fn handoff_recovery_selects_only_contacted_members_of_the_exact_parent_pairing_a
     let terminal = assign(&store, &["B"]).pop().unwrap();
     let manual = contact(&store, &terminal);
     assert!(store.observe_handoff(manual, &terminal, 13).is_err());
-    let make = |offer: &str, pair: FleetPair, thread: &str, work: FleetWork| {
-        DelegateGroup::for_fleet(
-            "parent".into(),
-            1,
-            "hand-off".into(),
-            None,
-            FleetGroup::Handoff {
-                offer: offer.into(),
-                assignment: Box::new(FleetAssignment {
-                    pair,
-                    thread: thread.into(),
-                    work,
-                }),
-            },
-        )
-    };
-    let original = make("first", pair("B"), "owner", work());
+    let original = handoff("first", pair("B"), "owner", work());
     let plans = [DelegatePlan::Paired {
         access: DelegateAccess::Commands,
     }];
@@ -568,17 +656,17 @@ fn handoff_recovery_selects_only_contacted_members_of_the_exact_parent_pairing_a
     assert!(open("parent", &pair("B"), "owner").is_empty());
     assert!(store.observe_handoff(0, &working, 13).is_err());
     let generation = contact(&store, &working);
-    let current = make("next", pair("B"), "owner", work());
+    let current = handoff("next", pair("B"), "owner", work());
     let (retry, same) = store.prior_group(&current).unwrap().unwrap();
     assert!(same);
     assert_eq!(&retry.tasks[0].task, id);
     let mut changed = pair("B");
     changed.pairing.push_str("-new");
     for different in [
-        make("next", changed.clone(), "owner", work()),
-        make("next", pair("C"), "owner", work()),
-        make("next", pair("B"), "other", work()),
-        make(
+        handoff("next", changed.clone(), "owner", work()),
+        handoff("next", pair("C"), "owner", work()),
+        handoff("next", pair("B"), "other", work()),
+        handoff(
             "next",
             pair("B"),
             "owner",

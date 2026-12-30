@@ -150,7 +150,11 @@ impl Store {
              UNION ALL
              SELECT w.goal,w.revision,w.wake_turn,w.instance,w.wake_mode,w.wake_model,w.cwd,w.copy_id,NULL
              FROM goal_turns w
-             WHERE w.thread=?1 AND w.turn=?4 AND w.wake_turn IS NOT NULL)
+             WHERE w.thread=?1 AND w.turn=?4 AND w.wake_turn IS NOT NULL),
+             source AS (
+                 SELECT o.*,r.linked_after_completion,r.linked_prior_denials
+                 FROM origin o LEFT JOIN goal_routes r ON r.goal=o.goal
+                     AND r.group_id=coalesce(?3,(SELECT id FROM task_groups WHERE parent_thread=?1 AND return_turn=?4)))
              SELECT
                 p.visibility<>'visible' OR p.archive_id IS NOT NULL OR owner.archived OR owner.project_id IS NOT p.id
                   OR t.archived OR t.cwd IS NOT s.cwd OR t.copy_id IS NOT s.copy_id
@@ -167,9 +171,11 @@ impl Store {
                         WHERE s.instance NOT IN (SELECT value FROM json_each(a.runnable))
                           AND (?4 IS NULL OR s.instance NOT IN (SELECT value FROM json_each(a.active_only))))),
                 EXISTS(SELECT 1 FROM goal_denials r
-                    WHERE r.thread_id=?1
-                    AND (r.turn_number=s.source OR r.turn_number>s.source AND EXISTS (
-                        SELECT 1 FROM goal_turns x WHERE x.thread=?1 AND x.turn=r.turn_number AND x.goal=s.goal)))
+                    LEFT JOIN goal_turns x ON x.thread=r.thread_id AND x.turn=r.turn_number
+                    WHERE r.thread_id=?1 AND CASE WHEN s.linked_prior_denials IS NULL
+                        THEN r.turn_number=s.source OR r.turn_number>s.source AND x.goal=s.goal
+                        ELSE coalesce(r.proposed_goal,x.goal)=s.goal
+                            AND r.id NOT IN (SELECT value FROM json_each(s.linked_prior_denials)) END)
                 OR EXISTS(SELECT 1 FROM task_groups g JOIN tasks a ON a.group_id=g.id
                     WHERE g.parent_thread=?1 AND g.parent_turn=s.source
                       AND (a.retained_goal_denial OR EXISTS (SELECT 1 FROM declined_assignments WHERE task=a.id))
@@ -182,9 +188,11 @@ impl Store {
                           ELSE g.id=?3 AND a.ended_at IS NOT NULL AND a.return_turn IS NULL
                                AND (a.read_turn IS NULL OR a.state='interrupted')
                       END),
-                EXISTS(SELECT 1 FROM turns b WHERE b.thread_id=?1
-                    AND (b.turn_number=s.source OR b.turn_number>s.source AND EXISTS (
-                        SELECT 1 FROM goal_turns x WHERE x.thread=?1 AND x.turn=b.turn_number AND x.goal=s.goal))
+                EXISTS(SELECT 1 FROM turns b
+                    LEFT JOIN goal_turns x ON x.thread=b.thread_id AND x.turn=b.turn_number AND x.goal=s.goal
+                    WHERE b.thread_id=?1 AND CASE WHEN s.linked_after_completion IS NULL
+                        THEN b.turn_number=s.source OR b.turn_number>s.source AND x.id IS NOT NULL
+                        ELSE x.id IS NOT NULL AND (x.completed IS NULL OR x.completed>s.linked_after_completion) END
                     AND (b.state IN ('interrupted','stopped') OR b.state='failed' AND b.prompted
                         AND (b.turn_number<>s.source OR s.retry_after_stop IS NULL))),
                 EXISTS(SELECT 1 FROM goal_revisions r WHERE r.goal=s.goal AND r.revision>s.revision
@@ -195,7 +203,7 @@ impl Store {
                         WHERE x.goal=s.goal AND x.thread=?1 AND b.from_person),0)),
                 ?4 IS NOT NULL AND EXISTS(SELECT 1 FROM queued q WHERE q.thread_id=?1 AND q.from_person
                     AND q.state IN ('queued','steering','confirming') AND (q.goal IS NULL OR q.goal=s.goal))
-             FROM origin s JOIN project_goals g ON g.id=s.goal JOIN projects p ON p.id=g.project
+             FROM source s JOIN project_goals g ON g.id=s.goal JOIN projects p ON p.id=g.project
              JOIN threads owner ON owner.id=g.thread JOIN threads t ON t.id=?1"
         ).and_then(|mut query| query.query_row(params![thread, wait, group, turn, assignment, report], |r| {
             Ok(if r.get::<_,bool>(4)? {

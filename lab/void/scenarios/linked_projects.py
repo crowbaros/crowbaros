@@ -20,7 +20,7 @@ def owned(record, folder, messages):
 
 
 @contextmanager
-def owner(stub, *, threads=False):
+def owner(stub, *, threads=False, tasks=False):
     session = stub.session
     root = stub.tmp + '/Writer'
     script = stub.tmp + '/owner.py'
@@ -32,6 +32,8 @@ from pathlib import Path
 import shutil, subprocess
 root = Path({root!r})
 root.mkdir(mode=0o700)
+if {tasks!r}:
+    (root / 'tasks').touch()
 shutil.copyfile(root.parent / 'codex_stub.py', root / 'codex_stub.py')
 (root / 'settings.json').write_text({json.dumps(side.settings(root))!r})
 (root / 'settings.json').chmod(0o600)
@@ -48,11 +50,14 @@ with (root / 'log').open('w') as log:
         yield json.loads(side.read(stub, 'Writer/ready'))
     finally:
         side.fixture_file(stub, 'Writer/disconnect', '')
+        if tasks:
+            for key in ('reconnect', 'disconnect-stop', 'follow-up'):
+                side.fixture_file(stub, 'Writer/' + key, '')
         side.fixture_file(stub, 'Writer/finish', '')
         session.wait('the disposable owner exits', lambda: exists('finished'))
 
 
-def start(stub):
+def start(stub, *, conversation=False):
     session = stub.session
     folder = stub.tmp + '/Book'
     session.python(f"""
@@ -61,27 +66,42 @@ subprocess.run(['git', 'init', '-q', {folder!r}], check=True)
 subprocess.run(['git', '-C', {folder!r}, 'remote', 'add', 'origin', 'git@example.org:books/story.git'], check=True)
 """, stub.person)
     project = side.person(stub, op='open-project', path=folder)['project']
-    local = side.person(stub, op='launch-thread', project=project, message=ORIGINAL, instance='fixture')['thread_id']
+    if conversation:
+        side.person(stub, op='models', instance='fixture', cwd=folder)
+        local = side.person(stub, op='send', project=project, cwd=folder, conversation=project,
+                            draft_key='first', mode='unrestricted', text=ORIGINAL, instance='fixture')['thread']
+    else:
+        local = side.person(stub, op='launch-thread', project=project, message=ORIGINAL, instance='fixture')['thread_id']
     session.wait('the local project has its own completed thread',
                  lambda: any(row['thread'] == local and row.get('project') == project and row['state'] == 'done'
                              for row in session.agent_view()['state']['threads']))
     if not session.agent_view()['state']['list_view']:
         session.key('ctrl', 'l')
-    if not stub.control(session.agent_view(), 'thread:' + local):
-        drawer.expand_project(stub, project)
-    stub.click_control('thread:' + local, click=session.click)
+    if conversation:
+        stub.click_control('project-heading:' + project, click=session.click)
+    else:
+        if not stub.control(session.agent_view(), 'thread:' + local):
+            drawer.expand_project(stub, project)
+        stub.click_control('thread:' + local, click=session.click)
     session.wait('the original local thread opens', lambda: side.visible(session.agent_view(), local))
+    if conversation:
+        send = session.wait('the conversation is ready for a draft', lambda: stub.control(session.agent_view(), 'send'))
+        session.click(send['x'] - 224, send['y'] - 52)
     session.type(DRAFT)
     session.wait('the local draft is ready', lambda: session.agent_view()['draft'] == DRAFT)
     return project, local
 
 
+def fresh(stub):
+    drafts.open_drawer(stub.session)
+    fleet = side.person(stub, op='fleet', action='list')
+    if fleet.get('local') or fleet.get('pairs'):
+        raise RuntimeError('Use a new disposable guest without a fleet identity')
+
+
 def run(session):
     with side.scripted_codex(session) as stub:
-        drafts.open_drawer(session)
-        fleet = side.person(stub, op='fleet', action='list')
-        if fleet.get('local') or fleet.get('pairs'):
-            raise RuntimeError('Use a new disposable guest without a fleet identity')
+        fresh(stub)
         project, original = start(stub)
         with owner(stub) as remote:
             exercise(stub, project, original, remote)

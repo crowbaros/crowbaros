@@ -2042,7 +2042,7 @@ impl Store {
 
     /// Keeps a request that waits for the person, and gives it Lever's ID.
     pub fn insert_request(&self, request: &NewRequest<'_>, now: i64) -> Result<RequestRecord, String> {
-        self.insert_waiting_request(request, now, None)
+        self.insert_waiting_request(request, now, None, None)
     }
 
     pub(crate) fn insert_waiting_request(
@@ -2050,6 +2050,7 @@ impl Store {
         request: &NewRequest<'_>,
         now: i64,
         binding: Option<&str>,
+        proposed_goal: Option<&str>,
     ) -> Result<RequestRecord, String> {
         self.save_text(Some(request.thread_id))?;
         let all = self
@@ -2105,8 +2106,8 @@ impl Store {
         };
         self.conn
             .execute(
-                "INSERT INTO requests (id, thread_id, turn_number, act_id, subagent_id, kind, title, detail, path, answers, questions, state, seq) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'waiting', ?12)",
+                "INSERT INTO requests (id, thread_id, turn_number, act_id, subagent_id, kind, title, detail, path, answers, questions, state, seq, proposed_goal) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'waiting', ?12, ?13)",
                 params![
                     id,
                     request.thread_id,
@@ -2119,7 +2120,8 @@ impl Store {
                     request.path,
                     answers,
                     questions_json,
-                    seq
+                    seq,
+                    proposed_goal
                 ],
             )
             .map_err(|e| format!("could not insert request: {e}"))?;

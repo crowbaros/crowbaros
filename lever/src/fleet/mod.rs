@@ -6,7 +6,7 @@ mod worker;
 pub(crate) use hub::{Fleet, MAX_CONNECTIONS, Update};
 pub(crate) use worker::{ProjectContact, ProjectJob, Route, Transfer};
 
-use crowbar_protocol::lever::{ErrorCode, FleetMachine, FleetPair, FleetReply};
+use crowbar_protocol::lever::{ErrorCode, FleetCopy, FleetMachine, FleetPair, FleetReply, ProjectPlace};
 
 pub(crate) fn saved_pairs(state: &std::path::Path) -> Option<(FleetMachine, Vec<FleetPair>)> {
     let trust = trust::Trust::new(state.to_owned());
@@ -20,6 +20,15 @@ pub(crate) fn saved_pairs(state: &std::path::Path) -> Option<(FleetMachine, Vec<
 }
 
 type Result<T> = std::result::Result<T, Failure>;
+
+pub(crate) fn linked_target_id(
+    owner: &FleetPair,
+    thread: &str,
+    place: &ProjectPlace,
+    copy: Option<&FleetCopy>,
+) -> Result<String> {
+    crate::store::fleet_digest(&(owner, thread, place, copy)).map_err(|_| Failure::Verification)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Failure {

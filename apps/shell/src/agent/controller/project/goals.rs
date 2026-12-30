@@ -1,10 +1,12 @@
 mod drafts;
 mod inspection;
+mod paired;
 pub(crate) use drafts::GoalDrafts;
+pub(crate) use paired::{PairedForm, PairedStep};
 
 use super::ProjectFormState;
 use crate::agent::controller::{
-    AgentEffect, FocusTarget, GoalAction, GoalPasteErrors, GoalPlace, GoalTarget, GoalWords,
+    AgentEffect, FocusTarget, GoalAction, GoalPasteErrors, GoalPlace, GoalTarget, GoalWords, PairedGoalAction,
 };
 use crate::agent::state::AgentState;
 use crate::agent::types::{AgentCommand, CopyResponse, GoalsEvent, next_history_request};
@@ -164,6 +166,7 @@ pub(crate) struct GoalsPanel {
     pub(crate) capacity: Option<Arc<ProjectQueue>>,
     pub(crate) latest: Option<GoalSource>,
     pub(crate) edit: Option<GoalEdit>,
+    pub(crate) paired: Option<Box<PairedForm>>,
     pub(crate) history: Option<String>,
     pub(crate) idle: bool,
     pub(crate) session_jobs: bool,
@@ -283,6 +286,13 @@ impl GoalsPanel {
     }
 
     pub(super) fn disconnect(&mut self, effects: &mut Vec<AgentEffect>) {
+        if let Some(form) = &mut self.paired {
+            if matches!(form.step, PairedStep::Machines(_)) {
+                self.paired = None;
+            } else {
+                form.pending = None;
+            }
+        }
         self.clear_rows(effects);
         self.retry = self.pending.is_some();
         self.error = Some("Lever disconnected. Check your goals after it reconnects.".into());
@@ -300,7 +310,7 @@ impl GoalsPanel {
     }
 
     pub(crate) fn back(&self) -> bool {
-        self.ready && (self.edit.is_some() || self.history.is_some()) && self.pending.is_none()
+        self.ready && (self.edit.is_some() || self.history.is_some() || self.paired.is_some()) && self.pending.is_none()
     }
 
     pub(crate) fn editing(&self) -> bool {
@@ -564,7 +574,7 @@ impl GoalsPanel {
             | GoalChange::Reopen { goal, .. } => !self.rows.iter().any(|row| row.goal == *goal),
             _ => false,
         });
-        let returning = !self.ready && self.edit.is_some() && self.pending.is_none();
+        let returning = !self.ready && (self.edit.is_some() || self.paired.is_some()) && self.pending.is_none();
         self.ready = true;
         if lost_source || lost_goal {
             self.edit = None;
@@ -636,6 +646,34 @@ impl GoalsPanel {
         self.opening = None;
         self.restored = None;
         match action {
+            GoalAction::Paired(pick) => {
+                let (goal, task) = match pick {
+                    PairedGoalAction::SendTo(goal) => (goal, None),
+                    PairedGoalAction::Reconnect(goal, task) => (goal, Some(task)),
+                    _ => return self.paired_action(pick, key, effects),
+                };
+                let Some(current) = self.current().filter(|row| goal.matches(row)) else {
+                    return false;
+                };
+                if !self.can_change()
+                    || self.edit.is_some()
+                    || self.paired.is_some()
+                    || (task.is_none() && current.state != GoalState::Open)
+                {
+                    return false;
+                }
+                return self.open_paired(goal, current.turn, task, effects);
+            }
+            GoalAction::Back if self.paired.is_some() => {
+                drafts.put_away(self, false);
+                self.paired = None;
+                self.list(effects);
+            }
+            GoalAction::Reload if !self.saving() => {
+                self.error = None;
+                self.read(None, effects);
+            }
+            _ if self.paired.is_some() => return false,
             GoalAction::Follow(place) if self.edit.is_none() => self.follow(place, effects),
             GoalAction::Back if self.back() => {
                 drafts.put_away(self, false);
@@ -649,10 +687,6 @@ impl GoalsPanel {
                 }
             }
             GoalAction::Retry if self.ready && self.retry => self.send(effects),
-            GoalAction::Reload if !self.saving() => {
-                self.error = None;
-                self.read(None, effects);
-            }
             GoalAction::Step { up } if self.edit.is_none() => {
                 self.step(up);
                 self.inspect(effects);
@@ -784,6 +818,12 @@ impl GoalsPanel {
 
     pub(super) fn hear(&mut self, event: GoalsEvent, effects: &mut Vec<AgentEffect>) {
         match event {
+            GoalsEvent::Paired { serial, result } => {
+                if self.paired_answer(serial, result, effects) {
+                    self.refresh(effects);
+                    show(effects);
+                }
+            }
             GoalsEvent::Page(page) => self.page(*page, effects),
             GoalsEvent::Changed { project, thread, .. } if self.project == project && self.thread == thread => {
                 self.refresh(effects);

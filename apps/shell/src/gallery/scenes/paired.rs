@@ -12,6 +12,7 @@ fn machine(name: &str, id: &str) -> FleetMachine {
 
 pub(super) fn card() -> String {
     FleetAssignment {
+        goal: None,
         pair: FleetPair {
             local: machine("Book", "C"),
             peer: machine("Desk", "B"),
@@ -34,6 +35,7 @@ pub(super) fn card() -> String {
 
 pub(super) fn source() -> Box<FleetTaskView> {
     Box::new(FleetTaskView::Incoming {
+        goal: None,
         machine: machine("Book", "C"),
         parent: "notes".into(),
         turn: 2,
@@ -61,6 +63,8 @@ pub(super) fn assignment(task: &mut TaskSummary, scene: &str) {
     }
     task.group_stopped = stopped;
     task.fleet = Some(Box::new(FleetTaskView::Outgoing {
+        goal: None,
+        check: None,
         machine: machine("Desk", if task.id == "restart" { "A" } else { "B" }),
         thread: "review".into(),
         handoff,

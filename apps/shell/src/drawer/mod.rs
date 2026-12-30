@@ -62,8 +62,8 @@ use crate::{
     agent::{
         self, AgentEffect, AgentIntent, FocusTarget, ThreadAction,
         controller::{
-            GoalAction, GoalsPanel, LinkedAction, LinkedPage, LinkedView, NoteAction, PairedAction, PairedPage,
-            PairedView, PendingIntake, QuoteAt, QuoteInput,
+            GoalAction, GoalsPanel, LinkedAction, LinkedPage, LinkedView, NoteAction, PairedAction, PairedGoalAction,
+            PairedPage, PairedView, PendingIntake, QuoteAt, QuoteInput,
         },
         quote_place::QuotePlace,
     },
@@ -445,6 +445,13 @@ fn project_search_hint(project: &agent::controller::ProjectFormState) -> &'stati
     if let Some((hint, _)) = project.paired().and_then(PairedView::input) {
         return hint;
     }
+    if project
+        .goals()
+        .and_then(|goals| goals.paired.as_ref())
+        .is_some_and(|form| form.addressing())
+    {
+        return "IP address and port from fleet accept";
+    }
     if let Some((hint, _)) = project.linked.view.as_deref().and_then(LinkedView::input) {
         return hint;
     }
@@ -798,6 +805,18 @@ impl AgentSurface {
                     let input = search.read(cx).text();
                     if view.input().is_some_and(|(_, current)| current != input) {
                         this.update_project_field(AgentIntent::Linked(LinkedAction::Input(input.to_owned())), cx);
+                    }
+                    return;
+                }
+                if let Some(form) = this
+                    .goals_panel(cx)
+                    .and_then(|g| g.paired.as_ref())
+                    .filter(|f| f.addressing())
+                {
+                    let text = search.read(cx).text();
+                    if form.address != text {
+                        let update = ThreadAction::Goal(GoalAction::Paired(PairedGoalAction::Address(text.to_owned())));
+                        this.update_project_field(AgentIntent::Action(update), cx);
                     }
                     return;
                 }
@@ -1205,6 +1224,10 @@ impl AgentSurface {
             |this, _, cx| this.update_project_field(AgentIntent::Action(ThreadAction::Note(unopened)), cx),
             cx,
         ));
+    }
+
+    fn project_search_focused(&self, window: &Window, cx: &App) -> bool {
+        self.project_search.focus_handle(cx).is_focused(window)
     }
 
     fn composing_search(&self, cx: &App) -> bool {
@@ -1752,7 +1775,12 @@ impl AgentSurface {
                 ProjectStep::Name => window.focus(&self.project_name_input.focus_handle(cx), cx),
                 ProjectStep::Goals => {
                     let editing = self.goals_panel(cx).is_some_and(GoalsPanel::editing);
-                    if editing {
+                    let paired = self.goals_panel(cx).and_then(|g| g.paired.as_ref());
+                    if paired.is_some_and(|f| f.addressing()) {
+                        window.focus(&self.project_search.focus_handle(cx), cx);
+                    } else if paired.is_some_and(|f| f.writing()) {
+                        window.focus(&self.goal_form().brief.focus_handle(cx), cx);
+                    } else if editing {
                         window.focus(&self.goal_form().fields[0].focus_handle(cx), cx);
                     } else {
                         window.focus(&self.focus, cx);
@@ -2311,7 +2339,7 @@ impl AgentSurface {
         let modifiers = &event.keystroke.modifiers;
         let plain = !modifiers.modified();
         let writing = self.linked_input().focus_handle(cx).is_focused(window);
-        let field = self.project_search.focus_handle(cx).is_focused(window);
+        let field = self.project_search_focused(window, cx);
         if self.linked_input().read(cx).has_context_menu() {
             return false;
         }
@@ -2575,6 +2603,9 @@ impl AgentSurface {
                     .and_then(LinkedView::composer)
                     .and_then(|peer| peer.draft(&linked.drafts))
                     .map_or_default(|draft| draft.text.clone());
+                let paired = project.goals().and_then(|g| g.paired.as_ref());
+                let typed = paired.filter(|f| f.addressing()).map_or(typed, |f| f.address.clone());
+                let (brief, paste_error) = paired.map_or_default(|f| (f.brief.clone(), f.paste_error));
                 let goal_selection = project
                     .goals()
                     .and_then(|goals| goals.restored.as_ref())
@@ -2606,6 +2637,9 @@ impl AgentSurface {
                 });
                 self.linked_input()
                     .update(cx, |input, cx| input.begin_note(message, cx));
+                self.goal_form()
+                    .brief
+                    .update(cx, |input, cx| input.resume_note(brief, paste_error, cx));
                 self.goal_form().placed.take();
                 if let Some((draft, selection)) = goal_selection
                     && gpui::hash(&self.input.read(cx).text()) == draft
@@ -2652,6 +2686,14 @@ impl AgentSurface {
         if let ThreadAction::Goal(GoalAction::Follow(place)) = &mut action {
             let input = self.input.read(cx);
             place.selection = Some((gpui::hash(&input.text()), input.selection()));
+        }
+        if let ThreadAction::Goal(GoalAction::Paired(PairedGoalAction::Send)) = &action
+            && !self
+                .goals_panel(cx)
+                .and_then(|g| g.paired.as_deref())
+                .is_some_and(|form| self.goal_form().can_send_brief(form, cx))
+        {
+            return;
         }
         if let ThreadAction::Goal(GoalAction::Save(words)) = &action
             && (!self.goal_form().can_save(cx) || self.goal_form().words(cx) != *words)

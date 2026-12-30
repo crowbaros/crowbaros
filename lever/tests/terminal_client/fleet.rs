@@ -12,6 +12,29 @@ use std::process::Stdio;
 use std::time::Duration;
 
 #[test]
+fn a_stop_that_never_reaches_lever_offers_only_another_stop() {
+    let lab = Lab::empty();
+    let socket = lab.directory.join("runtime/crowbar-lever");
+    fs::create_dir_all(&socket).unwrap();
+    let listener = UnixListener::bind(socket.join("person")).unwrap();
+    let client = lab
+        .agent(&["fleet", "stop", "t-parent", "task-one", "127.0.0.1:1234"])
+        .spawn()
+        .unwrap();
+    let (mut person, _) = listener.accept().unwrap();
+    person.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    assert_eq!(read_framed(&mut person), json!({"version":1}));
+    person.shutdown(std::net::Shutdown::Read).unwrap();
+    write_framed(&mut person, &json!({"version":1}));
+    drop(person);
+    let ran = Ran::of(client.wait_with_output().unwrap());
+    assert_ne!(ran.status, 0);
+    assert!(ran.err.contains("Stop unconfirmed"), "{ran:?}");
+    assert!(ran.err.contains("fleet stop t-parent task-one IP:PORT"), "{ran:?}");
+    assert!(!ran.err.contains("fleet sync"), "{ran:?}");
+}
+
+#[test]
 fn the_parent_offers_only_the_machine_and_thread_that_the_terminal_verified() {
     let lab = Lab::empty();
     let socket = lab.directory.join("runtime/crowbar-lever");

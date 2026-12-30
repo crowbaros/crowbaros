@@ -21,7 +21,7 @@ pub(crate) use paired::{OwnerList, PairedPage, PairedView};
 mod note_drafts;
 mod notes;
 
-pub(crate) use goals::{GoalEdit, GoalsPanel, goal_conversation, goal_message};
+pub(crate) use goals::{GoalEdit, GoalsPanel, PairedForm, PairedStep, goal_conversation, goal_message};
 pub(crate) use note_drafts::{NoteDrafts, NoteEdit};
 pub(crate) use notes::NotesPanel;
 
@@ -291,6 +291,9 @@ impl ProjectFormState {
     }
 
     pub(super) fn check_goals(&mut self, state: &AgentState, refresh: bool, effects: &mut Vec<AgentEffect>) {
+        if !state.connected() {
+            self.goal_drafts.disconnect();
+        }
         let owner = goal_conversation(state, self);
         let ProjectPanel::Goals(panel) = &mut self.panel else {
             return;
