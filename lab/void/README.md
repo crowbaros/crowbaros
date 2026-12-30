@@ -1631,7 +1631,9 @@ seatd, debug logging, and no systemd. The evidence log names the commit, and
 says when the build had changes that were not committed. It drives the guest
 from outside: keys and the pointer through QEMU, and a second monitor plugged
 into QEMU's second virtio-gpu connector. Use it to check changes in how
-the compositor serves clients.
+the compositor serves clients. For a window tree change, run
+`lab/void/compositor_check.py --trees` to start the disposable desktop
+and run just the tree checks below.
 
 Void’s `grim` captures the output and a region as the lab account. The check
 compares the probe window’s known color and every pixel of the crop, then
@@ -1676,7 +1678,12 @@ desktop is locked.
 Calculator exercises the app protocol (#544). The check verifies the
 Calculator and tree driver binaries against the build. It reads one
 Standard tree with a clickable Scientific button and the named Calculator
-commands, with no bus watch. It sends Alt+2 and Alt+1 through a thread's
+commands, with no bus watch. In both a Calculator shared for use and one
+the thread opens, it takes `calc::Scientific` by name, checks that the
+earlier revision refuses, then takes the **7** button's advertised click
+and checks the expression and result. Captures 11, 12 and 13 show Standard,
+Scientific and the result in the shared window. It also sends Alt+2 and
+Alt+1 through a thread's
 input ops. Each op must report a draw. The first read after each draw
 must show the change in the `sin(` button, first present and then absent,
 without retrying. It clicks the reported center of **7**, types **2** and checks
@@ -1691,7 +1698,9 @@ running Chromium and loses the flag; that Base's wrapper, given the thread's
 ID as Lever sets it, starts Chromium as a process of its own with the
 thread's profile and `--force-renderer-accessibility`, its window the
 thread's in its Agent's workspace; that the thread reads the page's
-document, heading, and button in its tree with no share; that the thread's
+document, heading, and button in its tree with no share. It uses the
+advertised click on **Agent Page button** and checks that its label becomes
+**Accepted**. It checks that the thread's
 second start goes to its own Chromium; and that the person's Chromium has no
 flag before a thread starts one and after, running and started anew. The lab image carries what these apps need (`gtk4`,
 `python3-gobject`, PyQt6, and Qt's Wayland client).

@@ -212,6 +212,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     guest.add_arguments(parser)
+    parser.add_argument("--trees", action="store_true", help="check just the window trees and their actions after startup")
     args = parser.parse_args()
     void_base.preflight(vm=True, build=True)
     vm = guest.Guest.create(guest.ROOT / ".lab/void-compositor-checks", "crowbaros-compositor-check")
@@ -233,7 +234,7 @@ def main():
                                                          if args.build else "as the last build left it)"))
         vm.start()
         vm.wait_ssh()
-        run_checks(ev, built)
+        run_checks(ev, built, trees_only=args.trees)
     except BaseException as error:
         # Record non-Exception aborts (e.g. Ctrl-C) as failures so the run keeps its disk.
         ev.check("the run finished", False, repr(error))
@@ -305,7 +306,7 @@ def check_screencopy(ev):
             raise RuntimeError("Fulcrum did not confirm the desktop unlocked")
 
 
-def run_checks(ev, built):
+def run_checks(ev, built, trees_only=False):
     vm = ev.vm
     qmp = vm.qmp()
     try:
@@ -360,6 +361,9 @@ def run_checks(ev, built):
         ev.check("the compositor runs as its own user, the only member of _seatd",
                  re.search(r"^\s*1000\s+tty2\s+crowbar-compositor ", who, re.M) and re.search(r"^1000$", who, re.M)
                  and re.search(rf"^_seatd:[^:]*:\d+:{COMPOSITOR}$", who, re.M))
+        if trees_only:
+            run_tree_checks(ev, qmp)
+            return
         # Linux comm truncates at 15 chars, so pgrep -x misses crowbar-compositor.
         pid = ev.run("pidof crowbar-compositor").strip()
         if not pid.isdigit():
@@ -867,6 +871,63 @@ def check_calculator_frames(ev, tree, window):
                              "Scientific": modes, "sin(": sine}))
 
 
+def check_calculator_acts(ev, tree, window, qmp=None):
+    target = f"{TREE_THREAD} {window['id']}"
+    label = "shared Calculator" if qmp else "the thread's Calculator"
+
+    def capture(number, name):
+        if qmp:
+            time.sleep(0.3)
+            qmp.screendump(ev.vm.work / f"compositor-{ev.stamp}-{number}-calculator-{name}.png", 0)
+
+    def button(reply, name):
+        return next((node for node in reply.get("nodes", []) if node["role"] == "button" and node["name"] == name), None)
+
+    def read_page(scientific, expression):
+        reply = tree(f"read {target}")
+        mode = button(reply, "Scientific" if scientific else "Standard")
+        field = next((n for n in reply.get("nodes", []) if n["role"] == "text_input" and n["name"] == "Expression"), None)
+        if (reply.get("ok") and reply.get("revision") and not reply.get("watched")
+                and mode and "selected" in mode["states"] and bool(button(reply, "sin(")) == scientific
+                and field and field["value"] == expression):
+            return reply
+        return None
+
+    start = wait_for(ev, f"the initial frame in {label}", lambda: read_page(False, ""), timeout=12)
+    commands = (start or {}).get("commands", [])
+    ev.check(f"{label} offers the Scientific command", "calc::Scientific" in commands, json.dumps(commands))
+    if not start or "calc::Scientific" not in commands:
+        return
+    capture(11, "standard")
+    command = f"act {target} {start['revision']} calc::Scientific"
+    result = tree(command)
+    scientific = wait_for(ev, f"the scientific keys in {label}", lambda: read_page(True, ""), timeout=10) if result.get("ok") else None
+    changed = bool(scientific) and scientific["revision"] != start["revision"]
+    ev.check(f"the named command shows the scientific keys in {label}", changed, json.dumps(result))
+    if not changed:
+        return
+    capture(12, "scientific")
+    stale = tree(command)
+    refused = stale.get("reason") == "invalid_request"
+    ev.check(f"{label} refuses the earlier revision", refused, json.dumps(stale))
+    if not refused:
+        return
+    key = button(scientific, "7")
+    offered = bool(key) and "click" in key["actions"] and "disabled" not in key["states"]
+    ev.check(f"{label} offers a click on 7", offered, json.dumps(key))
+    if not offered:
+        return
+    click = tree(f"act {target} {scientific['revision']} {key['id']} click")
+    seven = wait_for(ev, f"the expression in {label}", lambda: read_page(True, "7"), timeout=10) if click.get("ok") else None
+    result = next((n for n in (seven or {}).get("nodes", []) if n["role"] == "status" and n["name"] == "Result 7"), None)
+    ev.check(f"using the offered control shows 7 in the expression and result in {label}",
+             bool(result) and seven["revision"] != scientific["revision"], json.dumps([click, result]))
+    capture(13, "seven")
+    if qmp:
+        tree(f"key-read {target} Escape")
+        tree(f"key-read {target} Alt+1")
+
+
 def run_tree_checks(ev, qmp):
     """Read the trees of real GTK 4, Qt 6, and Chromium windows through
     Lever's bridge from the accessibility bus Base starts, on a thread's
@@ -1067,6 +1128,7 @@ def run_tree_checks(ev, qmp):
                  revoked.get("reason") == "not_shared", json.dumps(revoked))
         check_calculator_frames(ev, tree, calculator)
         ask_shell_control({"op": "focus_window", "id": calc})
+        check_calculator_acts(ev, tree, calculator, qmp)
         ctx = context()
         rect = next((w.get("rect") for w in ctx["windows"] if w["id"] == calc), None)
 
@@ -1111,6 +1173,16 @@ def run_tree_checks(ev, qmp):
         ev.check("after unlocking, the share's read works again",
                  bool(find(after, "button", "Qt Press")), brief(after))
 
+        if socket_reply.get("path"):
+            display = shlex.quote(socket_reply["path"])
+            ev.run(f"cd /tmp && setsid -f {AS_LAUNCHED_APP} env WAYLAND_DISPLAY={display} CROWBAR_THREAD_ID={TREE_THREAD} "
+                   "/usr/local/bin/crowbaros-calc </dev/null >/tmp/tree-thread-calc.out 2>&1; true")
+            owned = wait_for(ev, "the thread's Calculator", lambda: next((
+                w for w in context().get("windows", []) if w.get("app_id") == "com.crowbaros.Calc"
+                and w.get("thread") == TREE_THREAD and w.get("workspace") == 0), None))
+            ev.check("the thread opens its own Calculator on its workspace", bool(owned), json.dumps(owned))
+            if owned:
+                check_calculator_acts(ev, tree, owned)
         run_thread_chromium_checks(ev, tree, ask_shell_control, nodes_of, find, brief)
     finally:
         tree("quit")
@@ -1127,7 +1199,7 @@ RENDERER_FLAG = "--force-renderer-accessibility"
 def chromium_page(title):
     """A page whose content a tree shows: its title, a heading, and a button."""
     return shlex.quote(f"data:text/html,<title>{title}</title><h1>{title} heading</h1>"
-                       f"<button>{title} button</button>")
+                       f"""<button onclick="this.textContent='Accepted'">{title} button</button>""")
 
 
 def run_thread_chromium_checks(ev, tree, ask_shell_control, nodes_of, find, brief):
@@ -1201,6 +1273,16 @@ def run_thread_chromium_checks(ev, tree, ask_shell_control, nodes_of, find, brie
                  bool(page) and bool(find(reply, "document", "Agent Page"))
                  and any(n["role"] == "heading" and n["name"] == "Agent Page heading" for n in nodes_of(reply))
                  and button["rect"][2] > 0 and button["rect"][3] > 0, brief(reply))
+
+        ev.check("the page button offers a click", bool(button) and "click" in button["actions"]
+                 and bool(reply.get("revision")), json.dumps(button))
+        if button and "click" in button["actions"] and reply.get("revision"):
+            target = f"{TREE_THREAD} {agent['id']}"
+            clicked = tree(f"act {target} {reply['revision']} {button['id']} click")
+            changed = wait_for(ev, "the new page button label", lambda: find(
+                tree(f"read {target}"), "button", "Accepted"), timeout=15) if clicked.get("ok") else None
+            ev.check("the offered page button in the thread's Chromium changes its label after a click",
+                     bool(changed), json.dumps([clicked, changed]))
 
     said = start(on_thread, f"chromium --password-store=basic {chromium_page('Agent Again')}",
                  "/tmp/thread-again.out", wait=True)
