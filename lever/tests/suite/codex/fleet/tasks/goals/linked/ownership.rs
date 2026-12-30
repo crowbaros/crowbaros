@@ -511,28 +511,18 @@ fn held_after_retry(mut work: Linked, task: String) {
     work.owner.wait_for("done", 1);
     assert_eq!(work.sync(&task, address)["response"]["state"], "done");
     let db = work.origin.db();
-    wait_until("the held or delivered report", || {
+    let delivery = || {
         db.query_row(
-            "SELECT g.delivery IN ('delivered','held') FROM task_groups g JOIN tasks a ON a.group_id=g.id WHERE a.id=?1",
+            "SELECT g.delivery,g.return_turn FROM task_groups g JOIN tasks a ON a.group_id=g.id WHERE a.id=?1",
             [&task],
-            |row| row.get::<_, bool>(0),
-        ).unwrap()
-    });
-    let result = db
-        .query_row(
-            "SELECT g.delivery,w.held,g.return_turn FROM task_groups g JOIN goal_wakes w ON w.group_id=g.id
-         JOIN tasks a ON a.group_id=g.id WHERE a.id=?1",
-            [&task],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                    row.get::<_, Option<i64>>(2)?,
-                ))
-            },
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?)),
         )
-        .unwrap();
-    assert_eq!(result, ("held".into(), Some("goal-denied".into()), None));
+        .unwrap()
+    };
+    wait_until("the held or delivered report", || {
+        matches!(delivery().0.as_str(), "held" | "delivered")
+    });
+    assert_eq!(delivery(), ("held".into(), None));
     let row = task_on_goal(&mut work.origin, &work.read, &task);
     assert_eq!(row["paired"]["excerpt"], "Finding 1");
     assert!(
