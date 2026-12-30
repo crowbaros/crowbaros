@@ -1926,8 +1926,7 @@ impl Service {
                 let paired_source = destination_copy
                     .as_ref()
                     .filter(|_| paired)
-                    .map(|(copy, _)| Folder::ancestors(&copy.source.path))
-                    .unwrap_or_default();
+                    .map_or_default(|(copy, _)| Folder::ancestors(&copy.source.path));
                 let checked_copy = destination_copy.or_else(|| copy.map(|copy| (copy, true)));
                 let _ = tx.send(ProjectResult {
                     unanswered: false,

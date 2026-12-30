@@ -293,7 +293,7 @@ pub(super) fn form(
                     };
                     body = body.child(line(message, p.danger(), p));
                 }
-                let enabled = surface.can_send_brief(cx)
+                let enabled = surface.goal_form().can_send_brief(form, cx)
                     && goals
                         .rows
                         .iter()

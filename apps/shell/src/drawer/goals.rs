@@ -116,6 +116,17 @@ impl GoalForm {
         }
     }
 
+    pub(super) fn can_send_brief(&self, form: &crate::agent::controller::PairedForm, cx: &App) -> bool {
+        let field = self.brief.read(cx);
+        form.writing()
+            && form.paste_error.is_none()
+            && !form.brief.trim().is_empty()
+            && form.brief == field.text()
+            && !field.is_composing()
+            && !field.has_context_menu()
+            && field.unresolved_paste().is_none()
+    }
+
     pub(super) fn focused(&self, window: &Window, cx: &App) -> Option<&Entity<Composer>> {
         self.fields
             .iter()
@@ -223,15 +234,6 @@ impl AgentSurface {
             }
             cx.notify();
         }
-    }
-
-    pub(super) fn can_send_brief(&self, cx: &App) -> bool {
-        let field = self.goal_form().brief.read(cx);
-        self.goals_panel(cx).and_then(|g| g.paired.as_ref()).is_some_and(|f| {
-            f.writing() && f.paste_error.is_none() && !f.brief.trim().is_empty() && f.brief == field.text()
-        }) && !field.is_composing()
-            && !field.has_context_menu()
-            && field.unresolved_paste().is_none()
     }
 
     fn goal_field_changed(&mut self, cx: &mut Context<Self>) {

@@ -2495,7 +2495,10 @@ impl AgentSurface {
             place.selection = Some((gpui::hash(&input.text()), input.selection()));
         }
         if let ThreadAction::Goal(GoalAction::Paired(PairedAction::Send)) = &action
-            && !self.can_send_brief(cx)
+            && !self
+                .goals_panel(cx)
+                .and_then(|g| g.paired.as_deref())
+                .is_some_and(|form| self.goal_form().can_send_brief(form, cx))
         {
             return;
         }
