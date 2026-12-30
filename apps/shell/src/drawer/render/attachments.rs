@@ -235,6 +235,7 @@ impl Tray<'_, '_> {
                     "Role"
                 };
                 title = format!("{} · {title}", member.role);
+                tools = member.access_label();
                 if choice.messages {
                     tools.push_str("\nMessages on");
                 }

@@ -39,7 +39,7 @@ fn a_removed_copy_can_be_read_but_its_reviewer_cannot_be_selected_again() {
     assert_eq!(history["copy_removed"], true, "{history}");
     let choices = person(pair, &query);
     let pick = json!({"kind":"saved","choice":{"members":[{
-        "role":"reviewer","target":member["target"],"access":member["access"],"continue_child":child
+        "role":"reviewer","target":member["target"],"access":member["access"],"mode":member["mode"],"continue_child":child
     }]}});
     let request = json!({"op":"send","thread":parent,"text":"Check again.","delegate":pick});
     let sent = pair

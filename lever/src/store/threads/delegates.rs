@@ -1183,7 +1183,7 @@ impl Store {
                     )
                     .map_err(|e| format!("could not save the task: {e}"))?;
                 if let Some(role) = request.role(choice) {
-                    let data = members::assigned_role(request, choice, role, prior.as_deref(), person_chose.then(|| plan.access()))?;
+                    let data = members::assigned_role(request, choice, role, prior.as_deref(), person_chose.then_some(plan))?;
                     self.conn.execute(
                         "INSERT INTO meta (key,value) VALUES ('task_role:'||?1,?2)",
                         params![id, data],

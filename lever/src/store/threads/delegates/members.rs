@@ -1,6 +1,6 @@
 use super::{Assignment, DelegateGroup, IN_OWN_COPY, LIMITED_ACCESS, Store, from_json, limited_to};
-use crate::store::{PreviousRole, ResolvedRole};
-use crowbar_protocol::lever::{DelegateAccess, MemberTarget, SavedChoice, SavedMember, TaskRole, Teammate};
+use crate::store::{DelegatePlan, PreviousRole, ResolvedRole};
+use crowbar_protocol::lever::{MemberTarget, SavedChoice, SavedMember, TaskRole, Teammate};
 use rusqlite::{OptionalExtension, params};
 
 #[derive(serde::Serialize)]
@@ -16,7 +16,7 @@ pub(super) fn assigned_role(
     assignment: &Assignment,
     role: &ResolvedRole,
     prior: Option<&TaskRole>,
-    chosen: Option<DelegateAccess>,
+    chosen: Option<&DelegatePlan>,
 ) -> Result<String, String> {
     let team = request.team_offer.as_ref();
     let task = TaskRole {
@@ -33,7 +33,7 @@ pub(super) fn assigned_role(
         revision: role.offer.source.as_ref().and(role.revision.clone()),
         supplied: None,
     };
-    let choice = chosen.map(|access| SavedChoice {
+    let choice = chosen.map(|plan| SavedChoice {
         team: request.team.clone(),
         team_source: team
             .and_then(|team| team.source.as_ref())
@@ -49,7 +49,8 @@ pub(super) fn assigned_role(
                 model: assignment.model.clone(),
                 effort: assignment.effort.clone(),
             },
-            access,
+            access: plan.access(),
+            mode: (assignment.continue_child.is_some() && !plan.access().limited()).then(|| plan.mode()),
             continue_child: assignment.continue_child.clone(),
         }],
     });
@@ -137,6 +138,7 @@ impl Store {
                     task: row.get(3)?,
                     messages: row.get(8)?,
                     access: limited_to(row)?,
+                    mode: None,
                     target: MemberTarget {
                         instance: row.get(5)?,
                         model: row.get(6)?,

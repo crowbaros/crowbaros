@@ -1,0 +1,225 @@
+use super::*;
+
+fn finished_member(instance: &str, role: &str) -> (Working, Value) {
+    finished_on(HarnessKind::ClaudeCode, FULL, instance, role)
+}
+
+fn finished_on(kind: HarnessKind, parent_mode: &str, instance: &str, role: &str) -> (Working, Value) {
+    let mut work = asking::parent_on(kind, parent_mode);
+    let assignment = asking::with(instance, &json!({"role":role}));
+    let call = json!({"op":"delegate","thread":work.parent,"turn":1,"key":"start","assignments":[assignment]});
+    let receipt = service_request(&mut work.pair, &call);
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
+    let task = &receipt["tasks"][0];
+    let child = task["child"].as_str().unwrap().to_owned();
+    work.child.clone_from(&child);
+    groups::open_on(
+        &mut work,
+        &child,
+        "review",
+        task["mode"].as_str().unwrap(),
+        assignment["model"].as_str().unwrap(),
+    );
+    work.prompt_in(&child, 1).unwrap();
+    work.end(&child, 1);
+    let listed = targets(&mut work.pair);
+    let member = listed["saved"]["members"][0].clone();
+    assert_eq!(member["child"], child, "{listed}");
+    (work, member)
+}
+
+fn send_again(work: &mut Working, member: &Value) -> Value {
+    let pick = json!({"kind":"saved","choice":{"members":[{
+        "role":member["role"],"target":member["target"],"access":member["access"],
+        "continue_child":member["child"],"mode":member["mode"]
+    }]}});
+    let request = json!({"op":"send","thread":work.parent,"text":"Check again.","delegate":pick});
+    let pair = &mut work.pair;
+    pair.service
+        .handle_request(PERSON, true, false, &request, &mut pair.log)
+        .reply
+        .unwrap_or_else(|| {
+            catalog::project_replies(&mut pair.service, &mut pair.log, 1)
+                .remove(0)
+                .message
+        })
+}
+
+fn check_unavailable(work: &mut Working, member: &Value) {
+    let choices = targets(&mut work.pair);
+    let sent = send_again(work, member);
+    assert_eq!(
+        (&choices["saved"]["members"], &sent["code"]),
+        (&Value::Null, &json!("refused")),
+        "{sent}"
+    );
+}
+
+#[test]
+fn a_cross_harness_reviewer_cannot_return_after_the_parent_switches_from_full_to_auto() {
+    let (mut work, member) = finished_member("codex", "reviewer");
+    asking::parent_reports(&mut work, HarnessKind::ClaudeCode, "auto");
+    let again = asking::with("codex", &json!({"role":"reviewer","continue_child":work.child}));
+    let call = call_for(&work.pair, "again", &[again]);
+    refused(&work.pair.response(&call), "compare");
+    check_unavailable(&mut work, &member);
+}
+
+#[test]
+fn an_implementer_in_plan_cannot_return_even_when_the_parent_can_edit() {
+    let (mut work, member) = finished_member("fake", "implementer");
+    let mode = work.choose_mode(&work.child.clone(), "plan");
+    assert_eq!(mode["reply"], "mode-set", "{mode}");
+    let again = asking::with("fake", &json!({"role":"implementer","continue_child":work.child}));
+    let call = call_for(&work.pair, "again", &[again]);
+    refused(&work.pair.response(&call), "edit files");
+    check_unavailable(&mut work, &member);
+}
+
+#[test]
+fn a_reviewer_in_plan_returns_with_its_own_access_when_the_parent_can_edit() {
+    let (mut work, _) = finished_member("fake", "reviewer");
+    let mode = work.choose_mode(&work.child.clone(), "plan");
+    assert_eq!(mode["reply"], "mode-set", "{mode}");
+    let listed = targets(&mut work.pair);
+    let member = &listed["saved"]["members"][0];
+    assert_eq!(member["child"], work.child, "{member}");
+    assert_eq!(member["mode"], "plan", "{member}");
+}
+
+#[test]
+fn a_codex_child_cannot_return_when_review_settings_are_incompatible() {
+    for (before, after) in [
+        ("workspace-write+never", asking::WORKSPACE),
+        (asking::WORKSPACE, "workspace-write+never"),
+    ] {
+        let (mut work, member) = finished_on(HarnessKind::Codex, before, "fake", "reviewer");
+        asking::parent_reports(&mut work, HarnessKind::Codex, after);
+        let again = asking::with("fake", &json!({"role":"reviewer","continue_child":work.child}));
+        let call = call_for(&work.pair, "again", &[again]);
+        refused(&work.pair.response(&call), "differ in when they ask the person");
+        check_unavailable(&mut work, &member);
+    }
+}
+
+#[test]
+fn a_return_on_the_terminal_keeps_the_childs_access_when_the_parent_gains_more() {
+    let (mut work, _) = finished_on(HarnessKind::ClaudeCode, "ask-first", "fake", "reviewer");
+    asking::parent_reports(&mut work, HarnessKind::ClaudeCode, FULL);
+    let listed = targets(&mut work.pair);
+    let child = &listed["saved"]["members"][0]["child"];
+    assert_eq!(child, &work.child);
+    let mut again = asking::with(
+        "fake",
+        &json!({"role":"reviewer","continue_child":child,"access":"parent"}),
+    );
+    let call = |key: &str, item: &Value| json!({"op":"delegate", "thread":work.parent,"turn":1,"key":key,"assignments":[item]});
+    let explicit = service_request(&mut work.pair, &call("explicit", &again));
+    assert!(
+        explicit["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("less access")),
+        "{explicit}"
+    );
+    again.as_object_mut().unwrap().remove("access");
+    let ordinary = service_request(&mut work.pair, &call("ordinary", &again));
+    assert_eq!(ordinary["tasks"][0]["mode"], "ask-first", "{ordinary}");
+    assert_eq!(ordinary["tasks"][0]["child"], *child);
+    assert_eq!(listed["saved"]["members"][0]["mode"], "ask-first");
+}
+
+#[test]
+fn a_return_cannot_silently_gain_access_after_selection() {
+    let (mut work, _) = finished_member("fake", "reviewer");
+    let child = work.child.clone();
+    assert_eq!(work.choose_mode(&child, "plan")["reply"], "mode-set");
+    let prior = targets(&mut work.pair)["saved"]["members"][0].clone();
+    assert_eq!(prior["child"], child);
+    work.pair.harness.take_calls();
+    assert_eq!(work.choose_mode(&child, FULL)["reply"], "mode-set");
+    let next = targets(&mut work.pair)["saved"]["members"][0].clone();
+    let stale = send_again(&mut work, &prior);
+    assert_eq!(stale["code"], "refused", "{stale}");
+    let sent = send_again(&mut work, &next);
+    assert_eq!(sent["reply"], "queued", "{sent}");
+}
+
+#[test]
+fn a_return_respects_the_harness_policy_for_the_childs_own_mode() {
+    let (mut work, member) = finished_member("fake", "reviewer");
+    let mode = work.choose_mode(&work.child.clone(), "plan");
+    assert_eq!(mode["reply"], "mode-set", "{mode}");
+    let pair = &mut work.pair;
+    let read = json!({"op":"models","instance":"fake","cwd":pair.project,"refresh":true});
+    pair.service.handle_request(3, true, false, &read, &mut pair.log);
+    asking::answer_models_without(pair, MODEL, &["plan"]);
+    let again = asking::with("fake", &json!({"role":"reviewer","continue_child":work.child}));
+    let call = call_for(pair, "again", &[again]);
+    refused(&pair.response(&call), "own policy");
+    check_unavailable(&mut work, &member);
+}
+
+#[test]
+fn a_role_edited_to_require_changes_cannot_return_to_a_planning_child() {
+    let (mut work, _) = finished_member("fake", "reviewer");
+    let mode = work.choose_mode(&work.child.clone(), "plan");
+    assert_eq!(mode["reply"], "mode-set", "{mode}");
+    use_home(&mut work.pair);
+    save(&mut work.pair, REVIEWER, "Requires: edits\n\nCorrect any errors.", None);
+    let again = asking::with("fake", &json!({"role":"reviewer","continue_child":work.child}));
+    let call = call_for(&work.pair, "again", &[again]);
+    refused(&work.pair.response(&call), "edit files");
+    let catalog = targets(&mut work.pair);
+    let role = catalog["saved"]["roles"]["fake"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"] == "reviewer")
+        .unwrap();
+    assert_eq!(role["requires"], "edits");
+    assert!(catalog["saved"]["members"].is_null(), "{}", catalog["saved"]["members"]);
+}
+
+#[test]
+fn a_reviewer_gaining_access_after_send_needs_confirmation_before_starting() {
+    let (mut work, _) = finished_member("fake", "reviewer");
+    let child = work.child.clone();
+    let parent = work.parent.clone();
+    assert_eq!(work.choose_mode(&child, "plan")["reply"], "mode-set");
+    let picked = targets(&mut work.pair)["saved"]["members"][0].clone();
+    let sent = send_again(&mut work, &picked);
+    assert_eq!(sent["reply"], "queued", "{sent}");
+    work.end(&parent, 1);
+    let mut prompt = work.prompt_in(&parent, 2).unwrap();
+    if !prompt.contains("<delegation-target>") {
+        work.end(&parent, 2);
+        prompt = work.prompt_in(&parent, 3).unwrap();
+    }
+    assert!(
+        prompt.contains("<delegation-target>") && prompt.contains(&child),
+        "{prompt}"
+    );
+    work.pair.harness.take_calls();
+    assert_eq!(work.choose_mode(&child, FULL)["reply"], "mode-set");
+    work.pair.selected(HarnessEvent::CatalogUpdated {
+        thread_id: parent.clone(),
+        catalog: Some(offered_models()),
+        current_model: Some(MODEL.into()),
+        current_mode: Some(FULL.into()),
+        effort_changed: false,
+    });
+    let available = targets(&mut work.pair);
+    let member = &available["saved"]["members"][0];
+    assert_eq!(member["mode"], FULL, "{}", available["targets"][0]);
+    let again = asking::with("fake", &json!({"role":"reviewer","continue_child":child}));
+    let call = call_for(&work.pair, "again", &[again]);
+    let card = work.pair.request(&call);
+    let detail = card["detail"].as_str().unwrap();
+    assert!(detail.contains("Plan") && detail.contains("Full access"), "{detail}");
+    assert_eq!(work.pair.answer(&card, "no")["reply"], "ok");
+    refused(&work.pair.next(), "declined");
+    assert_eq!(
+        work.text("SELECT CAST(count(*) AS TEXT) FROM tasks WHERE child_thread=?1", &child),
+        "1"
+    );
+}

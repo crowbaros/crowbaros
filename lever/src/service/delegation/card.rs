@@ -66,54 +66,62 @@ fn matches_team(saved: &SavedChoice, request: &DelegateGroup) -> bool {
         && saved.team_blob.as_ref() == request.team_offer.as_ref().and_then(|team| team.blob.as_ref())
 }
 
-fn matches_member(pick: &SavedMember, choice: &Assignment, request: &DelegateGroup) -> bool {
-    pick.matches(choice)
-        && request.role(choice).is_some_and(|role| {
-            role.offer.source.as_ref().map(|source| &source.selected) == pick.source.as_ref()
-                && pick.blob == role.offer.blob
+impl Proposal {
+    fn matches_member(&self, pick: &SavedMember, index: usize) -> bool {
+        let choice = &self.request.assignments[index];
+        pick.matches(choice)
+            && pick.mode.as_ref().is_none_or(|mode| {
+                matches!(&self.members[index], Proposed::Start {given: Given::Parent(actual), ..} if actual == mode)
+            })
+            && self.request.role(choice).is_some_and(|role| {
+                role.offer.source.as_ref().map(|source| &source.selected) == pick.source.as_ref()
+                    && pick.blob == role.offer.blob
+            })
+    }
+
+    fn matches_choice(&self, target: &TurnDelegate) -> bool {
+        match &target.saved {
+            Some(saved) => {
+                matches_team(saved, &self.request)
+                    && saved.members.len() == self.request.assignments.len()
+                    && saved
+                        .members
+                        .iter()
+                        .enumerate()
+                        .all(|(index, pick)| self.matches_member(pick, index))
+            }
+            None => self.request.assignments.len() == 1 && self.matches_retry(target, 0),
+        }
+    }
+
+    fn matches_retry(&self, target: &TurnDelegate, index: usize) -> bool {
+        let request = &self.request;
+        let choice = &request.assignments[index];
+        match &target.saved {
+            Some(saved) => {
+                saved.messages == request.messages
+                    && (request.team.is_none() || matches_team(saved, request))
+                    && matches!(saved.members.as_slice(), [pick] if self.matches_member(pick, index))
+            }
+            None => {
+                request.team.is_none()
+                    && choice.role.is_none()
+                    && target.matches_assignment(&choice.instance, &choice.model, &choice.effort)
+            }
+        }
+    }
+
+    fn keeps_choices(&self, chosen: &[StandingChoice]) -> bool {
+        if chosen.iter().any(|choice| choice.remote.is_some()) {
+            return false;
+        }
+        let mut remaining: Vec<_> = chosen.iter().map(|item| &item.target).collect();
+        (0..self.request.assignments.len()).all(|index| {
+            let before = remaining.len();
+            remaining.retain(|target| !self.matches_retry(target, index));
+            remaining.len() < before
         })
-}
-
-fn matches_choice(target: &TurnDelegate, request: &DelegateGroup, assignments: &[Assignment]) -> bool {
-    match &target.saved {
-        Some(saved) => {
-            matches_team(saved, request)
-                && saved.members.len() == assignments.len()
-                && saved
-                    .members
-                    .iter()
-                    .zip(assignments)
-                    .all(|(pick, choice)| matches_member(pick, choice, request))
-        }
-        None => {
-            request.team.is_none()
-                && matches!(assignments, [choice] if choice.role.is_none()
-            && target.matches_assignment(&choice.instance, &choice.model, &choice.effort))
-        }
     }
-}
-
-fn matches_retry(target: &TurnDelegate, request: &DelegateGroup, choice: &Assignment) -> bool {
-    if request.team.is_none()
-        && let Some(saved) = &target.saved
-    {
-        saved.messages == request.messages
-            && matches!(saved.members.as_slice(), [pick] if matches_member(pick, choice, request))
-    } else {
-        matches_choice(target, request, std::slice::from_ref(choice))
-    }
-}
-
-fn keeps_choices(chosen: &[StandingChoice], request: &DelegateGroup) -> bool {
-    if chosen.iter().any(|choice| choice.remote.is_some()) {
-        return false;
-    }
-    let mut remaining: Vec<_> = chosen.iter().map(|item| &item.target).collect();
-    request.assignments.iter().all(|choice| {
-        let before = remaining.len();
-        remaining.retain(|target| !matches_retry(target, request, choice));
-        remaining.len() < before
-    })
 }
 
 fn starts_after(after: &[u32]) -> Option<String> {
@@ -290,7 +298,7 @@ impl Service {
 
     pub(in crate::service) fn assignment_card(&self, proposal: &Proposal) -> Option<Card> {
         let request = &proposal.request;
-        let replaced = self.replaced_choice(request);
+        let replaced = self.replaced_choice(proposal);
         let asks_first = self.asks_before_delegating();
         let access_asks = proposal
             .members
@@ -352,7 +360,8 @@ impl Service {
         })
     }
 
-    fn replaced_choice(&self, request: &DelegateGroup) -> Result<Option<Replaced>, String> {
+    fn replaced_choice(&self, proposal: &Proposal) -> Result<Option<Replaced>, String> {
+        let request = &proposal.request;
         let (thread, turn) = (request.thread.as_str(), request.turn);
         let other_group = || {
             self.recorded()
@@ -361,7 +370,7 @@ impl Service {
                 || self.has_pending_assign(thread, turn, &request.key)
         };
         if let Some(requested) = self.recorded().turn_delegate(thread, turn)? {
-            let exact = !request.is_outgoing() && matches_choice(&requested, request, &request.assignments);
+            let exact = !request.is_outgoing() && proposal.matches_choice(&requested);
             let already_assigned = other_group();
             if exact && !already_assigned {
                 return Ok(None);
@@ -377,7 +386,7 @@ impl Service {
             }));
         }
         let chosen = self.recorded().standing_choices(thread, turn)?;
-        if chosen.is_empty() || !request.is_outgoing() && keeps_choices(&chosen, request) && !other_group() {
+        if chosen.is_empty() || !request.is_outgoing() && proposal.keeps_choices(&chosen) && !other_group() {
             return Ok(None);
         }
         let mut requested = Vec::new();

@@ -299,7 +299,7 @@ impl Service {
             .map(|inst| self.delegate_target(inst, directory, limits, giving))
             .collect();
         let mut saved = saved.zip(giving).and_then(|(saved, giving)| {
-            self.saved_delegates(query.thread, saved.project, saved.roster, giving, &targets)
+            self.saved_delegates(query.thread, cwd, saved.project, saved.roster, giving, &targets)
         });
         if let Some(instance) = query.instance {
             targets.retain(|target| target.instance == instance);
@@ -347,6 +347,7 @@ impl Service {
     pub(super) fn saved_delegates(
         &self,
         thread: Option<&str>,
+        cwd: &str,
         project: Option<String>,
         roster: &Roster,
         giving: &Giving<'_>,
@@ -385,11 +386,17 @@ impl Service {
                 .teammates(thread, project)
                 .unwrap_or_default()
                 .into_iter()
+                .filter_map(|member| self.returning_teammate(thread, cwd, giving, member))
                 .filter(|member| {
-                    self.can_return(thread, member)
-                        && saved
-                            .check_role(&member.role, &member.target, member.access, targets)
-                            .is_ok()
+                    saved
+                        .check_role(
+                            &member.role,
+                            &member.target,
+                            member.access,
+                            member.mode.as_deref(),
+                            targets,
+                        )
+                        .is_ok()
                 })
                 .collect();
         }

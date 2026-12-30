@@ -20,7 +20,7 @@ fn catalog() -> SavedDelegates {
             {"name":"remove","members":[{"role":"reviewer"}]}
         ],
         "members":[{"team":"second-look","role":"reviewer","task":"task-one","child":"child-one",
-            "access":"parent","target":{"instance":"codex","model":"gpt-5.4","effort":"high"}}]
+            "access":"parent","mode":"full-access","target":{"instance":"codex","model":"gpt-5.4","effort":"high"}}]
     }))
     .unwrap()
 }
@@ -110,6 +110,26 @@ fn saved_member_choices_show_the_same_access_and_warning_as_an_individual_delega
             assert!(row.explanation.as_deref().unwrap().contains(reported), "{id}");
         }
     }
+}
+
+#[test]
+fn a_planning_reviewer_shows_its_own_mode_when_the_parent_has_full_access() {
+    let mut ctrl = start("Check @return");
+    let mut saved = catalog();
+    saved.members[0].mode = Some("plan".into());
+    ctrl.handle_event(AgentEvent::DelegateTargets {
+        saved: Some(Box::new(saved)),
+        key: ctrl.state().delegate_targets_key(),
+        parent_mode: "full-access".into(),
+        capacity: None,
+        targets: sample_delegate_targets(),
+    });
+    let menu = ctrl.render_snapshot().menu.unwrap();
+    let row = menu.items.iter().find(|item| item.id == "return:child-one").unwrap();
+    let shown = format!("{} {}", row.detail, row.explanation.as_deref().unwrap());
+    assert!(shown.contains("Plan") && !shown.contains("Full access"), "{shown}");
+    take(&mut ctrl, "return:child-one");
+    assert!(staged(&ctrl).details().contains("Plan"));
 }
 
 #[test]
@@ -215,6 +235,7 @@ fn a_return_keeps_the_teammates_messages_but_a_fresh_start_does_not() {
     let mut saved = catalog();
     saved.members[0].messages = true;
     saved.members[0].access = DelegateAccess::Commands;
+    saved.members[0].mode = None;
     let mut targets = sample_delegate_targets();
     targets[0].read_only = Some(crowbar_protocol::lever::ReadOnlyTarget {
         status: crowbar_protocol::lever::DelegateStatus::Available,

@@ -784,7 +784,10 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   keeps its own answer and link to the assigned turn. Leave the option out for a
   fresh child. To resume a teammate, use the same parent and project, and
   repeat the same `--role`. The **Return** line in `targets` gives the flags
-  to use. A read-only teammate keeps its message setting. Include
+  to use. It also shows the mode an ordinary teammate will keep. Leave
+  `--access` out in this case. An explicit `--access parent` requires
+  the child to match the parent even if the child has less access.
+  A read-only teammate keeps its message setting. Include
   `--messages on` when the line shows it. For a reviewer whose ID is
   `t-child`, run
 

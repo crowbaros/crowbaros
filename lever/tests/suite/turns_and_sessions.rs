@@ -1631,7 +1631,9 @@ fn lever_speaks_every_message_documented_in_readme() {
     let mut example = documented["saved"].clone();
     let returning = example.as_object_mut().unwrap().remove("members").unwrap();
     let members: Vec<crowbar_protocol::lever::Teammate> = serde_json::from_value(returning.clone()).unwrap();
-    assert_eq!(members.len(), 1);
+    assert_eq!(members.len(), 2);
+    assert!(members[0].access.limited() && members[0].messages && members[0].mode.is_none());
+    assert!(!members[1].access.limited() && members[1].mode.as_deref() == Some("plan"));
     assert_eq!(json!(members), returning);
     assert_eq!(keys(saved), keys(&example));
     assert_eq!(saved["revision"], example["revision"]);

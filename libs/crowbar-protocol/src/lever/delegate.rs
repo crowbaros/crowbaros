@@ -672,6 +672,27 @@ mod tests {
     }
 
     #[test]
+    fn only_a_return_with_ordinary_access_carries_a_known_mode() {
+        for access in DelegateAccess::ALL {
+            for child in [None, Some("t-one")] {
+                for mode in [None, Some("plan"), Some("workspace-write"), Some("unknown")] {
+                    let member = json!({
+                        "role":"reviewer", "target":{"instance":"work", "model":"one", "effort":"high"},
+                        "access":access, "continue_child":child, "mode":mode
+                    });
+                    let pick: SavedChoice = serde_json::from_value(json!({"members":[member]})).unwrap();
+                    let expected = if child.is_some() && access == DelegateAccess::Parent {
+                        matches!(mode, Some("plan" | "workspace-write"))
+                    } else {
+                        mode.is_none()
+                    };
+                    assert_eq!(pick.is_valid(), expected, "{pick:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_saved_choice_requires_every_exact_target_and_keeps_the_access_for_each_role() {
         use crate::lever::{
             MemberTarget, RoleOffer, RoleRequirement, SavedDelegates, TEAM_EXAMPLES, TeamDefinition, TeamOffer,
@@ -714,6 +735,7 @@ mod tests {
                     source: None,
                     blob: None,
                     continue_child: None,
+                    mode: None,
                     access: DelegateAccess::Parent,
                     target: MemberTarget {
                         instance: "one".into(),

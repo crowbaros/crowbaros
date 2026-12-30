@@ -1650,8 +1650,18 @@ pub(crate) fn targets(lever: &mut Connection, thread: &str, instance: Option<&st
     targets.iter().for_each(show_target);
     if let Some(saved) = saved {
         for member in saved.members {
+            let access = if member.access.limited() {
+                let messages = if member.messages { " --messages on" } else { "" };
+                format!(" --access {}{messages}", member.access.id())
+            } else {
+                String::new()
+            };
+            let mode = member
+                .mode
+                .as_deref()
+                .map_or_else(String::new, |mode| format!(" · {}", mode_name(mode)));
             println!(
-                "Return · {} · {} · {} · {} · {} · --role {} --child {} --access {}{}",
+                "Return · {} · {} · {} · {} · {}{mode} · --role {} --child {}{access}",
                 plain(&member.role),
                 plain(&member.target.instance),
                 plain(&member.target.model),
@@ -1659,8 +1669,6 @@ pub(crate) fn targets(lever: &mut Connection, thread: &str, instance: Option<&st
                 plain(&member.task),
                 plain(&member.role),
                 plain(&member.child),
-                member.access.id(),
-                if member.messages { " --messages on" } else { "" },
             );
         }
         for team in saved.teams {

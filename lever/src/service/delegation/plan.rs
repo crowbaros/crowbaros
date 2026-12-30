@@ -12,8 +12,8 @@ use super::{
 };
 use crate::store::{ChosenCopy, CopyRoot, DelegateGroup};
 use crowbar_protocol::lever::{
-    Assignment, DelegateAccess, DelegateModel, HarnessInstanceConfig, ProjectDelegation, TurnDelegate, mode_can_write,
-    same_access,
+    Assignment, DelegateAccess, DelegateModel, HarnessInstanceConfig, ProjectDelegation, Teammate, TurnDelegate,
+    mode_can_write, same_access,
 };
 
 pub(super) const UNREVIEWED: &str = "This harness has no Auto mode. Nothing will review this delegate’s work.";
@@ -210,6 +210,39 @@ impl Service {
         Ok(limits)
     }
 
+    fn return_mode(
+        &self,
+        child: &str,
+        giving: &Giving<'_>,
+        inst: &HarnessInstanceConfig,
+        needed: Option<&str>,
+        forbidden: &[String],
+    ) -> Result<String, Refusal> {
+        let mut link = self.child_link(child)?;
+        if factory::is_auto(&giving.mode)
+            && factory::auto_mode(inst.kind).is_none()
+            && super::super::thread_access::acts_freely(&link.own_mode)
+            && link.instance == inst.id
+        {
+            link.parent_allows_unreviewed = true;
+        }
+        let held = self.held_mode(&link, &self.troubles_above(&link))?;
+        let mode = continued_mode(&link.own_mode, held, needed).map_err(denied)?;
+        if forbidden.contains(&mode) {
+            return Err(denied(FORBIDS_CHILD));
+        }
+        Ok(mode)
+    }
+
+    fn check_model_mode(&self, instance: &str, cwd: &str, model: &str, mode: &str) -> Result<(), Refusal> {
+        if factory::is_auto(mode)
+            && let Some(reason) = self.auto_unavailable(instance, cwd, Some(model))
+        {
+            return Err(Refusal::Access(reason.to_owned()));
+        }
+        Ok(())
+    }
+
     fn propose_one(
         &self,
         giving: &Giving<'_>,
@@ -280,33 +313,12 @@ impl Service {
                 }
                 let mode = match earlier {
                     Some((child, _)) => {
-                        let mut link = self.child_link(child)?;
-                        if factory::is_auto(&giving.mode)
-                            && factory::auto_mode(inst.kind).is_none()
-                            && super::super::thread_access::acts_freely(&link.own_mode)
-                            && link.instance == inst.id
-                        {
-                            link.parent_allows_unreviewed = true;
-                        }
                         let needed = (choice.access == Some(DelegateAccess::Parent)).then_some(mode.as_str());
-                        let mode = continued_mode(
-                            &link.own_mode,
-                            self.held_mode(&link, &self.troubles_above(&link))?,
-                            needed,
-                        )
-                        .map_err(denied)?;
-                        if forbidden.contains(&mode) {
-                            return Err(denied(FORBIDS_CHILD));
-                        }
-                        mode
+                        self.return_mode(child, giving, inst, needed, &forbidden)?
                     }
                     None => mode,
                 };
-                if factory::is_auto(&mode)
-                    && let Some(reason) = self.auto_unavailable(&inst.id, &parent.cwd, Some(&choice.model))
-                {
-                    return Err(Refusal::Access(reason.to_owned()));
-                }
+                self.check_model_mode(&inst.id, &parent.cwd, &choice.model, &mode)?;
                 takes_files(choice, mode_can_write(&mode))?;
                 Given::Parent(mode)
             }
@@ -724,28 +736,36 @@ impl Service {
             && !self.session_disputed(instance, session)
     }
 
-    pub(super) fn can_return(&self, parent: &str, member: &crowbar_protocol::lever::Teammate) -> bool {
+    pub(super) fn returning_teammate(
+        &self,
+        parent: &str,
+        cwd: &str,
+        giving: &Giving<'_>,
+        mut member: Teammate,
+    ) -> Option<Teammate> {
         let child = &member.child;
-        if self.idle_child(parent, child).ok() != Some(member.access) || self.own_place(child).is_err() {
-            return false;
+        if self.idle_child(parent, child).ok()? != member.access {
+            return None;
         }
-        let Some(inst) = self.instance_config(&member.target.instance) else {
-            return false;
-        };
-        let Ok(Some(meta)) = self.recorded().meta(child) else {
-            return false;
-        };
-        !meta.has_pending_move()
-            && meta
-                .harness_session_id
-                .as_deref()
-                .is_some_and(|session| self.session_free(&inst.id, child, session))
-            && (!member.access.limited()
-                || (!member.messages || factory::can_collaborate(inst.kind))
-                    && meta
-                        .session_continuation_key
-                        .as_deref()
-                        .is_some_and(|key| self.can_resume_limited(inst, key)))
+        self.own_place(child).ok()?;
+        let inst = self.instance_config(&member.target.instance)?;
+        let meta = self.recorded().meta(child).ok()??;
+        if meta.has_pending_move() || !self.session_free(&inst.id, child, meta.harness_session_id.as_deref()?) {
+            return None;
+        }
+        if member.access.limited() {
+            if member.messages && !factory::can_collaborate(inst.kind)
+                || !self.can_resume_limited(inst, meta.session_continuation_key.as_deref()?)
+            {
+                return None;
+            }
+        } else {
+            let forbidden = self.delegate_policy(giving, inst, cwd);
+            let mode = self.return_mode(child, giving, inst, None, &forbidden).ok()?;
+            self.check_model_mode(&inst.id, cwd, &member.target.model, &mode).ok()?;
+            member.mode = Some(mode);
+        }
+        Some(member)
     }
 
     fn can_resume_limited(&self, inst: &HarnessInstanceConfig, saved: &str) -> bool {

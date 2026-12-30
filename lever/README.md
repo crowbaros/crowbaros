@@ -5011,10 +5011,12 @@ ordinary single assignment and group paths available.
 `delegate_targets` lists the latest idle teammate for each team and role
 under `saved.members`, including the earlier task, child thread and exact
 choice. An individual role can also have an idle teammate. Pass that
-`child` as `continue_child`, with the same `role`, instance, Model, effort
-and access. Copy the teammate’s `messages` value to the group request.
-A read-only teammate keeps the message exchange setting of its original
-session. A single returning member needs no `team`. The task still
+`child` as `continue_child` with the same `role`, instance, Model and effort.
+Copy the teammate’s `messages` value to the group request. For a read-only
+teammate, repeat its `access` as well. When the listing says `parent`,
+leave `access` out. The child can have a narrower mode than the parent.
+Requesting `access: "parent"` would require the full extent of the
+parent’s current access. A single returning member needs no `team`. The task still
 records the team it came from. Lever checks the current role and project
 rules again. The child resumes its own session even after Lever restarts.
 Use `task_result` with either task ID to inspect that assignment.
@@ -6769,6 +6771,10 @@ can offer different roles and teams.
     "team":"second-look","role":"reviewer","child":"t-review","task":"task-review",
     "messages":true,"access":"files-only",
     "target":{"instance":"example","model":"opencode/example-free","effort":"high"}
+  },{
+    "team":null,"role":"researcher","child":"t-read","task":"task-read",
+    "messages":false,"access":"parent","mode":"plan",
+    "target":{"instance":"work","model":"work/one","effort":"high"}
   }]
 }}
 ```
@@ -6784,8 +6790,11 @@ A null `source` identifies an example. A personal definition names the
 selected file's contents. The catalogue's `revision` identifies the
 whole Agent home and is null for an empty home. An optional `problem`
 explains why a role or team cannot be chosen. `members` appears when
-this parent has a teammate it can resume. Keep the teammate’s `access`
-and `messages` setting when returning to its `child`. Filtering by harness narrows
+this parent has a teammate it can resume. A teammate with `access` set to
+`parent` includes its own effective `mode`. Lever checks that mode against
+the current role, harness policy and parent before offering the return.
+A read-only teammate keeps its `access` and `messages` setting.
+Filtering by harness narrows
 targets, roles and returning teammates. A team’s availability still
 takes all its members’ harnesses into account.
 
@@ -10025,9 +10034,11 @@ Request:
   entry per role in order. Each entry gives a `role`, a `target` with
   `instance`, `model` and `effort`, the exact `access`, the role's `source`
   and Git `blob` if personal, and `continue_child` only for a return.
-  For a return, also copy the listed member's `messages` to `choice`. A
-  team adds `team` and, for a personal team, `team_source` and
-  `team_blob`. Copy the selected paths and blob IDs from the offers in
+  For a return, copy `mode` from the listing to the member when present.
+  Copy its `messages` flag to `choice`. If the mode changes, choose
+  again before sending. A change after Send needs confirmation before
+  the assignment can start. A team adds `team` and, for a personal team,
+  `team_source` and `team_blob`. Copy the selected paths and blob IDs from the offers in
   `saved`. Lever rechecks those files and every member before accepting
   or starting a queued message. Saving an unrelated file leaves the
   selection and any pending approval intact.
@@ -10035,8 +10046,9 @@ Request:
   parent changes an explicit choice, adds an assignment or substitutes a
   different saved definition when calling `delegate`. If the assignment
   fails, its result turn keeps the requested role and the choice to
-  start fresh or return to a particular child. A replacement still
-  needs confirmation.
+  start fresh or return to a particular child. A failed team member can
+  retry alone without repeating the team. A replacement or an extra
+  assignment still needs confirmation, even after repeated failures.
 
 Reply:
 

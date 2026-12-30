@@ -1,7 +1,8 @@
 use super::{AgentState, Item, Menu, MenuKind, Run, Take, Wants, narrowed};
 use crowbar_protocol::lever::{
     DelegateAccess, DelegateModel, DelegateStatus, MemberTarget, RoleOffer, SavedChoice, SavedDelegates, SavedMember,
-    SendDelegate, TeamMember, TeamOffer, Teammate, resolve_delegate_target,
+    SendDelegate, TeamMember, TeamOffer, Teammate, full_mode_name, mode_description, resolve_delegate_target,
+    same_access,
 };
 use std::collections::BTreeSet;
 
@@ -91,12 +92,19 @@ fn pick(prefix: &str, choice: SavedChoice, state: &AgentState) -> Take {
     }
 }
 
-fn member_access(state: &AgentState, instance: &str, access: DelegateAccess) -> (String, String) {
-    match state
+fn member_access(state: &AgentState, instance: &str, access: DelegateAccess, mode: Option<&str>) -> (String, String) {
+    let target = state
         .delegate_targets()
         .iter()
-        .find(|target| target.instance == instance && target.access == Some(access))
+        .find(|target| target.instance == instance && target.access == Some(access));
+    if let Some(mode) = mode
+        && target
+            .and_then(|target| target.mode.as_deref())
+            .is_none_or(|offered| !same_access(mode, offered))
     {
+        return (full_mode_name(mode), mode_description(mode));
+    }
+    match target {
         Some(target) => super::delegate_access(target, access, state),
         None => (access.label().into(), access.description().into()),
     }
@@ -113,6 +121,7 @@ fn returning(prefix: &str, saved: &SavedDelegates, member: &Teammate, state: &Ag
             role: member.role.clone(),
             target: member.target.clone(),
             access: member.access,
+            mode: member.mode.clone(),
             source: role.and_then(|role| role.source.as_ref()).map(|s| s.selected.clone()),
             blob: role.and_then(|role| role.blob.clone()),
             continue_child: Some(member.child.clone()),
@@ -122,7 +131,11 @@ fn returning(prefix: &str, saved: &SavedDelegates, member: &Teammate, state: &Ag
         .team
         .as_ref()
         .map_or_else(|| member.role.clone(), |team| format!("{} · {team}", member.role));
+    let (shown, allows) = member_access(state, &member.target.instance, member.access, member.mode.as_deref());
     let mut detail = format!("{} · {}", member.target.model, member.target.effort);
+    if member.mode.is_some() {
+        detail.insert_str(0, &format!("{shown} · "));
+    }
     if member.messages {
         detail.push_str(" · Messages on");
     }
@@ -133,7 +146,6 @@ fn returning(prefix: &str, saved: &SavedDelegates, member: &Teammate, state: &Ag
         "Return",
         pick(prefix, choice, state),
     );
-    let (shown, allows) = member_access(state, &member.target.instance, member.access);
     row.explanation = Some(format!(
         "Resume {} · {shown} · {allows} · {}",
         member.target.instance, member.task
@@ -288,7 +300,8 @@ fn manage(
                         picked: choice.members.clone(),
                     }),
                 );
-                let (shown, allows) = member_access(state, &member.target.instance, member.access);
+                let (shown, allows) =
+                    member_access(state, &member.target.instance, member.access, member.mode.as_deref());
                 row.explanation = Some(format!("{} · {shown} · {allows}", member.target.instance));
                 menu.items.push(row);
             }
@@ -371,7 +384,7 @@ impl MemberMenu<'_> {
         let Some(role) = self.saved.role(instance, self.role) else {
             return;
         };
-        let (shown, allows) = member_access(self.state, instance, access);
+        let (shown, allows) = member_access(self.state, instance, access, None);
         let pinned = self.team.and_then(|team| team.members.get(self.index)?.target.as_ref());
         for model in models {
             for effort in model.efforts.iter().flatten() {
@@ -385,7 +398,7 @@ impl MemberMenu<'_> {
                 };
                 if self
                     .saved
-                    .check_role(self.role, &target, access, self.state.delegate_targets())
+                    .check_role(self.role, &target, access, None, self.state.delegate_targets())
                     .is_err()
                 {
                     continue;
@@ -396,6 +409,7 @@ impl MemberMenu<'_> {
                     blob: role.blob.clone(),
                     target,
                     access,
+                    mode: None,
                     continue_child: None,
                 };
                 let id = format!("pick:{}:{instance}:{}:{effort}:{}", self.role, model.id, access.id());

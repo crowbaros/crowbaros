@@ -63,6 +63,7 @@ pub(super) fn saved(targets: &[DelegateTarget]) -> Box<SavedDelegates> {
             role: "reviewer".into(),
             task: "first".into(),
             messages: true,
+            mode: None,
             child: "t-first".into(),
             target: model(&targets[1]),
             access: DelegateAccess::Commands,
@@ -81,6 +82,7 @@ pub(super) fn manage(targets: &[DelegateTarget]) -> Vec<Then> {
             access: target.access.unwrap_or(DelegateAccess::Parent),
             target: model(target),
             continue_child: None,
+            mode: None,
         })
         .collect();
     let request = SendDelegate::Saved {

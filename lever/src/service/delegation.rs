@@ -1375,7 +1375,14 @@ impl Service {
                 .and_then(|result| result.roster.as_ref()?.as_ref().ok())
                 .zip(giving.as_ref())
                 .and_then(|(roster, giving)| {
-                    self.saved_delegates(check.thread, check.project.map(str::to_owned), roster, giving, &targets)
+                    self.saved_delegates(
+                        check.thread,
+                        &effective_cwd,
+                        check.project.map(str::to_owned),
+                        roster,
+                        giving,
+                        &targets,
+                    )
                 })
                 .ok_or_else(|| {
                     refused("Lever couldn’t check saved roles and teams. Check the choices and try again.")

@@ -2,7 +2,9 @@ use super::{
     Assignment, DelegateAccess, DelegateTarget, MAX_ACTIVE_DELEGATES, MemberTarget, RoleOffer, TeamMember, TeamOffer,
     resolve_delegate_target, valid_token,
 };
-use crate::lever::{DefinitionPath, DelegateModel, DelegateStatus, is_definition_revision};
+use crate::lever::{
+    DefinitionPath, DelegateModel, DelegateStatus, full_mode_name, is_definition_revision, is_known_mode,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,6 +27,8 @@ pub struct Teammate {
     #[serde(default)]
     pub messages: bool,
     pub access: DelegateAccess,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
     pub target: MemberTarget,
 }
 
@@ -53,10 +57,18 @@ pub struct SavedMember {
     pub target: MemberTarget,
     pub access: DelegateAccess,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continue_child: Option<String>,
 }
 
 impl SavedMember {
+    pub fn access_label(&self) -> String {
+        self.mode
+            .as_deref()
+            .map_or_else(|| self.access.label().to_owned(), full_mode_name)
+    }
+
     pub fn matches(&self, assignment: &Assignment) -> bool {
         assignment.role.as_ref() == Some(&self.role)
             && self
@@ -109,6 +121,8 @@ impl SavedChoice {
                 && valid_token(&member.target.model)
                 && valid_token(&member.target.effort)
                 && member.continue_child.as_deref().is_none_or(valid_token)
+                && member.mode.is_some() == (member.continue_child.is_some() && !member.access.limited())
+                && member.mode.as_deref().is_none_or(is_known_mode)
         })
     }
 
@@ -126,7 +140,7 @@ impl SavedChoice {
                 || "Choose a role".into(),
                 |member| {
                     if member.continue_child.is_some() {
-                        member.label()
+                        format!("{} · {}", member.label(), member.access_label())
                     } else {
                         format!("Role {}", member.label())
                     }
@@ -152,7 +166,7 @@ impl SavedChoice {
                 .source
                 .as_ref()
                 .map_or_else(|| "CrowbarOS example".into(), ToString::to_string);
-            lines.push(format!("{} · {} · {source}", member.label(), member.access.label()));
+            lines.push(format!("{} · {} · {source}", member.label(), member.access_label()));
         }
         lines.join("\n")
     }
@@ -168,6 +182,7 @@ impl SavedDelegates {
         role: &str,
         choice: &MemberTarget,
         access: DelegateAccess,
+        return_mode: Option<&str>,
         targets: &[DelegateTarget],
     ) -> Result<(), String> {
         let offer = self
@@ -177,10 +192,13 @@ impl SavedDelegates {
             return Err(reason.clone());
         }
         resolve_delegate_target(targets, &choice.request(access))?;
-        let mode = targets
-            .iter()
-            .find(|target| target.instance == choice.instance)
-            .and_then(|target| target.mode.as_deref())
+        let mode = return_mode
+            .or_else(|| {
+                targets
+                    .iter()
+                    .find(|target| target.instance == choice.instance)
+                    .and_then(|target| target.mode.as_deref())
+            })
             .unwrap_or_default();
         if let Some(reason) = offer.requires.refusal(access, mode) {
             return Err(format!("{role}. {reason}"));
@@ -266,7 +284,7 @@ impl SavedDelegates {
             }
         }
         for pick in &choice.members {
-            self.check_role(&pick.role, &pick.target, pick.access, targets)?;
+            self.check_role(&pick.role, &pick.target, pick.access, pick.mode.as_deref(), targets)?;
             let role = self.role(&pick.target.instance, &pick.role).ok_or(changed)?;
             if role.source.as_ref().map(|source| &source.selected) != pick.source.as_ref() || role.blob != pick.blob {
                 return Err(changed.into());
@@ -276,6 +294,7 @@ impl SavedDelegates {
                     member.role == pick.role
                         && member.target == pick.target
                         && member.access == pick.access
+                        && member.mode == pick.mode
                         && member.messages == choice.messages
                         && &member.child == child
                         && (choice.team.is_none() || member.team == choice.team)
