@@ -266,6 +266,12 @@ fn goal_alternatives_only_the_reviewed_pair_reaches_the_project_and_its_check() 
         json!({"type":"check","point":point,"script":"proof","revision":update["revision"]}),
     );
     assert_eq!(checked["status"], "failed", "{checked}");
+    assert!(
+        checked["diagnostic"]
+            .as_str()
+            .is_some_and(|message| message.contains("control group")),
+        "{checked}"
+    );
     assert_eq!(checked["cwd"], project.to_str().unwrap());
     let status = by_person(
         &mut versions.work.pair,

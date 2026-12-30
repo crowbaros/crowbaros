@@ -127,47 +127,6 @@ impl VersionReview {
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GoalVersion {
-    pub assigned_revision: u64,
-    pub decision: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub chosen: Option<ChosenVersion>,
-}
-
-impl GoalVersion {
-    pub fn label(&self, current_revision: u64) -> String {
-        let Some(choice) = &self.chosen else {
-            return format!("Alternative · assigned at revision {}", self.assigned_revision);
-        };
-        let saved = choice.goal_revision.unwrap_or(self.assigned_revision);
-        let status = if choice.goal_revision == Some(current_revision) {
-            "Saved choice"
-        } else {
-            "Earlier choice · review again"
-        };
-        format!("{status} · turn {} · goal revision {saved}", choice.turn)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SelectedVersion {
-    pub group: String,
-    pub task: String,
-    pub basis: String,
-    pub decision: u64,
-    pub chosen: ChosenVersion,
-}
-
-impl SelectedVersion {
-    pub fn label(&self) -> String {
-        format!(
-            "Choice {} · turn {} · {} · {}",
-            self.decision, self.chosen.turn, self.group, self.task
-        )
-    }
-}
-
 /// The original assignment and the latest work done in its copy.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectVersion {

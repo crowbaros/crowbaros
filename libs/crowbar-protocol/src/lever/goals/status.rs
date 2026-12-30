@@ -2,7 +2,7 @@ mod evidence;
 pub use evidence::*;
 
 use super::GoalRevision;
-use crate::lever::{ActState, RequestLink, TaskChild, TaskState, TurnState};
+use crate::lever::{ActState, ChosenVersion, RequestLink, TaskChild, TaskState, TurnState};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -133,11 +133,34 @@ impl GoalResult {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalVersion {
+    pub assigned_revision: u64,
+    pub decision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen: Option<ChosenVersion>,
+}
+
+impl GoalVersion {
+    pub fn label(&self, current_revision: u64) -> String {
+        let Some(choice) = &self.chosen else {
+            return format!("Alternative · assigned at revision {}", self.assigned_revision);
+        };
+        let saved = choice.goal_revision.unwrap_or(self.assigned_revision);
+        let status = if choice.goal_revision == Some(current_revision) {
+            "Saved choice"
+        } else {
+            "Earlier choice · review again"
+        };
+        format!("{status} · turn {} · goal revision {saved}", choice.turn)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GoalTask {
     pub id: String,
     pub group: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub version: Option<Box<crate::lever::GoalVersion>>,
+    pub version: Option<Box<GoalVersion>>,
     pub thread: String,
     pub turn: u64,
     pub state: TaskState,
