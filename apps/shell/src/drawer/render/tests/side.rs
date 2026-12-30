@@ -538,3 +538,31 @@ fn a_side_explains_the_shared_copy_before_sending_and_before_making_it_independe
         model.read_with(win, |m, _| assert_eq!(m.agent.current_draft(), "Keep my draft"));
     }
 }
+
+#[gpui::test]
+fn an_independent_side_keeps_its_copy_when_the_parent_moves_elsewhere(cx: &mut TestAppContext) {
+    let model = setup(cx, true);
+    model.update(cx, |m, _| {
+        let rows = json!({"event":"threads","threads":[
+            {"thread":"parent","title":"Plan","cwd":"/other","turns":1},
+            {"thread":"one","title":"When?","working":true,"cwd":"/work",
+             "side":{"thread":"parent","turn":1,"independent":true,"context":"handoff"},
+             "copy_id":"c-one","copy_path":"/work","copy_source":"/book"}
+        ]});
+        m.agent.handle_event(parse_agent_event(&rows).unwrap());
+    });
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(850.)));
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("Works in the same managed copy it started in."))
+    );
+    assert!(!tree.nodes.iter().any(|(_, n)| {
+        n.label()
+            .is_some_and(|label| label.contains("Both threads see the same edits."))
+    }));
+    assert!(!visible(&view, win, "ask-promotion"));
+}

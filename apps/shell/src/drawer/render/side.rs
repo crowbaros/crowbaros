@@ -127,6 +127,8 @@ impl AgentSurface {
             .open_thread_summary()
             .or(origin)
             .and_then(|row| row.copy.as_deref());
+        let shared_copy = copy.is_some_and(|copy| !copy.copy_removed)
+            && origin.is_some_and(|row| state.cwd() == Some(row.cwd.as_str()));
         let mut panel = div()
             .w(px(column))
             .mx_auto()
@@ -144,13 +146,15 @@ impl AgentSurface {
             .gap_x(px(10.));
         if controller.confirm_promotion {
             let thread = state.thread()?;
-            let place = if copy.is_some_and(|copy| !copy.copy_removed) {
+            let place = if shared_copy {
                 " It stays in the same copy. Both threads see the same edits."
+            } else if copy.is_some_and(|copy| !copy.copy_removed) {
+                " It stays in the same copy."
             } else {
                 ""
             };
             let message = format!(
-                "Make this Side independent? It will appear in Threads and keep working when the parent stops.{place} It keeps its current access, unless Lever can’t keep to both its mode and the parent’s. In that case it asks first and only reads until you pick another mode. Other threads can find it where history access allows."
+                "Make this Side independent? It appears in Threads and keeps working when the parent stops.{place} It keeps its access if both modes allow it. Otherwise it only reads and asks first until you choose a mode. Other threads can find it where history access allows."
             );
             let cancel = self.evidence_action(ThreadAction::CancelPromotion, "Cancel".into(), true, p, cx);
             let confirm = self.evidence_action(
@@ -176,7 +180,7 @@ impl AgentSurface {
                     .to_owned(),
                 Some(side) => match side.context {
                     SideContext::Checking => "Opening with the parent’s access and context.".into(),
-                    SideContext::Native => format!("Native copy through parent turn {}.", side.turn),
+                    SideContext::Native => format!("Native history through parent turn {}.", side.turn),
                     SideContext::Handoff => format!(
                         "Recent text through parent turn {}. Files, shares and tools omitted.",
                         side.turn
@@ -184,12 +188,14 @@ impl AgentSurface {
                 },
             };
             panel = panel.child(line("side-context", context, p));
-            if copy.is_some_and(|copy| !copy.copy_removed) && origin.is_some() {
+            if shared_copy {
                 panel = panel.child(line(
                     "side-folder",
                     "Shares the parent’s copy. Both threads see the same edits.",
                     p,
                 ));
+            } else if copy.is_some_and(|copy| !copy.copy_removed) {
+                panel = panel.child(line("side-folder", "Works in the same managed copy it started in.", p));
             } else if attached && origin.is_some() && copy.is_none() {
                 panel = panel.child(line(
                     "side-folder",

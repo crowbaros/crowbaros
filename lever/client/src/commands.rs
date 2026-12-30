@@ -912,6 +912,11 @@ pub(crate) fn promote(lever: &mut Connection, thread: &str) -> Result<Ended> {
         if let Some(copy) = &row.copy {
             if copy.copy_removed {
                 eprintln!("{}", crowbar_protocol::lever::COPY_REMOVED);
+            } else if !threads
+                .iter()
+                .any(|parent| parent.thread == side.thread && !parent.archived && parent.cwd == row.cwd)
+            {
+                eprintln!("It stays in the same copy at {}.", plain(&row.cwd));
             } else {
                 eprintln!(
                     "Both threads will still see edits in the same copy at {}.",
@@ -1982,10 +1987,10 @@ pub(crate) fn list(lever: &mut Connection) -> Result<Ended> {
             ThreadState::Idle | ThreadState::Done | ThreadState::Other(_) => "",
         };
         let side = thread.side.as_ref().map_or_else(String::new, |side| {
-            let copy = if thread.copy.as_ref().is_some_and(|copy| !copy.copy_removed) {
-                " · shared copy"
-            } else {
-                ""
+            let copy = match &thread.copy {
+                Some(copy) if !copy.copy_removed && side.independent => " · managed copy",
+                Some(copy) if !copy.copy_removed => " · shared copy",
+                _ => "",
             };
             format!("  ({}{copy})", crate::render::side_origin(side))
         });

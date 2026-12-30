@@ -1207,8 +1207,16 @@ fn resume(
     let mut answer = Answer::new();
     if let Some(side) = &resumed.side {
         eprintln!("[Side] {}", crate::render::side_origin(side));
-        if resumed.copy.as_ref().is_some_and(|copy| !copy.copy_removed) {
-            eprintln!("Shared copy  {}", plain(&resumed.cwd));
+        if let Some(copy) = resumed.copy.as_deref().filter(|copy| !copy.copy_removed) {
+            let place = if side.independent {
+                "Managed copy"
+            } else {
+                "Shared copy"
+            };
+            eprintln!("{place}  {}", plain(&resumed.cwd));
+            if let Some(branch) = &copy.copy_branch {
+                eprintln!("Branch  {}", plain(branch));
+            }
         }
     }
     if let Some(parent) = &resumed.parent {

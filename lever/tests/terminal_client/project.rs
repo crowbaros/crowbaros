@@ -1545,6 +1545,12 @@ fn the_terminal_lists_resumes_and_confirms_independence_for_a_side_in_a_managed_
     assert_eq!(after["cwd"], path);
     assert_eq!(after["side"]["independent"], true);
     assert_eq!(after["turns"][0]["state"], "done");
+    let independent = lab.run(&["--resume", side], "");
+    assert_eq!(independent.status, 0, "{independent:?}");
+    assert!(
+        independent.err.contains(&format!("Managed copy  {path}")),
+        "{independent:?}"
+    );
     assert_eq!(
         lab.run(&["--list"], "")
             .out
