@@ -999,17 +999,23 @@ stopped has gone.
 
 Between two calls to `poll`, harness cleanup shares one view of the
 [process tree](src/sys/process.rs). It reads the top of `/proc` only
-when needed, at most once. Before sending signals Lever rechecks the
-target processes and follows their child lists where Linux provides
-them. Without those lists, Lever checks which recorded descendants it
-can reap. If a fallback process group still exists after a forced stop,
-Lever keeps its group ID and original start time and checks again on a
-later wake. That catches a child forked after the scan and leaves a
-new harness on the same thread alone. When an idle harness exits,
-Lever keeps track of any processes left in its group so Stop or
-archive can still end them. The
-[cleanup measurements](../docs/development/lever-harness-cleanup-2026-12-30.md)
-and [checks of late forks and shutdown](../docs/development/lever-cleanup-late-forks-2026-12-30.md)
+when needed, at most once. Before sending signals Lever rechecks process
+identities and follows child lists where Linux provides them.
+
+On the process-group fallback, if Linux exposes no child lists, Lever
+holds the parent still until a fresh scan can find a late child, even
+one that changed process group. Lever checks on later wakes whether
+the processes have stopped, with a 200 ms deadline. If the original
+group survives the kill, Lever tries again after 50, 100, 200, 400 and
+800 ms. Each time it checks the group's identity and spares other
+harnesses and workers.
+
+Lever keeps an idle harness's remaining processes within reach of Stop
+and archive. A closing MCP helper or a separate project action does not
+by itself make the old harness busy or cause Stop to kill a new harness.
+The [cleanup measurements](../docs/development/lever-harness-cleanup-2026-12-30.md),
+[checks of late forks and shutdown](../docs/development/lever-cleanup-late-forks-2026-12-30.md)
+and [process and retry checks](../docs/development/lever-cleanup-process-groups-2026-12-30.md)
 cover control groups and the process-group fallback.
 
 Each thread's harness is spawned into its own Linux v2 control group
