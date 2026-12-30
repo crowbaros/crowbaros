@@ -230,6 +230,11 @@ fn a_handoff_needs_local_review_even_with_full_access_and_returns_one_attributed
         report(&owner.lever, &check, FleetCall::Pending {}),
         FleetReport::LocalOnly {}
     );
+    let mut phone = handshake(&origin.lever.person);
+    let status = call(&mut phone, json!({"op":"remote-status"}));
+    assert_eq!(status["desktop"], json!([origin.thread]));
+    assert_eq!(status["prompts"], json!({}));
+    assert!(!status.to_string().contains("Private review"));
     assert!(!card.to_string().contains(&pair.pairing));
     assert!(owner.tasks().is_empty());
     let declined = origin.respond(turn, &card, "no");
@@ -602,4 +607,5 @@ fn a_protected_question_stays_on_the_destination_and_the_parent_can_still_stop_w
     owner.wait_for("stopped", 1);
     origin.wait_for("stopped", 1);
     assert_eq!(origin.tasks()[0]["fleet"]["state"], "stopped");
+    assert_eq!(owner.tasks()[0]["state"], "stopped");
 }
