@@ -1669,6 +1669,39 @@ fn a_ready_new_thread_is_blank_above_the_composer_at_large_text() {
 }
 
 #[gpui::test]
+fn an_empty_thread_keeps_model_setup_and_reconnection_help(cx: &mut gpui::TestAppContext) {
+    use crate::agent::{AgentEvent, wire::parse_agent_event};
+    use gpui::{Role, px, size};
+    let model = new_thread_before_inventory(cx);
+    let (_, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
+    win.simulate_resize(size(px(360.), px(480.)));
+    for (event, title, settings) in [
+        (
+            parse_agent_event(&serde_json::json!({
+                "reply":"models","instance":"opencode","supported":true,"models":[]
+            }))
+            .unwrap(),
+            "No Model available",
+            true,
+        ),
+        (AgentEvent::Disconnected, "Agent is not reachable", false),
+    ] {
+        model.update(win, |m, _| m.agent.handle_event(event));
+        win.update(|w, _| w.refresh());
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let shows = |role, label| {
+            tree.nodes
+                .iter()
+                .any(|(_, n)| n.role() == role && n.label() == Some(label))
+        };
+        assert!(shows(Role::Heading, title), "{title}");
+        assert_eq!(shows(Role::Button, "Open Lever Settings"), settings);
+    }
+}
+
+#[gpui::test]
 fn new_and_unsent_threads_focus_the_draft_without_scrolling_on_a_short_display(cx: &mut gpui::TestAppContext) {
     use crate::agent::ThreadAction;
     use gpui::{Focusable, px, size};
