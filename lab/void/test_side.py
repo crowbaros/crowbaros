@@ -101,12 +101,21 @@ class Side(unittest.TestCase):
         for field in ('mode', 'model', 'effort', 'cwd', 'instance'):
             self.assertFalse(side.like_parent({**saved, field: 'changed'}, parent))
 
-    def test_copy_evidence_checks_the_source_destination_branch_and_project_even_if_the_cwd_matches(self):
+    def test_copy_evidence_checks_the_source_destination_and_branch_even_if_the_cwd_matches(self):
         parent = dict(thread='p', mode='ask-first', instance='fixture', model='fixture', effort='high',
-                      cwd='/copy', project='p-one', copy_id='c-one', copy_path='/copy', copy_source='/book',
+                      cwd='/copy', copy_id='c-one', copy_path='/copy', copy_source='/book',
                       copy_branch='edition')
         child = dict(parent, thread='child', side={'thread': 'p'})
         self.assertTrue(side.like_parent(child, parent))
-        for field in ('project', 'copy_id', 'copy_path', 'copy_source', 'copy_branch'):
+        for field in ('copy_id', 'copy_path', 'copy_source', 'copy_branch'):
             self.assertFalse(side.like_parent({**child, field: 'different'}, parent))
             self.assertFalse(side.like_parent({k: v for k, v in child.items() if k != field}, parent))
+
+    def test_only_the_original_project_and_copy_in_the_list_prove_the_shared_destination(self):
+        parent = dict(thread='p', project='p-one', copy_id='c-one')
+        child = dict(parent, thread='child')
+        expected = ('p', 'child', 'p-one', 'c-one')
+        self.assertTrue(side.listed_in_copy([parent, child], *expected))
+        for change in (dict(project='other'), dict(copy_id='other'), dict(copy_removed=True)):
+            self.assertFalse(side.listed_in_copy([parent, {**child, **change}], *expected))
+            self.assertFalse(side.listed_in_copy([{**parent, **change}, child], *expected))

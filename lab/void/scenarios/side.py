@@ -164,7 +164,12 @@ def record(stub, thread):
 def like_parent(saved, parent):
     return (saved['side']['thread'] == parent['thread']
             and all(saved[key] == parent[key] for key in ('mode', 'instance', 'model', 'effort', 'cwd'))
-            and all(saved.get(key) == parent.get(key) for key in ('project', 'copy_id', 'copy_path', 'copy_source', 'copy_branch')))
+            and all(saved.get(key) == parent.get(key) for key in ('copy_id', 'copy_path', 'copy_source', 'copy_branch')))
+
+
+def listed_in_copy(rows, parent, child, project, copy):
+    return {row['thread'] for row in rows if row.get('project') == project and row.get('copy_id') == copy
+            and not row.get('copy_removed')} == {parent, child}
 
 
 def prompts(stub):
@@ -366,11 +371,15 @@ root.mkdir()
     session.check('the drawer is 360 pixels wide', stub.control(session.agent_view(), 'resize')['x'] == 921)
     if not session.agent_view()['state']['list_view']:
         session.key('ctrl', 'l')
+    stub.click_control('filter', click=session.click)
+    session.key('ctrl', 'a')
+    session.key('backspace')
     drawer.expand_project(stub, project)
     stub.click_control('thread:' + parent, click=session.click)
     session.wait('Side is offered in the copy', lambda: (v := session.agent_view()) and visible(v, parent)
                  and 'side' in controls(v) and v['state']['cwd'] == path)
     session.type('Keep the ferry draft')
+    session.wait('typing stays in the parent', lambda: session.agent_view()['draft'] == 'Keep the ferry draft')
     stub.click_control('side', click=session.click)
     session.wait('the Side draft shares the parent folder',
                  lambda: (v := session.agent_view()) and open_draft(v, '') and v['state']['cwd'] == path)
@@ -380,8 +389,9 @@ root.mkdir()
     session.key('ret')
     child = session.wait('the first turn finishes in the parent copy',
                          lambda: attached(session.agent_view(), parent, 1, 'native', 'done'), timeout=60)
-    session.check('Side and the parent name one copy and keep their access',
-                  like_parent(record(stub, child), record(stub, parent)))
+    session.check('Side and the parent name one project and copy and keep their access',
+                  listed_in_copy(person(stub, op='list')['threads'], parent, child, project, started['copy_id'])
+                  and like_parent(record(stub, child), record(stub, parent)))
     reply = person(stub, op='send', thread=child, text='Which pier')
     session.check('the person can follow up from the terminal socket', reply.get('turn') == 2)
     session.wait('both Side turns finish', lambda: [turn['state'] for turn in record(stub, child)['turns']] == ['done'] * 2)
@@ -394,13 +404,12 @@ root.mkdir()
         notifications.use_theme(session, 'light')
         height = stub.control(session.agent_view(), 'ask-promotion')['h']
         session.run(session.appearance_command('set', '--text-size', '20'))
+        session.wait('the larger text size is saved', lambda: (session.preferences() or {}).get('text_size') == 20)
         session.wait('the Side controls reflect the larger text',
                      lambda: (button := stub.control(session.agent_view(), 'ask-promotion')) and button['h'] > height)
-        session.capture('drawer-side-12-copy-light-large')
+        previous = drawer.frame(session, 'side-12-copy-light-large', dialog_control='ask-promotion')
         stub.click_control('ask-promotion', click=session.click)
-        session.wait('the copy stays shared after promotion',
-                     lambda: 'confirm-promotion' in controls(session.agent_view()))
-        session.capture('drawer-side-13-copy-confirm')
+        drawer.frame(session, 'side-13-copy-confirm', previous=previous, dialog_control='confirm-promotion')
         stub.click_control('cancel-promotion', click=session.click)
         stub.click_control('side-back', click=session.click)
         session.wait('Back keeps the original copy draft', lambda: (v := session.agent_view()) and visible(v, parent)
