@@ -100,6 +100,7 @@ fn an_order_two_levels_down_starts_in_a_full_branch_and_one_answer_goes_up() {
     working.finishes(&middle, 1);
     let mut rows = working.finishes(&checks[1], 1);
     rows.extend(working.finishes(&checks[0], 1));
+    rows.extend(working.rows_until(|working| !working.child_in(&given[2]).is_empty()));
     let (last, brief) = working.opens_child(&given[2], MODEL);
     rows.extend(working.rows_until(|_| true));
     for check in &checks {

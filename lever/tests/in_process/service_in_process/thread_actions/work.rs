@@ -451,7 +451,7 @@ fn usage_limit_a_retry_after_stop_gets_new_delegates_reports_and_leaves_old_grou
     pair.harness.take_calls();
     let refresh = json!({"op":"models","instance":"fake","cwd":pair.project,"refresh":true});
     pair.service.handle_request(3, true, false, &refresh, &mut pair.log);
-    asking::answer_models(pair, MODEL);
+    asking::answer_models_asked(pair, MODEL);
     let targets = person(pair, &json!({"op":"delegate-targets","thread":thread}));
     assert_eq!(targets["targets"][0]["status"], "available", "{targets}");
     let call = give(&work.pair, "two", None);

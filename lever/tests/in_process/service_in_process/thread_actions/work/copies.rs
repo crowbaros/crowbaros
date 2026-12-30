@@ -964,6 +964,7 @@ fn a_cancelled_review_update_never_discards_the_existing_copy() {
     let (id, path) = working.copy_of(&child);
     let previous = working.text("SELECT id FROM tasks WHERE child_thread=?1", &child);
     working.done(&child, 1);
+    working.compared(&child, 1);
     working.turn_to(&parent);
     let pair = &mut working.pair;
     let fix = commit_fix(&pair.project);

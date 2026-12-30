@@ -2117,12 +2117,24 @@ fn request_with_capture(
     if out.reply.is_some() || paused_for_card {
         return (out.reply, out.broadcasts, svc.take_peer_replies());
     }
-    let eff = wait_capture(svc, log);
     let mut broadcasts = out.broadcasts;
+    let mut replies: Vec<crowbar_lever::service::PeerReply> = Vec::new();
+    let deadline = std::time::Instant::now() + LIMIT;
+    while !capture_ready(svc, 1) && !replies.iter().any(|r| r.peer_id == peer_id) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for off-loop capture worker"
+        );
+        let woken: crowbar_lever::service::Effects = svc.frames_on_wait_fds_ready().into();
+        broadcasts.extend(woken.broadcasts);
+        replies.extend(woken.replies);
+    }
+    let eff = svc.on_capture_ready(log);
     broadcasts.extend(eff.broadcasts);
+    replies.extend(eff.replies);
     let mut my_reply = None;
     let mut other_replies = Vec::new();
-    for r in eff.replies {
+    for r in replies {
         if r.peer_id == peer_id && my_reply.is_none() {
             my_reply = Some(r.message);
         } else {
@@ -2402,6 +2414,7 @@ fn fake_wl_next_idle(
             Err(_) => return None,
         }
     }
+    let _ = conn.stream().shutdown(std::net::Shutdown::Both);
     None
 }
 

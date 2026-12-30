@@ -115,7 +115,7 @@ fn a_start_waits_for_the_free_models_a_harness_had_and_then_reads_what_it_offers
     for answer in [Answer::Offered, Answer::EffortsLater, Answer::Gone, Answer::Fails] {
         let mut working = parent_on(HarnessKind::OpenCode, FULL);
         refresh(&mut working.pair, "opencode");
-        answer_models(&mut working.pair, "house/large");
+        answer_models_asked(&mut working.pair, "house/large");
         working.pair.harness.take_calls();
         let paid = with("opencode", &json!({"model":"house/large"}));
         let mut last = paid.clone();

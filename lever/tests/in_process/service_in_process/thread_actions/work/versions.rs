@@ -471,6 +471,7 @@ fn revise_after_interruption(continued: bool) {
     assert_eq!(by_person(&mut work.pair, &decision(&busy, &[2]))["reply"], "error");
     fs::write(&path, "finished").unwrap();
     work.finishes(child, turn);
+    work.compared(child, turn);
     let checked = inspect(&mut work, &group);
     let row = &checked["versions"][2];
     assert_eq!(row["assigned"], assigned, "{row}");

@@ -560,7 +560,13 @@ fn a_childs_new_mode_reaches_the_parents_row() {
     working.reports(&parent, "main", "ask-first");
     assert_eq!(told(&mut working, None), ["ask-first"]);
     let choose = json!({"op":"set-mode","thread":child,"mode":"plan"});
-    assert_eq!(told(&mut working, Some(&choose)), ["plan"]);
+    let mut modes = told(&mut working, Some(&choose));
+    let deadline = Instant::now() + LIMIT;
+    while modes.is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1));
+        modes = told(&mut working, None);
+    }
+    assert_eq!(modes, ["plan"]);
     assert!(told(&mut working, None).is_empty());
 }
 

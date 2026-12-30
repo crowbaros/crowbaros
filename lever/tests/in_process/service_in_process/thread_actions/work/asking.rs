@@ -94,6 +94,11 @@ pub(super) fn answer_models(pair: &mut Pair, model: &str) {
     models_answered(pair, model, &[]);
 }
 
+pub(super) fn answer_models_asked(pair: &mut Pair, model: &str) {
+    let answered = models_answered(pair, model, &[]);
+    until_told(pair, answered, 3);
+}
+
 pub(super) fn answer_models_without(pair: &mut Pair, model: &str, forbidden: &[&str]) {
     models_answered(pair, model, forbidden);
 }
@@ -139,6 +144,15 @@ fn answer_catalog(pair: &mut Pair, model: &str, forbidden: &[&str], auto_unavail
         result: Ok(catalog),
     });
     pair.service.on_harness_readable(&mut pair.log)
+}
+
+fn until_told(pair: &mut Pair, mut effects: Effects, peer: u64) {
+    let deadline = Instant::now() + LIMIT;
+    while !effects.replies.iter().any(|reply| reply.peer_id == peer) {
+        assert!(Instant::now() < deadline, "{peer} got no answer");
+        std::thread::sleep(Duration::from_millis(1));
+        effects = pair.service.on_wake(&mut pair.log);
+    }
 }
 
 pub(super) fn assign(instance: &str) -> Value {
@@ -1618,7 +1632,8 @@ fn auto_checks_the_selected_model_even_when_its_harness_offers_auto() {
         let mut pair = fleet(HarnessKind::ClaudeCode, "auto");
         let read = json!({"op":"models","instance":instance,"cwd":pair.project,"refresh":true});
         pair.service.handle_request(3, true, false, &read, &mut pair.log);
-        answer_catalog(&mut pair, model, &[], true);
+        let answered = answer_catalog(&mut pair, model, &[], true);
+        until_told(&mut pair, answered, 3);
         let target = targets(&mut pair)
             .into_iter()
             .find(|item| item["instance"] == instance)
@@ -1646,7 +1661,8 @@ fn auto_respects_forbidden_modes_and_an_explicit_read_only_request() {
     ] {
         let read = json!({"op":"models","instance":instance,"cwd":pair.project,"refresh":true});
         pair.service.handle_request(3, true, false, &read, &mut pair.log);
-        answer_models_without(&mut pair, model, &[mode]);
+        let answered = models_answered(&mut pair, model, &[mode]);
+        until_told(&mut pair, answered, 3);
         let target = targets(&mut pair)
             .into_iter()
             .find(|item| item["instance"] == instance)

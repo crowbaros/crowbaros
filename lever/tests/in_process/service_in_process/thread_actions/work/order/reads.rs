@@ -3,7 +3,7 @@ use super::*;
 fn due_without_models() -> Plan {
     let mut working = parent_on(HarnessKind::OpenCode, FULL);
     refresh(&mut working.pair, "opencode");
-    answer_models(&mut working.pair, "house/large");
+    answer_models_asked(&mut working.pair, "house/large");
     let paid = with("opencode", &json!({"model":"house/large"}));
     let mut last = paid.clone();
     last["after"] = json!([1]);
@@ -27,23 +27,28 @@ fn asks_efforts(call: &RecordedCall) -> bool {
     matches!(call, RecordedCall::ProbeEfforts { .. })
 }
 
+fn takes(plan: &mut Plan, answer: HarnessEvent) {
+    let idle = plan.working.pair.service.wait_poll_fds();
+    plan.working.pair.selected(answer);
+    plan.until("the checks after an answer end", |plan| {
+        let checks = plan.working.pair.service.wait_poll_fds();
+        checks.iter().all(|check| idle.contains(check))
+    });
+}
+
 fn answers_models(plan: &mut Plan, answer: Result<ModelCatalog, String>) {
     let RecordedCall::ProbeModels { cwd } = plan.working.pair.wait_for(asks_models) else {
         unreachable!()
     };
-    plan.working
-        .pair
-        .selected(HarnessEvent::ModelsProbed { cwd, result: answer });
+    takes(plan, HarnessEvent::ModelsProbed { cwd, result: answer });
 }
 
 fn answers_efforts(plan: &mut Plan, answer: Result<Vec<EffortOption>, String>) {
     let RecordedCall::ProbeEfforts { cwd, model } = plan.working.pair.wait_for(asks_efforts) else {
         unreachable!()
     };
-    plan.working.pair.selected(HarnessEvent::EffortsProbed {
-        target: EffortTarget::new(cwd, model),
-        result: answer,
-    });
+    let target = EffortTarget::new(cwd, model);
+    takes(plan, HarnessEvent::EffortsProbed { target, result: answer });
 }
 
 fn rests_for(plan: &mut Plan, seconds: u64, failed: Instant) {
