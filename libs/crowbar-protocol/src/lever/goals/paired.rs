@@ -27,9 +27,14 @@ impl PairedGoalTask {
     }
 
     pub fn check_only(&self, revision: u64) -> bool {
+        if self.independent() {
+            return true;
+        }
         match self.view.status() {
             Some(FleetTaskState::Unsent | FleetTaskState::Stopping) => false,
-            Some(FleetTaskState::Unconfirmed) => self.start_blocked(revision),
+            Some(FleetTaskState::Unconfirmed) => {
+                self.start_blocked(revision) || matches!(self.view, FleetTaskView::Outgoing { child: Some(_), .. })
+            }
             _ => true,
         }
     }
@@ -44,17 +49,11 @@ impl PairedGoalTask {
     }
 
     pub fn can_contact(&self, revision: u64) -> bool {
-        matches!(
-            self.view,
-            FleetTaskView::Outgoing {
-                goal: Some(_),
-                independent: false,
-                ..
-            }
-        ) && self.view.status().is_some_and(|state| match state {
-            FleetTaskState::Unsent => !self.start_blocked(revision),
-            _ => !state.ended(),
-        })
+        matches!(self.view, FleetTaskView::Outgoing { goal: Some(_), .. })
+            && self.view.status().is_some_and(|state| match state {
+                FleetTaskState::Unsent => !self.start_blocked(revision),
+                _ => !state.ended(),
+            })
     }
 
     pub fn next(&self, revision: u64) -> &'static str {

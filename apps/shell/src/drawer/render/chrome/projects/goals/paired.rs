@@ -59,6 +59,7 @@ pub(super) fn details(
     }
     if paired.can_contact(goal.revision) {
         let label = match paired.view.status() {
+            _ if paired.independent() => "Check result",
             Some(FleetTaskState::Unsent) => "Send saved task",
             Some(FleetTaskState::Stopping) => "Follow up Stop",
             _ => "Reconnect",
@@ -180,9 +181,10 @@ pub(super) fn form(
                         .child(line(heading(paired), p.text, p))
                         .child(line(format!("Task {task}"), p.muted, p));
                     match paired.view.status() {
+                        _ if paired.check_only(form.goal.revision) => "Check assignment",
                         Some(FleetTaskState::Stopping) => "Send Stop and check",
                         Some(FleetTaskState::Unsent) => "Send saved task",
-                        Some(FleetTaskState::Unconfirmed) if !paired.check_only(form.goal.revision) => {
+                        Some(FleetTaskState::Unconfirmed) => {
                             body = body.child(line(
                                 "This may start the saved assignment if it never arrived. Lever uses the same task ID.",
                                 p.text,
