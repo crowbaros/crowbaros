@@ -99,7 +99,7 @@ impl Kit {
                         other_acts: 0,
                         turn_watermark: 0,
                     });
-                    Ok(())
+                    Ok(|| Ok(()))
                 },
             )
             .unwrap();

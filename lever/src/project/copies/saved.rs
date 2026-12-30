@@ -2,7 +2,7 @@ use super::super::entries::{changed, git_metadata};
 use super::settings::{Found, look};
 use super::{
     CopyExclusion, CopyFolder, CopySource, File, Ignores, Path, PathBuf, Progress, ProjectError, Result, below,
-    failure, files, git, identity, verify,
+    failure, files, identity,
 };
 use crowbar_protocol::lever::ProjectCopy;
 use git2::Repository;
@@ -154,35 +154,32 @@ pub(super) enum Selection<'a> {
 }
 
 impl Selection<'_> {
+    pub(super) fn branch(&self) -> Option<&str> {
+        match self {
+            Self::New { branch, .. } => branch.as_deref(),
+            Self::Recorded(copy) => copy.git.as_ref().map(|git| git.branch.as_str()),
+        }
+    }
+
     pub(super) fn confirm(
         &self,
-        source: &CopyFolder,
-        read: Option<&ReadSaved>,
+        root: &File,
+        saved: &SavedFiles,
         stage: &File,
         progress: &mut Progress<'_>,
     ) -> Result<()> {
-        let root = verify(source)?;
-        let saved = read.ok_or_else(unavailable)?(&progress.request.project, source)?;
-        let (paths, branch, message) = match self {
-            Self::New { paths, branch } => (
-                *paths,
-                branch.as_deref(),
-                "The files allowed in this copy changed. Try again.",
-            ),
+        let (paths, message) = match self {
+            Self::New { paths, .. } => (*paths, "The files allowed in this copy changed. Try again."),
             Self::Recorded(copy) => (
                 saved.book.prepared(copy)?,
-                copy.git.as_ref().map(|git| git.branch.as_str()),
                 "The files allowed in this copy changed. Start a new request. Review the unfinished copy before removing it.",
             ),
         };
-        if let Some(branch) = branch {
-            git::saved_source(Path::new(&source.path), branch, progress)?;
-        }
         let changed = || failure(message);
-        if git_metadata(&root)? {
+        if git_metadata(root)? {
             return Err(changed());
         }
-        let entries = selected(&root, &saved, progress)?;
+        let entries = selected(root, saved, progress)?;
         if paths != fingerprint(&entries) {
             return Err(changed());
         }

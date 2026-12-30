@@ -477,6 +477,63 @@ fn a_saved_copy_discarded_for_new_ignore_rules_can_be_requested_again() {
 }
 
 #[test]
+fn a_first_saved_copy_rechecks_access_after_waiting_for_the_git_index() {
+    for task in [true, false] {
+        let mut desk = Desk::new();
+        git(&desk.source, &["init", "-q", "-b", "main"]);
+        let request = desk.saved_request();
+        desk.sql(&format!(
+            "INSERT INTO threads(id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at,project_id,project_state)
+             SELECT 't-caller',harness_instance,harness_name,mode,'Caller',cwd,1,1,project_id,project_state
+             FROM threads WHERE id='{PARENT}'"
+        ));
+        let Ok(CopyPlan::New { source, state }) = desk.service.recorded().copy_plan(&request) else {
+            panic!("a new copy");
+        };
+        let mut source = if task { Desk::for_task(source) } else { source.into() };
+        if let Some(task) = &mut source.task {
+            task.parent = "t-caller".into();
+        }
+        let order = CopyOrder {
+            request,
+            source,
+            state,
+            launch: None,
+            update: None,
+            until: None,
+        };
+        assert!(desk.service.start_copy(Some(1), order).reply.is_none());
+        until("the prepared copy to wait for its record", || {
+            desk.folders().iter().any(|name| name.starts_with(".preparing-"))
+        });
+        let lock = desk.source.join(".git/index.lock");
+        fs::write(&lock, "").unwrap();
+        let mut ended = Ended::new();
+        until("the copy to be recorded", || {
+            desk.advance(&mut ended);
+            desk.job("earlier").unwrap().saved.is_some()
+        });
+        let copy = desk.job("earlier").unwrap().saved.clone().unwrap();
+        assert!(!at(&copy).exists());
+        let objects = desk.source.join(".git/objects");
+        until("the final check to wait for the source index", || {
+            fs::read_dir("/proc/self/fd")
+                .unwrap()
+                .flatten()
+                .any(|entry| fs::read_link(entry.path()).is_ok_and(|path| path == objects))
+        });
+        let archived = desk.ask(&json!({"op":"archive","thread":PARENT,"archived":true}));
+        assert_eq!(archived["reply"], "archived", "{archived}");
+        fs::remove_file(lock).unwrap();
+        desk.settle(&mut ended);
+        assert!(!at(&copy).exists(), "published after the source thread was archived");
+        assert!(said(&ended[if task { "earlier" } else { "peer 1" }]).contains("recovery point"));
+        desk.holds_only(&[]);
+        assert_eq!(fs::read(desk.source.join("text")).unwrap(), b"later");
+    }
+}
+
+#[test]
 fn a_recovery_point_must_still_belong_to_the_same_readable_turn_at_publication() {
     for change in [
         "UPDATE threads SET archived=1",

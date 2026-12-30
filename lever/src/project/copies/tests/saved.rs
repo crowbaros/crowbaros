@@ -478,7 +478,7 @@ fn a_saved_copy_keeps_files_private_when_ignore_rules_change_before_publication(
                 assert_eq!(fs::read(Path::new(&stage.path).join("draft"))?, b"saved");
                 crate::project::recovery::integration::remember(&fixture.state, &copy, &stage, prepared.paths)?;
                 saved = Some(copy);
-                Ok(())
+                Ok(|| Ok(()))
             },
             |state| {
                 put(&fixture.source, rule, "draft\n");
@@ -518,7 +518,7 @@ fn a_recovery_retry_checks_access_after_the_flush_and_time_after_permission() {
                 prepared.paths,
             )?;
             saved = Some(copy);
-            Ok(())
+            Ok(|| Ok(()))
         },
         |_| Err(rustix::io::Errno::IO),
     );

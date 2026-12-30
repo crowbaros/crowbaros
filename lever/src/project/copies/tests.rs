@@ -75,7 +75,7 @@ impl Fixture {
                 let copy = prepared.copy;
                 save(copy.clone())?;
                 recorded = Some(copy);
-                Ok(())
+                Ok(|| Ok(()))
             },
         );
         if let (Err(_), Some(copy)) = (&result, recorded)
@@ -140,7 +140,7 @@ fn a_saved_copy_stays_hidden_if_flushing_its_record_fails() {
         &OnceLock::new(),
         |prepared| {
             saved.set(prepared.copy).unwrap();
-            Ok(())
+            Ok(|| Ok(()))
         },
         |state| {
             let copy = saved.get().unwrap();
@@ -171,7 +171,7 @@ fn interrupted_copy(fixture: &Fixture) -> Box<ProjectCopy> {
         |prepared| {
             saved = Some(prepared.copy);
             fixture.cancel.store(true, Ordering::Relaxed);
-            Ok(())
+            Ok(|| Ok(()))
         },
     );
     assert_eq!(result.err(), Some(ProjectError::Cancelled));
@@ -295,7 +295,7 @@ fn a_worker_stopped_while_flushing_the_record_never_publishes() {
         &OnceLock::new(),
         |prepared| {
             saved = Some(prepared.copy);
-            Ok(())
+            Ok(|| Ok(()))
         },
         |_| {
             fixture.cancel.store(true, Ordering::Relaxed);

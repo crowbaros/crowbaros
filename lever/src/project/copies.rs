@@ -333,6 +333,21 @@ pub(crate) fn used_through_alias(copy: &ProjectCopy, paths: &BTreeSet<String>) -
     })
 }
 
+fn confirm_selection(
+    selection: saved::Selection<'_>,
+    source: &CopyFolder,
+    read: Option<&ReadSaved>,
+    stage: &File,
+    progress: &mut Progress<'_>,
+) -> Result<()> {
+    let root = verify(source)?;
+    if let Some(branch) = selection.branch() {
+        git::saved_source(Path::new(&source.path), branch, progress)?;
+    }
+    let files = read.ok_or_else(unavailable)?(&progress.request.project, source)?;
+    selection.confirm(&root, &files, stage, progress)
+}
+
 fn confirm_saved(copy: &ProjectCopy, stage: &File, read: Option<&ReadSaved>, deadline: Instant) -> Result<()> {
     let request = CreateProjectCopy {
         project: copy.project.clone(),
@@ -345,7 +360,13 @@ fn confirm_saved(copy: &ProjectCopy, stage: &File, read: Option<&ReadSaved>, dea
     };
     let cancel = AtomicBool::new(false);
     let mut progress = Progress::new(&request, None, &cancel, deadline);
-    saved::Selection::Recorded(copy).confirm(&copy.source, read, stage, &mut progress)
+    confirm_selection(
+        saved::Selection::Recorded(copy),
+        &copy.source,
+        read,
+        stage,
+        &mut progress,
+    )
 }
 
 fn publish_recorded<T>(
@@ -458,14 +479,14 @@ fn check_places(source: &CopySource, state: &Path, progress: &Progress<'_>) -> R
     Ok(())
 }
 
-pub(crate) fn create(
+pub(crate) fn create<P: FnOnce() -> Result<T>, T>(
     request: &CreateProjectCopy,
     source: impl Into<CopySource>,
     state: &Path,
     cancel: &AtomicBool,
     deadline: Instant,
     changed: &OnceLock<ProjectError>,
-    save: impl FnOnce(PreparedCopy) -> Result<()>,
+    save: impl FnOnce(PreparedCopy) -> Result<P>,
 ) -> Result<Option<Observation>> {
     let source = source.into();
     let made = make(
@@ -483,13 +504,13 @@ pub(crate) fn create(
     })
 }
 
-fn make(
+fn make<P: FnOnce() -> Result<T>, T>(
     request: &CreateProjectCopy,
     source: &CopySource,
     state: &Path,
     (cancel, deadline): (&AtomicBool, Instant),
     changed: &OnceLock<ProjectError>,
-    save: impl FnOnce(PreparedCopy) -> Result<()>,
+    save: impl FnOnce(PreparedCopy) -> Result<P>,
     sync_state: impl FnOnce(File) -> rustix::io::Result<()>,
 ) -> Result<Option<Observation>> {
     let state = std::path::absolute(state)?;
@@ -517,7 +538,7 @@ fn make(
     } else {
         None
     };
-    save(PreparedCopy {
+    let permit = save(PreparedCopy {
         copy: Box::new(copy),
         paths,
     })?;
@@ -527,11 +548,20 @@ fn make(
     stage.publish(
         || check(cancel, deadline),
         |_, directory| {
+            let recovery = selection.is_some();
             if let Some(selection) = selection {
                 let mut progress = Progress::new(request, source.task.as_ref(), cancel, deadline);
-                selection.confirm(source.read(), source.saved.as_ref(), directory, &mut progress)?;
+                confirm_selection(
+                    selection,
+                    source.read(),
+                    source.saved.as_ref(),
+                    directory,
+                    &mut progress,
+                )?;
             }
-            source.verify().map(drop)
+            source.verify()?;
+            check(cancel, deadline)?;
+            recovery.then(permit).transpose()
         },
     )?;
     Ok(read)
