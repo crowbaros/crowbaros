@@ -248,7 +248,13 @@ indicates that the original project and pairing no longer match a saved
 link on this machine. The remote child is inside that view. It cannot
 be opened as a local thread. A returned `check` belongs to the assigned
 child alone. Withheld or deleted answers carry no check. Older members
-without a goal binding keep their identity.
+without a goal binding keep their identity. A task's `waiting` field
+can explain why the conversation has held the report after the
+assignment ended.
+
+See the [scripted checks](../docs/development/lever-linked-goals-2026-12-30.md)
+for the drawer and terminal paths through an uncertain delivery, a retry
+and an offline Stop.
 
 ## Person socket
 
