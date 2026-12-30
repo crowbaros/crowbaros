@@ -267,7 +267,7 @@ pub(crate) fn real_edits(paths: Vec<PathBuf>) -> impl Iterator<Item = (PathBuf, 
     let links: HashSet<_> = paths
         .iter()
         .filter_map(|path| path.symlink_metadata().ok())
-        .filter(|metadata| metadata.is_symlink())
+        .filter(std::fs::Metadata::is_symlink)
         .map(|metadata| (metadata.dev(), metadata.ino()))
         .collect();
     paths.into_iter().map(move |path| {
