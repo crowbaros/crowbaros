@@ -138,9 +138,9 @@ pub(super) fn scene(name: &str) -> Scene {
                 teams::readers(&mut targets);
             }
             let mut then = match name {
-                "role-picker" => vec![Then::Draft("Check @\"/work/reviewer\" with @reviewer")],
-                "team-picker" => vec![Then::Draft("Check the retry tests with @second-look")],
-                "team-return" => vec![Then::Draft("Check the revised figures with @return")],
+                "role-picker" => vec![Then::Draft("Check @\"/work/reviewer\" @reviewer")],
+                "team-picker" => vec![Then::Draft("Check the retry tests @second-look")],
+                "team-return" => vec![Then::Draft("Check the revised figures @return")],
                 "team-manage" => teams::manage(&targets),
                 _ => vec![Then::Draft("Check the retry tests with @")],
             };

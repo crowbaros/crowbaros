@@ -288,10 +288,12 @@ fn manage(
         } else {
             let team = saved.teams.iter().find(|t| Some(&t.name) == choice.team.as_ref());
             for (index, member) in choice.members.iter().enumerate() {
+                let (shown, allows) =
+                    member_access(state, &member.target.instance, member.access, member.mode.as_deref());
                 let mut row = item(
                     format!("member:{}", member.role),
-                    member.role.clone(),
-                    format!("{} · {}", member.target.model, member.target.effort),
+                    format!("{} · {}", member.role, member.target.model),
+                    format!("{} · {shown}", member.target.effort),
                     "Change",
                     step(TeamStep::Choose {
                         team: team.cloned().map(Box::new),
@@ -300,9 +302,10 @@ fn manage(
                         picked: choice.members.clone(),
                     }),
                 );
-                let (shown, allows) =
-                    member_access(state, &member.target.instance, member.access, member.mode.as_deref());
-                row.explanation = Some(format!("{} · {shown} · {allows}", member.target.instance));
+                row.explanation = Some(format!(
+                    "{} · {} · {} · {allows}",
+                    member.target.instance, member.target.model, row.detail
+                ));
                 menu.items.push(row);
             }
         }
@@ -416,7 +419,7 @@ impl MemberMenu<'_> {
                 let label = format!("{instance} · {}", model.id);
                 let mut row = item(id, label, shown.clone(), effort, self.take(&member));
                 row.current = self.picked.get(self.index) == Some(&member);
-                row.explanation = Some(format!("{allows} · {}", role.details()));
+                row.explanation = Some(format!("{shown} · {allows} · {}", role.details()));
                 menu.items.push(row);
             }
         }

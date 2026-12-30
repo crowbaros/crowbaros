@@ -679,8 +679,9 @@ and Light.
 - Enter chooses a team and its first member. Escape from the second member
   returns to the first. Choose a different target for the reviewer and
   type in the draft. The team should show both roles and mixed access.
-- In the current team list, change the reviewer, go Back, then remove the
-  team. Check focus and the draft after each step.
+- In the current team list, check each role’s Model, effort and access.
+  Change the reviewer, go Back, then remove the team. Check focus and
+  the draft after each step.
 - A returning reviewer should be distinct from a new role, both in the
   list and on the draft. Check that it keeps messages on.
 

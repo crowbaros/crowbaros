@@ -1343,6 +1343,17 @@ mod tests {
                     };
                     let menu = controller.render_snapshot().menu.unwrap();
                     assert!(menu.items.iter().any(|item| item.id == expected), "{name} {menu:?}");
+                    if name == "team-manage" {
+                        for (role, model, access) in [
+                            ("researcher", "Astra", "Ask first"),
+                            ("reviewer", "GPT-5.4", "Read-only commands"),
+                        ] {
+                            let id = format!("member:{role}");
+                            let item = menu.items.iter().find(|item| item.id == id).unwrap();
+                            assert!(item.detail.contains(access), "{item:?}");
+                            assert!(item.label.contains(model) && item.detail.contains("high"), "{item:?}");
+                        }
+                    }
                 }
                 "delegate-picker" | "delegate-empty" => {
                     assert!(state.delegate_targets_known());

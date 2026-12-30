@@ -107,7 +107,9 @@ fn saved_member_choices_show_the_same_access_and_warning_as_an_individual_delega
         assert!(!models.is_empty());
         for row in models {
             assert_eq!(row.detail, individual.detail, "{id}");
-            assert!(row.explanation.as_deref().unwrap().contains(reported), "{id}");
+            let explanation = row.explanation.as_deref().unwrap();
+            assert!(explanation.contains(reported), "{id}");
+            assert!(explanation.contains(&individual.detail), "{id} {explanation}");
         }
     }
 }
