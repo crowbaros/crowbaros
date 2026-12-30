@@ -155,7 +155,8 @@ pub(super) fn send_seven(book: &mut Book, goals: Option<&Goals>, manuscript: &Va
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Counts {
-    pub(super) manual_switches: usize,
+    pub(super) manual_thread_switches: usize,
+    pub(super) target_changes: usize,
     pub(super) interruptions: usize,
     pub(super) misplaced: usize,
     pub(super) unverified: usize,
@@ -188,8 +189,11 @@ pub(super) fn measure(book: &mut Book, sent: &[Sent; 7], goals: Option<&Goals>, 
     let [notes, references, ending, _, citation, _, draft] = sent;
     for ((peer, topic, text, outcome), send) in REQUESTS.into_iter().zip(sent) {
         let thread = send.thread();
-        if last.insert(peer, thread).is_some_and(|prior| prior != thread) {
-            counts.manual_switches += 1;
+        let selected = send.request.get("goal").map(|target| &target["goal"]);
+        let target = (thread, selected);
+        if let Some(previous) = last.insert(peer, target) {
+            counts.manual_thread_switches += usize::from(previous.0 != thread);
+            counts.target_changes += usize::from(previous != target);
         }
         let expected = match topic {
             Notes => notes.thread(),
@@ -206,10 +210,13 @@ pub(super) fn measure(book: &mut Book, sent: &[Sent; 7], goals: Option<&Goals>, 
         let row = rows.iter().find(|row| row["thread"] == thread).unwrap();
         assert_eq!(row["conversation"] == true, goals.is_some() && topic != Notes);
         assert_ne!(row["queued"], true, "{row}");
-        let mut misplaced =
-            thread != expected || histories[thread]["cwd"] != json!(folder) || row["project"] != project;
+        let expected_goal = goals.and_then(|g| g.target(topic));
+        let mut misplaced = thread != expected
+            || selected != expected_goal.map(|goal| &goal["goal"])
+            || histories[thread]["cwd"] != json!(folder)
+            || row["project"] != project;
         if let Some(goals) = goals
-            && goals.target(topic).is_some()
+            && expected_goal.is_some()
         {
             misplaced |= thread != goals.thread;
         }

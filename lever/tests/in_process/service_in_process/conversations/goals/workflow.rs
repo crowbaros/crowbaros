@@ -64,7 +64,8 @@ fn g9_cross_client_project_workflow_keeps_requests_goals_and_receipts_distinct_t
     assert_eq!(
         independent,
         Counts {
-            manual_switches: 4,
+            manual_thread_switches: 4,
+            target_changes: 4,
             interruptions: 2,
             misplaced: 0,
             unverified: 0
@@ -73,7 +74,7 @@ fn g9_cross_client_project_workflow_keeps_requests_goals_and_receipts_distinct_t
     assert_eq!(
         conversation,
         Counts {
-            manual_switches: 2,
+            manual_thread_switches: 2,
             ..independent
         }
     );
@@ -95,6 +96,12 @@ fn run_seven(project: bool) -> Counts {
     let (reference_turn, ending_turn, citation_turn, hold) =
         if project { (2, 3, 4, "goal") } else { (1, 1, 1, "stop") };
     let thread = citation.thread();
+    let before_correction = book.harness.calls();
+    let steering_attempts = before_correction
+        .iter()
+        .filter(|call| matches!(call, RecordedCall::Steer { .. }))
+        .count();
+    assert_eq!(steering_attempts, if project { 0 } else { 2 });
     let correction = if let Some(goals) = &goals {
         let correction = book.change(
             &goals.thread,
@@ -112,6 +119,7 @@ fn run_seven(project: bool) -> Counts {
         correct_thread(&mut book, references.thread(), overlap);
         None
     };
+    check_cancellation(&book, &before_correction, references.thread(), reference_turn);
     end_turn(
         &mut book,
         references.thread(),
@@ -274,6 +282,32 @@ fn correct_thread(book: &mut Book, thread: &str, overlap: &Sent) {
     let sent = book.call(json!({"op":"send","thread":thread,"text":CORRECTION}));
     answer_steer(book, thread, CORRECTION, &sent, Ok(()));
     assert_eq!(book.call(json!({"op":"stop","thread":thread}))["reply"], "ok");
+}
+
+fn check_cancellation(book: &Book, before: &[RecordedCall], thread: &str, turn: u64) {
+    let session = before
+        .iter()
+        .find_map(|call| match call {
+            RecordedCall::SendPrompt {
+                thread_id,
+                turn: sent,
+                session_id,
+                ..
+            } if thread_id == thread && *sent == turn => Some(session_id.as_str()),
+            _ => None,
+        })
+        .expect("the references turn reached its session");
+    let cancelled = book
+        .harness
+        .calls()
+        .into_iter()
+        .skip(before.len())
+        .filter_map(|call| match call {
+            RecordedCall::CancelSession { session_id } => Some(session_id),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(cancelled, [session]);
 }
 
 fn answer_steer(book: &mut Book, thread: &str, message: &str, sent: &Value, taken: Result<(), String>) {
