@@ -20,6 +20,14 @@ pub(super) fn permits_mode(kind: HarnessKind, mode: &str) -> bool {
         && kind.permits_mode(mode)
 }
 
+pub(super) enum InstanceUse {
+    Work,
+    Send,
+    ActiveTurn,
+    Session,
+    Access,
+}
+
 impl Service {
     pub(super) fn refuse_if_settings_error(&self, is_person: bool) -> Option<RequestOutcome> {
         self.instances.settings_error().map(|err| {
@@ -249,19 +257,19 @@ impl Service {
     ) -> Option<String> {
         let Some(key) = expected_key.filter(|s| !s.is_empty()) else {
             return self
-                .resolve_runnable_instance(preferred_id, true, None)
+                .resolve_session_instance(preferred_id, None)
                 .ok()
                 .map(|_| preferred_id.to_string());
         };
         if self.instances.continuation_key(preferred_id) == Some(key)
-            && self.resolve_runnable_instance(preferred_id, true, None).is_ok()
+            && self.resolve_session_instance(preferred_id, None).is_ok()
         {
             return Some(preferred_id.to_string());
         }
         self.instances
             .instances_matching_continuation_key(key)
             .into_iter()
-            .find(|id| self.resolve_runnable_instance(id, true, None).is_ok())
+            .find(|id| self.resolve_session_instance(id, None).is_ok())
     }
 
     /// The working directory whose Models a thread in `cwd` on `instance_id`
@@ -331,10 +339,18 @@ impl Service {
     /// Whether `thread_id`'s current target harness instance is runnable right
     /// now (without blocking on D-Bus).
     pub(super) fn is_thread_instance_runnable(&self, thread_id: &str) -> bool {
+        self.thread_instance_allows(thread_id, InstanceUse::Send)
+    }
+
+    pub(super) fn can_continue_turn(&self, thread_id: &str) -> bool {
+        self.thread_instance_allows(thread_id, InstanceUse::ActiveTurn)
+    }
+
+    fn thread_instance_allows(&self, thread_id: &str, purpose: InstanceUse) -> bool {
         let Ok(Some(meta)) = self.recorded().meta(thread_id) else {
             return false;
         };
-        self.resolve_send_instance(&meta.harness_instance, true, Some(&meta.harness_name))
+        self.resolve_instance(&meta.harness_instance, true, Some(&meta.harness_name), purpose)
             .is_ok()
     }
 
@@ -413,7 +429,7 @@ impl Service {
         for_existing_thread: bool,
         recorded_name: Option<&str>,
     ) -> Result<HarnessInstanceConfig, RequestOutcome> {
-        self.resolve_runnable_instance_inner(id, for_existing_thread, recorded_name, false)
+        self.resolve_instance(id, for_existing_thread, recorded_name, InstanceUse::Work)
     }
 
     /// Like [`Self::resolve_runnable_instance`], but for `send`, which reads
@@ -427,15 +443,23 @@ impl Service {
         for_existing_thread: bool,
         recorded_name: Option<&str>,
     ) -> Result<HarnessInstanceConfig, RequestOutcome> {
-        self.resolve_runnable_instance_inner(id, for_existing_thread, recorded_name, true)
+        self.resolve_instance(id, for_existing_thread, recorded_name, InstanceUse::Send)
     }
 
-    fn resolve_runnable_instance_inner(
+    pub(super) fn resolve_session_instance(
+        &self,
+        id: &str,
+        recorded_name: Option<&str>,
+    ) -> Result<HarnessInstanceConfig, RequestOutcome> {
+        self.resolve_instance(id, true, recorded_name, InstanceUse::Session)
+    }
+
+    pub(super) fn resolve_instance(
         &self,
         id: &str,
         for_existing_thread: bool,
         recorded_name: Option<&str>,
-        allow_unprobed_keyring: bool,
+        purpose: InstanceUse,
     ) -> Result<HarnessInstanceConfig, RequestOutcome> {
         let Some(inst) = self.instance_config(id) else {
             if for_existing_thread {
@@ -474,7 +498,7 @@ impl Service {
                 return Err(error_outcome(ErrorCode::UnsupportedVersion, &detail));
             }
             InstanceState::Locked => {
-                if !allow_unprobed_keyring || keyring_probed {
+                if keyring_probed || matches!(purpose, InstanceUse::Work | InstanceUse::Session) {
                     return Err(error_outcome(
                         ErrorCode::Locked,
                         &format!(
@@ -490,10 +514,11 @@ impl Service {
                     &format!("Harness instance '{}' is switched off.", inst.name),
                 ));
             }
-            InstanceState::SignInUnknown => {
+            InstanceState::SignInUnknown if matches!(purpose, InstanceUse::Work | InstanceUse::Send) => {
                 return Err(error_outcome(ErrorCode::Refused, crate::probe::SIGN_IN_UNKNOWN));
             }
             InstanceState::CheckingSignIn
+            | InstanceState::SignInUnknown
             | InstanceState::NotSignedIn
             | InstanceState::SignedIn
             | InstanceState::Ready => {}

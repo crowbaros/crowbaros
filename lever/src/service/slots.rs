@@ -227,7 +227,7 @@ impl HarnessSlots {
     /// What a slot's harness says of itself: whether it can take a message
     /// into a turn under way, and who is signed in to it.
     pub(super) fn steering_and_sign_in(&self, key: &HarnessKey) -> Option<(bool, Option<String>)> {
-        let slot = self.slots.get(key).filter(|s| s.limited.is_none())?;
+        let slot = self.slots.get(key).filter(|s| s.limited.is_none() && !s.env_stale)?;
         let steering = slot.harness.capabilities().supports_steering;
         let who = slot.harness.signed_in_as().map(str::to_string);
         Some((steering, who))

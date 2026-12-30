@@ -53,13 +53,15 @@ pub(super) fn summary(
 }
 
 impl Store {
-    pub(crate) fn set_report_harnesses(&self, runnable: &[String]) -> Result<(), String> {
+    pub(crate) fn set_report_harnesses(&self, runnable: &[String], active_only: &[String]) -> Result<(), String> {
         let ids = serde_json::to_string(runnable).map_err(|e| e.to_string())?;
+        let active = serde_json::to_string(active_only).map_err(|e| e.to_string())?;
         self.conn
             .execute(
-                "INSERT INTO report_harnesses(rowid,runnable) VALUES(1,?1)
-             ON CONFLICT(rowid) DO UPDATE SET runnable=excluded.runnable WHERE runnable<>excluded.runnable",
-                [ids],
+                "INSERT INTO report_harnesses(rowid,runnable,active_only) VALUES(1,?1,?2)
+             ON CONFLICT(rowid) DO UPDATE SET runnable=excluded.runnable,active_only=excluded.active_only
+             WHERE runnable<>excluded.runnable OR active_only<>excluded.active_only",
+                [ids, active],
             )
             .map_err(|e| format!("Could not refresh the harnesses for pending reports. {e}"))?;
         Ok(())

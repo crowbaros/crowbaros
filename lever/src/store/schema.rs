@@ -402,7 +402,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          LEFT JOIN main.goal_routes r ON r.group_id=g.id
          LEFT JOIN main.goal_turns w ON w.thread=g.parent_thread AND w.turn=g.parent_turn
          WHERE g.delivery='held' AND (r.goal IS NOT NULL OR w.goal IS NOT NULL);
-         CREATE TEMP TABLE report_harnesses (runnable TEXT NOT NULL);
+         CREATE TEMP TABLE report_harnesses (runnable TEXT NOT NULL, active_only TEXT NOT NULL);
          CREATE TEMP TRIGGER recovery_folder AFTER UPDATE OF held ON main.goal_wakes
          WHEN OLD.group_id IS NOT NULL AND OLD.held='goal-folder' AND NEW.held IS NULL
          BEGIN

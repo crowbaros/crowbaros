@@ -3100,8 +3100,8 @@ impl<'a> Recorder<'a> {
         self.store.confirm_report_folder(thread, group, revision, folder)
     }
 
-    pub(super) fn set_report_harnesses(&mut self, runnable: &[String]) -> Result<(), String> {
-        self.store.set_report_harnesses(runnable)
+    pub(super) fn set_report_harnesses(&mut self, runnable: &[String], active_only: &[String]) -> Result<(), String> {
+        self.store.set_report_harnesses(runnable, active_only)
     }
 
     pub(super) fn begin_recovery(

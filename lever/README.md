@@ -729,11 +729,15 @@ Harness instances are never passed on Lever's command line.
   `checking-sign-in` during the first account check. This can also
   happen after unlocking the keyring. A routine refresh keeps the last
   answer while it runs. If the check returns no answer, Lever keeps a
-  known sign-in for the same launch settings and set of keys. A change
-  to how the instance starts calls for a fresh check. Without a known
-  sign-in or local evidence of one, a check that gets no answer gives
-  `sign-in-unknown`. Choose **Check harnesses** in Lever
-  Settings to ask again. The other settled states are `off`,
+  known sign-in for the same launch settings and set of keys. Changing
+  how the instance starts, including replacing a keyring value in Lever
+  Settings, calls for a fresh check. An older session cannot answer it.
+  Without a known sign-in or local evidence of one, a check that gets no
+  answer gives `sign-in-unknown`. Choose **Check harnesses** in Lever
+  Settings to ask again. Lever holds off on new work for this instance.
+  You can still read thread history, change Codex access and steer a turn
+  already under way if its harness supports steering.
+  The other settled states are `off`,
   `not-installed`, `not-signed-in`, `signed-in`, `ready` (for generic ACP
   commands, and Antigravity while its
   sign-in is not known), `locked`, or `unsupported-version` (with the

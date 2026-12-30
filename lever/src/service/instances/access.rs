@@ -1,4 +1,5 @@
 use super::super::Service;
+use super::super::instance_resolve::InstanceUse;
 use super::super::wire::{Effects, PeerReply, RequestOutcome, error_outcome, error_reply, store_failed};
 use crate::log::Log;
 use crate::{factory, settings};
@@ -81,7 +82,7 @@ pub(in super::super) fn handle_instance_access(
     if let Some(outcome) = service.refuse_if_settings_error(true) {
         return outcome;
     }
-    let instance = match service.resolve_send_instance(&id, false, None) {
+    let instance = match service.resolve_instance(&id, false, None, InstanceUse::Access) {
         Ok(instance) => instance,
         Err(outcome) => return outcome,
     };

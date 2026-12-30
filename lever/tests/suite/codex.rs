@@ -498,6 +498,55 @@ fn stop_cancels_an_idle_codex_suggestion_without_waiting_for_another_turn() {
 }
 
 #[test]
+fn an_unanswered_sign_in_check_preserves_steering_but_blocks_the_next_turn() {
+    let dir = TempDir::new();
+    let hold = dir.0.join("hold-account");
+    std::fs::write(&hold, "").unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    crate::common::wait_until("the account check", || dir.0.join("checking-account").exists());
+    let (thread, _) = send(&mut peer, None, "wait");
+    let event = read_until(&mut peer, |v| v["event"] == "text" || v["event"] == "failed");
+    assert_eq!(event["text"], "waiting");
+    std::fs::rename(hold, dir.0.join("fail-account")).unwrap();
+    let settled = call(&mut peer, json!({"op":"instances"}));
+    assert_eq!(settled["instances"][0]["state"], "sign-in-unknown");
+    let control = call(&mut peer, json!({"op":"send","thread":thread,"text":"/compact"}));
+    assert_eq!(control["code"], "refused");
+    steer(&mut peer, &thread, "go");
+    assert_eq!(read_until(&mut peer, |v| v["event"] == "done")["thread"], thread);
+    let blocked = call(&mut peer, json!({"op":"send","thread":thread,"text":"hello"}));
+    assert_eq!(blocked["code"], "refused");
+}
+
+#[test]
+fn an_unanswered_sign_in_check_leaves_codex_access_settings_available() {
+    let dir = TempDir::new();
+    for (file, contents) in [
+        ("fail-account", ""),
+        ("config.toml", ""),
+        ("requirements", "null"),
+        (
+            "configured",
+            r#"{"approval_policy":"on-request","sandbox_mode":"workspace-write"}"#,
+        ),
+        ("access-source", r#"{"type":"user"}"#),
+    ] {
+        std::fs::write(dir.0.join(file), contents).unwrap();
+    }
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let settled = call(&mut peer, json!({"op":"instances"}));
+    assert_eq!(settled["instances"][0]["state"], "sign-in-unknown");
+    let read = call(&mut peer, json!({"op":"instance-access","id":"fixture"}));
+    assert_eq!(read["source"], "user");
+    let save = json!({"op":"instance-access","id":"fixture","change":{"choice":"auto","version":read["version"]}});
+    let saved = call(&mut peer, save);
+    assert_eq!(saved["mode"], "workspace-write+automatic");
+    assert_eq!(saved["conflict"], false);
+}
+
+#[test]
 fn stopping_one_thread_leaves_another_running() {
     let dir = TempDir::new();
     let lever = start(&dir.0);

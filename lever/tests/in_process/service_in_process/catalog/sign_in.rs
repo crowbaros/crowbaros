@@ -665,7 +665,7 @@ case "$line" in *account/read*) ;; *) exit 1;; esac
 echo asked >> "$0.calls"
 [ ! -e "$0.no-answer" ] || exit 0
 while [ -e "$0.wait" ]; do sleep 0.01; done
-echo '{"id":1,"result":{"requiresOpenaiAuth":false,"account":null}}'
+echo '{"id":1,"result":{"requiresOpenaiAuth":true,"account":{"type":"chatgpt","email":"work@example.org"}}}'
 cat >/dev/null
 "#,
     )
@@ -704,6 +704,141 @@ fn a_changed_launch_checks_sign_in_again_after_an_unanswered_check_with_an_unloc
     assert!(settled["state_detail"].as_str().unwrap().contains("Check harnesses"));
     std::fs::remove_file(marker).unwrap();
     assert_eq!(rig.check()["state"], "signed-in");
+}
+
+fn unanswered_codex_session() -> (Rig, Store) {
+    let rig = codex_with_account(MemoryKeyring::unlocked(), false);
+    std::fs::write(rig.dir.0.join("codex.no-answer"), "").unwrap();
+    let mut rig = rig.restarted();
+    assert_eq!(rig.settled()["state"], "sign-in-unknown");
+    let store = Store::open(&rig.dir.0.join("lever.db"), unix_now()).unwrap();
+    let cwd = rig.dir.0.to_str().unwrap();
+    store
+        .create_discovered_thread("external", "Terminal", cwd, "work", "Work", "old", "read-only", 1, 1)
+        .unwrap();
+    (rig, store)
+}
+
+#[test]
+fn an_unanswered_sign_in_check_allows_loading_history_for_resume_or_a_move() {
+    for operation in ["set-model", "send", "resume"] {
+        let (mut rig, store) = unanswered_codex_session();
+        rig.add_main();
+        assert_eq!(rig.settled()["state"], "sign-in-unknown");
+        let cwd = rig.dir.0.to_str().unwrap();
+        if operation == "set-model" {
+            let query = json!({"op":"models","instance":"main","cwd":cwd});
+            assert!(
+                rig.svc
+                    .handle_request(4, true, false, &query, &mut rig.log)
+                    .reply
+                    .is_none()
+            );
+            rig.handle.push_events([
+                HarnessEvent::Initialized,
+                HarnessEvent::ModelsProbed {
+                    cwd: cwd.into(),
+                    result: Ok(one_model_catalog("alpha")),
+                },
+            ]);
+            assert_eq!(
+                project_replies(&mut rig.svc, &mut rig.log, 1)[0].message["default"],
+                "alpha"
+            );
+        }
+        let page = |index| ImportedTurn {
+            reference: Some(format!("page-{index}")),
+            message: format!("Page {index}"),
+            answer: format!("Notes {index}"),
+            ..Default::default()
+        };
+        let mut history = SessionHistory {
+            turns: vec![page(1)],
+            ..Default::default()
+        };
+        store.import_thread_history("external", &history, None, 1).unwrap();
+        assert!(store.update_discovered_thread("external", cwd, None, 2, true).unwrap());
+        let request = match operation {
+            "resume" => json!({"op":"resume","thread":"external"}),
+            "set-model" => json!({"op":"set-model","thread":"external","instance":"main","model":"alpha"}),
+            _ => json!({"op":"send","thread":"external","instance":"main","text":"hello","mode":"ask-first"}),
+        };
+        let pending = rig.svc.handle_request(3, true, false, &request, &mut rig.log);
+        assert!(pending.reply.is_none(), "{operation}");
+        drive_harness_start(&mut rig.svc, &mut rig.log, "external");
+        rig.handle.push_event(HarnessEvent::Initialized);
+        rig.svc.on_harness_readable(&mut rig.log);
+        assert!(
+            rig.handle.take_calls().contains(&RecordedCall::LoadSessionHistory {
+                thread_id: "external".into(),
+                session_id: "old".into(),
+                cwd: cwd.into(),
+            }),
+            "{operation}"
+        );
+        history.turns.push(page(2));
+        rig.handle.push_event(HarnessEvent::HistoryLoaded {
+            thread_id: "external".into(),
+            history,
+            catalog: None,
+        });
+        let reply = &project_replies(&mut rig.svc, &mut rig.log, 1)[0].message;
+        match operation {
+            "set-model" => assert_eq!(reply["reply"], "model-set", "{}", reply["code"]),
+            "send" => assert_eq!(reply["reply"], "sent", "{}", reply["code"]),
+            _ => {
+                assert_eq!(reply["reply"], "resumed");
+                assert_eq!(reply["turns"][0]["answer"], "Notes 1");
+                assert_eq!(reply["turns"][1]["answer"], "Notes 2");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_unanswered_sign_in_check_keeps_the_session_available_for_deletion() {
+    let (mut rig, _) = unanswered_codex_session();
+    let delete = json!({"op":"delete","thread":"external"});
+    let pending = rig.svc.handle_request(3, true, false, &delete, &mut rig.log);
+    assert!(pending.reply.is_none(), "the harness must be asked to delete its copy");
+    rig.handle.push_event(HarnessEvent::Initialized);
+    rig.svc.on_harness_readable(&mut rig.log);
+    assert!(rig.handle.take_calls().contains(&RecordedCall::DeleteSession {
+        thread_id: "external".into(),
+        session_id: "old".into(),
+    }));
+    rig.handle.push_event(HarnessEvent::SessionDeleted {
+        thread_id: "external".into(),
+        result: Ok(()),
+    });
+    let effects = rig.svc.on_harness_readable(&mut rig.log);
+    let reply = &effects.replies.iter().find(|r| r.peer_id == 3).unwrap().message;
+    assert_eq!(reply["reply"], "deleted");
+    assert!(reply["warning"].is_null());
+}
+
+#[test]
+fn replacing_a_launch_secret_makes_an_unanswered_check_forget_the_old_sign_in() {
+    let keyring = MemoryKeyring::unlocked();
+    keyring.seed("work", "API_KEY", "example");
+    let mut rig = codex_with_account(keyring, true);
+    let initial = rig.settled();
+    assert_eq!(initial["state"], "signed-in");
+    assert_eq!(initial["signed_in_as"], "work@example.org");
+    let marker = rig.dir.0.join("codex.no-answer");
+    std::fs::write(&marker, "").unwrap();
+    let saved = rig.ask(&json!({"op":"set-instance-secret","instance":"work","name":"API_KEY","value":"replacement"}));
+    assert_eq!(saved["instance"]["state"], "checking-sign-in");
+    assert!(saved["instance"]["signed_in_as"].is_null());
+    let settled = rig.settled();
+    assert_eq!(settled["state"], "sign-in-unknown");
+    assert!(settled["signed_in_as"].is_null());
+    let blocked = rig.ask(&json!({"op":"send","instance":"work","text":"hello","cwd":rig.dir.0}));
+    assert_eq!(blocked["code"], "refused");
+    std::fs::remove_file(marker).unwrap();
+    let restored = rig.check();
+    assert_eq!(restored["state"], "signed-in");
+    assert_eq!(restored["signed_in_as"], "work@example.org");
 }
 
 #[test]

@@ -3809,7 +3809,7 @@ impl Service {
         });
         if !valid {
             Err(self.record().hold_goal_dispatch(thread_id, turn, "goal-folder"))
-        } else if continuation && !self.is_thread_instance_runnable(thread_id) {
+        } else if continuation && !self.can_continue_turn(thread_id) {
             Err(self.record().hold_goal_dispatch(thread_id, turn, "goal-access"))
         } else {
             self.record().begin_goal_dispatch(thread_id, turn)

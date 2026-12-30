@@ -521,6 +521,40 @@ fn delegate_targets_distinguishes_the_first_sign_in_check_from_a_signed_out_harn
 }
 
 #[test]
+fn an_unanswered_sign_in_check_keeps_an_active_turns_access_choice_open() {
+    use crowbar_protocol::lever::InstanceState;
+    let extra = vec![json!({"id":"work","name":"Work","kind":"claude-code","program":"example"})];
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::SignInUnknown, extra);
+    let send = json!({"op":"send","instance":"work","text":"Read the index","mode":"auto","cwd":pair.project});
+    let sent = person(&mut pair, &send);
+    assert_eq!(sent["reply"], "sent");
+    let thread = sent["thread"].as_str().unwrap();
+    drive_init_and_session(
+        &mut pair.service,
+        &pair.harness,
+        &mut pair.log,
+        thread,
+        "held",
+        "ask-first",
+    );
+    pair.selected(HarnessEvent::ModeSetFailed {
+        thread_id: thread.into(),
+        turn: Some(1),
+        message: "Auto disabled.".into(),
+    });
+    let record = person(&mut pair, &json!({"op":"resume","thread":thread}));
+    let choice = &record["turns"][0]["requests"][0];
+    assert_eq!(choice["kind"], "choose-access");
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    let status = person(&mut pair, &json!({"op":"status"}));
+    assert_eq!(status["harnesses"][1]["state"], "sign-in-unknown");
+    let answer = json!({"op":"answer","thread":thread,"request":choice["request"],"answer":"ask-first"});
+    assert_eq!(person(&mut pair, &answer)["reply"], "ok");
+    wait_for_project_prompt(&mut pair.service, &pair.harness, &mut pair.log, thread, 1);
+}
+
+#[test]
 fn an_unanswered_refresh_preserves_the_account_until_a_real_sign_out() {
     use crowbar_protocol::lever::InstanceState;
     let extra = vec![json!({"id":"slow","name":"Slow","kind":"codex","program":"example"})];

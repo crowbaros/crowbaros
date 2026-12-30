@@ -1224,9 +1224,12 @@ exercise the choices and verify which prompts reach the harness.
   **Lever Settings** link when fixable there, or replaces the picker with a
   compact **Open Lever Settings** button when no harness is on. Beside
   `Codex (Not signed in)` the link is **Sign in**, which opens that harness's
-  own sign-in in a terminal. When no harness that is on can answer and one of
-  them can be signed in to, a new thread says **No harness is signed in**. If
-  the chip names a different harness, the link says which one, as in
+  own sign-in in a terminal. When no enabled harness can answer, a new
+  thread offers sign-in for one that needs it. If a check ended without
+  an answer, the heading says **Lever couldn’t check sign-in** and
+  **Open Lever Settings** leads to **Check harnesses**. With sign-out
+  confirmed, the heading says **No harness is signed in**. When the heading
+  or chip leaves the choice unclear, the button names the harness, as in
   **Sign in to Codex**. The person can write the message
   first. The draft stays through the sign-in, and `crowbar-agent login` has
   Lever check again as it ends. The picker

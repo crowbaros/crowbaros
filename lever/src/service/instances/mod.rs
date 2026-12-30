@@ -97,6 +97,18 @@ fn checks_sign_in(inst: &HarnessInstanceConfig) -> bool {
     inst.enabled && inst.kind.tracks_signin() && factory::describe(inst.kind).probe_account.is_some()
 }
 
+enum SettingsChange<'a> {
+    Reload,
+    Edit,
+    Secret(&'a str),
+}
+
+impl SettingsChange<'_> {
+    fn same_launch(&self, old: &HarnessInstanceConfig, new: &HarnessInstanceConfig) -> bool {
+        !matches!(self, Self::Secret(id) if *id == new.id) && settings::launch_settings_equal(old, new)
+    }
+}
+
 fn start_worker<T: Send + 'static>(
     wake: crate::sys::WakeSender,
     action: impl FnOnce() -> T + Send + 'static,
@@ -700,7 +712,7 @@ impl Service {
             ReloadOutcome::Unchanged => Effects::default(),
             ReloadOutcome::Updated => {
                 let _ = log.write(Event::Harness, "reloaded harness settings from file");
-                let mut effects = self.apply_settings_diff(prev, true, log);
+                let mut effects = self.apply_settings_diff(prev, SettingsChange::Reload, log);
                 effects.broadcasts.extend(self.activity_changed(log));
                 effects.replies.extend(self.drain_peer_replies());
                 effects.broadcasts.extend(self.take_deferred_broadcasts());
@@ -922,15 +934,8 @@ impl Service {
     /// idle harnesses with changed launch settings (or removed/disabled
     /// instances) stop right away, active turns keep running and mark their
     /// slot `env_stale`, discovery reconciles, and a fresh state probe starts.
-    ///
-    /// `clean_removed_secrets` is `true` for hand-edited file reloads and
-    /// `false` for wire operations that already removed the keyring entries.
-    pub(super) fn apply_settings_diff(
-        &mut self,
-        prev: &LeverSettings,
-        clean_removed_secrets: bool,
-        log: &mut Log,
-    ) -> Effects {
+    fn apply_settings_diff(&mut self, prev: &LeverSettings, change: SettingsChange<'_>, log: &mut Log) -> Effects {
+        let clean_removed_secrets = matches!(change, SettingsChange::Reload);
         self.instances.refresh_continuation_keys();
         let next = self.instances.settings.settings().clone();
         self.instances.changed_names.extend(
@@ -997,13 +1002,14 @@ impl Service {
                             &mut replies,
                         );
                     }
-                    if !settings::launch_settings_equal(old, new_inst)
+                    let same_launch = change.same_launch(old, new_inst);
+                    if !same_launch
                         && factory::describe(old.kind).live_models_imply_signin
                         && let Err(err) = self.store.set_instance_provider_models_seen(&old.id, false)
                     {
                         store_failed(log, &err);
                     }
-                    if !new_inst.enabled || !settings::launch_settings_equal(old, new_inst) {
+                    if !new_inst.enabled || !same_launch {
                         stale_ids.push(old.id.clone());
                         self.forget_catalogs(&old.id, log);
                     } else if old.prompt_suggestions != new_inst.prompt_suggestions
@@ -1019,8 +1025,7 @@ impl Service {
         let mut new_probed = HashMap::new();
         for inst in &next.instances {
             let old = prev.instance(&inst.id);
-            let prev_same =
-                old.is_some_and(|old| old.enabled == inst.enabled && settings::launch_settings_equal(old, inst));
+            let prev_same = old.is_some_and(|old| old.enabled == inst.enabled && change.same_launch(old, inst));
             if prev_same && let Some(existing) = self.instances.probed.get(&inst.id) {
                 new_probed.insert(inst.id.clone(), existing.clone());
             } else if let Some(runner) = self.instances.probe_runner.as_ref() {
