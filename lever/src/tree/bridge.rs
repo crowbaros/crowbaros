@@ -825,6 +825,67 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn only_the_focusable_page_button_has_a_default_click_and_navigation_invalidates_it() {
+        let mut bus = FakeBus::default();
+        let title = "Agent Page - Chromium";
+        let size = (1050, 766);
+        bus.gtk_window(":1.7", 700, "/frame", title, size);
+        let frame = key(":1.7", "/frame");
+        let document = key(":1.7", "/document");
+        let heading = key(":1.7", "/heading");
+        let button = key(":1.7", "/button");
+        bus.nodes.get_mut(&frame).unwrap().children = vec![document.clone()];
+        bus.nodes.insert(
+            document.clone(),
+            RawNode {
+                role: 94,
+                name: "Agent Page".into(),
+                states: shown(&[]),
+                extents: Some((0, 88, 1050, 678)),
+                children: vec![heading.clone(), button.clone()],
+                ..RawNode::default()
+            },
+        );
+        for (key, role, name, states, rect) in [
+            (heading, 83, "Agent Page heading", shown(&[]), (8, 96, 400, 40)),
+            (
+                button.clone(),
+                43,
+                "Agent Page button",
+                shown(&[st::FOCUSABLE]),
+                (8, 156, 141, 22),
+            ),
+        ] {
+            bus.nodes.insert(
+                key,
+                RawNode {
+                    role,
+                    name: name.into(),
+                    states,
+                    extents: Some(rect),
+                    actions: vec!["doDefault".into(), "showContextMenu".into()],
+                    ..RawNode::default()
+                },
+            );
+        }
+        let mut core = BridgeCore::new(bus);
+        let outputs = core.watch(watch("0x5", 700, title, size));
+        let [Output::Give { stamp, nodes, .. }] = outputs.as_slice() else {
+            panic!()
+        };
+        let heading = nodes.iter().find(|n| n.role == "heading").unwrap();
+        let control = nodes.iter().find(|n| n.role == "button").unwrap();
+        assert_eq!(heading.actions & action::CLICK, 0);
+        assert!(core.prepare("0x5", *stamp, heading.id, action::CLICK).is_none());
+        let ready = core.prepare("0x5", *stamp, control.id, action::CLICK).unwrap();
+        assert_eq!(core.invoke(ready), 1);
+        let stale = core.prepare("0x5", *stamp, control.id, action::CLICK).unwrap();
+        core.bus.nodes.get_mut(&document).unwrap().name = "Another page".into();
+        assert_eq!(core.invoke(stale), 0);
+        assert_eq!(*core.bus.calls.lock().unwrap(), [(button, 0)]);
+    }
+
+    #[test]
     fn a_bus_cannot_redirect_an_advertised_act_by_changing_a_node_or_its_ancestry() {
         for change in [
             "owner",
