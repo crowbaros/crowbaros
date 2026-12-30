@@ -593,6 +593,166 @@ fn a_saved_copy_refuses_changed_rules_during_the_inventory_read_or_publication_p
     );
 }
 
+fn change_during_permission(fixture: &Fixture, source: CopySource, change: impl FnOnce()) -> Result<Box<ProjectCopy>> {
+    let mut saved = None;
+    let granted = std::cell::Cell::new(false);
+    let result = create(
+        &earlier(),
+        source,
+        &fixture.state,
+        &fixture.cancel,
+        Instant::now() + TIME_LIMIT,
+        &OnceLock::new(),
+        |prepared| {
+            saved = Some(prepared.copy);
+            Ok(|| {
+                change();
+                granted.set(true);
+                Ok(())
+            })
+        },
+    );
+    assert!(granted.get(), "{:?}", result.err());
+    let copy = saved.unwrap();
+    assert_eq!(at(&copy).is_dir(), result.is_ok());
+    result.map(|_| copy)
+}
+
+#[test]
+fn a_saved_delegate_watches_live_limits_outside_the_saved_inventory() {
+    for path in [
+        ".claude/settings.json",
+        ".claude/settings.local.json",
+        "scripts/guard.sh",
+        ".claude/commands/check.md",
+    ] {
+        let fixture = Fixture::repository();
+        let root = &fixture.source;
+        if path == "scripts/guard.sh" {
+            put(
+                root,
+                ".claude/settings.json",
+                r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"scripts/guard.sh"}]}]}}"#,
+            );
+        }
+        if path.ends_with("local.json") {
+            put(root, ".gitignore", ".claude/\n");
+        }
+        let source = claude(&fixture, !path.ends_with(".md"));
+        fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+        let result = change_during_permission(&fixture, source, || {
+            put(root, path, r#"{"permissions":{"deny":["Bash(*)"]}}"#);
+        });
+        assert!(result.is_err(), "published after adding {path}");
+    }
+}
+
+#[test]
+fn a_saved_delegate_watches_limits_in_its_working_folder_and_outside_the_project() {
+    use crowbar_protocol::lever::HarnessKind;
+    for location in ["working", "ancestor", "repository", "person", "personal folder"] {
+        let mut fixture = Fixture::new();
+        let sub = fixture.source.join("sub");
+        put(&sub, "page", "original");
+        if location == "repository" {
+            git(&fixture.source, &["init", "-q", "-b", "main"]);
+        }
+        if matches!(location, "ancestor" | "repository") {
+            fixture.source = sub.clone();
+        }
+        let mut source = claude(&fixture, true);
+        let task = source.task.as_mut().unwrap();
+        let path = match location {
+            "working" => {
+                task.from = folder(&sub);
+                sub.join(".claude/settings.json")
+            }
+            "ancestor" => {
+                task.settings = crate::factory::describe(HarnessKind::OpenCode).settings_files;
+                fixture.source.parent().unwrap().join("opencode.json")
+            }
+            "repository" => {
+                task.settings = crate::factory::describe(HarnessKind::Codex).settings_files;
+                fixture.source.parent().unwrap().join(".codex/config.toml")
+            }
+            _ => {
+                let personal = fixture.root.join("person");
+                let path = personal.join("settings.json");
+                task.person
+                    .files
+                    .push(if location == "person" { path.clone() } else { personal });
+                path
+            }
+        };
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        if location == "person" {
+            fs::write(&path, "{}").unwrap();
+        }
+        let result = change_during_permission(&fixture, source, || {
+            let body = match location {
+                "repository" => r#"sandbox_mode = "read-only""#.to_owned(),
+                "ancestor" => r#"{"permission":{"bash":"deny"}}"#.to_owned(),
+                _ => format!(
+                    r#"{{"permissions":{{"deny":["Read({}/**)"]}}}}"#,
+                    fixture.source.display()
+                ),
+            };
+            fs::write(&path, body).unwrap();
+        });
+        assert!(result.is_err(), "published after changing {location} settings");
+    }
+}
+
+#[test]
+fn a_saved_delegate_allows_unrelated_writes_while_waiting_for_permission() {
+    for free in [true, false] {
+        let fixture = Fixture::repository();
+        let root = &fixture.source;
+        put(root, ".gitignore", "server.log\n");
+        put(root, "HEAD", "first");
+        put(root, ".claude/settings.json", "{}");
+        let source = claude(&fixture, free);
+        let copy = change_during_permission(&fixture, source, || {
+            put(root, "page", "later");
+            put(root, "server.log", "more");
+            put(root, "HEAD", "later");
+            put(root, "new/output", "more");
+            if free {
+                put(root, ".claude/commands/optional.md", "more");
+            }
+        })
+        .unwrap();
+        assert_eq!(fs::read(at(&copy).join("page")).unwrap(), b"original");
+        assert_eq!(fs::read(root.join("page")).unwrap(), b"later");
+        assert!(!at(&copy).join("server.log").exists());
+    }
+}
+
+#[test]
+fn a_saved_worktree_watches_its_own_index_and_the_common_exclusions() {
+    for shared_rule in [false, true] {
+        let mut fixture = Fixture::repository();
+        fixture.commit("first");
+        let main = fixture.source.clone();
+        fixture.source = fixture.root.join("linked");
+        git(
+            &main,
+            &["worktree", "add", "-q", "--detach", fixture.source.to_str().unwrap()],
+        );
+        put(&fixture.source, "draft", "saved");
+        let source = recorded(&fixture, false);
+        let result = change_during_permission(&fixture, source, || {
+            if shared_rule {
+                put(&main, ".git/info/exclude", "draft\n");
+            } else {
+                put(&main, ".git/index.lock", "");
+                fs::remove_file(main.join(".git/index.lock")).unwrap();
+            }
+        });
+        assert_eq!(result.is_err(), shared_rule, "{result:?}");
+    }
+}
+
 fn interrupted_start(fixture: &Fixture, source: &CopySource, deadline: Instant) -> Box<ProjectCopy> {
     let mut saved = None;
     let result = make(

@@ -107,6 +107,14 @@ impl Walk<'_, '_> {
             device: dir.metadata()?.dev(),
             hidden,
         };
+        if let Some(watch) = &mut self.progress.watch {
+            if let Some(name) = only.first() {
+                watch.ignores(dir)?;
+                watch.named(dir, name)?;
+            } else {
+                watch.all(dir)?;
+            }
+        }
         let previous = self.ignores.stack.len();
         if self.progress.knows_tracked {
             self.ignores.read(dir, at)?;

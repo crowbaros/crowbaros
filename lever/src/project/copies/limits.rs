@@ -1,4 +1,4 @@
-use super::{File, Path, ProjectError, Result, failure, shown};
+use super::{File, Path, ProjectError, Result, RuleWatch, failure, shown};
 use rustix::fs::OFlags;
 use std::ffi::OsStr;
 use std::fs::{Metadata, OpenOptions};
@@ -60,11 +60,14 @@ impl PathRules {
         })
     }
 
-    pub(super) fn check_at(&self, path: &Path) -> Result<()> {
-        self.check_within(path, MAX_FOLDERS)
+    pub(super) fn check_at(&self, path: &Path, watch: Option<&mut RuleWatch>) -> Result<()> {
+        self.check_within(path, MAX_FOLDERS, watch)
     }
 
-    fn check_within(&self, path: &Path, folders: usize) -> Result<()> {
+    fn check_within(&self, path: &Path, folders: usize, mut watch: Option<&mut RuleWatch>) -> Result<()> {
+        if let Some(watch) = watch.as_deref_mut() {
+            watch.external(path)?;
+        }
         let failed = |_| unreadable(path);
         let opened = OpenOptions::new()
             .read(true)
@@ -81,7 +84,7 @@ impl PathRules {
         for entry in path.read_dir().map_err(failed)? {
             let path = entry.map_err(failed)?.path();
             if Self::reads(&path) || path.is_dir() {
-                self.check_within(&path, folders)?;
+                self.check_within(&path, folders, watch.as_deref_mut())?;
             }
         }
         Ok(())

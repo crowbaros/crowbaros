@@ -262,6 +262,9 @@ impl Desk {
         let Ok(CopyPlan::New { source, state }) = self.service.recorded().copy_plan(&request) else {
             panic!("a new copy");
         };
+        if task && matches!(request.start, CopyStart::RecoveryPoint(_)) {
+            self.prepares(peer, "work", 1, vec![ordered(&request.key)]);
+        }
         let source = if task { Self::for_task(source) } else { source.into() };
         let order = CopyOrder {
             request,
@@ -477,7 +480,14 @@ fn a_saved_copy_discarded_for_new_ignore_rules_can_be_requested_again() {
 }
 
 fn during_saved_publication(desk: &mut Desk, task: bool, change: impl FnOnce(&mut Desk)) -> String {
-    git(&desk.source, &["init", "-q", "-b", "main"]);
+    if !desk.source.join(".git").exists() {
+        git(&desk.source, &["init", "-q", "-b", "main"]);
+    }
+    let admin = git(&desk.source, &["rev-parse", "--absolute-git-dir"]);
+    let common = git(
+        &desk.source,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    );
     let request = desk.saved_request();
     desk.sql(&format!(
         "INSERT INTO threads(id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at,project_id,project_state)
@@ -490,6 +500,7 @@ fn during_saved_publication(desk: &mut Desk, task: bool, change: impl FnOnce(&mu
     let mut source = if task { Desk::for_task(source) } else { source.into() };
     if let Some(task) = &mut source.task {
         task.parent = "t-caller".into();
+        desk.prepares_for(&task.parent, 1, "work", 1, vec![ordered(&request.key)]);
         task.settings = crate::factory::describe(HarnessKind::ClaudeCode).settings_files;
     }
     let order = CopyOrder {
@@ -504,7 +515,7 @@ fn during_saved_publication(desk: &mut Desk, task: bool, change: impl FnOnce(&mu
     until("the prepared copy to wait for its record", || {
         desk.folders().iter().any(|name| name.starts_with(".preparing-"))
     });
-    let lock = desk.source.join(".git/index.lock");
+    let lock = Path::new(admin.trim_end()).join("index.lock");
     fs::write(&lock, "").unwrap();
     let mut ended = Ended::new();
     until("the copy to be recorded", || {
@@ -513,7 +524,7 @@ fn during_saved_publication(desk: &mut Desk, task: bool, change: impl FnOnce(&mu
     });
     let copy = desk.job("earlier").unwrap().saved.clone().unwrap();
     assert!(!at(&copy).exists());
-    let objects = desk.source.join(".git/objects");
+    let objects = Path::new(common.trim_end()).join("objects");
     until("the final check to wait for the source index", || {
         fs::read_dir("/proc/self/fd")
             .unwrap()
@@ -559,6 +570,158 @@ fn a_saved_delegate_rechecks_its_settings_and_guards_after_waiting_for_the_git_i
         });
         assert!(message.contains(changed), "{message}");
     }
+}
+
+#[test]
+fn a_saved_worktree_needs_its_git_marker_after_waiting_for_the_index() {
+    for replace in [false, true] {
+        let mut desk = Desk::new();
+        let main = desk.dir.join("main");
+        fs::create_dir(&main).unwrap();
+        fs::rename(desk.source.join("text"), main.join("text")).unwrap();
+        git(&main, &["init", "-q", "-b", "main"]);
+        git(&main, &["add", "text"]);
+        git(&main, &["commit", "-q", "-m", "first"]);
+        git(
+            &main,
+            &["worktree", "add", "-q", "--detach", desk.source.to_str().unwrap()],
+        );
+        fs::write(desk.source.join(".gitignore"), "text\n").unwrap();
+        let message = during_saved_publication(&mut desk, false, |desk| {
+            let marker = desk.source.join(".git");
+            fs::rename(&marker, desk.dir.join("marker")).unwrap();
+            if replace {
+                fs::write(marker, "gitdir: /missing\n").unwrap();
+            }
+        });
+        assert!(message.contains("changed"), "{message}");
+    }
+}
+
+fn wait_for_saved_copy(desk: &mut Desk, root: &CopyFolder, start: CopyStart) -> String {
+    use crate::store::{Admission, BranchLimits, ChosenCopy, CopyRoot, DelegatePlan};
+    use crowbar_protocol::lever::{DelegateAccess, DelegateRequest, LaunchCopy};
+    desk.sql(&format!(
+        "INSERT INTO turns(thread_id,turn_number,message,state,created_at) VALUES ('{PARENT}',2,'Go','working',2)"
+    ));
+    let request: DelegateRequest = serde_json::from_value(json!({
+        "thread":PARENT,"turn":2,"key":"work","assignments":[{"instance":"fake","model":"example","effort":"high","brief":"Read the page."}]
+    })).unwrap();
+    let folder = CheckedFolder {
+        cwd: root.path.clone(),
+        identity: root.identity.clone(),
+    };
+    let waiting = DelegatePlan::Waits {
+        access: DelegateAccess::Parent,
+        mode: "ask-first".into(),
+        carries_tools: false,
+        allowed: true,
+        why: None,
+        copy: Some(Box::new(ChosenCopy {
+            options: LaunchCopy {
+                start: Some(start),
+                ..LaunchCopy::default()
+            },
+            root: CopyRoot {
+                project: root.clone(),
+                managed: None,
+            },
+            why: None,
+        })),
+    };
+    let admission = Admission {
+        by_person: true,
+        limits: BranchLimits { levels: 4, active: 12 },
+        project_limit: 0,
+        now: 2,
+    };
+    let started = desk
+        .service
+        .record()
+        .begin_group(
+            &DelegateGroup::from(request),
+            &folder,
+            &[waiting],
+            admission,
+            &mut desk.log,
+        )
+        .unwrap();
+    let task = started.receipt.tasks[0].task.clone();
+    assert!(desk.service.recorded().due_task(&task).unwrap().is_some());
+    desk.service.prepare_start(StartCopy {
+        task: task.clone(),
+        folder: folder.cwd,
+        others_wrote: false,
+        for_free_parent: false,
+        slot: ordered("earlier"),
+    });
+    task
+}
+
+#[test]
+fn a_discarded_delegate_cannot_record_or_publish_a_saved_copy() {
+    let mut published = Vec::new();
+    for waiting in [true, false] {
+        for cancel in [None, Some(true), Some(false)] {
+            let mut desk = Desk::new();
+            let request = desk.saved_request();
+            let Ok(CopyPlan::New { source, state }) = desk.service.recorded().copy_plan(&request) else {
+                panic!("a new copy");
+            };
+            let task = if waiting {
+                Some(wait_for_saved_copy(&mut desk, &source, request.start.clone()))
+            } else {
+                desk.prepares(1, "work", 1, vec![ordered("earlier")]);
+                None
+            };
+            let order = CopyOrder {
+                request,
+                source: Desk::for_task(source),
+                state,
+                launch: None,
+                update: None,
+                until: None,
+            };
+            assert!(desk.service.start_copy(None, order).reply.is_none());
+            let mut ended = Ended::new();
+            let Some(after_record) = cancel else {
+                desk.settle(&mut ended);
+                let copy = ended["earlier"].as_ref().unwrap();
+                desk.holds_only(&[copy]);
+                assert_eq!(fs::read(at(copy).join("text")).unwrap(), b"original");
+                continue;
+            };
+            if after_record {
+                until("a recorded copy waiting for permission", || {
+                    desk.advance(&mut ended);
+                    desk.job("earlier").unwrap().saved.is_some()
+                });
+            }
+            if let Some(task) = task {
+                desk.service.record().cancel_waiting(&task).unwrap();
+                assert!(desk.service.recorded().due_task(&task).unwrap().is_none());
+            } else {
+                desk.service.instances.on_peer_gone(1);
+            }
+            until("the decision on the saved copy", || {
+                desk.advance(&mut ended);
+                if !after_record {
+                    assert!(desk.job("earlier").is_none_or(|job| job.saved.is_none()));
+                }
+                desk.job("earlier").is_none()
+            });
+            if ended["earlier"].is_ok() {
+                published.push((waiting, after_record));
+            } else {
+                assert_eq!(ended["earlier"], Err(ProjectError::Cancelled));
+                desk.holds_only(&[]);
+            }
+        }
+    }
+    assert!(
+        published.is_empty(),
+        "published without a caller (waiting, recorded): {published:?}"
+    );
 }
 
 #[test]
@@ -1702,10 +1865,16 @@ fn checking(key: &str) -> AssignmentCheck {
 
 impl Desk {
     fn prepares(&mut self, peer: u64, key: &str, places: usize, slots: Vec<Slot>) {
-        let digest = group(key).digest().unwrap();
+        self.prepares_for(PARENT, peer, key, places, slots);
+    }
+
+    fn prepares_for(&mut self, parent: &str, peer: u64, key: &str, places: usize, slots: Vec<Slot>) {
+        let mut check = checking(key);
+        check.request.thread = parent.into();
+        let digest = check.request.digest().unwrap();
         let slots = slots.into_iter().enumerate().collect();
         self.service
-            .prepare(Preparing::new(peer, checking(key), digest, (places, Vec::new()), slots));
+            .prepare(Preparing::new(peer, check, digest, (places, Vec::new()), slots));
     }
 
     fn ends(&mut self, key: &str, result: Result<ProjectCopy, ProjectError>) {

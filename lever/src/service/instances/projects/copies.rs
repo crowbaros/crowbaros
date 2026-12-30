@@ -302,6 +302,12 @@ impl PendingCopy {
         self.worker.as_ref()?.discarding.as_ref().map(|(error, _)| error)
     }
 
+    fn wanted(&self, service: &Service) -> bool {
+        self.task
+            .as_ref()
+            .is_none_or(|task| service.saved_copy_is_wanted(&task.parent, &self.request.key))
+    }
+
     fn awaited(&self) -> bool {
         match &self.task {
             Some(task) => !task.answered,
@@ -874,7 +880,9 @@ impl Service {
                 let allowed = if job.cancelled() {
                     Err(ProjectError::Cancelled)
                 } else if let Some(access) = &job.access {
-                    access.check(self, &copy)
+                    access
+                        .check(self, &copy)
+                        .and_then(|()| job.wanted(self).then_some(()).ok_or(ProjectError::Cancelled))
                 } else {
                     Ok(())
                 };
@@ -890,8 +898,10 @@ impl Service {
             }
             Ok(Step::Publishing) => {
                 if let Some(access) = &job.access {
-                    let active =
-                        !job.cancelled() && job.awaited() && job.deadline().is_some_and(|end| Instant::now() < end);
+                    let active = !job.cancelled()
+                        && job.awaited()
+                        && job.wanted(self)
+                        && job.deadline().is_some_and(|end| Instant::now() < end);
                     access.answer(self, job.saved.as_deref(), active);
                 }
                 return true;

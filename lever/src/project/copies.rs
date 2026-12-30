@@ -12,6 +12,7 @@ mod stage;
 #[cfg(test)]
 mod tests;
 pub(crate) mod version;
+mod watch;
 
 use super::ProjectError;
 use super::entries::{Ignores, excluded_name};
@@ -42,6 +43,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
+use watch::RuleWatch;
 
 pub(crate) const TIME_LIMIT: Duration = Duration::from_secs(120);
 pub(crate) const INTERRUPTED_UPDATE: &str =
@@ -339,24 +341,18 @@ fn confirm_selection(
     read: Option<&ReadSaved>,
     stage: &File,
     progress: &mut Progress<'_>,
-) -> Result<saved::RuleWatch> {
+) -> Result<()> {
     let files = read.ok_or_else(unavailable)?(&progress.request.project, source)?;
     progress.check()?;
     let root = verify(source)?;
-    let mut watch = saved::RuleWatch::new(&root, progress.task.is_some())?;
+    progress.watch = Some(RuleWatch::new(&root)?);
     if let Some(branch) = selection.branch() {
-        git::saved_source(Path::new(&source.path), branch, progress, &mut watch)?;
+        git::saved_source(Path::new(&source.path), branch, progress)?;
     }
-    selection.confirm(&root, &files, stage, progress, &watch)?;
-    Ok(watch)
+    selection.confirm(&root, &files, stage, progress)
 }
 
-fn confirm_saved(
-    copy: &ProjectCopy,
-    stage: &File,
-    read: Option<&ReadSaved>,
-    deadline: Instant,
-) -> Result<saved::RuleWatch> {
+fn confirm_saved(copy: &ProjectCopy, stage: &File, read: Option<&ReadSaved>, deadline: Instant) -> Result<RuleWatch> {
     let request = CreateProjectCopy {
         project: copy.project.clone(),
         folder: Some(copy.source.path.clone()),
@@ -374,11 +370,13 @@ fn confirm_saved(
         read,
         stage,
         &mut progress,
-    )
+    )?;
+    progress.watch.ok_or_else(unavailable)
 }
 
-fn confirm_rules<T>(guard: &Option<(T, saved::RuleWatch)>) -> Result<()> {
+fn confirm_rules<T>(guard: &Option<(T, RuleWatch)>, source: impl FnOnce() -> Result<File>) -> Result<()> {
     if let Some((_, rules)) = guard {
+        source()?;
         rules.confirm()?;
     }
     Ok(())
@@ -417,7 +415,7 @@ fn publish_recorded<T>(
             verify(&copy.source)?;
             watch.map(|rules| Ok((permit()?, rules))).transpose()
         },
-        confirm_rules,
+        |guard| confirm_rules(guard, || verify(&copy.source)),
     )
 }
 
@@ -570,7 +568,7 @@ fn make<P: FnOnce() -> Result<T>, T>(
                 return source.verify().map(|_| None);
             };
             let mut progress = Progress::new(request, source.task.as_ref(), cancel, deadline);
-            let watch = confirm_selection(
+            confirm_selection(
                 selection,
                 source.read(),
                 source.saved.as_ref(),
@@ -586,12 +584,13 @@ fn make<P: FnOnce() -> Result<T>, T>(
                 giver::check_repository(source)?;
                 giver::check_folder(&root, source, directory, &progress)?;
             }
+            let watch = progress.watch.take().ok_or_else(unavailable)?;
             drop(progress);
             source.verify()?;
             check(cancel, deadline)?;
             Ok(Some((permit()?, watch)))
         },
-        confirm_rules,
+        |guard| confirm_rules(guard, || source.verify()),
     )?;
     Ok(read)
 }
@@ -735,6 +734,7 @@ struct Progress<'a> {
     kept: BTreeSet<PathBuf>,
     written: Vec<Written>,
     prepared_paths: Option<[u8; 32]>,
+    watch: Option<RuleWatch>,
     info_exclude: Option<String>,
     ignores: Ignores,
     has_own_git: bool,
@@ -767,6 +767,7 @@ impl<'a> Progress<'a> {
             kept: BTreeSet::new(),
             written: Vec::new(),
             prepared_paths: None,
+            watch: None,
             info_exclude: None,
             ignores: Ignores::default(),
             has_own_git: false,

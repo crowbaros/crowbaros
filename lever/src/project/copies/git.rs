@@ -506,14 +506,16 @@ fn saved_index(git: &GitSource, progress: &mut Progress<'_>) -> Result<Option<In
     Ok(index)
 }
 
-pub(super) fn saved_source(
-    path: &Path,
-    branch: &str,
-    progress: &mut Progress<'_>,
-    watch: &mut saved::RuleWatch,
-) -> Result<()> {
+pub(super) fn saved_source(path: &Path, branch: &str, progress: &mut Progress<'_>) -> Result<()> {
     let git = GitSource::open(path, &progress.request.start, branch, progress)?.ok_or_else(saved::unavailable)?;
-    watch.repository(&git.admin, &git.common)?;
+    progress
+        .watch
+        .as_mut()
+        .ok_or_else(saved::unavailable)?
+        .repository(&git.admin, &git.common)?;
+    if !matches!(source::directories(path), Ok(Some((admin, common))) if admin == git.admin && common == git.common) {
+        return Err(super::super::entries::changed());
+    }
     progress.has_own_git = true;
     saved_index(&git, progress)?;
     Ok(())
