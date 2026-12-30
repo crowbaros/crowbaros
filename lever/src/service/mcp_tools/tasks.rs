@@ -184,6 +184,11 @@ impl Service {
                     *fleet = saved;
                     match fleet.status() {
                         Some(FleetTaskState::Unsent) => "Saved here. Ask the person to send it with fleet sync.",
+                        Some(FleetTaskState::Unconfirmed)
+                            if matches!(fleet.as_ref(), FleetTaskView::Outgoing { child: None, .. }) =>
+                        {
+                            "Delivery is unconfirmed. Do not send a second assignment. Ask the person to check the owner first. If the brief never arrived, fleet sync can send the brief and start work."
+                        }
                         Some(FleetTaskState::Unconfirmed) => {
                             "Delivery is unconfirmed. Do not send a second assignment. Ask the person to check with fleet sync."
                         }

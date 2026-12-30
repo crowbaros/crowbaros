@@ -16,9 +16,10 @@ working folder and local limits for new children. Its history stays there.
    by `accept` and the exact thread you chose there. Check both IDs and
    the read-only targets. Keep both commands open.
 3. In the parent, ask the Agent to give that machine a specific check.
-   On **Send this work to another machine?**, review the destination ID,
+   On **Send to another machine?**, review the destination ID,
    thread, harness, Model, effort, access and complete brief. Review any
    conditions too. The card quotes each line of the brief and conditions.
+   It shows control characters and hidden text direction marks as escapes.
    Only the labels outside the quotes identify fields. The group purpose
    and project goal marked **on this machine** stay here.
    **Allow once** sends this assignment. **Decline**

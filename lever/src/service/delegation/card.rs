@@ -4,7 +4,7 @@ use super::choice::Elsewhere;
 use super::{Service, ThreadMeta};
 use crate::store::{DelegateGroup, FleetGroup};
 use crowbar_protocol::lever::{
-    Assignment, DelegationWhen, FleetAssignment, HANDOFF_TITLE, TurnDelegate, full_mode_name, mode_description,
+    Assignment, DelegationWhen, HANDOFF_TITLE, TurnDelegate, full_mode_name, mode_description,
 };
 use std::fmt::Write as _;
 
@@ -47,21 +47,6 @@ fn same_target(target: &TurnDelegate, choice: &Assignment) -> bool {
     target.matches_assignment(&choice.instance, &choice.model, &choice.effort)
 }
 
-fn describe_handoff(group: &DelegateGroup, task: &FleetAssignment) -> String {
-    let mut text = task.handoff_detail(&group.thread);
-    if let Some(purpose) = &group.purpose {
-        let _ = write!(text, "\n\nGroup on this machine\n{purpose:?}");
-    }
-    if let Some(goal) = &group.goal {
-        let _ = write!(
-            text,
-            "\n\nGoal on this machine\n{:?} · Revision {}",
-            goal.goal, goal.expected_revision
-        );
-    }
-    text
-}
-
 fn starts_after(after: &[u32]) -> Option<String> {
     let positions = std::collections::BTreeSet::from_iter(after);
     let named: Vec<_> = positions.iter().map(ToString::to_string).collect();
@@ -88,7 +73,7 @@ impl Service {
             self.check_handoff(&request)?;
             self.check_paired_parent(&parent, &request.thread, request.turn, assignment.work.access)?;
             return Ok(Proposal {
-                work: describe_handoff(&request, assignment),
+                work: assignment.handoff_detail(&request.thread, request.purpose.as_deref(), request.goal.as_ref()),
                 members: Vec::new(),
                 parent,
                 request,

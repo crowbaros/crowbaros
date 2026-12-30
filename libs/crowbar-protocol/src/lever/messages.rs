@@ -187,7 +187,7 @@ pub enum DelegateOutcome {
 pub const MAX_TASK_PURPOSE_CHARS: usize = 96;
 
 const GIVE_WORK: &str = "Give this work to another thread?";
-pub const HANDOFF_TITLE: &str = "Send this work to another machine?";
+pub const HANDOFF_TITLE: &str = "Send to another machine?";
 
 /// The title of the card that asks the person before work goes to this many
 /// threads.

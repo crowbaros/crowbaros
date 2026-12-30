@@ -29,7 +29,7 @@ pub(super) fn card() -> String {
             stop_when: Some("The revision differs.".into()),
         },
     }
-    .handoff_detail("parent")
+    .handoff_detail("parent", None, None)
 }
 
 pub(super) fn source() -> Box<FleetTaskView> {

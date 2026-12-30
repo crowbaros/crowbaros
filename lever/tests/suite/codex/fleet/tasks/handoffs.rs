@@ -118,6 +118,24 @@ impl Machine {
 }
 
 #[test]
+fn readable_script_and_emoji_survive_a_handoff_review() {
+    let mut origin = Machine::new();
+    let owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_accepted, address) = owner.route(&pair);
+    let _control = open(&origin, &owner, &pair, address);
+    let offer = origin.offer(&owner, &pair);
+    let text = "ที่ हिन्दी ⚠️";
+    let mut proposal = give(&offer, text);
+    proposal["arguments"]["purpose"] = json!(text);
+    proposal["arguments"]["assignments"][0]["done_when"] = json!(text);
+    let (turn, card) = origin.propose(json!([proposal]));
+    origin.respond(turn, &card, "no");
+    let detail = card["detail"].as_str().unwrap();
+    assert_eq!(detail.matches(text).count(), 3, "{detail}");
+}
+
+#[test]
 fn a_brief_cannot_disguise_sent_text_as_a_local_group_purpose() {
     let mut origin = Machine::new();
     let mut owner = Machine::new();
@@ -854,6 +872,8 @@ fn reopening_after_an_undelivered_start_checks_status_and_only_an_explicit_sync_
     let replies = origin.respond(turn, &card, "once");
     let saved = &replies[0]["tasks"][0];
     assert_eq!(saved["fleet"]["unconfirmed"], true, "{replies}");
+    let advice = replies[0]["message"].as_str().unwrap();
+    assert!(advice.contains("fleet sync can send the brief"), "{advice}");
     drop(route);
     let (_back, proxy) = relayed(&origin, &owner, &pair, address);
     relay(&proxy, address, true);

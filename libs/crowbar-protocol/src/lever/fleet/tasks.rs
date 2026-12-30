@@ -1,4 +1,4 @@
-use super::super::{DelegateAccess, DelegateCapacity, DelegateModel, DelegateStatus};
+use super::super::{DelegateAccess, DelegateCapacity, DelegateModel, DelegateStatus, GoalWork, visible_in_text};
 use super::{FleetAnswer, FleetDecision, FleetMachine, FleetPair, FleetTicket, MachineId};
 use serde::{Deserialize, Serialize};
 
@@ -32,37 +32,63 @@ pub struct FleetAssignment {
     pub work: FleetWork,
 }
 
+fn quoted(value: &str) -> String {
+    let mut text = String::with_capacity(value.len() + 2);
+    text.push('"');
+    let mut before = None;
+    let mut rest = value.chars().peekable();
+    while let Some(c) = rest.next() {
+        match c {
+            '"' | '\\' => text.extend(['\\', c]),
+            _ if visible_in_text(before, c, rest.peek().copied()) => text.push(c),
+            _ => text.extend(c.escape_unicode()),
+        }
+        before = Some(c);
+    }
+    text.push('"');
+    text
+}
+
 impl FleetAssignment {
-    pub fn handoff_detail(&self, parent: &str) -> String {
+    pub fn handoff_detail(&self, parent: &str, group: Option<&str>, goal: Option<&GoalWork>) -> String {
         use std::fmt::Write;
         let peer = &self.pair.peer;
         let work = &self.work;
         let mut text = format!(
-            "To {} · {}\nThread {:?}\n{:?} · {:?} · {:?}\n{}\n{}\n\nA new child there will return its answer to {:?} on {}. Only {} can confirm Stop.",
+            "To {} · {}\nThread {}\n{} · {} · {}\n{}\n{}\n\nA new child there will return its answer to {} on {}. Only {} can confirm Stop.",
             peer.name,
             peer.id.0,
-            self.thread,
-            work.instance,
-            work.model,
-            work.effort,
+            quoted(&self.thread),
+            quoted(&work.instance),
+            quoted(&work.model),
+            quoted(&work.effort),
             work.access.label(),
             work.access.description(),
-            parent,
+            quoted(parent),
             self.pair.local.name,
             peer.name,
         );
         for (label, value) in [
-            ("Purpose", work.purpose.as_ref()),
-            ("Brief", Some(&work.brief)),
-            ("Done when", work.done_when.as_ref()),
-            ("Stop when", work.stop_when.as_ref()),
+            ("Purpose", work.purpose.as_deref()),
+            ("Brief", Some(work.brief.as_str())),
+            ("Done when", work.done_when.as_deref()),
+            ("Stop when", work.stop_when.as_deref()),
+            ("Group on this machine", group),
         ] {
             if let Some(value) = value {
                 let _ = write!(text, "\n\n{label}");
                 for line in value.split('\n') {
-                    let _ = write!(text, "\n{line:?}");
+                    let _ = write!(text, "\n{}", quoted(line));
                 }
             }
+        }
+        if let Some(goal) = goal {
+            let _ = write!(
+                text,
+                "\n\nGoal on this machine\n{} · Revision {}",
+                quoted(&goal.goal),
+                goal.expected_revision
+            );
         }
         text
     }
@@ -540,6 +566,20 @@ mod tests {
         (pair, id, receipt)
     }
 
+    #[test]
+    fn handoff_quotes_preserve_visible_text_and_escape_literal_delimiters_and_hidden_text() {
+        for value in ["ที่", "हिन्दी", "क्\u{200d}ष", "⚠️", "👩\u{200d}💻", "cafe\u{301}"]
+        {
+            assert_eq!(quoted(value), format!("\"{value}\""));
+        }
+        assert_eq!(quoted("a\"b\\c"), "\"a\\\"b\\\\c\"");
+        for c in [
+            '\u{200d}', '\u{fe0f}', '\u{2066}', '\u{202e}', '\u{a0}', '\u{ad}', '\0', '\n',
+        ] {
+            assert_eq!(quoted(&c.to_string()), format!("\"{}\"", c.escape_unicode()));
+        }
+    }
+
     proptest! {
         #[test]
         fn supplied_handoff_text_cannot_add_headings_or_hide_field_boundaries(text in "(?s).{1,96}") {
@@ -559,7 +599,7 @@ mod tests {
                     stop_when: Some(value),
                 },
             };
-            let detail = task.handoff_detail(&id.parent);
+            let detail = task.handoff_detail(&id.parent, None, None);
             for label in ["Purpose", "Brief", "Done when", "Stop when"] {
                 prop_assert_eq!(detail.lines().filter(|line| *line == label).count(), 1);
             }
