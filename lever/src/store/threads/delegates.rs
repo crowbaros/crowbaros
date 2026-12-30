@@ -982,7 +982,7 @@ impl Store {
             .filter(|p| !matches!(p, DelegatePlan::Refused { .. }))
             .count();
         self.all_or_none("record the tasks", || {
-            if !request.is_from_peer() {
+            if request.inherits_turn_goal() {
                 self.check_goal_turn(&request.thread, request.turn)?;
             }
             let note_input = self.note_reader(&request.thread, request.turn)?;

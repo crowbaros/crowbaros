@@ -292,6 +292,10 @@ impl DelegateGroup {
         matches!(self.fleet, Some(FleetGroup::Incoming { .. }))
     }
 
+    pub(crate) fn inherits_turn_goal(&self) -> bool {
+        !self.is_from_peer() && self.linked_goal().is_none()
+    }
+
     pub(crate) fn linked_goal(&self) -> Option<(&FleetPair, &crowbar_protocol::lever::FleetGoal)> {
         let FleetGroup::Outgoing(members) = self.fleet.as_ref()? else {
             return None;

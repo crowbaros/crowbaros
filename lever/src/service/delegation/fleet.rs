@@ -115,7 +115,7 @@ impl Service {
             return Err(refused("Choose read-only access within this parent’s limits."));
         }
         if !self.allows_paired_work(thread)
-            || self.recorded().stop_caught(thread, turn)
+            || self.recorded().turn_stop_asked(thread, turn)
             || self.delegation_settings().is_none()
         {
             return Err(refused(
@@ -190,6 +190,8 @@ impl Service {
                     "The goal or link changed. Check the original assignment on its machine.",
                 ));
             }
+        } else if self.recorded().goal_closed(thread, task.id.turn) {
+            return Err(refused("This goal revision is closed. No more tasks can start for it."));
         }
         self.paired_access(&parent, thread, task.id.turn, task.work.access, folders, result)?;
         let directory = self.delegate_directory(Some(thread), &parent.cwd, result)?;

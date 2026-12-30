@@ -74,11 +74,13 @@ impl Store {
                     "Check the project conversation and the saved link before assigning work.",
                 ));
             }
-            let source = self.conn.prepare_cached(
-                "SELECT 1 FROM project_goals g JOIN turns t ON t.thread_id=g.thread AND t.turn_number=g.turn
-                 WHERE g.id=?1 AND g.thread=?2 AND g.turn=?3 AND t.from_person AND t.sent_by IS NULL
-                   AND NOT EXISTS (SELECT 1 FROM goal_turns w WHERE w.thread=g.thread AND w.turn=g.turn AND w.goal<>g.id)"
-            )?.exists(params![work.goal, request.thread, request.turn as i64])?;
+            let source = self
+                .conn
+                .prepare_cached(
+                    "SELECT 1 FROM project_goals g JOIN turns t ON t.thread_id=g.thread AND t.turn_number=g.turn
+                 WHERE g.id=?1 AND g.thread=?2 AND g.turn=?3 AND t.from_person AND t.sent_by IS NULL",
+                )?
+                .exists(params![work.goal, request.thread, request.turn as i64])?;
             if !source {
                 return Err(ProjectError::Refused("Choose the original message for this goal."));
             }

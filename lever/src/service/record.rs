@@ -1145,11 +1145,13 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn turn_stopping(&self, thread_id: &str, turn: u64) -> bool {
-        self.goal_closed(thread_id, turn)
-            || self
-                .turns
-                .working_turn(thread_id)
-                .is_some_and(|active| active.turn == turn && active.stop_asked.is_some())
+        self.goal_closed(thread_id, turn) || self.turn_stop_asked(thread_id, turn)
+    }
+
+    pub(super) fn turn_stop_asked(&self, thread_id: &str, turn: u64) -> bool {
+        self.turns
+            .working_turn(thread_id)
+            .is_some_and(|active| active.turn == turn && active.stop_asked.is_some())
     }
 
     pub(super) fn session_turn(&self, thread: &str) -> Option<u64> {
