@@ -143,6 +143,7 @@ pub(super) fn instance_ready(peer: &mut UnixStream, cwd: &Path, id: &str, state:
     if first != state {
         let remaining = PATIENCE
             .checked_sub(started.elapsed())
+            .filter(|left| !left.is_zero())
             .expect("time to recheck the harness");
         peer.set_read_timeout(Some(remaining)).unwrap();
         let checked = call(peer, json!({"op":"check-instances","id":id}));
