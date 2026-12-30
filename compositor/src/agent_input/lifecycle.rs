@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     State,
     model::{
-        agent_input::PacedAction,
+        agent_input::{PacedAction, WaitKind},
         human_holds::HumanInput,
         ids::{ClientId, SurfaceId},
         shares::{UseAuthorization, recordings::RecordingEnd},
@@ -31,7 +31,7 @@ impl State {
         }
         let wait_ids = self
             .agent_input
-            .wait_ids_where(|p| p.is_input && self.app_surface_process_key(p.surface) == Some(pkey));
+            .wait_ids_where(|p| p.kind.is_input() && self.app_surface_process_key(p.surface) == Some(pkey));
         for id in wait_ids {
             if let Some(pending) = self.agent_input.take_wait(id) {
                 self.cancel_timer(pending.timer);
@@ -127,6 +127,15 @@ impl State {
     pub(crate) fn agent_input_window_closed(&mut self, surface: SurfaceId, was_shown: bool) {
         self.redraws.take_nudge(surface);
         self.agent_input.note_tree_close(surface);
+        let acknowledged = self
+            .agent_input
+            .wait_ids_where(|p| p.surface == surface && p.kind == WaitKind::TreeAct);
+        for id in acknowledged {
+            if let Some(wait) = self.agent_input.take_wait(id) {
+                self.cancel_timer(wait.timer);
+                self.finish_agent_op(wait.reply, Ok(false));
+            }
+        }
         self.cancel_pending_paced_ops(
             |p| p.target.surface == surface && !matches!(p.action, PacedAction::TreeReply { closed: true, .. }),
             "not_found",
@@ -179,7 +188,7 @@ impl State {
             {
                 return false;
             }
-            self.authorize_op(&p.thread, p.surface, p.is_input) == UseAuthorization::Denied
+            self.authorize_op(&p.thread, p.surface, p.kind.is_input()) == UseAuthorization::Denied
         });
         for id in unauthorized_waits {
             if let Some(pending) = self.agent_input.take_wait(id) {

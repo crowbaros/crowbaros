@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     os::fd::OwnedFd,
     sync::Arc,
     time::Duration,
@@ -147,13 +147,26 @@ pub(crate) struct PendingPacedOp {
     pub(crate) action: PacedAction,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WaitKind {
+    Draw,
+    Input,
+    TreeAct,
+}
+
+impl WaitKind {
+    pub(crate) fn is_input(self) -> bool {
+        self != Self::Draw
+    }
+}
+
 /// An Agent input op waiting for the target window to commit a new frame (or
 /// time out) before returning done.
 pub(crate) struct PendingInputWait {
     pub(crate) reply: AgentOpReplyTarget,
     pub(crate) thread: String,
     pub(crate) surface: SurfaceId,
-    pub(crate) is_input: bool,
+    pub(crate) kind: WaitKind,
     pub(crate) timer: TimerId,
 }
 
@@ -168,6 +181,7 @@ pub(crate) struct AgentInput {
     client_pointer_focus: HashMap<ClientId, (SurfaceId, FocusHolder)>,
     /// Which side's clipboard/primary selection was last offered to each client.
     client_selection_holder: HashMap<ClientId, FocusHolder>,
+    tree_selection: HashSet<ClientId>,
     /// Global stop latch set by `Super+Escape` or the shell mark's stop control.
     /// Refuses Agent input across every thread and window while keeping shares intact.
     global_stop: bool,
@@ -442,13 +456,27 @@ impl AgentInput {
             .collect()
     }
 
+    pub(crate) fn note_tree_selection(&mut self, client: ClientId) {
+        self.tree_selection.insert(client);
+    }
+
+    pub(crate) fn tree_selection_holder(&self, client: ClientId) -> Option<String> {
+        if self.tree_selection.contains(&client) {
+            self.agent_selection_holder(client)
+        } else {
+            None
+        }
+    }
+
     /// Sets which side's selection was last offered to `client`.
     pub(crate) fn set_selection_holder(&mut self, client: ClientId, holder: FocusHolder) {
+        self.tree_selection.remove(&client);
         self.client_selection_holder.insert(client, holder);
     }
 
     /// Removes and returns `client`'s selection holder.
     pub(crate) fn remove_selection_holder(&mut self, client: ClientId) -> Option<FocusHolder> {
+        self.tree_selection.remove(&client);
         self.client_selection_holder.remove(&client)
     }
 
@@ -493,7 +521,7 @@ impl AgentInput {
     pub(crate) fn forget_client(&mut self, client: ClientId) {
         self.client_keyboard_focus.remove(&client);
         self.client_pointer_focus.remove(&client);
-        self.client_selection_holder.remove(&client);
+        self.remove_selection_holder(client);
         self.client_keymap.remove(&client);
     }
 

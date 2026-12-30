@@ -7,7 +7,7 @@ use crate::{
     State,
     event_loop::TimerKey,
     model::{
-        agent_input::{GlideFinish, PacedAction, PacedTarget, PendingInputWait, PendingPacedOp},
+        agent_input::{GlideFinish, PacedAction, PacedTarget, PendingInputWait, PendingPacedOp, WaitKind},
         agent_ops::AgentOpReplyTarget,
         ids::SurfaceId,
         trees::{Receiver, TreeAct, TreeTarget, UNKNOWN_RESULT},
@@ -25,10 +25,10 @@ impl State {
         thread: &str,
         surface: SurfaceId,
         wait_ms: u64,
-        is_input: bool,
+        kind: WaitKind,
     ) -> Option<Result<bool, (&'static str, String)>> {
         if wait_ms == 0 {
-            return Some(self.build_input_done_result(thread, surface, false, is_input));
+            return Some(self.build_input_done_result(thread, surface, false, kind.is_input()));
         }
         let wait_id = self.agent_input.allocate_wait_id();
         let timer = self.set_timer(
@@ -41,7 +41,7 @@ impl State {
                 reply,
                 thread: thread.to_string(),
                 surface,
-                is_input,
+                kind,
                 timer,
             },
         );
@@ -98,7 +98,8 @@ impl State {
         for id in ready {
             if let Some(pending) = self.agent_input.take_wait(id) {
                 self.cancel_timer(pending.timer);
-                let result = self.build_input_done_result(&pending.thread, pending.surface, true, pending.is_input);
+                let result =
+                    self.build_input_done_result(&pending.thread, pending.surface, true, pending.kind.is_input());
                 self.deactivate_offscreen_window_if_inactive(pending.surface);
                 self.finish_agent_op(
                     pending.reply,
@@ -113,7 +114,7 @@ impl State {
         let Some(pending) = self.agent_input.take_wait(wait_id) else {
             return;
         };
-        let result = self.build_input_done_result(&pending.thread, pending.surface, false, pending.is_input);
+        let result = self.build_input_done_result(&pending.thread, pending.surface, false, pending.kind.is_input());
         self.deactivate_offscreen_window_if_inactive(pending.surface);
         self.finish_agent_op(
             pending.reply,
@@ -324,7 +325,11 @@ impl State {
     }
 
     fn finish_paced_op(&mut self, paced: &PacedTarget) {
-        if let Some(res) = self.finish_or_wait_input(paced.reply, &paced.thread, paced.surface, paced.wait_ms, true) {
+        self.finish_after_frame(paced, WaitKind::Input);
+    }
+
+    fn finish_after_frame(&mut self, paced: &PacedTarget, kind: WaitKind) {
+        if let Some(res) = self.finish_or_wait_input(paced.reply, &paced.thread, paced.surface, paced.wait_ms, kind) {
             self.finish_agent_op(paced.reply, res.as_ref().copied().map_err(|(c, m)| (*c, m.as_str())));
         }
     }
@@ -410,7 +415,7 @@ impl State {
             let result = self.build_input_done_result(&paced.thread, paced.surface, true, true);
             self.finish_agent_op(paced.reply, result.as_ref().copied().map_err(|(c, m)| (*c, m.as_str())));
         } else {
-            self.finish_paced_op(&paced);
+            self.finish_after_frame(&paced, WaitKind::TreeAct);
         }
     }
 

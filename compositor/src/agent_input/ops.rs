@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     State,
     model::{
-        agent_input::{FocusHolder, GlideFinish, PacedAction, PacedTarget, VirtualKey},
+        agent_input::{FocusHolder, GlideFinish, PacedAction, PacedTarget, VirtualKey, WaitKind},
         agent_ops::AgentOpReplyTarget,
         trees::{TreeAct, TreeTarget},
     },
@@ -78,13 +78,13 @@ impl State {
         self.claim_window_owner(target.surface, thread);
         if !self.should_pace_window(target.surface) {
             let _ = self.send_agent_pointer_move(thread, &target, (x, y));
-            return self.finish_or_wait_input(reply, thread, target.surface, wait_ms, true);
+            return self.finish_or_wait_input(reply, thread, target.surface, wait_ms, WaitKind::Input);
         }
         let start = self.glide_start_for(thread, target.surface, target.rect, (x, y));
         let points = glide_points(start, (x, y), GLIDE_SPEED_PX_PER_SEC, GLIDE_MIN_MS, GLIDE_MAX_MS, 0);
         if points.len() <= 1 {
             let _ = self.send_agent_pointer_move(thread, &target, (x, y));
-            return self.finish_or_wait_input(reply, thread, target.surface, wait_ms, true);
+            return self.finish_or_wait_input(reply, thread, target.surface, wait_ms, WaitKind::Input);
         }
         let _ = self.send_agent_pointer_move(thread, &target, start);
         self.schedule_paced_op(
@@ -155,7 +155,7 @@ impl State {
                 self.send_agent_pointer_button(thread, target.client_id, button, false);
             }
         }
-        self.finish_or_wait_input(reply, thread, target.surface, wait_ms, true)
+        self.finish_or_wait_input(reply, thread, target.surface, wait_ms, WaitKind::Input)
     }
 
     pub(crate) fn agent_input_click_op(
@@ -194,7 +194,7 @@ impl State {
                 self.send_agent_pointer_button(thread, target.client_id, button, true);
                 self.send_agent_pointer_button(thread, target.client_id, button, false);
             }
-            return self.finish_or_wait_input(reply, thread, target.surface, wait_ms, true);
+            return self.finish_or_wait_input(reply, thread, target.surface, wait_ms, WaitKind::Input);
         }
         let paced = PacedTarget {
             reply,
@@ -220,7 +220,7 @@ impl State {
                 );
                 return None;
             }
-            return self.finish_or_wait_input(reply, thread, target.surface, wait_ms, true);
+            return self.finish_or_wait_input(reply, thread, target.surface, wait_ms, WaitKind::Input);
         }
         let _ = self.send_agent_pointer_move(thread, &target, start);
         self.schedule_paced_op(
@@ -333,14 +333,14 @@ impl State {
         if !self.should_pace_window(target.surface) {
             let _ = self.send_agent_pointer_move(thread, &target, (x, y));
             self.send_agent_pointer_scroll(target.client_id, dx, dy);
-            return self.finish_or_wait_input(reply, thread, target.surface, wait_ms, true);
+            return self.finish_or_wait_input(reply, thread, target.surface, wait_ms, WaitKind::Input);
         }
         let start = self.glide_start_for(thread, target.surface, target.rect, (x, y));
         let points = glide_points(start, (x, y), GLIDE_SPEED_PX_PER_SEC, GLIDE_MIN_MS, GLIDE_MAX_MS, 0);
         if points.len() <= 1 {
             let _ = self.send_agent_pointer_move(thread, &target, (x, y));
             self.send_agent_pointer_scroll(target.client_id, dx, dy);
-            return self.finish_or_wait_input(reply, thread, target.surface, wait_ms, true);
+            return self.finish_or_wait_input(reply, thread, target.surface, wait_ms, WaitKind::Input);
         }
         let _ = self.send_agent_pointer_move(thread, &target, start);
         self.schedule_paced_op(
@@ -403,7 +403,7 @@ impl State {
         for &m in modifiers.iter().rev() {
             self.send_agent_evdev_key(thread, target.client_id, m, false);
         }
-        self.finish_or_wait_input(reply, thread, target.surface, wait_ms, true)
+        self.finish_or_wait_input(reply, thread, target.surface, wait_ms, WaitKind::Input)
     }
 
     pub(crate) fn agent_input_text_op(
@@ -477,7 +477,7 @@ impl State {
             for stroke in strokes {
                 self.send_agent_stroke(thread, target.client_id, stroke);
             }
-            return self.finish_or_wait_input(reply, thread, target.surface, wait_ms, true);
+            return self.finish_or_wait_input(reply, thread, target.surface, wait_ms, WaitKind::Input);
         }
         for &stroke in &strokes[..initial_len] {
             self.send_agent_stroke(thread, target.client_id, stroke);
@@ -514,7 +514,7 @@ impl State {
             Ok(t) => t,
             Err(e) => return Some(Err(e)),
         };
-        self.finish_or_wait_input(reply, thread, target.surface, wait_ms, false)
+        self.finish_or_wait_input(reply, thread, target.surface, wait_ms, WaitKind::Draw)
     }
 
     /// Gives `window_id` the thread's Agent's keyboard (#541): the window a

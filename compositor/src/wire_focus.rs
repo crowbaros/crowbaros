@@ -27,6 +27,9 @@ impl State {
     /// `serial` belongs to an Agent thread (returning `Some(thread)`) or to the
     /// person (`None`).
     pub(crate) fn agent_thread_for_selection(&self, client_id: ClientId, serial: u32) -> Option<String> {
+        if let Some(thread) = self.agent_input.tree_selection_holder(client_id) {
+            return Some(thread);
+        }
         if let Some(thread) = self.agent_input.thread_for_serial(serial) {
             return Some(thread.to_string());
         }
