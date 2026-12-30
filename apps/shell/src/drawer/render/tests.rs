@@ -6104,7 +6104,7 @@ fn independent_task_timers_keep_their_position_as_the_digits_change() {
     model.update(&mut cx, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({"reply":"resumed","thread":"parent",
-                "turns":[{"turn":1,"message":"Review","state":"done","tasks":[task(0,1),task(1,8)]}]}))
+                "turns":[{"turn":1,"message":"Review","state":"done","tasks":[task(0,10),task(1,88)]}]}))
             .unwrap(),
         );
     });
@@ -6121,9 +6121,16 @@ fn independent_task_timers_keep_their_position_as_the_digits_change() {
             .bounds()
             .unwrap()
     };
-    let one = timer("Independent · 1h ");
-    let eight = timer("Independent · 8h ");
-    assert_eq!((one.x0, one.x1), (eight.x0, eight.x1));
+    let ten = timer("Independent · 10h ");
+    let eighty_eight = timer("Independent · 88h ");
+    assert_eq!((ten.x0, ten.x1), (eighty_eight.x0, eighty_eight.x1));
+    let access = win.debug_bounds("task-read-only").unwrap();
+    let status = win.debug_bounds("task-status").unwrap();
+    assert!(
+        access.right() <= status.left() || access.bottom() <= status.top(),
+        "{access:?} overlaps {status:?}"
+    );
+    assert!(status.right() <= px(360.));
 }
 
 #[test]
