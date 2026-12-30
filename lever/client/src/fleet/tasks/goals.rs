@@ -142,11 +142,8 @@ pub(in crate::fleet) fn execute(lever: &mut Connection, link: &LinkedProject, ch
         options(targets);
         return Ok(Ended::Done);
     };
-    if target.id != send.target
-        || !capacity.is_some_and(|c| c.available > 0)
-        || !targets.iter().any(|t| t.offers(&send.work))
-    {
-        eprintln!("The assignment destination or limits changed. Check fleet goal-targets. Nothing sent.");
+    if target.id != send.target || capacity.is_none() || !targets.iter().any(|t| t.offers(&send.work)) {
+        eprintln!("The destination or limits changed. Check project LOCAL --status before trying again.");
         return Ok(Ended::Refused);
     }
     let Some((parent, turn)) = source(lever, &link.local, send)? else {
