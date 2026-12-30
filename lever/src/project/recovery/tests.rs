@@ -1730,6 +1730,62 @@ fn selective_undo_keeps_a_private_mode_between_turns_even_when_it_matches_an_ear
 }
 
 #[test]
+fn selective_undo_puts_back_a_private_mode_when_the_third_turn_returned_the_original_text() {
+    let mut kit = Kit::new();
+    let names = ["private", "later", "untouched"];
+    let chmod = |path, mode| fs::set_permissions(kit.root.join(path), fs::Permissions::from_mode(mode)).unwrap();
+    for name in names {
+        kit.write(name, "original");
+        chmod(name, 0o644);
+    }
+    for (point, text) in [("point", "draft"), ("second", "published")] {
+        let before = kit.begin(point);
+        for name in names {
+            kit.write(name, text);
+        }
+        kit.end(point, &before);
+    }
+    chmod("private", 0o600);
+    chmod("later", 0o600);
+    let between = kit.begin("third");
+    for name in names {
+        kit.write(name, "original");
+        chmod(name, 0o644);
+    }
+    kit.end("third", &between);
+    chmod("later", 0o640);
+    kit.reported.own = names.map(|name| kit.full(name)).into();
+    kit.restart();
+    let mut job = kit.three_turns();
+    let Recovery::Preview(seen) = job.clone().run().unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        outcomes(&seen),
+        [
+            ("private", RecoveryOutcome::Restores, None),
+            ("later", RecoveryOutcome::Unchanged, None),
+            ("untouched", RecoveryOutcome::Unchanged, None),
+        ]
+    );
+    job.act = Act::Restore {
+        digest: seen.digest,
+        include: BTreeSet::new(),
+    };
+    let Recovery::Done(done) = job.run().unwrap() else {
+        panic!()
+    };
+    assert_eq!(done.restored, ["private"]);
+    for (name, mode) in names.into_iter().zip([0o600, 0o640, 0o644]) {
+        assert_eq!(kit.text(name), "original");
+        assert_eq!(
+            fs::metadata(kit.root.join(name)).unwrap().permissions().mode() & 0o777,
+            mode
+        );
+    }
+}
+
+#[test]
 fn selective_undo_keeps_an_intermediate_choice_across_a_permission_change() {
     let mut kit = Kit::new();
     for path in ["chosen", "unchanged"] {
@@ -1819,6 +1875,10 @@ fn selective_undo_names_only_outside_writers_when_group_members_edited_the_same_
 }
 
 fn copies(kit: &mut Kit) -> RecoveryJob {
+    copy_edits(kit, None)
+}
+
+fn copy_edits(kit: &mut Kit, original: Option<&str>) -> RecoveryJob {
     let mut job = kit.two_turns();
     job.selection = RecoveryScope::Group { group: "pair".into() };
     for (i, member) in job.members.iter_mut().rev().enumerate() {
@@ -1830,6 +1890,9 @@ fn copies(kit: &mut Kit) -> RecoveryJob {
         fs::set_permissions(kit.root.join(&local), fs::Permissions::from_mode([0o750, 0o711][i])).unwrap();
         kit.scope.cwd = kit.full(&name);
         kit.scope.folders = vec![folder(&folder_path)];
+        if let Some(text) = original {
+            kit.write(&path, text);
+        }
         let before = kit.begin(&member.point);
         kit.write(&path, "addition");
         kit.end(&member.point, &before);
@@ -1840,6 +1903,60 @@ fn copies(kit: &mut Kit) -> RecoveryJob {
     }
     assert!(kit.keeper.settled());
     job
+}
+
+#[test]
+fn selective_undo_locates_a_displaced_edit_when_a_copy_expires_before_take_back() {
+    let mut kit = Kit::new();
+    let mut job = copy_edits(&mut kit, Some("original"));
+    let Recovery::Preview(seen) = job.clone().run().unwrap() else {
+        panic!()
+    };
+    let mut undo = job.clone();
+    undo.act = Act::Restore {
+        digest: seen.digest,
+        include: BTreeSet::new(),
+    };
+    let Recovery::Done(done) = undo.run().unwrap() else {
+        panic!()
+    };
+    assert_eq!(done.restored.len(), 2);
+    kit.book().retain_within(1, i64::MAX).unwrap();
+    assert!(kit.book().point("point").unwrap().is_none());
+    assert!(kit.book().point("second").unwrap().is_some());
+    let mut take_back = job.clone();
+    take_back.restore = done.restore;
+    let Recovery::Preview(seen) = take_back.clone().run().unwrap() else {
+        panic!()
+    };
+    assert_eq!(seen.restore_count(), 2);
+    take_back.act = Act::Restore {
+        digest: seen.digest,
+        include: BTreeSet::new(),
+    };
+    staging::interrupt(staging::Stop::Written);
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| take_back.run()));
+    assert!(stopped.is_err());
+    let beside = fs::read_dir(kit.root.join("copy-0/pages"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(".crowbar-restore-")
+        })
+        .unwrap();
+    fs::write(&beside, "mine").unwrap();
+    kit.restart();
+    job.keeper = kit.keeper.clone();
+    let Recovery::Preview(group) = job.run().unwrap() else {
+        panic!()
+    };
+    assert!(group.incomplete);
+    assert_eq!(fs::read_to_string(&beside).unwrap(), "mine");
+    assert_eq!(group.not_covered.len(), 1, "{group:?}");
+    assert_eq!(Path::new(&group.base).join(&group.not_covered[0]), beside);
 }
 
 #[test]
