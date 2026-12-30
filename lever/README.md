@@ -8551,8 +8551,8 @@ folder is still the one it made. If one of these checks fails, or Lever
 can't rename the folder for its removal, Lever keeps the folder and ends the
 hold, so the copy is then like any other. Before the delegate can work,
 Lever saves the task and its claim on the copy together and flushes them
-to disk. This also applies to a task that waited to start. A task's
-copy appears in the list as soon as the task takes it, even if Lever is
+to disk. This also applies to a task that waited to start. You can
+inspect the copy by `id` as soon as the task takes it, even if Lever is
 still removing another copy. Lever never removes a claimed copy this way.
 
 Lever prepares at most four copies at a time, also of one project. A fifth
