@@ -202,6 +202,7 @@ pub(crate) const SCENES: &[&str] = &[
     "delegates-editing",
     "delegate-editing",
     "delegate-test-editing",
+    "delegate-question-editing",
     "delegate-mode",
     "delegate-mode-independent",
     "delegate-mode-refused",
@@ -1151,12 +1152,17 @@ mod tests {
                 }
                 "delegate-editing"
                 | "delegate-test-editing"
+                | "delegate-question-editing"
                 | "delegate-mode"
                 | "delegate-mode-independent"
                 | "delegate-mode-refused" => {
                     let parent = state.task_parent().unwrap();
                     assert!(!parent.access.limited());
                     assert_eq!(state.mode_locked(), name.ends_with("-editing"));
+                    assert_eq!(
+                        controller.pending_question().is_some(),
+                        name == "delegate-question-editing"
+                    );
                     assert_eq!(parent.independent, name == "delegate-mode-independent");
                     assert_eq!(state.picker_modes(), ["ask-first", "full-access", "plan"]);
                     let snapshot = controller.render_snapshot();

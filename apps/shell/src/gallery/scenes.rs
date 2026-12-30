@@ -2064,6 +2064,7 @@ pub(super) fn scene(name: &str) -> Scene {
         | "delegate-unknown"
         | "delegates-editing"
         | "delegate-test-editing"
+        | "delegate-question-editing"
         | "delegate-mode"
         | "delegate-mode-independent"
         | "delegate-mode-refused"
@@ -2376,6 +2377,7 @@ fn delegates(name: &str) -> Scene {
     };
     let cwd = "/home/crowbar/checkouts/tide";
     let choosing_mode = name.starts_with("delegate-mode");
+    let editing_question = name == "delegate-question-editing";
     let work = name.ends_with("-editing") || choosing_mode;
     let title = if work {
         "Fix the retry limit"
@@ -2486,7 +2488,7 @@ fn delegates(name: &str) -> Scene {
             "failed"
         } else if failed {
             if id == "tests" { "failed" } else { "stopped" }
-        } else if id == "tests" && !work {
+        } else if id == "tests" && (!work || editing_question) {
             "waiting"
         } else {
             "working"
@@ -2693,7 +2695,10 @@ fn delegates(name: &str) -> Scene {
         ) || evidence
             || choosing_mode)
             && id == "restart")
-            || (matches!(name, "delegate-question" | "delegate-test-editing") && id == "tests")
+            || (matches!(
+                name,
+                "delegate-question" | "delegate-test-editing" | "delegate-question-editing"
+            ) && id == "tests")
         {
             let mut work = turn(
                 1,
@@ -2702,11 +2707,10 @@ fn delegates(name: &str) -> Scene {
                 TurnState::Working,
                 (assigned_ago, 0),
             );
-            if row.waiting {
+            if row.waiting && !editing_question {
                 work.message = "Find gaps in the tests for interrupted retries.".into();
                 work.answer =
                     "The tests cover a successful retry and a permanent failure. One case needs a decision.".into();
-                work.requests.push(coverage_question());
             } else {
                 work.acts = after(
                     &work.answer,
@@ -2762,7 +2766,7 @@ fn delegates(name: &str) -> Scene {
                     ],
                 );
             }
-            if name == "delegate-test-editing" {
+            if name == "delegate-test-editing" || editing_question {
                 work = turn(
                     1,
                     "Test a restart after the second failed attempt.",
@@ -2774,6 +2778,9 @@ fn delegates(name: &str) -> Scene {
                     &work.answer,
                     vec![act("a1", "edit", "worker/store.rs", ActState::Done, None)],
                 );
+            }
+            if row.waiting {
+                work.requests.push(coverage_question(editing_question));
             }
             if evidence {
                 work = turn(
@@ -2978,7 +2985,7 @@ fn delegates(name: &str) -> Scene {
             ))));
         }
     }
-    if name == "delegate-question" {
+    if name == "delegate-question" || editing_question {
         then.push(Then::Draft("Restart after the second attempt"));
     }
     if let Some(request) = repeat {
@@ -3276,7 +3283,7 @@ fn answered_questions(requests: Vec<Request>) -> ResumedThread {
     resumed("t-q", "Set up session persistence", HOME, vec![t])
 }
 
-fn coverage_question() -> Request {
+fn coverage_question(extended: bool) -> Request {
     Request {
         secret: None,
         choice: None,
@@ -3303,8 +3310,22 @@ fn coverage_question() -> Request {
                     "Check that the retry count survives a restart.",
                 ),
                 ("Network loss", "Check when the next attempt runs."),
+                ("Power loss", "Restart the worker while it saves the count."),
+                (
+                    "Queue full",
+                    "Check what happens when the queue refuses another attempt.",
+                ),
+                ("Worker handoff", "Transfer a job to a second worker between attempts."),
+                ("Disk full", "Run out of space during the second attempt."),
+                ("Delayed reply", "Receive a reply after the worker has restarted."),
+                (
+                    "Duplicate job",
+                    "Check that two workers cannot both retry the same job.",
+                ),
+                ("Cancelled job", "Cancel a retry before the worker restarts."),
             ]
             .into_iter()
+            .take(if extended { 9 } else { 2 })
             .map(|(label, description)| RequestQuestionOption {
                 id: label.into(),
                 label: label.into(),

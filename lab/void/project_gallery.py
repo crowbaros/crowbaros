@@ -331,6 +331,8 @@ def open_delegate(*args):
         capture(None, 'independent')
         run('wtype', '-s', '160', '-k', 'Tab', '-s', '160', '-k', 'Return')
         capture(9, 'independent-modes', channels=1800)
+    with gallery_scene('delegate-question-editing', *args) as (_, capture, _, _):
+        capture(10, 'question')
 
 
 def delegates(*args):
@@ -407,8 +409,8 @@ def main(argv=None):
         prefix, check, steps = 'delegates', delegates, 19
         layouts = (LAYOUTS[0], ('drawer', 360, 'large'), *LAYOUTS[1:])
     elif options.open_delegate:
-        prefix, check, steps = 'open-delegate', open_delegate, 10
-        layouts = (LAYOUTS[0], ('drawer', 360, 'large'), LAYOUTS[1])
+        prefix, check, steps = 'open-delegate', open_delegate, 11
+        layouts = (LAYOUTS[0], ('drawer', 360, 'large'), *LAYOUTS[1:])
     elif options.paired_tasks:
         prefix, check, steps = 'paired-tasks', paired_tasks, 5
         layouts = (LAYOUTS[0], ('drawer', 360, 'large'), *LAYOUTS[1:])

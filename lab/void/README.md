@@ -650,9 +650,9 @@ The gallery uses no provider and does not switch between real threads.
 
 Run `lab/void/project_gallery.py --open-delegate` with the
 [project gallery prerequisites](#review-the-project-list-in-both-themes).
-Open the 60 numbered captures in order. In Dark and then Light, each set
-of ten shows the 360 px drawer at default or large text or the 760 px
-split view at large text.
+Open the 88 numbered captures in order. In Dark and then Light, the sets
+of eleven show the 360 px drawer at default and large text, the 760 px
+split view at large text and the 1024 × 760 px window at large text.
 
 1. Read the warning inside each working delegate. Both should name
    `worker/store.rs` and identify the other editor. Check that **Stop**
@@ -667,6 +667,8 @@ split view at large text.
 4. In the refusal scene, read Lever’s reason and check that **Ask first**
    is still selected. In the independent child, check that the picker
    offers the harness’s modes without a parent limit.
+5. In the last frame, check that **Stop**, the warning, the first option
+   and **Submit answer** stay in view while the child asks about coverage.
 
 The gallery uses fixed records and a scripted mode reply. It sends no
 mode change to a provider.
