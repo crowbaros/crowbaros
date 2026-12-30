@@ -363,6 +363,7 @@ fn reported_edits(conn: &Connection, turn: i64, later: &BTreeSet<String>) -> rus
         reported.effects.push(RecoveryEffect {
             thread: own.clone(),
             turn: number as u64,
+            task: None,
             title: title.split_whitespace().collect::<Vec<_>>().join(" "),
         });
     }

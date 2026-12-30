@@ -23,10 +23,17 @@ pub(super) struct Selection<'a> {
     pub(super) parts: Vec<Part<'a>>,
     pub(super) current: Vec<&'a Scope>,
     pub(super) saved: Scope,
-    pub(super) parent: String,
-    pub(super) key: Option<String>,
+    parent: String,
+    key: Option<String>,
+    pub(super) kept: BTreeSet<String>,
     pub(super) restores: Vec<RecoveryRecord>,
     pub(super) incomplete: bool,
+}
+
+pub(super) struct Journal<'a> {
+    pub(super) key: Option<&'a str>,
+    pub(super) folders: BTreeMap<String, u32>,
+    pub(super) sources: BTreeMap<String, (String, String)>,
 }
 
 fn combine<'a>(mut scopes: impl Iterator<Item = &'a Scope>) -> Result<Scope, ProjectError> {
@@ -50,9 +57,10 @@ fn missing() -> ProjectError {
 }
 
 impl<'a> Selection<'a> {
-    pub(super) fn open(book: &mut Book, job: &'a RecoveryJob) -> Result<Self, ProjectError> {
-        let current = job.members.iter().map(|member| &member.scope).collect::<Vec<_>>();
+    fn parts(book: &mut Book, job: &'a RecoveryJob, current: &[&Scope]) -> Result<Vec<Part<'a>>, ProjectError> {
         let mut parts = Vec::new();
+        let partial = matches!(job.selection, RecoveryScope::Group { .. } | RecoveryScope::Thread);
+        let mut available = BTreeMap::new();
         for member in &job.members {
             let Some(point) = book.point(&member.point)? else {
                 continue;
@@ -63,12 +71,24 @@ impl<'a> Selection<'a> {
                 .iter()
                 .find(|folder| !member.scope.folders.contains(folder))
             {
+                if partial {
+                    continue;
+                }
                 return Err(lost(&format!(
                     "{} no longer belongs to this thread’s project. Nothing was changed.",
                     folder.path
                 )));
             }
-            restore::settle(book, &point.id, &current, &job.registered, None, &job.settlement)?;
+            if partial
+                && point.scope.folders.iter().any(|folder| {
+                    !*available
+                        .entry((folder.path.clone(), folder.identity.clone()))
+                        .or_insert_with(|| restore::available(folder))
+                })
+            {
+                continue;
+            }
+            restore::settle(book, &point.id, current, &job.registered, None, &job.settlement)?;
             let reported = if job.restore.is_none() {
                 (member.reports)(&book.later_points(&point.id).map_err(|error| storage(&error))?)?
             } else {
@@ -80,10 +100,38 @@ impl<'a> Selection<'a> {
                 reported,
             });
         }
+        Ok(parts)
+    }
+
+    pub(super) fn open(book: &mut Book, job: &'a RecoveryJob) -> Result<Self, ProjectError> {
+        let current = job.members.iter().map(|member| &member.scope).collect::<Vec<_>>();
+        let mut parts = Self::parts(book, job, &current)?;
         let key = (!matches!(job.selection, RecoveryScope::Turn))
             .then(|| serde_json::json!((&job.thread, job.turn, &job.selection)).to_string());
-        let ids: Vec<_> = parts.iter().map(|part| part.point.id.as_str()).collect();
-        let restores: Vec<_> = book
+        let mut ids: Vec<_> = parts.iter().map(|part| part.point.id.clone()).collect();
+        if job.incomplete
+            && let Some(key) = &key
+        {
+            let interrupted = book
+                .interrupted_parents(&job.project, key)
+                .map_err(|error| storage(&error))?;
+            for id in interrupted {
+                if ids.contains(&id) {
+                    continue;
+                }
+                let Some(parent) = book.point(&id)? else { continue };
+                if parent
+                    .scope
+                    .folders
+                    .iter()
+                    .all(|folder| current.iter().any(|scope| scope.folders.contains(folder)))
+                {
+                    restore::settle(book, &id, &current, &job.registered, None, &job.settlement)?;
+                    ids.push(id);
+                }
+            }
+        }
+        let mut restores: Vec<_> = book
             .restores(&ids, key.as_deref())
             .map_err(|error| storage(&error))?
             .into_iter()
@@ -96,21 +144,46 @@ impl<'a> Selection<'a> {
             .collect();
         let incomplete = job.incomplete || parts.len() != job.members.len();
         if let Some(id) = &job.restore {
-            if !restores.iter().any(|record| record.id == *id) {
-                return Err(missing());
-            }
+            let index = restores
+                .iter()
+                .position(|record| record.id == *id)
+                .ok_or_else(missing)?;
+            restores.remove(index);
             let point = book.point(id)?.ok_or_else(missing)?;
-            parts.retain(|part| Some(&part.point.id) == point.parent.as_ref());
+            if let Some(index) = parts
+                .iter()
+                .position(|part| Some(&part.point.id) == point.parent.as_ref())
+            {
+                parts.swap(0, index);
+            }
+            parts.truncate(1);
             parts.first_mut().ok_or_else(missing)?.point = point;
         }
-        let parent = parts.first().ok_or_else(missing)?.member.point.clone();
+        let first = &parts.first().ok_or_else(missing)?.point;
+        let parent = first.parent.as_ref().unwrap_or(&first.id).clone();
         let saved = combine(parts.iter().map(|part| &part.point.scope))?;
+        let base = history::common_base(&saved.folders).ok_or_else(missing)?;
+        let mut kept = BTreeSet::new();
+        for id in ids {
+            let beside = book.kept_beside(&id).map_err(|error| storage(&error))?;
+            if !beside.is_empty()
+                && let Some(point) = book.point(&id)?
+            {
+                let root = point.base()?;
+                for path in beside {
+                    if let Ok(name) = root.join(path).strip_prefix(base) {
+                        kept.insert(name.to_string_lossy().into_owned());
+                    }
+                }
+            }
+        }
         Ok(Self {
             parts,
             saved,
             current,
             parent,
             key,
+            kept,
             restores,
             incomplete,
         })
@@ -124,14 +197,64 @@ impl<'a> Selection<'a> {
         point.base()?.strip_prefix(self.base()?).map_err(|_| missing())
     }
 
-    pub(super) fn folders(&self, book: &Book) -> Result<BTreeMap<String, u32>, ProjectError> {
+    pub(super) fn restore(
+        &self,
+        book: &mut Book,
+        places: &Places<'_>,
+        job: &RecoveryJob,
+        id: &str,
+        changes: Vec<(String, Wanted)>,
+    ) -> Result<restore::Done, ProjectError> {
         let mut folders = BTreeMap::new();
+        let mut sources = BTreeMap::new();
         for part in &self.parts {
-            let prefix = self.prefix(&part.point)?;
-            for (path, mode) in book.folders(&part.member.point).map_err(|error| storage(&error))? {
-                folders.insert(prefix.join(path).to_string_lossy().into_owned(), mode);
+            let point = &part.point;
+            let prefix = self.prefix(point)?;
+            let files = changes
+                .iter()
+                .filter(|(source, _)| *source == point.id)
+                .map(|(_, file)| file);
+            let modes = if files.clone().any(|file| file.now.is_none()) {
+                book.folders(&point.id).map_err(|error| storage(&error))?
+            } else {
+                BTreeMap::new()
+            };
+            if point.parent.is_some() {
+                sources = book.sources(&point.id).map_err(|error| storage(&error))?;
+            }
+            for file in files {
+                let local = Path::new(&file.path).strip_prefix(prefix).map_err(|_| missing())?;
+                if point.parent.is_none() && (point.id != self.parent || !prefix.as_os_str().is_empty()) {
+                    sources.insert(
+                        file.path.clone(),
+                        (point.id.clone(), local.to_string_lossy().into_owned()),
+                    );
+                }
+                if file.now.is_none() {
+                    for parent in local.ancestors().skip(1) {
+                        if let Some(&mode) = parent.to_str().and_then(|path| modes.get(path)) {
+                            let name = prefix.join(parent).to_string_lossy().into_owned();
+                            folders.entry(name).and_modify(|saved| *saved &= mode).or_insert(mode);
+                        }
+                    }
+                }
             }
         }
-        Ok(folders)
+        let wanted: Vec<_> = changes.into_iter().map(|(_, file)| file).collect();
+        let journal = Journal {
+            key: self.key.as_deref(),
+            folders: places.folders_before_removal(&wanted)?,
+            sources,
+        };
+        Restore {
+            id: id.to_owned(),
+            project: &job.project,
+            parent: &self.parent,
+            at: job.now,
+            scope: &self.saved,
+            folders,
+            wanted,
+        }
+        .run(book, places, Some(&journal))
     }
 }

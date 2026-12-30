@@ -83,6 +83,7 @@ impl Settlement {
 pub(crate) struct Member {
     pub(crate) thread: String,
     pub(crate) turn: u64,
+    pub(crate) task: Option<String>,
     pub(crate) point: String,
     pub(crate) scope: Scope,
     pub(crate) reports: ReadReports,
@@ -112,11 +113,11 @@ pub(crate) enum Recovery {
 enum Then {
     Kept(Option<Entry>),
     Joined(String, u32),
-    Prepared(Found),
 }
 
 struct Planned {
     shown: RecoveryFile,
+    source: String,
     now: Option<Entry>,
     group: Option<u32>,
     then: Then,
@@ -129,8 +130,30 @@ struct Plan {
 
 struct Candidate {
     path: String,
-    before: Option<Entry>,
+    before: Then,
     after: Option<Option<Entry>>,
+}
+
+#[derive(Default)]
+struct Scans(Vec<(Scope, history::Snapshot)>);
+
+impl Scans {
+    fn current(&mut self, scope: Scope, registered: &[String]) -> &history::Snapshot {
+        if let Some(index) = self.0.iter().position(|(saved, _)| *saved == scope) {
+            return &self.0[index].1;
+        }
+        let holding = history::Holding {
+            large: false,
+            earlier: None,
+        };
+        let mut snapshot = history::capture_holding(&scope, registered, LOOK_LIMITS, holding);
+        for contents in snapshot.files.values_mut() {
+            *contents = history::Contents::Digest(contents.digest());
+        }
+        let index = self.0.len();
+        self.0.push((scope, snapshot));
+        &self.0[index].1
+    }
 }
 
 fn text(bytes: Vec<u8>) -> Option<String> {
@@ -143,11 +166,29 @@ impl Then {
     fn entry(&self) -> Option<Entry> {
         match self {
             Self::Kept(entry) => *entry,
-            Self::Prepared(found) => Some(found.entry),
             Self::Joined(text, mode) => Some(Entry {
                 digest: Sha256::digest(text).into(),
                 mode: *mode,
             }),
+        }
+    }
+
+    fn with_mode(self, mode: Option<u32>) -> Self {
+        match (self, mode) {
+            (Self::Kept(Some(entry)), Some(mode)) => Self::Kept(Some(Entry { mode, ..entry })),
+            (Self::Joined(text, _), Some(mode)) => Self::Joined(text, mode),
+            (original, _) => original,
+        }
+    }
+
+    fn text(&self, book: &Book) -> Result<Option<String>, ProjectError> {
+        match self {
+            Self::Kept(None) => Ok(None),
+            Self::Kept(Some(entry)) => book
+                .contents(&entry.digest)
+                .map(|bytes| bytes.and_then(text))
+                .map_err(|error| storage(&error)),
+            Self::Joined(text, _) => Ok(Some(text.clone())),
         }
     }
 
@@ -161,7 +202,6 @@ impl Then {
                 .map_err(|error| storage(&error))?
                 .ok_or_else(|| lost("The earlier contents could not be read. Nothing was changed."))?,
             Self::Joined(text, _) => text.into_bytes(),
-            Self::Prepared(found) => return Ok(Some(found)),
         };
         Ok(Some(Found {
             bytes,
@@ -173,15 +213,38 @@ impl Then {
 
 impl Candidate {
     fn texts(&self, book: &Book) -> Result<Option<(String, String)>, ProjectError> {
-        let (Some(before), Some(after)) = (self.before, self.after.flatten()) else {
+        let Some(after) = self.after.flatten() else {
             return Ok(None);
         };
-        let read = |entry: Entry| {
-            book.contents(&entry.digest)
-                .map(|bytes| bytes.and_then(text))
-                .map_err(|error| storage(&error))
+        let Some(before) = self.before.text(book)? else {
+            return Ok(None);
         };
-        Ok(read(after)?.zip(read(before)?))
+        Ok(Then::Kept(Some(after)).text(book)?.map(|after| (after, before)))
+    }
+
+    fn include_earlier(&mut self, book: &Book, earlier: Candidate) -> Result<bool, ProjectError> {
+        let Some(left) = earlier.after else {
+            return Ok(false);
+        };
+        let next = self.before.entry();
+        let mode = next
+            .filter(|next| left.is_some_and(|left| left.mode != next.mode))
+            .map(|next| next.mode);
+        if left.map(|entry| entry.digest) == next.map(|entry| entry.digest) {
+            self.before = earlier.before.with_mode(mode);
+            return Ok(true);
+        }
+        let Some(before) = earlier.before.entry() else {
+            return Ok(false);
+        };
+        let (Some((left, original)), Some(between)) = (earlier.texts(book)?, self.before.text(book)?) else {
+            return Ok(false);
+        };
+        let Some(desired) = merge::merge(&left, &between, &original).filter(|text| text.len() <= MAX_MERGED) else {
+            return Ok(false);
+        };
+        self.before = Then::Joined(desired, mode.unwrap_or(before.mode));
+        Ok(true)
     }
 }
 
@@ -195,6 +258,7 @@ impl RecoveryJob {
         book: &Book,
         point: &Point,
         current: &Scope,
+        scans: &mut Scans,
     ) -> Result<(Vec<Candidate>, bool, BTreeSet<String>), ProjectError> {
         let mut missing: BTreeSet<_> = point
             .missing
@@ -207,7 +271,7 @@ impl RecoveryJob {
                 .into_iter()
                 .map(|change| Candidate {
                     path: change.path,
-                    before: change.before,
+                    before: Then::Kept(change.before),
                     after: Some(change.after),
                 })
                 .collect();
@@ -219,7 +283,7 @@ impl RecoveryJob {
             folders: point.scope.folders.clone(),
             ..current.clone()
         };
-        let now = history::capture(&scope, &self.registered, LOOK_LIMITS);
+        let now = scans.current(scope, &self.registered);
         let before = book.starting(&point.id).map_err(|error| storage(&error))?;
         let covered = |path: &str| {
             let path = Path::new(path);
@@ -237,7 +301,7 @@ impl RecoveryJob {
                     path.clone(),
                     Candidate {
                         path,
-                        before,
+                        before: Then::Kept(before),
                         after: None,
                     },
                 );
@@ -250,7 +314,7 @@ impl RecoveryJob {
                     path.clone(),
                     Candidate {
                         path,
-                        before: None,
+                        before: Then::Kept(None),
                         after: None,
                     },
                 );
@@ -290,10 +354,11 @@ impl RecoveryJob {
         now: &Now,
         file: Candidate,
     ) -> Result<Planned, ProjectError> {
-        let kept = file
-            .before
-            .map_or(Ok(true), |before| book.has(&before.digest))
-            .map_err(|error| storage(&error))?;
+        let before = file.before.entry();
+        let kept = match &file.before {
+            Then::Kept(Some(before)) => book.has(&before.digest).map_err(|error| storage(&error))?,
+            _ => true,
+        };
         let who = self.uncertain(part, full, &file);
         let mut lines = Vec::new();
         let mut selected = None;
@@ -325,12 +390,8 @@ impl RecoveryJob {
             .entry()
             .map(|now| now.mode)
             .filter(|mode| selected.is_some() || Some(*mode) != left);
-        let before = file.before.map(|before| Entry {
-            mode: mode.unwrap_or(before.mode),
-            ..before
-        });
-        let mut then = Then::Kept(before);
-        let (outcome, conflict) = if now.holds(file.before) || file.after == Some(file.before) {
+        let mut joined = None;
+        let (outcome, conflict) = if now.holds(before) || file.after == Some(before) {
             (RecoveryOutcome::Unchanged, None)
         } else if matches!(now, Now::Unusable)
             || now
@@ -353,7 +414,11 @@ impl RecoveryJob {
                 None => (outcome, None),
             };
             if as_left && selected.is_none() {
-                settled(RecoveryOutcome::Restores)
+                settled(if matches!(file.before, Then::Joined(..)) {
+                    RecoveryOutcome::KeepsLaterEdits
+                } else {
+                    RecoveryOutcome::Restores
+                })
             } else {
                 let texts = match selected {
                     Some(pair) => Some(pair),
@@ -374,7 +439,7 @@ impl RecoveryJob {
                         (RecoveryOutcome::Unchanged, None)
                     }
                     Some(text) => {
-                        then = Then::Joined(text, before.map_or(0o600, |before| before.mode));
+                        joined = Some(Then::Joined(text, before.map_or(0o600, |before| before.mode)));
                         settled(if as_left {
                             RecoveryOutcome::Restores
                         } else {
@@ -385,13 +450,14 @@ impl RecoveryJob {
                 }
             }
         };
-        let kind = match (file.before, file.after) {
+        let kind = match (before, file.after) {
             (None, _) => ChangeKind::Added,
             (Some(_), Some(None)) => ChangeKind::Deleted,
             (Some(_), None) if matches!(now, Now::Absent) => ChangeKind::Deleted,
             _ => ChangeKind::Modified,
         };
         Ok(Planned {
+            source: part.point.id.clone(),
             shown: RecoveryFile {
                 path: file.path,
                 kind,
@@ -402,7 +468,7 @@ impl RecoveryJob {
             },
             now: now.entry(),
             group: now.group(),
-            then,
+            then: joined.unwrap_or(file.before).with_mode(mode),
         })
     }
 
@@ -418,67 +484,48 @@ impl RecoveryJob {
         if steps.iter().any(|(part, _)| part.reported.own.contains(full)) {
             steps.retain(|(part, _)| part.reported.own.contains(full));
         }
-        let mut now = places.preview(path, rules);
-        let original = now.entry();
-        let group = now.group();
-        let combined = steps.len() > 1;
+        let now = places.preview(path, rules);
+        let mut steps = steps.into_iter();
+        let (part, mut file) = steps
+            .next()
+            .ok_or_else(|| lost("No file changes were kept for this selection."))?;
+        if steps.len() == 0 {
+            return self.step(book, places, part, full, &now, file);
+        }
+        let mut selected = BTreeSet::from([part.member.thread.as_str()]);
         let mut threads = BTreeSet::new();
-        let mut keeps = false;
-        let mut changed = false;
-        let mut steps = steps.into_iter().peekable();
-        while let Some((part, mut file)) = steps.next() {
-            if combined && self.uncertain(part, full, &file).is_none() {
-                while let Some((earlier, prior)) = steps.next_if(|(earlier, prior)| {
-                    prior.after == Some(file.before) && self.uncertain(earlier, full, prior).is_none()
-                }) {
-                    threads.extend(earlier.other_threads(full));
-                    file.before = prior.before;
-                }
-            }
-            let mut plan = self.step(book, places, part, full, &now, file)?;
-            threads.extend(plan.shown.threads);
-            keeps |= plan.shown.outcome == RecoveryOutcome::KeepsLaterEdits;
-            changed |= plan.shown.outcome != RecoveryOutcome::Unchanged;
-            if plan.shown.conflict.is_some() || steps.peek().is_none() {
-                plan.shown.threads = threads.into_iter().collect();
-                if plan.shown.conflict.is_none() && changed {
-                    if plan.shown.outcome == RecoveryOutcome::Unchanged {
-                        plan.then = match now {
-                            Now::File(found) => Then::Prepared(found),
-                            _ => Then::Kept(None),
-                        };
-                    }
-                    plan.shown.outcome = if original == plan.then.entry() {
-                        RecoveryOutcome::Unchanged
-                    } else if keeps {
-                        RecoveryOutcome::KeepsLaterEdits
-                    } else {
-                        RecoveryOutcome::Restores
-                    };
-                }
-                if combined && plan.shown.conflict.is_none() {
-                    plan.shown.kind = match (original, plan.then.entry()) {
-                        (Some(_), None) => ChangeKind::Added,
-                        (None, Some(_)) => ChangeKind::Deleted,
-                        _ => ChangeKind::Modified,
-                    };
-                }
-                plan.now = original;
-                plan.group = group;
-                return Ok(plan);
-            }
-            if plan.shown.outcome != RecoveryOutcome::Unchanged {
-                now = plan.then.materialize(book)?.map_or(Now::Absent, Now::File);
+        let mut blocked = self.uncertain(part, full, &file);
+        for (earlier, prior) in steps {
+            selected.insert(&earlier.member.thread);
+            threads.extend(earlier.other_threads(full));
+            blocked = blocked.or_else(|| self.uncertain(earlier, full, &prior));
+            if blocked.is_none() && !file.include_earlier(book, prior)? {
+                blocked = Some(RecoveryConflict::ChangedSince);
             }
         }
-        Err(lost("No file changes were kept for this selection."))
+        let mut plan = self.step(book, places, part, full, &now, file)?;
+        threads.extend(plan.shown.threads);
+        if let Some(conflict) = blocked {
+            plan.shown.outcome = RecoveryOutcome::Conflict;
+            plan.shown.conflict = Some(conflict);
+        } else if plan.shown.conflict.is_none() {
+            threads.retain(|thread| !selected.contains(thread.as_str()));
+            plan.shown.kind = match (plan.now, plan.then.entry()) {
+                (Some(_), None) => ChangeKind::Added,
+                (None, Some(_)) => ChangeKind::Deleted,
+                _ => ChangeKind::Modified,
+            };
+        }
+        plan.shown.threads = threads.into_iter().collect();
+        Ok(plan)
     }
 
     fn plan(&self, book: &Book, selection: &Selection<'_>, places: &Places<'_>) -> Result<Plan, ProjectError> {
         let base = selection.base()?;
         let mut candidates = BTreeMap::<String, Vec<_>>::new();
+        let mut scans = Scans::default();
         let mut incomplete = selection.incomplete;
-        let mut missing = BTreeSet::new();
+        let mut missing = selection.kept.clone();
         let mut other_acts = 0u32;
         let mut effects = Vec::new();
         let mut hash = Sha256::new();
@@ -493,9 +540,8 @@ impl RecoveryJob {
                 (&part.member.thread, part.member.turn, &point.id, &point.scope.folders)
             ));
             let prefix = selection.prefix(point)?;
-            let (files, partial, mut skipped) = self.candidates(book, point, &part.member.scope)?;
+            let (files, partial, skipped) = self.candidates(book, point, &part.member.scope, &mut scans)?;
             incomplete |= partial;
-            skipped.extend(book.kept_beside(&part.member.point).map_err(|error| storage(&error))?);
             let relative = |path: &str| prefix.join(path).to_string_lossy().into_owned();
             missing.extend(skipped.iter().map(|path| relative(path)));
             for mut file in files {
@@ -508,7 +554,17 @@ impl RecoveryJob {
                 candidates.entry(file.path.clone()).or_default().push((part, file));
             }
             other_acts = other_acts.saturating_add(part.reported.other_acts);
-            effects.extend(part.reported.effects.iter().take(8 - effects.len()).cloned());
+            effects.extend(
+                part.reported
+                    .effects
+                    .iter()
+                    .take(8 - effects.len())
+                    .cloned()
+                    .map(|mut effect| {
+                        effect.task.clone_from(&part.member.task);
+                        effect
+                    }),
+            );
         }
         if candidates.is_empty() && matches!(self.selection, RecoveryScope::Change { .. }) {
             return Err(ProjectError::Invalid(
@@ -520,7 +576,10 @@ impl RecoveryJob {
         for (path, steps) in candidates {
             let full = base.join(&path);
             let file = self.planned(book, places, &mut rules, &path, &full.to_string_lossy(), steps)?;
-            hash.update(format!("{:?}", (&file.shown, file.now, file.group, file.then.entry())));
+            hash.update(format!(
+                "{:?}",
+                (&file.shown, &file.source, file.now, file.group, file.then.entry())
+            ));
             files.push(file);
         }
         files.sort_by_key(|file| match (file.shown.outcome, file.shown.conflict) {
@@ -568,7 +627,7 @@ impl RecoveryJob {
         Ok(Plan { files, preview })
     }
 
-    fn wanted(&self, book: &Book, places: &Places<'_>, plan: Plan) -> Result<Vec<Wanted>, ProjectError> {
+    fn wanted(&self, book: &Book, places: &Places<'_>, plan: Plan) -> Result<Vec<(String, Wanted)>, ProjectError> {
         let Act::Restore { include, .. } = &self.act else {
             return Ok(Vec::new());
         };
@@ -601,11 +660,14 @@ impl RecoveryJob {
                     _ => return Err(changed()),
                 };
                 let then = file.then.materialize(book)?;
-                Ok(Wanted {
-                    path: file.shown.path,
-                    now,
-                    then,
-                })
+                Ok((
+                    file.source,
+                    Wanted {
+                        path: file.shown.path,
+                        now,
+                        then,
+                    },
+                ))
             })
             .collect()
     }
@@ -638,16 +700,7 @@ impl RecoveryJob {
         let mut done = restore::Done::default();
         let id = crate::sys::random_hex(12);
         if !wanted.is_empty() {
-            let restore = Restore {
-                id: id.clone(),
-                project: &self.project,
-                parent: &selection.parent,
-                at: self.now,
-                scope: &selection.saved,
-                folders: selection.folders(&book)?,
-                wanted,
-            };
-            done = restore.run(&mut book, &places, selection.key.as_deref())?;
+            done = selection.restore(&mut book, &places, &self, &id, wanted)?;
         }
         Ok(Recovery::Done(Box::new(RecoveredFiles {
             thread: self.thread,

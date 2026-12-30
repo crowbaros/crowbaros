@@ -38,6 +38,13 @@ CREATE TABLE IF NOT EXISTS restore_selections (
     point TEXT PRIMARY KEY REFERENCES points(id) ON DELETE CASCADE,
     selection TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS restore_sources (
+    point TEXT NOT NULL REFERENCES points(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    member TEXT NOT NULL REFERENCES points(id) ON DELETE CASCADE,
+    local TEXT NOT NULL,
+    PRIMARY KEY(point,path)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS contents (
     digest BLOB PRIMARY KEY NOT NULL,
     data BLOB NOT NULL
@@ -604,9 +611,26 @@ impl Book {
             .collect()
     }
 
+    pub(super) fn sources(&self, point: &str) -> rusqlite::Result<BTreeMap<String, (String, String)>> {
+        self.conn
+            .prepare_cached("SELECT path,member,local FROM restore_sources WHERE point=?1")?
+            .query_map([point], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))?
+            .collect()
+    }
+
+    pub(super) fn interrupted_parents(&self, project: &str, selection: &str) -> rusqlite::Result<Vec<String>> {
+        self.conn
+            .prepare_cached(
+                "SELECT DISTINCT p.parent FROM restore_selections s JOIN points p ON p.id=s.point
+                 WHERE p.project=?1 AND s.selection=?2 AND (NOT p.ended OR p.interrupted)",
+            )?
+            .query_map([project, selection], |row| row.get(0))?
+            .collect()
+    }
+
     pub(super) fn restores(
         &self,
-        points: &[&str],
+        points: &[String],
         selection: Option<&str>,
     ) -> rusqlite::Result<Vec<(String, i64, u32, bool)>> {
         self.conn
@@ -678,7 +702,7 @@ pub(super) fn insert_file(
     Ok(())
 }
 
-fn keep_folder(conn: &Connection, point: &str, path: &str, mode: u32) -> rusqlite::Result<()> {
+pub(super) fn keep_folder(conn: &Connection, point: &str, path: &str, mode: u32) -> rusqlite::Result<()> {
     conn.prepare_cached("INSERT INTO files(point,after,path,mode) VALUES (?1,0,?2,?3)")?
         .execute(params![point, path, mode])?;
     Ok(())

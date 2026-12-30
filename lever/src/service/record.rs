@@ -267,9 +267,9 @@ impl<'a> Recorded<'a> {
     pub(super) fn recovery_turns(
         &self,
         request: &crowbar_protocol::lever::PreviewRecoveryPoint,
-    ) -> Result<Vec<(String, u64)>, ProjectError> {
+    ) -> Result<crate::store::SelectedTurns, ProjectError> {
         if self.being_deleted(&request.thread) {
-            return Ok(Vec::new());
+            return Ok(Default::default());
         }
         self.store.recovery_turns(&request.thread, request.turn, &request.scope)
     }

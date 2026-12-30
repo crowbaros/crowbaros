@@ -3,7 +3,7 @@ use crate::log::{Event, Log};
 use crate::project::recovery::{Act, Keeper, KeeperNotice, MAX_POINTS, Member, RecoveryJob};
 use crate::project::{FolderJob, ProjectError};
 use crate::service::wire::{RequestOutcome, error_outcome, unix_now};
-use crate::store::ChangeTarget;
+use crate::store::{ChangeTarget, SelectedTurn};
 use crowbar_protocol::lever::{ErrorCode, PreviewRecoveryPoint, RecoveryScope, RestoreRecoveryPoint};
 
 fn not_kept() -> ProjectError {
@@ -83,12 +83,12 @@ impl Service {
         }
         let keeper = self.recovery_keeper().ok_or_else(not_kept)?;
         let record = self.recorded();
-        let turns = record.recovery_turns(&request)?;
-        let mut incomplete = turns.len() > MAX_POINTS as usize;
+        let selected = record.recovery_turns(&request)?;
+        let mut incomplete = selected.incomplete || selected.turns.len() > MAX_POINTS as usize;
         let mut members = Vec::new();
         let mut project = None;
         let mut locations = std::collections::HashMap::<String, ChangeTarget>::new();
-        for (thread, turn) in turns.into_iter().take(MAX_POINTS as usize) {
+        for SelectedTurn { thread, turn, task } in selected.turns.into_iter().take(MAX_POINTS as usize) {
             if self.turns.changes.has_turn(&thread, turn)
                 || matches!(act, Act::Restore { .. }) && self.turns.has_working_turn(&thread)
             {
@@ -99,7 +99,10 @@ impl Service {
             let target = if let Some(target) = locations.get(&thread) {
                 target.clone()
             } else {
-                let target = record.change_target(&thread, turn)?.ok_or_else(not_kept)?;
+                let Some(target) = record.change_target(&thread, turn)? else {
+                    incomplete = true;
+                    continue;
+                };
                 locations.insert(thread.clone(), target.clone());
                 target
             };
@@ -113,6 +116,7 @@ impl Service {
             members.push(Member {
                 thread,
                 turn,
+                task,
                 point,
                 reports: record.turn_reports(id),
                 scope: target.scope,

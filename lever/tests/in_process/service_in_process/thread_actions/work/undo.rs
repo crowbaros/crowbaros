@@ -62,6 +62,7 @@ fn selective_undo_separates_tasks_and_a_person_in_one_file_even_within_one_secon
     let mut work = work.restart();
     let seen = person(&mut work.pair, &undo);
     assert_eq!(seen["files"][0]["outcome"], "restores", "{seen}");
+    assert!(seen["restores"].is_null(), "{seen}");
     assert_eq!(
         person(&mut work.pair, &confirm(&undo, &seen))["restored"],
         json!(["text"])
@@ -267,6 +268,11 @@ fn selective_undo_keeps_the_rest_of_a_group_after_a_copy_is_removed() {
 }
 
 #[test]
+fn selective_undo_keeps_the_rest_of_a_group_after_a_copy_is_replaced() {
+    missing_member("replaced");
+}
+
+#[test]
 fn selective_undo_keeps_the_rest_of_a_group_after_a_child_is_archived() {
     missing_member("archived");
 }
@@ -317,6 +323,11 @@ fn missing_member(reason: &str) {
             assert!(!first.exists());
         }
         "archived" => archive(&mut work, &one, true),
+        "replaced" => {
+            fs::rename(&first, first.with_extension("saved")).unwrap();
+            fs::create_dir(&first).unwrap();
+            fs::write(first.join("text"), "first").unwrap();
+        }
         "deleted" => {
             work.pair.db.execute_batch("PRAGMA foreign_keys=ON").unwrap();
             assert_eq!(

@@ -14,7 +14,8 @@ use super::super::entries::{
 };
 use super::super::history::Scope;
 use super::Settlement;
-use super::keep::{Book, Change, Entry, NewPoint, Point, Trouble, insert_file, keep, lost, storage};
+use super::keep::{Book, Change, Entry, NewPoint, Point, Trouble, insert_file, keep, keep_folder, lost, storage};
+use super::selection::Journal;
 use crowbar_protocol::lever::{CopyFolder, DirectoryIdentity};
 use progress::Progress;
 use rustix::fs::{
@@ -261,6 +262,17 @@ fn verified(folder: &CopyFolder) -> Result<File, ProjectError> {
     Ok(dir)
 }
 
+fn source_folder(folder: &crate::project::Folder) -> CopyFolder {
+    CopyFolder {
+        path: folder.path.clone(),
+        identity: folder.identity.clone(),
+    }
+}
+
+pub(super) fn available(folder: &crate::project::Folder) -> bool {
+    verified(&source_folder(folder)).is_ok()
+}
+
 impl<'a> Places<'a> {
     pub(super) fn for_integration(scope: &'a Scope, registered: &'a [String]) -> Result<Self, ProjectError> {
         let mut places = Self::open(Path::new(&scope.cwd), scope, &[scope], registered)?;
@@ -282,10 +294,7 @@ impl<'a> Places<'a> {
                     folder.path
                 )));
             };
-            let source = CopyFolder {
-                path: folder.path.clone(),
-                identity: folder.identity.clone(),
-            };
+            let source = source_folder(folder);
             let own = |identity: &str| scope.folders.iter().any(|folder| folder.identity == identity);
             roots.push(Root {
                 path: PathBuf::from(&folder.path),
@@ -347,6 +356,22 @@ impl<'a> Places<'a> {
     /// `made`, folders that are missing are made and listed there.
     pub(super) fn place(&self, path: &str, made: Option<&mut Vec<Made>>) -> Result<Option<Place>, Trouble> {
         self.walk(path, made, |_, _| Ok(()))
+    }
+
+    pub(super) fn folders_before_removal(&self, wanted: &[Wanted]) -> Result<BTreeMap<String, u32>, ProjectError> {
+        let mut modes = BTreeMap::new();
+        for file in wanted.iter().filter(|file| file.then.is_none()) {
+            self.walk(&file.path, None, |name, dir| {
+                if !name.is_empty() && !modes.contains_key(name) {
+                    let folder = access::Folder::read(dir)?;
+                    if folder.ordinary {
+                        modes.insert(name.to_owned(), folder.mode & 0o777);
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        Ok(modes)
     }
 
     fn walk(
@@ -639,10 +664,10 @@ pub(super) struct Done {
 }
 
 impl Done {
-    fn record(&mut self, swapped: Swapped, path: String, temporary: &str, kept: &mut Vec<String>) {
+    fn record(&mut self, swapped: Swapped, path: String, temporary: &str, kept: &mut Vec<(String, String)>) {
         if matches!(swapped, Swapped::Beside | Swapped::DoneBeside) {
             let beside = Path::new(&path).with_file_name(temporary);
-            kept.push(beside.to_string_lossy().into_owned());
+            kept.push((path.clone(), beside.to_string_lossy().into_owned()));
         }
         match swapped {
             Swapped::Done | Swapped::DoneBeside => self.restored.push(path),
@@ -703,7 +728,7 @@ impl Restore<'_> {
 
     /// Keeps what is about to be replaced, so that an interrupted restore can
     /// be cleaned up and a finished one taken back.
-    pub(super) fn record(&self, book: &mut Book, selection: Option<&str>) -> rusqlite::Result<()> {
+    pub(super) fn record(&self, book: &mut Book, journal: Option<&Journal<'_>>) -> rusqlite::Result<()> {
         let tx = book.conn.transaction()?;
         NewPoint {
             id: &self.id,
@@ -716,13 +741,22 @@ impl Restore<'_> {
             stopped: false,
         }
         .insert(&tx)?;
-        if let Some(selection) = selection {
-            tx.execute(
-                "INSERT INTO restore_selections(point,selection) VALUES (?1,?2)",
-                rusqlite::params![self.id, selection],
-            )?;
+        if let Some(journal) = journal {
+            if let Some(key) = journal.key {
+                tx.execute(
+                    "INSERT INTO restore_selections(point,selection) VALUES (?1,?2)",
+                    rusqlite::params![self.id, key],
+                )?;
+            }
+            for (path, mode) in &journal.folders {
+                keep_folder(&tx, &self.id, path, *mode)?;
+            }
         }
         for (index, file) in self.wanted.iter().enumerate() {
+            if let Some((member, local)) = journal.and_then(|journal| journal.sources.get(&file.path)) {
+                tx.prepare_cached("INSERT INTO restore_sources(point,path,member,local) VALUES (?1,?2,?3,?4)")?
+                    .execute(rusqlite::params![self.id, file.path, member, local])?;
+            }
             Progress::begin(&tx, &self.id, &file.path)?;
             for (after, found) in [(false, &file.now), (true, &file.then)] {
                 let temporary = after.then(|| self.temporary(index));
@@ -849,19 +883,19 @@ impl Restore<'_> {
         &self,
         book: &mut Book,
         places: &Places<'_>,
-        selection: Option<&str>,
+        journal: Option<&Journal<'_>>,
     ) -> Result<Done, ProjectError> {
-        self.run_checked(book, places, selection, |_, _| true)
+        self.run_checked(book, places, journal, |_, _| true)
     }
 
     pub(super) fn run_checked(
         &self,
         book: &mut Book,
         places: &Places<'_>,
-        selection: Option<&str>,
+        journal: Option<&Journal<'_>>,
         mut current: impl FnMut(&str, bool) -> bool,
     ) -> Result<Done, ProjectError> {
-        self.record(book, selection).map_err(|error| storage(&error))?;
+        self.record(book, journal).map_err(|error| storage(&error))?;
         let (mut made, mut staged) = (Vec::new(), Vec::new());
         let ready = self.stage(book, places, &mut made, &mut staged).and_then(|()| {
             book.conn
@@ -918,7 +952,7 @@ impl Restore<'_> {
         {
             return Err(lost(UNCONFIRMED));
         }
-        done.left.extend(beside_kept);
+        done.left.extend(beside_kept.into_iter().map(|(_, path)| path));
         Ok(done)
     }
 }
@@ -945,11 +979,24 @@ enum Ended {
     NotYet,
 }
 
-fn save_left(tx: &rusqlite::Transaction<'_>, id: &str, left: &[String], beside: &[String]) -> rusqlite::Result<()> {
-    for path in beside {
-        tx.execute(
-            "INSERT OR IGNORE INTO restore_kept(parent,path) SELECT parent,?2 FROM points WHERE id=?1",
+fn save_left(
+    tx: &rusqlite::Transaction<'_>,
+    id: &str,
+    left: &[String],
+    beside: &[(String, String)],
+) -> rusqlite::Result<()> {
+    for (path, kept) in beside {
+        let (parent, local): (String, String) = tx.query_row(
+            "SELECT coalesce(s.member,p.parent),coalesce(s.local,?2)
+             FROM points p LEFT JOIN restore_sources s ON s.point=p.id AND s.path=?2 WHERE p.id=?1",
             [id, path],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let name = Path::new(kept).file_name().unwrap_or_default();
+        let local = Path::new(&local).with_file_name(name);
+        tx.execute(
+            "INSERT OR IGNORE INTO restore_kept(parent,path) VALUES (?1,?2)",
+            rusqlite::params![parent, local.to_string_lossy()],
         )?;
     }
     for path in left {
@@ -959,7 +1006,7 @@ fn save_left(tx: &rusqlite::Transaction<'_>, id: &str, left: &[String], beside: 
     Ok(())
 }
 
-fn record_left(book: &mut Book, id: &str, left: &[String], beside: &[String]) -> rusqlite::Result<()> {
+fn record_left(book: &mut Book, id: &str, left: &[String], beside: &[(String, String)]) -> rusqlite::Result<()> {
     let tx = book.conn.transaction()?;
     save_left(&tx, id, left, beside)?;
     tx.commit()
@@ -969,7 +1016,7 @@ fn finish(
     book: &mut Book,
     id: &str,
     done: &Done,
-    beside: &[String],
+    beside: &[(String, String)],
     ended: Ended,
     integration: bool,
 ) -> rusqlite::Result<()> {
@@ -992,7 +1039,7 @@ fn finish(
         rusqlite::params![id, ended != Ended::NotYet, ended != Ended::Whole],
     )?;
     tx.execute(
-        "DELETE FROM points WHERE id=?1 AND NOT EXISTS (SELECT 1 FROM files WHERE point=?1)",
+        "DELETE FROM points WHERE id=?1 AND NOT EXISTS (SELECT 1 FROM files WHERE point=?1 AND after)",
         [id],
     )?;
     tx.commit()

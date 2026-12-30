@@ -162,6 +162,7 @@ impl Kit {
             selection: RecoveryScope::Turn,
             members: vec![Member {
                 point: "point".into(),
+                task: None,
                 scope: self.scope.clone(),
                 thread: "t".into(),
                 turn: 1,

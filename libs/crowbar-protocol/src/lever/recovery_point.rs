@@ -135,6 +135,8 @@ pub struct RecoveryFile {
 pub struct RecoveryEffect {
     pub thread: String,
     pub turn: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
     pub title: String,
 }
 

@@ -10168,14 +10168,17 @@ integration's receipt to recover the destination.
 
 The preview processes each file once, undoing selected edits newest first.
 It uses the turns that reported the file. A concurrent turn that merely
-observed a change cannot claim it. When one verified turn left exactly
-what the next one started with, Lever checks their combined change.
-If the person later chose a middle version, the preview leaves it alone.
-If any selected edit in the file cannot be separated, the whole file
-stays. A later assignment whose recovery point
-began after the first comparison counts as later even in the same second.
-Without that ordering, overlapping reports remain uncertain. `turns` counts
-the points reviewed. Missing history sets `incomplete`.
+observed a change cannot claim it. Lever combines the reported changes,
+keeping separate edits between turns. If the person later chose a middle
+version, the preview leaves it alone. If any selected edit in the file
+cannot be separated, the whole file stays. An assignment whose recovery
+point began after the first comparison counts as later even in the same
+second. Without that ordering, overlapping reports remain uncertain.
+
+`turns` counts the points reviewed. Missing history sets `incomplete`.
+A group or thread can still be reviewed when a child is gone or a copy
+is missing or has been replaced. Only work in folders Lever can still
+verify goes into the preview. If none remain, Lever refuses the request.
 
 To cancel, leave the preview without sending a restore.
 
@@ -10184,7 +10187,7 @@ To cancel, leave the preview without sending a restore.
 ```
 
 ```json
-{"reply":"recovery-preview","thread":"t-01a2b3c4d5e6","turn":40,"at":1764000000,"folders":["/home/ada/Book"],"base":"/home/ada/Book","digest":"5f0c2a9be1d44c07a3b1f2e6d8c97a10","files":[{"path":"chapter.txt","kind":"modified","outcome":"restores"},{"path":"notes.txt","kind":"modified","outcome":"keeps-later-edits","threads":["t-0f9e8d7c6b5a"]},{"path":"map.png","kind":"added","outcome":"conflict","conflict":"unattributed"}],"not_covered":["drafts"],"not_covered_count":1,"other_acts":2}
+{"reply":"recovery-preview","thread":"t-01a2b3c4d5e6","turn":40,"turns":1,"at":1764000000,"folders":["/home/ada/Book"],"base":"/home/ada/Book","digest":"5f0c2a9be1d44c07a3b1f2e6d8c97a10","files":[{"path":"chapter.txt","kind":"modified","outcome":"restores"},{"path":"notes.txt","kind":"modified","outcome":"keeps-later-edits","threads":["t-0f9e8d7c6b5a"]},{"path":"map.png","kind":"added","outcome":"conflict","conflict":"unattributed"}],"not_covered":["drafts"],"not_covered_count":1,"other_acts":2,"effects":[{"thread":"t-01a2b3c4d5e6","turn":40,"title":"Run the checks"},{"thread":"t-01a2b3c4d5e6","turn":40,"title":"Send the proof"}]}
 ```
 
 `outcome` says what a restore does with a file:
@@ -10206,7 +10209,9 @@ To cancel, leave the preview without sending a restore.
 | `unavailable` | The file is ignored now, is a link, belongs to another project, can’t be read or would get a different group in this folder. Other files can still go back. | No |
 
 `threads` names other threads that reported an edit to the file during the
-turn or since. An edit counts for the file that the reported path led to at the
+turn or since. When the edits separate cleanly, a thread whose work on
+that file goes back with the group is left out of this list.
+An edit counts for the file that the reported path led to at the
 time, through any link. When the path is a link itself, the harness can have
 moved the link and left its file alone, so the file is `unattributed` if nothing
 else says the turn changed it. When one batch reports a folder link
@@ -10217,7 +10222,9 @@ were not looked at. `not_covered` names up to 64 paths that recovery leaves
 out, such as ignored files, and `not_covered_count` counts them all. It doesn't
 name generated and sensitive files. `other_acts` counts the commands and other
 tools recorded for the selection. `effects` names up to eight by thread,
-turn and short title. Sending a message, publishing or changing an outside
+turn and short title. For a task or group, each effect also names the
+responsible `task`, including when the child continued in a later turn.
+Sending a message, publishing or changing an outside
 service cannot be undone by restoring files. The preview lists up to 1,000
 files with those that can go back first. `more` counts the rest. Only files
 shown can go back. After a restore, review again for the next ones.
@@ -10244,10 +10251,14 @@ and `left` also names the hidden file beside it that has the other. Permissions
 that someone changed since the turn stay. After an unfinished turn Lever can't
 tell who changed them, so a file keeps the ones it has now. To take a restore
 back, keep the same selection and give its ID as `restore` in both requests.
-A preview lists up to 32 earlier restores for that selection as `restores`.
+A preview lists up to 32 earlier restores for that selection as `restores`,
+omitting the one being reviewed. Lever allows five seconds for a preview
+and two minutes to put files back. If a client loses the reply, review
+the selection again to check what went back.
 If a restore stopped partway, the next preview removes only verified
 temporary files, keeps what was already put back and marks it `interrupted`.
-The preview then shows the rest. A folder that is missing or was replaced is refused.
+The preview then shows the rest. A retained unfinished restore can still
+be reviewed after its turn leaves the most recent 32.
 
 Where the filesystem permits it, Lever writes an unnamed file and
 records its identity before giving it a name. After a restart Lever
@@ -10271,9 +10282,11 @@ name, so that a file it and another
 turn both changed is still `shared`. They go when no turn with a recovery point
 is left from before those edits. A restored file gets a new inode, so
 extended attributes and access lists don't come back. A folder that has to be
-made again gets the permissions it had, or is private when Lever doesn't know
-them or stopped before the restore was done. A folder that the turn made stays,
-empty.
+made again gets the permissions recorded for the work that removed its
+file. When the saved permissions differ, only those they have in common
+are allowed. A folder is private when Lever doesn't know the permissions
+or stopped before the restore was done. A folder that the turn made
+stays, empty.
 
 The database also holds the starting snapshots of managed copies and
 the [results of bringing changes back](#integrate-copies). These are

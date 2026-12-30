@@ -272,7 +272,10 @@ pub(crate) fn real_edits(paths: Vec<PathBuf>) -> impl Iterator<Item = (PathBuf, 
         .collect();
     paths.into_iter().map(move |path| {
         let (real, certain) = real_path(&path);
-        (real, certain && (links.is_empty() || avoids_reported_links(&path, &links, 40)))
+        (
+            real,
+            certain && (links.is_empty() || avoids_reported_links(&path, &links, 40)),
+        )
     })
 }
 

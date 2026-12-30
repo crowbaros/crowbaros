@@ -1223,6 +1223,18 @@ pub(crate) enum ChangeData {
     Diff(String),
 }
 
+pub(crate) struct SelectedTurn {
+    pub(crate) thread: String,
+    pub(crate) turn: u64,
+    pub(crate) task: Option<String>,
+}
+
+#[derive(Default)]
+pub(crate) struct SelectedTurns {
+    pub(crate) turns: Vec<SelectedTurn>,
+    pub(crate) incomplete: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ChangeTarget {
     pub(crate) id: i64,
