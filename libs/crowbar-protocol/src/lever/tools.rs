@@ -58,6 +58,8 @@ pub const TOOL_CAPTURE_WINDOW: &str = "capture_window";
 pub const TOOL_CAPTURE_DISPLAY: &str = "capture_display";
 /// The Fulcrum-guarded MCP tool that captures one window as PNG (computer-use naming).
 pub const TOOL_CAPTURE: &str = "capture";
+/// The Fulcrum-guarded MCP tool that takes an advertised window command or control act.
+pub const TOOL_ACT_ON_TREE: &str = "act_on_tree";
 /// The Fulcrum-guarded MCP tool that clicks inside a shared window using the Agent's pointer.
 pub const TOOL_CLICK: &str = "click";
 /// The Fulcrum-guarded MCP tool that double-clicks inside a shared window using the Agent's pointer.
@@ -255,6 +257,7 @@ mod tests {
             (TOOL_CAPTURE_WINDOW, "capture_window"),
             (TOOL_CAPTURE_DISPLAY, "capture_display"),
             (TOOL_CAPTURE, "capture"),
+            (TOOL_ACT_ON_TREE, "act_on_tree"),
             (TOOL_CLICK, "click"),
             (TOOL_DOUBLE_CLICK, "double_click"),
             (TOOL_DRAG, "drag"),

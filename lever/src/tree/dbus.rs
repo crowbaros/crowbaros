@@ -210,6 +210,10 @@ impl Bus for DbusBus {
         Ok(out)
     }
 
+    fn do_action(&mut self, key: &NodeKey, index: i32) -> Result<bool, String> {
+        self.call(key, "org.a11y.atspi.Action", "DoAction", &(index,))
+    }
+
     fn node(&mut self, key: &NodeKey) -> Result<RawNode, String> {
         let role: u32 = self.call(key, ACCESSIBLE, "GetRole", &())?;
         let name = self
@@ -272,6 +276,10 @@ impl Bus for DbusBus {
 }
 
 impl<T: Bus + ?Sized> Bus for Box<T> {
+    fn do_action(&mut self, key: &NodeKey, index: i32) -> Result<bool, String> {
+        (**self).do_action(key, index)
+    }
+
     fn apps(&mut self) -> Result<Vec<(NodeKey, u32)>, String> {
         (**self).apps()
     }

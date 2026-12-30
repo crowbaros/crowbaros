@@ -7,9 +7,9 @@ pub(crate) use crowbar_protocol::lever::{
 };
 use crowbar_protocol::lever::{
     SHARE_KIND_CLIPBOARD, SHARE_KIND_DISPLAY, SHARE_KIND_SELECTION, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW,
-    SHARE_KIND_WINDOW, TOOL_CAPTURE, TOOL_CAPTURE_DISPLAY, TOOL_CAPTURE_WINDOW, TOOL_CLICK, TOOL_DOUBLE_CLICK,
-    TOOL_DRAG, TOOL_KEY, TOOL_READ_CLIPBOARD, TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_TREE, TOOL_SCROLL,
-    TOOL_TYPE, TOOL_WAIT, TOOL_ZOOM, names_tool, share_kind_is_of_display,
+    SHARE_KIND_WINDOW, TOOL_ACT_ON_TREE, TOOL_CAPTURE, TOOL_CAPTURE_DISPLAY, TOOL_CAPTURE_WINDOW, TOOL_CLICK,
+    TOOL_DOUBLE_CLICK, TOOL_DRAG, TOOL_KEY, TOOL_READ_CLIPBOARD, TOOL_READ_SELECTION, TOOL_READ_TERMINAL,
+    TOOL_READ_TREE, TOOL_SCROLL, TOOL_TYPE, TOOL_WAIT, TOOL_ZOOM, names_tool, share_kind_is_of_display,
 };
 use serde_json::json;
 
@@ -677,6 +677,7 @@ pub(crate) fn is_input_tool_title(title: &str) -> bool {
     let lower = title.trim().to_ascii_lowercase();
     let spelled = tool_spelling(&lower);
     [
+        TOOL_ACT_ON_TREE,
         TOOL_CLICK,
         TOOL_DOUBLE_CLICK,
         TOOL_DRAG,
@@ -1143,6 +1144,7 @@ mod tests {
             TOOL_READ_TREE,
             TOOL_CAPTURE_DISPLAY,
             TOOL_READ_TERMINAL,
+            TOOL_ACT_ON_TREE,
             TOOL_CLICK,
             TOOL_DOUBLE_CLICK,
             TOOL_DRAG,

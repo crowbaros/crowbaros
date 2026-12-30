@@ -26,6 +26,7 @@ mod connections;
 mod contract_ask;
 mod contract_cgroup;
 mod contract_shell;
+mod contract_tree_acts;
 mod contract_unlock;
 mod control;
 mod cursor;

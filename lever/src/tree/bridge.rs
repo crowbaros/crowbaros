@@ -16,6 +16,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    sync::atomic::{AtomicU32, Ordering},
     time::{Duration, Instant},
 };
 
@@ -60,6 +61,10 @@ pub trait Bus {
     fn apps(&mut self) -> Result<Vec<(NodeKey, u32)>, String>;
     /// One node.
     fn node(&mut self, key: &NodeKey) -> Result<RawNode, String>;
+    /// Invokes one advertised AT-SPI action by its zero-based index.
+    fn do_action(&mut self, _key: &NodeKey, _index: i32) -> Result<bool, String> {
+        Ok(false)
+    }
     /// A node's name, place, and children, and nothing of its text.
     fn summary(&mut self, key: &NodeKey) -> Result<Summary, String> {
         self.node(key).map(|n| Summary {
@@ -121,12 +126,26 @@ const MAX_CHILDREN: usize = 1000;
 /// AT-SPI's role for a password field, whose text is never read.
 pub(crate) const ROLE_PASSWORD_TEXT: u32 = 40;
 
+mod acts;
+pub(super) use acts::Prepared;
+
+static NEXT_STAMP: AtomicU32 = AtomicU32::new(1);
+
+#[derive(Default)]
+struct Walk {
+    nodes: BTreeMap<u32, OutNode>,
+    focus: u32,
+    bindings: BTreeMap<u32, (u32, Vec<String>)>,
+}
+
 struct Watched {
     watch: Watch,
     frame: Option<NodeKey>,
     ids: HashMap<NodeKey, u32>,
     next_id: u32,
     sent: BTreeMap<u32, OutNode>,
+    bindings: BTreeMap<u32, (u32, Vec<String>)>,
+    stamp: u32,
     focus: u32,
     /// What Fulcrum was last told when no tree could be read.
     unavailable: Option<String>,
@@ -247,6 +266,9 @@ pub fn match_frame<B: Bus>(bus: &mut B, watch: &Watch) -> Result<NodeKey, String
     for root in mine {
         let app = bus.summary(&root).map_err(|_| unread())?;
         for key in app.children {
+            if key.0 != root.0 {
+                return Err(unread());
+            }
             let frame = bus.summary(&key).map_err(|_| unread())?;
             frames.push((key, frame));
         }
@@ -359,6 +381,27 @@ fn value_of(node: &RawNode) -> String {
     String::new()
 }
 
+fn describe(node: &RawNode, id: u32, parent: u32, index: u32, offset: (i32, i32), scale: u32) -> OutNode {
+    let role = vocab::role(node.role, node.states);
+    let focusable = node.states.focusable();
+    let takes_value = node.editable_text || node.value.is_some() && node.states.editable();
+    let (x, y, w, h) = node.extents.unwrap_or_default();
+    OutNode {
+        id,
+        parent,
+        index,
+        role: vocab::role_name(role),
+        name: cap(&node.name, NAME_BYTES),
+        value: value_of(node),
+        states: vocab::states(node.states),
+        actions: vocab::actions(&node.actions, focusable, takes_value),
+        x: unscale_coord(x.saturating_add(offset.0), scale),
+        y: unscale_coord(y.saturating_add(offset.1), scale),
+        width: unscale_coord(w.max(0), scale).max(0),
+        height: unscale_coord(h.max(0), scale).max(0),
+    }
+}
+
 impl<B: Bus> BridgeCore<B> {
     pub fn new(bus: B) -> Self {
         Self {
@@ -394,6 +437,8 @@ impl<B: Bus> BridgeCore<B> {
             return false;
         };
         window.sent.clear();
+        window.bindings.clear();
+        window.stamp = 0;
         window.focus = 0;
         window.unavailable = None;
         true
@@ -409,9 +454,14 @@ impl<B: Bus> BridgeCore<B> {
             ids: HashMap::new(),
             next_id: 1,
             sent: BTreeMap::new(),
+            bindings: BTreeMap::new(),
+            stamp: 0,
             focus: 0,
             unavailable: None,
         });
+        if entry.watch != watch {
+            entry.stamp = 0;
+        }
         entry.watch = watch;
         entry.frame = None;
         self.read(&id).into_iter().collect()
@@ -452,7 +502,7 @@ impl<B: Bus> BridgeCore<B> {
             Ok(key) => key,
             Err(message) => return self.unavailable(window_id, message),
         };
-        let (nodes, focus) = match self.walk(window_id, &frame, &watch) {
+        let Walk { nodes, focus, bindings } = match self.walk(window_id, &frame, &watch) {
             Ok(tree) => tree,
             Err(message) => return self.unavailable(window_id, message),
         };
@@ -472,13 +522,21 @@ impl<B: Bus> BridgeCore<B> {
             .cloned()
             .collect();
         let focus_changed = window.focus != focus;
+        let same_offers = window.stamp != 0 && window.bindings == bindings;
+        window.bindings = bindings;
         window.sent = nodes;
         window.focus = focus;
         window.ids.retain(|_, id| window.sent.contains_key(id));
-        if !first && changed.is_empty() && removes.is_empty() && !focus_changed {
+        if !first && same_offers && changed.is_empty() && removes.is_empty() && !focus_changed {
             return None;
         }
+        window.stamp = NEXT_STAMP
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |stamp| {
+                Some(stamp.wrapping_add(1).max(1))
+            })
+            .unwrap_or_default();
         Some(Output::Give {
+            stamp: window.stamp,
             window_id: window_id.to_string(),
             nodes: changed,
             removes: if first { Vec::new() } else { removes },
@@ -491,6 +549,8 @@ impl<B: Bus> BridgeCore<B> {
         let window = self.windows.get_mut(window_id)?;
         window.frame = None;
         window.sent.clear();
+        window.bindings.clear();
+        window.stamp = 0;
         window.focus = 0;
         if window.unavailable.as_ref() == Some(&message) {
             return None;
@@ -504,12 +564,7 @@ impl<B: Bus> BridgeCore<B> {
 
     /// Reads the tree under `frame`, breadth first: what is drawn, within
     /// the bounds, with each node's place in the window's own coordinates.
-    fn walk(
-        &mut self,
-        window_id: &str,
-        frame: &NodeKey,
-        watch: &Watch,
-    ) -> Result<(BTreeMap<u32, OutNode>, u32), String> {
+    fn walk(&mut self, window_id: &str, frame: &NodeKey, watch: &Watch) -> Result<Walk, String> {
         let root = self
             .bus
             .node(frame)
@@ -520,13 +575,12 @@ impl<B: Bus> BridgeCore<B> {
         let deadline = Instant::now() + WALK_TIME;
         let mut reads = 1usize;
         let mut seen: HashSet<NodeKey> = HashSet::from([frame.clone()]);
-        let mut out = BTreeMap::new();
+        let mut walk = Walk::default();
         let mut bytes = 0usize;
-        let mut focus = 0;
         let mut queue: VecDeque<(NodeKey, Option<RawNode>, u32, u32, usize)> =
             VecDeque::from([(frame.clone(), Some(root), 0, 0, 0)]);
         while let Some((key, node, parent, index, depth)) = queue.pop_front() {
-            if out.len() >= MAX_NODES || reads >= MAX_READS || Instant::now() >= deadline {
+            if walk.nodes.len() >= MAX_NODES || reads >= MAX_READS || Instant::now() >= deadline {
                 break;
             }
             let node = match node {
@@ -547,42 +601,28 @@ impl<B: Bus> BridgeCore<B> {
                 continue;
             }
             let id = self.id_for(window_id, &key);
-            let role = vocab::role(node.role, node.states);
-            let focusable = node.states.focusable();
-            let takes_value = node.editable_text || node.value.is_some() && node.states.editable();
-            let (x, y, w, h) = node.extents.unwrap_or_default();
-            let out_node = OutNode {
-                id,
-                parent,
-                index,
-                role: vocab::role_name(role),
-                name: cap(&node.name, NAME_BYTES),
-                value: value_of(&node),
-                states: vocab::states(node.states),
-                actions: vocab::actions(&node.actions, focusable, takes_value),
-                x: unscale_coord(x.saturating_add(offset.0), scale),
-                y: unscale_coord(y.saturating_add(offset.1), scale),
-                width: unscale_coord(w.max(0), scale).max(0),
-                height: unscale_coord(h.max(0), scale).max(0),
-            };
+            let out_node = describe(&node, id, parent, index, offset, scale);
             let size = 64 + out_node.role.len() + out_node.name.len() + out_node.value.len();
             if bytes + size > MAX_BYTES {
                 break;
             }
             bytes += size;
             if node.states.focused() {
-                focus = id;
+                walk.focus = id;
             }
-            out.insert(id, out_node);
+            if out_node.actions != 0 && node.actions.len() <= 32 && node.actions.iter().all(|name| name.len() <= 128) {
+                walk.bindings.insert(id, (node.role, node.actions));
+            }
+            walk.nodes.insert(id, out_node);
             if depth < MAX_DEPTH {
                 for (i, child) in node.children.into_iter().take(MAX_CHILDREN).enumerate() {
-                    if seen.insert(child.clone()) {
+                    if child.0 == frame.0 && seen.insert(child.clone()) {
                         queue.push_back((child, None, id, i as u32, depth + 1));
                     }
                 }
             }
         }
-        Ok((out, focus))
+        Ok(walk)
     }
 
     fn id_for(&mut self, window_id: &str, key: &NodeKey) -> u32 {
@@ -611,9 +651,15 @@ pub(crate) mod tests {
         pub apps: Vec<(NodeKey, u32)>,
         pub nodes: HashMap<NodeKey, RawNode>,
         pub reads: usize,
+        pub calls: std::sync::Arc<std::sync::Mutex<Vec<(NodeKey, i32)>>>,
     }
 
     impl Bus for FakeBus {
+        fn do_action(&mut self, key: &NodeKey, index: i32) -> Result<bool, String> {
+            self.calls.lock().unwrap().push((key.clone(), index));
+            Ok(true)
+        }
+
         fn apps(&mut self) -> Result<Vec<(NodeKey, u32)>, String> {
             Ok(self.apps.clone())
         }
@@ -738,6 +784,113 @@ pub(crate) mod tests {
             ] => (nodes, removes, *focus),
             other => panic!("one Give: {other:?}"),
         }
+    }
+
+    fn offered_button() -> (BridgeCore<FakeBus>, u32, u32) {
+        let mut bus = FakeBus::default();
+        bus.gtk_window(":1.7", 700, "/w", "Notes", (400, 300));
+        bus.nodes.get_mut(&key(":1.7", "/w/button")).unwrap().actions = vec!["showMenu".into(), "press".into()];
+        let mut core = BridgeCore::new(bus);
+        let outputs = core.watch(watch("0x5", 700, "Notes", (400, 300)));
+        let [Output::Give { stamp, nodes, .. }] = outputs.as_slice() else {
+            panic!()
+        };
+        let id = nodes.iter().find(|n| n.role == "button").unwrap().id;
+        (core, *stamp, id)
+    }
+
+    #[test]
+    fn prepare_matches_the_live_window_owner_path_and_exact_toolkit_action_then_invokes_its_index() {
+        let (mut core, stamp, node) = offered_button();
+        assert!(core.prepare("0x6", stamp, node, action::CLICK).is_none());
+        assert!(
+            core.prepare("0x5", stamp.wrapping_add(1), node, action::CLICK)
+                .is_none()
+        );
+        assert!(
+            core.prepare("0x5", stamp, node, action::CLICK | action::SHOW_CONTEXT_MENU)
+                .is_none()
+        );
+        let prepared = core.prepare("0x5", stamp, node, action::CLICK).unwrap();
+        assert!(core.bus.calls.lock().unwrap().is_empty());
+        assert_eq!(core.invoke(prepared), 1);
+        assert_eq!(*core.bus.calls.lock().unwrap(), [(key(":1.7", "/w/button"), 1)]);
+        let mut late = core.prepare("0x5", stamp, node, action::CLICK).unwrap();
+        late.until = Instant::now();
+        assert_eq!(core.invoke(late), 0);
+        let stale = core.prepare("0x5", stamp, node, action::CLICK).unwrap();
+        core.unwatch("0x5");
+        core.watch(watch("0x5", 700, "Notes", (400, 300)));
+        assert_eq!(core.invoke(stale), 0);
+        assert_eq!(core.bus.calls.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_bus_cannot_redirect_an_advertised_act_by_changing_a_node_or_its_ancestry() {
+        for change in [
+            "owner",
+            "process",
+            "frame",
+            "ambiguous",
+            "reparent",
+            "hidden",
+            "disabled",
+            "moved",
+            "name",
+            "role",
+            "action",
+            "index",
+            "gone",
+        ] {
+            let (mut core, stamp, node) = offered_button();
+            let ready = core.prepare("0x5", stamp, node, action::CLICK).unwrap();
+            let bus = &mut core.bus;
+            let button = key(":1.7", "/w/button");
+            let frame = key(":1.7", "/w");
+            let target = bus.nodes.get_mut(&button).unwrap();
+            match change {
+                "owner" => bus.nodes.get_mut(&frame).unwrap().children[0].0 = ":1.8".into(),
+                "process" => bus.apps[0].1 += 1,
+                "frame" => bus.nodes.get_mut(&frame).unwrap().name = "Other".into(),
+                "ambiguous" => bus.gtk_window(":1.7", 700, "/other", "Notes", (400, 300)),
+                "reparent" => bus.nodes.get_mut(&frame).unwrap().children.swap(0, 1),
+                "hidden" => target.states = AtspiStates::of(&[st::SENSITIVE, st::FOCUSABLE]),
+                "disabled" => target.states = AtspiStates::of(&[st::SHOWING, st::VISIBLE, st::FOCUSABLE]),
+                "moved" => target.extents.as_mut().unwrap().0 += 1,
+                "name" => target.name = "Discard".into(),
+                "role" => target.role = 61,
+                "action" => target.actions[1] = "toggle".into(),
+                "index" => target.actions.reverse(),
+                "gone" => {
+                    bus.nodes.remove(&button);
+                }
+                _ => unreachable!(),
+            }
+            assert!(core.prepare("0x5", stamp, node, action::CLICK).is_none(), "{change}");
+            assert_eq!(core.invoke(ready), 0, "{change} after ready");
+            assert!(core.bus.calls.lock().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_changed_toolkit_action_has_a_new_offer_even_when_its_tree_bit_is_unchanged() {
+        let (mut core, stamp, node) = offered_button();
+        let target = key(":1.7", "/w/button");
+        core.bus.nodes.get_mut(&target).unwrap().actions[1] = "toggle".into();
+        let updates = core.refresh(None);
+        let [Output::Give { stamp: next, nodes, .. }] = updates.as_slice() else {
+            panic!()
+        };
+        assert!(nodes.is_empty());
+        assert_ne!(*next, stamp);
+        assert!(core.prepare("0x5", stamp, node, action::CLICK).is_none());
+        assert!(core.prepare("0x5", *next, node, action::CLICK).is_some());
+        core.bus.nodes.get_mut(&target).unwrap().actions.push("click".into());
+        let outputs = core.refresh(None);
+        let [Output::Give { stamp, .. }] = outputs.as_slice() else {
+            panic!()
+        };
+        assert!(core.prepare("0x5", *stamp, node, action::CLICK).is_none());
     }
 
     #[test]

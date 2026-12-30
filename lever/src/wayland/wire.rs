@@ -129,7 +129,7 @@ impl RawWayland {
         self.session.registry()
     }
 
-    pub(super) fn globals(&self) -> &[Global] {
+    pub(crate) fn globals(&self) -> &[Global] {
         self.session.globals()
     }
 

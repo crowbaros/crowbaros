@@ -34,11 +34,11 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 pub use crowbar_protocol::lever::{
-    MCP_SERVER_NAME, TOOL_CANCEL_TASK, TOOL_CAPTURE, TOOL_CAPTURE_DISPLAY, TOOL_CAPTURE_WINDOW, TOOL_CLICK,
-    TOOL_DELEGATE, TOOL_DELEGATE_TARGETS, TOOL_DESKTOP_CONTEXT, TOOL_DOUBLE_CLICK, TOOL_DRAG, TOOL_END_WAIT,
-    TOOL_FIND_NOTES, TOOL_GENERATE_IMAGE, TOOL_INTEGRATE_TASK, TOOL_KEEP_NOTE, TOOL_KEY, TOOL_LAUNCH_THREAD,
-    TOOL_LIST_HARNESSES, TOOL_LIST_PROJECTS, TOOL_LIST_THREADS, TOOL_LIST_WAITS, TOOL_MAKE_PROJECT, TOOL_PROJECT_GOAL,
-    TOOL_READ_CLIPBOARD, TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_THREAD, TOOL_READ_TREE,
+    MCP_SERVER_NAME, TOOL_ACT_ON_TREE, TOOL_CANCEL_TASK, TOOL_CAPTURE, TOOL_CAPTURE_DISPLAY, TOOL_CAPTURE_WINDOW,
+    TOOL_CLICK, TOOL_DELEGATE, TOOL_DELEGATE_TARGETS, TOOL_DESKTOP_CONTEXT, TOOL_DOUBLE_CLICK, TOOL_DRAG,
+    TOOL_END_WAIT, TOOL_FIND_NOTES, TOOL_GENERATE_IMAGE, TOOL_INTEGRATE_TASK, TOOL_KEEP_NOTE, TOOL_KEY,
+    TOOL_LAUNCH_THREAD, TOOL_LIST_HARNESSES, TOOL_LIST_PROJECTS, TOOL_LIST_THREADS, TOOL_LIST_WAITS, TOOL_MAKE_PROJECT,
+    TOOL_PROJECT_GOAL, TOOL_READ_CLIPBOARD, TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_THREAD, TOOL_READ_TREE,
     TOOL_REMOVE_TASK_COPIES, TOOL_REQUEST_SECRET, TOOL_REQUEST_THREAD, TOOL_RUN_AS_ROOT, TOOL_RUN_AS_ROOT_IN_ORDER,
     TOOL_RUN_PROJECT_SCRIPT, TOOL_SCROLL, TOOL_SEND_THREAD, TOOL_SET_WAIT, TOOL_START_RECORDING, TOOL_STOP_RECORDING,
     TOOL_STOP_THREAD, TOOL_TASK_MESSAGE, TOOL_TASK_MESSAGES, TOOL_TASK_RESULT, TOOL_TASK_WORKSPACE, TOOL_TYPE,
@@ -59,6 +59,7 @@ pub(crate) const AUTO_ALLOWED_BUILTIN_TOOLS: &[&str] = &[
     TOOL_CAPTURE,
     TOOL_START_RECORDING,
     TOOL_STOP_RECORDING,
+    TOOL_ACT_ON_TREE,
     TOOL_CLICK,
     TOOL_DOUBLE_CLICK,
     TOOL_DRAG,
@@ -233,6 +234,7 @@ fn call_timeout(tool: &str) -> Duration {
             | TOOL_ZOOM
             | TOOL_READ_TERMINAL
             | TOOL_READ_TREE
+            | TOOL_ACT_ON_TREE
             | TOOL_WAIT
             | TOOL_WAIT_THREAD
             | TOOL_LIST_THREADS
@@ -1261,6 +1263,30 @@ pub fn tool_definitions() -> Value {
             }
         },
         {
+            "name": TOOL_ACT_ON_TREE,
+            "description": "Take one command or control action offered by read_tree. Use the same window and revision. A personal window needs a use share. Check the result before repeating an action.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "Window ID from read_tree." },
+                    "revision": { "type": "string", "description": "Revision from that tree." },
+                    "command": { "type": "string", "description": "Exact window command name. Omit node and action." },
+                    "node": { "type": "integer", "minimum": 1, "maximum": u32::MAX, "description": "Control ID. Give action too and omit command." },
+                    "action": { "type": "string", "enum": crate::tree::vocab::action_names(crate::tree::vocab::INVOKABLE) },
+                    "wait_ms": { "type": "integer", "minimum": 0, "maximum": 5000, "description": "How long to wait for a draw." },
+                    "capture": { "type": "boolean", "description": "Return a capture after the action." }
+                },
+                "required": ["id", "revision"],
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": false,
+                "openWorldHint": true
+            }
+        },
+        {
             "name": TOOL_CLICK,
             "description": "Click once in a window at capture coordinates. The person's windows need a use share. This thread's own windows need none.",
             "inputSchema": {
@@ -1559,7 +1585,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_READ_TREE,
-            "description": "Inspect up to 600 controls and their capture coordinates in a window. The person's windows need a capture or use share. Use read_terminal for foot.",
+            "description": "Inspect window commands and up to 600 controls with capture coordinates. A revision marks a tree usable with act_on_tree. The person's windows need a capture or use share. Use read_terminal for foot.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

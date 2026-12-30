@@ -9,7 +9,7 @@ mod input;
 pub(crate) use clipboard::decode_and_bound_png;
 pub(crate) use clipboard::{read_clipboard_on_socket, read_selection_on_socket};
 pub(crate) use input::PendingDrawWait;
-pub use input::{ThreadInputOp, send_input_op_on_socket};
+pub use input::{ThreadInputOp, send_input_op_on_socket, send_input_op_with_pump};
 
 use crate::{
     fulcrum::FulcrumError,

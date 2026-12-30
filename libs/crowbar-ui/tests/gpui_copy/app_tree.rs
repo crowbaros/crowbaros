@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
-    io::Read,
+    io::{Read, Write},
     os::unix::net::UnixStream,
     rc::Rc,
     sync::{
@@ -24,7 +24,7 @@ use gpui_linux::app_tree::{
 };
 use proptest::prelude::{ProptestConfig, any, prop, proptest};
 use wayland_client::{
-    Connection, Proxy,
+    Connection, Dispatch, Proxy, QueueHandle,
     backend::WaylandError,
     delegate_noop,
     protocol::{
@@ -39,6 +39,93 @@ delegate_noop!(Client: ignore WlRegistry);
 delegate_noop!(Client: ignore WlCompositor);
 delegate_noop!(Client: ignore WlSurface);
 delegate_noop!(Client: ignore CrowbarAppTreeV1);
+
+#[derive(Default)]
+struct ActClient(Vec<(String, u32, u32)>);
+delegate_noop!(ActClient: ignore WlRegistry);
+delegate_noop!(ActClient: ignore WlCompositor);
+delegate_noop!(ActClient: ignore WlSurface);
+
+impl Dispatch<CrowbarAppTreeV1, ()> for ActClient {
+    fn event(
+        this: &mut Self,
+        proxy: &CrowbarAppTreeV1,
+        event: wire::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let wire::Event::Act {
+            surface,
+            serial,
+            stamp,
+            command,
+            node,
+            action,
+        } = event;
+        assert_eq!((surface.id().protocol_id(), serial, stamp), (5, 42, 41));
+        this.0.push((command, node, action));
+        proxy.finished(serial, 1);
+    }
+}
+
+#[test]
+fn gpuis_wayland_client_reads_and_answers_fulcrums_tree_act_messages() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../compositor/tests/fixtures/tree-acts/");
+    let fixture = |name: &str| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        Ok(std::fs::read_to_string(dir.join(format!("app-{name}.hex")))?
+            .split_whitespace()
+            .map(|s| u8::from_str_radix(s, 16))
+            .collect::<Result<Vec<_>, _>>()?)
+    };
+    let (client, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let connection = Connection::from_socket(client)?;
+    let mut queue = connection.new_event_queue::<ActClient>();
+    let qh = queue.handle();
+    let registry = connection.display().get_registry(&qh, ());
+    let compositor: WlCompositor = registry.bind(1, 1, &qh, ());
+    let tree: CrowbarAppTreeV1 = registry.bind(2, 2, &qh, ());
+    let surface = compositor.create_surface(&qh, ());
+    assert_eq!((tree.id().protocol_id(), surface.id().protocol_id()), (4, 5));
+    tree.offer(&surface, 41);
+    connection.flush()?;
+    loop {
+        let mut header = [0u8; 8];
+        peer.read_exact(&mut header)?;
+        let mut fields = header.as_slice();
+        let object = word(&mut fields);
+        let mut data = header.to_vec();
+        data.resize((word(&mut fields) >> 16) as usize, 0);
+        peer.read_exact(&mut data[8..])?;
+        if object == 4 {
+            assert_eq!(data, fixture("offer")?);
+            break;
+        }
+    }
+    let mut state = ActClient::default();
+    for name in ["command", "control"] {
+        peer.write_all(&fixture(name)?)?;
+        connection
+            .prepare_read()
+            .ok_or("a tree event is already queued")?
+            .read()?;
+        assert_eq!(queue.dispatch_pending(&mut state)?, 1);
+        connection.flush()?;
+        let expected = fixture("finished")?;
+        let mut reply = vec![0; expected.len()];
+        peer.read_exact(&mut reply)?;
+        assert_eq!(reply, expected);
+    }
+    assert_eq!(
+        state.0,
+        [
+            ("notes::Save".into(), 0, 0),
+            (String::new(), 17, wire::Action::Click.bits())
+        ]
+    );
+    Ok(())
+}
 
 #[derive(Debug, PartialEq)]
 struct Control {

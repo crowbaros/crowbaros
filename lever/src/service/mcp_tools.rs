@@ -1135,7 +1135,8 @@ impl Service {
                 };
                 self.handle_mcp_share_tool(site, tool, target, fresh)
             }
-            mcp::TOOL_CLICK
+            mcp::TOOL_ACT_ON_TREE
+            | mcp::TOOL_CLICK
             | mcp::TOOL_DOUBLE_CLICK
             | mcp::TOOL_DRAG
             | mcp::TOOL_SCROLL
@@ -1377,6 +1378,45 @@ fn parse_input_tool_args(tool: &str, arguments: &Value) -> Result<PendingInputOp
     };
 
     match tool {
+        mcp::TOOL_ACT_ON_TREE => {
+            check_allowed(&["id", "revision", "command", "node", "action", "wait_ms", "capture"])?;
+            let revision = map
+                .get("revision")
+                .and_then(Value::as_str)
+                .filter(|r| r.len() == 32 && r.bytes().all(|ch| ch.is_ascii_hexdigit()))
+                .ok_or("Use a revision from read_tree for this window.")?;
+            let (command, node, action) = match (map.get("command"), map.get("node"), map.get("action")) {
+                (Some(Value::String(command)), None, None)
+                    if !command.is_empty()
+                        && command.len()
+                            <= fulcrum_wire::protocol::crowbar_app_tree_v1::crowbar_app_tree_v1::limit::COMMAND_BYTES
+                                as usize
+                        && !command.chars().any(char::is_control) =>
+                {
+                    (command.clone(), 0, 0)
+                }
+                (None, Some(node), Some(Value::String(name))) => {
+                    let node = node
+                        .as_u64()
+                        .and_then(|n| u32::try_from(n).ok())
+                        .filter(|n| *n != 0)
+                        .ok_or("Use a positive control ID from read_tree.")?;
+                    let action = crate::tree::vocab::action_bit(name)
+                        .ok_or("Use an action offered for this control by read_tree.")?;
+                    (String::new(), node, action)
+                }
+                _ => return Err("Give either one command name or a node and action from read_tree.".into()),
+            };
+            Ok(PendingInputOp::Tree {
+                id,
+                revision: revision.to_owned(),
+                command,
+                node,
+                action,
+                wait_ms: parse_wait_ms()?,
+                capture: parse_capture()?,
+            })
+        }
         mcp::TOOL_CLICK | mcp::TOOL_DOUBLE_CLICK => {
             check_allowed(&["id", "x", "y", "button", "wait_ms", "capture"])?;
             Ok(PendingInputOp::Click {
@@ -1492,8 +1532,58 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_tree_act_takes_a_revision_and_one_exact_command_or_one_numbered_control_act() {
+        use crate::tree::vocab;
+        let parse = |args: Value| parse_input_tool_args(mcp::TOOL_ACT_ON_TREE, &args);
+        let revision = "0123456789abcdef0123456789abcdef";
+        let mut args =
+            json!({"id":"0x5", "revision": revision, "command":"notes::Save", "wait_ms": 5000, "capture": true});
+        assert!(
+            matches!(parse(args.clone()), Ok(PendingInputOp::Tree {command, node:0, action:0, wait_ms:Some(5000), capture:true, ..}) if command == "notes::Save")
+        );
+        args["revision"] = json!("old");
+        assert!(parse(args).is_err());
+        for action in vocab::action_names(vocab::INVOKABLE) {
+            let op = parse(json!({"id":"0x5", "revision":revision, "node":u32::MAX, "action":action})).unwrap();
+            let PendingInputOp::Tree {
+                node: u32::MAX,
+                action: bit,
+                command,
+                ..
+            } = op
+            else {
+                panic!()
+            };
+            assert!(command.is_empty() && bit.is_power_of_two());
+            assert_eq!(vocab::action_names(bit), [action]);
+        }
+        for mut choice in [
+            json!({}),
+            json!({"command":""}),
+            json!({"command":"two\ncommands"}),
+            json!({"command":"x".repeat(3073)}),
+            json!({"command":"notes::Save", "node":1}),
+            json!({"command":"a", "action":"click"}),
+            json!({"command":"a", "node":2, "action":"click"}),
+            json!({"node":1}),
+            json!({"action":"click"}),
+            json!({"node":0, "action":"click"}),
+            json!({"node":4294967296_u64, "action":"click"}),
+            json!({"node":1, "action":"set_value"}),
+            json!({"node":1, "action":"Click"}),
+            json!({"node":1, "action":"click", "x":0}),
+            json!({"command":"a", "wait_ms":5001}),
+        ] {
+            choice["id"] = json!("0x5");
+            choice["revision"] = json!(revision);
+            assert!(parse(choice.clone()).is_err(), "{choice}");
+        }
+    }
+
+    #[test]
     fn parse_input_tool_args_rejects_display_names_and_bare_hex_prefix_across_all_input_tools() {
         let cases = [
+            (mcp::TOOL_ACT_ON_TREE, json!({ "id": "HDMI-A-2", "command":"Save" })),
             (mcp::TOOL_CLICK, json!({ "id": "HDMI-A-2", "x": 10, "y": 20 })),
             (mcp::TOOL_TYPE, json!({ "id": "HDMI-A-2", "text": "hi" })),
             (mcp::TOOL_KEY, json!({ "id": "DP-1", "key": "Return" })),

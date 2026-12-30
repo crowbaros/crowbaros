@@ -260,39 +260,63 @@ pub fn actions(names: &[String], focusable: bool, takes_value: bool) -> u32 {
     out
 }
 
+pub const INVOKABLE: u32 = action::CLICK
+    | action::FOCUS
+    | action::EXPAND
+    | action::COLLAPSE
+    | action::INCREMENT
+    | action::DECREMENT
+    | action::SHOW_CONTEXT_MENU
+    | action::SCROLL_INTO_VIEW
+    | action::BLUR
+    | action::HIDE_TOOLTIP
+    | action::SHOW_TOOLTIP
+    | action::SCROLL_DOWN
+    | action::SCROLL_LEFT
+    | action::SCROLL_RIGHT
+    | action::SCROLL_UP;
+
+const ACTIONS: [(u32, Action); 22] = [
+    (action::CLICK, Action::Click),
+    (action::FOCUS, Action::Focus),
+    (action::SET_VALUE, Action::SetValue),
+    (action::EXPAND, Action::Expand),
+    (action::COLLAPSE, Action::Collapse),
+    (action::INCREMENT, Action::Increment),
+    (action::DECREMENT, Action::Decrement),
+    (action::SHOW_CONTEXT_MENU, Action::ShowContextMenu),
+    (action::REPLACE_SELECTED_TEXT, Action::ReplaceSelectedText),
+    (action::SCROLL_INTO_VIEW, Action::ScrollIntoView),
+    (action::BLUR, Action::Blur),
+    (action::CUSTOM_ACTION, Action::CustomAction),
+    (action::HIDE_TOOLTIP, Action::HideTooltip),
+    (action::SHOW_TOOLTIP, Action::ShowTooltip),
+    (action::SCROLL_DOWN, Action::ScrollDown),
+    (action::SCROLL_LEFT, Action::ScrollLeft),
+    (action::SCROLL_RIGHT, Action::ScrollRight),
+    (action::SCROLL_UP, Action::ScrollUp),
+    (action::SCROLL_TO_POINT, Action::ScrollToPoint),
+    (action::SET_SCROLL_OFFSET, Action::SetScrollOffset),
+    (action::SET_TEXT_SELECTION, Action::SetTextSelection),
+    (
+        action::SET_SEQUENTIAL_FOCUS_NAVIGATION_STARTING_POINT,
+        Action::SetSequentialFocusNavigationStartingPoint,
+    ),
+];
+
+pub fn action_bit(name: &str) -> Option<u32> {
+    ACTIONS
+        .into_iter()
+        .find_map(|(bit, action)| (bit & INVOKABLE != 0 && action_name(action) == name).then_some(bit))
+}
+
 /// AccessKit's names for the act bits, for the tree tool.
 pub fn action_names(bits: u32) -> Vec<String> {
-    [
-        (action::CLICK, Action::Click),
-        (action::FOCUS, Action::Focus),
-        (action::SET_VALUE, Action::SetValue),
-        (action::EXPAND, Action::Expand),
-        (action::COLLAPSE, Action::Collapse),
-        (action::INCREMENT, Action::Increment),
-        (action::DECREMENT, Action::Decrement),
-        (action::SHOW_CONTEXT_MENU, Action::ShowContextMenu),
-        (action::REPLACE_SELECTED_TEXT, Action::ReplaceSelectedText),
-        (action::SCROLL_INTO_VIEW, Action::ScrollIntoView),
-        (action::BLUR, Action::Blur),
-        (action::CUSTOM_ACTION, Action::CustomAction),
-        (action::HIDE_TOOLTIP, Action::HideTooltip),
-        (action::SHOW_TOOLTIP, Action::ShowTooltip),
-        (action::SCROLL_DOWN, Action::ScrollDown),
-        (action::SCROLL_LEFT, Action::ScrollLeft),
-        (action::SCROLL_RIGHT, Action::ScrollRight),
-        (action::SCROLL_UP, Action::ScrollUp),
-        (action::SCROLL_TO_POINT, Action::ScrollToPoint),
-        (action::SET_SCROLL_OFFSET, Action::SetScrollOffset),
-        (action::SET_TEXT_SELECTION, Action::SetTextSelection),
-        (
-            action::SET_SEQUENTIAL_FOCUS_NAVIGATION_STARTING_POINT,
-            Action::SetSequentialFocusNavigationStartingPoint,
-        ),
-    ]
-    .into_iter()
-    .filter(|(bit, _)| bits & bit != 0)
-    .map(|(_, act)| action_name(act))
-    .collect()
+    ACTIONS
+        .into_iter()
+        .filter(|(bit, _)| bits & bit != 0)
+        .map(|(_, act)| action_name(act))
+        .collect()
 }
 
 /// Names for the state bits, for the tree tool.
