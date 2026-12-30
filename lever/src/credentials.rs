@@ -98,6 +98,7 @@ fn explicit_marker(lower: &str) -> bool {
     lower
         .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'))
         .any(|part| {
+            let part = part.trim_start_matches('_');
             [
                 "sk-",
                 "ghp_",
@@ -114,6 +115,7 @@ fn explicit_marker(lower: &str) -> bool {
             .iter()
             .any(|marker| part.starts_with(marker))
                 || part
+                    .trim_end_matches('_')
                     .strip_prefix("npm_")
                     .is_some_and(|value| value.len() >= 20 && value.bytes().all(|c| c.is_ascii_alphanumeric()))
         })
@@ -141,24 +143,25 @@ pub(crate) fn user_option(arg: &str, next: Option<&str>) -> bool {
 }
 
 fn unwrapped(word: &str) -> &str {
-    word.trim_matches(['"', '\'', '`', '*', '~', ',', '.', ';', '!', '?', '(', ')', '[', ']'])
+    word.trim_matches([
+        '"', '\'', '`', '*', '_', '~', ',', '.', ';', '!', '?', '(', ')', '[', ']',
+    ])
+}
+
+fn environment_reference(value: &str) -> bool {
+    let Some(reference) = value.strip_prefix('$') else {
+        return false;
+    };
+    let name = reference
+        .strip_prefix('{')
+        .and_then(|s| s.strip_suffix('}'))
+        .unwrap_or(reference);
+    !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 fn literal_value(word: &str) -> bool {
     let value = unwrapped(word);
-    if value.is_empty() || value.starts_with("op://") || value.starts_with('<') || value.starts_with('>') {
-        return false;
-    }
-    if let Some(reference) = value.strip_prefix('$') {
-        let name = reference
-            .strip_prefix('{')
-            .and_then(|s| s.strip_suffix('}'))
-            .unwrap_or(reference);
-        if !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-            return false;
-        }
-    }
-    true
+    !value.is_empty() && !value.starts_with("op://") && !value.starts_with(['<', '>']) && !environment_reference(value)
 }
 
 fn authorization(word: &str, value: &str) -> bool {
@@ -169,7 +172,7 @@ fn authorization(word: &str, value: &str) -> bool {
             "token" | "tokens" | "auth" | "authentication" | "header" | "headers"
         ) && literal_value(value);
     }
-    if !scheme.eq_ignore_ascii_case("basic") {
+    if !scheme.eq_ignore_ascii_case("basic") || environment_reference(value) {
         return false;
     }
     let encoded = value
@@ -233,7 +236,7 @@ fn assignment(previous: &str, word: &str, next: Option<&str>, after: Option<&str
             continue;
         };
         if part.ends_with(':') {
-            let field = unwrapped(name).trim_matches('_');
+            let field = unwrapped(name);
             if value.starts_with("//")
                 || (!inline && heading(previous, name, value))
                 || ((name.ends_with(['"', '\'']) || field == "secret")
