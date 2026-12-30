@@ -96,6 +96,47 @@ fn follow(peer: &mut UnixStream, thread: &str, text: &str) -> Value {
 }
 
 #[test]
+fn a_side_in_a_managed_copy_can_tell_the_parent_once_only_while_the_copy_matches() {
+    for changed in [false, true] {
+        let dir = TempDir::new();
+        let root = dir.0.join("Book");
+        repo(&root);
+        let manager = manager_with_groups(&dir.0);
+        let lever = start_with_manager(&dir.0, &manager.socket, Vec::new());
+        let mut person = handshake(&lever.person);
+        let mut drawer = handshake(&lever.surface);
+        let project = open(&mut person, &root);
+        let (parent, path) = launch_in_copy(&mut person, &project);
+        let tell = json!({"name":"send_thread","arguments":{"thread_id":parent,"message":"Wait for the dates."}});
+        fs::write(dir.0.join("tool-calls"), json!([tell, tell]).to_string()).unwrap();
+        fs::write(dir.0.join("bridge-apart"), "").unwrap();
+        let side = beside(
+            &mut drawer,
+            ask(&project, &resume(&mut person, &parent), 1, "Use the review tools"),
+        );
+        wait_until("the bridge to start", || dir.0.join("bridge-up").exists());
+        real_client::place_in_group(&thread_groups(&dir.0), &side);
+        if changed {
+            git(&path, &["switch", "-c", "other"]);
+        }
+        fs::write(dir.0.join("placed"), "").unwrap();
+        let replies = &tool_results(&mut drawer, &side, 1)["replies"];
+        if changed {
+            assert!(
+                replies[0]["error"].is_string() && replies[1]["error"].is_string(),
+                "{replies}"
+            );
+            assert_eq!(turn_count(&mut person, &parent), 1);
+        } else {
+            assert_eq!(replies[0]["delivered"], "started", "{replies}");
+            assert_eq!(replies[1]["delivered"], "already", "{replies}");
+            assert_eq!(turn_done(&mut person, &parent, 2)["state"], "done");
+            assert_eq!(turn_count(&mut person, &parent), 2);
+        }
+    }
+}
+
+#[test]
 fn a_side_in_a_managed_copy_checks_both_folders_before_using_a_draft_or_steering() {
     let dir = TempDir::new();
     let shelf = dir.0.join("Shelf");

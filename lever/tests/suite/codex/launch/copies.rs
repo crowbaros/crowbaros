@@ -28,8 +28,13 @@ fn launch_copy_parent(
     let mut peer = handshake(&lever.person);
     open(&mut peer, shelf);
     let project = open(&mut peer, root);
+    let (parent, path) = launch_in_copy(&mut peer, &project);
+    (lever, peer, project, parent, path)
+}
+
+fn launch_in_copy(peer: &mut UnixStream, project: &str) -> (String, PathBuf) {
     let receipt = call(
-        &mut peer,
+        peer,
         request(json!({
             "project": project,
             "request_id": "copy-parent",
@@ -41,8 +46,8 @@ fn launch_copy_parent(
     assert_eq!(receipt["reply"], "thread-launched", "{receipt}");
     let parent = receipt["thread_id"].as_str().unwrap().to_owned();
     let path = PathBuf::from(receipt["copy_path"].as_str().unwrap());
-    finished(&mut peer, &parent);
-    (lever, peer, project, parent, path)
+    finished(peer, &parent);
+    (parent, path)
 }
 
 fn turn_done(peer: &mut UnixStream, thread: &str, turn: usize) -> Value {
