@@ -162,16 +162,18 @@ fn call(before: &str, at: usize) -> bool {
 
 fn separates_arguments(before: &str, at: usize, next: &str, structured: bool) -> bool {
     let prefix = before[at..].rsplit(',').next().unwrap_or_default().trim();
-    let Some(name) = prefix.strip_suffix('=') else {
+    let Some(name) = prefix.strip_suffix(['=', ':']) else {
         return structured || prefix.is_empty();
     };
+    let separator = &prefix[name.len()..];
     variable_end(name.trim_end()).is_some_and(str::is_empty)
         && (next.starts_with(')')
-            || variable_end(next).is_some_and(|tail| tail.trim_start().starts_with('='))
-            || next
-                .strip_prefix("**")
-                .and_then(variable_end)
-                .is_some_and(|tail| tail.trim_start().starts_with([',', ')'])))
+            || variable_end(next).is_some_and(|tail| tail.trim_start().starts_with(separator))
+            || separator == "="
+                && next
+                    .strip_prefix("**")
+                    .and_then(variable_end)
+                    .is_some_and(|tail| tail.trim_start().starts_with([',', ')'])))
 }
 
 fn paragraph_break(text: &str) -> bool {
@@ -182,7 +184,10 @@ fn paragraph_break(text: &str) -> bool {
         } else {
             rest
         };
-        rest.trim_start_matches([' ', '\t']).starts_with(['\n', '\r'])
+        let line = rest.trim_start_matches([' ', '\t']);
+        line.strip_prefix("\r\n")
+            .or_else(|| line.strip_prefix(['\n', '\r']))
+            .is_some_and(|next| !next.starts_with([' ', '\t', '\r', '\n', ')', '}', ']']))
     })
 }
 
@@ -346,7 +351,7 @@ impl<'a> Context<'a> {
     fn end_of_arguments<'s>(&self, mut rest: &'s str) -> Option<&'s str> {
         let mut nested = Self::new(self.text);
         while let Some((part, tail)) = rest.split_once(')') {
-            if paragraph_break(part) {
+            if paragraph_break(&rest[..=part.len()]) {
                 return None;
             }
             nested = nested.through(rest, part.len());
@@ -408,7 +413,7 @@ impl<'a> Context<'a> {
                         break;
                     }
                     let closer = if matches!(frame, Frame::List(_)) { ']' } else { '}' };
-                    if matches!(frame, Frame::Object(_)) {
+                    if matches!(frame, Frame::Object(_)) && (closed.is_some() || structured) {
                         rest = after_comment(rest, "//");
                     }
                     let trimmed = rest.trim_start();

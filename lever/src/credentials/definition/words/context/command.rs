@@ -76,18 +76,34 @@ fn skip_options<'a>(mut words: &'a [String], flags: &[&str], options: &[&str]) -
         if arg == "--" {
             return Some(rest);
         }
-        words = if options.contains(&arg.as_str()) {
-            rest.get(1..)?
-        } else if flags.contains(&arg.as_str())
-            || options.iter().any(|option| {
-                arg.strip_prefix(option)
-                    .is_some_and(|tail| !option.starts_with("--") || tail.starts_with('='))
-            })
-        {
-            rest
+        words = rest;
+        if arg.starts_with("--") {
+            let (name, value) = arg
+                .split_once('=')
+                .map_or((arg.as_str(), None), |(name, v)| (name, Some(v)));
+            if options.contains(&name) {
+                if value.is_none() {
+                    words = rest.get(1..)?;
+                }
+            } else if !flags.contains(&arg.as_str()) {
+                return None;
+            }
         } else {
-            return None;
-        };
+            let mut short = arg.strip_prefix('-')?.chars().peekable();
+            short.peek()?;
+            while let Some(ch) = short.next() {
+                let flag = format!("-{ch}");
+                if options.contains(&flag.as_str()) {
+                    if short.peek().is_none() {
+                        words = rest.get(1..)?;
+                    }
+                    break;
+                }
+                if !flags.contains(&flag.as_str()) {
+                    return None;
+                }
+            }
+        }
     }
     Some(words)
 }
@@ -111,15 +127,24 @@ fn invocation(mut words: &[String]) -> Option<(&str, &[String])> {
                 &["-i", "--ignore-environment"],
                 &["-u", "--unset", "-C", "--chdir"],
             )?,
-            "docker" if rest.first().is_some_and(|op| op == "exec") => {
+            "docker" => {
+                let rest = match rest {
+                    [compose, op, args @ ..] if compose == "compose" && op == "exec" => args,
+                    [op, args @ ..] if matches!(op.as_str(), "exec" | "run") => args,
+                    _ => return None,
+                };
                 let args = skip_options(
-                    &rest[1..],
-                    &["-i", "-t", "-it", "-ti", "--interactive", "--tty"],
+                    rest,
+                    &["-i", "-t", "-T", "--interactive", "--tty", "--rm"],
                     &["-u", "--user", "-w", "--workdir", "-e", "--env"],
                 )?;
                 args.get(1..)?
             }
-            "kubectl" if rest.first().is_some_and(|op| op == "exec") => {
+            "kubectl" => {
+                let rest = skip_options(rest, &[], &["-n", "--namespace", "--context", "--kubeconfig"])?;
+                if !rest.first().is_some_and(|op| op == "exec") {
+                    return None;
+                }
                 let separator = rest.iter().position(|arg| arg == "--").filter(|&at| at >= 2)?;
                 &rest[separator + 1..]
             }

@@ -179,6 +179,16 @@ fn assigned_literal(name: &str, value: Word<'_>) -> bool {
     value.literal()
 }
 
+fn bearer_type(before: &str, label: Word<'_>) -> bool {
+    before
+        .strip_suffix(':')
+        .is_some_and(|name| unwrapped(name).eq_ignore_ascii_case("type"))
+        && quoted_field(label.source).is_some_and(|(value, rest)| {
+            let rest = rest.trim_start_matches([' ', '\t']);
+            value.eq_ignore_ascii_case("bearer") && (rest.is_empty() || rest.starts_with([',', '}', '\n', '\r']))
+        })
+}
+
 fn authorization(word: &str, value: Word<'_>) -> bool {
     let scheme = word.trim_matches(|c: char| !c.is_ascii_alphanumeric());
     if scheme.eq_ignore_ascii_case("bearer") {
@@ -363,13 +373,9 @@ pub(crate) fn in_definition(text: &str) -> bool {
             current
         };
         if scheme(unwrapped(label.raw))
-            && label.quoted().is_some_and(|value| {
-                header_reference(value)
-                    || value.eq_ignore_ascii_case("bearer")
-                        && before
-                            .strip_suffix(':')
-                            .is_some_and(|field| unwrapped(field).eq_ignore_ascii_case("type"))
-            })
+            && label
+                .quoted()
+                .is_some_and(|value| header_reference(value) || bearer_type(before, label))
         {
             continue;
         }
