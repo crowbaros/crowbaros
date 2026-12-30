@@ -10166,12 +10166,13 @@ A thread covers its own retained turns. Each preview names the actual
 destination of an earlier [integration](#integrate-copies) alone. Use that
 integration's receipt to recover the destination.
 
-The preview processes each file once, undoing selected edits newest first.
-It uses the turns that reported the file. A concurrent turn that merely
-observed a change cannot claim it. Lever combines the reported changes,
-keeping separate edits between turns. If the person later chose a middle
-version, the preview leaves it alone. If any selected edit in the file
-cannot be separated, the whole file stays. An assignment whose recovery
+The preview processes each file once. It uses the turns that reported
+the file. A concurrent turn that merely observed a change cannot claim
+it. Lever combines the reported changes in turn order. It compares each
+intervening edit with all the work up to that point. Separate edits stay.
+If the person chose a middle version between turns or after the last
+one, the preview leaves that choice alone. If any selected edit in the
+file cannot be separated, the whole file stays. An assignment whose recovery
 point began after the first comparison counts as later even in the same
 second. Without that ordering, overlapping reports remain uncertain.
 
@@ -10257,8 +10258,10 @@ and two minutes to put files back. If a client loses the reply, review
 the selection again to check what went back.
 If a restore stopped partway, the next preview removes only verified
 temporary files, keeps what was already put back and marks it `interrupted`.
-The preview then shows the rest. A retained unfinished restore can still
-be reviewed after its turn leaves the most recent 32.
+Only files that Lever can confirm it put back count toward the receipt.
+The same selection can still find a retained receipt after all its turns
+leave the most recent 32. If a copy has gone or been replaced, review the
+group undo again. You can take it back in the remaining verified folders.
 
 Where the filesystem permits it, Lever writes an unnamed file and
 records its identity before giving it a name. After a restart Lever
@@ -10275,18 +10278,17 @@ archive.
 Lever keeps the files in `recovery.db` in its state folder, readable by this
 account alone. It keeps up to 32 turn points per project and drops the
 oldest turns first when their contents exceed 1 GiB. It keeps the newest
-point and any turn with an unfinished restore. Lever declines a starting
-snapshot that would leave less than 512 MiB free. Deleting a thread
+point and every source turn an unfinished restore needs. Lever declines
+a starting snapshot that would leave less than 512 MiB free. Deleting a thread
 deletes its turn points. The paths it reported editing stay, without its
 name, so that a file it and another
 turn both changed is still `shared`. They go when no turn with a recovery point
 is left from before those edits. A restored file gets a new inode, so
 extended attributes and access lists don't come back. A folder that has to be
-made again gets the permissions recorded for the work that removed its
-file. When the saved permissions differ, only those they have in common
-are allowed. A folder is private when Lever doesn't know the permissions
-or stopped before the restore was done. A folder that the turn made
-stays, empty.
+made again gets only the permissions shared by the turns whose edits
+to its files are being undone. A folder is private when Lever doesn't
+know the permissions or stopped before the restore was done. A folder
+that the turn made stays, empty.
 
 The database also holds the starting snapshots of managed copies and
 the [results of bringing changes back](#integrate-copies). These are

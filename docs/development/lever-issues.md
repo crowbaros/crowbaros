@@ -959,7 +959,8 @@ The [same preview](../../lever/README.md#preview-recovery-point-and-restore-reco
 covers groups and threads. It names the changes to put back and the
 files to leave in place. The person can review the saved undo and take
 it back. [Check the drawer and terminal](../../lab/void/README.md#undo-selected-changes)
-or read the [keyboard and desktop results](lever-selective-undo-2026-12-30.md#keyboard-and-desktop).
+or read the [keyboard and desktop results](lever-selective-undo-2026-12-30.md#keyboard-and-desktop)
+and the [recovery checks across turns and copies](lever-undo-recovery-2026-12-30.md).
 
 - Preview a group spanning two child tasks. Include a later unrelated edit
   and a recorded external effect. Cancel without changing anything, then
