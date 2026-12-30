@@ -14,7 +14,10 @@ fn catalog() -> SavedDelegates {
         "teams":[
             {"name":"second-look","members":[{"role":"researcher"},{"role":"reviewer"}]},
             {"name":"check","members":[{"role":"researcher"}]},
-            {"name":"missing","members":[{"role":"absent"}],"problem":"absent is unavailable."}
+            {"name":"missing","members":[{"role":"absent"}],"problem":"absent is unavailable."},
+            {"name":"settings","members":[{"role":"reviewer"}]},
+            {"name":"back","members":[{"role":"reviewer"}]},
+            {"name":"remove","members":[{"role":"reviewer"}]}
         ],
         "members":[{"team":"second-look","role":"reviewer","task":"task-one","child":"child-one",
             "access":"parent","target":{"instance":"codex","model":"gpt-5.4","effort":"high"}}]
@@ -79,7 +82,7 @@ fn a_file_role_and_skill_with_the_same_name_can_be_used_and_removed_independentl
     assert!(pick.members[0].continue_child.is_none());
     assert!(pick.team.is_none());
     manage(&mut ctrl);
-    let removed = take(&mut ctrl, "team:remove");
+    let removed = take(&mut ctrl, "team-action:remove");
     assert!(removed.contains(&AgentEffect::Focus(FocusTarget::Composer)));
     assert!(ctrl.render_snapshot().staged_delegate.is_none());
     assert_eq!(ctrl.current_draft(), draft);
@@ -125,7 +128,7 @@ fn a_team_keeps_the_draft_on_back_and_changes_only_the_chosen_member_for_this_me
     assert_eq!(ctrl.current_draft(), draft);
     manage(&mut ctrl);
     take(&mut ctrl, "member:reviewer");
-    take(&mut ctrl, "team:back");
+    take(&mut ctrl, "team-action:back");
     assert_eq!(staged(&ctrl), first);
     take(&mut ctrl, "member:reviewer");
     take(&mut ctrl, "pick:reviewer:codex:gpt-5.4:low:parent");
@@ -164,7 +167,7 @@ fn a_return_is_explicit_and_the_same_name_can_start_fresh() {
 #[test]
 fn ambiguous_or_unavailable_names_do_not_select_a_nearby_choice_or_send() {
     for (name, reason) in [
-        ("check", "Choose a role or a team"),
+        ("check", "Choose a role, team or returning teammate"),
         ("blocked", "Repair the role"),
         ("missing", "absent is unavailable"),
     ] {
@@ -204,10 +207,33 @@ fn team_management_waits_for_the_choices_before_highlighting_the_first_team() {
 }
 
 #[test]
+fn a_team_named_after_a_control_can_be_chosen_and_removed_by_keyboard() {
+    for name in ["settings", "back", "remove"] {
+        let mut ctrl = start("Read the change ");
+        manage(&mut ctrl);
+        take(&mut ctrl, &format!("team:{name}"));
+        take(&mut ctrl, "pick:reviewer:codex:gpt-5.4:high:parent");
+        assert_eq!(staged(&ctrl).team.as_deref(), Some(name));
+        manage(&mut ctrl);
+        let ids = ctrl
+            .menu()
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|item| item.id)
+            .collect::<Vec<_>>();
+        assert_eq!(ids.len(), ids.iter().collect::<std::collections::BTreeSet<_>>().len());
+        take(&mut ctrl, "team-action:remove");
+        assert!(ctrl.render_snapshot().staged_delegate.is_none());
+        assert_eq!(ctrl.current_draft(), "Read the change ");
+    }
+}
+
+#[test]
 fn team_management_opens_settings_without_discarding_the_draft() {
     let mut ctrl = start("Keep this ");
     manage(&mut ctrl);
-    let settings = take(&mut ctrl, "team:settings");
+    let settings = take(&mut ctrl, "team-action:settings");
     assert!(
         settings.contains(&AgentEffect::LaunchSettings {
             page: Some("threads".into())

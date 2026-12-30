@@ -183,7 +183,7 @@ pub(super) fn add_choices(items: &mut Vec<Item>, prefix: &str, query: &str, stat
             .count()
             > 1
     {
-        let reason = "Choose a role or a team with the arrow keys.";
+        let reason = "Choose a role, team or returning teammate with the arrow keys.";
         items.push(item(
             "target:ambiguous".into(),
             "More than one match".into(),
@@ -230,7 +230,7 @@ impl TeamStep {
         }
         if matches!(self, Self::Manage { .. }) {
             menu.items.push(item(
-                "team:settings".into(),
+                "team-action:settings".into(),
                 "Edit saved teams…".into(),
                 "Lever Settings · Threads".into(),
                 "",
@@ -238,7 +238,7 @@ impl TeamStep {
             ));
         }
         menu.items.push(item(
-            "team:back".into(),
+            "team-action:back".into(),
             "Back".into(),
             "Keep the draft".into(),
             "Esc",
@@ -281,7 +281,7 @@ fn manage(
         }
         let what = if choice.team.is_some() { "team" } else { "role" };
         menu.items.push(item(
-            "team:remove".into(),
+            "team-action:remove".into(),
             format!("Remove {what}"),
             "From this message".into(),
             "",
