@@ -90,6 +90,13 @@ fn an_open_delegate_accepts_only_offered_modes_from_the_composer_or_slash_comman
                 if id == "opencode")),
             "{requests:?}"
         );
+        assert!(ctrl.state().modes_loading());
+        let pending = ctrl.handle_intent(AgentIntent::PickerOpened);
+        assert!(
+            !pending
+                .iter()
+                .any(|effect| matches!(effect, AgentEffect::SendLeverCommand(AgentCommand::FetchModes { .. })))
+        );
         let offer = json!({"reply":"models","instance":"opencode","supported":true,
             "models":[{"id":"example","name":"Example"}],"modes":[
                 {"id":"ask-first","name":"Ask first"},{"id":"auto","name":"Auto"},{"id":"full-access","name":"Full access"}]});

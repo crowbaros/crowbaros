@@ -706,7 +706,11 @@ impl AgentSurface {
                 )
             })
             .when_some(
-                state.task_parent().filter(|parent| parent.access.limited()),
+                state.task_parent().filter(|parent| {
+                    parent.access.limited()
+                        && controller.pending_question.is_none()
+                        && !style::shorter_than(window, 560., p)
+                }),
                 |row, parent| {
                     row.child(
                         div()
