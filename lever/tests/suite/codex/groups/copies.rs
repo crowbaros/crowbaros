@@ -11,9 +11,10 @@ use std::process::Command;
 const EDITS: &str = "printf \"$PWD\" > text; echo new > added; rm remove; pwd";
 const SHOWS: &str = concat!(
     r#"(d=$(mktemp -d) && trap 'rm -rf -- "$d"' EXIT && "#,
-    r#"export GIT_INDEX_FILE="$d/index" GIT_OBJECT_DIRECTORY="$d" GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects && "#,
+    r#"export GIT_INDEX_FILE="$d/index" && "#,
     "git read-tree lever-start $(git rev-parse -q --verify HEAD) && ",
-    "{ git add -A --ignore-errors; git diff --cached --name-status --no-renames lever-start; })",
+    r#"export GIT_OBJECT_DIRECTORY="$d" && "#,
+    "{ git add -A --ignore-errors; GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects git diff --cached --name-status --no-renames lever-start; })",
 );
 
 pub(in crate::codex) fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {

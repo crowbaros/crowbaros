@@ -13,9 +13,10 @@ const HERE: &str = "Name the files you changed and say that they are in this cop
 const BRING_OVER: &str = "Bring over only what the request covers.";
 const SHOWS: &str = concat!(
     r#"run (d=$(mktemp -d) && trap 'rm -rf -- "$d"' EXIT && "#,
-    r#"export GIT_INDEX_FILE="$d/index" GIT_OBJECT_DIRECTORY="$d" GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects && "#,
+    r#"export GIT_INDEX_FILE="$d/index" && "#,
     "git read-tree lever-start $(git rev-parse -q --verify HEAD) && ",
-    "{ git add -A --ignore-errors; git diff --cached lever-start; })",
+    r#"export GIT_OBJECT_DIRECTORY="$d" && "#,
+    "{ git add -A --ignore-errors; GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects git diff --cached lever-start; })",
 );
 
 #[test]

@@ -52,9 +52,10 @@ pub(crate) const TIMEOUT: &str = "The copy took more than two minutes. Try again
 pub(crate) const BRANCH_TAKEN: &str = "Another copy already uses this branch. Choose a different name.";
 pub(crate) const SHOW_CHANGES: &str = concat!(
     r#"(d=$(mktemp -d) && trap 'rm -rf -- "$d"' EXIT && "#,
-    r#"export GIT_INDEX_FILE="$d/index" GIT_OBJECT_DIRECTORY="$d" GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects && "#,
+    r#"export GIT_INDEX_FILE="$d/index" && "#,
     "git read-tree lever-start $(git rev-parse -q --verify HEAD) && ",
-    "{ git add -A --ignore-errors; git diff --cached lever-start; })",
+    r#"export GIT_OBJECT_DIRECTORY="$d" && "#,
+    "{ git add -A --ignore-errors; GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects git diff --cached lever-start; })",
 );
 const NO_SPACE: &str =
     "There is not enough free space for this copy. Free some space and try again, or choose another place to work.";

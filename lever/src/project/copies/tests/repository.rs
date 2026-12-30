@@ -1519,11 +1519,13 @@ fn retention_review_after_showing_a_diff_finds_no_temporary_index_or_loose_blobs
     use crate::project::copies::removal::git_files;
 
     let fixture = Fixture::repository();
+    put(&fixture.source, "kept", "already in the object store");
     fixture.commit("first");
     let copy = fixture.given();
     let path = at(&copy);
     put(path, "page", "revised");
     put(path, "next", "new page");
+    put(path, "duplicate", "already in the object store");
     let original = git_files(&copy.working).unwrap();
     let tmp = fixture.root.join("temporary files");
     fs::create_dir(&tmp).unwrap();
