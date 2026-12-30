@@ -371,7 +371,7 @@ impl Store {
         now: i64,
         project_limit: u8,
     ) -> Result<Option<(String, TaskSummary)>, String> {
-        self.all_or_none("start the waiting task", || {
+        self.record_task_start("start the waiting task", std::slice::from_ref(plan), || {
             let Some(waiting) = self.due_task(task)? else {
                 return Ok(None);
             };

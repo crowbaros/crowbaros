@@ -306,6 +306,10 @@ def paired_tasks(*args):
         capture(3, 'stop-requested')
     with gallery_scene('delegate-paired-child', *args) as (_, capture, _, _):
         capture(4, 'destination')
+    with gallery_scene('delegate-paired-ask', *args) as (_, capture, _, _):
+        capture(5, 'handoff')
+    with gallery_scene('delegate-paired-decision', *args) as (_, capture, _, _):
+        capture(6, 'decision')
 
 
 def delegates(*args):
@@ -380,7 +384,7 @@ def main(argv=None):
         prefix, check, steps = 'delegates', delegates, 19
         layouts = (LAYOUTS[0], ('drawer', 360, 'large'), *LAYOUTS[1:])
     elif options.paired_tasks:
-        prefix, check, steps = 'paired-tasks', paired_tasks, 5
+        prefix, check, steps = 'paired-tasks', paired_tasks, 7
         layouts = (LAYOUTS[0], ('drawer', 360, 'large'), *LAYOUTS[1:])
     elif options.generated_images:
         prefix, check, steps = 'generated-images', generated_images, 4

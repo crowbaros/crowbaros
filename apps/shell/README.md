@@ -887,15 +887,13 @@ exercise the choices and verify which prompts reach the harness.
   (`active_streams` in `shares_changed` / `list_shares`, highlighting the pill
   during capture even if a finished group needs review),
   also highlighting briefly on each single take.
-- In a new thread, **Browse commands** starts a slash command in an
-  empty message box. Escape removes the shortcut's slash if you haven't
-  typed anything. **Choose a model** opens search. **Choose a permission
-  mode** puts the keyboard on the current mode. If none is set and
-  **Ask first** is available, it gets focus without being selected.
-  The same controls below the message open the picker in the same places.
-  Opening or closing it keeps your draft and does not change access.
-  **Share clipboard** and **Share a window or display** open the same
-  menus as the buttons below the message.
+- A new thread opens with the keyboard in the message box. In a project
+  and under **No project**, the conversation stays blank until you send
+  a message. If the Agent is unreachable or needs setup, the drawer
+  explains what to do. The controls below the message box let you choose
+  a Model and permission mode, share the clipboard, or share a window or
+  display. Opening and closing a menu keeps your draft and leaves access
+  unchanged.
 - The person drives a thread from the drawer's message box, with slash
   commands. Type `/` at the start of any word to see commands above the box.
   The list follows the cursor, including on later lines. Typing narrows the

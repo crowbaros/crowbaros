@@ -24,6 +24,8 @@ usage: crowbar-agent fleet list                         show this machine and it
        crowbar-agent fleet answer ID IP:PORT            read and answer one question on that machine
        crowbar-agent fleet accept ID THREAD IP:PORT     accept read-only assignments in this thread
        crowbar-agent fleet targets ID IP:PORT           show verified targets and limits
+       crowbar-agent fleet handoffs PARENT ID IP:PORT THREAD
+                                                        offer this destination to the parent Agent
        crowbar-agent fleet assign PARENT TURN KEY MEMBER [MEMBER ...]
        crowbar-agent fleet sync PARENT TASK IP:PORT     send or check a saved assignment
        crowbar-agent fleet decide PARENT TASK IP:PORT   answer a question after checking current limits
@@ -62,6 +64,7 @@ Use a new KEY for each message. If a receipt is missing, use resolve with the sa
 Give one to three members. Each MEMBER is
 ID IP:PORT THREAD INSTANCE MODEL EFFORT ACCESS BRIEF
 Use one argument for the brief. Choose read-only access from fleet targets.
+Keep handoffs open to review new assignments in the parent and follow results and Stop.
 Close sends nothing. The remote task may still be running. Check its outcome on that machine.
 NAME is this machine's name. ID is the other machine's full public ID from fleet list.
 Use a specific local IP for offer, listen, route, accept, share-threads and share-project. Port 0 chooses a free port.
@@ -85,6 +88,7 @@ pub(crate) enum Operation {
     ShareThreads(SocketAddr, bool),
     Accept(String, SocketAddr),
     Targets(SocketAddr),
+    Handoffs(String, SocketAddr, String),
     Route(String, SocketAddr),
     Check(SocketAddr),
     Answer(SocketAddr),
@@ -136,6 +140,10 @@ pub(crate) fn parse(args: &[String]) -> Result<Action, String> {
             peer(id, Operation::Accept((*thread).into(), address(bind)?))
         }
         ["targets", id, at] => peer(id, Operation::Targets(address(at)?)),
+        ["handoffs", parent, id, at, thread] if !parent.trim().is_empty() && !thread.trim().is_empty() => peer(
+            id,
+            Operation::Handoffs((*parent).into(), address(at)?, (*thread).into()),
+        ),
         ["stop", _, _, _] | ["assign" | "sync" | "decide" | "close", ..] => tasks::parse(&words).map(Action::Task),
 
         ["list"] => Ok(Action::List),
@@ -322,6 +330,15 @@ fn use_peer(lever: &mut Connection, pair: FleetPair, operation: &Operation) -> i
                 pair,
                 address: *address,
             },
+        ),
+        Operation::Handoffs(parent, address, thread) => tasks::handoffs(
+            lever,
+            FleetDestination {
+                pair,
+                address: *address,
+            },
+            parent,
+            thread,
         ),
         Operation::Remove => {
             let abandon_moves = match threads::check_removal(lever, &pair) {
@@ -651,6 +668,17 @@ mod tests {
             Ok(Command::Fleet(Action::Peer(id,Operation::Accept(thread,_)))) if id==machine && thread=="owner"));
         assert!(matches!(read(&["fleet","targets",&desk,at]),
             Ok(Command::Fleet(Action::Peer(id,Operation::Targets(_)))) if id==machine));
+        assert!(matches!(read(&["fleet","handoffs","parent",&desk,at,"owner"]),
+            Ok(Command::Fleet(Action::Peer(id,Operation::Handoffs(parent,_,thread))))
+                if id == machine && parent == "parent" && thread == "owner"));
+        for invalid in [
+            ["fleet", "handoffs", "", &desk, at, "owner"],
+            ["fleet", "handoffs", "parent", &desk, at, ""],
+            ["fleet", "handoffs", "parent", "Desk", at, "owner"],
+            ["fleet", "handoffs", "parent", &desk, "example.org:1234", "owner"],
+        ] {
+            assert!(read(&invalid).is_err());
+        }
         let mut words = vec!["fleet", "assign", "parent", "1", "draft"];
         assert!(read(&words).is_err());
         for count in 1..=4 {

@@ -3818,9 +3818,18 @@ fn parses_models_with_their_providers_efforts_and_commands() {
 #[test]
 fn how_long_a_turn_worked_reads_as_seconds_minutes_and_hours() {
     assert_eq!(
-        [0, 8, 59, 60, 65, 3599, 3600, 3725, -3].map(format_elapsed),
+        [0, 8, 59, 60, 65, 3599, 3600, 3601, 3725, -3].map(format_elapsed),
         [
-            "0s", "8s", "59s", "1m 00s", "1m 05s", "59m 59s", "1h 00m", "1h 02m", "0s"
+            "0s",
+            "8s",
+            "59s",
+            "1m 00s",
+            "1m 05s",
+            "59m 59s",
+            "1h 00m 00s",
+            "1h 00m 01s",
+            "1h 02m 05s",
+            "0s"
         ]
     );
     let mut turn = Turn {

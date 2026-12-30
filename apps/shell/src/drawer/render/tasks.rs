@@ -359,13 +359,41 @@ pub(super) fn task_title(task: &TaskSummary) -> String {
     }
 }
 
+pub(super) fn stop_group_help(tasks: &[TaskSummary]) -> &'static str {
+    for task in tasks.iter().filter(|task| task.active_and_attached()) {
+        if let Some(FleetTaskView::Outgoing { handoff, .. }) = task.fleet.as_deref() {
+            return if *handoff {
+                "Cancel the report and request Stop. Keep handoffs open or use fleet sync. Only the assigned machine can confirm Stop."
+            } else {
+                "Cancel the report and request Stop. Use fleet sync for each paired task to send Stop and check the result. Independent threads keep working."
+            };
+        }
+    }
+    "Stop unfinished work in this group and cancel its report. Independent threads keep working."
+}
+
 pub(super) fn paired_task_note(task: &TaskSummary) -> Option<String> {
     let fleet = task.fleet.as_deref()?;
     let mut label = fleet.location();
     let action = match fleet.status()? {
         FleetTaskState::Question => "Answer with fleet decide",
+        FleetTaskState::Stopping if matches!(fleet, FleetTaskView::Outgoing { handoff: true, .. }) => {
+            "Keep handoffs open or use fleet sync"
+        }
         FleetTaskState::Stopping => "Send or check Stop with fleet sync",
         FleetTaskState::Unsent => "Start with fleet sync",
+        FleetTaskState::Unconfirmed
+            if matches!(
+                fleet,
+                FleetTaskView::Outgoing {
+                    handoff: true,
+                    child: None,
+                    ..
+                }
+            ) =>
+        {
+            "Check the owner first · fleet sync can send the brief"
+        }
         FleetTaskState::Unconfirmed => "Check with fleet sync",
         FleetTaskState::OutcomeUnknown => "Work may still be running there",
         FleetTaskState::Working if task.independent => "Independent",
@@ -1125,18 +1153,11 @@ impl AgentSurface {
             && tasks.iter().any(TaskSummary::can_stop_group)
             && let Some(thread) = parent.thread()
         {
-            let help = if tasks.iter().any(|task| {
-                task.active_and_attached() && task.fleet.as_deref().and_then(FleetTaskView::status).is_some()
-            }) {
-                "Cancel the report and request Stop. Use fleet sync for each paired task to send Stop and check the result. Independent threads keep working."
-            } else {
-                "Stop unfinished work in this group and cancel its report. Independent threads keep working."
-            };
             heading = heading.child(
                 self.stop_button(
                     parent,
                     Some("Stop group"),
-                    help,
+                    stop_group_help(tasks),
                     AgentIntent::StopGroup {
                         parent: thread.into(),
                         group: first.group.clone(),
@@ -1709,7 +1730,10 @@ impl AgentSurface {
             (None, place_mark)
         };
         let marks: Vec<_> = place_mark.into_iter().chain(access).collect();
-        let may_wrap = whole_place.is_some() || remote.is_some();
+        let may_wrap = whole_place.is_some() || remote.is_some() || activity == Activity::Waiting;
+        let independent = activity == Activity::Independent && !may_wrap;
+        let gap = px(if independent { 4. } else { 8. });
+        let title_width = p.grow(if independent { 30. } else { 32. });
         let keeps_a_mark = never_clipped && !may_wrap;
 
         let (inline, progress) = if remote.is_some()
@@ -1727,13 +1751,15 @@ impl AgentSurface {
             .flex_1()
             .min_w_0()
             .when(may_wrap, |work| work.flex_basis(p.grow(160.)))
+            .when(independent, |work| work.min_w(title_width + gap + px(11.)))
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(gap)
             .child(
                 div()
                     .flex_shrink(1.)
-                    .min_w(p.grow(32.))
+                    .min_w(title_width)
+                    .debug_selector(|| "task-title".into())
                     .max_w(p.grow(240.))
                     .overflow_hidden()
                     .text_ellipsis()
@@ -1836,7 +1862,9 @@ impl AgentSurface {
                         .flex_none()
                         .flex()
                         .items_center()
-                        .when(!right_text.is_empty() && is_active, |status| status.gap(px(6.)))
+                        .when(!right_text.is_empty() && is_active, |status| {
+                            status.gap(px(CLOCK_DOT_GAP))
+                        })
                         .when(is_active, |status| status.font(tabular_font(p.interface)))
                         .text_size(p.interface.px(style::SMALL))
                         .text_color(rgb(right_color))
@@ -1848,7 +1876,7 @@ impl AgentSurface {
             .w_full()
             .flex()
             .items_center()
-            .when(may_wrap, gpui::Styled::items_start)
+            .when(may_wrap || independent, gpui::Styled::items_start)
             .pl(px(4.))
             .py(px(4.))
             .gap(px(8.))
@@ -1859,7 +1887,7 @@ impl AgentSurface {
                     .id(SharedString::from(format!("review-harness:{}", task.id)))
                     .debug_selector(|| "task-harness".into())
                     .flex_none()
-                    .when(may_wrap, |mark| mark.h(p.interface.line(18.)))
+                    .when(may_wrap || independent, |mark| mark.h(p.interface.line(18.)))
                     .flex()
                     .items_center()
                     .child(thread_list::harness_icon(&mark, 14., p.canvas, p))
@@ -1872,7 +1900,7 @@ impl AgentSurface {
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap_x(px(8.))
+                    .gap_x(gap)
                     .child(work)
                     .child(status),
             );

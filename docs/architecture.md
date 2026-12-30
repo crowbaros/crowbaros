@@ -2467,6 +2467,27 @@ Lever to inspect or settle a request on its service loop.
   prevents another start. An independent child keeps its origin machine
   and assignment IDs. The parent cannot be deleted while an attached
   assignment has no outcome and its local wait remains open.
+- The person can offer one verified assignment route to a named parent
+  with [handoffs](../lever/fleet-tasks.md#let-the-agent-hand-off-a-task).
+  Only its verified ordinary main session can select the temporary offer.
+  It chooses one read-only target and supplies the brief. Lever checks
+  the caller, route and source limits before asking the person. Local
+  approval binds that work to the offer. Lever checks those limits again,
+  saves the member, then contacts the destination through the same
+  assignment protocol. The destination owns the child and checks its
+  current limits. The open route follows that parent's
+  contacted handoffs for this pairing and thread. After reconnect it sends
+  only status checks and pending Stops. An explicit sync can retry a start.
+  A busy destination can defer a status check without interrupting
+  another task's Stop. If it has no room to check an incoming start,
+  it returns busy and leaves the same task ID available for explicit sync.
+  If a start or status check loses contact, Lever hides the offer.
+  A valid receipt updates the route's capacity even when the owner has
+  no record of that task. An incoming assignment needs a read-only target
+  on the destination itself. Discovery and approval both require a free
+  delegate place and, for a project, a place after queued work. Closing
+  the route, revoking the local pairing or failing verification invalidates
+  the offer. No address, ticket or right to answer requests goes to the Agent.
 - Stop ends unsent members locally. Once contacted, a member's Stop stays
   unconfirmed until the destination responds. The person can close an
   unconfirmed member locally with an unknown outcome. This releases its
@@ -4933,6 +4954,15 @@ own room, and work started inside a reservation shares it.
   Cargo and the test runners as `CARGO_BUILD_JOBS`, `NEXTEST_TEST_THREADS` and
   `RUST_TEST_THREADS`. A job count you set there, with Cargo's `-j` or with
   `--jobs` is used as it is.
+- **Idle processors.** A build that links, runs its tests or waits for one crate
+  keeps its jobs and leaves processors idle. When at least a quarter of them
+  were idle on average over the last 3 seconds, the first request in line may
+  take as many jobs as there were idle processors, up to three jobs for each
+  processor in all. A new start, or a change in the processors it may use,
+  begins the 3 seconds again, so each start shows in the next measurement.
+  Other programs' work counts as busy, and so does waiting for a disk. The
+  measure covers the processors the command may use and the quota of every
+  control group above it. A reading that is missing adds no room.
 - **Available memory.** Take the smallest of Linux's `MemAvailable` and the
   room under `memory.high` and `memory.max` in the command's control group and
   each parent. From `memory.current`, discount clean active and inactive file

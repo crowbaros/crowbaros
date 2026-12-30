@@ -627,6 +627,7 @@ fn bind_tool_socket(
 }
 
 fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), String> {
+    sys::limit_allocator_arenas();
     let pid = std::process::id();
     log.write(Event::Start, &format!("process {pid}, Lever {LEVER_VERSION}"))
         .map_err(|e| format!("could not write start log: {e}"))?;

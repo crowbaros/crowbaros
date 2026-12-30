@@ -4704,7 +4704,11 @@ impl AgentSurface {
 
     fn refit_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let display = self.current_display(window, cx);
-        if px(self.display_width) == display.width && window.viewport_size().height == display.height {
+        let viewport = window.viewport_size();
+        if px(self.display_width) == display.width
+            && viewport.height == display.height
+            && (self.resize_grab.is_some() || viewport.width == px(self.preferred_width(cx)))
+        {
             return;
         }
         cx.spawn_in(window, async move |this, cx| {
@@ -4717,15 +4721,21 @@ impl AgentSurface {
         .detach();
     }
 
+    fn preferred_width(&self, cx: &App) -> f32 {
+        drawer_place::drawer_width(self.display_width, self.model.read(cx).drawer_place.fraction)
+    }
+
     fn apply_drawer_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let width = drawer_place::drawer_width(self.display_width, self.model.read(cx).drawer_place.fraction);
-        self.resize_drawer(width, window, cx);
+        self.resize_drawer(self.preferred_width(cx), window, cx);
         let model = self.model.clone();
         cx.defer(move |cx| agent_surface_moved(&model, cx));
     }
 
     fn resize_drawer(&mut self, width: f32, window: &mut Window, cx: &mut Context<Self>) {
         let target = size(px(width), self.current_display(window, cx).height);
+        if !(target.width >= px(1.) && target.height >= px(1.)) {
+            return;
+        }
         if window.viewport_size() != target {
             window.resize(target);
         }

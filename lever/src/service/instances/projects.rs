@@ -6,8 +6,8 @@ mod preparing;
 pub(in crate::service) use actions::{ActionFolders, CheckedActions};
 use capabilities::CapabilityFolders;
 pub(in crate::service) use capabilities::ImageScope;
-pub(super) use copies::PendingCopy;
 pub(in crate::service) use copies::{CancelledCopy, CopyCompletion, CopyOrder, CopyOrders, LaunchCopyJoin};
+pub(super) use copies::{PendingCopy, UnusedCopies};
 pub(in crate::service) use preparing::{Preparing, RequestKey, Slot, StartCopy};
 
 use super::super::decode::{DiscussionCall, MainCaller, SendRequest, first_copy};
@@ -274,6 +274,11 @@ pub(in super::super) struct RecoveryCheck {
 }
 
 pub(in super::super) enum ProjectCheck {
+    Handoff {
+        folders: FolderRules,
+        caller: Box<MainCaller>,
+        request: Box<DelegateGroup>,
+    },
     Fleet {
         thread: String,
         folders: FolderRules,
@@ -467,6 +472,7 @@ impl ProjectCheck {
             | Self::ImagePrompt { folders: check, .. } => check.thread(),
             Self::Targets { thread, .. } => thread.as_deref(),
             Self::Fleet { thread, .. } => Some(thread),
+            Self::Handoff { request, .. } => Some(&request.thread),
             Self::Recover(check) => Some(&check.request.thread),
             Self::Assign(check) => Some(&check.request.thread),
             Self::StartTask(check) => Some(&check.parent),
@@ -493,6 +499,7 @@ impl ProjectCheck {
                 (Some(PathBuf::from(cwd)), Vec::new())
             }
             Self::Fleet { folders, .. }
+            | Self::Handoff { folders, .. }
             | Self::Launch { folders, .. }
             | Self::LaunchPrompt { folders, .. }
             | Self::Side { folders, .. }
@@ -1594,10 +1601,11 @@ impl Service {
         }
         if !PendingProject::has_room(pending, peer, evidence) {
             return error_outcome(
-                if matches!(check, ProjectCheck::Folders(_) | ProjectCheck::Destination { .. }) {
-                    ErrorCode::ProjectError
-                } else {
-                    ErrorCode::Refused
+                match &check {
+                    ProjectCheck::Folders(_) | ProjectCheck::Destination { .. } => ErrorCode::ProjectError,
+                    ProjectCheck::Fleet { .. } => ErrorCode::Working,
+                    ProjectCheck::Assign(check) if check.incoming.is_some() => ErrorCode::Working,
+                    _ => ErrorCode::Refused,
                 },
                 "Project folders are being checked. Try again shortly.",
             );
@@ -1671,6 +1679,10 @@ impl Service {
                 }
             }
             ProjectCheck::Targets { cwd, .. }
+            | ProjectCheck::Handoff {
+                folders: FolderRules { cwd, .. },
+                ..
+            }
             | ProjectCheck::Fleet {
                 folders: FolderRules { cwd, .. },
                 ..
@@ -1798,6 +1810,7 @@ impl Service {
                 | ProjectCheck::Recover(_)
                 | ProjectCheck::Assign(_)
                 | ProjectCheck::Fleet { .. }
+                | ProjectCheck::Handoff { .. }
                 | ProjectCheck::StartTask(_)
                 | ProjectCheck::Prompt { .. }
                 | ProjectCheck::Discussion { .. }
@@ -1836,11 +1849,12 @@ impl Service {
             _ => None,
         };
         let settings = self.instances.settings.path().map(Path::to_path_buf);
+        let deadline = Instant::now() + timeout;
         if std::thread::Builder::new()
             .spawn(move || {
                 let home = PathBuf::from(super::super::wire::default_cwd());
                 let instances = binding_check.map_or_else(Vec::new, |check| check());
-                let folders_result = job.map(|job| job.run(&home));
+                let folders_result = job.map(|job| job.run(&home, deadline));
                 let actions = actions.and_then(|(job, check_settings)| job.verify(&home, check_settings));
                 let prepared =
                     target.map(|(target, reserved, maker, copies)| target.prepare(&home, &reserved, maker, &copies));
@@ -1848,12 +1862,12 @@ impl Service {
                     .as_deref()
                     .map(|path| Observation::take(path, settings.as_deref(), super::super::wire::unix_now()));
                 let unclaimed = other_working_folders.as_ref().and(copy.as_deref());
-                let mut resolved = if evidence || unclaimed.is_some_and(|c| crate::project::copies::recover(c).is_err())
-                {
-                    None
-                } else {
-                    resolve(cwd, &folders, require_real, process_cwd)
-                };
+                let mut resolved =
+                    if evidence || unclaimed.is_some_and(|c| crate::project::copies::recover(c, deadline).is_err()) {
+                        None
+                    } else {
+                        resolve(cwd, &folders, require_real, process_cwd)
+                    };
                 let image_matches = image_folders.and_then(|paths| {
                     let verified = resolved.as_ref()?.folder.as_ref()?;
                     if paths.is_empty() {
@@ -1949,7 +1963,7 @@ impl Service {
             moving,
             evidence,
             request: Some((peer, check)),
-            deadline: Instant::now() + timeout,
+            deadline,
             wake,
             result,
         });
@@ -2011,7 +2025,8 @@ mod tests {
                 Some(BTreeSet::from(["a-slow".into()]))
             );
         }
-        let CheckedFolders::Availability(changes) = folders.run(Path::new("/home/person")).unwrap() else {
+        let CheckedFolders::Availability(changes) = folders.run(Path::new("/home/person"), jobs[0].deadline).unwrap()
+        else {
             panic!()
         };
         assert_eq!(changes.keys().collect::<Vec<_>>(), ["a-slow"]);
@@ -2042,7 +2057,7 @@ mod tests {
         assert!(jobs[0].deadline().is_none());
         assert!(PendingProject::next_matches(&mut jobs, &mut scheduled, now).is_none());
         tx.send(ProjectResult {
-            folders: Some(folders.run(Path::new("/home/person"))),
+            folders: Some(folders.run(Path::new("/home/person"), now)),
             ..Default::default()
         })
         .unwrap();

@@ -12,8 +12,9 @@ moves on the destination.
 To [link an existing project](linked-projects.md) and work on its
 machine, open a separate project route for the paired machine. To
 [give read-only assignments](fleet-tasks.md), use the address from
-`fleet accept` for the chosen thread. An ordinary question route carries
-no permission to start work.
+`fleet accept` for the chosen thread. To let the Agent propose work
+for that destination, open [handoffs](fleet-tasks.md#let-the-agent-hand-off-a-task)
+in the parent. An ordinary question route carries no permission to start work.
 
 ## Pair once
 

@@ -12,6 +12,137 @@ use std::process::Stdio;
 use std::time::Duration;
 
 #[test]
+fn the_parent_offers_only_the_machine_and_thread_that_the_terminal_verified() {
+    let lab = Lab::empty();
+    let socket = lab.directory.join("runtime/crowbar-lever");
+    fs::create_dir_all(&socket).unwrap();
+    let listener = UnixListener::bind(socket.join("person")).unwrap();
+    let id = "A".repeat(43);
+    let local = json!({"id":"B".repeat(43),"name":"Book"});
+    let pair = json!({"local":local,"peer":{"id":id,"name":"Desk"},"pairing":"session"});
+    let address = "127.0.0.1:1234";
+    let destination = json!({"pair":pair,"address":address});
+    let room = json!({"active":1,"available":2,"limit":3});
+    let full = json!({"active":3,"available":0,"limit":3});
+    let queued = json!({"active":1,"available":2,"limit":3,"project":{"limit":2,"active":1,"queued":1}});
+    for (thread, at, has_target, capacity, available) in [
+        ("t-other", address, true, &room, false),
+        ("t-owner", "127.0.0.1:4321", true, &room, false),
+        ("t-owner", address, true, &room, true),
+        ("t-owner", address, false, &room, false),
+        ("t-owner", address, true, &full, false),
+        ("t-owner", address, true, &queued, false),
+    ] {
+        let client = lab
+            .agent(&["fleet", "handoffs", "t-parent", &id, address, "t-owner"])
+            .spawn()
+            .unwrap();
+        let (mut person, _) = listener.accept().unwrap();
+        person.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        assert_eq!(read_framed(&mut person), json!({"version":1}));
+        write_framed(&mut person, &json!({"version":1}));
+        assert_eq!(read_framed(&mut person), json!({"op":"fleet","action":"list"}));
+        write_framed(
+            &mut person,
+            &json!({"reply":"fleet","result":"list","local":local,"pairs":[pair]}),
+        );
+        assert_eq!(
+            read_framed(&mut person),
+            json!({"op":"fleet","action":"handoffs","parent":"t-parent",
+            "thread":"t-owner","destination":destination})
+        );
+        let targets = if has_target {
+            json!([{"instance":"review","access":["commands"],"models":[{"id":"example","efforts":["high"]}]}])
+        } else {
+            json!([])
+        };
+        write_framed(
+            &mut person,
+            &json!({"reply":"fleet","result":"received","destination":{"pair":pair,"address":at},
+            "response":{"report":"task","outcome":"targets","thread":thread,"targets":targets,
+                "capacity":capacity}}),
+        );
+        let matches = thread == "t-owner" && at == address;
+        if matches {
+            assert_eq!(read_framed(&mut person), json!({"op":"fleet","action":"wait"}));
+            write_framed(
+                &mut person,
+                &json!({"reply":"error","code":"refused","message":"Route closed."}),
+            );
+        } else {
+            assert_eq!(std::io::Read::read(&mut person, &mut [0]).unwrap(), 0);
+        }
+        let ran = Ran::of(client.wait_with_output().unwrap());
+        assert_ne!(ran.status, 0, "{ran:?}");
+        if matches {
+            for text in [
+                "Verified thread t-owner on Desk",
+                "t-parent",
+                "Ctrl+C",
+                "Stop",
+                "new handoffs pause until contact resumes",
+            ] {
+                assert!(ran.err.contains(text), "{ran:?}");
+            }
+            assert_eq!(ran.err.contains("Review each brief"), available, "{ran:?}");
+            assert_eq!(ran.err.contains("No new handoffs"), !available, "{ran:?}");
+        } else {
+            assert!(ran.err.contains("another machine or thread"), "{ran:?}");
+        }
+    }
+}
+
+#[test]
+fn tasks_and_stop_group_explain_which_handoff_contacts_the_person_can_make() {
+    let lab = Lab::empty();
+    let socket = lab.directory.join("runtime/crowbar-lever");
+    fs::create_dir_all(&socket).unwrap();
+    let listener = UnixListener::bind(socket.join("person")).unwrap();
+    for args in [&["tasks", "book"][..], &["stop-group", "book", "proof"]] {
+        let mut client = Running::start(lab.agent(args));
+        let (mut peer, _) = listener.accept().unwrap();
+        assert_eq!(read_framed(&mut peer), json!({"version":1}));
+        write_framed(&mut peer, &json!({"version":1}));
+        let stop = args[0] == "stop-group";
+        if stop {
+            assert_eq!(
+                read_framed(&mut peer),
+                json!({"op":"stop-group","thread":"book","group":"proof"})
+            );
+            write_framed(&mut peer, &json!({"reply":"ok"}));
+        }
+        assert_eq!(read_framed(&mut peer), json!({"op":"tasks","thread":"book"}));
+        let task = |id, group, state| {
+            json!({
+                "access":"files-only","id":id,"group":group,"turn":1,"position":0,"state":"working",
+                "instance":"work","model":"example","started":1,
+                "fleet":{"direction":"outgoing","machine":{"name":"Desk","id":"abcdefgh1234"},
+                    "thread":"reader","handoff":true,"state":state,"unconfirmed":true}
+            })
+        };
+        write_framed(
+            &mut peer,
+            &json!({"reply":"tasks","thread":"book","tasks":[
+                task("read","proof","stopping"), task("check","review","unsent")
+            ]}),
+        );
+        drop(peer);
+        assert_eq!(client.ended(), 0);
+        let shown = if stop { &client.err } else { &client.out }.lock().unwrap();
+        assert!(
+            shown.contains("Keep handoffs open") && shown.contains("fleet sync"),
+            "{shown}"
+        );
+        if !stop {
+            assert!(
+                shown.contains("If the brief never arrived, fleet sync can send it."),
+                "{shown}"
+            );
+        }
+    }
+}
+
+#[test]
 fn deciding_on_a_paired_assignment_only_asks_for_its_question() {
     let lab = Lab::empty();
     let socket = lab.directory.join("runtime/crowbar-lever");

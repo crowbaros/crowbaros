@@ -163,7 +163,7 @@ class ProjectGallery(unittest.TestCase):
             ('unavailable', '1', 2, 0), ('subagent', None, None, 0),
         ])
 
-    def test_quote_capture_numbers_continue_across_layouts_and_themes(self):
+    def test_capture_numbers_continue_across_layouts_and_themes(self):
         numbers = []
 
         def gallery_scene(scene, *args):
@@ -181,8 +181,11 @@ class ProjectGallery(unittest.TestCase):
               patch.object(project_gallery, 'build'), patch.object(project_gallery, 'display'),
               patch.object(project_gallery, 'Path'), patch.object(project_gallery, 'gallery_scene', gallery_scene),
               redirect_stdout(io.StringIO())):
-            project_gallery.main(['--quoted-images'])
-        self.assertEqual(numbers, list(range(1, 43)))
+            for option, count in [('--quoted-images', 42), ('--paired-tasks', 56)]:
+                with self.subTest(option=option):
+                    numbers.clear()
+                    project_gallery.main([option])
+                    self.assertEqual(numbers, list(range(1, count + 1)))
 
     def test_quoted_image_captures_reach_quote_from_the_thumbnail_at_every_width(self):
         thread = ['reply-menu', 'copy-reply']

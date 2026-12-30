@@ -786,7 +786,10 @@ impl TaskSummary {
     pub fn delegates_status(&self) -> Option<String> {
         let delegates = self.delegates.as_ref()?;
         if !delegates.pending_stops.is_empty() {
-            return Some("Stop pending on another machine. Send or check Stop with fleet sync".into());
+            return Some(
+                "Stop pending on another machine. Keep handoffs open for the Agent’s tasks. Otherwise use fleet sync"
+                    .into(),
+            );
         }
         if delegates.stop_unconfirmed {
             return Some("Stop unconfirmed. Work may still be running on another machine".into());
