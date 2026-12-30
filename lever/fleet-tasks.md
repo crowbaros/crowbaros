@@ -114,8 +114,10 @@ Choose **Reconnect** and enter the current address from `fleet accept`,
 or run `crowbar-agent fleet sync PARENT TASK IP:PORT`. After a lost
 acknowledgment, **Retry contact** and `fleet sync` may deliver the saved
 assignment for the first time. They keep the original identity.
-**Check assignment** only asks for a receipt. It cannot start or stop
-work, even if someone restores the link while the form is open.
+To check without sending work, choose **Check assignment** or run
+`crowbar-agent fleet receipt PARENT TASK IP:PORT`. These only ask for
+a receipt. They cannot start or stop work, even if someone restores
+the link while the form is open.
 
 A saved brief cannot start after a goal edit or while its link is missing.
 Without a receipt, delivery stays unconfirmed. Use **Stop group** in the
@@ -137,6 +139,9 @@ If the person on the assigned machine makes the child independent,
 the next contact marks it **Independent** on the goal. The receipt
 keeps the owner, child and any returned answer and check. Stop on the
 goal no longer controls that thread. Follow it on its own machine.
+If the original assignment still owes a result, choose **Check result**
+or run `fleet receipt` with the same parent and task IDs. This checks
+only the original assignment.
 
 ## Reconnect, answer or stop
 
