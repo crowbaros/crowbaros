@@ -392,6 +392,7 @@ enum Pending {
     Steer(u64, String),
     SteerHelper(u64, String),
     StopHelper(String, u64),
+    StopNotice,
     Interrupt,
     Unsubscribe,
     DiscardFork,

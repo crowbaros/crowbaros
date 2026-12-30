@@ -431,6 +431,8 @@ for line in sys.stdin:
         with (home / "refused-methods").open("a") as output:
             print(method, file=output)
         send(id=i, error={"code": -32600, "message": f"Invalid request: unknown variant `{method}`, expected one of `initialize`"})
+        if method == "turn/steer" and params["input"][-1]["text"].startswith("[From Lever"):
+            emit("item/agentMessage/delta", turnId=str(turn), itemId="refused", delta="Notice refused.")
         continue
     if method in read_lines(home / "broken"):
         send(id=i, error={"code": -32603, "message": "Try again"})
@@ -1206,7 +1208,9 @@ for line in sys.stdin:
                     emit("turn/started", threadId="sibling", turn={"id": "sibling-turn"})
                 elif who == "nested":
                     nested = {"id": "nested", "parentThreadId": "worker"}
-                    if what == "appears":
+                    if what in ("appears", "announced"):
+                        if what == "announced":
+                            nested["agentNickname"] = "Late reader"
                         emit("thread/started", thread=nested)
                         continue
                     if what == "named":
@@ -1458,7 +1462,8 @@ for line in sys.stdin:
             with (home / "notices").open("a") as notices:
                 notices.write(json.dumps(steer) + "\n")
             if (home / "late-reader").exists():
-                emit("thread/started", thread={"id": "nested", "parentThreadId": "worker", "agentNickname": "Late reader"})
+                if (home / "late-reader").read_text() == "late":
+                    emit("thread/started", thread={"id": "nested", "parentThreadId": "worker", "agentNickname": "Late reader"})
                 while not (home / "start-reader").exists():
                     time.sleep(.01)
                 emit("turn/started", threadId="nested", turn={"id": "reading"})

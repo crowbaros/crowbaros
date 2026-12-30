@@ -18,6 +18,15 @@ pub(super) struct SubagentUpdate<'a> {
     pub(super) launch: Option<SubagentLaunch>,
 }
 
+impl HelperStop {
+    fn command_stop_time(self) -> Instant {
+        match self {
+            Self::Thread(when) => when,
+            Self::Individual => Instant::now(),
+        }
+    }
+}
+
 impl Service {
     pub(super) fn live_subagent_controls(&self, thread: &str, id: &str) -> Option<SubagentControls> {
         let sub = self.recorded().working_subagent(id)?;
@@ -92,10 +101,16 @@ impl Service {
         stop_asked: Option<HelperStop>,
         launch: Option<SubagentLaunch>,
     ) -> bool {
-        let is_new = self.recorded().working_subagent(&record.id).is_none();
-        // Apply Stop to subagents first reported after their parent turn or thread was already stopped.
+        let previous = self.recorded().working_subagent(&record.id);
+        let first_turn = launch.is_some()
+            && previous.is_some_and(|sub| sub.controls.is_none())
+            && self
+                .thread_harness(thread_id)
+                .and_then(|h| h.subagent_controls(harness_subagent_id))
+                .is_some_and(|controls| controls.stop);
+        let starting = previous.is_none() || first_turn;
         let stop_asked = stop_asked.or_else(|| {
-            if !is_new {
+            if !starting {
                 return None;
             }
             if self.recorded().launch_pending(thread_id, &record.id) {
@@ -106,14 +121,10 @@ impl Service {
             }
             self.stop_for_new_subagent(thread_id, harness_subagent_id, recorded_turn, launch)
         });
-        if stop_asked.is_some()
-            && (is_new
-                || launch.is_some()
-                    && self
-                        .thread_harness(thread_id)
-                        .and_then(|h| h.subagent_controls(harness_subagent_id))
-                        .is_some_and(|controls| controls.stop))
-        {
+        if starting && let Some(stop) = stop_asked {
+            if first_turn {
+                self.stop_helper_commands(thread_id, &record.id, stop.command_stop_time());
+            }
             self.cancel_late_subagent(thread_id, &record.id, harness_subagent_id);
         }
         record.controls = self.offered_controls(thread_id, &record.id, harness_subagent_id, stop_asked);
@@ -275,11 +286,7 @@ impl Service {
                 None
             };
             if let Some(scope) = stop {
-                let when = match scope {
-                    HelperStop::Thread(when) => when,
-                    HelperStop::Individual => Instant::now(),
-                };
-                self.stop_helper_commands(thread, &record.id, when);
+                self.stop_helper_commands(thread, &record.id, scope.command_stop_time());
             }
             if record.state == SubagentState::Working
                 && let Some(sub) = self.recorded().working_subagent(&record.id)

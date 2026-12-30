@@ -63,8 +63,64 @@ fn only_the_selected_live_child_takes_the_persons_words_and_stop() {
 
 #[test]
 fn a_late_reader_of_a_stopped_helper_loses_tools_and_receives_its_own_interrupt() {
+    for (announcement, input) in [
+        ("late", "network: helper starts, sibling starts, parent says"),
+        (
+            "early",
+            "network: helper starts, sibling starts, nested announced, parent says",
+        ),
+    ] {
+        let dir = TempDir::new();
+        std::fs::write(dir.0.join("late-reader"), announcement).unwrap();
+        let lever = start(&dir.0);
+        let mut peer = handshake(&lever.person);
+        let (thread, _) = send(&mut peer, None, input);
+        read_until(&mut peer, |v| v["event"] == "text");
+        let mut other = handshake(&lever.surface);
+        let before = resume(&mut other, &thread);
+        let helper = &before["turns"][0]["subagents"][0];
+        let stop =
+            json!({"op":"stop-subagent","thread":thread,"subagent":helper["subagent"],"run":helper["controls"]["run"]});
+        assert_eq!(call(&mut other, stop)["reply"], "ok");
+        read_until(&mut peer, |v| v["event"] == "subagent" && v["state"] == "stopped");
+        if announcement == "late" {
+            read_until(&mut peer, |v| v["event"] == "subagent" && v["title"] == "Late reader");
+        } else {
+            let reader = &before["turns"][0]["subagents"][2];
+            assert_eq!(reader["title"], "Late reader");
+            assert!(reader.get("controls").is_none(), "{reader}");
+        }
+        std::fs::write(dir.0.join("start-reader"), "").unwrap();
+        read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "Late start.");
+        let during = resume(&mut other, &thread);
+        std::fs::write(dir.0.join("check-access"), "").unwrap();
+        read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "Access checked.");
+        assert_eq!(
+            std::fs::read_to_string(dir.0.join("access-after-stop")).unwrap(),
+            "[true, false]"
+        );
+        assert!(during["turns"][0]["subagents"][2].get("controls").is_none(), "{during}");
+        read_until(&mut peer, |v| {
+            v["event"] == "subagent" && v["state"] == "stopped" && v["title"] == "Late reader"
+        });
+        let after = resume(&mut other, &thread);
+        let turn = &after["turns"][0];
+        let rows = &turn["subagents"];
+        assert_eq!(turn["state"], "working");
+        assert_eq!(rows[0]["state"], "stopped");
+        assert_eq!(rows[1]["state"], "working");
+        assert_eq!(rows[1]["controls"]["steer"], true);
+        assert_eq!(rows[2]["state"], "stopped");
+        assert_eq!(
+            std::fs::read_to_string(dir.0.join("interrupts")).unwrap(),
+            "helper\nnested\n"
+        );
+    }
+}
+
+#[test]
+fn an_unsupported_first_stop_notice_withdraws_messages_from_a_working_sibling() {
     let dir = TempDir::new();
-    std::fs::write(dir.0.join("late-reader"), "").unwrap();
     let lever = start(&dir.0);
     let mut peer = handshake(&lever.person);
     let (thread, _) = send(&mut peer, None, "network: helper starts, sibling starts, parent says");
@@ -72,36 +128,36 @@ fn a_late_reader_of_a_stopped_helper_loses_tools_and_receives_its_own_interrupt(
     let mut other = handshake(&lever.surface);
     let before = resume(&mut other, &thread);
     let helper = &before["turns"][0]["subagents"][0];
+    let sibling = &before["turns"][0]["subagents"][1];
+    assert_eq!(sibling["controls"]["steer"], true);
+    std::fs::write(dir.0.join("unsupported"), "turn/steer\n").unwrap();
     let stop =
         json!({"op":"stop-subagent","thread":thread,"subagent":helper["subagent"],"run":helper["controls"]["run"]});
     assert_eq!(call(&mut other, stop)["reply"], "ok");
-    read_until(&mut peer, |v| v["event"] == "subagent" && v["state"] == "stopped");
-    read_until(&mut peer, |v| v["event"] == "subagent" && v["title"] == "Late reader");
-    std::fs::write(dir.0.join("start-reader"), "").unwrap();
-    read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "Late start.");
-    let during = resume(&mut other, &thread);
-    std::fs::write(dir.0.join("check-access"), "").unwrap();
-    read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "Access checked.");
-    assert_eq!(
-        std::fs::read_to_string(dir.0.join("access-after-stop")).unwrap(),
-        "[true, false]"
-    );
-    assert!(during["turns"][0]["subagents"][2].get("controls").is_none(), "{during}");
+    let mut controls = Value::Null;
     read_until(&mut peer, |v| {
-        v["event"] == "subagent" && v["state"] == "stopped" && v["title"] == "Late reader"
+        if v["event"] == "subagent" && v["subagent"] == sibling["subagent"] {
+            controls = v["controls"].clone();
+        }
+        v["event"] == "text" && v["text"] == "Notice refused."
     });
-    let after = resume(&mut other, &thread);
-    let turn = &after["turns"][0];
-    let rows = &turn["subagents"];
+    assert_eq!(controls["steer"], false, "{controls}");
+    assert_eq!(controls["stop"], true);
+    let reason = controls["reason"].as_str().unwrap();
+    assert!(reason.contains("notify") && reason.contains("parent"), "{reason}");
+    let saved = resume(&mut other, &thread);
+    let turn = &saved["turns"][0];
     assert_eq!(turn["state"], "working");
-    assert_eq!(rows[0]["state"], "stopped");
-    assert_eq!(rows[1]["state"], "working");
-    assert_eq!(rows[1]["controls"]["steer"], true);
-    assert_eq!(rows[2]["state"], "stopped");
+    assert_eq!(turn["subagents"][0]["state"], "stopped");
+    assert_eq!(turn["subagents"][1]["controls"], controls);
+    let stale = json!({"op":"steer-subagent","thread":thread,"subagent":sibling["subagent"],
+        "run":sibling["controls"]["run"],"text":"Check the index."});
+    assert_eq!(call(&mut other, stale)["reply"], "error");
     assert_eq!(
-        std::fs::read_to_string(dir.0.join("interrupts")).unwrap(),
-        "helper\nnested\n"
+        std::fs::read_to_string(dir.0.join("refused-methods")).unwrap(),
+        "turn/steer\n"
     );
+    assert!(!dir.0.join("notices").exists());
 }
 
 #[test]

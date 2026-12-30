@@ -186,6 +186,12 @@ impl Codex {
                 }
                 return Ok(());
             }
+            Pending::StopNotice => {
+                if error.as_ref().is_some_and(unsupported) {
+                    self.protocol.lose(Ability::Steering);
+                }
+                return Ok(());
+            }
             Pending::StopHelper(sid, run) => {
                 if error.is_some()
                     && let Some(helper) = self.protocol.child_turns.get_mut(&sid)
@@ -468,6 +474,7 @@ impl Codex {
             | Pending::Steer(..)
             | Pending::SteerHelper(..)
             | Pending::StopHelper(..)
+            | Pending::StopNotice
             | Pending::Interrupt
             | Pending::Unsubscribe
             | Pending::DiscardFork
@@ -801,7 +808,7 @@ impl Codex {
                         let text = format!("[From Lever] The person stopped subagent {sid}.");
                         let params =
                             json!({"threadId":parent,"expectedTurnId":expected,"input":[{"type":"text","text":text}]});
-                        self.call("turn/steer", params, Pending::Interrupt);
+                        self.call("turn/steer", params, Pending::StopNotice);
                     }
                 } else {
                     p.finish(outcome);
