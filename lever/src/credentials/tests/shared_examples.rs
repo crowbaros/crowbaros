@@ -20,6 +20,35 @@ fn an_environment_value_cannot_choose_the_command_for_a_data_option() {
 }
 
 #[test]
+fn a_quoted_setting_does_not_turn_a_password_into_a_remote_command() {
+    let missed: Vec<_> = [
+        r#"APP="ssh" export "PASSWORD=$TOKEN example-private""#,
+        r#"APP='/usr/bin/ssh' export "PASSWORD=$TOKEN example-private""#,
+        r#"APP="ssh" tool "PASSWORD=$TOKEN example-private""#,
+        r#"tool --label "ssh" host "PASSWORD=$TOKEN example-private""#,
+        r#"tool --label "bash" -c "PASSWORD=$TOKEN example-private""#,
+    ]
+    .into_iter()
+    .filter(|text| !in_definition(text))
+    .collect();
+    assert!(missed.is_empty(), "{missed:?}");
+}
+
+#[test]
+fn a_quoted_command_may_contain_a_complete_substitution() {
+    let mut blocked = Vec::new();
+    for prefix in ["bash -c", "ssh host", "env LANG='C' /usr/bin/bash -c"] {
+        let text = format!(r#"{prefix} 'RESPONSE=$(tool --token "$TOKEN")'"#);
+        if in_definition(&text) {
+            blocked.push(text.clone());
+        }
+        assert!(in_definition(&text.replace("$TOKEN", "example-private")), "{text}");
+        assert!(in_definition(&text.replace(")'", ")example-private'")), "{text}");
+    }
+    assert!(blocked.is_empty(), "{blocked:?}");
+}
+
+#[test]
 fn a_quoted_environment_value_can_precede_a_form_command() {
     let mut blocked = Vec::new();
     for prefix in [
@@ -62,6 +91,7 @@ fn authentication_maps_check_their_nested_values() {
     let mut blocked = Vec::new();
     for text in [
         r#"auth: { token: "$TOKEN" }"#,
+        "auth: { token: $TOKEN }",
         r#"auth: {token:"$TOKEN"}"#,
         r#"auth: { api-key: "$TOKEN", secret: "$OTHER" }"#,
         r#"credentials: { token: "$TOKEN" }"#,
@@ -72,6 +102,13 @@ fn authentication_maps_check_their_nested_values() {
         assert!(in_definition(&text.replace("$TOKEN", "example-private")), "{text}");
     }
     assert!(blocked.is_empty(), "{blocked:?}");
+    for text in [
+        r#"auth: { token: "$TOKEN", password: "example-private" }"#,
+        r#"credentials: { service: "example-private" }"#,
+        r#"credentials: { service: "$TOKEN" }example-private"#,
+    ] {
+        assert!(in_definition(text), "{text}");
+    }
 }
 
 #[test]
