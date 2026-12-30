@@ -1,5 +1,36 @@
 use super::*;
 
+#[test]
+fn the_tasks_drawer_never_offers_to_send_a_linked_brief_as_a_receipt_check() {
+    use crate::drawer::render::tasks::paired_task_note;
+    use crowbar_protocol::lever::TaskSummary;
+
+    for (state, unconfirmed, known_child, advice) in [
+        (
+            "unsent",
+            true,
+            false,
+            "Check with fleet receipt · retrying may start work",
+        ),
+        ("working", true, true, "Check with fleet receipt"),
+        ("unsent", false, false, "Open the goal to review this task"),
+        ("stopping", true, true, "Send or check Stop with fleet sync"),
+    ] {
+        let task: TaskSummary = serde_json::from_value(json!({
+            "id":"review","group":"checks","turn":1,"position":0,"access":"files-only",
+            "instance":"reader","model":"fixture","started":1,"state":"working",
+            "fleet":{"direction":"outgoing","machine":link().destination.pair.peer,"thread":"offered",
+                "goal":{"project":"one","goal":"g-map","revision":1,"place":link().place},
+                "state":state,"unconfirmed":unconfirmed,"child":known_child.then(||json!({"thread":"t-2","turn":1}))}
+        }))
+        .unwrap();
+        assert_eq!(
+            paired_task_note(&task).unwrap(),
+            format!("On Writer · Writer · {advice}")
+        );
+    }
+}
+
 fn inspect(d: &mut Drawer<'_>) -> u64 {
     d.keys("l");
     let (serial, _, None) = next(d) else { panic!() };
