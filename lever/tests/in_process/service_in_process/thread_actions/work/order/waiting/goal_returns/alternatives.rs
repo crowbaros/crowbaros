@@ -160,6 +160,45 @@ fn goal_alternatives_a_changed_copy_after_restart_needs_review() {
 }
 
 #[test]
+fn goal_alternatives_a_failed_revision_cannot_choose_its_sibling_or_erase_either_copy() {
+    let mut versions = Versions::returned(false);
+    let saved = versions.saved();
+    let thread = versions.group["tasks"][0]["child"].as_str().unwrap().to_owned();
+    let path = |i: usize| Path::new(saved["versions"][i]["copy"]["copy_path"].as_str().unwrap()).join("text");
+    let sent = person(
+        &mut versions.work.pair,
+        &json!({"op":"send","thread":thread,"text":"Try a different first sentence."}),
+    );
+    assert_eq!(sent["turn"], 2, "{sent}");
+    assert!(versions.work.prompt_in(&thread, 2).is_some());
+    fs::write(path(0), "Only in this unfinished version.").unwrap();
+    assert_eq!(versions.compare(1)["reply"], "error");
+    versions.work.pair.harness.push_event(HarnessEvent::PromptFinished {
+        thread_id: thread.clone(),
+        turn: 2,
+        outcome: TurnOutcome::Failed(crowbar_lever::harness::Failure::new("Offline", None)),
+    });
+    versions.work.rows_until(|work| work.turn_state(&thread, 2) == "failed");
+    let failed = versions.review();
+    let first = &failed["versions"][0];
+    assert_eq!(first["latest"]["outcome"], "failed", "{first}");
+    assert!(first["blocked"].is_string());
+    assert_eq!(first["alternative"], saved["versions"][0]["alternative"]);
+    assert_eq!(failed["versions"][1], saved["versions"][1]);
+    assert_eq!(versions.choose(&failed, &[0, 1])["reply"], "error");
+    assert_eq!(versions.compare(1)["reply"], "error");
+    let second = versions.copies()[1].clone();
+    assert_eq!(
+        versions.integrate(1, json!({"type":"compare","copies":[second]}))["reply"],
+        "error"
+    );
+    assert_eq!(versions.review(), failed);
+    assert_eq!(fs::read_to_string(path(0)).unwrap(), "Only in this unfinished version.");
+    assert_eq!(fs::read_to_string(path(1)).unwrap(), SECOND);
+    versions.original();
+}
+
+#[test]
 fn goal_alternatives_changing_the_choice_invalidates_an_existing_preview() {
     let mut versions = Versions::returned(true);
     let saved = versions.saved();

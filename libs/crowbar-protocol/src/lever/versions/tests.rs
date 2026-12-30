@@ -33,8 +33,16 @@ fn goal_alternatives_a_choice_without_a_goal_revision_never_transfers_to_a_goal(
     review.goal = None;
     let mut unscoped = old;
     unscoped.as_object_mut().unwrap().remove("goal");
+    assert_eq!(
+        serde_json::from_value::<VersionReview>(unscoped.clone()).unwrap(),
+        review
+    );
     assert_eq!(serde_json::to_value(&review).unwrap(), unscoped);
     assert_eq!(review.chosen_copies().unwrap(), ["opening", "middle", "ending"]);
+    let task = json!({"id":"older","thread":"origin","group":"chapter","turn":1,"state":"done","copy":"opening"});
+    let ordinary: crate::lever::GoalTask = serde_json::from_value(task.clone()).unwrap();
+    assert!(ordinary.version.is_none());
+    assert_eq!(serde_json::to_value(ordinary).unwrap(), task);
     let source = json!({"copy":"opening","folder":{"path":"/copies/opening","identity":"opening"},
         "thread":Value::Null,"task":Value::Null,"start":"start","revision":"edited"});
     let archived: crate::lever::IntegrationSource = serde_json::from_value(source.clone()).unwrap();
