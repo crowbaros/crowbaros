@@ -156,3 +156,43 @@ fn complete_references_work_in_authorization_headers_and_wrapped_snippets() {
         assert!(in_definition(text), "{text}");
     }
 }
+
+#[test]
+fn sentence_wrappers_and_code_spans_leave_complete_references_intact() {
+    let blocked: Vec<_> = [
+        r#"Send `{"token":"$TOKEN"}` in the body."#,
+        r#"curl -d '{"token":"$TOKEN"}'"#,
+        r#"Send {"token":"$TOKEN"}."#,
+        r#"Send `{"Authorization":"Bearer $TOKEN"}` in the header."#,
+        r#"Use `{"headers":{"token":"$TOKEN"}}` here."#,
+        r#"Example: `{"actions":[{"id":"check","name":"Check","command":"tool --token-limit 10"}]}`"#,
+        r#"Run `GH_TOKEN=""` gh auth login"#,
+        "Authorization: token $(gh auth token)",
+        r#"{"token":"${{ secrets.GITHUB_TOKEN }}"}"#,
+    ]
+    .into_iter()
+    .filter(|text| in_definition(text))
+    .collect();
+    assert!(blocked.is_empty(), "{blocked:?}");
+}
+
+#[test]
+fn quoted_references_must_cover_the_whole_value() {
+    let missed: Vec<_> = [
+        r#"PASSWORD="$(gh auth token) example-private""#,
+        "TOKEN: '${{ secrets.GITHUB_TOKEN }} example-private'",
+        "TOKEN: '$TOKEN example-private'",
+        r#"{"token":"${{ secrets.GITHUB_TOKEN }} example-private"}"#,
+        r#"{"Authorization":"Bearer $TOKEN example-private"}"#,
+        r#"{"password":"$TOKEN,example-private"}"#,
+        r#"{"password":"$TOKEN[example-private]"}"#,
+        r#"PASSWORD="$TOKEN"example-private"#,
+        r#"PASSWORD='$TOKEN!"#,
+        r#"PASSWORD='${{ secrets.KEY }}""#,
+        r#"PASSWORD="$(gh auth token)'"#,
+    ]
+    .into_iter()
+    .filter(|text| !in_definition(text))
+    .collect();
+    assert!(missed.is_empty(), "{missed:?}");
+}
