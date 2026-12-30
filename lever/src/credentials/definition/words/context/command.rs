@@ -44,8 +44,61 @@ fn previous_arguments(before: &str) -> impl Iterator<Item = &str> + Clone {
         .filter(|s| !s.is_empty() && *s != "\\")
 }
 
+fn form_program(program: &str) -> bool {
+    program.rsplit('/').next() == Some("curl")
+}
+
+fn data_option(option: &str) -> bool {
+    matches!(option, "-d" | "--data" | "--data-raw")
+}
+
+fn command_prefix(arg: &str) -> bool {
+    matches!(
+        arg,
+        "env"
+            | "command"
+            | "sudo"
+            | "$"
+            | ">"
+            | "-"
+            | "*"
+            | "+"
+            | "run:"
+            | "RUN"
+            | "if"
+            | "then"
+            | "elif"
+            | "else"
+            | "do"
+            | "while"
+            | "until"
+            | "!"
+            | "time"
+    ) || arg
+        .strip_suffix(['.', ')'])
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        || super::starts_assignment(arg)
+}
+
+fn runs_form_program<'a>(mut args: impl Iterator<Item = &'a str>) -> bool {
+    while let Some(arg) = args.next() {
+        if arg == "timeout" {
+            if !args
+                .next()
+                .is_some_and(|duration| duration.trim_end_matches(['s', 'm', 'h', 'd']).parse::<u32>().is_ok())
+            {
+                return false;
+            }
+        } else if !command_prefix(arg) {
+            return form_program(arg) && !args.any(|word| word == "--");
+        }
+    }
+    false
+}
+
 pub(super) fn form_option(before: &str) -> bool {
-    let prefix = command(before.strip_suffix('=').unwrap_or(before));
+    let prefix = command(before.strip_suffix('=').unwrap_or(before)).trim_start();
+    let prefix = prefix.strip_prefix("# ").unwrap_or(prefix);
     let joined;
     let prefix = if prefix.contains("\\\n") || prefix.contains("\\\r\n") {
         joined = prefix.replace("\\\r\n", "").replace("\\\n", "");
@@ -57,11 +110,40 @@ pub(super) fn form_option(before: &str) -> bool {
         return false;
     };
     let mut args = words.iter().map(String::as_str);
-    matches!(args.next_back(), Some("-d" | "--data" | "--data-raw"))
-        && args
-            .find(|arg| !matches!(*arg, "env" | "command" | "sudo" | "$" | ">") && !super::starts_assignment(arg))
-            .and_then(|program| program.rsplit('/').next())
-            == Some("curl")
+    args.next_back().is_some_and(data_option) && runs_form_program(args)
+}
+
+#[derive(serde::Deserialize)]
+struct Invocation<'a> {
+    command: &'a str,
+}
+
+pub(super) fn list_form(text: &str, start: usize, end: usize, outer: Frame) -> bool {
+    let Some(prefix) = text[start + 1..end].trim_end().strip_suffix(',') else {
+        return false;
+    };
+    let array = format!("[{prefix}]");
+    let Ok(args) = serde_json::from_str::<Vec<&str>>(&array) else {
+        return false;
+    };
+    let Some((option, words)) = args.split_last() else {
+        return false;
+    };
+    if !data_option(option) || words.contains(&"--") {
+        return false;
+    }
+    if let Frame::Object(at) = outer
+        && text[at..start]
+            .trim_end()
+            .strip_suffix(':')
+            .is_some_and(|key| key.trim_end().ends_with(r#""args""#))
+    {
+        return serde_json::Deserializer::from_str(&text[at..])
+            .into_iter::<Invocation<'_>>()
+            .next()
+            .is_some_and(|entry| entry.is_ok_and(|invocation| form_program(invocation.command)));
+    }
+    words.first().is_some_and(|word| form_program(word))
 }
 
 fn shell_command<'a>(mut args: impl Iterator<Item = &'a str>) -> bool {
@@ -94,7 +176,7 @@ fn remote_command<'a>(mut args: impl Iterator<Item = &'a str>) -> bool {
 }
 
 pub(super) fn content(before: &str, outer: Frame) -> Content {
-    if outer == Frame::Object
+    if matches!(outer, Frame::Object(_))
         && let Some(key) = before.trim_end().strip_suffix(':')
         && key.trim_end().ends_with(r#""command""#)
     {

@@ -107,12 +107,30 @@ fn quoted_field(text: &str) -> Option<(&str, &str)> {
     text[1..].split_once(quote)
 }
 
-fn public_media_type(name: &str, value: &str) -> bool {
-    (name.eq_ignore_ascii_case("Accept") || name.eq_ignore_ascii_case("Content-Type"))
-        && matches!(
-            value,
-            "application/json" | "application/x-www-form-urlencoded" | "text/plain" | "*/*"
-        )
+fn public_header(name: &str, value: &str) -> bool {
+    if name.eq_ignore_ascii_case("User-Agent") {
+        return super::public_label(&value.to_ascii_lowercase());
+    }
+    if name.eq_ignore_ascii_case("X-GitHub-Api-Version") {
+        return value.len() == 10 && value.parse::<jiff::civil::Date>().is_ok();
+    }
+    if !name.eq_ignore_ascii_case("Accept") && !name.eq_ignore_ascii_case("Content-Type") {
+        return false;
+    }
+    let mut parts = value.split(';').map(str::trim);
+    let media = parts.next().unwrap_or_default().to_ascii_lowercase();
+    matches!(
+        media.as_str(),
+        "application/json"
+            | "application/x-www-form-urlencoded"
+            | "application/vnd.github+json"
+            | "text/plain"
+            | "text/event-stream"
+            | "*/*"
+    ) && parts
+        .next()
+        .is_none_or(|charset| charset.eq_ignore_ascii_case("charset=utf-8"))
+        && parts.next().is_none()
 }
 
 fn reference_map(source: &str, headers: bool) -> Option<&str> {
@@ -129,7 +147,7 @@ fn reference_map(source: &str, headers: bool) -> Option<&str> {
         };
         let field = after.trim_start().strip_prefix(':')?.trim_start();
         rest = if let Some((value, tail)) = quoted_field(field) {
-            if !header_reference(value) && !(headers && public_media_type(name, value)) {
+            if !header_reference(value) && !(headers && public_header(name, value)) {
                 return None;
             }
             tail
