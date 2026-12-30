@@ -331,8 +331,12 @@ impl Service {
             && result.folder().is_some_and(|folder| folder.cwd == chosen.cwd)
             && chosen.fingerprint.is_none_or(|chosen| Some(chosen) == checked)
             && record
-                .thread_copy(thread)
-                .is_ok_and(|current| current.as_deref() == result.checked_copy.as_ref().map(|(copy, _)| copy.as_ref()));
+                .copy_for_thread(thread)
+                .is_ok_and(|current| current == result.checked_copy)
+            && (result.checked_copy.is_none()
+                || result
+                    .launch_folders()
+                    .is_some_and(|folders| record.catalog_folder_matches(thread, folders)));
         let settings_current = chosen.revision == folders.revision
             && self.session_catalog_folder(thread) == chosen.fingerprint
             && chosen.revision == self.project_revision()

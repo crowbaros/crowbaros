@@ -78,6 +78,7 @@ pub(crate) struct TurnAttachments<'a> {
     /// The turn whose message this one sends again.
     pub retried_turn: Option<u64>,
     pub(crate) retry_wait: Option<&'a WaitRecord>,
+    pub(crate) catalog_folder: Option<FolderFingerprint>,
     pub(crate) copy: Option<(
         &'a crowbar_protocol::lever::ThreadLaunch,
         crate::project::FolderFingerprint,
@@ -308,6 +309,12 @@ impl Store {
         if let Some((receipt, folder)) = attachments.copy {
             self.claim_copy(receipt, folder)
                 .map_err(|error| error.message().to_owned())?;
+        } else if let Some(thread) = &new_thread
+            && let Some(folder) = attachments.catalog_folder
+            && let Ok(Some((id, _))) = self.copy_id_in_path(thread.cwd)
+        {
+            self.share_copy_folder(thread_id, thread.cwd, &id, folder)
+                .map_err(|e| format!("could not save the working folder: {e}"))?;
         }
         if let Some(mode) = mode {
             self.choose_turn_mode(thread_id, mode, attachments.from_person)?;

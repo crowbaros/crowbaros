@@ -1275,6 +1275,20 @@ fn resume(
         read_cut_texts(lever, thread, turn)?;
     }
     let mut answer = Answer::new();
+    if let Some(side) = &resumed.side {
+        eprintln!("[Side] {}", crate::render::side_origin(side));
+        if let Some(copy) = resumed.copy.as_deref().filter(|copy| !copy.copy_removed) {
+            let place = if side.independent {
+                "Managed copy"
+            } else {
+                "Shared copy"
+            };
+            eprintln!("{place}  {}", plain(&resumed.cwd));
+            if let Some(branch) = &copy.copy_branch {
+                eprintln!("Branch  {}", plain(branch));
+            }
+        }
+    }
     if let Some(parent) = &resumed.parent {
         follow_assignment(lever, thread, parent, activity)?;
     }

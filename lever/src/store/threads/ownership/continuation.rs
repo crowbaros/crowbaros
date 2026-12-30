@@ -154,11 +154,13 @@ impl Store {
              SELECT
                 p.visibility<>'visible' OR p.archive_id IS NOT NULL OR owner.archived OR owner.project_id IS NOT p.id
                   OR t.archived OR t.cwd IS NOT s.cwd OR t.copy_id IS NOT s.copy_id
-                  OR (?5 IS NULL AND EXISTS (SELECT 1 FROM goal_wakes d JOIN task_groups h ON h.id=d.group_id
-                       WHERE d.group_id=?3 AND h.delivery='held' AND d.held='goal-folder')),
+                  OR (?5 IS NULL AND EXISTS (SELECT 1 FROM held_report_checks
+                       WHERE group_id=?3 AND held='goal-folder')),
                 (t.waits_stopped AND s.retry_after_stop IS NOT 1)
                   OR t.harness_instance IS NOT s.instance OR t.mode IS NOT s.mode
                   OR t.model IS NOT s.model OR t.pending_task_move OR t.needs_history
+                  OR (?5 IS NULL AND EXISTS (SELECT 1 FROM held_report_checks
+                       WHERE group_id=?3 AND held='goal-access'))
                   OR ((?4 IS NOT NULL OR (?5 IS NULL AND EXISTS (
                         SELECT 1 FROM task_groups h WHERE h.id=?3 AND h.delivery='held')))
                       AND EXISTS (SELECT 1 FROM report_harnesses a

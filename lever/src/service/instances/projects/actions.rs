@@ -1,4 +1,4 @@
-use super::{Folder, FolderRules, LaunchCallerFolder, resolve};
+use super::{CheckedCopy, Folder, FolderRules, LaunchCallerFolder, resolve};
 use crate::project::actions::{ProjectRow, SetupGrant};
 use crate::project::copies;
 use crowbar_protocol::lever::{CopyFolder, ProjectCopy, ProjectInfo};
@@ -30,7 +30,7 @@ impl ActionFolders {
         let rules = self.rules.as_ref().map_or_else(Vec::new, |r| {
             r.rules.iter().map(|rule| PathBuf::from(&rule.folder)).collect()
         });
-        let mut check = |path: PathBuf, process, copy: Option<&ProjectCopy>| {
+        let mut check = |path: PathBuf, process, copy: Option<&CheckedCopy>| {
             let mut resolved = resolve(Some(path), &rules, true, process)?;
             let folders = resolved.launch_folders(home, &self.reserved, copy, &rules)?.session;
             for (applies, here) in matches.iter_mut().zip(resolved.matches) {
@@ -40,13 +40,14 @@ impl ActionFolders {
         };
         let person = self.source.is_none();
         let source = match self.source {
-            Some(source) => check(source.cwd, source.process, source.copy.as_deref())?,
+            Some(source) => check(source.cwd, source.process, source.copy.as_ref())?,
             None => Vec::new(),
         };
         let mut primary = Vec::new();
         let mut destination = None;
+        let destination_copy = self.copy.map(|copy| (copy, true));
         for target in self.targets {
-            let copy = self.copy.as_deref().filter(|copy| copy.working == target);
+            let copy = destination_copy.as_ref().filter(|(copy, _)| copy.working == target);
             let folders = check(target.path.clone().into(), None, copy)?;
             if target.identity != folders.first()?.identity || copies::verify(&target).is_err() {
                 return None;

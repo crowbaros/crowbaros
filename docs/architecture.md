@@ -3168,14 +3168,20 @@ today from the deliveries that establish these guarantees.
   and Lever saves the conversation text through that point under the new
   thread ID. A follow-up is identified by its position among the turn's
   saved follow-ups. Retain the receipt after deletion so a retry cannot
-  recreate a deleted thread. A fork of a managed copy starts in its
-  registered source folder. Until the first send, the person can choose
+  recreate a deleted thread. A fork of a project thread in a managed
+  copy starts in the registered source folder. This includes a Side
+  made independent. A fork of a thread without a project keeps the
+  same working folder. If that folder is in a managed copy, the fork
+  checks the original folder’s harness limits too.
+  Until the first send in a project, the person can choose
   an available copy of that folder. Launches and forks claim copies
   through the same unique `threads.copy_id`. Save the verified folder
   identity and fingerprint in `thread_forks` for Undo. A move releases
   ownership and keeps this evidence. Recheck the source, copy, Git
-  branch and applicable limits before each prompt. A fork in a copy
-  uses a bounded handoff naming its current working folder.
+  branch and applicable limits before each prompt. A fork that claims a
+  copy or shares an independent Side’s copy uses a bounded handoff naming
+  its current working folder. A fork of a thread opened directly in a
+  copy can continue natively in that folder.
 - **Origin, control and delivery are separate.** A fork and an independent
   launch record their origins. Neither adds a Stop link. Side adds a
   Stop link and no result delivery. An assignment
@@ -3191,6 +3197,24 @@ today from the deliveries that establish these guarantees.
   [Side store](../lever/src/store/threads/sides.rs) supplies a fixed
   boundary to the adapter. From then on Side is an ordinary session that
   takes the ordinary turn, approval, queue and recovery paths.
+  In a managed copy, record the copy ID and the fingerprint of the exact
+  working folder in `shared_copy_folders` for Side, threads opened
+  directly in the copy and forks and delegates sharing that folder.
+  A move into or within a copy records the verified destination with
+  the move. Check the saved fingerprint even when the same path is
+  spelled differently. Only the owner claims `threads.copy_id`.
+  Recheck the copy, branch, source and applicable folder limits at
+  Side admission, before each prompt and before steering, including
+  task notices after promotion. Retry an unanswered check or a check
+  whose rules changed while it ran. Check before claiming a report so a
+  denied result stays on hold. For a held goal report, distinguish a
+  changed folder from a harness restriction. Recheck both before
+  clearing the warning or returning the result. A direct thread keeps
+  the ordinary rules for the person’s messages, private input and
+  reports from allowed delegates. A Side or fork that inherits the
+  copy checks the original folder’s limits even on queued messages.
+  Keep the binding through promotion and parent deletion. Check current
+  bindings as well as paths when counting users for claims and removal.
   [One module](../lever/src/service/sides.rs) holds what an attached link
   adds. It caps Side's access at the parent's on each turn and whenever
   either changes, and compares the mode of the live session, not only the

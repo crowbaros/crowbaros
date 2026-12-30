@@ -3011,7 +3011,11 @@ fn manager_with_groups(dir: &Path) -> crate::common::fake_fulcrum::FakeFulcrum {
     fulcrum
 }
 
-fn start_with_manager(dir: &Path, socket: &Path, mut instances: Vec<Value>) -> RunningLever {
+fn start_with_manager(dir: &Path, socket: &Path, instances: Vec<Value>) -> RunningLever {
+    start_with_manager_env(dir, socket, instances, &[])
+}
+
+fn start_with_manager_env(dir: &Path, socket: &Path, mut instances: Vec<Value>, env: &[(&str, &str)]) -> RunningLever {
     std::fs::write(dir.join("full"), "").unwrap();
     std::fs::write(dir.join("workspace"), "example").unwrap();
     let file = dir.join("settings.json");
@@ -3030,7 +3034,7 @@ fn start_with_manager(dir: &Path, socket: &Path, mut instances: Vec<Value>) -> R
             "--fulcrum-wayland-socket".into(),
             socket.display().to_string(),
         ],
-        &[],
+        env,
     );
     let mut person = handshake(&lever.person);
     person

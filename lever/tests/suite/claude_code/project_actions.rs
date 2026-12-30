@@ -706,6 +706,69 @@ fn managed_copy_actions_check_the_source_and_never_retry_in_the_original() {
 }
 
 #[test]
+fn side_in_a_managed_copy_asks_to_run_the_saved_action_in_that_copy() {
+    let dir = TempDir::new();
+    let work = dir.0.join("work");
+    fs::create_dir(&work).unwrap();
+    let run = action(
+        "check",
+        "run_project_script",
+        json!({"project":"work","script_id":"tests"}),
+    );
+    let (lever, mut peer) = configured_parent(
+        &dir.0,
+        json!({"version":"2.1.345","rules":[{"contains":"Run the action","steps":[run,{"step":"text","text":"Done"}]}]}),
+    );
+    let project = call(&mut peer, json!({"op":"open-project","path":work}))["project"].clone();
+    let saved = call(
+        &mut peer,
+        json!({"op":"update-project","project":project,"scripts":[{"id":"tests","name":"Check folder","command":"pwd"}]}),
+    );
+    assert_eq!(saved["reply"], "project-updated", "{saved}");
+    let started = call(
+        &mut peer,
+        json!({"op":"launch-thread","project":project,"workspace":{"type":"copy"},"instance":"claude-code",
+               "model":"sonnet","mode":"ask-first","effort":"high","message":"Read the draft"}),
+    );
+    assert_eq!(started["reply"], "thread-launched", "{started}");
+    let parent = started["thread_id"].as_str().unwrap();
+    common::wait_until("the parent to finish", || {
+        resume(&mut peer, parent)["turns"][0]["state"] == "done"
+    });
+    let mut drawer = handshake(&lever.surface);
+    let question = call(
+        &mut drawer,
+        json!({"op":"ask-side","source":{"thread":parent,"instance":"claude-code","cwd":started["cwd"],
+              "model":"sonnet","effort":"high","project":project},"draft_key":format!("{:032x}", 1),"text":"Run the action"}),
+    );
+    assert_eq!(question["reply"], "sent", "{question}");
+    let child = question["thread"].as_str().unwrap();
+    let card = read_until(&mut drawer, |v| {
+        v["thread"] == child && matches!(v["event"].as_str(), Some("request" | "done" | "failed"))
+    });
+    assert_eq!(card["title"], "Run this project action?", "{card}");
+    let detail = card["detail"].as_str().unwrap();
+    for (label, field) in [
+        ("Project folder", "copy_source"),
+        ("Managed copy", "copy_id"),
+        ("Run in", "copy_path"),
+    ] {
+        assert!(
+            detail.contains(&format!("{label}    {}", started[field].as_str().unwrap())),
+            "{detail}"
+        );
+    }
+    let refused = call(
+        &mut peer,
+        json!({"op":"answer","thread":child,"request":card["request"],"answer":"no"}),
+    );
+    assert_eq!(refused["reply"], "ok", "{refused}");
+    let events = turn_events(&mut drawer, child, 1);
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    assert_eq!(calls(&dir.0), json!([["check", false]]));
+}
+
+#[test]
 fn approving_a_run_after_its_copy_is_replaced_does_not_run_in_any_folder() {
     let dir = TempDir::new();
     let command = "printf done > report";

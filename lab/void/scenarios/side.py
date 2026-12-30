@@ -4,7 +4,8 @@ import shlex
 import time
 
 import guest
-from scenarios import drafts, drawer
+from desktop_session import APPEARANCE_CONFIG
+from scenarios import drafts, drawer, notifications
 from scenarios.agent_threads import StubModelSession
 
 
@@ -162,7 +163,13 @@ def record(stub, thread):
 
 def like_parent(saved, parent):
     return (saved['side']['thread'] == parent['thread']
-            and all(saved[key] == parent[key] for key in ('mode', 'instance', 'model', 'effort', 'cwd')))
+            and all(saved[key] == parent[key] for key in ('mode', 'instance', 'model', 'effort', 'cwd'))
+            and all(saved.get(key) == parent.get(key) for key in ('copy_id', 'copy_path', 'copy_source', 'copy_branch')))
+
+
+def listed_in_copy(rows, parent, child, project, copy):
+    return {row['thread'] for row in rows if row.get('project') == project and row.get('copy_id') == copy
+            and not row.get('copy_removed')} == {parent, child}
 
 
 def prompts(stub):
@@ -184,6 +191,7 @@ def run(session):
                      lambda: (v := session.agent_view()) and visible(v, parent) and 'side' in controls(v)
                      and any(t['thread'] == parent and not t.get('project') for t in v['state']['threads']))
         exercise(stub, parent, reference)
+        managed_copy(stub)
 
 
 def exercise(stub, parent, reference):
@@ -330,3 +338,79 @@ def exercise(stub, parent, reference):
     session.check('a session with access it was not given never receives the question or its handoff',
                   prompts(stub) == asked)
     picture(session, '10-refused')
+
+
+def managed_copy(stub):
+    session = stub.session
+    fixture_file(stub, 'writable')
+    fixture_file(stub, 'record-folders', '')
+    source = stub.tmp + '/Guide'
+    session.python(f"""
+from pathlib import Path
+root = Path({source!r})
+root.mkdir()
+(root / 'chapter.txt').write_text('The ferry leaves at noon.')
+""", stub.person)
+    project = person(stub, op='open-project', path=source)['project']
+    started = person(stub, op='launch-thread', project=project, workspace={'type': 'copy'},
+                     instance='fixture', title='Ferry guide', message='Check the sailing time')
+    session.check('the parent starts in a separate copy of the guide',
+                  started['reply'] == 'thread-launched' and started['copy_source'] == source
+                  and started['cwd'] == started['copy_path'] and started['cwd'] != source)
+    parent = started['thread_id']
+    path = started['copy_path']
+    session.wait('the parent finishes in the copy', lambda: record(stub, parent)['turns'][0]['state'] == 'done')
+    person(stub, op='models', instance='fixture', cwd=path)
+    for _ in range(24):
+        before = stub.control(session.agent_view(), 'resize')['x']
+        if before >= 921:
+            break
+        session.key('ctrl', 'alt', 'right')
+        session.wait('the drawer narrows', lambda: (edge := stub.control(session.agent_view(), 'resize'))
+                     and edge['x'] > before)
+    session.check('the drawer is 360 pixels wide', stub.control(session.agent_view(), 'resize')['x'] == 921)
+    if not session.agent_view()['state']['list_view']:
+        session.key('ctrl', 'l')
+    stub.click_control('filter', click=session.click)
+    session.key('ctrl', 'a')
+    session.key('backspace')
+    drawer.expand_project(stub, project)
+    stub.click_control('thread:' + parent, click=session.click)
+    session.wait('Side is offered in the copy', lambda: (v := session.agent_view()) and visible(v, parent)
+                 and 'side' in controls(v) and v['state']['cwd'] == path)
+    session.type('Keep the ferry draft')
+    session.wait('typing stays in the parent', lambda: session.agent_view()['draft'] == 'Keep the ferry draft')
+    stub.click_control('side', click=session.click)
+    session.wait('the Side draft shares the parent folder',
+                 lambda: (v := session.agent_view()) and open_draft(v, '') and v['state']['cwd'] == path)
+    session.type('Which ferry')
+    session.wait('the composer keeps focus in Side', lambda: open_draft(session.agent_view(), 'Which ferry'))
+    picture(session, '11-copy-draft')
+    session.key('ret')
+    child = session.wait('the first turn finishes in the parent copy',
+                         lambda: attached(session.agent_view(), parent, 1, 'native', 'done'), timeout=60)
+    session.check('Side and the parent name one project and copy and keep their access',
+                  listed_in_copy(person(stub, op='list')['threads'], parent, child, project, started['copy_id'])
+                  and like_parent(record(stub, child), record(stub, parent)))
+    reply = person(stub, op='send', thread=child, text='Which pier')
+    session.check('the person can follow up from the terminal socket', reply.get('turn') == 2)
+    session.wait('both Side turns finish', lambda: [turn['state'] for turn in record(stub, child)['turns']] == ['done'] * 2)
+    sent = [json.loads(line) for line in read(stub, 'observed-folders').splitlines()]
+    session.check('the scripted harness got both Side prompts in the parent copy',
+                  [cwd for method, owner, cwd in sent if method == 'turn/start' and owner == child] == [path, path])
+    session.check('the terminal identifies the shared copy',
+                  f'Side of {parent} · turn 1 · shared copy' in stub.crowbar_agent('--list'))
+    with session.backup_config(APPEARANCE_CONFIG, prefix='side-appearance-'):
+        notifications.use_theme(session, 'light')
+        height = stub.control(session.agent_view(), 'ask-promotion')['h']
+        session.run(session.appearance_command('set', '--text-size', '20'))
+        session.wait('the larger text size is saved', lambda: (session.preferences() or {}).get('text_size') == 20)
+        session.wait('the Side controls reflect the larger text',
+                     lambda: (button := stub.control(session.agent_view(), 'ask-promotion')) and button['h'] > height)
+        previous = drawer.frame(session, 'side-12-copy-light-large', dialog_control='ask-promotion')
+        stub.click_control('ask-promotion', click=session.click)
+        drawer.frame(session, 'side-13-copy-confirm', previous=previous, dialog_control='confirm-promotion')
+        stub.click_control('cancel-promotion', click=session.click)
+        stub.click_control('side-back', click=session.click)
+        session.wait('Back keeps the original copy draft', lambda: (v := session.agent_view()) and visible(v, parent)
+                     and v['draft'] == 'Keep the ferry draft' and len(v['state']['turns']) == 1)

@@ -103,6 +103,7 @@ pub(crate) struct SideStart<'a> {
     pub parent_turn: u64,
     pub title: &'a str,
     pub mode: &'a str,
+    pub copy: Option<(&'a str, FolderFingerprint)>,
 }
 
 pub(crate) struct SideLink {
@@ -1685,6 +1686,13 @@ impl LaunchProject {
     pub(crate) fn starts_in_copies(&self) -> bool {
         self.workspace == "copy"
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SharedCopy {
+    Direct,
+    Inherited,
+    Delegate,
 }
 
 pub(crate) struct LaunchFolder {
