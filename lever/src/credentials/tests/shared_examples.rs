@@ -75,6 +75,7 @@ fn inline_examples_can_contain_a_balanced_substitution() {
         r#"Use `RESPONSE=$(tool --token "$TOKEN")` here."#,
         r#"Use `RESPONSE=$(tool --token '${TOKEN}')` here."#,
         r#"Use `RESPONSE=$(tool --token "$TOKEN")`, then inspect the output."#,
+        r#"Run `OUT=$(tool --token "$TOKEN")`."#,
         r#"Run `RESPONSE=$(curl -H "Authorization: Bearer $TOKEN")`."#,
     ] {
         if in_definition(text) {
@@ -84,6 +85,27 @@ fn inline_examples_can_contain_a_balanced_substitution() {
         assert!(in_definition(&text.replace(")`", ")example-private`")), "{text}");
     }
     assert!(blocked.is_empty(), "{blocked:?}");
+}
+
+#[test]
+fn code_spans_can_hold_calls_and_subshells() {
+    let mut blocked = Vec::new();
+    for text in [
+        r#"Run `RESPONSE=$(tool --token op://vault/item/field)`."#,
+        r#"Run `requests.get(url, headers={"Authorization": "Bearer $TOKEN"})`."#,
+        r#"Run `login(token="$TOKEN", mode="read")`."#,
+        r#"Run `(cd app && tool --token "$TOKEN")`."#,
+    ] {
+        if in_definition(text) {
+            blocked.push(text);
+        }
+        assert!(in_definition(&text.replace(")`", ")example-private`")), "{text}");
+    }
+    assert!(blocked.is_empty(), "{blocked:?}");
+    for mark in ["$(", "("] {
+        let text = format!("Start with `{mark}`. Then use `tool --password \"$TOKEN\")example-private`.");
+        assert!(in_definition(&text), "{text}");
+    }
 }
 
 #[test]
@@ -119,6 +141,10 @@ fn ordinary_command_prefixes_preserve_the_program_and_its_data_option() {
         "-",
         "- run:",
         "if !",
+        "if",
+        "exec",
+        "nohup",
+        ">>",
         "do",
         "time",
         "timeout 10",
@@ -153,6 +179,8 @@ fn a_command_and_its_argument_list_can_be_separate_fields() {
         r#"{"command": "curl", "args": ["-s", "--data", "client_secret=$S&grant_type=x"]}"#,
         r#"{"scripts":{"login":"curl -d 'client_secret=$S&grant_type=x' https://example.org"}}"#,
         r#"["curl", "-d", "client_secret=$S&grant_type=x"]"#,
+        r#"{"args": ["curl", "-d", "client_secret=$S&grant_type=x"]}"#,
+        r#"args = ["curl", "-d", "client_secret=$S&grant_type=x"]"#,
     ] {
         if in_definition(text) {
             blocked.push(text);
@@ -163,6 +191,8 @@ fn a_command_and_its_argument_list_can_be_separate_fields() {
     assert!(blocked.is_empty(), "{blocked:?}");
     for text in [
         r#"{"command":"psql","args":["-U","curl","-d","password=$TOKEN&mode=example-private"]}"#,
+        r#"{"command":"psql","args":["curl","-d","password=$TOKEN&mode=example-private"]}"#,
+        r#"{"args":["curl","-d","password=$TOKEN&mode=example-private"],"command":"psql"}"#,
         r#"{"command":"curl","args":["-d","","password=$TOKEN&mode=example-private"]}"#,
         r#"curl -d "" "password=$TOKEN&mode=example-private""#,
         r#"{"command":"curl","args":["-d","a"]} {"command":"psql","args":["-d","password=$TOKEN&mode=example-private"]}"#,
@@ -258,5 +288,76 @@ fn a_named_argument_can_start_on_the_next_line() {
         assert!(in_definition(
             &text.replace("\"$API_KEY\"", "\"$API_KEY\" + \"example-private\"")
         ));
+    }
+}
+
+#[test]
+fn a_reference_can_be_in_a_table_inside_an_array() {
+    let mut blocked = Vec::new();
+    for text in [
+        r#"servers = [{ api_key = "$API_KEY", mode = "read" }]"#,
+        r#"servers = [{api_key = "$API_KEY"}]"#,
+        r#"servers = [{mode="read"}, {api_key = "$API_KEY"}]"#,
+    ] {
+        if in_definition(text) {
+            blocked.push(text);
+        }
+        assert!(in_definition(&text.replace("$API_KEY", "example-private")), "{text}");
+        assert!(in_definition(&text.replace("$API_KEY", "$API_KEY-example-private")), "{text}");
+    }
+    assert!(blocked.is_empty(), "{blocked:?}");
+}
+
+#[test]
+fn positional_arguments_must_not_concatenate_a_literal_to_a_reference() {
+    let mut missed = Vec::new();
+    for prefix in [
+        r#"run("tool", "--password", "$TOKEN""#,
+        r#"send("x", "Authorization: Bearer $TOKEN""#,
+        r#"f("PASSWORD=$TOKEN""#,
+    ] {
+        for join in [" + ", " ", " +\n    "] {
+            let text = format!("{prefix}{join}\"example-private\")");
+            if !in_definition(&text) {
+                missed.push(text);
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{missed:?}");
+}
+
+#[test]
+fn calls_can_take_positional_arguments_or_nested_collections() {
+    let mut blocked = Vec::new();
+    for text in [
+        r#"requests.get(url, json={"token": "$TOKEN"},)"#,
+        r#"requests.get(url, json={"token": "$TOKEN"},timeout=10)"#,
+        r#"subprocess.run(args=["--token", "$TOKEN"],check=True)"#,
+        r#"run("tool", "--password", "$TOKEN", "--mode", "read")"#,
+        r#"send("x", "Authorization: Bearer $TOKEN", "ok")"#,
+        r#"f("PASSWORD=$TOKEN",)"#,
+        r#"send("x", {"token": "$TOKEN"}, "ok")"#,
+    ] {
+        if in_definition(text) {
+            blocked.push(text);
+        }
+        assert!(in_definition(&text.replace("$TOKEN", "example-private")), "{text}");
+    }
+    assert!(blocked.is_empty(), "{blocked:?}");
+}
+
+#[test]
+fn usage_can_put_a_short_flag_or_placeholder_after_a_reference() {
+    let mut blocked = Vec::new();
+    for next in ["-v", "<url>", "-v <url>", "-v | --verbose", "<url> --quiet"] {
+        let text = format!("Usage: deploy [--token <token> {next}]");
+        if in_definition(&text) {
+            blocked.push(text);
+        }
+    }
+    assert!(blocked.is_empty(), "{blocked:?}");
+    for suffix in ["-example-private", "-vexample-private", "<url>example-private", "<url"] {
+        let text = format!("Usage: deploy [--token <token> {suffix}]");
+        assert!(in_definition(&text), "{text}");
     }
 }
