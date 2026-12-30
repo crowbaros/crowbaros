@@ -1709,12 +1709,12 @@ exercise the choices and verify which prompts reach the harness.
   If you made a thread independent, press P on the open goal to
   select its copy separately.
 
-  **Compare changes** opens the copies in the saved choice.
-  Use **Keep** for the parts you
-  want, then **Preview**. Escape before **Apply selection** leaves the
-  project alone. After applying, choose **Review result** and run the
-  agreed project check in the destination. Escape returns to the goal
-  with the result and the versions that contributed to it.
+  **Compare changes** opens the copies in the saved choice. Match
+  **Version** to the files you chose. Use **Keep** for the parts you
+  want, then **Preview**. Escape before **Apply selection** leaves
+  the project alone. After applying, choose **Review result** and run
+  the agreed project check in the destination. Escape returns to the
+  goal with the result and the versions that contributed to it.
 
   When the child gave work to others, the line below says **2 delegates
   working**, or **Waiting for 2 delegates** once its turn has ended. With only
@@ -2117,6 +2117,9 @@ exercise the choices and verify which prompts reach the harness.
   ready starts across the project. A refused task never joins the queue.
   Use Page Down to read **Other work in this project** and Page Up to
   return. You can still ask a question while every place is in use.
+- For alternatives, press `A` for **Compare versions** when the open
+  goal has one group. For several groups, Tab to the one you want.
+  **Save choice** keeps the versions for **Compare changes**.
 - Press `P` for **Compare copies** on an open goal. Select copies,
   choose edits and review the combined proposal. **Apply selection**
   saves a recovery point and brings back just those changes. Press
