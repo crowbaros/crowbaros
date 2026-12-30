@@ -425,6 +425,7 @@ fn a_private_selection_is_refused_as_a_whole_without_echoing_its_contents() {
         r#"PGAPPNAME="curl" psql -d 'password=$TOKEN&mode=example-private'"#,
         r#"APP="ssh" export "PASSWORD=$TOKEN example-private""#,
         r#"run("tool", "--password", "$TOKEN" + "example-private")"#,
+        "Call helper(\nexport PASSWORD=\"$TOKEN\",example-private\n\n1) Next step.",
         "psql -U http -d 'password=$TOKEN&mode=example-private'",
         "deploy() {\n  PASSWORD=\"$TOKEN\",\"example-private\"\n}",
         "Use `$(`.\n\npassword: ${TOKEN})example-private",

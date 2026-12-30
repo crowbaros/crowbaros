@@ -5,6 +5,10 @@ fn a_quoted_command_in_an_argument_list_keeps_its_program() {
     let mut blocked = Vec::new();
     for text in [
         r#"["bash", "-c", "GH_TOKEN=$GITHUB_TOKEN gh pr list"]"#,
+        r#"args = ["bash", "-c", "GH_TOKEN=$GITHUB_TOKEN gh pr list"]"#,
+        r#"["sh", "-c", "tool --token $GITHUB_TOKEN --quiet"]"#,
+        r#"{"args": ["ssh", "host", "tool --token $GITHUB_TOKEN --verbose"]}"#,
+        r#"{"args": ["psql", "-d", "host=db password=$GITHUB_TOKEN dbname=app"]}"#,
         r#"["/bin/bash","-euo","pipefail","-c","GH_TOKEN=$GITHUB_TOKEN gh pr list"]"#,
         r#"{"command":"bash","args":["-c","GH_TOKEN=$GITHUB_TOKEN gh pr list"]}"#,
         r#"{"args":["-c","GH_TOKEN=$GITHUB_TOKEN gh pr list"],"command":"sh"}"#,
@@ -27,6 +31,8 @@ fn a_quoted_command_in_an_argument_list_keeps_its_program() {
 fn an_argument_cannot_change_the_program_that_owns_a_list() {
     let missed: Vec<_> = [
         r#"["tool","bash","-c","PASSWORD=$TOKEN example-private"]"#,
+        r#"["tool","--label","bash","-c","PASSWORD=$TOKEN example-private"]"#,
+        r#"{"command":"psql","args":["bash","-c","PASSWORD=$TOKEN example-private"]}"#,
         r#"["env","APP=bash","-c","PASSWORD=$TOKEN example-private"]"#,
         r#"["bash","-c","true","PASSWORD=$TOKEN example-private"]"#,
         r#"["bash","-c","export \"PASSWORD=$TOKEN example-private\""]"#,
@@ -161,5 +167,70 @@ fn form_data_can_be_an_argument_in_a_command_field_or_quoted_list() {
         r#"['curl', '-d',, 'password=$TOKEN&mode=example-private']"#,
     ] {
         assert!(in_definition(text), "{text}");
+    }
+}
+
+#[test]
+fn command_labels_can_start_a_sentence() {
+    let mut blocked = Vec::new();
+    for label in ["Run:", "run:", "Command:", "command:"] {
+        for command in [
+            "bash -c 'GH_TOKEN=$TOKEN gh pr list'",
+            r#"ssh host "tool --token $TOKEN --verbose""#,
+            r#"psql "host=db password=$TOKEN dbname=app""#,
+            r#"curl -d "client_secret=$TOKEN&grant_type=x""#,
+        ] {
+            let text = format!("{label} {command}");
+            if in_definition(&text) {
+                blocked.push(text.clone());
+            }
+            assert!(in_definition(&text.replace("$TOKEN", "example-private")), "{text}");
+        }
+        let private = format!(r#"{label} tool --label "bash" -c "PASSWORD=$TOKEN example-private""#);
+        assert!(in_definition(&private), "{private}");
+    }
+    assert!(blocked.is_empty(), "{blocked:?}");
+}
+
+#[test]
+fn an_unclosed_call_cannot_borrow_a_list_number_as_its_closing_parenthesis() {
+    let mut missed = Vec::new();
+    for start in ["See `foo(", "Call helper(", "client = Client("] {
+        for line in ["\n", "\r\n", "\r"] {
+            for gap in ["", " ", "\t"] {
+                for example in [
+                    r#"export PASSWORD="$TOKEN",example-private"#,
+                    r#"tool --password "$TOKEN","example-private""#,
+                    r#"PASSWORD="$TOKEN",mode=example-private"#,
+                ] {
+                    let text = format!("{start}{line}{example}{line}{gap}{line}1) Next step.");
+                    if !in_definition(&text) {
+                        missed.push(text);
+                    }
+                }
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{missed:?}");
+}
+
+#[test]
+fn a_shell_assignment_cannot_be_a_positional_argument_of_an_old_call() {
+    for start in ["See `foo(", "Call helper("] {
+        for example in [
+            r#"export PASSWORD="$TOKEN",example-private"#,
+            r#"tool --password "$TOKEN","example-private""#,
+        ] {
+            let text = format!("{start}\n{example}\n1) Next step.");
+            assert!(in_definition(&text), "{text}");
+        }
+    }
+    for args in [
+        "api_key=\"$TOKEN\",\n  timeout=30",
+        "api_key=\"$TOKEN\",\n  timeout=choose(10, 20),",
+        "user=\"example\",\n  api_key=\"$TOKEN\"",
+    ] {
+        let text = format!("client = Client(\n  {args}\n)");
+        assert!(!in_definition(&text), "{text}");
     }
 }
