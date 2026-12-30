@@ -31,7 +31,8 @@ impl Store {
             .conn
             .prepare_cached(
                 "SELECT g.parent_thread,g.id FROM tasks t JOIN task_groups g ON g.id=t.group_id
-                 WHERE t.copy IS NOT NULL AND t.copy->>'$.copy_id'=?1 AND t.copy->'$.alternative' IS NOT NULL",
+                 WHERE t.copy IS NOT NULL AND t.copy->>'$.copy_id'=?1 AND t.copy->'$.alternative' IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM promotions p WHERE p.child_thread=t.child_thread)",
             )?
             .query_row([copy], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))
             .optional()?;

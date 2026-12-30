@@ -7,6 +7,7 @@ use crowbar_protocol::lever::{
     TaskSummary, TurnState, VersionReview, VersionsRequest,
 };
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 const UNAVAILABLE: &str = "Choose a group of alternatives in this thread.";
@@ -112,7 +113,7 @@ fn owned_copy(
 }
 
 impl Review {
-    fn bind(&self, group: &str, sources: &mut [Source]) -> Result<(), &'static str> {
+    fn bind(&self, group: &str, sources: &mut [&mut Source]) -> Result<(), &'static str> {
         for (row, copy) in self.versions.iter().zip(&self.copies) {
             let source = sources.iter_mut().find(|source| source.copy.id == row.copy.copy_id);
             let Some(chosen) = &row.alternative.chosen else {
@@ -229,14 +230,13 @@ impl super::Service {
         goal: &IntegrationGoal,
     ) -> Result<(), &'static str> {
         let record = self.recorded();
-        for index in 0..sources.len() {
-            let source = &sources[index];
-            if source.version.is_some() {
-                continue;
+        let mut groups = BTreeMap::<_, Vec<_>>::new();
+        for source in sources {
+            if let Some(group) = record.goal_alternative(&source.copy.id).map_err(|_| CHECK_FAILED)? {
+                groups.entry(group).or_default().push(source);
             }
-            let Some((thread, group)) = record.goal_alternative(&source.copy.id).map_err(|_| CHECK_FAILED)? else {
-                continue;
-            };
+        }
+        for ((thread, group), mut members) in groups {
             let request = VersionsRequest {
                 thread,
                 group,
@@ -251,8 +251,8 @@ impl super::Service {
             {
                 return Err(CHANGED);
             }
-            review.bind(&request.group, sources)?;
-            if sources[index].version.is_none() {
+            review.bind(&request.group, &mut members)?;
+            if members.iter().any(|source| source.version.is_none()) {
                 return Err(CHOOSE);
             }
         }

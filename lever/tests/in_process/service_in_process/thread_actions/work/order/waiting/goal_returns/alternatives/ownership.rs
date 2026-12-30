@@ -114,6 +114,15 @@ fn goal_alternatives_an_independent_thread_can_offer_its_copy_only_as_a_new_pers
                 .contains("Independent change")
         );
         assert_eq!(versions.review(), detached);
+        let saved = versions.choose(&detached, &[1]);
+        assert_eq!(saved["reply"], "versions", "{saved}");
+        let mixed = versions.compare(1);
+        assert_eq!(mixed["type"], "compared", "{mixed}");
+        assert!(mixed["sources"][0].get("version").is_none());
+        assert_eq!(
+            mixed["sources"][1]["version"]["chosen"],
+            saved["versions"][1]["alternative"]["chosen"]
+        );
         assert_eq!(fs::read(path).unwrap(), b"Independent change");
     }
 }
