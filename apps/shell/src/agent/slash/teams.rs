@@ -1,6 +1,6 @@
 use super::{AgentState, Item, Menu, MenuKind, Run, Take, Wants, narrowed};
 use crowbar_protocol::lever::{
-    DelegateAccess, DelegateModel, DelegateStatus, MemberTarget, SavedChoice, SavedDelegates, SavedMember,
+    DelegateAccess, DelegateModel, DelegateStatus, MemberTarget, RoleOffer, SavedChoice, SavedDelegates, SavedMember,
     SendDelegate, TeamMember, TeamOffer, Teammate, resolve_delegate_target,
 };
 use std::collections::BTreeSet;
@@ -156,7 +156,7 @@ pub(super) fn add_choices(items: &mut Vec<Item>, prefix: &str, query: &str, stat
             .values()
             .flatten()
             .filter(|role| role.name == name)
-            .map(|role| role.source_label())
+            .map(RoleOffer::source_label)
             .collect::<BTreeSet<_>>();
         let source = if sources.len() == 1 {
             sources.into_iter().next().unwrap_or_default()
@@ -419,7 +419,7 @@ impl MemberMenu<'_> {
             members,
         };
         if selection.personal() {
-            selection.revision = self.saved.revision.clone();
+            selection.revision.clone_from(&self.saved.revision);
         }
         pick(self.prefix, selection, self.state)
     }
