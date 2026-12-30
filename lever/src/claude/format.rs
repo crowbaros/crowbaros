@@ -1,7 +1,9 @@
 //! Normalization and formatting between Claude Code `stream-json` frames
 //! and Lever's harness-agnostic domain model.
 
-use crate::harness::{EffortOption, HarnessCommand, MAX_IMAGES_IN_ACT, ModelCatalog, ModelOption, ViewedImage};
+use crate::harness::{
+    AccountAnswer, EffortOption, HarnessCommand, MAX_IMAGES_IN_ACT, ModelCatalog, ModelOption, ViewedImage,
+};
 use crate::mcp;
 use aho_corasick::{AhoCorasick, AhoCorasickKind, MatchKind};
 use crowbar_protocol::lever::{
@@ -43,6 +45,16 @@ pub(crate) fn sanitize_account_label(raw: &str) -> Option<String> {
     let cleaned: String = raw.trim().chars().filter(|c| !c.is_control()).take(256).collect();
     let trimmed = cleaned.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+pub(super) fn initialize_account(body: &Value) -> Option<AccountAnswer> {
+    let account = body.get("account").filter(|value| value.is_object())?;
+    let (authenticated, signed_in_as) = parse_account_auth(account);
+    Some(AccountAnswer {
+        identity: None,
+        authenticated,
+        signed_in_as,
+    })
 }
 
 /// Determines whether Claude Code's `initialize.account` object represents a

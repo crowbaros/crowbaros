@@ -71,7 +71,7 @@ impl Service {
         model: Option<&str>,
         mode: &str,
     ) -> RequestOutcome {
-        if let Err(outcome) = self.resolve_query_instance(Some(instance)) {
+        if let Err(outcome) = self.resolve_saved_offer(instance) {
             return outcome;
         }
         let dir = self.models_dir(instance, cwd);
@@ -234,7 +234,7 @@ impl Service {
         if let Err(outcome) = self.check_mode(Some(instance), Some(&meta.cwd), mode) {
             return outcome;
         }
-        if self.side_exceeds_parent(thread, mode) || !self.is_thread_instance_runnable(thread) {
+        if self.side_exceeds_parent(thread, mode) || !self.can_continue_turn(thread) {
             return error_outcome(ErrorCode::Refused, "This thread cannot use that access here.");
         }
         if self.forbidden_modes(instance, &meta.cwd).iter().any(|id| id == mode) {

@@ -1,10 +1,10 @@
 //! Short-lived Claude Code `initialize` probe for sign-in identity and
 //! version verification.
 
-use super::format::{parse_account_auth, sanitize_account_label};
+use super::format::{initialize_account, sanitize_account_label};
 use super::protocol::initialize_request;
 use super::transport::{prepare_spawn_env, probe_args};
-use crate::harness::AccountProbe;
+use crate::harness::{AccountProbe, AccountRequest};
 use crate::sys::{self, WorkerChild};
 use crowbar_protocol::lever::{CLAUDE_CONFIG_DIR_ENV, HarnessInstanceConfig};
 use serde_json::Value;
@@ -132,6 +132,7 @@ pub(crate) fn probe_claude_account(
     }
 
     let req_line = format!("{}\n", initialize_request(PROBE_REQ_ID));
+    let request = AccountRequest::start();
     if stdin.write_all(req_line.as_bytes()).is_err() || stdin.flush().is_err() {
         drop(stdin);
         worker.finish(Duration::from_millis(100));
@@ -157,15 +158,13 @@ pub(crate) fn probe_claude_account(
         }
         if resp.get("subtype").and_then(Value::as_str) == Some("success") {
             let body = resp.get("response").unwrap_or(&Value::Null);
-            let (authenticated, signed_in_as) = body.get("account").map_or((false, None), parse_account_auth);
             let version = body
                 .get("claude_code_version")
                 .and_then(Value::as_str)
                 .and_then(sanitize_account_label);
             Some(Some(AccountProbe {
-                identity: None,
-                authenticated,
-                signed_in_as,
+                request,
+                answer: initialize_account(body),
                 version,
             }))
         } else {

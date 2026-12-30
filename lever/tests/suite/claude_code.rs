@@ -140,6 +140,239 @@ fn assert_no_claude_internals(value: &Value, forbidden: &[&str]) {
     }
 }
 
+const NO_CLAUDE_SIGN_IN: &[(&str, &str)] = &[
+    ("ANTHROPIC_API_KEY", ""),
+    ("ANTHROPIC_AUTH_TOKEN", ""),
+    ("CLAUDE_CODE_OAUTH_TOKEN", ""),
+];
+
+#[test]
+fn a_first_account_check_that_times_out_leaves_sign_in_unknown_until_a_reply() {
+    let dir = TempDir::new();
+    let slow = dir.0.join("slow");
+    let ready = dir.0.join("ready");
+    write_stub_account(&slow, "slow@example.org");
+    write_stub_account(&ready, "ready@example.org");
+    let gate = slow.join("hold-account");
+    std::fs::write(&gate, "").unwrap();
+    let script = common::write_script(
+        &dir.0,
+        &json!({"rules":[{"contains":"hello","steps":[{"step":"text","text":"Hello!"}]}]}),
+    );
+    let settings = write_claude_settings(
+        &dir.0,
+        json!([
+            claude_instance_json("slow", "Slow", &script, None, Some(&slow)),
+            claude_instance_json("ready", "Ready", &script, None, Some(&ready))
+        ]),
+    );
+    let lever = RunningLever::start_raw(
+        &dir.0,
+        my_uid(),
+        my_uid(),
+        &["--settings".into(), settings.to_str().unwrap().into()],
+        NO_CLAUDE_SIGN_IN,
+    );
+    let mut person = handshake(&lever.person);
+    person.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let status = call(&mut person, json!({"op":"instances"}));
+    let instances = &status["instances"];
+    assert_eq!(instances[1]["state"], "signed-in", "{status}");
+    assert_eq!(instances[0]["state"], "sign-in-unknown", "{status}");
+    assert!(instances[0]["signed_in_as"].is_null());
+    assert!(
+        instances[0]["state_detail"]
+            .as_str()
+            .unwrap()
+            .contains("Check harnesses")
+    );
+    let current = call(&mut person, json!({"op":"status"}));
+    assert_eq!(current["harnesses"][0]["state"], "sign-in-unknown", "{current}");
+    let invalid = call(
+        &mut person,
+        json!({"op":"send","instance":"slow","mode":"read-only","text":"hello","cwd":dir.0}),
+    );
+    assert_eq!(invalid["code"], "invalid-mode", "{invalid}");
+    let blocked = call(
+        &mut person,
+        json!({"op":"send","instance":"slow","text":"hello","cwd":dir.0}),
+    );
+    assert_eq!(blocked["code"], "refused", "{blocked}");
+    assert!(blocked["message"].as_str().unwrap().contains("Check harnesses"));
+    let check_turn = |person: &mut UnixStream, instance| {
+        let (thread, turn) = send_to(person, None, Some(instance), "hello", &dir.0);
+        let events = turn_events(person, &thread, turn);
+        assert_eq!(text_of(&events), "Hello!", "{events:?}");
+        assert_eq!(events.last().unwrap()["event"], "done");
+    };
+    check_turn(&mut person, "ready");
+    std::fs::remove_file(gate).unwrap();
+    let refreshed = call(&mut person, json!({"op":"check-instances","id":"slow"}));
+    assert_eq!(refreshed["instances"][0]["state"], "signed-in", "{refreshed}");
+    assert!(refreshed["instances"][0]["state_detail"].is_null());
+    check_turn(&mut person, "slow");
+}
+
+#[test]
+fn a_claude_refresh_without_an_account_reply_keeps_a_known_identity_with_local_credentials() {
+    let dir = TempDir::new();
+    let (_lever, mut peer) = configured_parent_in(&dir.0, json!({}), &dir.0, &[], NO_CLAUDE_SIGN_IN);
+    peer.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let account = dir.0.join("account");
+    let first = call(&mut peer, json!({"op":"instances"}));
+    assert_eq!(first["instances"][0]["signed_in_as"], "person@example.org");
+    std::fs::write(account.join(".credentials.json"), r#"{"fixture":true}"#).unwrap();
+    let gate = account.join("hold-account");
+    std::fs::write(&gate, "").unwrap();
+    let refresh = |peer: &mut UnixStream| call(peer, json!({"op":"check-instances"}))["instances"][0].clone();
+    let missed = refresh(&mut peer);
+    std::fs::remove_file(gate).unwrap();
+    assert_eq!(missed["state"], "signed-in");
+    assert_eq!(missed["signed_in_as"], "person@example.org");
+    let reply = account.join("account.json");
+    std::fs::write(&reply, r#"{"tokenSource":"oauth"}"#).unwrap();
+    let anonymous = refresh(&mut peer);
+    assert_eq!(anonymous["state"], "signed-in");
+    assert!(anonymous["signed_in_as"].is_null());
+    write_stub_account(&account, "new@example.org");
+    assert_eq!(refresh(&mut peer)["signed_in_as"], "new@example.org");
+    std::fs::write(reply, r#"{"tokenSource":"none"}"#).unwrap();
+    let signed_out = refresh(&mut peer);
+    assert_eq!(signed_out["state"], "not-signed-in");
+    assert!(signed_out["signed_in_as"].is_null());
+}
+
+#[test]
+fn a_claude_refresh_without_an_account_reply_cannot_name_an_anonymous_account_from_a_local_file() {
+    let dir = TempDir::new();
+    let env = [
+        ("ANTHROPIC_API_KEY", "example"),
+        ("ANTHROPIC_AUTH_TOKEN", ""),
+        ("CLAUDE_CODE_OAUTH_TOKEN", ""),
+    ];
+    let (_lever, mut peer) = configured_parent_in(&dir.0, json!({}), &dir.0, &[], &env);
+    peer.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let account = dir.0.join("account");
+    std::fs::write(
+        account.join(".claude.json"),
+        r#"{"oauthAccount":{"emailAddress":"old@example.org"}}"#,
+    )
+    .unwrap();
+    std::fs::write(account.join("account.json"), r#"{"apiKeySource":"environment"}"#).unwrap();
+    let refresh = |peer: &mut UnixStream| call(peer, json!({"op":"check-instances"}))["instances"][0].clone();
+    let anonymous = refresh(&mut peer);
+    assert_eq!(anonymous["state"], "signed-in");
+    assert!(anonymous["signed_in_as"].is_null());
+    let gate = account.join("hold-account");
+    std::fs::write(&gate, "").unwrap();
+    let missed = refresh(&mut peer);
+    std::fs::remove_file(gate).unwrap();
+    assert_eq!(missed["state"], "signed-in");
+    assert_eq!(missed["signed_in_as"], Value::Null);
+    write_stub_account(&account, "new@example.org");
+    assert_eq!(refresh(&mut peer)["signed_in_as"], "new@example.org");
+}
+
+#[test]
+fn a_permission_mode_change_cannot_restore_a_rejected_claude_account() {
+    let dir = TempDir::new();
+    let script = json!({"rules":[{"contains":"Review","steps":[
+        {"step":"ask_user_question","id":"review","questions":[{"header":"Draft","question":"Keep the draft?",
+            "options":[{"label":"Keep"},{"label":"Revise"}]}]},
+        {"step":"permission_mode","mode":"plan"}
+    ]}]});
+    let (_lever, mut peer) = configured_parent_in(&dir.0, script, &dir.0, &[], NO_CLAUDE_SIGN_IN);
+    peer.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let account = dir.0.join("account");
+    let (thread, turn) = send_to(&mut peer, None, Some("claude-code"), "Review", &dir.0);
+    let waiting = read_until(&mut peer, |f| f["event"] == "request" && f["state"] == "waiting");
+    let status = |peer: &mut UnixStream| call(peer, json!({"op":"instances"}))["instances"][0].clone();
+    assert_eq!(status(&mut peer)["signed_in_as"], "person@example.org");
+    std::fs::write(account.join("account.json"), r#"{"tokenSource":"none"}"#).unwrap();
+    let refresh = |peer: &mut UnixStream| call(peer, json!({"op":"check-instances"}))["instances"][0].clone();
+    assert_eq!(refresh(&mut peer)["state"], "not-signed-in");
+    let answer = json!({"op":"answer","thread":thread,"request":waiting["request"],"answer":"option-1"});
+    assert_eq!(call(&mut peer, answer)["reply"], "ok");
+    assert_eq!(turn_events(&mut peer, &thread, turn).last().unwrap()["event"], "done");
+    assert_eq!(resume(&mut peer, &thread)["mode"], "plan");
+    let changed = status(&mut peer);
+    assert_eq!(changed["state"], "not-signed-in");
+    assert!(changed["signed_in_as"].is_null());
+    let gate = account.join("hold-account");
+    std::fs::write(&gate, "").unwrap();
+    assert_eq!(refresh(&mut peer)["state"], "not-signed-in");
+    std::fs::remove_file(gate).unwrap();
+    write_stub_account(&account, "new@example.org");
+    let (new, turn) = send_to(&mut peer, None, Some("claude-code"), "Hello", &dir.0);
+    assert_eq!(turn_events(&mut peer, &new, turn).last().unwrap()["event"], "done");
+    assert_eq!(status(&mut peer)["signed_in_as"], "new@example.org");
+}
+
+#[test]
+fn a_fresh_model_lookup_reports_named_anonymous_and_signed_out_claude_accounts() {
+    let dir = TempDir::new();
+    let (_lever, mut peer) = configured_parent_in(&dir.0, json!({}), &dir.0, &[], NO_CLAUDE_SIGN_IN);
+    peer.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let account = dir.0.join("account/account.json");
+    for (reply, state, name) in [
+        (json!({"tokenSource":"oauth"}), "signed-in", Value::Null),
+        (json!({"tokenSource":"none"}), "not-signed-in", Value::Null),
+        (
+            json!({"tokenSource":"oauth","email":"new@example.org"}),
+            "signed-in",
+            json!("new@example.org"),
+        ),
+    ] {
+        std::fs::write(&account, reply.to_string()).unwrap();
+        let models = call(
+            &mut peer,
+            json!({"op":"models","instance":"claude-code","refresh":true}),
+        );
+        assert_eq!(models["reply"], "models");
+        let status = &call(&mut peer, json!({"op":"instances"}))["instances"][0];
+        assert_eq!(status["state"], state);
+        assert_eq!(status["signed_in_as"], name);
+    }
+}
+
+#[test]
+fn a_session_started_before_a_launch_edit_cannot_answer_the_new_sign_in_check() {
+    let dir = TempDir::new();
+    let (_lever, mut peer) = configured_parent_in(&dir.0, json!({}), &dir.0, &[], NO_CLAUDE_SIGN_IN);
+    peer.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let mut instance = call(&mut peer, json!({"op":"instances"}))["instances"][0].clone();
+    assert_eq!(instance["signed_in_as"], "person@example.org");
+    let hold = dir.0.join("account/hold-init");
+    std::fs::write(&hold, "").unwrap();
+    let (thread, turn) = send_to(&mut peer, None, None, "Hello", &dir.0);
+    common::wait_until("the original session to start", || {
+        live_log_entries(&dir.0.join("log"))
+            .iter()
+            .any(|v| v["event"] == "spawn" && v["no_session_persistence"] == false)
+    });
+    let other = dir.0.join("other");
+    std::fs::create_dir(&other).unwrap();
+    std::fs::write(other.join("hold-account"), "").unwrap();
+    instance["config_dir"] = json!(other);
+    let saved = call(&mut peer, json!({"op":"update-instance","instance":instance}));
+    assert_eq!(saved["instance"]["state"], "checking-sign-in");
+    assert!(saved["instance"]["signed_in_as"].is_null());
+    std::fs::remove_file(hold).unwrap();
+    let events = turn_events(&mut peer, &thread, turn);
+    assert_eq!(events.last().unwrap()["event"], "done");
+    let settled = call(&mut peer, json!({"op":"instances"}));
+    assert_eq!(settled["instances"][0]["state"], "sign-in-unknown");
+    assert!(settled["instances"][0]["signed_in_as"].is_null());
+    let invalid = call(
+        &mut peer,
+        json!({"op":"send","thread":thread,"mode":"read-only","text":"Hello"}),
+    );
+    assert_eq!(invalid["code"], "invalid-mode");
+    let blocked = call(&mut peer, json!({"op":"send","thread":thread,"text":"Hello"}));
+    assert_eq!(blocked["code"], "refused");
+    assert!(blocked["message"].as_str().unwrap().contains("Check harnesses"));
+}
+
 #[test]
 fn claude_probe_reports_signed_in_as_five_modes_models_efforts_commands_and_streams_turn() {
     let dir = TempDir::new();

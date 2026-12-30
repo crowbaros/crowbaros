@@ -100,6 +100,9 @@ person to check its mode. Never widen access to work around a refusal.
 If a target says `checking-sign-in` or the `message` says Lever is checking
 sign-in, wait a moment and ask again once.
 
+For `sign-in-unknown`, the check ended without an answer. Tell the person
+they can choose **Check harnesses** in Lever Settings to try again.
+
 A target with the status `catalog-unknown` is one whose Models Lever hasn't
 read in this folder. Call `list_harnesses` with its instance, then ask again.
 Do the same when a refusal says so. It is no reason to leave a harness out.

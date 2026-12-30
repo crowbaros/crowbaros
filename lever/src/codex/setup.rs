@@ -1,6 +1,7 @@
 use crate::harness::{
-    AccountIdentity, AccountProbe, FirstTitleTiming, GuidanceFiles, HarnessConfig, HarnessKindSpec, InstructionChannel,
-    PersonSettings, SettingsAbove, SettingsFiles, canonicalize_best_effort, texts_in,
+    AccountAnswer, AccountIdentity, AccountProbe, AccountRequest, FirstTitleTiming, GuidanceFiles, HarnessConfig,
+    HarnessKindSpec, InstructionChannel, PersonSettings, SettingsAbove, SettingsFiles, canonicalize_best_effort,
+    texts_in,
 };
 use crate::shared_mcp::import::{Definition, Source};
 use crate::sys::{self, WorkerChild};
@@ -202,7 +203,7 @@ impl AccountResponse {
         format!("codex:{:x}", Sha256::digest(scope.to_string()))
     }
 
-    fn status(self, store: String) -> AccountProbe {
+    fn status(self, store: String) -> AccountAnswer {
         let authenticated = self.authenticated();
         let identity = authenticated.then(|| AccountIdentity {
             continuation_key: self.continuation_key(&store),
@@ -213,11 +214,10 @@ impl AccountResponse {
             .filter(|a| a.kind == "chatgpt")
             .and_then(|a| a.email)
             .filter(|label| label.len() <= 254 && label.contains('@') && !label.chars().any(char::is_control));
-        AccountProbe {
+        AccountAnswer {
             identity,
             authenticated,
             signed_in_as,
-            version: None,
         }
     }
 }
@@ -237,8 +237,14 @@ fn probe_account(
         env: env.to_vec(),
         watch_paths: Vec::new(),
     };
-    let account = Probe::start(&config, timeout).ok()?.account().ok()?;
-    Some(account.status(configured_store(&config).ok()?))
+    let mut probe = Probe::start(&config, timeout).ok()?;
+    let request = AccountRequest::start();
+    let account = probe.account().ok()?;
+    Some(AccountProbe {
+        request,
+        answer: Some(account.status(configured_store(&config).ok()?)),
+        version: None,
+    })
 }
 
 pub(super) struct Probe {

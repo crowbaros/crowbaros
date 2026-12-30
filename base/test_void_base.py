@@ -1259,6 +1259,8 @@ class Desktop(BuildFixture):
             checking = next((part for part in told.split('\n\n') if '`checking-sign-in`' in part), '')
             self.assertIn('ask again', ' '.join(checking.split()))
             self.assertIn('`message`', checking)
+            unknown = next((part for part in told.split('\n\n') if '`sign-in-unknown`' in part), '')
+            self.assertIn('Check harnesses', ' '.join(unknown.split()))
             unread = next(part for part in told.split('\n\n') if '`catalog-unknown`' in part)
             self.assertIn('`list_harnesses`', unread)
             self.assertIn('ask again', ' '.join(unread.split()))

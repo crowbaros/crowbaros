@@ -12,6 +12,7 @@ use super::decode::SendRequest;
 use super::delegation::{
     DelegateCheck, DelegatePlans, DelegateRequester, NoRecovery, NoStart, PlannedStart, TaskDelivery,
 };
+use super::instance_resolve::InstanceUse;
 use super::instances::{
     AssignmentCheck, AutomaticCopy, AutomaticStart, DirectoryRequest, FolderRules, ProjectCheck, ProjectResult,
     RecoveryCheck, StartCheck, StartCopy,
@@ -546,7 +547,7 @@ impl Service {
                     .as_ref()
                     .and_then(|p| p.harness_name.as_deref())
                     .or(Some(&meta.harness_name));
-                let old_runnable = self.resolve_runnable_instance(old_id, true, old_recorded_name).is_ok();
+                let old_runnable = self.resolve_session_instance(old_id, old_recorded_name).is_ok();
                 if old_runnable && let Some(session_id) = meta.harness_session_id.as_deref().filter(|s| !s.is_empty()) {
                     if let Err((code, msg)) =
                         self.ensure_history_load_on(thread_id, session_id, &meta.cwd, old_id, folder, log)
@@ -1810,7 +1811,7 @@ impl Service {
         if !meta.needs_history || meta.harness_session_id.as_deref().is_none_or(str::is_empty) {
             return None;
         }
-        self.resolve_runnable_instance(self.history_instance(&meta), true, Some(&meta.harness_name))
+        self.resolve_session_instance(self.history_instance(&meta), Some(&meta.harness_name))
             .ok()?;
         Some(meta.cwd)
     }
@@ -3140,6 +3141,17 @@ impl Service {
         Ok(Some(record))
     }
 
+    fn check_send_mode_kind(&self, instance_id: &str, mode: Option<&str>) -> Result<(), RequestOutcome> {
+        if let Some(mode) = mode
+            && self
+                .instance_config(instance_id)
+                .is_some_and(|instance| instance.enabled)
+        {
+            self.check_mode_kind(Some(instance_id), mode)?;
+        }
+        Ok(())
+    }
+
     fn plan_send_target(
         &mut self,
         origin: SendOrigin<'_>,
@@ -3157,6 +3169,7 @@ impl Service {
                 .map(str::to_string)
                 .or_else(|| self.default_instance_id())
                 .ok_or_else(|| error_outcome(ErrorCode::NoHarness, "No harness is available."))?;
+            self.check_send_mode_kind(&instance_id, parsed.requested_mode)?;
             let inst = self.resolve_send_instance(&instance_id, false, None)?;
             if let (Some(cwd), Some(folder)) = (parsed.requested_cwd, request.catalog_folder) {
                 self.select_catalog_folder(&instance_id, cwd, folder);
@@ -3321,14 +3334,35 @@ impl Service {
         }
         let for_existing = parsed.requested_instance.is_none();
         let recorded_name = for_existing.then_some(meta.harness_name.as_str());
-        let inst = self.resolve_send_instance(&instance_id, for_existing, recorded_name)?;
         let first_queued = if matches!(origin, SendOrigin::Client(_)) {
+            self.check_send_mode_kind(&instance_id, parsed.requested_mode)?;
             self.recorded()
                 .next_queued(tid)
                 .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
         } else {
             None
         };
+        let queue_first = matches!(origin, SendOrigin::Client(_))
+            && (first_queued.is_some() || steer_pending || self.recorded().task_pending(tid));
+        let steer = if busy
+            && !queue_first
+            && let SendOrigin::Client(client) = origin
+            && woken.is_none()
+            && request.conversation.as_ref().is_none_or(|c| c.key.is_none())
+            && request.resolved_delegate.is_none()
+            && !self.thread_control_requested(tid, &instance_id, parsed.text)
+        {
+            self.steerable_turn(tid, client.caller == SendCaller::Person)
+                .map(|(turn, session)| (client, turn, session))
+        } else {
+            None
+        };
+        let purpose = if steer.is_some() {
+            InstanceUse::ActiveTurn
+        } else {
+            InstanceUse::Send
+        };
+        let inst = self.resolve_instance(&instance_id, for_existing, recorded_name, purpose)?;
         if request.linked.is_some()
             && (busy
                 || steer_pending
@@ -3456,10 +3490,7 @@ impl Service {
                     .as_ref()
                     .and_then(|p| p.harness_name.as_deref())
                     .or(Some(&meta.harness_name));
-                if self
-                    .resolve_runnable_instance(session_inst, true, old_recorded_name)
-                    .is_err()
-                {
+                if self.resolve_session_instance(session_inst, old_recorded_name).is_err() {
                     let old_name = self.resolve_thread_harness_name(session_inst, old_recorded_name);
                     return Err(error_outcome(
                         ErrorCode::NeedsHistory,
@@ -3509,7 +3540,7 @@ impl Service {
         }
         if let SendOrigin::Client(client) = origin
             && request.retry.is_none()
-            && (first_queued.is_some() || steer_pending || self.recorded().task_pending(tid))
+            && queue_first
         {
             if !busy
                 && client.caller == SendCaller::Person
@@ -3694,13 +3725,7 @@ impl Service {
             ));
         }
         if busy {
-            if let SendOrigin::Client(client) = origin
-                && woken.is_none()
-                && request.conversation.as_ref().is_none_or(|c| c.key.is_none())
-                && request.resolved_delegate.is_none()
-                && !self.thread_control_requested(tid, &instance_id, parsed.text)
-                && let Some((turn, session_id)) = self.steerable_turn(tid, client.caller == SendCaller::Person)
-            {
+            if let Some((client, turn, session_id)) = steer {
                 return Err(self.steer_into_turn(
                     client,
                     turn,
@@ -4132,12 +4157,9 @@ impl Service {
                 .instance_config(plan.instance_id())
                 .is_some_and(|inst| !inst.sensitive_env.is_empty())
         {
-            match self.resolve_harness_config(plan.instance_id()) {
+            match self.resolve_launch_config(plan.instance_id(), None, log) {
                 Ok(cfg) => {
-                    if self.instances.keyring_was_locked(plan.instance_id()) {
-                        self.apply_unlocked_secret_probe(plan.instance_id(), &[], None, log);
-                        self.request_keyring_probe();
-                    }
+                    self.note_launch_unlock(plan.instance_id(), log);
                     Some(cfg)
                 }
                 Err(crate::keyring::KeyringError::Locked(msg)) => {
@@ -4643,7 +4665,7 @@ impl Service {
                     && meta.mode == active.mode
                     && !self.recorded().being_deleted(thread)
                     && !self.recorded().stop_pending(Some(thread))
-                    && self.is_thread_instance_runnable(thread)
+                    && self.can_continue_turn(thread)
                     && self.thread_harness(thread).is_some_and(|h| {
                         h.session_for_thread(thread) == Some(session.as_str())
                             && h.thread_for_session(&session) == Some(thread)

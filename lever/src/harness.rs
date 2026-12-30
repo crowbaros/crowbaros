@@ -802,6 +802,11 @@ impl SubagentLaunch {
 /// service layer.
 #[derive(Debug, Clone)]
 pub enum HarnessEvent {
+    AccountChecked {
+        request: AccountRequest,
+        authenticated: bool,
+        signed_in_as: Option<String>,
+    },
     PromptSuggestion {
         session_id: String,
         turn: u64,
@@ -1275,10 +1280,6 @@ pub trait Harness {
     fn next_timeout(&self) -> Option<Duration> {
         None
     }
-    /// Who is signed in on this harness session, if the harness reports it.
-    fn signed_in_as(&self) -> Option<&str> {
-        None
-    }
     /// Whether the harness child was placed inside its thread cgroup.
     fn is_in_cgroup(&self) -> bool {
         true
@@ -1720,13 +1721,30 @@ pub struct AccountIdentity {
     pub continuation_key: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct AccountRequest(u64);
+
+impl AccountRequest {
+    pub fn start() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 /// Outcome of a live account and version probe run by a harness adapter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountProbe {
+    pub request: AccountRequest,
+    pub answer: Option<AccountAnswer>,
+    pub version: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountAnswer {
     pub identity: Option<AccountIdentity>,
     pub authenticated: bool,
     pub signed_in_as: Option<String>,
-    pub version: Option<String>,
 }
 
 pub(crate) struct AccessFolder {

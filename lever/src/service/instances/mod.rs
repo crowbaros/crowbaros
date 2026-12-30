@@ -25,6 +25,7 @@ pub(super) use providers::ResolvedImageTarget;
 use super::Service;
 use super::wire::{ACTIVITY, Broadcast, Effects, PeerReply, ReplyFrame, default_cwd, store_failed};
 use crate::factory;
+use crate::harness::AccountRequest;
 use crate::keyring::{KEYRING_LOCKED_DETAIL, Keyring, KeyringError, KeyringSignal};
 use crate::log::{Event, Log};
 use crate::probe::{InstanceProber, ProbeBatchResults, ProbeResult, ProbeRunner};
@@ -52,7 +53,9 @@ pub(super) struct InstanceCoordinator {
     last_desktop_locked: bool,
     probe_runner: Option<ProbeRunner>,
     probed: HashMap<String, ProbeResult>,
-    first_checks: HashSet<String>,
+    before_lock: HashMap<String, ProbeResult>,
+    first_checks: HashMap<String, FirstCheck>,
+    launches_during_checks: HashMap<String, u64>,
     changed_names: HashSet<String>,
     /// Peers waiting for an `instances` or `check-instances` reply once the
     /// probe generation `>= target_gen` finishes: `(peer_id, is_person, target_gen)`.
@@ -98,8 +101,45 @@ pub(super) struct InstanceCoordinator {
     last_capabilities: Option<CapabilityStatus>,
 }
 
+enum FirstCheck {
+    Pending,
+    Replacement(u64),
+}
+
 fn checks_sign_in(inst: &HarnessInstanceConfig) -> bool {
     inst.enabled && inst.kind.tracks_signin() && factory::describe(inst.kind).probe_account.is_some()
+}
+
+fn same_keys(previous: &[String], current: &[String]) -> bool {
+    previous.len() == current.len() && current.iter().all(|key| previous.contains(key))
+}
+
+fn clear_account_answer(probe: &mut ProbeResult) {
+    probe.account = None;
+    probe.signed_in_as = None;
+    probe.confirmed_by = None;
+    probe.state = InstanceState::NotSignedIn;
+    probe.state_detail = None;
+}
+
+fn keep_account_answer(probe: &mut ProbeResult, confirmed: ProbeResult) {
+    probe.state = confirmed.state;
+    probe.confirmed_by = confirmed.confirmed_by;
+    probe.signed_in_as = confirmed.signed_in_as;
+    probe.account = confirmed.account;
+    probe.state_detail = None;
+}
+
+enum SettingsChange<'a> {
+    Reload,
+    Edit,
+    Secret(&'a str),
+}
+
+impl SettingsChange<'_> {
+    fn same_launch(&self, old: &HarnessInstanceConfig, new: &HarnessInstanceConfig) -> bool {
+        !matches!(self, Self::Secret(id) if *id == new.id) && settings::launch_settings_equal(old, new)
+    }
 }
 
 fn start_worker<T: Send + 'static>(
@@ -165,7 +205,7 @@ impl InstanceCoordinator {
             probed.insert(inst.id.clone(), prober.quick_probe(inst));
         }
         let mut probe_runner = ProbeRunner::new(prober).ok();
-        let mut first_checks = HashSet::new();
+        let mut first_checks = HashMap::new();
         let mut requested_gen = 0;
         let mut settings_probe_gen = 0;
         if run_initial_probe
@@ -188,7 +228,7 @@ impl InstanceCoordinator {
                     .instances
                     .iter()
                     .filter(|inst| checks_sign_in(inst))
-                    .map(|inst| inst.id.clone()),
+                    .map(|inst| (inst.id.clone(), FirstCheck::Pending)),
             );
             requested_gen = runner.request_probe(settings.settings().instances.clone());
             if settings_probe_gen == 0 {
@@ -216,7 +256,9 @@ impl InstanceCoordinator {
             last_desktop_locked: false,
             probe_runner,
             probed,
+            before_lock: HashMap::new(),
             first_checks,
+            launches_during_checks: HashMap::new(),
             changed_names: HashSet::new(),
             pending_checks: Vec::new(),
             projects: Vec::new(),
@@ -352,16 +394,84 @@ impl InstanceCoordinator {
     }
 
     pub(super) fn checking_sign_in(&self, id: &str) -> bool {
-        self.first_checks.contains(id)
+        self.first_checks.contains_key(id)
     }
 
-    fn mark_sign_in_after_unlock(&mut self, inst: &HarnessInstanceConfig) -> bool {
-        self.probe_runner.is_some()
+    fn predates_launch(&self, id: &str, generation: u64) -> bool {
+        matches!(self.first_checks.get(id), Some(FirstCheck::Replacement(first)) if generation < *first)
+    }
+
+    fn active_check(&self, id: &str) -> Option<u64> {
+        self.probe_runner
+            .as_ref()?
+            .awaiting_full_generation(id)
+            .filter(|generation| *generation >= self.settings_probe_gen && !self.predates_launch(id, *generation))
+    }
+
+    fn request_launch_check(&mut self, id: &str, active: Option<u64>) {
+        if let Some(inst) = self.settings.settings().instance(id)
+            && let Some(runner) = self.probe_runner.as_mut()
+        {
+            let generation = active.unwrap_or_else(|| runner.request_probe(vec![inst.clone()]));
+            self.requested_gen = self.requested_gen.max(generation);
+            self.first_checks
+                .insert(id.to_owned(), FirstCheck::Replacement(generation));
+            for (_, _, target) in &mut self.pending_checks {
+                *target = (*target).max(generation);
+            }
+        }
+    }
+
+    fn accepts_check(&mut self, id: &str, generation: u64, result: &ProbeResult) -> bool {
+        if self.predates_launch(id, generation) {
+            return false;
+        }
+        if self.launches_during_checks.remove(id) == Some(generation)
+            && let Some(launch) = self.probed.get(id)
+            && (result.keyring_locked || !same_keys(&launch.sensitive_env_set, &result.sensitive_env_set))
+        {
+            let newer = self.active_check(id).filter(|active| *active > generation);
+            self.request_launch_check(id, newer);
+            return false;
+        }
+        true
+    }
+
+    fn reconcile_sign_in_keys(&mut self, id: &str, locked: bool, keys: &[String]) -> (bool, Option<ProbeResult>) {
+        if !self.settings().instance(id).is_some_and(checks_sign_in) {
+            return (false, None);
+        }
+        let previous = self
+            .probed
+            .get(id)
+            .filter(|probe| probe.keyring_probed && !probe.keyring_locked);
+        if locked {
+            if let Some(previous) = previous {
+                self.before_lock.insert(id.to_owned(), previous.clone());
+            }
+            return (false, None);
+        }
+        let Some(previous) = self.before_lock.remove(id).or_else(|| previous.cloned()) else {
+            return (false, None);
+        };
+        if !same_keys(&previous.sensitive_env_set, keys) {
+            return (true, None);
+        }
+        (false, previous.confirmed_by.is_some().then_some(previous))
+    }
+
+    fn mark_sign_in_check(&mut self, inst: &HarnessInstanceConfig) -> bool {
+        if self.probe_runner.is_some()
             && checks_sign_in(inst)
             && self
                 .probe_of(&inst.id)
-                .is_some_and(|probe| probe.state == InstanceState::NotSignedIn)
-            && self.first_checks.insert(inst.id.clone())
+                .is_some_and(|probe| matches!(probe.state, InstanceState::NotSignedIn | InstanceState::SignedIn))
+            && let std::collections::hash_map::Entry::Vacant(check) = self.first_checks.entry(inst.id.clone())
+        {
+            check.insert(FirstCheck::Pending);
+            return true;
+        }
+        false
     }
 
     fn probing(&self) -> bool {
@@ -376,17 +486,43 @@ impl InstanceCoordinator {
         (self.completed_gen, self.requested_gen)
     }
 
-    /// Whether an instance's keyring was locked when Lever last looked.
-    pub(super) fn keyring_was_locked(&self, instance_id: &str) -> bool {
-        self.probed.get(instance_id).is_some_and(|p| p.keyring_locked)
-    }
-
     /// Whether Lever has asked the keyring about an instance's secrets. An
     /// instance with no probe yet counts as asked when it declares none.
     pub(super) fn keyring_probed(&self, inst: &HarnessInstanceConfig) -> bool {
         self.probed
             .get(&inst.id)
             .map_or(inst.sensitive_env.is_empty(), |p| p.keyring_probed)
+    }
+
+    pub(super) fn record_launch_keys(&mut self, id: &str, keys: Vec<String>) -> bool {
+        let active = self.active_check(id);
+        let Some(inst) = self.settings.settings().instance(id) else {
+            return false;
+        };
+        let Some(probe) = self.probed.get_mut(id) else {
+            return false;
+        };
+        let known = probe.keyring_probed && !probe.keyring_locked;
+        let checks = checks_sign_in(inst);
+        if checks && let Some(generation) = active {
+            self.launches_during_checks.insert(id.to_owned(), generation);
+        }
+        if known && (!checks || same_keys(&probe.sensitive_env_set, &keys)) {
+            return false;
+        }
+        probe.sensitive_env_set = keys;
+        probe.keyring_probed = true;
+        if known {
+            clear_account_answer(probe);
+        }
+        if known || self.first_checks.contains_key(id) {
+            if active.is_some() {
+                self.first_checks.insert(id.to_owned(), FirstCheck::Pending);
+            } else {
+                self.request_launch_check(id, None);
+            }
+        }
+        known
     }
 
     /// Reads an instance's secrets from the keyring, as the environment its
@@ -403,25 +539,44 @@ impl InstanceCoordinator {
     /// Notes who a live harness session says is signed in to an instance,
     /// and says whether that changed what Lever holds of it. An instance
     /// that is not installed, unsupported, off, or locked stays as it is.
-    pub(super) fn note_signed_in_as(&mut self, instance_id: &str, who: &str) -> bool {
+    pub(super) fn note_account(
+        &mut self,
+        instance_id: &str,
+        request: AccountRequest,
+        authenticated: bool,
+        who: Option<String>,
+    ) -> bool {
+        let Some(instance) = self.settings.settings().instance(instance_id) else {
+            return false;
+        };
         let Some(probe) = self.probed.get_mut(instance_id) else {
             return false;
         };
-        if matches!(
-            probe.state,
-            InstanceState::NotInstalled
-                | InstanceState::UnsupportedVersion
-                | InstanceState::Off
-                | InstanceState::Locked
-        ) {
+        if probe.confirmed_by >= Some(request)
+            || matches!(
+                probe.state,
+                InstanceState::NotInstalled
+                    | InstanceState::UnsupportedVersion
+                    | InstanceState::Off
+                    | InstanceState::Locked
+            )
+        {
             return false;
         }
-        let next_who = Some(who.to_string());
-        if probe.state == InstanceState::SignedIn && probe.signed_in_as == next_who {
+        let state =
+            if authenticated || crate::probe::sensitive_env_implies_signin(instance.kind, &probe.sensitive_env_set) {
+                InstanceState::SignedIn
+            } else {
+                InstanceState::NotSignedIn
+            };
+        probe.confirmed_by = Some(request);
+        if probe.state == state && probe.signed_in_as == who {
             return false;
         }
-        probe.state = InstanceState::SignedIn;
-        probe.signed_in_as = next_who;
+        probe.state = state;
+        probe.signed_in_as = who;
+        probe.account = None;
+        probe.state_detail = None;
         true
     }
 }
@@ -604,6 +759,27 @@ impl Service {
         self.instances.probing() || self.instances.probed.values().any(|p| p.keyring_locked)
     }
 
+    pub(super) fn note_harness_account(
+        &mut self,
+        instance_id: &str,
+        request: AccountRequest,
+        authenticated: bool,
+        who: Option<String>,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        let was_unknown = self
+            .instances
+            .probe_of(instance_id)
+            .is_some_and(|probe| probe.state == InstanceState::SignInUnknown);
+        if !self.instances.note_account(instance_id, request, authenticated, who) {
+            return Vec::new();
+        }
+        if was_unknown {
+            self.rearm_threads_for_runnable_instances(log);
+        }
+        vec![self.instances_broadcast()]
+    }
+
     pub(super) fn recheck_sign_in(&mut self, id: String) {
         if self
             .instances
@@ -665,7 +841,12 @@ impl Service {
         for inst in &affected {
             if let Some(runner) = self.instances.probe_runner.as_ref() {
                 let next = runner.quick_probe(inst);
-                if self.instances.probed.get(&inst.id) != Some(&next) {
+                if self
+                    .instances
+                    .probed
+                    .get(&inst.id)
+                    .is_none_or(|known| !known.same_status(&next))
+                {
                     changed = true;
                 }
                 self.instances.probed.insert(inst.id.clone(), next);
@@ -706,7 +887,7 @@ impl Service {
             ReloadOutcome::Unchanged => Effects::default(),
             ReloadOutcome::Updated => {
                 let _ = log.write(Event::Harness, "reloaded harness settings from file");
-                let mut effects = self.apply_settings_diff(prev, true, log);
+                let mut effects = self.apply_settings_diff(prev, SettingsChange::Reload, log);
                 effects.broadcasts.extend(self.activity_changed(log));
                 effects.replies.extend(self.drain_peer_replies());
                 effects.broadcasts.extend(self.take_deferred_broadcasts());
@@ -739,8 +920,17 @@ impl Service {
         if batch.generation >= self.instances.settings_probe_gen {
             match batch.results {
                 ProbeBatchResults::Full(results) => {
-                    for (id, res) in results {
-                        let first = self.instances.first_checks.remove(&id);
+                    for (id, mut res) in results {
+                        if !self.instances.accepts_check(&id, batch.generation, &res) {
+                            continue;
+                        }
+                        let first = self.instances.first_checks.remove(&id).is_some();
+                        let (keys_changed, confirmed) =
+                            self.instances
+                                .reconcile_sign_in_keys(&id, res.keyring_locked, &res.sensitive_env_set);
+                        if keys_changed {
+                            self.forget_catalogs(&id, log);
+                        }
                         if let Some(config) = self.instances.settings().instance(&id) {
                             let version_changed = config.enabled
                                 && self.instances.settings_error().is_none()
@@ -759,8 +949,18 @@ impl Service {
                                             verified.version_changed
                                         },
                                     );
-                            let was_locked = self.instances.probed.get(&id).is_some_and(|p| p.keyring_locked);
-                            if self.instances.probed.get(&id) != Some(&res)
+                            let known = self.instances.probed.get(&id);
+                            if let Some(confirmed) = confirmed
+                                && confirmed.confirmed_by > res.confirmed_by
+                                && matches!(
+                                    res.state,
+                                    InstanceState::SignInUnknown | InstanceState::SignedIn | InstanceState::NotSignedIn
+                                )
+                            {
+                                keep_account_answer(&mut res, confirmed);
+                            }
+                            let was_locked = known.is_some_and(|p| p.keyring_locked);
+                            if known.is_none_or(|known| !known.same_status(&res))
                                 || first && res.state == InstanceState::NotSignedIn
                             {
                                 changed = true;
@@ -770,7 +970,7 @@ impl Service {
                             }
                             let previous = self.background_compaction_for(&id);
                             self.instances.probed.insert(id.clone(), res);
-                            if version_changed || previous != self.background_compaction_for(&id) {
+                            if keys_changed || version_changed || previous != self.background_compaction_for(&id) {
                                 self.mark_instance_slots_stale(&id, log);
                             }
                         }
@@ -778,16 +978,38 @@ impl Service {
                 }
                 ProbeBatchResults::KeyringOnly(results) => {
                     for (id, kr) in results {
+                        if self.instances.predates_launch(&id, batch.generation) {
+                            continue;
+                        }
                         let Some(inst) = self.instance_config(&id).cloned() else {
                             continue;
                         };
                         let was_locked = self.instances.probed.get(&id).is_some_and(|p| p.keyring_locked);
+                        let (keys_changed, confirmed) =
+                            self.instances
+                                .reconcile_sign_in_keys(&id, kr.keyring_locked, &kr.sensitive_env_set);
+                        let unlocked = was_locked && !kr.keyring_locked;
                         if let Some(existing) = self.instances.probed.get_mut(&id) {
                             let prev_entry = existing.clone();
                             existing.keyring_locked = kr.keyring_locked;
                             existing.keyring_probed = kr.keyring_probed;
                             existing.sensitive_env_set = kr.sensitive_env_set;
-                            if inst.enabled {
+                            if (keys_changed || unlocked)
+                                && checks_sign_in(&inst)
+                                && matches!(
+                                    existing.state,
+                                    InstanceState::Locked
+                                        | InstanceState::NotSignedIn
+                                        | InstanceState::SignedIn
+                                        | InstanceState::SignInUnknown
+                                )
+                            {
+                                if let Some(confirmed) = confirmed {
+                                    keep_account_answer(existing, confirmed);
+                                } else {
+                                    clear_account_answer(existing);
+                                }
+                            } else if inst.enabled {
                                 if kr.keyring_locked
                                     && !inst.sensitive_env.is_empty()
                                     && !matches!(
@@ -819,7 +1041,10 @@ impl Service {
                                         InstanceState::NotSignedIn
                                     };
                                     existing.state_detail = None;
-                                } else if !kr.keyring_locked && existing.state == InstanceState::NotSignedIn {
+                                } else if !kr.keyring_locked
+                                    && existing.state == InstanceState::NotSignedIn
+                                    && !checks_sign_in(&inst)
+                                {
                                     if let Some(who) = kr.local_signin.clone() {
                                         if existing.signed_in_as.is_none() {
                                             existing.signed_in_as = who;
@@ -831,19 +1056,28 @@ impl Service {
                                     ) {
                                         existing.state = InstanceState::SignedIn;
                                     }
+                                    if existing.state == InstanceState::SignedIn {
+                                        existing.state_detail = None;
+                                    }
                                 }
                             }
                             if *existing != prev_entry {
                                 changed = true;
                             }
                         }
-                        if was_locked && !kr.keyring_locked {
-                            if self.instances.mark_sign_in_after_unlock(&inst)
+                        if keys_changed {
+                            self.forget_catalogs(&id, log);
+                            self.mark_instance_slots_stale(&id, log);
+                        }
+                        if keys_changed || unlocked {
+                            if self.instances.mark_sign_in_check(&inst)
                                 || inst.enabled && factory::describe(inst.kind).signin_in_keyring
                             {
                                 unasked_signins.push(inst);
                             }
-                            unlocked_ids.push(id);
+                            if unlocked {
+                                unlocked_ids.push(id);
+                            }
                         }
                     }
                 }
@@ -911,15 +1145,8 @@ impl Service {
     /// idle harnesses with changed launch settings (or removed/disabled
     /// instances) stop right away, active turns keep running and mark their
     /// slot `env_stale`, discovery reconciles, and a fresh state probe starts.
-    ///
-    /// `clean_removed_secrets` is `true` for hand-edited file reloads and
-    /// `false` for wire operations that already removed the keyring entries.
-    pub(super) fn apply_settings_diff(
-        &mut self,
-        prev: &LeverSettings,
-        clean_removed_secrets: bool,
-        log: &mut Log,
-    ) -> Effects {
+    fn apply_settings_diff(&mut self, prev: &LeverSettings, change: SettingsChange<'_>, log: &mut Log) -> Effects {
+        let clean_removed_secrets = matches!(change, SettingsChange::Reload);
         self.instances.refresh_continuation_keys();
         let next = self.instances.settings.settings().clone();
         self.instances.changed_names.extend(
@@ -965,6 +1192,7 @@ impl Service {
                         &mut replies,
                     );
                     self.instances.probed.remove(&old.id);
+                    self.instances.before_lock.remove(&old.id);
                     self.instances.first_checks.remove(&old.id);
                     self.forget_catalogs(&old.id, log);
                     self.catalog.remove_instance(&old.id);
@@ -986,14 +1214,16 @@ impl Service {
                             &mut replies,
                         );
                     }
-                    if !settings::launch_settings_equal(old, new_inst)
+                    let same_launch = change.same_launch(old, new_inst);
+                    if !same_launch
                         && factory::describe(old.kind).live_models_imply_signin
                         && let Err(err) = self.store.set_instance_provider_models_seen(&old.id, false)
                     {
                         store_failed(log, &err);
                     }
-                    if !new_inst.enabled || !settings::launch_settings_equal(old, new_inst) {
+                    if !new_inst.enabled || !same_launch {
                         stale_ids.push(old.id.clone());
+                        self.instances.before_lock.remove(&old.id);
                         self.forget_catalogs(&old.id, log);
                     } else if old.prompt_suggestions != new_inst.prompt_suggestions
                         || (old.background_compaction != new_inst.background_compaction
@@ -1008,13 +1238,12 @@ impl Service {
         let mut new_probed = HashMap::new();
         for inst in &next.instances {
             let old = prev.instance(&inst.id);
-            let prev_same =
-                old.is_some_and(|old| old.enabled == inst.enabled && settings::launch_settings_equal(old, inst));
+            let prev_same = old.is_some_and(|old| old.enabled == inst.enabled && change.same_launch(old, inst));
             if prev_same && let Some(existing) = self.instances.probed.get(&inst.id) {
                 new_probed.insert(inst.id.clone(), existing.clone());
             } else if let Some(runner) = self.instances.probe_runner.as_ref() {
                 if checks_sign_in(inst) {
-                    self.instances.first_checks.insert(inst.id.clone());
+                    self.instances.first_checks.insert(inst.id.clone(), FirstCheck::Pending);
                 } else {
                     self.instances.first_checks.remove(&inst.id);
                 }
@@ -1030,7 +1259,7 @@ impl Service {
                     if quick.version.is_none() {
                         quick.version.clone_from(&existing.version);
                     }
-                    if quick.signed_in_as.is_none() {
+                    if !checks_sign_in(inst) && quick.signed_in_as.is_none() {
                         quick.signed_in_as.clone_from(&existing.signed_in_as);
                     }
                 }
@@ -1052,7 +1281,9 @@ impl Service {
                     if quick.state == InstanceState::Locked {
                         quick.state = if !inst.enabled {
                             InstanceState::Off
-                        } else if !matches!(existing.state, InstanceState::Off | InstanceState::Locked) {
+                        } else if !checks_sign_in(inst)
+                            && !matches!(existing.state, InstanceState::Off | InstanceState::Locked)
+                        {
                             existing.state
                         } else {
                             factory::describe(inst.kind).unknown_signin_state()
@@ -1068,6 +1299,7 @@ impl Service {
             let generation = runner.request_probe(next.instances.clone());
             self.instances.requested_gen = generation;
             self.instances.settings_probe_gen = generation;
+            self.instances.launches_during_checks.clear();
         }
 
         // Mark changed slots stale (stopping idle ones) so in-flight turns are never interrupted.

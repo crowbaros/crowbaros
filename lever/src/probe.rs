@@ -7,12 +7,13 @@
 
 use crate::factory;
 pub use crate::harness::resolve_executable;
+pub(crate) use crate::harness::task_failure::SIGN_IN_UNKNOWN;
 use crate::keyring::{KEYRING_LOCKED_DETAIL, Keyring, KeyringStatus, LockedKeyring};
 use crate::settings;
 use crate::sys::{WakePipe, WakeSender};
 pub use crate::version::parse_semver;
 use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind, InstanceState};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Read};
 use std::os::fd::RawFd;
 use std::path::Path;
@@ -30,6 +31,7 @@ const MAX_VERSION_BYTES: usize = 4096;
 /// Outcome of probing one harness instance.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProbeResult {
+    pub confirmed_by: Option<crate::harness::AccountRequest>,
     pub account: Option<crate::harness::AccountIdentity>,
     pub installed: bool,
     pub state: InstanceState,
@@ -42,6 +44,15 @@ pub struct ProbeResult {
     /// `sensitive_env` is empty); false only on `quick_probe` before the first
     /// background keyring check finishes.
     pub keyring_probed: bool,
+}
+
+impl ProbeResult {
+    pub(crate) fn same_status(&self, other: &Self) -> bool {
+        Self {
+            confirmed_by: other.confirmed_by,
+            ..self.clone()
+        } == *other
+    }
 }
 
 /// Pluggable seam for probing harness instances (real OS binaries in
@@ -187,7 +198,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
     let program_path = resolve_executable(&instance.program, &env);
     let version_args = (spec.version_args)(instance).filter(|_| run_version);
     let KeyringProbe {
-        sensitive_env_set,
+        mut sensitive_env_set,
         keyring_locked,
         locked_detail,
         keyring_probed,
@@ -203,6 +214,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
             None
         };
         return ProbeResult {
+            confirmed_by: None,
             account: None,
             installed: program_path.is_some(),
             state: InstanceState::Off,
@@ -217,6 +229,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
 
     let Some(program_path) = program_path else {
         return ProbeResult {
+            confirmed_by: None,
             account: None,
             installed: false,
             state: InstanceState::NotInstalled,
@@ -237,6 +250,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
 
     if run_version && let Some(reason) = factory::unsupported_version(instance, version.as_deref()) {
         return ProbeResult {
+            confirmed_by: None,
             account: None,
             installed: true,
             state: InstanceState::UnsupportedVersion,
@@ -251,6 +265,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
 
     if !instance.sensitive_env.is_empty() && keyring_locked {
         return ProbeResult {
+            confirmed_by: None,
             account: None,
             installed: true,
             state: InstanceState::Locked,
@@ -267,13 +282,18 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
     let mut probe_account = spec.probe_account.filter(|_| run_version && !signin_locked);
     let env = if run_version && spec.account_probe_needs_keyring && !instance.sensitive_env.is_empty() {
         match keyring.read_env(&instance.id, &instance.sensitive_env) {
-            Ok(secrets) => settings::to_harness_config_with_secrets(instance, &secrets).env,
+            Ok(secrets) => {
+                let config = settings::to_harness_config_with_secrets(instance, &secrets);
+                sensitive_env_set = secrets.into_iter().map(|(name, _)| name).collect();
+                config.env
+            }
             Err(_) if !spec.tracks_signin => {
                 probe_account = None;
                 env
             }
             Err(err) => {
                 return ProbeResult {
+                    confirmed_by: None,
                     account: None,
                     installed: true,
                     state: InstanceState::Locked,
@@ -289,16 +309,17 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
     } else {
         env
     };
-    if let Some(probe_account) = probe_account
+    let (answer, version) = if let Some(probe_account) = probe_account
         && let Some(probe) = probe_account(&program_path, instance, &env, ACCOUNT_TIMEOUT)
     {
-        let effective_version = version.clone().or(probe.version);
-        if let Some(reason) = factory::unsupported_version(instance, effective_version.as_deref()) {
+        let version = version.or(probe.version);
+        if let Some(reason) = factory::unsupported_version(instance, version.as_deref()) {
             return ProbeResult {
+                confirmed_by: None,
                 account: None,
                 installed: true,
                 state: InstanceState::UnsupportedVersion,
-                version: effective_version,
+                version,
                 signed_in_as: None,
                 state_detail: Some(reason),
                 sensitive_env_set,
@@ -306,38 +327,25 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
                 keyring_probed,
             };
         }
-        if probe.authenticated {
-            return ProbeResult {
-                account: probe.identity,
-                installed: true,
-                state: InstanceState::SignedIn,
-                version: effective_version,
-                signed_in_as: probe.signed_in_as,
-                state_detail: None,
-                sensitive_env_set,
-                keyring_locked: false,
-                keyring_probed,
-            };
-        }
-        if sensitive_env_implies_signin(instance.kind, &sensitive_env_set) {
-            return ProbeResult {
-                account: None,
-                installed: true,
-                state: InstanceState::SignedIn,
-                version: effective_version,
-                signed_in_as: None,
-                state_detail: None,
-                sensitive_env_set,
-                keyring_locked: false,
-                keyring_probed,
-            };
-        }
+        (probe.answer.map(|answer| (probe.request, answer)), version)
+    } else {
+        (None, version)
+    };
+    if let Some((request, answer)) = answer {
+        let (state, account, signed_in_as) = if answer.authenticated {
+            (InstanceState::SignedIn, answer.identity, answer.signed_in_as)
+        } else if sensitive_env_implies_signin(instance.kind, &sensitive_env_set) {
+            (InstanceState::SignedIn, None, None)
+        } else {
+            (InstanceState::NotSignedIn, None, None)
+        };
         return ProbeResult {
-            account: None,
+            confirmed_by: Some(request),
+            account,
             installed: true,
-            state: InstanceState::NotSignedIn,
-            version: effective_version,
-            signed_in_as: None,
+            state,
+            version,
+            signed_in_as,
             state_detail: None,
             sensitive_env_set,
             keyring_locked: false,
@@ -347,6 +355,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
 
     match (spec.detect_local_signin)(&env, &sensitive_env_set) {
         Some(who) => ProbeResult {
+            confirmed_by: None,
             account: None,
             installed: true,
             state: InstanceState::SignedIn,
@@ -357,7 +366,20 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
             keyring_locked: false,
             keyring_probed,
         },
+        None if probe_account.is_some() && spec.tracks_signin => ProbeResult {
+            confirmed_by: None,
+            account: None,
+            installed: true,
+            state: InstanceState::SignInUnknown,
+            version,
+            signed_in_as: None,
+            state_detail: Some(SIGN_IN_UNKNOWN.into()),
+            sensitive_env_set,
+            keyring_locked: false,
+            keyring_probed,
+        },
         None => ProbeResult {
+            confirmed_by: None,
             account: None,
             installed: true,
             state: spec.unknown_signin_state(),
@@ -555,6 +577,7 @@ pub struct ProbeRunner {
     pending: Arc<Mutex<Option<ProbeBatch>>>,
     next_gen: u64,
     in_flight_gen: Option<u64>,
+    awaiting_full: HashSet<String>,
     queued: Option<(ProbeMode, Vec<HarnessInstanceConfig>)>,
 }
 
@@ -567,6 +590,7 @@ impl ProbeRunner {
             pending: Arc::new(Mutex::new(None)),
             next_gen: 0,
             in_flight_gen: None,
+            awaiting_full: HashSet::new(),
             queued: None,
         })
     }
@@ -581,6 +605,10 @@ impl ProbeRunner {
 
     pub fn in_flight(&self) -> bool {
         self.in_flight_gen.is_some()
+    }
+
+    pub(crate) fn awaiting_full_generation(&self, id: &str) -> Option<u64> {
+        self.in_flight_gen.filter(|_| self.awaiting_full.contains(id))
     }
 
     pub fn quick_probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {
@@ -642,6 +670,9 @@ impl ProbeRunner {
 
     fn spawn_batch(&mut self, generation: u64, mode: ProbeMode, instances: Vec<HarnessInstanceConfig>) {
         self.in_flight_gen = Some(generation);
+        if mode == ProbeMode::Full {
+            self.awaiting_full.extend(instances.iter().map(|inst| inst.id.clone()));
+        }
         let prober = Arc::clone(&self.prober);
         let outbox = ProbeOutbox {
             generation,
@@ -684,9 +715,15 @@ impl ProbeRunner {
         self.wake.drain();
         let batch = self.pending.lock().ok().and_then(|mut g| g.take())?;
         if !batch.finished {
+            if let ProbeBatchResults::Full(results) = &batch.results {
+                for id in results.keys() {
+                    self.awaiting_full.remove(id);
+                }
+            }
             return Some(batch);
         }
         self.in_flight_gen = None;
+        self.awaiting_full.clear();
         if let Some((next_mode, next_instances)) = self.queued.take() {
             let generation = self.next_gen;
             self.spawn_batch(generation, next_mode, next_instances);
@@ -872,6 +909,7 @@ mod tests {
             fn probe(&self, _instance: &HarnessInstanceConfig) -> ProbeResult {
                 drop(self.0.lock().unwrap());
                 ProbeResult {
+                    confirmed_by: None,
                     account: None,
                     installed: true,
                     state: InstanceState::Ready,
@@ -932,9 +970,12 @@ mod tests {
         let first = next_batch(&mut runner);
         assert!(!first.finished && runner.in_flight());
         assert_eq!(probed(&first), ["quick"]);
+        assert_eq!(runner.awaiting_full_generation("slow"), Some(generation));
+        assert_eq!(runner.awaiting_full_generation("quick"), None);
         drop(held);
         assert_eq!(finish(&mut runner), (generation, vec!["slow".to_string()]));
         assert!(!runner.in_flight());
+        assert_eq!(runner.awaiting_full_generation("slow"), None);
     }
 
     #[test]

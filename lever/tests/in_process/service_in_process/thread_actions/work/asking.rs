@@ -62,12 +62,13 @@ pub(super) fn serve_fleet(
         instances: serde_json::from_value(json!(instances)).unwrap(),
         ..Default::default()
     };
+    let keyring = crowbar_lever::keyring::MemoryKeyring::unlocked();
     let mut service = Service::with_settings(
         store,
         SettingsManager::in_memory(settings),
         Box::new(harness.factory()),
-        Box::new(catalog::Version("9.0.0")),
-        crowbar_lever::keyring::MemoryKeyring::unlocked(),
+        Box::new(Keyed(keyring.clone())),
+        keyring,
         Some(fulcrum),
         dir.join("tool.sock"),
         DEFAULT_IDLE_TIMEOUT,

@@ -292,6 +292,14 @@ impl FakeHarnessHandle {
         self.inner.lock().unwrap().decline_steer = decline;
     }
 
+    pub(crate) fn confirm_account(&self, account: &str) {
+        self.push_event(HarnessEvent::AccountChecked {
+            request: crowbar_lever::harness::AccountRequest::start(),
+            authenticated: true,
+            signed_in_as: Some(account.to_owned()),
+        });
+    }
+
     pub(crate) fn set_planning(&self, thread: &str, on: bool) {
         self.inner.lock().unwrap().planning.insert(thread.into(), on);
     }
@@ -572,7 +580,9 @@ impl FakeHarness {
 
     fn event_belongs_to_self(&self, ev: &HarnessEvent) -> bool {
         match ev {
-            HarnessEvent::Initialized | HarnessEvent::InitializeFailed { .. } => !self.initialized,
+            HarnessEvent::AccountChecked { .. } | HarnessEvent::Initialized | HarnessEvent::InitializeFailed { .. } => {
+                !self.initialized
+            }
             HarnessEvent::PromptSuggestion { session_id, .. }
             | HarnessEvent::Compaction { session_id, .. }
             | HarnessEvent::ContextUsage { session_id, .. } => self.session_to_thread.contains_key(session_id),

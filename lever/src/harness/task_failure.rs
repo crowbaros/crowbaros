@@ -1,6 +1,7 @@
 use crowbar_protocol::lever::{DelegateStatus, StartFailure, TaskRetry, TurnFailure};
 use std::borrow::Cow;
 
+pub(crate) const SIGN_IN_UNKNOWN: &str = "Lever couldn’t check sign-in. Choose Check harnesses in Lever Settings.";
 pub(crate) const TOOLS: &str = "The harness could not verify the folder, Model, effort and read-only tools. Check the instance settings. An update to the harness can also cause this.";
 pub(crate) const ACCESS: &str =
     "Read-only access could not be verified. Check the child thread and the instance settings.";
@@ -142,6 +143,7 @@ fn known(error: Option<&str>, never_sent: bool) -> Option<&'static str> {
         Some(reason) if reason == DelegateStatus::NotSignedIn.label() => {
             "The harness needs a sign-in. Open Lever Settings to connect it."
         }
+        Some(reason) if reason == DelegateStatus::SignInUnknown.label() => SIGN_IN_UNKNOWN,
         _ => return None,
     })
 }
@@ -297,6 +299,7 @@ mod tests {
         assert_eq!(explanation(Some(&named), true), FEATURES);
         for (reason, expected) in [
             (DelegateStatus::NotSignedIn.label(), "needs a sign-in"),
+            (DelegateStatus::SignInUnknown.label(), "Check harnesses"),
             (DelegateStatus::DelegationOff.label(), "Delegation is disabled"),
             (DelegateStatus::ProjectRestricted.label(), "Delegation is disabled"),
             ("The task folder could not be checked.", "folder could not be verified"),

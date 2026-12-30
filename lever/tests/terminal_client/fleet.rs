@@ -336,6 +336,7 @@ fn a_confirmed_independent_child_refuses_stop_but_remains_readable() {
     for (command, status, label) in [
         ("sync", "available", "available"),
         ("sync", "checking-sign-in", "checking sign-in"),
+        ("sync", "sign-in-unknown", "sign-in unknown"),
         ("stop", "available", "available"),
     ] {
         let client = lab

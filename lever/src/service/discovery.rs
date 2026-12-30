@@ -1146,12 +1146,12 @@ impl Service {
         let session_inst = meta.session_owner();
         let target_id = meta.harness_instance.as_str();
         if self
-            .resolve_runnable_instance(session_inst, true, Some(&meta.harness_name))
+            .resolve_session_instance(session_inst, Some(&meta.harness_name))
             .is_err()
             && target_id != session_inst
             && self.effective_session_continuation_key(meta).is_some()
             && self.effective_session_continuation_key(meta) == self.continuation_key_for_instance(target_id)
-            && self.resolve_runnable_instance(target_id, false, None).is_ok()
+            && self.resolve_session_instance(target_id, None).is_ok()
         {
             target_id
         } else {
@@ -1173,7 +1173,7 @@ impl Service {
             .meta(thread_id)
             .map_err(|e| (ErrorCode::StorageError, e))?
             .ok_or_else(|| (ErrorCode::NoThread, format!("There is no thread {thread_id}.")))?;
-        if let Err(outcome) = self.resolve_runnable_instance(instance_id, true, Some(&meta.harness_name)) {
+        if let Err(outcome) = self.resolve_session_instance(instance_id, Some(&meta.harness_name)) {
             let code = outcome
                 .reply
                 .as_ref()

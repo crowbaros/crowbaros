@@ -164,7 +164,8 @@ impl Store {
                   OR ((?4 IS NOT NULL OR (?5 IS NULL AND EXISTS (
                         SELECT 1 FROM task_groups h WHERE h.id=?3 AND h.delivery='held')))
                       AND EXISTS (SELECT 1 FROM report_harnesses a
-                        WHERE s.instance NOT IN (SELECT value FROM json_each(a.runnable)))),
+                        WHERE s.instance NOT IN (SELECT value FROM json_each(a.runnable))
+                          AND (?4 IS NULL OR s.instance NOT IN (SELECT value FROM json_each(a.active_only))))),
                 EXISTS(SELECT 1 FROM goal_denials r
                     WHERE r.thread_id=?1
                     AND (r.turn_number=s.source OR r.turn_number>s.source AND EXISTS (

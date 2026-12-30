@@ -11,13 +11,23 @@ use crate::store::{BranchLimits, PendingMoveSnapshot, PendingMoveTarget, ThreadM
 use crowbar_protocol::lever::{
     DelegationSettings, ErrorCode, HarnessInfo, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
     InstanceModelsConfig, InstanceState, InstancesSnapshot, LastPick, ModelInfo, NewThreadStart, PendingMoveWire,
-    ProjectDelegation,
+    ProjectDelegation, SecretValue,
 };
+
+pub(super) type LaunchSecrets = Vec<(String, SecretValue)>;
 
 pub(super) fn permits_mode(kind: HarnessKind, mode: &str) -> bool {
     crate::harness::is_mode(mode)
         && kind.configured_access() == crowbar_protocol::lever::AccessMode::parse(mode).is_some()
         && kind.permits_mode(mode)
+}
+
+pub(super) enum InstanceUse {
+    Work,
+    Send,
+    ActiveTurn,
+    Saved,
+    Access,
 }
 
 impl Service {
@@ -57,6 +67,7 @@ impl Service {
     pub(super) fn instance_status(&self, inst: &HarnessInstanceConfig) -> HarnessInstanceStatus {
         let probe = self.instances.probe_of(&inst.id).cloned().unwrap_or(if !inst.enabled {
             ProbeResult {
+                confirmed_by: None,
                 account: None,
                 installed: false,
                 state: InstanceState::Off,
@@ -69,6 +80,7 @@ impl Service {
             }
         } else {
             ProbeResult {
+                confirmed_by: None,
                 account: None,
                 installed: true,
                 state: factory::describe(inst.kind).unknown_signin_state(),
@@ -249,19 +261,19 @@ impl Service {
     ) -> Option<String> {
         let Some(key) = expected_key.filter(|s| !s.is_empty()) else {
             return self
-                .resolve_runnable_instance(preferred_id, true, None)
+                .resolve_session_instance(preferred_id, None)
                 .ok()
                 .map(|_| preferred_id.to_string());
         };
         if self.instances.continuation_key(preferred_id) == Some(key)
-            && self.resolve_runnable_instance(preferred_id, true, None).is_ok()
+            && self.resolve_session_instance(preferred_id, None).is_ok()
         {
             return Some(preferred_id.to_string());
         }
         self.instances
             .instances_matching_continuation_key(key)
             .into_iter()
-            .find(|id| self.resolve_runnable_instance(id, true, None).is_ok())
+            .find(|id| self.resolve_session_instance(id, None).is_ok())
     }
 
     /// The working directory whose Models a thread in `cwd` on `instance_id`
@@ -331,26 +343,57 @@ impl Service {
     /// Whether `thread_id`'s current target harness instance is runnable right
     /// now (without blocking on D-Bus).
     pub(super) fn is_thread_instance_runnable(&self, thread_id: &str) -> bool {
+        self.thread_instance_allows(thread_id, InstanceUse::Send)
+    }
+
+    pub(super) fn can_continue_turn(&self, thread_id: &str) -> bool {
+        self.thread_instance_allows(thread_id, InstanceUse::ActiveTurn)
+    }
+
+    fn thread_instance_allows(&self, thread_id: &str, purpose: InstanceUse) -> bool {
         let Ok(Some(meta)) = self.recorded().meta(thread_id) else {
             return false;
         };
-        self.resolve_send_instance(&meta.harness_instance, true, Some(&meta.harness_name))
+        self.resolve_instance(&meta.harness_instance, true, Some(&meta.harness_name), purpose)
             .is_ok()
     }
 
     /// Resolves a launch-ready [`HarnessConfig`] for `id`, reading any
     /// `sensitive_env` values from the keyring right before spawning.
     pub(super) fn resolve_harness_config(&self, id: &str) -> Result<HarnessConfig, KeyringError> {
+        self.resolve_harness_config_and_keys(id, None).map(|(config, _)| config)
+    }
+
+    pub(super) fn read_launch_config(
+        &mut self,
+        id: &str,
+        secrets: Option<LaunchSecrets>,
+    ) -> Result<(HarnessConfig, bool), KeyringError> {
+        let (config, keys) = self.resolve_harness_config_and_keys(id, secrets)?;
+        let changed = keys.is_some_and(|keys| self.instances.record_launch_keys(id, keys));
+        Ok((config, changed))
+    }
+
+    fn resolve_harness_config_and_keys(
+        &self,
+        id: &str,
+        secrets: Option<LaunchSecrets>,
+    ) -> Result<(HarnessConfig, Option<Vec<String>>), KeyringError> {
         let Some(inst) = self.instance_config(id) else {
             return Err(KeyringError::Failed(format!(
                 "Harness instance '{id}' is not configured."
             )));
         };
         if inst.sensitive_env.is_empty() {
-            return Ok(settings::to_harness_config(inst));
+            return Ok((settings::to_harness_config(inst), None));
         }
-        let secrets = self.instances.secret_env(inst)?;
-        Ok(settings::to_harness_config_with_secrets(inst, &secrets))
+        let secrets = match secrets {
+            Some(values) => values,
+            None => self.instances.secret_env(inst)?,
+        };
+        let config = settings::to_harness_config_with_secrets(inst, &secrets);
+        let keys = secrets.into_iter().map(|(key, _)| key).collect();
+        Ok((config, Some(keys)))
     }
 
     /// Returns the ID of the default instance when a client omits `instance`.
@@ -413,7 +456,7 @@ impl Service {
         for_existing_thread: bool,
         recorded_name: Option<&str>,
     ) -> Result<HarnessInstanceConfig, RequestOutcome> {
-        self.resolve_runnable_instance_inner(id, for_existing_thread, recorded_name, false)
+        self.resolve_instance(id, for_existing_thread, recorded_name, InstanceUse::Work)
     }
 
     /// Like [`Self::resolve_runnable_instance`], but for `send`, which reads
@@ -427,15 +470,31 @@ impl Service {
         for_existing_thread: bool,
         recorded_name: Option<&str>,
     ) -> Result<HarnessInstanceConfig, RequestOutcome> {
-        self.resolve_runnable_instance_inner(id, for_existing_thread, recorded_name, true)
+        self.resolve_instance(id, for_existing_thread, recorded_name, InstanceUse::Send)
     }
 
-    fn resolve_runnable_instance_inner(
+    pub(super) fn resolve_session_instance(
+        &self,
+        id: &str,
+        recorded_name: Option<&str>,
+    ) -> Result<HarnessInstanceConfig, RequestOutcome> {
+        self.resolve_instance(id, true, recorded_name, InstanceUse::Saved)
+    }
+
+    pub(super) fn resolve_saved_offer(&self, id: &str) -> Result<HarnessInstanceConfig, RequestOutcome> {
+        self.resolve_instance(id, false, None, InstanceUse::Saved)
+    }
+
+    pub(super) fn resolve_access_instance(&self, id: &str) -> Result<HarnessInstanceConfig, RequestOutcome> {
+        self.resolve_instance(id, false, None, InstanceUse::Access)
+    }
+
+    pub(super) fn resolve_instance(
         &self,
         id: &str,
         for_existing_thread: bool,
         recorded_name: Option<&str>,
-        allow_unprobed_keyring: bool,
+        purpose: InstanceUse,
     ) -> Result<HarnessInstanceConfig, RequestOutcome> {
         let Some(inst) = self.instance_config(id) else {
             if for_existing_thread {
@@ -474,7 +533,7 @@ impl Service {
                 return Err(error_outcome(ErrorCode::UnsupportedVersion, &detail));
             }
             InstanceState::Locked => {
-                if !allow_unprobed_keyring || keyring_probed {
+                if keyring_probed || matches!(purpose, InstanceUse::Work | InstanceUse::Saved) {
                     return Err(error_outcome(
                         ErrorCode::Locked,
                         &format!(
@@ -490,24 +549,16 @@ impl Service {
                     &format!("Harness instance '{}' is switched off.", inst.name),
                 ));
             }
+            InstanceState::SignInUnknown if matches!(purpose, InstanceUse::Work | InstanceUse::Send) => {
+                return Err(error_outcome(ErrorCode::Refused, crate::probe::SIGN_IN_UNKNOWN));
+            }
             InstanceState::CheckingSignIn
+            | InstanceState::SignInUnknown
             | InstanceState::NotSignedIn
             | InstanceState::SignedIn
             | InstanceState::Ready => {}
         }
         Ok(inst.clone())
-    }
-
-    /// Updates cached sign-in status for `instance_id` when a live harness
-    /// session reports who is signed in.
-    pub(super) fn note_harness_signed_in_as(&mut self, instance_id: &str, who: Option<&str>) -> Vec<Broadcast> {
-        let Some(who) = who.map(str::trim).filter(|s| !s.is_empty()) else {
-            return Vec::new();
-        };
-        if !self.instances.note_signed_in_as(instance_id, who) {
-            return Vec::new();
-        }
-        vec![self.instances_broadcast()]
     }
 
     /// Resolves the display name of a thread's harness instance (preferring
@@ -526,13 +577,14 @@ impl Service {
         &self,
         requested: Option<&str>,
     ) -> Result<HarnessInstanceConfig, RequestOutcome> {
-        if let Some(id) = requested {
-            return self.resolve_runnable_instance(id, false, None);
-        }
-        let Some(id) = self.default_instance_id() else {
-            return Err(error_outcome(ErrorCode::NoHarness, "No harness is available."));
-        };
-        self.resolve_runnable_instance(&id, false, None)
+        self.resolve_runnable_instance(&self.query_instance_id(requested)?, false, None)
+    }
+
+    pub(super) fn query_instance_id(&self, requested: Option<&str>) -> Result<String, RequestOutcome> {
+        requested
+            .map(str::to_owned)
+            .or_else(|| self.default_instance_id())
+            .ok_or_else(|| error_outcome(ErrorCode::NoHarness, "No harness is available."))
     }
 
     pub(super) fn last_pick(&self) -> &LastPick {

@@ -86,7 +86,11 @@ impl Rig {
     }
 
     fn times_asked(&self) -> usize {
-        std::fs::read_to_string(self.dir.0.join("agy.calls"))
+        self.account_calls("agy")
+    }
+
+    fn account_calls(&self, program: &str) -> usize {
+        std::fs::read_to_string(self.dir.0.join(format!("{program}.calls")))
             .unwrap_or_default()
             .lines()
             .count()
@@ -111,14 +115,18 @@ impl Rig {
         if let Some(reply) = outcome.reply {
             return reply;
         }
+        self.wait_for_reply(5)
+    }
+
+    fn wait_for_reply(&mut self, peer: u64) -> Value {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             let mut replies = self.svc.on_probe_ready(&mut self.log).replies;
             replies.extend(self.svc.on_wake(&mut self.log).replies);
-            if let Some(reply) = replies.into_iter().find(|reply| reply.peer_id == 5) {
+            if let Some(reply) = replies.into_iter().find(|reply| reply.peer_id == peer) {
                 return reply.message;
             }
-            assert!(Instant::now() < deadline, "no reply to {request}");
+            assert!(Instant::now() < deadline, "no reply to peer {peer}");
             std::thread::sleep(Duration::from_millis(2));
         }
     }
@@ -127,6 +135,16 @@ impl Rig {
         let snapshot = self.ask(&json!({"op": "check-instances"}));
         assert!(!snapshot.to_string().contains("person@example.org"), "{snapshot}");
         snapshot["instances"][0].clone()
+    }
+
+    fn request_check(&mut self, peer: u64) {
+        let request = json!({"op":"check-instances"});
+        assert!(
+            self.svc
+                .handle_request(peer, true, false, &request, &mut self.log)
+                .reply
+                .is_none()
+        );
     }
 
     fn settled(&mut self) -> Value {
@@ -656,15 +674,25 @@ fn codex_with_account(keyring: Arc<MemoryKeyring>, sensitive: bool) -> Rig {
     std::fs::write(
         &program,
         r#"#!/bin/sh
-if [ "$1" = --version ]; then echo 'codex-cli 0.180.0'; exit 0; fi
+if [ "$1" = --version ]; then
+    if [ -e "$0.version-wait" ]; then touch "$0.version-waiting"; fi
+    while [ -e "$0.version-wait" ]; do sleep 0.01; done
+    echo 'codex-cli 0.180.0'
+    exit 0
+fi
 read -r line
 echo '{"id":0,"result":{}}'
 read -r line
 read -r line
 case "$line" in *account/read*) ;; *) exit 1;; esac
 echo asked >> "$0.calls"
+[ ! -e "$0.no-answer" ] || exit 0
+if [ -e "$0.wait" ]; then
+    if [ "$API_KEY" = example ]; then touch "$0.saw-key"; fi
+    touch "$0.waiting"
+fi
 while [ -e "$0.wait" ]; do sleep 0.01; done
-echo '{"id":1,"result":{"requiresOpenaiAuth":false,"account":null}}'
+echo '{"id":1,"result":{"requiresOpenaiAuth":true,"account":{"type":"chatgpt","email":"work@example.org"}}}'
 cat >/dev/null
 "#,
     )
@@ -684,21 +712,1184 @@ cat >/dev/null
     Rig::start(dir, settings, keyring, None)
 }
 
+fn codex_checking_first_secret() -> Rig {
+    let mut rig = codex_with_account(MemoryKeyring::unlocked(), false);
+    assert_eq!(rig.settled()["state"], "signed-in");
+    std::fs::write(rig.dir.0.join("codex.wait"), "").unwrap();
+    let set = json!({"op":"set-instance-secret","instance":"work","name":"API_KEY","value":"example"});
+    assert_eq!(rig.ask(&set)["reply"], "instance");
+    rig.wait_until("the first secret check never started", |rig| {
+        rig.dir.0.join("codex.waiting").exists()
+    });
+    rig
+}
+
+fn read_codex_offer(rig: &mut Rig) {
+    let models = json!({"op":"models","instance":"work"});
+    assert!(
+        rig.svc
+            .handle_request(8, true, false, &models, &mut rig.log)
+            .reply
+            .is_none()
+    );
+    let mut catalog = one_model_catalog("alpha");
+    catalog.modes = vec!["read-only".into()];
+    rig.handle.push_events([
+        HarnessEvent::Initialized,
+        HarnessEvent::ModelsProbed {
+            cwd: common::home_dir(),
+            result: Ok(catalog),
+        },
+    ]);
+    let replies = rig.svc.on_harness_readable(&mut rig.log).replies;
+    assert_eq!(replies[0].message["default"], "alpha");
+}
+
+#[test]
+fn a_first_secret_check_keeps_its_codex_answer_only_when_the_launch_keys_match() {
+    for removed in [true, false] {
+        let mut rig = codex_checking_first_secret();
+        let before = rig.account_calls("codex");
+        if removed {
+            rig.keyring.remove("work", "API_KEY").unwrap();
+        }
+        read_codex_offer(&mut rig);
+        std::fs::write(rig.dir.0.join("codex.no-answer"), "").unwrap();
+        std::fs::remove_file(rig.dir.0.join("codex.wait")).unwrap();
+        let settled = rig.settled();
+        assert_eq!(settled["state"], if removed { "sign-in-unknown" } else { "signed-in" });
+        assert_eq!(rig.account_calls("codex") - before, usize::from(removed));
+        let checked = rig.check();
+        assert_eq!(checked["state"], settled["state"]);
+        let send = json!({"op":"send","instance":"work","text":"hello","mode":"read-only","cwd":common::home_dir()});
+        if removed {
+            assert!(checked["signed_in_as"].is_null());
+            assert_eq!(rig.ask(&send)["code"], "refused");
+        } else {
+            assert_eq!(checked["signed_in_as"], "work@example.org");
+            let sent = rig.ask(&send);
+            assert_eq!(sent["reply"], "sent", "{sent}");
+        }
+    }
+}
+
+#[test]
+fn a_codex_account_check_reports_the_keys_it_read_after_the_version_check() {
+    for added in [true, false] {
+        let keyring = MemoryKeyring::unlocked();
+        if !added {
+            keyring.seed("work", "API_KEY", "example");
+        }
+        let mut rig = codex_with_account(keyring, true);
+        assert_eq!(rig.settled()["state"], "signed-in");
+        let before = rig.account_calls("codex");
+        let version = rig.dir.0.join("codex.version-wait");
+        let account = rig.dir.0.join("codex.wait");
+        std::fs::write(&version, "").unwrap();
+        std::fs::write(&account, "").unwrap();
+        rig.request_check(7);
+        rig.wait_until("the version check never started", |rig| {
+            rig.dir.0.join("codex.version-waiting").exists()
+        });
+        if added {
+            rig.keyring.seed("work", "API_KEY", "example");
+        } else {
+            rig.keyring.remove("work", "API_KEY").unwrap();
+        }
+        std::fs::remove_file(version).unwrap();
+        rig.wait_until("the account check never started", |rig| {
+            rig.dir.0.join("codex.waiting").exists()
+        });
+        assert_eq!(rig.dir.0.join("codex.saw-key").exists(), added);
+        read_codex_offer(&mut rig);
+        std::fs::write(rig.dir.0.join("codex.no-answer"), "").unwrap();
+        std::fs::remove_file(account).unwrap();
+        let checked = &rig.wait_for_reply(7)["instances"][0];
+        let expected = if added { json!(["API_KEY"]) } else { Value::Null };
+        for result in [checked, &rig.check()] {
+            assert_eq!(result["state"], "signed-in");
+            assert_eq!(result["signed_in_as"], "work@example.org");
+            assert_eq!(result["sensitive_env_set"], expected);
+        }
+        assert_eq!(rig.account_calls("codex") - before, 2);
+    }
+}
+
+#[test]
+fn a_pending_codex_account_answer_survives_only_if_it_saw_the_same_new_key_as_the_launch() {
+    for (saw_key, removed) in [(false, false), (true, false), (true, true)] {
+        let mut rig = codex_with_account(MemoryKeyring::unlocked(), true);
+        assert_eq!(rig.settled()["state"], "signed-in");
+        let wait = rig.dir.0.join("codex.wait");
+        std::fs::write(&wait, "").unwrap();
+        if saw_key {
+            rig.keyring.seed("work", "API_KEY", "example");
+        }
+        rig.request_check(7);
+        rig.wait_until("the older check never started", |rig| {
+            rig.dir.0.join("codex.waiting").exists()
+        });
+        if !saw_key {
+            rig.keyring.seed("work", "API_KEY", "example");
+        } else if removed {
+            rig.keyring.remove("work", "API_KEY").unwrap();
+        }
+        read_codex_offer(&mut rig);
+        std::fs::write(rig.dir.0.join("codex.no-answer"), "").unwrap();
+        std::fs::remove_file(wait).unwrap();
+        let reply = rig.wait_for_reply(7);
+        let result = &reply["instances"][0];
+        let expected = if removed { Value::Null } else { json!(["API_KEY"]) };
+        assert_eq!(result["sensitive_env_set"], expected);
+        if saw_key {
+            assert_eq!(result["state"], "signed-in");
+            assert_eq!(result["signed_in_as"], "work@example.org");
+        } else {
+            assert_eq!(result["state"], "sign-in-unknown");
+            assert!(result["signed_in_as"].is_null());
+        }
+    }
+}
+
+fn assert_codex_replies(rig: &mut Rig, keys: Value) {
+    let mut peers = Vec::new();
+    while peers.len() < 2 {
+        readable(rig.svc.probe_fd().unwrap());
+        for reply in rig.svc.on_probe_ready(&mut rig.log).replies {
+            let instance = &reply.message["instances"][0];
+            assert_eq!(instance["state"], "signed-in", "peer {}", reply.peer_id);
+            assert_eq!(instance["signed_in_as"], "work@example.org");
+            assert_eq!(instance["sensitive_env_set"], keys);
+            peers.push(reply.peer_id);
+        }
+    }
+    peers.sort_unstable();
+    assert_eq!(peers, [7, 8]);
+}
+
+fn wait_for_result_and_completion(fd: RawFd) {
+    use std::io::Read;
+
+    let mut wakes = std::fs::File::open(format!("/proc/self/fd/{fd}")).unwrap();
+    readable(fd);
+    wakes.read_exact(&mut [0]).unwrap();
+    readable(fd);
+}
+
+#[test]
+fn a_finished_check_with_old_keys_uses_the_next_check_already_running_with_the_new_keys() {
+    for removed in [false, true] {
+        let mut rig = codex_with_account(MemoryKeyring::unlocked(), true);
+        assert_eq!(rig.settled()["state"], "signed-in");
+        let before = rig.account_calls("codex");
+        let wait = rig.dir.0.join("codex.wait");
+        let waiting = rig.dir.0.join("codex.waiting");
+        std::fs::write(&wait, "").unwrap();
+        rig.request_check(7);
+        rig.wait_until("the older check never started", |_| waiting.exists());
+        rig.keyring.seed("work", "API_KEY", "example");
+        read_codex_offer(&mut rig);
+        rig.request_check(8);
+        if removed {
+            rig.keyring.remove("work", "API_KEY").unwrap();
+        }
+        assert!(rig.svc.on_probe_ready(&mut rig.log).replies.is_empty());
+        std::fs::remove_file(&waiting).unwrap();
+        std::fs::remove_file(&wait).unwrap();
+        wait_for_result_and_completion(rig.svc.probe_fd().unwrap());
+        std::fs::write(&wait, "").unwrap();
+        assert!(rig.svc.on_probe_ready(&mut rig.log).replies.is_empty());
+        rig.wait_until("the queued check never started", |_| waiting.exists());
+        if removed {
+            let send =
+                json!({"op":"send","instance":"work","text":"hello","mode":"read-only","cwd":common::home_dir()});
+            let sent = rig.ask(&send);
+            assert_eq!(sent["reply"], "sent", "{sent}");
+        }
+        std::fs::write(rig.dir.0.join("codex.no-answer"), "").unwrap();
+        std::fs::remove_file(wait).unwrap();
+        let keys = if removed { Value::Null } else { json!(["API_KEY"]) };
+        assert_codex_replies(&mut rig, keys);
+        assert_eq!(rig.account_calls("codex") - before, 2);
+    }
+}
+
+#[test]
+fn a_background_lookup_cannot_reuse_keys_a_newer_send_saw_removed() {
+    let mut rig = codex_checking_first_secret();
+    let owners = Arc::strong_count(&rig.keyring);
+    let commands = rig.ask(&json!({"op":"commands","instance":"work"}));
+    assert_eq!(commands["known"], false, "{commands}");
+    rig.wait_until("the background key read did not finish", |rig| {
+        Arc::strong_count(&rig.keyring) == owners
+    });
+    assert_eq!(rig.handle.spawns(), 0);
+    rig.keyring.remove("work", "API_KEY").unwrap();
+    let send = json!({"op":"send","instance":"work","text":"hello","mode":"read-only","cwd":common::home_dir()});
+    let sent = rig.ask(&send);
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let thread = sent["thread"].as_str().unwrap();
+    drive_init_and_session(&mut rig.svc, &rig.handle, &mut rig.log, thread, "active", "read-only");
+    std::fs::remove_file(rig.dir.0.join("codex.wait")).unwrap();
+    settle_instances(&mut rig.svc, &mut rig.log);
+    assert_eq!(rig.settled()["signed_in_as"], "work@example.org");
+    std::fs::write(rig.dir.0.join("codex.no-answer"), "").unwrap();
+    rig.wait_until("the background lookup never started", |rig| rig.handle.spawns() == 2);
+    assert!(!rig.svc.thread_harness_stale(thread));
+    let result = rig.settled();
+    assert!(result.get("sensitive_env_set").is_none());
+    assert_eq!(result["signed_in_as"], "work@example.org");
+}
+
+#[test]
+fn an_immediate_startup_send_preserves_the_offer_and_session_with_unchanged_keys() {
+    let keyring = MemoryKeyring::unlocked();
+    keyring.seed("work", "API_KEY", "example");
+    let mut rig = codex_with_account(keyring, true);
+    assert_eq!(rig.settled()["state"], "signed-in");
+    let home = common::home_dir();
+    read_catalog(&mut rig.svc, &rig.handle, &mut rig.log, &home, "alpha", "high");
+    std::fs::write(rig.dir.0.join("codex.no-answer"), "").unwrap();
+    let mut rig = rig.restarted();
+    let send = json!({"op":"send","instance":"work","text":"hello","mode":"read-only","cwd":home});
+    let sent = rig
+        .svc
+        .handle_request(7, true, false, &send, &mut rig.log)
+        .reply
+        .unwrap();
+    assert_eq!(sent["reply"], "sent", "{}", sent["code"]);
+    let thread = sent["thread"].as_str().unwrap();
+    assert!(!rig.svc.thread_harness_stale(thread));
+    assert_eq!(rig.settled()["state"], "sign-in-unknown");
+    let models = json!({"op":"models","instance":"work"});
+    let cached = rig.ask(&models);
+    assert_eq!(cached["default"], "alpha", "{}", cached["code"]);
+    assert!(!rig.svc.thread_harness_stale(thread));
+    let mut rig = rig.restarted();
+    assert_eq!(rig.settled()["state"], "sign-in-unknown");
+    assert_eq!(rig.ask(&models)["default"], "alpha");
+}
+
+#[test]
+fn confirming_the_same_keys_in_declaration_order_keeps_a_new_session_current() {
+    let mut rig = codex_with_account(MemoryKeyring::unlocked(), true);
+    assert_eq!(rig.settled()["state"], "signed-in");
+    let set = |key| json!({"op":"set-instance-secret","instance":"work","name":key,"value":"example"});
+    assert_eq!(rig.ask(&set("SECOND_KEY"))["reply"], "instance");
+    assert_eq!(rig.settled()["sensitive_env_set"], json!(["SECOND_KEY"]));
+    let wait = rig.dir.0.join("codex.wait");
+    std::fs::write(&wait, "").unwrap();
+    assert_eq!(rig.ask(&set("API_KEY"))["reply"], "instance");
+    let send = json!({"op":"send","instance":"work","text":"hello","mode":"read-only","cwd":common::home_dir()});
+    let sent = rig.ask(&send);
+    assert_eq!(sent["reply"], "sent", "{}", sent["code"]);
+    let thread = sent["thread"].as_str().unwrap();
+    drive_harness_start(&mut rig.svc, &mut rig.log, thread);
+    assert!(!rig.svc.thread_harness_stale(thread));
+    std::fs::remove_file(wait).unwrap();
+    assert_eq!(rig.settled()["sensitive_env_set"], json!(["API_KEY", "SECOND_KEY"]));
+    assert!(!rig.svc.thread_harness_stale(thread));
+}
+
+#[test]
+fn a_key_edit_just_after_unlock_preserves_a_session_using_another_stored_key() {
+    for remove in [false, true] {
+        let keyring = MemoryKeyring::unlocked();
+        keyring.seed("work", "API_KEY", "example");
+        let mut rig = codex_with_account(keyring, true);
+        let set = json!({"op":"set-instance-secret","instance":"work","name":"SECOND_KEY","value":"example"});
+        assert_eq!(rig.settled()["state"], "signed-in");
+        assert_eq!(rig.ask(&set)["reply"], "instance");
+        assert_eq!(rig.settled()["sensitive_env_set"], json!(["API_KEY", "SECOND_KEY"]));
+        rig.keyring.set_locked(true);
+        let mut rig = rig.restarted();
+        assert_eq!(rig.settled()["state"], "locked");
+        rig.keyring.set_locked(false);
+        let wait = rig.dir.0.join("codex.wait");
+        std::fs::write(&wait, "").unwrap();
+        let edit = if remove {
+            json!({"op":"remove-instance-secret","instance":"work","name":"SECOND_KEY"})
+        } else {
+            json!({"value":"replacement", "op":"set-instance-secret","instance":"work","name":"SECOND_KEY"})
+        };
+        assert_eq!(rig.ask(&edit)["reply"], "instance");
+        let send = json!({"op":"send","instance":"work","text":"hello","mode":"read-only","cwd":common::home_dir()});
+        let sent = rig.ask(&send);
+        assert_eq!(sent["reply"], "sent", "{}", sent["code"]);
+        let thread = sent["thread"].as_str().unwrap();
+        drive_harness_start(&mut rig.svc, &mut rig.log, thread);
+        assert!(!rig.svc.thread_harness_stale(thread));
+        std::fs::remove_file(wait).unwrap();
+        assert_eq!(rig.settled()["state"], "signed-in");
+        assert!(!rig.svc.thread_harness_stale(thread), "removed: {remove}");
+    }
+}
+
+#[test]
+fn the_first_keyring_unlock_preserves_an_offer_across_restarts() {
+    let keyring = MemoryKeyring::unlocked();
+    keyring.seed("work", "API_KEY", "example");
+    let mut rig = codex_with_account(keyring, true);
+    assert_eq!(rig.settled()["state"], "signed-in");
+    read_catalog(
+        &mut rig.svc,
+        &rig.handle,
+        &mut rig.log,
+        &common::home_dir(),
+        "alpha",
+        "high",
+    );
+    std::fs::write(rig.dir.0.join("codex.no-answer"), "").unwrap();
+    let models = json!({"op":"models","instance":"work"});
+    for notification in [true, false] {
+        rig.keyring.set_locked(true);
+        rig = rig.restarted();
+        assert_eq!(rig.settled()["state"], "locked");
+        assert_eq!(rig.ask(&models)["code"], "locked");
+        rig.keyring.set_locked(false);
+        let unlocked = if notification {
+            rig.svc.on_keyring_changed(&mut rig.log);
+            rig.settled()
+        } else {
+            rig.check()
+        };
+        assert_eq!(unlocked["state"], "sign-in-unknown");
+        let cached = rig.ask(&models);
+        assert_eq!(cached["default"], "alpha", "{}", cached["code"]);
+        assert_eq!(rig.handle.spawns(), 0);
+    }
+    rig = rig.restarted();
+    assert_eq!(rig.settled()["state"], "sign-in-unknown");
+    assert_eq!(rig.ask(&models)["default"], "alpha");
+    assert_eq!(rig.handle.spawns(), 0);
+}
+
+fn claude_account(key: Option<&str>) -> Rig {
+    let dir = TempDir::new();
+    let program = dir.0.join("claude");
+    std::fs::write(
+        &program,
+        r#"#!/bin/sh
+if [ "$1" = --version ]; then
+    if [ -e "$0.version-wait" ]; then touch "$0.version-waiting"; fi
+    while [ -e "$0.version-wait" ]; do sleep 0.01; done
+    [ ! -e "$0.no-version" ] || exit 0
+    echo '2.1.345 (Claude Code)'
+    exit 0
+fi
+read -r line
+echo asked >> "$0.calls"
+while [ -e "$0.wait" ]; do sleep 0.01; done
+[ ! -e "$0.no-answer" ] || exit 0
+if [ -e "$0.response" ]; then cat "$0.response"; exit 0; fi
+account='{"apiKeySource":"environment"}'
+[ ! -e "$0.signed-out" ] || account='{"tokenSource":"none"}'
+printf '{"type":"control_response","response":{"request_id":"probe_init","subtype":"success","response":{"account":%s,"claude_code_version":"2.1.345"}}}\n' "$account"
+"#,
+    ).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        dir.0.join(".claude.json"),
+        r#"{"oauthAccount":{"emailAddress":"old@example.org"}}"#,
+    )
+    .unwrap();
+    let mut instance: HarnessInstanceConfig = serde_json::from_value(json!({
+        "id":"work","name":"Work","kind":"claude-code","program":program,"config_dir":dir.0,
+        "env":{"ANTHROPIC_AUTH_TOKEN":"","CLAUDE_CODE_OAUTH_TOKEN":""}
+    }))
+    .unwrap();
+    let keyring = MemoryKeyring::unlocked();
+    instance.sensitive_env = key.into_iter().map(str::to_owned).collect();
+    if key == Some("ANTHROPIC_API_KEY") {
+        keyring.seed("work", "ANTHROPIC_API_KEY", "example");
+    } else {
+        instance.env.insert("ANTHROPIC_API_KEY".into(), String::new());
+        std::fs::write(dir.0.join(".credentials.json"), r#"{"fixture":true}"#).unwrap();
+        std::fs::write(dir.0.join("claude.no-answer"), "").unwrap();
+    }
+    Rig::start(
+        dir,
+        LeverSettings {
+            instances: vec![instance],
+            ..Default::default()
+        },
+        keyring,
+        None,
+    )
+}
+
+#[test]
+fn an_anonymous_claude_account_survives_unlock_and_a_missed_refresh() {
+    let mut rig = claude_account(Some("ANTHROPIC_API_KEY"));
+    let first = rig.settled();
+    assert_eq!(first["state"], "signed-in");
+    assert!(first["signed_in_as"].is_null());
+    rig.keyring.set_locked(true);
+    rig.svc.on_keyring_changed(&mut rig.log);
+    assert_eq!(rig.settled()["state"], "locked");
+    std::fs::write(rig.dir.0.join("claude.no-answer"), "").unwrap();
+    rig.keyring.set_locked(false);
+    rig.svc.on_keyring_changed(&mut rig.log);
+    let unlocked = rig.settled();
+    assert_eq!(unlocked["state"], "signed-in");
+    assert_eq!(unlocked["signed_in_as"], Value::Null);
+    let missed = rig.check();
+    assert_eq!(missed["state"], "signed-in");
+    assert!(missed["signed_in_as"].is_null());
+}
+
+#[test]
+fn adding_a_claude_sign_in_key_still_asks_the_harness_for_its_account() {
+    let mut rig = claude_account(Some("ANTHROPIC_API_KEY"));
+    assert_eq!(rig.settled()["state"], "signed-in");
+    rig.keyring.remove("work", "ANTHROPIC_API_KEY").unwrap();
+    rig.svc.on_keyring_changed(&mut rig.log);
+    assert_eq!(rig.settled()["state"], "signed-in");
+    let before = rig.account_calls("claude");
+    rig.keyring.seed("work", "ANTHROPIC_API_KEY", "example");
+    rig.svc.on_keyring_changed(&mut rig.log);
+    let result = rig.settled();
+    assert_eq!(rig.account_calls("claude") - before, 1);
+    assert_eq!(result["state"], "signed-in");
+    assert!(result["signed_in_as"].is_null());
+}
+
+#[test]
+fn removing_a_claude_sign_in_key_checks_for_revoked_local_credentials() {
+    let mut rig = claude_account(Some("ANTHROPIC_API_KEY"));
+    assert_eq!(rig.settled()["state"], "signed-in");
+    std::fs::write(rig.dir.0.join(".credentials.json"), r#"{"fixture":true}"#).unwrap();
+    std::fs::write(rig.dir.0.join("claude.signed-out"), "").unwrap();
+    rig.keyring.remove("work", "ANTHROPIC_API_KEY").unwrap();
+    rig.svc.on_keyring_changed(&mut rig.log);
+    let result = rig.settled();
+    assert_eq!(result["state"], "not-signed-in");
+    assert!(result["signed_in_as"].is_null());
+    rig.svc.on_keyring_changed(&mut rig.log);
+    let repeated = rig.settled();
+    assert_eq!(repeated["state"], "not-signed-in");
+    assert!(repeated["signed_in_as"].is_null());
+    rig.keyring.set_locked(true);
+    rig.svc.on_keyring_changed(&mut rig.log);
+    assert_eq!(rig.settled()["state"], "locked");
+    let before = rig.account_calls("claude");
+    let wait = rig.dir.0.join("claude.wait");
+    std::fs::write(&wait, "").unwrap();
+    rig.keyring.set_locked(false);
+    rig.svc.on_keyring_changed(&mut rig.log);
+    rig.wait_until("the account check never started", |rig| {
+        rig.account_calls("claude") > before
+    });
+    let pending = rig.ask(&json!({"op":"status"}));
+    std::fs::remove_file(wait).unwrap();
+    assert_eq!(pending["harnesses"][0]["state"], "checking-sign-in");
+    assert_eq!(rig.settled()["state"], "not-signed-in");
+    std::fs::write(rig.dir.0.join("claude.no-answer"), "").unwrap();
+    let missed = rig.check();
+    assert_eq!(missed["state"], "not-signed-in");
+    assert!(missed["signed_in_as"].is_null());
+    rig.keyring.set_locked(true);
+    rig.svc.on_keyring_changed(&mut rig.log);
+    assert_eq!(rig.settled()["state"], "locked");
+    rig.keyring.set_locked(false);
+    rig.svc.on_keyring_changed(&mut rig.log);
+    let unlocked = rig.settled();
+    assert_eq!(unlocked["state"], "not-signed-in");
+    assert!(unlocked["signed_in_as"].is_null());
+    std::fs::remove_file(rig.dir.0.join(".credentials.json")).unwrap();
+    assert_eq!(rig.check()["state"], "not-signed-in");
+    std::fs::remove_file(rig.dir.0.join("claude.no-answer")).unwrap();
+    std::fs::remove_file(rig.dir.0.join("claude.signed-out")).unwrap();
+    assert_eq!(rig.check()["state"], "signed-in");
+}
+
+fn account_reply(who: Option<&str>) -> HarnessEvent {
+    HarnessEvent::AccountChecked {
+        request: crowbar_lever::harness::AccountRequest::start(),
+        authenticated: who.is_some(),
+        signed_in_as: who.map(str::to_owned),
+    }
+}
+
+fn read_claude_offer(rig: &mut Rig, who: Option<&str>) {
+    rig.handle.push_event(account_reply(who));
+    read_catalog(
+        &mut rig.svc,
+        &rig.handle,
+        &mut rig.log,
+        &common::home_dir(),
+        "alpha",
+        "high",
+    );
+}
+
+fn assert_claude_offer(rig: &mut Rig, spawns: usize) {
+    let models = json!({"op":"models","instance":"work"});
+    let cached = rig
+        .svc
+        .handle_request(8, true, false, &models, &mut rig.log)
+        .reply
+        .expect("the Model offer should be cached");
+    assert_eq!(cached["default"], "alpha");
+    assert_eq!(rig.handle.spawns(), spawns);
+}
+
+fn answer_commands_probe(rig: &mut Rig, who: Option<&str>) {
+    let commands = rig.ask(&json!({"op":"commands","instance":"work"}));
+    assert_eq!(commands["known"], false, "{commands}");
+    answer_background_probe(rig, account_reply(who), 1);
+}
+
+fn answer_background_probe(rig: &mut Rig, account: HarnessEvent, spawns: usize) {
+    rig.wait_until("the background lookup never started", |rig| {
+        rig.handle.spawns() == spawns
+    });
+    rig.handle.push_events([account, HarnessEvent::Initialized]);
+    rig.svc.on_harness_readable(&mut rig.log);
+    let cwd = common::home_dir();
+    assert!(
+        rig.handle
+            .calls()
+            .contains(&RecordedCall::ProbeModels { cwd: cwd.clone() })
+    );
+    let mut catalog = one_model_catalog("alpha");
+    catalog.efforts.insert("alpha".into(), levels("high"));
+    rig.handle.push_event(HarnessEvent::ModelsProbed {
+        cwd,
+        result: Ok(catalog),
+    });
+    rig.svc.on_harness_readable(&mut rig.log);
+}
+
+#[test]
+fn a_background_model_lookup_after_external_key_removal_accepts_a_signed_out_answer() {
+    let mut rig = claude_account(Some("ANTHROPIC_API_KEY"));
+    assert_eq!(rig.settled()["state"], "signed-in");
+    rig.keyring.remove("work", "ANTHROPIC_API_KEY").unwrap();
+    std::fs::write(rig.dir.0.join("claude.no-answer"), "").unwrap();
+    answer_commands_probe(&mut rig, None);
+    let result = rig.settled();
+    assert_eq!(result["state"], "not-signed-in");
+    assert!(result["signed_in_as"].is_null());
+    assert!(result.get("sensitive_env_set").is_none());
+}
+
+#[test]
+fn a_background_model_lookup_after_external_key_addition_keeps_its_account_and_offer() {
+    let mut rig = claude_account(Some("PRIVATE_FLAG"));
+    assert_eq!(rig.settled()["signed_in_as"], "old@example.org");
+    rig.keyring.seed("work", "PRIVATE_FLAG", "example");
+    answer_commands_probe(&mut rig, Some("person@example.org"));
+    assert_eq!(rig.settled()["signed_in_as"], "person@example.org");
+    let checked = &rig.ask(&json!({"op":"check-instances"}))["instances"][0];
+    assert_eq!(checked["signed_in_as"], "person@example.org");
+    assert_eq!(checked["sensitive_env_set"], json!(["PRIVATE_FLAG"]));
+    assert_claude_offer(&mut rig, 1);
+    let mut rig = rig.restarted();
+    rig.settled();
+    assert_claude_offer(&mut rig, 0);
+}
+
+#[test]
+fn an_agent_model_lookup_after_external_key_addition_returns_and_keeps_the_fresh_offer() {
+    let mut rig = claude_account(Some("PRIVATE_FLAG"));
+    let thread = rig.main_thread();
+    assert_eq!(rig.settled()["signed_in_as"], "old@example.org");
+    let (auth, token) = mcp_credentials(&rig.handle, &thread);
+    let request = json!({
+        "op":"mcp-call", "tool":"list_harnesses", "auth":auth, "session":token, "meta_session":"main",
+        "arguments":{"instance":"work", "refresh":true}
+    });
+    rig.keyring.seed("work", "PRIVATE_FLAG", "example");
+    let outcome = rig.svc.handle_request(7, false, true, &request, &mut rig.log);
+    assert!(outcome.reply.is_none(), "{:?}", outcome.reply);
+    answer_background_probe(&mut rig, account_reply(Some("person@example.org")), 2);
+    let reply = rig.wait_for_reply(7);
+    assert_eq!(reply["ok"], true, "{reply}");
+    let result: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
+    assert_eq!(result["instances"][0]["default_model"], "alpha");
+    let checked = &rig.ask(&json!({"op":"check-instances"}))["instances"][0];
+    assert_eq!(checked["signed_in_as"], "person@example.org");
+    assert_claude_offer(&mut rig, 2);
+}
+
+#[test]
+fn a_model_probe_confirms_the_account_while_the_first_saved_key_is_being_checked() {
+    for (declared, removed, earlier_answer) in [
+        (false, false, false),
+        (false, true, false),
+        (false, false, true),
+        (true, false, true),
+    ] {
+        let mut rig = claude_account(declared.then_some("PRIVATE_FLAG"));
+        assert_eq!(rig.settled()["signed_in_as"], "old@example.org");
+        if earlier_answer {
+            std::fs::remove_file(rig.dir.0.join("claude.no-answer")).unwrap();
+        }
+        let before = rig.account_calls("claude");
+        let wait = rig.dir.0.join("claude.wait");
+        std::fs::write(&wait, "").unwrap();
+        let set = json!({"op":"set-instance-secret","instance":"work","name":"PRIVATE_FLAG","value":"example"});
+        assert_eq!(rig.ask(&set)["reply"], "instance");
+        rig.wait_until("the first secret check never started", |rig| {
+            rig.account_calls("claude") > before
+        });
+        if removed {
+            rig.keyring.remove("work", "PRIVATE_FLAG").unwrap();
+        }
+        read_claude_offer(&mut rig, Some("person@example.org"));
+        let pending = rig.ask(&json!({"op":"status"}));
+        std::fs::remove_file(wait).unwrap();
+        assert_eq!(pending["harnesses"][0]["state"], "signed-in");
+        let settled = rig.settled();
+        assert_eq!(settled["signed_in_as"], "person@example.org");
+        let expected = if removed { Value::Null } else { json!(["PRIVATE_FLAG"]) };
+        assert_eq!(settled["sensitive_env_set"], expected);
+        assert_claude_offer(&mut rig, 1);
+    }
+}
+
+fn hold_model_reply(rig: &mut Rig, who: &str) -> HarnessEvent {
+    let models = json!({"op":"models","instance":"work"});
+    assert!(
+        rig.svc
+            .handle_request(8, true, false, &models, &mut rig.log)
+            .reply
+            .is_none()
+    );
+    rig.wait_until("the Model lookup never started", |rig| rig.handle.spawns() == 1);
+    account_reply(Some(who))
+}
+
+#[test]
+fn a_claude_initialization_without_an_account_still_checks_the_reported_version() {
+    let mut rig = claude_account(None);
+    assert_eq!(rig.settled()["signed_in_as"], "old@example.org");
+    std::fs::write(rig.dir.0.join("claude.no-version"), "").unwrap();
+    std::fs::remove_file(rig.dir.0.join("claude.no-answer")).unwrap();
+    std::fs::remove_file(rig.dir.0.join(".credentials.json")).unwrap();
+    for (version, expected) in [("2.1.345", "sign-in-unknown"), ("2.1.284", "unsupported-version")] {
+        let response = json!({"type":"control_response","response":{
+            "request_id":"probe_init","subtype":"success","response":{"claude_code_version":version}
+        }});
+        std::fs::write(rig.dir.0.join("claude.response"), response.to_string()).unwrap();
+        let checked = rig.check();
+        assert_eq!(checked["version"], version);
+        assert_eq!(checked["state"], expected);
+        assert!(checked["signed_in_as"].is_null());
+    }
+}
+
+#[test]
+fn a_missing_claude_account_cannot_replace_a_confirmed_name_but_a_rejection_can() {
+    let mut rig = claude_account(None);
+    assert_eq!(rig.settled()["signed_in_as"], "old@example.org");
+    read_claude_offer(&mut rig, Some("person@example.org"));
+    let silent = rig.dir.0.join("claude.no-answer");
+    let refresh = json!({"op":"check-instances"});
+    for (body, rejected) in [
+        (json!({"account":null}), false),
+        (json!({}), false),
+        (json!({"account":{"tokenSource":"none"}}), true),
+    ] {
+        let response = json!({"type":"control_response","response":{
+            "request_id":"probe_init","subtype":"success","response":body
+        }});
+        std::fs::write(rig.dir.0.join("claude.response"), response.to_string()).unwrap();
+        std::fs::remove_file(&silent).unwrap();
+        let checked = &rig.ask(&refresh)["instances"][0];
+        std::fs::write(&silent, "").unwrap();
+        let missed = &rig.ask(&refresh)["instances"][0];
+        for result in [checked, missed] {
+            if rejected {
+                assert_eq!(result["state"], "not-signed-in");
+                assert!(result["signed_in_as"].is_null());
+            } else {
+                assert_eq!(result["state"], "signed-in");
+                assert_eq!(result["signed_in_as"], "person@example.org");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_model_reply_before_the_account_request_cannot_override_the_later_rejection() {
+    for before_version in [true, false] {
+        let mut rig = claude_account(None);
+        assert_eq!(rig.settled()["signed_in_as"], "old@example.org");
+        let held = before_version.then(|| hold_model_reply(&mut rig, "old@example.org"));
+        let wait = rig.dir.0.join("claude.version-wait");
+        std::fs::write(&wait, "").unwrap();
+        std::fs::write(rig.dir.0.join("claude.signed-out"), "").unwrap();
+        std::fs::remove_file(rig.dir.0.join("claude.no-answer")).unwrap();
+        rig.request_check(7);
+        rig.wait_until("the version check never started", |rig| {
+            rig.dir.0.join("claude.version-waiting").exists()
+        });
+        let held = held.unwrap_or_else(|| hold_model_reply(&mut rig, "old@example.org"));
+        answer_background_probe(&mut rig, held, 1);
+        std::fs::remove_file(wait).unwrap();
+        let checked = &rig.wait_for_reply(7)["instances"][0];
+        assert_eq!(checked["state"], "not-signed-in");
+        assert!(checked["signed_in_as"].is_null());
+        std::fs::write(rig.dir.0.join("claude.no-answer"), "").unwrap();
+        assert_eq!(rig.check()["state"], "not-signed-in");
+    }
+}
+
+#[test]
+fn a_delayed_model_reply_cannot_reverse_a_more_recent_account_request() {
+    for (finished, rejected) in [(false, true), (true, true), (false, false), (true, false)] {
+        let mut rig = claude_account(None);
+        assert_eq!(rig.settled()["signed_in_as"], "old@example.org");
+        let held = hold_model_reply(&mut rig, "person@example.org");
+        let before = rig.account_calls("claude");
+        let wait = rig.dir.0.join("claude.wait");
+        std::fs::write(&wait, "").unwrap();
+        if rejected {
+            std::fs::write(rig.dir.0.join("claude.signed-out"), "").unwrap();
+            std::fs::remove_file(rig.dir.0.join("claude.no-answer")).unwrap();
+        }
+        rig.request_check(7);
+        rig.wait_until("the account check never started", |rig| {
+            rig.account_calls("claude") > before
+        });
+        if finished {
+            std::fs::remove_file(&wait).unwrap();
+            let expected = if rejected { "not-signed-in" } else { "signed-in" };
+            assert_eq!(rig.wait_for_reply(7)["instances"][0]["state"], expected);
+        }
+        answer_background_probe(&mut rig, held, 1);
+        if !finished {
+            std::fs::remove_file(wait).unwrap();
+        }
+        let checked = rig.settled();
+        std::fs::write(rig.dir.0.join("claude.no-answer"), "").unwrap();
+        let missed = &rig.ask(&json!({"op":"check-instances"}))["instances"][0];
+        for result in [&checked, missed] {
+            if rejected {
+                assert_eq!(result["state"], "not-signed-in");
+                assert!(result["signed_in_as"].is_null());
+            } else {
+                assert_eq!(result["state"], "signed-in");
+                assert_eq!(result["signed_in_as"], "person@example.org");
+            }
+        }
+    }
+}
+
+#[test]
+fn confirming_the_same_account_again_does_not_repeat_the_instances_broadcast() {
+    let mut rig = claude_account(Some("ANTHROPIC_API_KEY"));
+    assert_eq!(rig.settled()["state"], "signed-in");
+    rig.request_check(7);
+    loop {
+        readable(rig.svc.probe_fd().unwrap());
+        let effects = rig.svc.on_probe_ready(&mut rig.log);
+        assert!(
+            effects
+                .broadcasts
+                .iter()
+                .all(|event| event.message.get("instances").is_none())
+        );
+        if let Some(reply) = effects.replies.iter().find(|reply| reply.peer_id == 7) {
+            assert_eq!(reply.message["instances"][0]["state"], "signed-in");
+            break;
+        }
+    }
+}
+
+#[test]
+fn a_live_answer_during_a_routine_check_outlasts_only_that_check() {
+    for signed_in in [true, false] {
+        let mut rig = claude_account(None);
+        assert_eq!(rig.settled()["signed_in_as"], "old@example.org");
+        let before = rig.account_calls("claude");
+        let wait = rig.dir.0.join("claude.wait");
+        std::fs::write(&wait, "").unwrap();
+        std::fs::remove_file(rig.dir.0.join("claude.no-answer")).unwrap();
+        if signed_in {
+            std::fs::write(rig.dir.0.join("claude.signed-out"), "").unwrap();
+        }
+        rig.request_check(6);
+        rig.wait_until("the routine check never started", |rig| {
+            rig.account_calls("claude") > before
+        });
+        read_claude_offer(&mut rig, signed_in.then_some("old@example.org"));
+        std::fs::remove_file(wait).unwrap();
+        let result = &rig.wait_for_reply(6)["instances"][0];
+        if signed_in {
+            assert_eq!(result["signed_in_as"], "old@example.org");
+            assert_eq!(rig.check()["state"], "not-signed-in");
+        } else {
+            assert_eq!(result["state"], "not-signed-in");
+            assert_eq!(rig.check()["state"], "signed-in");
+        }
+    }
+}
+
+#[test]
+fn a_claude_check_queued_before_a_live_answer_can_reject_it_when_the_check_starts_later() {
+    for signed_out in [true, false] {
+        let mut rig = claude_account(None);
+        assert_eq!(rig.settled()["signed_in_as"], "old@example.org");
+        let before = rig.account_calls("claude");
+        let wait = rig.dir.0.join("claude.wait");
+        std::fs::write(&wait, "").unwrap();
+        rig.request_check(6);
+        rig.wait_until("the older check never started", |rig| {
+            rig.account_calls("claude") > before
+        });
+        let set = json!({"op":"set-instance-secret","instance":"work","name":"PRIVATE_FLAG","value":"example"});
+        assert_eq!(rig.ask(&set)["reply"], "instance");
+        read_claude_offer(&mut rig, Some("person@example.org"));
+        rig.request_check(7);
+        if signed_out {
+            std::fs::remove_file(rig.dir.0.join("claude.no-answer")).unwrap();
+            std::fs::write(rig.dir.0.join("claude.signed-out"), "").unwrap();
+        }
+        std::fs::remove_file(wait).unwrap();
+        let result = &rig.wait_for_reply(7)["instances"][0];
+        assert_eq!(result["sensitive_env_set"], json!(["PRIVATE_FLAG"]));
+        if signed_out {
+            assert_eq!(result["state"], "not-signed-in");
+            assert!(result["signed_in_as"].is_null());
+        } else {
+            assert_eq!(result["state"], "signed-in");
+            assert_eq!(result["signed_in_as"], "person@example.org");
+        }
+        assert_eq!(rig.account_calls("claude") - before, 2);
+    }
+}
+
+#[test]
+fn a_model_offer_survives_restart_while_changed_launch_keys_are_being_checked() {
+    let mut rig = claude_account(Some("PRIVATE_FLAG"));
+    assert_eq!(rig.settled()["signed_in_as"], "old@example.org");
+    let before = rig.account_calls("claude");
+    let wait = rig.dir.0.join("claude.wait");
+    std::fs::write(&wait, "").unwrap();
+    rig.keyring.seed("work", "PRIVATE_FLAG", "example");
+    read_claude_offer(&mut rig, Some("person@example.org"));
+    rig.wait_until("the replacement check never started", |rig| {
+        rig.account_calls("claude") > before
+    });
+    let mut rig = rig.restarted();
+    std::fs::remove_file(wait).unwrap();
+    rig.settled();
+    assert_claude_offer(&mut rig, 0);
+}
+
+#[test]
+fn a_model_probe_that_reads_an_externally_added_key_keeps_its_account_and_offer() {
+    for earlier_check in [false, true] {
+        let mut rig = claude_account(Some("PRIVATE_FLAG"));
+        assert_eq!(rig.settled()["signed_in_as"], "old@example.org");
+        let wait = rig.dir.0.join("claude.wait");
+        if earlier_check {
+            let before = rig.account_calls("claude");
+            std::fs::write(&wait, "").unwrap();
+            rig.request_check(9);
+            rig.wait_until("the older check never started", |rig| {
+                rig.account_calls("claude") > before
+            });
+        }
+        rig.keyring.seed("work", "PRIVATE_FLAG", "example");
+        read_claude_offer(&mut rig, Some("person@example.org"));
+        if earlier_check {
+            std::fs::remove_file(wait).unwrap();
+        }
+        assert_eq!(rig.settled()["signed_in_as"], "person@example.org");
+        let checked = &rig.ask(&json!({"op":"check-instances"}))["instances"][0];
+        assert_eq!(checked["signed_in_as"], "person@example.org");
+        assert_eq!(checked["sensitive_env_set"], json!(["PRIVATE_FLAG"]));
+        assert_claude_offer(&mut rig, 1);
+        let mut rig = rig.restarted();
+        rig.settled();
+        assert_claude_offer(&mut rig, 0);
+    }
+}
+
+#[test]
+fn instance_requests_wait_for_the_replacement_check_after_a_send_reads_changed_keys() {
+    let mut rig = codex_with_account(MemoryKeyring::unlocked(), true);
+    assert_eq!(rig.settled()["state"], "signed-in");
+    let before = rig.account_calls("codex");
+    let wait = rig.dir.0.join("codex.wait");
+    std::fs::write(&wait, "").unwrap();
+    for (peer, op) in [(7, "check-instances"), (8, "instances")] {
+        assert!(
+            rig.svc
+                .handle_request(peer, true, false, &json!({"op":op}), &mut rig.log)
+                .reply
+                .is_none()
+        );
+    }
+    rig.wait_until("the older check never started", |rig| {
+        rig.account_calls("codex") > before
+    });
+    rig.keyring.seed("work", "API_KEY", "example");
+    let send = json!({"op":"send","instance":"work","text":"hello","mode":"read-only","cwd":common::home_dir()});
+    assert_eq!(rig.ask(&send)["reply"], "sent");
+    std::fs::remove_file(wait).unwrap();
+    assert_codex_replies(&mut rig, json!(["API_KEY"]));
+}
+
+#[test]
+fn a_send_that_reads_changed_keys_retires_only_the_older_sessions() {
+    let mut rig = codex_with_account(MemoryKeyring::unlocked(), true);
+    assert_eq!(rig.settled()["state"], "signed-in");
+    let send = json!({"op":"send","instance":"work","text":"hello","mode":"read-only","cwd":common::home_dir()});
+    let first = rig.ask(&send);
+    let old = first["thread"].as_str().unwrap();
+    drive_harness_start(&mut rig.svc, &mut rig.log, old);
+    assert!(!rig.svc.thread_harness_stale(old));
+    rig.keyring.seed("work", "API_KEY", "example");
+    let second = rig.ask(&send);
+    let new = second["thread"].as_str().unwrap();
+    drive_harness_start(&mut rig.svc, &mut rig.log, new);
+    assert!(rig.svc.thread_harness_stale(old));
+    assert!(!rig.svc.thread_harness_stale(new));
+    assert_eq!(rig.check()["sensitive_env_set"], json!(["API_KEY"]));
+    assert!(!rig.svc.thread_harness_stale(new));
+}
+
+#[test]
+fn a_missed_refresh_cannot_keep_a_local_only_sign_in_after_the_credentials_are_gone() {
+    let mut rig = claude_account(Some("PRIVATE_FLAG"));
+    let first = rig.settled();
+    assert_eq!(first["state"], "signed-in");
+    assert_eq!(first["signed_in_as"], "old@example.org");
+    std::fs::remove_file(rig.dir.0.join(".credentials.json")).unwrap();
+    let missed = rig.check();
+    assert_eq!(missed["state"], "sign-in-unknown");
+    assert!(missed["signed_in_as"].is_null());
+    let blocked = rig.ask(&json!({"op":"send","instance":"work","text":"hello","cwd":rig.dir.0}));
+    assert_eq!(blocked["code"], "refused");
+    std::fs::write(rig.dir.0.join(".credentials.json"), r#"{"fixture":true}"#).unwrap();
+    rig.svc.on_keyring_changed(&mut rig.log);
+    assert_eq!(rig.settled()["state"], "sign-in-unknown");
+    assert_eq!(rig.check()["state"], "signed-in");
+}
+
+#[test]
+fn a_changed_launch_checks_sign_in_again_after_an_unanswered_check_with_an_unlocked_key() {
+    let keyring = MemoryKeyring::unlocked();
+    keyring.seed("work", "API_KEY", "example");
+    let mut rig = codex_with_account(keyring, true);
+    assert_eq!(rig.settled()["state"], "signed-in");
+    let marker = rig.dir.0.join("codex.no-answer");
+    std::fs::write(&marker, "").unwrap();
+    let mut rig = rig.restarted();
+    assert_eq!(rig.settled()["state"], "sign-in-unknown");
+    let mut instance = rig.svc.settings_snapshot().instances[0].clone();
+    instance.args.push("--example".into());
+    let saved = rig.ask(&json!({"op":"update-instance","instance":instance}));
+    assert_eq!(saved["instance"]["state"], "checking-sign-in", "{saved}");
+    let settled = rig.settled();
+    assert_eq!(settled["state"], "sign-in-unknown", "{settled}");
+    assert!(settled["state_detail"].as_str().unwrap().contains("Check harnesses"));
+    std::fs::remove_file(marker).unwrap();
+    assert_eq!(rig.check()["state"], "signed-in");
+}
+
+fn unanswered_codex_session() -> (Rig, Store) {
+    let rig = codex_with_account(MemoryKeyring::unlocked(), false);
+    std::fs::write(rig.dir.0.join("codex.no-answer"), "").unwrap();
+    let mut rig = rig.restarted();
+    assert_eq!(rig.settled()["state"], "sign-in-unknown");
+    let store = Store::open(&rig.dir.0.join("lever.db"), unix_now()).unwrap();
+    let cwd = rig.dir.0.to_str().unwrap();
+    store
+        .create_discovered_thread("external", "Terminal", cwd, "work", "Work", "old", "read-only", 1, 1)
+        .unwrap();
+    (rig, store)
+}
+
+#[test]
+fn an_unanswered_sign_in_check_allows_loading_history_for_resume_or_a_move() {
+    for operation in ["set-model", "send", "resume"] {
+        let (mut rig, store) = unanswered_codex_session();
+        rig.add_main();
+        assert_eq!(rig.settled()["state"], "sign-in-unknown");
+        let cwd = rig.dir.0.to_str().unwrap();
+        if operation == "set-model" {
+            let query = json!({"op":"models","instance":"main","cwd":cwd});
+            assert!(
+                rig.svc
+                    .handle_request(4, true, false, &query, &mut rig.log)
+                    .reply
+                    .is_none()
+            );
+            rig.handle.push_events([
+                HarnessEvent::Initialized,
+                HarnessEvent::ModelsProbed {
+                    cwd: cwd.into(),
+                    result: Ok(one_model_catalog("alpha")),
+                },
+            ]);
+            assert_eq!(
+                project_replies(&mut rig.svc, &mut rig.log, 1)[0].message["default"],
+                "alpha"
+            );
+        }
+        let page = |index| ImportedTurn {
+            reference: Some(format!("page-{index}")),
+            message: format!("Page {index}"),
+            answer: format!("Notes {index}"),
+            ..Default::default()
+        };
+        let mut history = SessionHistory {
+            turns: vec![page(1)],
+            ..Default::default()
+        };
+        store.import_thread_history("external", &history, None, 1).unwrap();
+        assert!(store.update_discovered_thread("external", cwd, None, 2, true).unwrap());
+        let request = match operation {
+            "resume" => json!({"op":"resume","thread":"external"}),
+            "set-model" => json!({"op":"set-model","thread":"external","instance":"main","model":"alpha"}),
+            _ => json!({"op":"send","thread":"external","instance":"main","text":"hello","mode":"ask-first"}),
+        };
+        let pending = rig.svc.handle_request(3, true, false, &request, &mut rig.log);
+        assert!(pending.reply.is_none(), "{operation}");
+        drive_harness_start(&mut rig.svc, &mut rig.log, "external");
+        rig.handle.push_event(HarnessEvent::Initialized);
+        rig.svc.on_harness_readable(&mut rig.log);
+        assert!(
+            rig.handle.take_calls().contains(&RecordedCall::LoadSessionHistory {
+                thread_id: "external".into(),
+                session_id: "old".into(),
+                cwd: cwd.into(),
+            }),
+            "{operation}"
+        );
+        history.turns.push(page(2));
+        rig.handle.push_event(HarnessEvent::HistoryLoaded {
+            thread_id: "external".into(),
+            history,
+            catalog: None,
+        });
+        let reply = &project_replies(&mut rig.svc, &mut rig.log, 1)[0].message;
+        match operation {
+            "set-model" => assert_eq!(reply["reply"], "model-set", "{}", reply["code"]),
+            "send" => assert_eq!(reply["reply"], "sent", "{}", reply["code"]),
+            _ => {
+                assert_eq!(reply["reply"], "resumed");
+                assert_eq!(reply["turns"][0]["answer"], "Notes 1");
+                assert_eq!(reply["turns"][1]["answer"], "Notes 2");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_unanswered_sign_in_check_keeps_the_session_available_for_deletion() {
+    let (mut rig, _) = unanswered_codex_session();
+    let delete = json!({"op":"delete","thread":"external"});
+    let pending = rig.svc.handle_request(3, true, false, &delete, &mut rig.log);
+    assert!(pending.reply.is_none(), "the harness must be asked to delete its copy");
+    rig.handle.push_event(HarnessEvent::Initialized);
+    rig.svc.on_harness_readable(&mut rig.log);
+    assert!(rig.handle.take_calls().contains(&RecordedCall::DeleteSession {
+        thread_id: "external".into(),
+        session_id: "old".into(),
+    }));
+    rig.handle.push_event(HarnessEvent::SessionDeleted {
+        thread_id: "external".into(),
+        result: Ok(()),
+    });
+    let effects = rig.svc.on_harness_readable(&mut rig.log);
+    let reply = &effects.replies.iter().find(|r| r.peer_id == 3).unwrap().message;
+    assert_eq!(reply["reply"], "deleted");
+    assert!(reply["warning"].is_null());
+}
+
+#[test]
+fn replacing_a_launch_secret_makes_an_unanswered_check_forget_the_old_sign_in() {
+    let keyring = MemoryKeyring::unlocked();
+    keyring.seed("work", "API_KEY", "example");
+    let mut rig = codex_with_account(keyring, true);
+    let initial = rig.settled();
+    assert_eq!(initial["state"], "signed-in");
+    assert_eq!(initial["signed_in_as"], "work@example.org");
+    let marker = rig.dir.0.join("codex.no-answer");
+    std::fs::write(&marker, "").unwrap();
+    let saved = rig.ask(&json!({"op":"set-instance-secret","instance":"work","name":"API_KEY","value":"replacement"}));
+    assert_eq!(saved["instance"]["state"], "checking-sign-in");
+    assert!(saved["instance"]["signed_in_as"].is_null());
+    let settled = rig.settled();
+    assert_eq!(settled["state"], "sign-in-unknown");
+    assert!(settled["signed_in_as"].is_null());
+    let blocked = rig.ask(&json!({"op":"send","instance":"work","text":"hello","cwd":rig.dir.0}));
+    assert_eq!(blocked["code"], "refused");
+    std::fs::remove_file(marker).unwrap();
+    let restored = rig.check();
+    assert_eq!(restored["state"], "signed-in");
+    assert_eq!(restored["signed_in_as"], "work@example.org");
+}
+
+#[test]
+fn a_keyring_change_cannot_keep_an_old_sign_in_or_restore_it_from_a_session() {
+    for observed in ["notification", "check", "unlock", "addition"] {
+        let keyring = MemoryKeyring::unlocked();
+        if observed != "addition" {
+            keyring.seed("work", "API_KEY", "example");
+        }
+        let mut rig = codex_with_account(keyring, true);
+        assert_eq!(rig.settled()["signed_in_as"], "work@example.org");
+        let send = json!({"op":"send","instance":"work","text":"hello","mode":"read-only","cwd":rig.dir.0});
+        let sent = rig.ask(&send);
+        assert_eq!(sent["reply"], "sent", "{}", sent["code"]);
+        let thread = sent["thread"].as_str().unwrap();
+        drive_harness_start(&mut rig.svc, &mut rig.log, thread);
+        let marker = rig.dir.0.join("codex.no-answer");
+        std::fs::write(&marker, "").unwrap();
+        rig.svc.on_keyring_changed(&mut rig.log);
+        assert_eq!(rig.settled()["signed_in_as"], "work@example.org");
+        if observed == "unlock" {
+            rig.keyring.set_locked(true);
+            rig.svc.on_keyring_changed(&mut rig.log);
+            assert_eq!(rig.settled()["state"], "locked");
+            rig.keyring.set_locked(false);
+        }
+        if observed == "addition" {
+            rig.keyring.seed("work", "API_KEY", "example");
+        } else {
+            rig.keyring.remove("work", "API_KEY").unwrap();
+        }
+        if observed != "check" {
+            rig.svc.on_keyring_changed(&mut rig.log);
+            let changed = rig.settled();
+            assert!(changed["signed_in_as"].is_null(), "{observed}");
+            assert_eq!(changed["state"], "sign-in-unknown", "{observed}");
+        }
+        let missed = rig.check();
+        assert_eq!(missed["state"], "sign-in-unknown", "{observed}");
+        assert!(missed["signed_in_as"].is_null(), "{observed}");
+        rig.handle.confirm_account("work@example.org");
+        drive_init_and_session(&mut rig.svc, &rig.handle, &mut rig.log, thread, "old", "read-only");
+        let after_session = rig.settled();
+        assert_eq!(after_session["state"], "sign-in-unknown", "{observed}");
+        assert!(after_session["signed_in_as"].is_null(), "{observed}");
+        assert_eq!(rig.ask(&send)["code"], "refused", "{observed}");
+        std::fs::remove_file(marker).unwrap();
+        assert_eq!(rig.check()["signed_in_as"], "work@example.org");
+    }
+}
+
 #[test]
 fn rotating_a_secret_just_after_unlock_checks_the_account_once() {
     let keyring = MemoryKeyring::locked();
     keyring.seed("work", "API_KEY", "example");
     let mut rig = codex_with_account(keyring, true);
     assert_eq!(rig.settled()["state"], "locked");
-    let calls = rig.dir.0.join("codex.calls");
-    let count = || std::fs::read_to_string(&calls).unwrap_or_default().lines().count();
-    let before = count();
+    let before = rig.account_calls("codex");
     rig.keyring.set_locked(false);
     let rotate = json!({"op":"set-instance-secret","instance":"work","name":"API_KEY","value":"replacement"});
     let saved = rig.ask(&rotate);
     assert_eq!(saved["instance"]["state"], "checking-sign-in", "{saved}");
     assert_eq!(rig.settled()["state"], "signed-in");
-    assert_eq!(count() - before, 1);
+    assert_eq!(rig.account_calls("codex") - before, 1);
 }
 
 #[test]

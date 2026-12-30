@@ -1752,13 +1752,13 @@ impl AgentState {
                     .filter(|i| i.config.enabled)
                     .map(|i| i.config.name.clone())
                     .collect();
-                let pending_sign_in: Vec<_> = snapshot
+                let sign_in: super::SignInChecks = snapshot
                     .instances
                     .iter()
-                    .filter(|i| i.config.enabled && i.state == InstanceState::CheckingSignIn)
-                    .map(|i| i.config.id.clone())
+                    .filter(|i| i.config.enabled)
+                    .map(|i| (i.config.id.as_str(), i.state))
                     .collect();
-                let keep_choice = self.models_chosen && pending_sign_in.iter().any(|id| self.instances.checking(id));
+                let keep_choice = self.models_chosen && sign_in.pending.iter().any(|id| self.instances.checking(id));
                 let no_harness = enabled_names.is_empty();
                 let mut changed = !self.instances.known()
                     || self.harnesses != enabled_names
@@ -1810,7 +1810,7 @@ impl AgentState {
                 }
                 self.harnesses = enabled_names;
                 self.enabled_instance_ids.clone_from(&enabled_ids);
-                changed |= self.instances.update_sign_in(pending_sign_in);
+                changed |= self.instances.update_sign_in(sign_in);
                 self.instances.update(snapshot.instances.clone());
                 if !self.destination_chosen()
                     && let Some(ref pending) = self.pending_instance

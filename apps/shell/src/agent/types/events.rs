@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 pub(crate) use crate::launcher_client::git::{CloneJob, ClonePlan};
 use crowbar_protocol::lever::{
-    DirectoryIdentity, IntegrationNotice, ProjectSummary, RequestLink, RetryOffer, SendRetry, Switches, TaskParent,
-    TaskSummary, TurnFailure, TurnOrigin,
+    DirectoryIdentity, InstanceState, IntegrationNotice, ProjectSummary, RequestLink, RetryOffer, SendRetry, Switches,
+    TaskParent, TaskSummary, TurnFailure, TurnOrigin,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -15,6 +15,28 @@ use super::{
     ThreadMoveWire, ThreadSummary, TurnDelegate, WaitWire,
 };
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SignInChecks {
+    pub(crate) pending: Vec<String>,
+    pub(crate) unknown: Vec<String>,
+    pub(crate) ready: bool,
+}
+
+impl<'a> FromIterator<(&'a str, InstanceState)> for SignInChecks {
+    fn from_iter<T: IntoIterator<Item = (&'a str, InstanceState)>>(instances: T) -> Self {
+        let mut checks = Self::default();
+        for (id, state) in instances {
+            match state {
+                InstanceState::CheckingSignIn => checks.pending.push(id.to_owned()),
+                InstanceState::SignInUnknown => checks.unknown.push(id.to_owned()),
+                InstanceState::SignedIn | InstanceState::Ready => checks.ready = true,
+                _ => {}
+            }
+        }
+        checks
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct StatusInfo {
     pub(crate) lever_version: String,
@@ -22,7 +44,7 @@ pub(crate) struct StatusInfo {
     pub(crate) harnesses: Vec<String>,
     /// Enabled harness instance IDs, matching `harnesses` order when supplied.
     pub(crate) harness_ids: Vec<String>,
-    pub(crate) pending_sign_in: Vec<String>,
+    pub(crate) sign_in: SignInChecks,
     pub(crate) free_hosted_models: bool,
     /// Whether the person has chosen a Model source (free hosted Models or a
     /// signed-in/configured provider).

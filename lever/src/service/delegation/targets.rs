@@ -498,6 +498,7 @@ impl Service {
             InstanceState::NotInstalled => return Err(DelegateStatus::NotInstalled),
             InstanceState::UnsupportedVersion => return Err(DelegateStatus::UnsupportedVersion),
             InstanceState::CheckingSignIn => return Err(DelegateStatus::CheckingSignIn),
+            InstanceState::SignInUnknown => return Err(DelegateStatus::SignInUnknown),
             InstanceState::NotSignedIn => {
                 let provider = factory::describe(inst.kind).live_models_imply_signin
                     && catalog.is_some_and(|c| c.supported && !c.models.is_empty());

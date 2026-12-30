@@ -244,6 +244,7 @@ fn blocked_delegates_give_a_short_reason_and_explain_it_without_changing_access(
     for (status, hint) in [
         (DelegateStatus::IncompatibleAccess, "Check thread access"),
         (DelegateStatus::CheckingSignIn, "Checking sign-in…"),
+        (DelegateStatus::SignInUnknown, "Sign-in unknown"),
         (DelegateStatus::NoModels, "No eligible Models"),
         (DelegateStatus::Off, "Switched off"),
         (DelegateStatus::DelegationOff, "Delegation disabled"),

@@ -18,8 +18,8 @@ mod test_support;
 
 use super::types::{
     Act, ActState, Attachments, CatalogScope, CommandInfo, EffortInfo, LastPick, Mark, ModeInfo, ModelInfo,
-    NewThreadStart, Offer, PendingMoveWire, RequestView, ResumedThread, StatusInfo, Subagent, ThreadMoveWire,
-    ThreadSummary, Turn, TurnState, WaitWire, request_view, share_request_view,
+    NewThreadStart, Offer, PendingMoveWire, RequestView, ResumedThread, SignInChecks, StatusInfo, Subagent,
+    ThreadMoveWire, ThreadSummary, Turn, TurnState, WaitWire, request_view, share_request_view,
 };
 use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance};
 use crowbar_protocol::lever::DelegateTarget;
@@ -40,6 +40,7 @@ pub(crate) enum InstanceUnusable {
     Removed { name: String },
     NotInstalled { name: String },
     CheckingSignIn { name: String },
+    SignInUnknown { name: String },
     NotSignedIn { name: String },
     Locked { name: String },
     UnsupportedVersion { name: String },
@@ -55,6 +56,7 @@ impl InstanceUnusable {
             InstanceState::Off => Some(Self::Off { name: name() }),
             InstanceState::NotInstalled => Some(Self::NotInstalled { name: name() }),
             InstanceState::CheckingSignIn => (!has_models()).then(|| Self::CheckingSignIn { name: name() }),
+            InstanceState::SignInUnknown => Some(Self::SignInUnknown { name: name() }),
             InstanceState::NotSignedIn => {
                 let free_hosted = inst.config.kind.supports_free_hosted_models() && inst.config.free_hosted_models;
                 (!free_hosted && !has_models()).then(|| Self::NotSignedIn { name: name() })
@@ -75,6 +77,7 @@ impl InstanceUnusable {
             Self::Removed { .. } => "This harness was removed. Start a new thread",
             Self::NoInstanceOn | Self::Off { .. } => "Turn on this harness in Lever Settings",
             Self::CheckingSignIn { .. } => "Checking sign-in…",
+            Self::SignInUnknown { .. } => "Choose Check harnesses in Lever Settings",
             Self::NotSignedIn { .. } => "Sign in to this harness",
             Self::NotInstalled { .. } | Self::Locked { .. } | Self::UnsupportedVersion { .. } => {
                 "Check this harness in Lever Settings"
@@ -90,6 +93,7 @@ impl InstanceUnusable {
             Self::Removed { .. } => "Removed",
             Self::NotInstalled { .. } => "Not installed",
             Self::CheckingSignIn { .. } => "Checking sign-in…",
+            Self::SignInUnknown { .. } => "Sign-in unknown",
             Self::NotSignedIn { .. } => "Not signed in",
             Self::Locked { .. } => "Locked",
             Self::UnsupportedVersion { .. } => "Unsupported",
@@ -104,6 +108,7 @@ impl InstanceUnusable {
             | Self::Removed { name }
             | Self::NotInstalled { name }
             | Self::CheckingSignIn { name }
+            | Self::SignInUnknown { name }
             | Self::NotSignedIn { name }
             | Self::Locked { name }
             | Self::UnsupportedVersion { name } => format!("{name} ({})", self.badge_tag()),
@@ -121,6 +126,9 @@ impl InstanceUnusable {
             }
             Self::NotInstalled { name } => format!("{name} is not installed — open Lever Settings"),
             Self::CheckingSignIn { name } => format!("Checking sign-in for {name}…"),
+            Self::SignInUnknown { name } => {
+                format!("Lever couldn’t check sign-in for {name}. Choose Check harnesses in Lever Settings.")
+            }
             Self::NotSignedIn { name } if has_other_enabled => {
                 format!("{name} is not signed in — sign in below or pick another harness")
             }
@@ -271,7 +279,7 @@ struct DelegateTargetsCache {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct InstanceCatalog {
     items: Vec<HarnessInstanceStatus>,
-    pending_sign_in: Vec<String>,
+    sign_in: SignInChecks,
     known: bool,
     delegate_targets: DelegateTargetsCache,
 }
@@ -283,22 +291,26 @@ impl InstanceCatalog {
 
     fn reset(&mut self) {
         self.items.clear();
-        self.pending_sign_in.clear();
+        self.sign_in = SignInChecks::default();
         self.known = false;
         self.clear_delegate_targets();
     }
 
     fn checking_sign_in(&self) -> bool {
-        !self.pending_sign_in.is_empty()
+        !self.sign_in.pending.is_empty()
     }
 
     fn checking(&self, id: &str) -> bool {
-        self.pending_sign_in.iter().any(|pending| pending == id)
+        self.sign_in.pending.iter().any(|pending| pending == id)
     }
 
-    fn update_sign_in(&mut self, pending: Vec<String>) -> bool {
-        let changed = self.pending_sign_in != pending;
-        self.pending_sign_in = pending;
+    fn unknown(&self, id: &str) -> bool {
+        self.sign_in.unknown.iter().any(|unknown| unknown == id)
+    }
+
+    fn update_sign_in(&mut self, checks: SignInChecks) -> bool {
+        let changed = self.sign_in != checks;
+        self.sign_in = checks;
         changed
     }
 
@@ -937,6 +949,11 @@ impl AgentState {
     }
 
     fn target_problem(&self, target: &str, has_models: impl FnOnce() -> bool) -> Option<InstanceUnusable> {
+        if self.instances.unknown(target) {
+            return Some(InstanceUnusable::SignInUnknown {
+                name: self.enabled_harness_name(target).unwrap_or(target).to_owned(),
+            });
+        }
         if self.instances.checking(target) {
             return (!has_models()).then(|| InstanceUnusable::CheckingSignIn {
                 name: self.enabled_harness_name(target).unwrap_or(target).to_owned(),
@@ -1028,6 +1045,13 @@ impl AgentState {
             .copied()
     }
 
+    pub(crate) fn sign_in_unknown(&self) -> bool {
+        !self.instances.sign_in.unknown.is_empty()
+            && !self.instances.sign_in.ready
+            && !self.instances.checking_sign_in()
+            && !self.enabled_instances().iter().any(|i| self.unusable(i).is_none())
+    }
+
     pub(crate) fn can_sign_in_to(&self, id: &str) -> bool {
         self.instances
             .iter()
@@ -1061,7 +1085,19 @@ impl AgentState {
             return Some(InstanceUnusable::NoInstanceOn);
         }
         let target_id = self.active_instance()?;
-        if self.instances.checking(target_id) || self.instances.iter().any(|i| i.config.id == target_id) {
+        if self.instances.unknown(target_id)
+            && self.thread.is_some()
+            && self.current_turn().is_some()
+            && self.active_offer_loaded_before()
+            && self.steering()
+            && !self.has_pending_follow_up()
+        {
+            return None;
+        }
+        if self.instances.checking(target_id)
+            || self.instances.unknown(target_id)
+            || self.instances.iter().any(|i| i.config.id == target_id)
+        {
             return self.target_problem(target_id, || {
                 self.confirmed_hidden_model().is_some()
                     || self.offer_models(target_id).is_some_and(|models| !models.is_empty())
@@ -1531,7 +1567,7 @@ impl AgentState {
         self.harness_started = status.harness_started;
         self.harnesses = status.harnesses;
         self.enabled_instance_ids = status.harness_ids;
-        changed |= self.instances.update_sign_in(status.pending_sign_in);
+        changed |= self.instances.update_sign_in(status.sign_in);
         self.models_chosen = status.models_chosen;
         self.no_harness = no_harness;
         self.settings_error = status.settings_error;
@@ -1822,7 +1858,10 @@ impl AgentState {
         if self.draft_project().is_some()
             && let Some(reason) = self.instance_unusable()
         {
-            if matches!(reason, InstanceUnusable::CheckingSignIn { .. }) {
+            if matches!(
+                reason,
+                InstanceUnusable::CheckingSignIn { .. } | InstanceUnusable::SignInUnknown { .. }
+            ) {
                 return Some(reason.placeholder(false));
             }
             if reason == InstanceUnusable::NoInstanceOn {

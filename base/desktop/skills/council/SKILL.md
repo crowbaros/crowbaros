@@ -28,6 +28,9 @@ Call the Crowbar tool `delegate_targets` in the parent thread.
 If a target says `checking-sign-in` or the `message` says Lever is checking
 sign-in, wait a moment and ask again once.
 
+For `sign-in-unknown`, the check ended without an answer. Tell the person
+they can choose **Check harnesses** in Lever Settings to try again.
+
 If a reviewer's target has the status `catalog-unknown`, or the returned
 `message` says that Models haven't been read, call `list_harnesses` with that
 instance and ask again. If `targets` is still empty, give the person the returned `message` and stop.

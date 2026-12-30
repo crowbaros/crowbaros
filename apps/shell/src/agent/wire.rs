@@ -4,10 +4,10 @@
 use anyhow::Result;
 use crowbar_ipc::frames::{self, FrameError};
 use crowbar_protocol::lever::{
-    ActState as WireActState, ActWire, CompactionWire, Event as WireEvent, IntegrationNotice, NoteWire, QueuedWire,
-    Reply as WireReply, RequestState as WireRequestState, RequestWire, ResumedWire, ServerMessage, ShareRequestState,
-    ShareRequestWire, SteerWire, SubagentEventWire, SubagentState as WireSubagentState, SubagentWire, ThoughtWire,
-    TurnOrigin, TurnState as WireTurnState, TurnText, TurnWire,
+    ActState as WireActState, ActWire, CompactionWire, Event as WireEvent, InstanceState, IntegrationNotice, NoteWire,
+    QueuedWire, Reply as WireReply, RequestState as WireRequestState, RequestWire, ResumedWire, ServerMessage,
+    ShareRequestState, ShareRequestWire, SteerWire, SubagentEventWire, SubagentState as WireSubagentState,
+    SubagentWire, ThoughtWire, TurnOrigin, TurnState as WireTurnState, TurnText, TurnWire,
 };
 use std::os::unix::net::UnixStream;
 
@@ -87,11 +87,24 @@ pub(crate) fn parse_agent_event(msg: &serde_json::Value) -> Option<AgentEvent> {
 }
 
 pub(super) fn status_from_wire(status: crowbar_protocol::lever::StatusInfo) -> StatusInfo {
-    let pending_sign_in = status
+    let sign_in = status
         .harnesses
         .iter()
-        .filter(|h| h.state == Some(crowbar_protocol::lever::InstanceState::CheckingSignIn))
-        .map(|h| h.id.clone())
+        .filter_map(|h| {
+            let state = h.state?;
+            let available = match h.kind {
+                Some(kind)
+                    if state == InstanceState::NotSignedIn
+                        && status.free_hosted_models
+                        && kind.supports_free_hosted_models() =>
+                {
+                    InstanceState::Ready
+                }
+                Some(kind) => state.for_work(kind),
+                None => state,
+            };
+            Some((h.id.as_str(), available))
+        })
         .collect();
     let harness_ids = status.harnesses.iter().map(|h| h.id.clone()).collect();
     let harnesses = status.harnesses.into_iter().map(|h| h.name).collect();
@@ -100,7 +113,7 @@ pub(super) fn status_from_wire(status: crowbar_protocol::lever::StatusInfo) -> S
         harness_started: status.harness_started,
         harnesses,
         harness_ids,
-        pending_sign_in,
+        sign_in,
         free_hosted_models: status.free_hosted_models,
         models_chosen: status.models_chosen,
         default_mode: status.default_mode,

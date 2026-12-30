@@ -465,16 +465,18 @@ fn goal_continuation_a_stopped_claim_explains_earlier_instructions_once() {
 #[test]
 fn goal_continuation_a_claimed_group_rechecks_the_harness_before_dispatch() {
     let (tree, query, [goal, _]) = setup("goal-claimed-access");
-    tree.store.set_report_harnesses(&["desk".into()]).unwrap();
+    tree.store.set_report_harnesses(&["desk".into()], &[]).unwrap();
     start(&tree, &message(&goal, 1, "check")).unwrap();
     tree.try_give("book", &["one"], &TaskReport::Group).unwrap();
     tree.end("book", &TurnState::Done);
     tree.end("one", &TurnState::Done);
     let (turn, _) = tree.deliver("book").unwrap();
-    tree.store.set_report_harnesses(&[]).unwrap();
+    tree.store.set_report_harnesses(&[], &["desk".into()]).unwrap();
+    assert_eq!(tree.store.goal_wake_hold("book", GoalWake::Turn(turn)).unwrap(), None);
+    tree.store.set_report_harnesses(&[], &[]).unwrap();
     assert!(tree.store.begin_goal_dispatch("book", turn).is_err());
     tree.end("book", &TurnState::Failed);
-    tree.store.set_report_harnesses(&["desk".into()]).unwrap();
+    tree.store.set_report_harnesses(&["desk".into()], &[]).unwrap();
     let entry = work(&tree, &query, 0).remove(0);
     assert_eq!(entry.return_turn, Some(turn));
     assert_eq!(entry.state, State::Held);
@@ -1009,13 +1011,16 @@ fn goal_continuation_held_group_refreshes_on_the_same_goal_and_access_changes() 
     tree.end("book", &TurnState::Done);
     let runnable = |instances: &[&str]| {
         let instances = instances.iter().map(ToString::to_string).collect::<Vec<_>>();
-        tree.store.set_report_harnesses(&instances).unwrap();
+        tree.store.set_report_harnesses(&instances, &[]).unwrap();
     };
     runnable(&["desk"]);
     runnable(&["desk", "unrelated"]);
     assert!(changes().is_empty());
     runnable(&["unrelated"]);
     assert_eq!(changes(), [Some(GoalHold::Access)]);
+    assert!(report_reason().contains("harness changed"));
+    tree.store.set_report_harnesses(&[], &["desk".into()]).unwrap();
+    assert!(changes().is_empty());
     assert!(report_reason().contains("harness changed"));
     runnable(&[]);
     assert!(changes().is_empty());

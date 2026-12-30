@@ -81,7 +81,7 @@ pub(in super::super) fn handle_instance_access(
     if let Some(outcome) = service.refuse_if_settings_error(true) {
         return outcome;
     }
-    let instance = match service.resolve_send_instance(&id, false, None) {
+    let instance = match service.resolve_access_instance(&id) {
         Ok(instance) => instance,
         Err(outcome) => return outcome,
     };

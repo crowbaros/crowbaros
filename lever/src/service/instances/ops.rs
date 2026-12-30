@@ -2,7 +2,7 @@
 
 use super::super::Service;
 use super::super::wire::{RequestOutcome, error_outcome, ok_reply, store_failed};
-use super::sanitize_snapshot_for_surface;
+use super::{SettingsChange, sanitize_snapshot_for_surface};
 use crate::factory;
 use crate::keyring::{KeyringError, KeyringStatus};
 use crate::log::{Event, Log};
@@ -84,16 +84,17 @@ impl Service {
         }
     }
 
+    pub(in super::super) fn note_launch_unlock(&mut self, id: &str, log: &mut Log) {
+        if self.instances.probe_of(id).is_some_and(|probe| probe.keyring_locked) {
+            self.apply_unlocked_secret_probe(id, &[], None, log);
+            self.request_keyring_probe();
+        }
+    }
+
     /// Immediately reflects a successful keyring write or deletion in cached
     /// probe state so callers and broadcasts stay accurate while the
     /// background probe catches up.
-    pub(in super::super) fn apply_unlocked_secret_probe(
-        &mut self,
-        id: &str,
-        added: &[String],
-        removed: Option<&str>,
-        log: &mut Log,
-    ) {
+    fn apply_unlocked_secret_probe(&mut self, id: &str, added: &[String], removed: Option<&str>, log: &mut Log) {
         let Some(inst) = self.instance_config(id).cloned() else {
             return;
         };
@@ -102,7 +103,6 @@ impl Service {
         };
         let was_locked = probe.keyring_locked;
         probe.keyring_locked = false;
-        probe.keyring_probed = true;
         if let Some(removed_key) = removed {
             probe.sensitive_env_set.retain(|k| k != removed_key);
         }
@@ -115,7 +115,8 @@ impl Service {
             probe.state = if !factory::describe(inst.kind).tracks_signin {
                 InstanceState::Ready
             } else if probe.signed_in_as.is_some()
-                || crate::probe::sensitive_env_implies_signin(inst.kind, &probe.sensitive_env_set)
+                || !super::checks_sign_in(&inst)
+                    && crate::probe::sensitive_env_implies_signin(inst.kind, &probe.sensitive_env_set)
             {
                 InstanceState::SignedIn
             } else {
@@ -125,7 +126,7 @@ impl Service {
         }
         if was_locked {
             let settings_probe_queued = !added.is_empty() || removed.is_some();
-            if self.instances.mark_sign_in_after_unlock(&inst)
+            if self.instances.mark_sign_in_check(&inst)
                 && !settings_probe_queued
                 && let Some(runner) = self.instances.probe_runner.as_mut()
             {
@@ -191,7 +192,7 @@ impl Service {
             return error_outcome(ErrorCode::StorageError, &err);
         }
         let _ = log.write(Event::Harness, &format!("added harness instance '{id}'"));
-        let effects = self.apply_settings_diff(&prev, false, log);
+        let effects = self.apply_settings_diff(&prev, SettingsChange::Edit, log);
         if !stored_keys.is_empty() {
             self.apply_unlocked_secret_probe(&id, &stored_keys, None, log);
         }
@@ -256,7 +257,7 @@ impl Service {
             return error_outcome(ErrorCode::StorageError, &err);
         }
         let _ = log.write(Event::Harness, &format!("updated harness instance '{id}'"));
-        let effects = self.apply_settings_diff(&prev, false, log);
+        let effects = self.apply_settings_diff(&prev, SettingsChange::Edit, log);
         self.reply_later_all(effects.replies);
         let Some(cfg) = self.instance_config(&id) else {
             return error_outcome(ErrorCode::NoInstance, &format!("There is no harness instance '{id}'."));
@@ -313,7 +314,7 @@ impl Service {
             return keyring_error_outcome(err);
         }
         let _ = log.write(Event::Harness, &format!("removed harness instance '{id}'"));
-        let effects = self.apply_settings_diff(&prev, false, log);
+        let effects = self.apply_settings_diff(&prev, SettingsChange::Edit, log);
         self.reply_later_all(effects.replies);
         RequestOutcome {
             reply: Some(ok_reply()),
@@ -353,7 +354,7 @@ impl Service {
             return keyring_error_outcome(err);
         }
         let _ = log.write(Event::Harness, &format!("reset built-in harness instance '{id}'"));
-        let effects = self.apply_settings_diff(&prev, false, log);
+        let effects = self.apply_settings_diff(&prev, SettingsChange::Edit, log);
         self.reply_later_all(effects.replies);
         let Some(cfg) = self.instance_config(id) else {
             return error_outcome(ErrorCode::NoInstance, &format!("There is no harness instance '{id}'."));
@@ -392,26 +393,21 @@ impl Service {
         }
         drop(secret);
 
-        let mut next = prev.clone();
-        next.instances[pos].env.remove(name);
-        if !next.instances[pos].sensitive_env.iter().any(|k| k == name) {
+        if !was_declared {
+            let mut next = prev.clone();
+            next.instances[pos].env.remove(name);
             next.instances[pos].sensitive_env.push(name.to_string());
-        }
-        if let Err(err) = self.instances.settings.save(next) {
-            if !was_declared {
+            if let Err(err) = self.instances.settings.save(next) {
                 let _ = self.instances.keyring.remove(instance_id, name);
+                return error_outcome(ErrorCode::StorageError, &err);
             }
-            return error_outcome(ErrorCode::StorageError, &err);
         }
         let _ = log.write(
             Event::Harness,
             &format!("saved sensitive environment variable '{name}' for harness instance '{instance_id}'"),
         );
 
-        let mut effects = self.apply_settings_diff(&prev, false, log);
-        // Mark slots stale even on secret rotation (when apply_settings_diff sees no config diff) so new processes read it.
-        self.mark_instance_slots_stale(instance_id, log);
-        self.forget_catalogs(instance_id, log);
+        let mut effects = self.apply_settings_diff(&prev, SettingsChange::Secret(instance_id), log);
         self.apply_unlocked_secret_probe(instance_id, &[name.to_string()], None, log);
         self.reply_later_all(effects.replies);
         effects.broadcasts = vec![self.instances_broadcast()];
@@ -465,9 +461,7 @@ impl Service {
             &format!("removed sensitive environment variable '{name}' from harness instance '{instance_id}'"),
         );
 
-        let effects = self.apply_settings_diff(&prev, false, log);
-        self.mark_instance_slots_stale(instance_id, log);
-        self.forget_catalogs(instance_id, log);
+        let effects = self.apply_settings_diff(&prev, SettingsChange::Edit, log);
         self.apply_unlocked_secret_probe(instance_id, &[], Some(name), log);
         self.reply_later_all(effects.replies);
         let Some(cfg) = self.instance_config(instance_id) else {

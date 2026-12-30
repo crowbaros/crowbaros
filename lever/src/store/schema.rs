@@ -422,7 +422,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          WHERE g.delivery='held' AND (w.held IS NULL OR w.held IN ('goal-folder','goal-access'))
            AND (w.held='goal-folder' OR w.copy_id IS NOT NULL OR EXISTS (
                SELECT 1 FROM main.shared_copy_folders s WHERE s.thread=g.parent_thread AND s.cwd=w.cwd));
-         CREATE TEMP TABLE report_harnesses (runnable TEXT NOT NULL);
+         CREATE TEMP TABLE report_harnesses (runnable TEXT NOT NULL, active_only TEXT NOT NULL);
          CREATE TEMP TRIGGER recovery_folder AFTER UPDATE OF held ON main.goal_wakes
          WHEN OLD.group_id IS NOT NULL AND NEW.held IS NOT OLD.held
            AND (OLD.held IN ('goal-folder','goal-access') OR OLD.held IS NULL

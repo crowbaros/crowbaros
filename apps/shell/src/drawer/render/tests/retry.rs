@@ -354,6 +354,13 @@ fn an_open_thread_shows_the_sign_in_check_on_send_without_suggesting_setup(cx: &
     drawer.model.read_with(drawer.win, |m, _| {
         assert_eq!(m.agent.render_snapshot().send_blocker(), Some("Checking sign-in…"));
     });
+    drawer.hear(&instances(&[("work", "codex", "Codex", "sign-in-unknown")]));
+    drawer.model.read_with(drawer.win, |m, _| {
+        assert_eq!(
+            m.agent.render_snapshot().send_blocker(),
+            Some("Choose Check harnesses in Lever Settings")
+        );
+    });
     assert!(!drawer.offers("Sign in"));
     assert_eq!(drawer.draft(), "Write this down");
 }
@@ -384,6 +391,29 @@ fn with_no_harness_signed_in_the_drawer_says_so_offers_it_and_keeps_the_draft(cx
     drawer.hear(&signed_in);
     assert!(!drawer.shows("No harness is signed in"));
     assert!(!drawer.offers("Sign in"));
+    assert_eq!(drawer.draft(), "Write this down");
+}
+
+#[gpui::test]
+fn an_unanswered_sign_in_check_keeps_other_harnesses_and_the_draft_available(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 320.);
+    let work = ("work", "claude-code", "Claude Code", "sign-in-unknown");
+    drawer.hear(&instances(&[work]));
+    drawer.model.update(drawer.win, |m, _| {
+        let _ = m
+            .agent
+            .handle_intent(AgentIntent::Action(crate::agent::ThreadAction::New));
+    });
+    drawer.type_draft("Write this down");
+    assert!(drawer.shows("Lever couldn’t check sign-in"), "{:?}", drawer.labels());
+    assert!(drawer.offers("Open Lever Settings"), "{:?}", drawer.labels());
+    drawer.hear(&instances(&[work, ("codex", "codex", "Codex", "not-signed-in")]));
+    assert!(!drawer.shows("No harness is signed in"));
+    assert!(drawer.offers("Open Lever Settings"), "{:?}", drawer.labels());
+    assert!(drawer.offers("Sign in to Codex"), "{:?}", drawer.labels());
+    drawer.hear(&instances(&[work, ("codex", "codex", "Codex", "signed-in")]));
+    assert!(!drawer.shows("Lever couldn’t check sign-in"));
+    assert!(!drawer.offers("Sign in to Codex"));
     assert_eq!(drawer.draft(), "Write this down");
 }
 

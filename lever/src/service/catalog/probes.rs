@@ -1,3 +1,4 @@
+use super::super::instance_resolve::LaunchSecrets;
 use super::super::instances::ProjectCheck;
 use super::super::turns::Missing;
 use super::{
@@ -6,17 +7,17 @@ use super::{
 };
 use crate::keyring::Keyring;
 use crate::project::StartFolders;
-use crowbar_protocol::lever::SecretValue;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, mpsc};
 use std::time::Instant;
 
-type Secrets = Vec<(String, SecretValue)>;
-
-pub(super) struct ReadingKeys {
-    wake: UnixStream,
-    result: mpsc::Receiver<Option<Secrets>>,
+pub(super) enum ReadingKeys {
+    AfterCheck,
+    Reading {
+        wake: UnixStream,
+        result: mpsc::Receiver<Option<LaunchSecrets>>,
+    },
 }
 
 impl ReadingKeys {
@@ -31,7 +32,7 @@ impl ReadingKeys {
                 drop(signal);
             })
             .map_err(|_| failed)?;
-        Ok(Self { wake, result })
+        Ok(Self::Reading { wake, result })
     }
 }
 
@@ -460,7 +461,10 @@ impl Service {
         self.catalog
             .by_instance
             .values()
-            .filter_map(|cat| Some(cat.reading_keys.as_ref()?.wake.as_raw_fd()))
+            .filter_map(|cat| match cat.reading_keys.as_ref()? {
+                ReadingKeys::AfterCheck => None,
+                ReadingKeys::Reading { wake, .. } => Some(wake.as_raw_fd()),
+            })
     }
 
     pub(super) fn start_catalog_harnesses(&mut self, wanted: impl Fn(&Reader) -> bool, log: &mut Log) {
@@ -469,21 +473,43 @@ impl Service {
             if let Some(keys) = &cat.reading_keys
                 && cat.probes.iter().any(|p| p.readers.iter().any(&wanted))
             {
-                match keys.result.try_recv() {
-                    Err(mpsc::TryRecvError::Empty) => continue,
-                    Ok(Some(values)) => ready.push((id.clone(), values)),
-                    _ => cat.forget_lookups(),
+                match keys {
+                    ReadingKeys::AfterCheck => ready.push((id.clone(), None)),
+                    ReadingKeys::Reading { result, .. } => match result.try_recv() {
+                        Err(mpsc::TryRecvError::Empty) => continue,
+                        Ok(Some(values)) => ready.push((id.clone(), Some(values))),
+                        _ => cat.forget_lookups(),
+                    },
                 }
                 cat.reading_keys = None;
             }
         }
         for (id, values) in ready {
             let key = HarnessKey::Probe(id.clone());
-            let config = self
-                .resolve_runnable_instance(&id, false, None)
-                .ok()
-                .filter(|_| !self.slot_is_stale(&key) && !self.any_free_models_stale_for(&id))
-                .map(|inst| crate::settings::to_harness_config_with_secrets(&inst, &values));
+            if self.resolve_runnable_instance(&id, false, None).is_err()
+                || self.slot_is_stale(&key)
+                || self.any_free_models_stale_for(&id)
+            {
+                self.catalog.instance_mut(&id).forget_lookups();
+                continue;
+            }
+            if !self.harness_would_start(&key, &id) {
+                continue;
+            }
+            let Some(values) = values else {
+                if self.open_probe_harness(&id, log).is_err() {
+                    self.catalog.instance_mut(&id).forget_lookups();
+                }
+                continue;
+            };
+            let starting: Vec<_> = self
+                .catalog
+                .instance_mut(&id)
+                .probes
+                .extract_if(.., |probe| matches!(probe.stage, Stage::Starting))
+                .collect();
+            let config = self.resolve_launch_config(&id, Some(values), log).ok();
+            self.catalog.instance_mut(&id).probes.extend(starting);
             if config.is_none() || self.ensure_harness_with_config(key, &id, config, log).is_err() {
                 self.catalog.instance_mut(&id).forget_lookups();
             }
@@ -556,10 +582,13 @@ impl Service {
             if self.probe_harness(instance).is_some() {
                 self.stop_harness_slot(&key, "after harness settings changed", log);
             }
-            let keyring = self.instances.keyring();
             let cat = self.catalog.instance_mut(instance);
             if cat.reading_keys.is_none() {
-                cat.reading_keys = Some(ReadingKeys::start(keyring, id, names)?);
+                cat.reading_keys = Some(if self.instances.checking() {
+                    ReadingKeys::AfterCheck
+                } else {
+                    ReadingKeys::start(self.instances.keyring(), id, names)?
+                });
             }
         } else {
             self.ensure_harness(key.clone(), instance, log)

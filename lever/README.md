@@ -734,7 +734,22 @@ Harness instances are never passed on Lever's command line.
   or Claude Code, `status` and updates to subscribers say
   `checking-sign-in` during the first account check. This can also
   happen after unlocking the keyring. A routine refresh keeps the last
-  answer until the new one arrives. The settled states are `off`,
+  answer while it runs. If the check returns no answer, Lever keeps the
+  last answer the harness gave for the same launch settings and set of
+  keys, including an explicit sign-out. Starting a session or reading
+  Models can give Lever a fresh account answer. Changing the permission
+  mode cannot restore an earlier sign-in. A local file cannot replace a
+  name the harness reported or supply one it left out. If Lever relies on
+  local credentials alone, it looks for them again on each check.
+  Changing how the instance starts, adding or removing a key in the keyring,
+  or replacing a keyring value in Lever Settings calls for a fresh check.
+  An older session cannot answer it.
+  Without a known sign-in or local evidence of one, a check that gets no
+  answer gives `sign-in-unknown`. Choose **Check harnesses** in Lever
+  Settings to ask again. Lever holds off on new work for this instance.
+  You can still read thread history, change Codex access and steer a turn
+  already under way if its harness supports steering.
+  The other settled states are `off`,
   `not-installed`, `not-signed-in`, `signed-in`, `ready` (for generic ACP
   commands, and Antigravity while its
   sign-in is not known), `locked`, or `unsupported-version` (with the
@@ -761,8 +776,7 @@ Harness instances are never passed on Lever's command line.
   ownership and collection lock changes (and Fulcrum desktop unlocks) so a
   locked instance recovers automatically at unlock without restarting Lever.
   Lever then asks Antigravity for its sign-in. It also checks Codex
-  and Claude Code instances whose private variables became available
-  when it still has no sign-in for them.
+  and Claude Code instances whose private variables became available.
   Removing a sensitive variable, removing an instance, or resetting a built-in
   instance removes its values from the keyring.
 - **Per-thread instance, moves, and refusals.** Each thread records its target
@@ -6567,6 +6581,11 @@ Ask for targets again shortly. Other targets stay available. If no target can
 take work yet, the Agent gets an empty list with the same advice. Tasks already
 waiting to start keep waiting for the check.
 
+`sign-in-unknown` means the account check ended without an answer.
+Lever offers no Models for delegation to that harness. Check the harness
+again in Lever Settings before assigning work to it. Other targets remain
+available.
+
 `catalog-unknown` means that no thread or list has read the harness's Models in
 this folder yet. Asking who can take work starts no harness, so it stays that
 way until the Agent calls [`list_harnesses`](#list_harnesses) with that instance
@@ -6888,9 +6907,17 @@ and detected version before reusing it. If a version check times out,
 saved choices wait for a successful check. A settings file that cannot
 be read leaves the saved catalogs intact. Changing those settings, rotating
 a secret through Lever, disabling the instance or removing it discards
-its saved offers. A `models` refresh with a `cwd` replaces that folder's
+its saved offers. For Codex and Claude Code, a change in the keys present
+in the keyring also discards saved offers. When Lever starts with the
+keyring locked, the first unlock establishes which keys are present and
+keeps those offers.
+A `models` refresh with a `cwd` replaces that folder's
 offers. A refresh without a `cwd` clears every folder for the instance,
 for example after sign-in.
+
+While sign-in is unknown, `models` can still return a saved offer for the
+folder. You can remember an access mode from that offer. Lever refuses a
+refresh or a request that needs a new probe until it can check sign-in.
 
 A probe or a live session updates Models, modes, efforts and switches. Claude Code
 and Codex can report efforts for all Models together. ACP reports the

@@ -1150,7 +1150,7 @@ impl AgentController {
         let is_disconnected = matches!(event, AgentEvent::Disconnected);
         let connected = matches!(event, AgentEvent::Connected { .. });
         let pending_on_connect =
-            matches!(&event, AgentEvent::Connected { status, .. } if !status.pending_sign_in.is_empty());
+            matches!(&event, AgentEvent::Connected { status, .. } if !status.sign_in.pending.is_empty());
         if let AgentEvent::Connected {
             resumed,
             preserved_thread,

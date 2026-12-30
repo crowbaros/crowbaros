@@ -431,6 +431,18 @@ impl ClaudeHarness {
         }
     }
 
+    fn read_account(&mut self, request: AccountRequest, body: &Value, events: &mut Vec<HarnessEvent>) {
+        let Some(account) = initialize_account(body) else {
+            return;
+        };
+        self.signed_in_as.clone_from(&account.signed_in_as);
+        events.push(HarnessEvent::AccountChecked {
+            request,
+            authenticated: account.authenticated,
+            signed_in_as: account.signed_in_as,
+        });
+    }
+
     fn finish_probe(&mut self, events: &mut Vec<HarnessEvent>) {
         if self.probing_switches() {
             return;
@@ -472,7 +484,7 @@ impl ClaudeHarness {
                     usage: if ok { context_usage(body) } else { None },
                 });
             }
-            PendingControl::InitializeProbe => {
+            PendingControl::InitializeProbe(request) => {
                 if !ok {
                     if let Some(t) = self.transport.take() {
                         self.depart(t);
@@ -489,8 +501,7 @@ impl ClaudeHarness {
                     events.push(HarnessEvent::InitializeFailed { failure: msg.into() });
                     return;
                 }
-                let (_, who) = body.get("account").map_or((false, None), parse_account_auth);
-                self.signed_in_as = who;
+                self.read_account(request, body, events);
                 self.cached_catalog = Some(parse_initialize_catalog(body));
                 self.cached_commands = Some(parse_initialize_commands(body));
                 self.switches.read_models(body);
@@ -607,6 +618,7 @@ impl ClaudeHarness {
                 }
             }
             PendingControl::InitializeThread {
+                request,
                 thread_id,
                 turn,
                 session_id,
@@ -632,10 +644,7 @@ impl ClaudeHarness {
                     .is_some_and(|version| version >= (2, 1, 358));
                 self.caller
                     .initialize(&session_id, requested_hooks, body["claude_code_version"].as_str());
-                let (_, who) = body.get("account").map_or((false, None), parse_account_auth);
-                if who.is_some() {
-                    self.signed_in_as = who;
-                }
+                self.read_account(request, body, events);
                 let parsed = parse_initialize_catalog(body);
                 let commands = parse_initialize_commands(body);
                 let mode = body

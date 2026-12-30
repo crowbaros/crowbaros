@@ -884,6 +884,7 @@ mod tests {
             DelegateStatus::UnsupportedVersion,
             DelegateStatus::Locked,
             DelegateStatus::CheckingSignIn,
+            DelegateStatus::SignInUnknown,
             DelegateStatus::NotSignedIn,
             DelegateStatus::CatalogUnknown,
             DelegateStatus::NoModelSelection,

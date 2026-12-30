@@ -132,7 +132,10 @@ pub(crate) fn can_sign_in(inst: &HarnessInstanceStatus) -> bool {
         && inst.config.enabled
         && !matches!(
             inst.state,
-            InstanceState::NotInstalled | InstanceState::Off | InstanceState::CheckingSignIn
+            InstanceState::NotInstalled
+                | InstanceState::Off
+                | InstanceState::CheckingSignIn
+                | InstanceState::SignInUnknown
         )
 }
 
