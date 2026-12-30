@@ -685,11 +685,9 @@ impl Service {
             && let Some((steering, who)) = self.harnesses.steering_and_sign_in(key)
         {
             self.catalog.note_steering(&inst_id, steering);
-            if who.is_some() {
-                effects
-                    .broadcasts
-                    .extend(self.note_harness_signed_in_as(&inst_id, who.as_deref()));
-            }
+            effects
+                .broadcasts
+                .extend(self.note_harness_signed_in_as(&inst_id, who.as_deref(), log));
         }
         self.recheck_deferred_fork_discards();
         match key {
@@ -898,11 +896,9 @@ impl Service {
             && let Some((steering, who)) = self.harnesses.steering_and_sign_in(&thread_key)
         {
             self.catalog.note_steering(inst_id, steering);
-            if who.is_some() {
-                effects
-                    .broadcasts
-                    .extend(self.note_harness_signed_in_as(inst_id, who.as_deref()));
-            }
+            effects
+                .broadcasts
+                .extend(self.note_harness_signed_in_as(inst_id, who.as_deref(), log));
         }
         let slot_stale = self.harnesses.is_env_stale(&thread_key);
         let live_catalog_modes = catalog.as_ref().map(|c| c.modes.clone());
@@ -1553,11 +1549,9 @@ impl Service {
             && let Some((steering, who)) = self.harnesses.steering_and_sign_in(&thread_key)
         {
             self.catalog.note_steering(inst_id, steering);
-            if who.is_some() {
-                effects
-                    .broadcasts
-                    .extend(self.note_harness_signed_in_as(inst_id, who.as_deref()));
-            }
+            effects
+                .broadcasts
+                .extend(self.note_harness_signed_in_as(inst_id, who.as_deref(), log));
         }
         let slot_stale = self.harnesses.is_env_stale(&thread_key);
         if !slot_stale

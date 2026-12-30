@@ -521,6 +521,49 @@ fn delegate_targets_distinguishes_the_first_sign_in_check_from_a_signed_out_harn
 }
 
 #[test]
+fn a_live_session_confirming_sign_in_after_a_timeout_restarts_a_waiting_queue() {
+    use crowbar_protocol::lever::InstanceState;
+    let extra = vec![json!({"id":"work","name":"Work","kind":"claude-code","program":"example"})];
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::SignInUnknown, extra);
+    let start = json!({"op":"send","instance":"work","text":"Read the index","mode":"ask-first","cwd":pair.project});
+    let first = person(&mut pair, &start);
+    let thread = first["thread"].as_str().unwrap();
+    drive_init_and_session(
+        &mut pair.service,
+        &pair.harness,
+        &mut pair.log,
+        thread,
+        "first",
+        "ask-first",
+    );
+    wait_for_project_prompt(&mut pair.service, &pair.harness, &mut pair.log, thread, 1);
+    pair.harness.set_decline_steer(true);
+    let follow = json!({"op":"send","thread":thread,"text":"Now read the chapter."});
+    assert_eq!(person(&mut pair, &follow)["reply"], "queued");
+    let late = person(&mut pair, &start);
+    let other = late["thread"].as_str().unwrap();
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    let status = |pair: &mut Pair| person(pair, &json!({"op":"status"}))["harnesses"][1]["state"].clone();
+    assert_eq!(status(&mut pair), "sign-in-unknown");
+    finish_turn(&mut pair.service, &pair.harness, &mut pair.log, thread, 1);
+    pair.service.on_wake(&mut pair.log);
+    assert_eq!(pair.count("queued WHERE state='queued'"), 1);
+    pair.harness.set_signed_in_as("person@example.org");
+    drive_init_and_session(
+        &mut pair.service,
+        &pair.harness,
+        &mut pair.log,
+        other,
+        "second",
+        "ask-first",
+    );
+    assert_eq!(status(&mut pair), "signed-in");
+    wait_for_project_prompt(&mut pair.service, &pair.harness, &mut pair.log, thread, 2);
+    assert_eq!(pair.count("queued WHERE state='queued'"), 0);
+}
+
+#[test]
 fn an_unanswered_sign_in_check_keeps_an_active_turns_access_choice_open() {
     use crowbar_protocol::lever::InstanceState;
     let extra = vec![json!({"id":"work","name":"Work","kind":"claude-code","program":"example"})];

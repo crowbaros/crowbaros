@@ -528,12 +528,24 @@ impl Service {
 
     /// Updates cached sign-in status for `instance_id` when a live harness
     /// session reports who is signed in.
-    pub(super) fn note_harness_signed_in_as(&mut self, instance_id: &str, who: Option<&str>) -> Vec<Broadcast> {
+    pub(super) fn note_harness_signed_in_as(
+        &mut self,
+        instance_id: &str,
+        who: Option<&str>,
+        log: &mut crate::log::Log,
+    ) -> Vec<Broadcast> {
         let Some(who) = who.map(str::trim).filter(|s| !s.is_empty()) else {
             return Vec::new();
         };
+        let was_unknown = self
+            .instances
+            .probe_of(instance_id)
+            .is_some_and(|probe| probe.state == InstanceState::SignInUnknown);
         if !self.instances.note_signed_in_as(instance_id, who) {
             return Vec::new();
+        }
+        if was_unknown {
+            self.rearm_threads_for_runnable_instances(log);
         }
         vec![self.instances_broadcast()]
     }
