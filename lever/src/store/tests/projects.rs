@@ -5,11 +5,6 @@ use crate::project::{
 use crowbar_protocol::lever::{CreateProjectCopy, MoveToProject, ProjectCopy, RecoverProjectFolder};
 use std::collections::BTreeMap;
 use std::fs;
-use std::time::{Duration, Instant};
-
-fn folder_deadline() -> Instant {
-    Instant::now() + Duration::from_secs(5)
-}
 
 fn index(store: &Store, home: &Path) -> usize {
     let mut count = 0;
@@ -21,8 +16,7 @@ fn index(store: &Store, home: &Path) -> usize {
         assert!(batch.len() <= 64);
         count += batch.len();
         assert!(count <= 1000);
-        let CheckedFolders::Matches(paths) = FolderJob::Match(batch.into()).run(home, folder_deadline()).unwrap()
-        else {
+        let CheckedFolders::Matches(paths) = FolderJob::Match(batch.into()).run(home).unwrap() else {
             panic!("expected folder matches");
         };
         store.match_projects(paths).unwrap();
@@ -565,7 +559,7 @@ fn project_creation_respects_a_managed_directory_below_a_state_alias() {
             reserved: Vec::new(),
             copies
         }
-        .run(&home, folder_deadline())
+        .run(&home)
         .is_err()
     );
     assert!(!destination.exists());
@@ -654,7 +648,7 @@ fn every_hop_to_a_saved_project_keeps_the_original_location() {
                     reserved: reserved.clone(),
                 },
             ] {
-                assert!(job.run(&home, folder_deadline()).is_err(), "{redirect} {path}");
+                assert!(job.run(&home).is_err(), "{redirect} {path}");
             }
             assert!(
                 ProjectTarget::Exact(path.into())
@@ -876,14 +870,14 @@ fn the_home_folder_and_its_alias_stay_outside_projects_and_invalid_names_create_
             reserved: Vec::new(),
             project: None,
         };
-        assert!(job.run(&home, folder_deadline()).is_err());
+        assert!(job.run(&home).is_err());
     }
     let job = FolderJob::Create {
         copies: store.copies_directory().unwrap(),
         path: format!("~/Projects/{}", "a".repeat(256)),
         reserved: vec![],
     };
-    assert!(job.run(&home, folder_deadline()).is_err());
+    assert!(job.run(&home).is_err());
     assert!(!home.join("Projects").exists());
     store.close().unwrap();
     fs::remove_dir_all(home).unwrap();
@@ -926,7 +920,7 @@ fn only_the_last_missing_folder_hides_a_project_and_late_checks_cannot_restore_a
     let id = store.open_project(&folder(&book), None).unwrap();
     let check = || {
         let job = FolderJob::availability(store.project_paths().unwrap());
-        let CheckedFolders::Availability(changes) = job.run(&home, folder_deadline()).unwrap() else {
+        let CheckedFolders::Availability(changes) = job.run(&home).unwrap() else {
             panic!()
         };
         changes
@@ -980,7 +974,7 @@ fn a_returning_folder_retries_membership_even_if_another_folder_returned_first()
     assert_eq!(store.stored_project("work", cwd).unwrap().unwrap().0, id);
     let refresh = || {
         let job = FolderJob::availability(store.project_paths().unwrap());
-        let CheckedFolders::Availability(changes) = job.run(&home, folder_deadline()).unwrap() else {
+        let CheckedFolders::Availability(changes) = job.run(&home).unwrap() else {
             panic!()
         };
         assert!(store.update_missing_projects(changes).unwrap());
@@ -1126,7 +1120,7 @@ fn an_ancestor_symlink_cannot_restore_a_missing_project() {
     store.open_project(&folder(&book), None).unwrap();
     let scan = || {
         let job = FolderJob::availability(store.project_paths().unwrap());
-        let CheckedFolders::Availability(changes) = job.run(&home, folder_deadline()).unwrap() else {
+        let CheckedFolders::Availability(changes) = job.run(&home).unwrap() else {
             panic!()
         };
         store.update_missing_projects(changes).unwrap()
