@@ -14,10 +14,10 @@ refer to the [delegation deliveries](lever-issues.md).
 [5. Copies](#5-concurrent-work) · [6. Desktop](#6-desktop-integration) ·
 [7. Fleet](#7-the-fleet) · [Evidence](#evidence-for-each-delivery)
 
-Repeat the [first milestone walkthrough](#first-milestone-walkthrough)
-when checking a project change. Start with **1a** and **1b** to open an
-existing folder and start another independent thread there. Check that
-the person can return to each draft after switching projects.
+Keep the [first milestone walkthrough](#first-milestone-walkthrough)
+as a regression check. Cover **+**, **New thread**, returning to open
+drafts after switching projects and following
+[direct links](../../lab/void/README.md#review-a-thread-link).
 
 ## How this fits existing work
 
