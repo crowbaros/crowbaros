@@ -5340,15 +5340,7 @@ another app names one, `test_ci.py` fails until the legs that run that app
 install it. It reads the apps' own code. A shared library that starts a tool, or
 the one Viewer test `Desktop` runs, shows only in that leg's tests.
 
-`Shell` and `Viewer` run on [Depot](https://depot.dev), without a cache, for a
-pull request from this repository while the repository variable `CI_DEPOT` is
-`on`. Every other run and every other job uses GitHub's runners, which are free.
-Some tests of `Apps` and `Rust` could not move: they need a newer kernel than
-Depot's Linux 6.12. Nor could `Base boots`, since Depot has no KVM.
-
-If Depot stops taking jobs, its legs wait in the queue and `CI passed` waits with
-them. Set `CI_DEPOT` to `off`, cancel the run and choose *Re-run all jobs*.
-Rerunning only the failed jobs keeps the old runners.
+Every job uses GitHub's runners, which are free for a public repository.
 
 Jobs that build or check CrowbarOS leave design archives and captures out of
 their checkouts. The patterns are `CI_SOURCES`, which `ci.yml`, `compositor.yml`

@@ -315,21 +315,6 @@ def transitive_dependents(seeds, rev_deps):
 
 LEVER_SHARES = 3
 TESTED_OUTSIDE_CRATES = {"crowbar-lever", "xtask"}
-DEPOT = "depot-ubuntu-24.04-8"
-GITHUB = "ubuntu-24.04"
-
-
-def on_depot(env):
-    """Whether Depot is switched on and may run this event: a pull request from this
-    repository. A fork's may not, and main runs on GitHub for free."""
-    return (env.get("CI_DEPOT") == "on" and env.get("EVENT") == "pull_request"
-            and bool(env.get("REPO")) and env.get("PR_REPO") == env.get("REPO"))
-
-
-def with_runners(legs, env):
-    """Each leg with its runner. Depot costs money, so it takes only the two that would finish last."""
-    depot = on_depot(env)
-    return [{"suite": leg, "runner": DEPOT if depot and leg in ("Shell", "Viewer") else GITHUB} for leg in legs]
 
 
 def rust_legs(outputs):
@@ -594,8 +579,7 @@ def main():
     outputs, logs = classify(repo_root, os.environ)
     outputs["rust_legs"] = json.dumps(rust_legs(outputs))
     outputs["sandbox_only"] = "true" if sandbox_only(outputs, os.environ.get("EVENT")) else "false"
-    interface = interface_legs(outputs, os.environ.get("EVENT"))
-    outputs["interface_legs"] = json.dumps(with_runners(interface, os.environ))
+    outputs["interface_legs"] = json.dumps(interface_legs(outputs, os.environ.get("EVENT")))
     for line in logs:
         print(line)
     lines = [f"{k}={v}" for k, v in outputs.items()]

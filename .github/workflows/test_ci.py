@@ -149,7 +149,7 @@ class Changes(unittest.TestCase):
                 classify.main()
             self.log = log.getvalue()
         outputs = dict(line.split('=', 1) for line in self.output.read_text().splitlines())
-        self.interface_legs = [leg['suite'] for leg in json.loads(outputs.pop('interface_legs'))]
+        self.interface_legs = json.loads(outputs.pop('interface_legs'))
         self.rust_legs = json.loads(outputs.pop('rust_legs'))
         self.sandbox_only = outputs.pop('sandbox_only')
         return outputs
@@ -1065,7 +1065,7 @@ class Changes(unittest.TestCase):
 
     def test_the_interface_legs_together_test_every_target_of_what_changed(self):
         job = WORKFLOW.read_text().split('  shell:\n', 1)[1].split('  compositor:\n', 1)[0]
-        self.assertIn('include: ${{ fromJSON(needs.changes.outputs.interface_legs) }}', job)
+        self.assertIn('suite: ${{ fromJSON(needs.changes.outputs.interface_legs) }}', job)
         self.assertIn("- name: Test Interface\n        if: matrix.suite == 'Apps' || matrix.suite == 'Shell'\n", job)
         self.assertIn('fail-fast: false', job)
         self.assertIn("- name: Test Viewer\n        if: matrix.suite == 'Viewer'\n", job)
@@ -1155,28 +1155,10 @@ class Changes(unittest.TestCase):
             self.assertIn(f'- name: {name}\n        {guard}', job)
         self.assertLess(job.index('Prepare the Interface cache'), job.index('Save Cargo cache'))
 
-    def test_depot_runs_only_our_own_pull_requests_and_only_while_it_is_on(self):
-        legs = ['Lint', 'Apps', 'Shell', 'Viewer', 'Desktop']
-        for switch in ('on', 'off', '', 'true', None):
-            for event in ('pull_request', 'push', 'schedule', None):
-                for repo in ('crowbaros/crowbaros', '', None):
-                    for source in ('crowbaros/crowbaros', 'example/crowbaros', '', None):
-                        env = {'EVENT': event, 'CI_DEPOT': switch, 'REPO': repo, 'PR_REPO': source}
-                        env = {name: value for name, value in env.items() if value is not None}
-                        ours = (switch, event, repo, source) == ('on', 'pull_request', *['crowbaros/crowbaros'] * 2)
-                        with self.subTest(**env):
-                            self.assertEqual(classify.with_runners(legs, env), [
-                                {'suite': leg, 'runner': classify.DEPOT if ours and leg in ('Shell', 'Viewer') else classify.GITHUB}
-                                for leg in legs])
-
-    def test_only_interface_can_run_on_depot(self):
-        workflow = WORKFLOW.read_text()
-        interface = workflow.split('  shell:\n', 1)[1].split('  compositor:\n', 1)[0]
-        self.assertIn('    runs-on: ${{ matrix.runner }}\n', interface)
-        self.assertEqual(workflow.count('runs-on: ${{ matrix.runner }}'), 1)
-        self.assertEqual(set(re.findall(r'runs-on: (.*)', workflow + COMPOSITOR_WORKFLOW.read_text())),
-                         {'ubuntu-24.04', '${{ matrix.runner }}'})
-        self.assertIn('PR_REPO: ${{ github.event.pull_request.head.repo.full_name }}\n', workflow)
+    def test_every_job_runs_on_githubs_runners(self):
+        for workflow in WORKFLOW_DIR.glob('*.yml'):
+            with self.subTest(workflow=workflow.name):
+                self.assertLessEqual(set(re.findall(r'runs-on: (.*)', workflow.read_text())), {'ubuntu-24.04'})
 
     def test_transfer_engine_changes_run_the_service_without_the_desktop_apps(self):
         head = self.commit({'libs/crowbar-transfer/src/writer.rs': 'pub fn ok() {}\n'})
