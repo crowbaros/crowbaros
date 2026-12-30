@@ -76,6 +76,9 @@ pub struct Listing {
     pub first_list_write: bool,
     /// The store, watched since the listing was taken, when it is.
     pub watcher: Option<StoreWatcher>,
+    /// Whether the harness offers no list of its sessions, so no store write
+    /// can change what this found.
+    pub cannot_list: bool,
 }
 
 impl Listing {
@@ -338,7 +341,7 @@ impl DiscoveryRunner {
                 found.listing_write_since = known.listing_started;
             }
             found.changed_after |= listing_changed;
-            if !found.changed_after {
+            if !found.changed_after && !listing.cannot_list {
                 found.final_check = Some(StoreCheck {
                     at: checked_at,
                     covered: listing

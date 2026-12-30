@@ -1311,6 +1311,15 @@ done
 
 #[test]
 fn a_listing_with_an_explicit_watch_settles_when_startup_writes_reach_the_service_late() {
+    check_late_startup_writes_settle(r#"{"list":{}}"#);
+}
+
+#[test]
+fn a_harness_that_cannot_list_settles_when_its_startup_writes_reach_the_service_late() {
+    check_late_startup_writes_settle("{}");
+}
+
+fn check_late_startup_writes_settle(session_capabilities: &str) {
     use crate::discovery::{DiscoverySchedule, PassEnd};
 
     let fake = FakeOpenCode::new();
@@ -1320,7 +1329,7 @@ fn a_listing_with_an_explicit_watch_settles_when_startup_writes_reach_the_servic
         r#"#!/bin/sh
 read -r request
 echo startup >> "$FAKE_OPENCODE_DIR/store"
-echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"list":{}}}}}'
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":'"$SESSION_CAPABILITIES"'}}}'
 for id in 2 3; do
     read -r request
     echo '{"jsonrpc":"2.0","id":'"$id"',"result":{"sessions":[]}}'
@@ -1328,6 +1337,9 @@ done
 "#,
     );
     let mut config = fake.config();
+    config
+        .env
+        .push(("SESSION_CAPABILITIES".into(), session_capabilities.into()));
     config.watch_paths.push(fake.dir.join("store"));
     let mut runner = DiscoveryRunner::new(discoverer(&config, None, vec![]).unwrap()).unwrap();
     assert!(!runner.needs_classification());
