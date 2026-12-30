@@ -8800,8 +8800,14 @@ and its working files before each write, including copies whose
 changes you left out. Even clearing and choosing the same versions
 invalidates an earlier preview. While Lever applies changes from a
 group, it refuses to replace or clear that group’s choice. Read the
-versions again when the application finishes. Only copies contributing
-changes appear as sources in the receipt.
+versions again when the application finishes.
+
+Starting another turn in a chosen child withdraws permission to write,
+even if the files stay the same. Making it independent, archiving it or
+its parent, or deleting it also withdraws permission. If Lever stops or
+the connection closes, check the saved result when you reconnect. The
+receipt lists the files already written and those left to apply.
+Only copies contributing changes appear as sources in the receipt.
 Each selected source keeps a `version` with its group, original task,
 shared starting point, decision and chosen turn and file revision.
 The goal’s saved result can identify those versions after a copy goes

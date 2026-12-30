@@ -3498,8 +3498,13 @@ from what [Lever supports today](../lever/README.md#delegate).
   write. Check the chosen copies on both sides of the last request for
   permission to write. A copy can change while the worker waits for
   the reply. Stop, a goal revision or a closed connection can withdraw
-  permission even after the service grants it. The worker checks for
-  withdrawal after checking the files and before each write.
+  permission even after the service grants it. Withdraw it when a
+  chosen child starts another turn, becomes independent, is archived
+  with or without its parent, or is deleted. On shutdown withdraw all
+  grants before closing connections or waiting for workers. Check for
+  withdrawal after reading the staged file and the destination, just
+  before each forward rename. The worker can still put a displaced
+  original back and clean up its temporary files.
   Keep the decision with each contributing source in the receipt.
   A correction, a new choice or a change to a chosen version
   invalidates the earlier selection.
