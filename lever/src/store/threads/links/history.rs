@@ -24,7 +24,7 @@ const FIELDS: &str = "r.turn_number, substr(r.message,1,8193), substr(r.reply,1,
 
 pub(in crate::store::threads) fn private_title(public: &str) -> String {
     format!(
-        "NOT can_record_scope(t.title) OR EXISTS (
+        "t.title_through_turn IS NULL OR NOT can_record_scope(t.title) OR EXISTS (
             SELECT 1 FROM turns r WHERE r.thread_id=t.id AND r.turn_number<=t.title_through_turn
             AND NOT ({public}))"
     )

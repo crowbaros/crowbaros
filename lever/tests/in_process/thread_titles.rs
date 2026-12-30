@@ -1222,7 +1222,7 @@ fn paired_privacy_keeps_earlier_titles_but_withholds_a_new_one_when_more_history
         }
         assert_eq!(rig.listed(&thread)["title"], original);
         rig.svc.shutdown(&mut rig.log).unwrap();
-        let local = import_named_history(&rig, &thread, imported);
+        let local = import_named_history(&rig._dir, &thread, imported);
         assert_eq!(local, if model { original } else { imported });
         crate::service_in_process::paired_privacy::check_visible_history(
             &rig._dir,
@@ -1234,9 +1234,9 @@ fn paired_privacy_keeps_earlier_titles_but_withholds_a_new_one_when_more_history
     }
 }
 
-fn import_named_history(rig: &Rig, thread: &str, title: &str) -> String {
+fn import_named_history(dir: &TempDir, thread: &str, title: &str) -> String {
     use crowbar_lever::harness::{ImportedTurn, SessionHistory};
-    let path = rig._dir.0.join("lever.db");
+    let path = dir.0.join("lever.db");
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute(
         "UPDATE turns SET continuation_ref='first' WHERE thread_id=?1 AND turn_number=1",
@@ -1270,4 +1270,29 @@ fn import_named_history(rig: &Rig, thread: &str, title: &str) -> String {
         .import_thread_history(thread, &history, None, unix_now() + 10)
         .unwrap();
     store.thread_title(thread).unwrap().unwrap().0
+}
+
+#[test]
+fn paired_privacy_withholds_successive_titles_based_on_a_private_name() {
+    let mut rig = rig(HarnessKind::OpenCode);
+    let thread = rig.thread("Choose a heading", "s-1");
+    let mut previous = "<shared-clipboard>Protected text</shared-clipboard>";
+    rig.harness.push_event(HarnessEvent::TitleUpdated {
+        thread_id: thread.clone(),
+        title: previous.into(),
+    });
+    rig.read();
+    for (session, title) in [
+        ("s-first", "Review protected text"),
+        ("s-next", "Check the protected text"),
+    ] {
+        rig.regenerate(&thread);
+        let (run, prompt) = rig.open_title_run(session);
+        assert!(prompt.contains(previous));
+        rig.answer_title(&run, title);
+        assert_eq!(rig.listed(&thread)["title"], title);
+        previous = title;
+    }
+    second_turn(&rig, &thread, "Draft window", true);
+    check_paired_title(rig, &thread, "");
 }

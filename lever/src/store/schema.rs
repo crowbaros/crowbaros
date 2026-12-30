@@ -718,7 +718,7 @@ CREATE TABLE threads (
     pre_move_named INTEGER NOT NULL DEFAULT 0,
     pending_mode_tightened INTEGER NOT NULL DEFAULT 0,
     title_by TEXT,
-    title_through_turn INTEGER NOT NULL DEFAULT 1,
+    title_through_turn INTEGER DEFAULT 1,
     unread INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
@@ -826,8 +826,10 @@ CREATE TABLE turns (
     UNIQUE(thread_id, turn_number)
 );
 CREATE TRIGGER title_source_turns AFTER UPDATE OF title,title_by ON threads
+WHEN NEW.title IS NOT OLD.title OR NEW.title_by IS NOT OLD.title_by
 BEGIN
     UPDATE threads SET title_through_turn=CASE WHEN NEW.title_by='person' THEN 1
+        WHEN NEW.needs_history OR OLD.needs_history THEN NULL
         ELSE coalesce((SELECT max(turn_number) FROM turns WHERE thread_id=NEW.id),1) END
     WHERE id=NEW.id;
 END;

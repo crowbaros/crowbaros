@@ -3397,6 +3397,37 @@ impl Store {
         Ok(changed > 0)
     }
 
+    pub(crate) fn title_source_known(&self, thread: &str) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT title_through_turn IS NOT NULL FROM threads WHERE id=?1",
+                [thread],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("could not check the source of the title: {e}"))
+    }
+
+    pub(crate) fn set_model_title(
+        &self,
+        thread: &str,
+        title: &str,
+        through_turn: Option<u64>,
+        now: i64,
+    ) -> Result<bool, String> {
+        self.all_or_none("save the generated title", || {
+            let written = self.set_thread_title(thread, title, TitleBy::Model, now)?;
+            if written {
+                self.conn
+                    .execute(
+                        "UPDATE threads SET title_through_turn=?2 WHERE id=?1",
+                        params![thread, through_turn.and_then(|turn| i64::try_from(turn).ok())],
+                    )
+                    .map_err(|e| format!("could not save the source of the title: {e}"))?;
+            }
+            Ok(written)
+        })
+    }
+
     /// A thread's title and who wrote it.
     pub fn thread_title(&self, thread_id: &str) -> Result<Option<(String, Option<TitleBy>)>, String> {
         self.conn
