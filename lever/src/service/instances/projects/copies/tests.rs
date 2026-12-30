@@ -327,6 +327,13 @@ impl Desk {
         self.settle(&mut ended);
         *ended.remove(key).unwrap().unwrap()
     }
+
+    fn missing_source(&self) -> String {
+        format!(
+            "The folder is missing or was replaced. Check {}.",
+            self.source.display()
+        )
+    }
 }
 
 type Ended = BTreeMap<String, Result<Box<ProjectCopy>, ProjectError>>;
@@ -639,8 +646,8 @@ fn a_stalled_removal_of_an_unused_task_copy_allows_other_cancellation_replies() 
     check_stalled_removal(true);
 }
 
-fn failed_publication(desk: &mut Desk) -> ProjectCopy {
-    assert_eq!(desk.order(1, desk.request("cleanup"), false, None), None);
+fn failed_publication(desk: &mut Desk, task: bool) -> ProjectCopy {
+    assert_eq!(desk.order(1, desk.request("cleanup"), task, None), None);
     until("the copy is prepared", || {
         desk.folders().iter().any(|name| name.starts_with(".preparing-"))
     });
@@ -680,7 +687,7 @@ fn check_stalled_removal(unused: bool) {
     let copy = if unused {
         desk.made("cleanup")
     } else {
-        failed_publication(&mut desk)
+        failed_publication(&mut desk, false)
     };
     let (syncing, resume) = hold_removal(&mut desk);
     if let Some(next) = queued {
@@ -717,6 +724,10 @@ fn check_stalled_removal(unused: bool) {
     let replies = desk.service.on_wake(&mut desk.log).replies;
     let other = replies.iter().find(|reply| reply.peer_id == 2).unwrap();
     assert_eq!(other.message["code"], "cancelled");
+    if !unused {
+        let failed = replies.iter().find(|reply| reply.peer_id == 1).unwrap();
+        assert_eq!(failed.message["message"], desk.missing_source());
+    }
     assert!(desk.rows().contains_key(&copy.id));
     assert!(desk.copies().join(format!(".removing-{}", copy.id)).is_dir());
     assert!(desk.service.copy_pending(&desk.project, "cleanup"));
@@ -733,6 +744,26 @@ fn check_stalled_removal(unused: bool) {
     });
     desk.holds_only(&[]);
     assert_eq!(desk.create("cleanup")["reply"], "project-copy");
+}
+
+#[test]
+fn a_task_reports_the_publication_failure_even_if_its_removal_runs_past_the_deadline() {
+    let mut desk = Desk::new();
+    let copy = failed_publication(&mut desk, true);
+    let (syncing, resume) = hold_removal(&mut desk);
+    let mut ended = Ended::new();
+    desk.advance(&mut ended);
+    syncing.recv_timeout(LIMIT).unwrap();
+    assert!(ended.is_empty());
+    desk.service.expire_pending_copies_for_test();
+    desk.advance(&mut ended);
+    assert_eq!(said(&ended["cleanup"]), desk.missing_source());
+    assert!(!desk.job("cleanup").unwrap().cancelled());
+    assert!(desk.rows().contains_key(&copy.id));
+    assert!(desk.service.copy_pending(&desk.project, "cleanup"));
+    resume.send(()).unwrap();
+    desk.settle(&mut ended);
+    desk.holds_only(&[]);
 }
 
 #[test]
@@ -840,11 +871,11 @@ fn a_stalled_removal_does_not_hide_a_copy_claimed_by_a_new_or_waiting_task() {
 #[test]
 fn a_failed_removal_sync_keeps_the_copy_record_and_key_until_restart() {
     let mut desk = Desk::new();
-    let copy = failed_publication(&mut desk);
+    let copy = failed_publication(&mut desk, false);
     desk.service.instances.sync_copy_removal_for_test = Some(Box::new(|_| Err(std::io::ErrorKind::Other.into())));
     let mut ended = Ended::new();
     desk.settle(&mut ended);
-    assert!(ended["peer 1"].is_err());
+    assert_eq!(said(&ended["peer 1"]), desk.missing_source());
     let marker = desk.copies().join(format!(".removing-{}", copy.id));
     assert_eq!(files(&marker, false), files(&desk.source, false));
     assert!(desk.rows().contains_key(&copy.id));
@@ -1274,14 +1305,7 @@ fn a_failed_copy_whose_folder_cannot_be_renamed_stays_recorded_and_whole() {
         let mut ended = Ended::new();
         desk.settle(&mut ended);
         let reply = &ended[if task { "work" } else { "peer 1" }];
-        assert_eq!(
-            said(reply),
-            format!(
-                "The folder is missing or was replaced. Check {}.",
-                desk.source.display()
-            ),
-            "{what}"
-        );
+        assert_eq!(said(reply), desk.missing_source(), "{what}");
         fs::rename(&away, &desk.source).unwrap();
         let held = task.then_some(r#"{"task":"t-parent"}"#);
         assert_eq!(desk.rows()[&id].as_deref(), held, "{what}");

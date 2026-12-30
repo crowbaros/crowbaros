@@ -621,6 +621,8 @@ impl Service {
         if job.awaited() && job.deadline().is_some_and(|end| end <= Instant::now()) {
             let error = if job.cancelled() {
                 ProjectError::Cancelled
+            } else if let Some((failure, _)) = job.worker.as_ref().and_then(|worker| worker.discarding.as_ref()) {
+                failure.clone()
             } else if job.cancel() {
                 job.late()
             } else {
