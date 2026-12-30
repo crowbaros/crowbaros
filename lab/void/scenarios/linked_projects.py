@@ -50,7 +50,8 @@ with (root / 'log').open('w') as log:
     finally:
         side.fixture_file(stub, 'Writer/disconnect', '')
         if tasks:
-            side.fixture_file(stub, 'Writer/reconnect', '')
+            for key in ('reconnect', 'disconnect-stop', 'follow-up'):
+                side.fixture_file(stub, 'Writer/' + key, '')
         side.fixture_file(stub, 'Writer/finish', '')
         session.wait('the disposable owner exits', lambda: exists('finished'))
 

@@ -30,7 +30,7 @@ Their [build](../../base/README.md#what-the-host-needs) replaces
 | [Assignment recovery](#review-assignment-recovery) | `lab/void/desktop_check.py --only assignment-recovery` | Ten `drawer-recovery-*.png` frames, a visit from another project's draft, one assignment, the rest of its group, a repeat warning, Stop group and restart |
 | [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 51 `projects-*.png` frames, project conversations and goals in both clients, quote destinations, window actions and a refused share |
 | [Project capacity](#review-project-capacity) | `lab/void/desktop_check.py --only project-capacity` | Six `drawer-capacity-*.png` frames, two goals sharing one place with another parent, Stop, correction and terminal status |
-| [A goal on a paired machine](#review-a-linked-goal) | `lab/void/desktop_check.py --only linked-goals` | Five `drawer-linked-goal-*.png` frames, remote check, unconfirmed Stop and reconnect |
+| [A goal on a paired machine](#review-a-linked-goal) | `lab/void/desktop_check.py --only linked-goals` | Six `drawer-linked-goal-*.png` frames, remote check, receipt, retry, unconfirmed Stop and reconnect |
 | [Linked projects on paired machines](#review-linked-projects) | `lab/void/desktop_check.py --only linked-projects` | Eight `drawer-linked-*.png` frames, owner, search, incomplete results and the original draft |
 | [Independent threads by project name](#review-a-project-launch) | `lab/void/desktop_check.py --only project-launch` | Six `drawer-launch-*.png` frames, destination choices, the new thread link and Back |
 | [Project preferences](#review-project-preferences) | `lab/void/desktop_check.py --only project-preferences` | 13 frames of the drawer and Lever Settings, choice sources, reset, refusal and retry |
@@ -247,8 +247,9 @@ in the guest. Inspect `drawer-linked-goal-*.png` in order.
 | --- | --- | --- |
 | Open goals with Ctrl+Shift+G, press L, choose Writer and enter the offered address | 01 | The folder, thread, available places and exact read-only choices appear before sending. |
 | Choose a harness, type the brief and press Ctrl+Enter. Reconnect to read the answer | 02–03 | The draft and brief are separate. Only Writer has a test command for this task. |
-| Send a waiting task, close its route, press S and follow up Stop | 04 | Work on Writer is unconfirmed. The goal is stopped here. |
-| Offer the same thread again, follow up Stop and return | 05 | The earlier answer remains. The waiting task stopped on Writer. The local draft is intact. |
+| Close the route before sending a second task, reconnect and press Enter | 04 | Check assignment asks for a receipt. Writer has only the first task. Retry contact warns that it can start the saved task. |
+| Retry contact, close the route again, press S and follow up Stop | 05 | Writer has one waiting task. Its Stop is unconfirmed. The goal is stopped here. |
+| Offer the same thread again, follow up Stop and return | 06 | The earlier answer remains. The waiting task stopped on Writer. The local draft is intact. |
 
 The check reads terminal status at the result, while disconnected and
 after confirmation. It checks both task IDs and the original goal.

@@ -145,6 +145,11 @@ def serve(root, visitor):
                 wait_for(root / 'reconnect', lever)
                 with accepting(owner, selected, metadata) as offered:
                     announce(root, 'returned', offered)
+                    wait_for(root / 'disconnect-stop', lever)
+                (root / 'stop-offline').touch()
+                wait_for(root / 'follow-up', lever)
+                with accepting(owner, selected, metadata) as offered:
+                    announce(root, 'stop-ready', offered)
                     wait_for(root / 'finish', lever)
             else:
                 wait_for(root / 'finish', lever)

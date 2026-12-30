@@ -108,14 +108,15 @@ def exercise(stub, project, thread, remote):
         session.type(brief)
         if count == 1:
             frame('02-brief', 'goal-brief')
+        else:
+            signal('disconnect', 'offline')
         session.key('ctrl', 'ret')
-        session.wait('only the requested task starts', lambda: len(tasks()) == count)
         shown('goal-stop')
         saved = session.wait('the goal records an assignment to the selected machine',
                              lambda: (result := rows()) and len(result) == count and result[0])
         return saved['id']
 
-    def reconnect(task, address, capture=None):
+    def reconnect(task, address, capture=None, *, retry=False, review=False):
         control = 'goal-reconnect:' + task
         reveal(session, lambda: current(control))
         if capture:
@@ -123,7 +124,13 @@ def exercise(stub, project, thread, remote):
         choose(control)
         shown('goal-address')
         session.type(address)
-        session.key('ret')
+        if review:
+            shown('goal-retry-contact')
+            frame('04-receipt', 'goal-check-machine')
+        if retry:
+            choose('goal-retry-contact')
+        else:
+            session.key('ret')
         session.wait('the drawer returns to the same goal', lambda: current('goal-stop') or current('goal-resume-work'))
 
     def signal(key, reply):
@@ -133,7 +140,8 @@ def exercise(stub, project, thread, remote):
 
     session.key('ctrl', 'shift', 'g')
     first = send(BRIEF, 1)
-    session.wait('the assigned machine finishes its check', lambda: tasks()[0]['state'] == 'done')
+    session.wait('the assigned machine finishes its check',
+                 lambda: len(assigned := tasks()) == 1 and assigned[0]['state'] == 'done')
     if rows()[0]['paired']['view']['state'] != 'done':
         reconnect(first, remote['task_address'])
     session.wait('the check belongs to the offered folder and original goal revision',
@@ -151,18 +159,32 @@ def exercise(stub, project, thread, remote):
     reveal(session, lambda: current('goal-receipt:' + first))
     frame('03-result', 'goal-receipt:' + first)
     second = send('wait', 2)
-    signal('disconnect', 'offline')
+    session.wait('the second task is awaiting confirmation', lambda: rows()[0]['paired']['view']['unconfirmed'])
+    pending = terminal()
+    session.check('the saved task offers a receipt check and an explicit retry',
+                  len(tasks()) == 1 and f'fleet receipt {thread} {second}' in pending
+                  and f'fleet sync {thread} {second}' in pending and 'may start' in pending)
+    signal('reconnect', 'returned')
+    address = json.loads(side.read(stub, 'Writer/returned'))['task_address']
+    reconnect(second, address, review=True)
+    session.check('Enter only checks the receipt of the saved task',
+                  len(tasks()) == 1 and rows()[0]['id'] == second and rows()[0]['paired']['view']['unconfirmed'])
+    reconnect(second, address, retry=True)
+    session.wait('retry starts the saved assignment once',
+                 lambda: len(tasks()) == 2 and rows()[0]['id'] == second
+                 and rows()[0]['paired']['view']['state'] == 'working')
+    signal('disconnect-stop', 'stop-offline')
     session.key('s')
     shown('goal-resume-work')
     session.wait('the goal has stopped here and is waiting for its assigned machine',
                  lambda: page()['goals'][0].get('pending_stops') == [thread])
-    reconnect(second, remote['task_address'], '04-pending-stop')
+    reconnect(second, address, '05-pending-stop')
     pending = terminal()
     session.check('no remote cancellation is implied by the local Stop',
                   'Stop unconfirmed' in pending and second in pending
                   and sorted(t['state'] for t in tasks()) == ['done', 'working'])
-    signal('reconnect', 'returned')
-    address = json.loads(side.read(stub, 'Writer/returned'))['task_address']
+    signal('follow-up', 'stop-ready')
+    address = json.loads(side.read(stub, 'Writer/stop-ready'))['task_address']
     reconnect(second, address)
     session.wait('the assigned machine stops only the outstanding task',
                  lambda: sorted(t['state'] for t in tasks()) == ['done', 'stopped'])
@@ -175,7 +197,7 @@ def exercise(stub, project, thread, remote):
                   'Stop unconfirmed' not in status and 'Stopped' in status and first in status and second in status
                   and 'Test command finished' in status)
     reveal(session, lambda: current('goal-receipt:' + second))
-    frame('05-confirmed', 'goal-receipt:' + second)
+    frame('06-confirmed', 'goal-receipt:' + second)
     session.key('esc')
     session.wait('the local draft is still in the original conversation',
                  lambda: (v := session.agent_view()) and side.visible(v, thread)
