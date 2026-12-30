@@ -1,4 +1,4 @@
-use crate::project::history::{self, Comparison, Holding, Large, Snapshot, TIME_LIMITS};
+use crate::project::history::{self, Comparison, Holding, Large, Snapshot, TIME_LIMITS, TimeLimits};
 use crate::project::recovery::{Ending, Keeper, KeeperNotice, Start};
 use crate::service::wire::unix_now;
 use crate::store::ChangeTarget;
@@ -109,6 +109,8 @@ pub(super) struct History {
     keeping: Option<Keeping>,
     #[cfg(any(test, feature = "test-support"))]
     pub(super) held_for_test: bool,
+    #[cfg(test)]
+    limits_for_test: Option<TimeLimits>,
 }
 
 pub(super) struct Finished {
@@ -136,6 +138,14 @@ impl History {
 }
 
 impl History {
+    fn limits(&self) -> TimeLimits {
+        #[cfg(test)]
+        if let Some(limits) = self.limits_for_test {
+            return limits;
+        }
+        TIME_LIMITS
+    }
+
     /// Starts keeping recovery points in Lever's state folder.
     pub(super) fn keeper(&mut self, state: &Path) -> Option<&Keeper> {
         if self.keeping.is_none() {
@@ -222,12 +232,13 @@ impl History {
             && slots < MAX_CAPTURES
         {
             let scope = target.scope.clone();
+            let limits = self.limits();
             let holding = Holding {
                 large: point.is_some(),
                 earlier: None,
             };
             Worker::start(&self.workers, move || {
-                let mut snapshot = history::capture_holding(&scope, &identities, TIME_LIMITS, holding);
+                let mut snapshot = history::capture_holding(&scope, &identities, limits, holding);
                 let large = snapshot.take_large();
                 (snapshot, large)
             })
@@ -266,14 +277,15 @@ impl History {
         {
             let scope = capture.target.scope.clone();
             let recoverable = capture.point.is_some();
+            let limits = self.limits();
             if let Some(worker) = Worker::start(&self.workers, move || {
                 let holding = Holding {
                     large: recoverable,
                     earlier: Some(&before),
                 };
-                let after = history::capture_holding(&scope, &identities, TIME_LIMITS, holding);
+                let after = history::capture_holding(&scope, &identities, limits, holding);
                 let compared_at = unix_now();
-                let mut comparison = history::compare(&before, &after, TIME_LIMITS);
+                let mut comparison = history::compare(&before, &after, limits);
                 let ending = recoverable.then(|| Ending::new(&before, after));
                 for (_, patch) in &mut comparison.files {
                     let Some(text) = patch else { continue };
@@ -429,7 +441,10 @@ mod tests {
                     compared: true,
                 },
                 outer,
-                history: History::default(),
+                history: History {
+                    limits_for_test: Some(TimeLimits::UNHURRIED),
+                    ..History::default()
+                },
             }
         }
 
