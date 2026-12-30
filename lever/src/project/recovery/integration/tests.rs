@@ -157,6 +157,7 @@ impl Kit {
         Job {
             keeper: self.keeper.clone(),
             settlement: Default::default(),
+            cancelled: Default::default(),
             plan: self.plan.clone(),
             reports,
             action,

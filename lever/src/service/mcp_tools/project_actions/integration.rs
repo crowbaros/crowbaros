@@ -18,6 +18,7 @@ use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
@@ -183,7 +184,7 @@ enum Update {
 
 struct Running {
     peer: Option<u64>,
-    cancelled: bool,
+    cancelled: Arc<AtomicBool>,
     may_have_written: bool,
     settlement: Arc<Settlement>,
     pending: PendingProjectAction,
@@ -194,6 +195,10 @@ struct Running {
 }
 
 impl Running {
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+
     fn authorize(&mut self, service: &mut Service, point: Option<&str>) -> bool {
         if !self.current(service) {
             return false;
@@ -214,7 +219,9 @@ impl Running {
     }
 
     fn current(&mut self, service: &Service) -> bool {
-        self.peer.is_some() && !self.cancelled && self.pending.integration_current(service, &self.folders)
+        self.peer.is_some()
+            && !self.cancelled.load(Ordering::Acquire)
+            && self.pending.integration_current(service, &self.folders)
     }
 
     fn answer(&mut self, service: &mut Service, result: Result<Completed, ProjectError>) -> RequestOutcome {
@@ -295,8 +302,8 @@ impl Integrations {
         }
     }
 
-    pub(super) fn cancel(&mut self, thread: Option<&str>, turn: Option<u64>) {
-        for job in &mut self.running {
+    pub(super) fn cancel(&self, thread: Option<&str>, turn: Option<u64>) {
+        for job in &self.running {
             if thread.is_none()
                 || matches!(&job.pending.caller, Caller::Main(main)
                 if thread == Some(main.thread.as_str()) && turn.is_none_or(|turn| turn == main.caller.turn))
@@ -304,19 +311,7 @@ impl Integrations {
                     && matches!(&job.pending.plan, Plan::Integrate(plan)
                     if plan.goal.as_ref().is_some_and(|goal| Some(goal.thread.as_str()) == thread))
             {
-                job.cancelled = true;
-            }
-        }
-    }
-
-    pub(super) fn cancel_goal(&mut self, thread: &str, goal: &str) {
-        for job in &mut self.running {
-            if job
-                .pending
-                .writing_goal()
-                .is_some_and(|link| link.thread == thread && link.goal == goal)
-            {
-                job.cancelled = true;
+                job.cancel();
             }
         }
     }
@@ -332,7 +327,7 @@ impl Integrations {
     pub(super) fn writing_goals(&self) -> impl Iterator<Item = &crowbar_protocol::lever::IntegrationGoal> {
         self.running
             .iter()
-            .filter(|job| !job.cancelled)
+            .filter(|job| !job.cancelled.load(Ordering::Acquire))
             .filter_map(|job| job.pending.writing_goal())
     }
 
@@ -389,6 +384,18 @@ impl PendingProjectAction {
 }
 
 impl Service {
+    pub(in crate::service) fn cancel_goal_integrations(&self, thread: &str, goal: &str) {
+        for job in &self.mcp.integrations.running {
+            if job
+                .pending
+                .writing_goal()
+                .is_some_and(|link| link.thread == thread && link.goal == goal)
+            {
+                job.cancel();
+            }
+        }
+    }
+
     pub(in crate::service) fn integrate_copies(
         &mut self,
         peer: u64,
@@ -491,6 +498,7 @@ impl Service {
         let job = Job {
             keeper: self.recovery_keeper().ok_or_else(|| refused(BUSY))?,
             settlement: Default::default(),
+            cancelled: Default::default(),
             reports: plan
                 .sources
                 .iter()
@@ -505,6 +513,7 @@ impl Service {
             at: unix_now(),
         };
         let settlement = job.settlement.clone();
+        let cancelled = job.cancelled.clone();
         let (wake, mut signal) = UnixStream::pair().map_err(|_| refused(BUSY))?;
         wake.set_nonblocking(true).map_err(|_| refused(BUSY))?;
         let (tx, updates) = mpsc::channel();
@@ -529,7 +538,7 @@ impl Service {
             peer: Some(peer),
             pending,
             folders: checked.clone(),
-            cancelled: false,
+            cancelled,
             may_have_written: false,
             settlement,
             worker,

@@ -453,7 +453,6 @@ impl Service {
     }
 
     pub(in crate::service) fn stop_goal_actions(&mut self, thread: &str, goal: &str) {
-        self.mcp.integrations.cancel_goal(thread, goal);
         self.stop_integration_checks(thread, Some(goal));
         self.withdraw_project_actions(|action| {
             action_goal(action).is_some_and(|link| link.thread == thread && link.goal == goal)

@@ -3,6 +3,7 @@ mod resume;
 
 use super::*;
 use crowbar_protocol::lever::{IntegrationCheck, ProjectScriptStatus};
+use std::sync::atomic::Ordering;
 
 const PAGE: usize = 8;
 const MAX_RESOLVED: i64 = 32;
@@ -388,6 +389,7 @@ impl Job {
                 && (!has_choices || choices_current() && permit(None) && choices_current())
                 && selection.matches(&self.plan)
                 && unchanged(&selection.expected, &places)
+                && !self.cancelled.load(Ordering::Acquire)
                 && advance_expected(&mut selection.expected, &restore, &places, path)
         });
         let done = match result {
