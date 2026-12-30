@@ -22,9 +22,9 @@ pub(in crate::service) struct TargetsQuery<'a> {
     pub(in crate::service) instance: Option<&'a str>,
 }
 
-struct ScopedRoster<'a> {
-    roster: &'a Roster,
-    project: Option<String>,
+pub(super) struct ScopedRoster<'a> {
+    pub(super) roster: &'a Roster,
+    pub(super) project: Option<String>,
 }
 
 pub(super) struct Asking<'a> {
@@ -298,9 +298,9 @@ impl Service {
             .iter()
             .map(|inst| self.delegate_target(inst, directory, limits, giving))
             .collect();
-        let mut saved = saved.zip(giving).and_then(|(saved, giving)| {
-            self.saved_delegates(query.thread, cwd, saved.project, saved.roster, giving, &targets)
-        });
+        let mut saved = saved
+            .zip(giving)
+            .and_then(|(saved, giving)| self.saved_delegates(query.thread, directory, limits, saved, giving, &targets));
         if let Some(instance) = query.instance {
             targets.retain(|target| target.instance == instance);
             if let Some(saved) = &mut saved {
@@ -347,9 +347,9 @@ impl Service {
     pub(super) fn saved_delegates(
         &self,
         thread: Option<&str>,
-        cwd: &str,
-        project: Option<String>,
-        roster: &Roster,
+        directory: CatalogDirectory<'_>,
+        limits: Option<&[&ProjectDelegation]>,
+        ScopedRoster { roster, project }: ScopedRoster<'_>,
         giving: &Giving<'_>,
         targets: &[DelegateTarget],
     ) -> Option<Box<crowbar_protocol::lever::SavedDelegates>> {
@@ -386,7 +386,7 @@ impl Service {
                 .teammates(thread, project)
                 .unwrap_or_default()
                 .into_iter()
-                .filter_map(|member| self.returning_teammate(thread, cwd, giving, member))
+                .filter_map(|member| self.returning_teammate(thread, directory, limits, giving, member))
                 .filter(|member| {
                     saved
                         .check_role(

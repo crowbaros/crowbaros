@@ -1377,9 +1377,12 @@ impl Service {
                 .and_then(|(roster, giving)| {
                     self.saved_delegates(
                         check.thread,
-                        &effective_cwd,
-                        check.project.map(str::to_owned),
-                        roster,
+                        directory,
+                        limits_owned.as_deref(),
+                        targets::ScopedRoster {
+                            roster,
+                            project: check.project.map(str::to_owned),
+                        },
                         giving,
                         &targets,
                     )
@@ -1387,9 +1390,9 @@ impl Service {
                 .ok_or_else(|| {
                     refused("Lever couldn’t check saved roles and teams. Check the choices and try again.")
                 })?;
-            saved
-                .check_choice(choice, &targets)
-                .map_err(|reason| refused(&reason))?;
+            return saved
+                .resolve_choice(choice, &targets)
+                .map_err(|reason| refused(&reason));
         }
         resolve_delegate_target(&targets, check.delegate).map_err(|reason| refused(&reason))
     }

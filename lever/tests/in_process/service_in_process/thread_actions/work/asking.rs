@@ -107,7 +107,7 @@ fn models_answered(pair: &mut Pair, model: &str, forbidden: &[&str]) -> Effects 
     answer_catalog(pair, model, forbidden, false)
 }
 
-fn answer_catalog(pair: &mut Pair, model: &str, forbidden: &[&str], auto_unavailable: bool) -> Effects {
+pub(super) fn answer_catalog(pair: &mut Pair, model: &str, forbidden: &[&str], auto_unavailable: bool) -> Effects {
     let first = pair.wait_for(|c| matches!(c, RecordedCall::Spawn { .. } | RecordedCall::ProbeModels { .. }));
     let probe = match first {
         RecordedCall::Spawn { .. } => {

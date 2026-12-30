@@ -127,6 +127,30 @@ fn saved_member_choices_show_the_same_access_and_warning_as_an_individual_delega
 }
 
 #[test]
+fn a_planning_reviewer_can_return_when_its_model_cannot_take_fresh_work_in_auto() {
+    let mut ctrl = start("Check @return");
+    let mut saved = catalog();
+    saved.members[0].mode = Some("plan".into());
+    let mut targets = sample_delegate_targets();
+    targets[0].status = crowbar_protocol::lever::DelegateStatus::IncompatibleAccess;
+    targets[0].detail = Some(crowbar_protocol::lever::MODEL_WITHOUT_AUTO.into());
+    targets[0].models.clear();
+    targets[0].mode = None;
+    targets[0].access = None;
+    ctrl.handle_event(AgentEvent::DelegateTargets {
+        saved: Some(Box::new(saved)),
+        key: ctrl.state().delegate_targets_key(),
+        parent_mode: "auto".into(),
+        capacity: None,
+        targets,
+    });
+    take(&mut ctrl, "return:child-one");
+    let returning = staged(&ctrl);
+    assert_eq!(returning.members[0].mode.as_deref(), Some("plan"));
+    assert_eq!(returning.members[0].continue_child.as_deref(), Some("child-one"));
+}
+
+#[test]
 fn a_planning_reviewer_shows_its_own_mode_when_the_parent_has_full_access() {
     let mut ctrl = start("Check @return");
     let mut saved = catalog();

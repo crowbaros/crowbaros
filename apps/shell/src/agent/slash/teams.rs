@@ -1,8 +1,7 @@
 use super::{AgentState, Item, Menu, MenuKind, Run, Take, Wants, narrowed};
 use crowbar_protocol::lever::{
     DelegateAccess, DelegateModel, DelegateStatus, DelegateTarget, MemberTarget, RoleOffer, SavedChoice,
-    SavedDelegates, SavedMember, SendDelegate, TeamMember, TeamOffer, Teammate, full_mode_name, mode_description,
-    resolve_delegate_target, same_access,
+    SavedDelegates, SavedMember, TeamMember, TeamOffer, Teammate, full_mode_name, mode_description, same_access,
 };
 use std::collections::BTreeSet;
 
@@ -75,15 +74,7 @@ fn pick(prefix: &str, choice: SavedChoice, state: &AgentState) -> Take {
     let Some(saved) = state.saved_delegates() else {
         return Take::Unavailable;
     };
-    if let Err(reason) = saved.check_choice(&choice, state.delegate_targets()) {
-        return Take::Refuse(reason);
-    }
-    match resolve_delegate_target(
-        state.delegate_targets(),
-        &SendDelegate::Saved {
-            choice: Box::new(choice),
-        },
-    ) {
+    match saved.resolve_choice(&choice, state.delegate_targets()) {
         Ok(delegate) => Take::Run(Run::PickDelegate {
             prefix: prefix.into(),
             delegate,
@@ -283,7 +274,7 @@ fn manage(
 ) {
     if let Some(choice) = current {
         menu.title = Some(choice.label());
-        if let Err(reason) = saved.check_choice(choice, state.delegate_targets()) {
+        if let Err(reason) = saved.resolve_choice(choice, state.delegate_targets()) {
             menu.note = Some(reason);
         } else {
             let team = saved.teams.iter().find(|t| Some(&t.name) == choice.team.as_ref());

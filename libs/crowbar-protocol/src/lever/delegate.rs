@@ -757,7 +757,7 @@ mod tests {
                 };
                 let choice = resolve_delegate_target(&targets, &send);
                 assert_eq!(choice.is_ok(), allowed);
-                assert_eq!(catalog.check_choice(&picks, &targets).is_ok(), allowed);
+                assert_eq!(catalog.resolve_choice(&picks, &targets).is_ok(), allowed);
                 if let Ok(turn) = choice {
                     assert!(turn.is_valid());
                     assert_eq!(turn.request(), send);
@@ -782,15 +782,15 @@ mod tests {
         for member in &mut picks.members {
             member.access = DelegateAccess::FilesOnly;
         }
-        assert!(catalog.check_choice(&picks, &targets).is_ok());
+        assert!(catalog.resolve_choice(&picks, &targets).is_ok());
         let mut stale = picks.clone();
         stale.members[1].continue_child = Some("t-missing".into());
-        assert!(catalog.check_choice(&stale, &targets).is_err());
+        assert!(catalog.resolve_choice(&stale, &targets).is_err());
         for field in ["instance", "model", "effort"] {
             let mut data = serde_json::to_value(&picks).unwrap();
             data["members"][1]["target"][field] = json!("other");
             let old = serde_json::from_value(data).unwrap();
-            assert!(catalog.check_choice(&old, &targets).is_err());
+            assert!(catalog.resolve_choice(&old, &targets).is_err());
         }
         picks.members[1].role = picks.members[0].role.clone();
         assert!(!picks.is_valid());

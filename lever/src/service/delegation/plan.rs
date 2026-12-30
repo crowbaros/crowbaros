@@ -600,6 +600,20 @@ impl Service {
                 || verification.is_some() && choice.continue_child.is_none())
     }
 
+    fn check_ordinary_model(
+        &self,
+        inst: &HarnessInstanceConfig,
+        directory: CatalogDirectory<'_>,
+        limits: Option<&[&ProjectDelegation]>,
+        model: &str,
+        effort: &str,
+        mode: &str,
+    ) -> Result<(), Refusal> {
+        self.check_model_mode(&inst.id, directory.cwd.unwrap_or_default(), model, mode)?;
+        let (status, models) = self.ordinary_models(inst, directory, limits);
+        offers(status, None, &models, model, effort)
+    }
+
     pub(super) fn plan_delegate(
         &self,
         planning: &Planning<'_>,
@@ -639,17 +653,14 @@ impl Service {
                 })
             }
             Given::Parent(mode) => {
-                if factory::is_auto(mode)
-                    && let Some(reason) = self.auto_unavailable(
-                        &inst.id,
-                        planning.directory.cwd.unwrap_or_default(),
-                        Some(&choice.model),
-                    )
-                {
-                    return Err(Refusal::Access(reason.to_owned()));
-                }
-                let (status, models) = self.ordinary_models(inst, planning.directory, Some(&planning.limits));
-                offers(status, None, &models, &choice.model, &choice.effort)?;
+                self.check_ordinary_model(
+                    inst,
+                    planning.directory,
+                    Some(&planning.limits),
+                    &choice.model,
+                    &choice.effort,
+                    mode,
+                )?;
                 if let Some(child) = &choice.continue_child {
                     return self.continue_ordinary(planning, choice, child, mode, name);
                 }
@@ -739,10 +750,12 @@ impl Service {
     pub(super) fn returning_teammate(
         &self,
         parent: &str,
-        cwd: &str,
+        directory: CatalogDirectory<'_>,
+        limits: Option<&[&ProjectDelegation]>,
         giving: &Giving<'_>,
         mut member: Teammate,
     ) -> Option<Teammate> {
+        let cwd = directory.cwd?;
         let child = &member.child;
         if self.idle_child(parent, child).ok()? != member.access {
             return None;
@@ -760,9 +773,26 @@ impl Service {
                 return None;
             }
         } else {
+            give(
+                Some(&giving.giver()),
+                same_harness(giving.instance, inst),
+                inst.kind,
+                Some(member.access),
+                self.read_only_offer(inst, cwd),
+                &[],
+            )
+            .ok()?;
             let forbidden = self.delegate_policy(giving, inst, cwd);
             let mode = self.return_mode(child, giving, inst, None, &forbidden).ok()?;
-            self.check_model_mode(&inst.id, cwd, &member.target.model, &mode).ok()?;
+            self.check_ordinary_model(
+                inst,
+                directory,
+                limits,
+                &member.target.model,
+                &member.target.effort,
+                &mode,
+            )
+            .ok()?;
             member.mode = Some(mode);
         }
         Some(member)

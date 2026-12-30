@@ -297,3 +297,57 @@ fn a_fresh_reviewer_gaining_access_after_send_needs_confirmation_before_starting
     decline_more_access(&mut work.pair, asking::with("fake", &json!({"role":"reviewer"})));
     assert_eq!(asking::tasks(&work.pair), 0);
 }
+
+fn check_return_without_auto(start: &str, mode: &str) {
+    let (mut work, mut prior) = finished_on(HarnessKind::ClaudeCode, start, "fake", "reviewer");
+    let child = work.child.clone();
+    if start != mode {
+        assert_eq!(work.choose_mode(&child, mode)["reply"], "mode-set");
+        prior["mode"] = json!(mode);
+    }
+    let pair = &mut work.pair;
+    let read = json!({"op":"models","instance":"fake","cwd":pair.project,"refresh":true});
+    pair.service.handle_request(3, true, false, &read, &mut pair.log);
+    asking::answer_catalog(pair, MODEL, &[], true);
+    asking::parent_reports(&mut work, HarnessKind::ClaudeCode, "auto");
+    let listed = targets(&mut work.pair);
+    let fresh = listed["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|target| target["instance"] == "fake")
+        .unwrap();
+    assert_eq!(fresh["detail"], crowbar_protocol::lever::MODEL_WITHOUT_AUTO, "{fresh}");
+    let mut wrong = prior.clone();
+    wrong["target"]["effort"] = json!("low");
+    assert_eq!(send_again(&mut work, &wrong)["code"], "refused");
+    assert_eq!(send_fresh(&mut work, mode)["code"], "refused");
+    let sent = send_again(&mut work, &prior);
+    let again = asking::with("fake", &json!({"role":"reviewer","continue_child":child}));
+    let request = json!({"op":"delegate","thread":work.parent,"turn":1,"key":"again","assignments":[again]});
+    let result = service_request(&mut work.pair, &request);
+    assert_eq!(result["tasks"][0]["child"], child, "{result}");
+    assert_eq!(result["tasks"][0]["mode"], mode, "{result}");
+    assert_eq!(listed["saved"]["members"][0], prior, "{sent}");
+    assert_eq!(sent["reply"], "queued", "{sent}");
+}
+
+#[test]
+fn a_reviewer_in_plan_can_return_when_its_model_cannot_start_in_auto() {
+    check_return_without_auto("auto", "plan");
+}
+
+#[test]
+fn a_reviewer_in_ask_first_can_return_when_its_model_cannot_start_in_auto() {
+    check_return_without_auto("ask-first", "ask-first");
+}
+
+#[test]
+fn a_return_still_requires_the_model_in_the_project_catalogue() {
+    let (mut work, member) = finished_member("fake", "reviewer");
+    let pair = &mut work.pair;
+    let read = json!({"op":"models","instance":"fake","cwd":pair.project,"refresh":true});
+    pair.service.handle_request(3, true, false, &read, &mut pair.log);
+    asking::answer_models(pair, OTHER);
+    check_unavailable(&mut work, &member);
+}

@@ -6793,7 +6793,9 @@ explains why a role or team cannot be chosen. `members` appears when
 this parent has a teammate it can resume. A teammate with `access` set to
 `parent` includes its own effective `mode`. Lever checks that mode against
 the current role, harness policy and parent before offering the return.
-A read-only teammate keeps its `access` and `messages` setting.
+A reviewer in Plan can return even if its Model cannot take fresh work
+in Auto. The same Model and effort must still be available in this
+project. A read-only teammate keeps its `access` and `messages` setting.
 Filtering by harness narrows
 targets, roles and returning teammates. A team’s availability still
 takes all its members’ harnesses into account.

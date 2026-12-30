@@ -1,6 +1,6 @@
 use super::{
     Assignment, DelegateAccess, DelegateTarget, MAX_ACTIVE_DELEGATES, MemberTarget, RoleOffer, TeamMember, TeamOffer,
-    resolve_delegate_target, valid_token,
+    TurnDelegate, resolve_delegate_target, target_display, valid_token,
 };
 use crate::lever::{
     DefinitionPath, DelegateModel, DelegateStatus, full_mode_name, is_definition_revision, is_known_mode,
@@ -193,7 +193,9 @@ impl SavedDelegates {
         if let Some(reason) = &offer.problem {
             return Err(reason.clone());
         }
-        resolve_delegate_target(targets, &choice.request(access))?;
+        if return_mode.is_none() {
+            resolve_delegate_target(targets, &choice.request(access))?;
+        }
         let mode = return_mode
             .or_else(|| {
                 targets
@@ -265,7 +267,8 @@ impl SavedDelegates {
         let reason = problem.unwrap_or_else(|| "Choose an available role and harness.".into());
         Some(format!("{} is unavailable. {reason}", member.role))
     }
-    pub fn check_choice(&self, choice: &SavedChoice, targets: &[DelegateTarget]) -> Result<(), String> {
+
+    pub fn resolve_choice(&self, choice: &SavedChoice, targets: &[DelegateTarget]) -> Result<TurnDelegate, String> {
         let changed = "The saved role or team changed. Choose it again.";
         if !choice.is_valid() {
             return Err(changed.into());
@@ -294,7 +297,8 @@ impl SavedDelegates {
             {
                 return Err(format!("The access for {} changed. Choose the role again.", pick.role));
             }
-            self.check_role(&pick.role, &pick.target, pick.access, pick.mode.as_deref(), targets)?;
+            let return_mode = pick.continue_child.as_ref().and(pick.mode.as_deref());
+            self.check_role(&pick.role, &pick.target, pick.access, return_mode, targets)?;
             let role = self.role(&pick.target.instance, &pick.role).ok_or(changed)?;
             if role.source.as_ref().map(|source| &source.selected) != pick.source.as_ref() || role.blob != pick.blob {
                 return Err(changed.into());
@@ -316,6 +320,18 @@ impl SavedDelegates {
                 ));
             }
         }
-        Ok(())
+        let first = choice.members.first().ok_or(changed)?;
+        let target = targets
+            .iter()
+            .find(|target| target.instance == first.target.instance)
+            .ok_or(changed)?;
+        Ok(TurnDelegate {
+            saved: Some(Box::new(choice.clone())),
+            access: first.access,
+            instance: first.target.instance.clone(),
+            name: target_display(target).to_owned(),
+            model: first.target.model.clone(),
+            effort: first.target.effort.clone(),
+        })
     }
 }
