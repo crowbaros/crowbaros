@@ -131,6 +131,7 @@ impl Service {
             self.next_launch_check(),
             self.next_compaction_wait(),
             self.next_harness_timeout(),
+            self.next_handoff_wait(),
             self.next_process_check(),
             self.next_orphan_archive_wait(),
             self.next_secret_expiry(),
@@ -476,7 +477,12 @@ impl Service {
                         } else {
                             stale_caller()
                         };
-                        self.targets_reply(thread, outcome)
+                        let paired = instance.is_none()
+                            && self.project_delegation() == rules
+                            && result
+                                .matches()
+                                .is_some_and(|matches| matches.len() == rules.len() && !matches.contains(&true));
+                        self.targets_reply(thread, paired, outcome)
                     } else {
                         check()
                     }

@@ -1609,6 +1609,10 @@ impl<'a> Recorded<'a> {
         self.store.fleet_outgoing(parent, task)
     }
 
+    pub(super) fn open_handoffs(&self, parent: &str, pair: &FleetPair, thread: &str) -> Result<Vec<String>, String> {
+        self.store.open_handoffs(parent, pair, thread)
+    }
+
     pub(super) fn incoming_task(
         &self,
         id: &FleetTaskId,

@@ -143,6 +143,10 @@ pub struct DelegateMember {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum DelegateOutcome {
+    Paired {
+        access: DelegateAccess,
+        fleet: Box<super::FleetTaskView>,
+    },
     Started {
         child: String,
         access: DelegateAccess,
@@ -183,6 +187,7 @@ pub enum DelegateOutcome {
 pub const MAX_TASK_PURPOSE_CHARS: usize = 96;
 
 const GIVE_WORK: &str = "Give this work to another thread?";
+pub const HANDOFF_TITLE: &str = "Send this work to another machine?";
 
 /// The title of the card that asks the person before work goes to this many
 /// threads.
@@ -197,7 +202,8 @@ pub fn give_work_title(threads: usize) -> String {
 /// Whether a card with this title asks the person before work goes to other
 /// threads.
 pub fn gives_work(title: &str) -> bool {
-    title == GIVE_WORK || (2..=MAX_ACTIVE_DELEGATES).any(|threads| title == give_work_title(threads))
+    matches!(title, GIVE_WORK | HANDOFF_TITLE)
+        || (2..=MAX_ACTIVE_DELEGATES).any(|threads| title == give_work_title(threads))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

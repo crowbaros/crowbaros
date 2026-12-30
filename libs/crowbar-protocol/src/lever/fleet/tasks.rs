@@ -26,6 +26,39 @@ pub struct FleetAssignment {
     pub work: FleetWork,
 }
 
+impl FleetAssignment {
+    pub fn handoff_detail(&self, parent: &str) -> String {
+        use std::fmt::Write;
+        let peer = &self.pair.peer;
+        let work = &self.work;
+        let mut text = format!(
+            "To {} · {}\nThread {}\n{} · {} · {}\n{}\n{}\n\nA new child there will return its answer to {} on {}. Only {} can confirm Stop.",
+            peer.name,
+            peer.id.0,
+            self.thread,
+            work.instance,
+            work.model,
+            work.effort,
+            work.access.label(),
+            work.access.description(),
+            parent,
+            self.pair.local.name,
+            peer.name,
+        );
+        for (label, value) in [
+            ("Purpose", work.purpose.as_ref()),
+            ("Brief", Some(&work.brief)),
+            ("Done when", work.done_when.as_ref()),
+            ("Stop when", work.stop_when.as_ref()),
+        ] {
+            if let Some(value) = value {
+                let _ = write!(text, "\n\n{label}\n{value}");
+            }
+        }
+        text
+    }
+}
+
 /// Immutable origin and destination of one member. Addresses and open routes can change.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -174,6 +207,8 @@ pub enum FleetTaskView {
     Outgoing {
         machine: FleetMachine,
         thread: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        handoff: bool,
         state: FleetTaskState,
         #[serde(default)]
         unconfirmed: bool,
@@ -200,6 +235,7 @@ impl FleetTaskView {
         let Self::Outgoing {
             machine,
             thread,
+            handoff,
             state,
             child: Some(child),
             independent,
@@ -212,6 +248,7 @@ impl FleetTaskView {
         let Self::Outgoing {
             machine: old_machine,
             thread: old_thread,
+            handoff: was_handoff,
             state: old_state,
             child: Some(old_child),
             independent: was_independent,
@@ -222,6 +259,7 @@ impl FleetTaskView {
             return false;
         };
         state.ended()
+            && handoff == was_handoff
             && (machine, thread, state, child) == (old_machine, old_thread, old_state, old_child)
             && (!was_independent || *independent)
             && (notice.is_some_and(|next| next.replaces(*old_notice))
@@ -258,11 +296,15 @@ impl FleetTaskView {
             }
             Self::Outgoing {
                 thread,
+                handoff,
                 child,
                 limits,
                 independent,
                 ..
             } => {
+                if *handoff {
+                    text.push_str(" · Agent handoff");
+                }
                 let _ = write!(text, " · destination {thread}");
                 if let Some(child) = child {
                     let _ = write!(text, " · child {} turn {}", child.thread, child.turn);

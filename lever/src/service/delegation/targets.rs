@@ -252,7 +252,12 @@ impl Service {
             },
             _ => None,
         };
-        let capacity = match query.thread.filter(|_| targets.iter().any(takes_work)) {
+        let capacity = match query.thread.filter(|thread| {
+            targets.iter().any(takes_work)
+                || query.instance.is_none()
+                    && limits.is_some_and(<[_]>::is_empty)
+                    && !self.paired_targets(thread).is_empty()
+        }) {
             Some(thread) => match self.delegate_capacity(thread, directory) {
                 Ok(capacity) => Some(capacity),
                 Err(outcome)

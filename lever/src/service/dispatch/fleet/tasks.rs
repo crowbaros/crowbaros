@@ -1,3 +1,4 @@
+mod handoffs;
 mod owner;
 
 use super::{Failure, Service, reply, wire};
@@ -8,11 +9,24 @@ use crowbar_protocol::lever::{
     DelegateStatus, ErrorCode, FleetCall, FleetDestination, FleetLimits, FleetReply, FleetReport, FleetRequest,
     FleetTaskCall, FleetTaskReceipt, FleetTaskReport, FleetTaskState, FleetTaskView, Reply,
 };
+pub(in crate::service::dispatch) use handoffs::Handoffs;
 use std::net::SocketAddr;
 
 pub(in crate::service::dispatch) enum TaskContact {
+    Offer {
+        parent: String,
+        thread: String,
+    },
     Assign(Box<DelegateGroup>),
-    Member { task: String, contact: i64 },
+    Member {
+        task: String,
+        contact: i64,
+        agent: Option<wire::ReplyFrame>,
+    },
+    Observe {
+        task: String,
+        contact: i64,
+    },
 }
 
 fn refused(reason: &str) -> wire::RequestOutcome {
@@ -29,6 +43,11 @@ fn request(destination: FleetDestination, call: FleetTaskCall) -> FleetRequest {
 impl Service {
     pub(super) fn handle_fleet_task(&mut self, peer: u64, action: FleetRequest) -> wire::RequestOutcome {
         match action {
+            FleetRequest::Handoffs {
+                parent,
+                destination,
+                thread,
+            } => self.offer_handoffs(peer, parent, destination, thread),
             FleetRequest::TaskTargets { destination } => {
                 self.submit_fleet(peer, request(destination, FleetTaskCall::Targets {}))
             }
@@ -285,6 +304,7 @@ impl Service {
                 TaskContact::Member {
                     task: saved.id.task,
                     contact,
+                    agent: None,
                 },
             );
         }
@@ -300,6 +320,39 @@ impl Service {
         effects: &mut wire::Effects,
     ) {
         match (self.peers.task_contacts.remove(&peer), &result) {
+            (Some(TaskContact::Observe { task, contact }), _) => {
+                self.observed_handoff(peer, &task, contact, result, effects);
+                return;
+            }
+            (
+                Some(TaskContact::Member {
+                    contact,
+                    task,
+                    agent: Some(saved),
+                }),
+                _,
+            ) => {
+                if let Ok(FleetReply::Received {
+                    response: FleetReport::Task(report),
+                    ..
+                }) = &result
+                    && let FleetTaskReport::Receipt(receipt) = report.as_ref()
+                    && receipt.id.task == task
+                    && let Ok(event) = self.record().reconcile_fleet(contact, receipt)
+                {
+                    effects.broadcasts.extend(event);
+                }
+                effects.push_outcome(Some(peer), self.handoff_receipt(peer, saved));
+                return;
+            }
+            (Some(TaskContact::Offer { parent, thread }), Ok(answer)) => {
+                if !self.offered_handoffs(peer, parent, &thread, answer) {
+                    effects.push_outcome(Some(peer), refused(
+                        "Check the destination thread and close any other handoff route for this parent and destination.",
+                    ));
+                    return;
+                }
+            }
             (
                 Some(TaskContact::Assign(request)),
                 Ok(FleetReply::List {
@@ -318,7 +371,11 @@ impl Service {
                 return;
             }
             (
-                Some(TaskContact::Member { contact, task }),
+                Some(TaskContact::Member {
+                    contact,
+                    task,
+                    agent: None,
+                }),
                 Ok(FleetReply::Received {
                     response: FleetReport::Task(report),
                     ..

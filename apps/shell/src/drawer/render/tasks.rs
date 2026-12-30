@@ -364,6 +364,9 @@ pub(super) fn paired_task_note(task: &TaskSummary) -> Option<String> {
     let mut label = fleet.location();
     let action = match fleet.status()? {
         FleetTaskState::Question => "Answer with fleet decide",
+        FleetTaskState::Stopping if matches!(fleet, FleetTaskView::Outgoing { handoff: true, .. }) => {
+            "Keep handoffs open or use fleet sync"
+        }
         FleetTaskState::Stopping => "Send or check Stop with fleet sync",
         FleetTaskState::Unsent => "Start with fleet sync",
         FleetTaskState::Unconfirmed => "Check with fleet sync",

@@ -125,6 +125,7 @@ impl Worker {
             }
             FleetRequest::AcceptTasks { pair, thread, listen } => tasks::serve(self, pair, thread, listen),
             FleetRequest::TaskTargets { .. }
+            | FleetRequest::Handoffs { .. }
             | FleetRequest::Assign { .. }
             | FleetRequest::TaskQuestion { .. }
             | FleetRequest::SyncTask { .. }

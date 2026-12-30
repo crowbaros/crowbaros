@@ -5,7 +5,44 @@ at least one turn on each machine. Neither needs a project. The originating
 thread is the parent. The thread chosen on the destination supplies the
 working folder and local limits for new children. Its history stays there.
 
-## Give one assignment
+## Let the Agent hand off a task
+
+1. On the destination, run `crowbar-agent fleet accept ID THREAD IP:PORT`.
+   Choose the parent machine's full public ID, an existing local thread
+   and a specific local address. Port 0 chooses a free port. Leave it open.
+2. On the parent machine, run
+   `crowbar-agent fleet handoffs PARENT ID IP:PORT THREAD`. Use the local
+   parent thread, the destination's full public ID, the address printed
+   by `accept` and the exact thread you chose there. Check both IDs and
+   the read-only targets. Keep both commands open.
+3. In the parent, ask the Agent to give that machine a specific check.
+   On **Send this work to another machine?**, review the destination ID,
+   thread, harness, Model, effort, access and complete brief. Review any
+   conditions too. **Allow once** sends this assignment. **Decline**
+   leaves it here. Each new handoff needs a separate decision on the
+   parent machine, even in Auto or Full access.
+4. Follow the assignment in the parent drawer or with
+   `crowbar-agent tasks PARENT`. The destination owns the new read-only
+   child. Its assigned answer comes back to the parent with the machine,
+   thread and task IDs. A remote child ID never opens a local thread.
+
+Pairing or linking a project never offers a target or sends a task.
+Opening handoffs lets this parent's main session see the selected
+machine, thread and available targets. It does not start new work.
+The person still decides whether the brief may leave. Keep private
+details out of the brief and conditions. A Model there can receive them
+and files it reads on that machine. The parent's history, files, folder
+and permissions stay here.
+
+Ctrl+C withdraws the offer and stops following results. Already accepted
+work can continue. To resume, reopen both routes as needed with the
+same pairing, parent and destination thread. The address can change.
+Lever checks previously contacted handoffs and sends outstanding Stops.
+It never resends a brief on its own. If delivery is still unconfirmed,
+check the owner first. An explicit `fleet sync` can start the saved task
+if the owner never received it.
+
+## Give one assignment from the terminal
 
 1. On the machine that will do the work, run
    `crowbar-agent fleet accept ID THREAD IP:PORT`. Use the parent's machine
@@ -74,13 +111,16 @@ another check. A protected request stays on the owning machine. If an
 answer has no receipt, check the request again before trying to answer.
 
 Use `crowbar-agent fleet stop PARENT TASK IP:PORT` for just that assignment.
-Only the person can request Stop for a single paired assignment. The
-parent Agent can ask to stop its whole group with `cancel_task`.
+For an Agent handoff, the parent can use `cancel_task` with the task or
+group ID. This stops the one-member group and suppresses its report.
+For a terminal assignment, the Agent can stop its group. Only the
+person can stop just one member of a terminal group.
 Stop a whole group in the drawer or with
 `crowbar-agent stop-group PARENT GROUP`. Stopping the parent also suppresses
 the automatic report. Stop ends any unsent members in scope locally, even
-if the pairing is gone. After a group or parent Stop, run `fleet sync` for
-each remaining attached member to send its Stop and check the outcome. Lever
+if the pairing is gone. The open handoff route carries Stop automatically.
+For other members, or if the route closed, run `fleet sync` for each
+remaining attached member to send its Stop and check the outcome. Lever
 keeps the request until the destination confirms what happened. A result
 may have arrived first. A child made independent on its own machine
 keeps working. Control that thread there.
@@ -137,7 +177,20 @@ sends `Wait` on that connection after checking `AcceptingTasks`.
 {"reply":"fleet","result":"accepting-tasks","pair":{"local":{"id":"b","name":"Desk"},"peer":{"id":"a","name":"Book"},"pairing":"p"},"thread":"t-b","address":"127.0.0.1:4200"}
 ```
 
-The origin checks `TaskTargets` before choosing a member. It saves the
+For an Agent handoff, the person on the origin opens `Handoffs`.
+
+```json
+{"op":"fleet","action":"handoffs","parent":"t-a","destination":{"pair":{"local":{"id":"a","name":"Book"},"peer":{"id":"b","name":"Desk"},"pairing":"p"},"address":"127.0.0.1:4200"},"thread":"t-b"}
+```
+
+Check the destination and thread in the returned `Received` targets.
+Send `Wait` on this connection to offer that route to the parent, or
+`Cancel` to discard it. Keep the connection open while following work.
+Only the [Agent's task tools](README.md#the-agents-task-tools) can
+choose the temporary offer. The Agent receives no address, pairing
+binding, decision ticket or permission to open routes.
+
+For a terminal assignment the origin checks `TaskTargets` before choosing a member. It saves the
 fixed group with `Assign`. A socket client sends the first `SyncTask` for
 each member to start it. The terminal does this as part of `fleet assign`.
 

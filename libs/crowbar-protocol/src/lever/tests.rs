@@ -1877,6 +1877,10 @@ fn asking_for_targets_and_giving_work_have_one_request_and_one_reply_each() {
     for value in [
         json!({"reply":"delegated","thread":"t-p","turn":4,"key":"k","group":"g-1","tasks":[
             {"task":"task-1","refusal":"This child is busy."}]}),
+        json!({"reply":"delegated","thread":"t-p","turn":4,"key":"k","group":"g-1","tasks":[
+            {"task":"task-1","access":"commands","fleet":{"direction":"outgoing","handoff":true,
+                "machine":{"id":"a","name":"Desk"},"thread":"review","state":"working",
+                "child":{"thread":"t-p","turn":1},"unconfirmed":false,"independent":false}}]}),
         json!({"reply":"delegate-targets","thread":"t-p","parent_mode":"full-access","delegation":"whenever-useful",
             "capacity":{"limit":3,"active":0,"available":3},"targets":[]}),
         json!({"reply":"delegate-targets","thread":"t-p","parent_mode":"full-access",
@@ -1910,6 +1914,7 @@ fn a_receipt_lists_each_task_as_started_or_refused() {
 
 #[test]
 fn a_card_that_gives_work_is_known_by_its_title_and_no_other_is() {
+    assert!(gives_work(HANDOFF_TITLE));
     for threads in 1..=MAX_ACTIVE_DELEGATES {
         assert!(gives_work(&give_work_title(threads)), "{threads}");
     }

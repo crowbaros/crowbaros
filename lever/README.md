@@ -6106,6 +6106,13 @@ cannot make the thread into a project. See the [caller checks](../docs/developme
    [`delegate-targets`](#delegate-targets). Use an instance, Model and effort
    exactly as listed.
 
+   With no instance filter an ordinary main session also sees `paired`
+   when the person has [offered a destination](fleet-tasks.md#let-the-agent-hand-off-a-task)
+   to this parent. Each entry gives a temporary `offer`, the machine's
+   name and public ID, the destination `thread`, its last checked
+   `capacity` and read-only `targets`. Reopening gives a new offer.
+   A pairing or linked project alone adds no targets.
+
    If no choice is available, including after an instance filter, the
    bridge returns just an empty `targets` list and a `message` for the
    person. If Lever can't confirm the parent's access, the message says so
@@ -6147,6 +6154,29 @@ cannot make the thread into a project. See the [caller checks](../docs/developme
    ]}
    ```
 
+   For a handoff, give the exact offer in `paired` and one read-only
+   assignment. Copy the instance, Model, effort and access from the same
+   target. The brief may include a purpose, `done_when` and `stop_when`.
+   Leave out messages, context, files, workspaces, continuations and
+   dependencies. Group purpose and any project goal stay local.
+
+   ```json
+   {"key":"citations","paired":"offer-from-delegate-targets","assignments":[
+     {"instance":"review","model":"example","effort":"high",
+      "access":"commands","brief":"Check the references."}
+   ]}
+   ```
+
+   The person reviews every handoff in the parent. Lever checks the
+   caller, live offer, folder and limits again after approval. A new
+   group is saved before contact. Its `delegated` receipt has one task
+   with `access` and `fleet`. Read the machine, destination thread, state
+   and any child from `fleet`. When `unconfirmed` is true the last known
+   state may be stale. Keep the task ID. Do not create a second task.
+   The open route collects the assigned answer for one group report.
+   For a question ask the person to use `fleet decide`. A protected
+   decision stays on the machine that requires it.
+
    The call takes as long as [the copies](#where-a-delegate-works) it asks for.
    The receipt is the same `delegated` reply. If every choice is
    unavailable, the bridge suggests checking Lever Settings, choosing another
@@ -6186,9 +6216,11 @@ cannot make the thread into a project. See the [caller checks](../docs/developme
    work given under it. To stop the whole group, pass
    `{"group":"group-a"}` with the group ID from the receipt. This also
    cancels the group's pending automatic return. Give exactly one ID.
-   The person uses `fleet stop` to cancel a single paired assignment.
-   A group Stop remains pending for work already sent to another machine
-   until the person uses `fleet sync` and that machine confirms the outcome.
+   Either ID stops an Agent handoff's one-member group and cancels
+   its report. Only the person can stop one member of a terminal
+   assignment with `fleet stop`. Stop remains pending for work sent
+   elsewhere until the assigned machine confirms the outcome. An open
+   handoff route sends it automatically. Otherwise use `fleet sync`.
    Lever checks the live main session, parent and folder. It leaves
    independent threads alone, even when every child is independent and
    only the report can be cancelled. A question the person queued for a child

@@ -1389,6 +1389,10 @@ fn show_member(
         plain(&member.task)
     );
     match &member.outcome {
+        DelegateOutcome::Paired { fleet, access } => {
+            println!("{place}\n{} · {}", plain(&fleet.details()), access.label());
+            Ended::Done
+        }
         DelegateOutcome::Refused { refusal } => {
             let (said, ways) = in_the_terminals_words(refusal);
             eprintln!("{place}\n{}", plain(said));

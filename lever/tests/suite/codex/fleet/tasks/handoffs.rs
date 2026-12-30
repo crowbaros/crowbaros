@@ -1,0 +1,520 @@
+use super::super::super::{bridge_assignment, send_calls, tool_results};
+use super::*;
+use crowbar_protocol::lever::HANDOFF_TITLE;
+
+fn handoffs(origin: &Machine, owner: &Machine, pair: &FleetPair, address: SocketAddr) -> FleetRequest {
+    FleetRequest::Handoffs {
+        parent: origin.thread.clone(),
+        thread: owner.thread.clone(),
+        destination: FleetDestination {
+            pair: pair.clone(),
+            address,
+        },
+    }
+}
+
+fn open(origin: &Machine, owner: &Machine, pair: &FleetPair, address: SocketAddr) -> UnixStream {
+    let mut route = handshake(&origin.lever.person);
+    let FleetReply::Received {
+        destination,
+        response: FleetReport::Task(report),
+    } = request(&mut route, handoffs(origin, owner, pair, address))
+    else {
+        panic!("expected the verified destination")
+    };
+    assert_eq!(
+        destination,
+        FleetDestination {
+            pair: pair.clone(),
+            address
+        }
+    );
+    assert!(matches!(*report, FleetTaskReport::Targets { thread, .. } if thread == owner.thread));
+    write(&mut route, FleetRequest::Wait {});
+    route
+}
+
+fn give(offer: &str, brief: &str) -> Value {
+    let mut task = bridge_assignment("review", brief);
+    task["arguments"]["paired"] = json!(offer);
+    task
+}
+
+fn targets() -> Value {
+    json!({"name":"delegate_targets", "arguments":{}})
+}
+
+impl Machine {
+    fn ask_agent(&mut self, calls: Value) -> Value {
+        let turn = send_calls(&self.directory.0, &mut self.person, &self.thread, calls);
+        tool_results(&mut self.person, &self.thread, turn)["replies"].take()
+    }
+
+    fn offer(&mut self, owner: &Machine, pair: &FleetPair) -> String {
+        let reply = self.ask_agent(json!([targets()]));
+        let offers = reply[0]["paired"].as_array().unwrap_or_else(|| panic!("{reply}"));
+        assert_eq!(offers.len(), 1);
+        let choice = &offers[0];
+        assert_eq!(choice["machine"]["id"], pair.peer.id.0);
+        assert_eq!(choice["thread"], owner.thread);
+        assert_eq!(choice["targets"][0]["instance"], "fixture");
+        assert!(
+            choice["targets"][0]["access"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("commands"))
+        );
+        let offered = choice.to_string();
+        for private in [pair.pairing.as_str(), "address", "Private parent", "/tmp"] {
+            assert!(!offered.contains(private), "{offered}");
+        }
+        choice["offer"].as_str().unwrap().into()
+    }
+
+    fn propose(&mut self, calls: Value) -> (u64, Value) {
+        let turn = send_calls(&self.directory.0, &mut self.person, &self.thread, calls);
+        let card = read_until(&mut self.person, |v| {
+            matches!(v["event"].as_str(), Some("request" | "failed" | "done"))
+        });
+        assert_eq!(card["state"], "waiting", "{card}");
+        assert_eq!(card["title"], HANDOFF_TITLE, "{card}");
+        assert!(card.to_string().contains("Allow once"), "{card}");
+        assert!(!card.to_string().contains("Allow for this thread"));
+        (turn, card)
+    }
+
+    fn respond(&mut self, turn: u64, card: &Value, choice: &str) -> Value {
+        let mut person = handshake(&self.lever.person);
+        let answer = json!({"op":"answer","thread":self.thread,"request":card["request"],"answer":choice});
+        let reply = call(&mut person, answer);
+        assert_eq!(reply["reply"], "ok", "{reply}");
+        tool_results(&mut self.person, &self.thread, turn)["replies"].take()
+    }
+}
+
+#[test]
+fn a_verified_offer_is_local_to_one_parent_and_cannot_carry_implicit_context_or_more_access() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_accepted, address) = owner.route(&pair);
+    let mut pending = handshake(&origin.lever.person);
+    let action = handoffs(&origin, &owner, &pair, address);
+    let mut wrong = action.clone();
+    let FleetRequest::Handoffs { thread, .. } = &mut wrong else {
+        unreachable!()
+    };
+    thread.push_str("-different");
+    rejected(&mut pending, wrong);
+    assert!(matches!(
+        request(&mut pending, action.clone()),
+        FleetReply::Received { .. }
+    ));
+    let closed = origin.ask_agent(json!([targets(), give("not-an-offer", "wait")]));
+    assert!(closed[0].get("paired").is_none());
+    assert!(closed[1]["error"].is_string());
+    write(&mut pending, FleetRequest::Wait {});
+    rejected(&mut origin.person, action);
+    let offered = origin.offer(&owner, &pair);
+    let mut filtered = targets();
+    filtered["arguments"]["instance"] = json!("fixture");
+    let mut helper = targets();
+    helper["caller"] = json!("worker");
+    let mut missing = give(&offered, "wait");
+    missing["caller"] = json!("absent");
+    let mut calls = vec![
+        filtered,
+        helper,
+        missing,
+        give(&offered, "<shared-tree>synthetic marker</shared-tree>"),
+    ];
+    for (field, value) in [
+        ("thread", json!(owner.thread)),
+        ("turn", json!(1)),
+        ("messages", json!(true)),
+        ("earlier_turns", json!(true)),
+        ("address", json!(address)),
+        ("paired", json!(pair)),
+        ("assignments", json!([])),
+        (
+            "assignments",
+            json!([member(&pair, &owner, "one").work, member(&pair, &owner, "two").work]),
+        ),
+    ] {
+        let mut task = give(&offered, "wait");
+        task["arguments"][field] = value;
+        calls.push(task);
+    }
+    for (field, value) in [
+        ("access", json!("parent")),
+        ("access", json!(null)),
+        ("instance", json!("different")),
+        ("model", json!("different")),
+        ("effort", json!("different")),
+        ("context", json!("earlier conversation")),
+        ("files", json!(["report"])),
+        ("workspace", json!({"type":"copy"})),
+        ("continue_child", json!("other")),
+        ("after", json!([1])),
+    ] {
+        let mut task = give(&offered, "wait");
+        task["arguments"]["assignments"][0][field] = value;
+        calls.push(task);
+    }
+    let replies = origin.ask_agent(json!(calls));
+    assert!(replies[0].get("paired").is_none());
+    for refusal in &replies.as_array().unwrap()[1..] {
+        assert!(refusal["error"].is_string(), "{refusal}");
+    }
+    let (other, n) = send(&mut origin.person, None, "A separate thread");
+    turn_events(&mut origin.person, &other, n);
+    let turn = send_calls(
+        &origin.directory.0,
+        &mut origin.person,
+        &other,
+        json!([targets(), give(&offered, "wait")]),
+    );
+    let replies = tool_results(&mut origin.person, &other, turn);
+    assert!(replies["replies"][0].get("paired").is_none(), "{replies}");
+    assert!(replies["replies"][1]["error"].is_string());
+    assert!(owner.tasks().is_empty());
+    assert!(origin.tasks().is_empty());
+}
+
+#[test]
+fn a_handoff_needs_local_review_even_with_full_access_and_returns_one_attributed_answer() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_accepted, address) = owner.route(&pair);
+    let (_decisions, check) = route(&origin.lever, &pair, &origin.thread);
+    let _handoffs = open(&origin, &owner, &pair, address);
+    let offer = origin.offer(&owner, &pair);
+    let mut first = give(&offer, "Private review");
+    first["arguments"]["assignments"][0]["purpose"] = json!("Review the draft");
+    first["arguments"]["assignments"][0]["done_when"] = json!("Identify the missing section.");
+    first["arguments"]["assignments"][0]["stop_when"] = json!("The revision differs.");
+    let (turn, card) = origin.propose(json!([first]));
+    for expected in [
+        pair.peer.name.as_str(),
+        pair.peer.id.0.as_str(),
+        &origin.thread,
+        &owner.thread,
+        "fixture",
+        "high",
+        "Private review",
+        "Review the draft",
+        "Identify the missing section.",
+        "The revision differs.",
+    ] {
+        assert!(card.to_string().contains(expected), "{card}");
+    }
+    assert_eq!(
+        report(&owner.lever, &check, FleetCall::Pending {}),
+        FleetReport::LocalOnly {}
+    );
+    assert!(!card.to_string().contains(&pair.pairing));
+    assert!(owner.tasks().is_empty());
+    let declined = origin.respond(turn, &card, "no");
+    assert!(declined[0]["error"].is_string());
+    assert!(origin.tasks().is_empty());
+    assert!(owner.tasks().is_empty());
+    let task = give(&offer, "part 1");
+    let (turn, card) = origin.propose(json!([task, task, give(&offer, "different")]));
+    let replies = origin.respond(turn, &card, "once");
+    assert_eq!(replies[0]["reply"], "delegated", "{replies}");
+    assert_eq!(replies[0], replies[1]);
+    assert!(replies[2]["error"].is_string());
+    let member = &replies[0]["tasks"][0];
+    let task = member["task"].as_str().unwrap();
+    assert_eq!(member["access"], "commands");
+    assert_eq!(member["fleet"]["machine"]["id"], pair.peer.id.0);
+    assert_eq!(member["fleet"]["thread"], owner.thread);
+    assert_eq!(member["fleet"]["handoff"], true);
+    assert_eq!(member["fleet"]["state"], "working");
+    assert!(member.get("child").is_none());
+    let child = member["fleet"]["child"]["thread"].as_str().unwrap();
+    wait_until("one remote read-only child", || {
+        owner.directory.0.join("ready-1").exists()
+    });
+    let record = resume(&mut owner.person, child);
+    assert_eq!(record["mode"], "read-only+never");
+    assert_eq!(record["parent"]["fleet"]["machine"]["id"], pair.local.id.0);
+    assert_eq!(record["parent"]["fleet"]["task"], task);
+    assert_eq!(record["turns"][0]["message"], "part 1");
+    assert!(!record.to_string().contains("Private parent question"));
+    assert!(!origin.directory.0.join("reviews").exists());
+    assert_eq!(owner.tasks().len(), 1);
+    owner.release(1);
+    let delivered = groups::report(&mut origin.person, &origin.thread, turn);
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0]["fleet"]["child"]["thread"], child);
+    assert_eq!(delivered[0]["fleet"]["machine"]["id"], pair.peer.id.0);
+    assert_eq!(delivered[0]["id"], task);
+    assert_eq!(delivered[0]["answer"], "Finding 1");
+    assert_eq!(origin.status(task, address, false).state, State::Done);
+    let found = origin.ask_agent(json!([{"name":"task_result","arguments":{"task":task}}]));
+    assert_eq!(found[0]["answer"], "Finding 1", "{found}");
+    assert!(!found.to_string().contains(&pair.pairing));
+    assert_eq!(origin.tasks().len(), 1);
+    assert_eq!(
+        std::fs::read_to_string(owner.directory.0.join("reviews")).unwrap(),
+        "part 1\n"
+    );
+}
+
+#[test]
+fn closing_the_persons_route_or_removing_the_pair_invalidates_an_open_approval() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_accepted, address) = owner.route(&pair);
+    let offered = open(&origin, &owner, &pair, address);
+    let first = origin.offer(&owner, &pair);
+    let (turn, card) = origin.propose(json!([give(&first, "wait")]));
+    drop(offered);
+    let mut reopened = open(&origin, &owner, &pair, address);
+    let refused = origin.respond(turn, &card, "once");
+    assert!(refused[0]["error"].is_string(), "{refused}");
+    let next = origin.offer(&owner, &pair);
+    assert_ne!(first, next);
+    let (turn, card) = origin.propose(json!([give(&next, "wait")]));
+    revoke(&origin.lever, &pair);
+    assert!(read(&mut reopened).is_err());
+    let refused = origin.respond(turn, &card, "once");
+    assert!(refused[0]["error"].is_string(), "{refused}");
+    assert!(origin.tasks().is_empty());
+    assert!(owner.tasks().is_empty());
+    assert!(origin.ask_agent(json!([targets()]))[0].get("paired").is_none());
+}
+
+#[test]
+fn both_machines_recheck_delegation_after_the_card_opens() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_accepted, address) = owner.route(&pair);
+    let _offered = open(&origin, &owner, &pair, address);
+    let offered = origin.offer(&owner, &pair);
+    let (turn, card) = origin.propose(json!([give(&offered, "wait")]));
+    let rules = json!([{"folder":"/tmp","allowed":[]}]);
+    let mut person = handshake(&origin.lever.person);
+    let restrict = json!({"op":"set-project-delegation","expected":[],"projects":rules});
+    assert_eq!(call(&mut person, restrict)["reply"], "ok");
+    let denied = origin.respond(turn, &card, "once");
+    assert!(denied[0]["error"].is_string(), "{denied}");
+    assert!(origin.tasks().is_empty());
+    assert!(owner.tasks().is_empty());
+    assert!(origin.ask_agent(json!([targets()]))[0].get("paired").is_none());
+    let restore = json!({"op":"set-project-delegation","expected":rules,"projects":[]});
+    assert_eq!(call(&mut person, restore)["reply"], "ok");
+    let (turn, card) = origin.propose(json!([give(&offered, "wait")]));
+    let disabled = json!({"disabled":["fixture"]});
+    let settings = json!({"op":"set-delegation","expected":{},"delegation":disabled});
+    assert_eq!(call(&mut owner.person, settings)["reply"], "ok");
+    let denied = origin.respond(turn, &card, "once");
+    let task = &denied[0]["tasks"][0];
+    assert_eq!(task["fleet"]["state"], "refused", "{denied}");
+    assert!(task["fleet"].get("child").is_none());
+    assert!(owner.tasks().is_empty());
+    let delivered = groups::report(&mut origin.person, &origin.thread, turn);
+    assert_eq!(delivered[0]["fleet"]["state"], "refused");
+    assert_eq!(delivered[0]["id"], task["task"]);
+    let settings = json!({"op":"set-delegation","expected":disabled,"delegation":{}});
+    assert_eq!(call(&mut owner.person, settings)["reply"], "ok");
+    assert_eq!(
+        origin.status(task["task"].as_str().unwrap(), address, false).state,
+        State::Refused
+    );
+    assert!(!owner.directory.0.join("reviews").exists());
+}
+
+#[test]
+fn a_saved_stop_reaches_only_the_bound_child_after_the_parent_restarts_and_reconnects() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (accepted, address) = owner.route(&pair);
+    let control = open(&origin, &owner, &pair, address);
+    let offer = origin.offer(&owner, &pair);
+    let (turn, card) = origin.propose(json!([give(&offer, "wait")]));
+    let receipt = origin.respond(turn, &card, "once");
+    let task = &receipt[0]["tasks"][0];
+    assert_eq!(task["fleet"]["state"], "working", "{receipt}");
+    let id = &task["task"];
+    let child = &task["fleet"]["child"]["thread"];
+    wait_until("a read-only delegate", || owner.directory.0.join("reviews").exists());
+    drop(control);
+    drop(accepted);
+    wait_until("an unconfirmed handoff", || {
+        origin.tasks()[0]["fleet"]["unconfirmed"] == true
+    });
+    let stopped = lifecycle::cancel(&mut origin, json!({"task":id}));
+    assert_eq!(stopped["reply"], "ok", "{stopped}");
+    assert!(stopped["message"].as_str().unwrap().contains("pending"));
+    assert_eq!(origin.tasks()[0]["fleet"]["state"], "stopping");
+    assert_eq!(owner.tasks()[0]["state"], "working");
+    origin.restart();
+    let (_accepted, address) = owner.route(&pair);
+    let _control = open(&origin, &owner, &pair, address);
+    owner.wait_for("stopped", 1);
+    origin.wait_for("stopped", 1);
+    assert_eq!(origin.tasks()[0]["fleet"]["child"]["thread"], *child);
+    assert_eq!(owner.tasks().len(), 1);
+    assert_eq!(
+        std::fs::read_to_string(owner.directory.0.join("reviews")).unwrap(),
+        "wait\n"
+    );
+    assert_eq!(
+        resume(&mut origin.person, &origin.thread)["turns"]
+            .as_array()
+            .unwrap()
+            .len() as u64,
+        turn + 1
+    );
+}
+
+#[test]
+fn a_question_never_enters_the_agent_receipt_and_only_a_person_can_answer_it() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_accepted, address) = owner.route(&pair);
+    let _control = open(&origin, &owner, &pair, address);
+    let offer = origin.offer(&owner, &pair);
+    let (turn, card) = origin.propose(json!([give(&offer, "Review questions")]));
+    let replies = origin.respond(turn, &card, "once");
+    let id = replies[0]["tasks"][0]["task"].as_str().unwrap();
+    wait_until("a decision on the destination", || {
+        origin.tasks()[0]["fleet"]["state"] == "question"
+    });
+    let snapshot = origin.tasks();
+    for private in [
+        "Which draft?",
+        "Which section?",
+        "One detail.",
+        "ticket",
+        pair.pairing.as_str(),
+    ] {
+        assert!(!replies.to_string().contains(private));
+        assert!(!snapshot[0].to_string().contains(private));
+    }
+    let mut person = handshake(&origin.lever.person);
+    let question = receipt(request(
+        &mut person,
+        FleetRequest::TaskQuestion {
+            thread: origin.thread.clone(),
+            task: id.into(),
+            address,
+        },
+    ));
+    assert_eq!(question.state, State::Question);
+    let response = decide(&question, address);
+    assert!(receipt(request(&mut person, response.clone())).answered.is_some());
+    rejected(&mut person, response);
+    let report = groups::report(&mut origin.person, &origin.thread, turn);
+    assert!(report[0]["answer"].as_str().unwrap().ends_with("Reviewed."));
+    assert_eq!(owner.tasks().len(), 1);
+}
+
+#[test]
+fn a_lost_start_receipt_reconnects_to_the_existing_child_without_a_second_brief() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_accepted, address) = owner.route(&pair);
+    let proxy = TcpListener::bind(loopback()).unwrap();
+    let mut control = handshake(&origin.lever.person);
+    write(
+        &mut control,
+        handoffs(&origin, &owner, &pair, proxy.local_addr().unwrap()),
+    );
+    relay(&proxy, address, true);
+    assert!(matches!(read(&mut control), Ok(FleetReply::Received { .. })));
+    write(&mut control, FleetRequest::Wait {});
+    let offer = origin.offer(&owner, &pair);
+    let (turn, card) = origin.propose(json!([give(&offer, "part 1")]));
+    let mut person = handshake(&origin.lever.person);
+    let yes = json!({"op":"answer","thread":origin.thread,"request":card["request"],"answer":"once"});
+    assert_eq!(call(&mut person, yes)["reply"], "ok");
+    relay(&proxy, address, false);
+    let result = tool_results(&mut origin.person, &origin.thread, turn);
+    let saved = &result["replies"][0];
+    assert_eq!(saved["tasks"][0]["fleet"]["unconfirmed"], true, "{saved}");
+    assert!(saved["message"].as_str().unwrap().contains("unconfirmed"));
+    assert!(saved["tasks"][0]["fleet"].get("child").is_none());
+    drop(control);
+    drop(proxy);
+    wait_until("the first brief", || owner.directory.0.join("ready-1").exists());
+    let original = owner.tasks()[0]["child"].clone();
+    let _back = open(&origin, &owner, &pair, address);
+    wait_until("the existing child on the new route", || {
+        call(&mut person, json!({"op":"tasks","thread":origin.thread}))["tasks"][0]["fleet"]["child"] == original
+    });
+    owner.release(1);
+    let delivered = groups::report(&mut origin.person, &origin.thread, turn);
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0]["id"], saved["tasks"][0]["task"]);
+    assert_eq!(delivered[0]["answer"], "Finding 1");
+    assert_eq!(owner.tasks().len(), 1);
+    assert_eq!(
+        std::fs::read_to_string(owner.directory.0.join("reviews")).unwrap(),
+        "part 1\n"
+    );
+}
+
+#[test]
+fn independence_keeps_the_assigned_answer_available_but_removes_the_parents_stop() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_accepted, address) = owner.route(&pair);
+    let control = open(&origin, &owner, &pair, address);
+    let offer = origin.offer(&owner, &pair);
+    let (turn, card) = origin.propose(json!([give(&offer, "part 1")]));
+    let reply = origin.respond(turn, &card, "once");
+    let task = &reply[0]["tasks"][0]["task"];
+    wait_until("the delegate to be running", || {
+        owner.directory.0.join("ready-1").exists()
+    });
+    let home = &owner.tasks()[0];
+    let promotion = json!({"op":"promote","thread":home["child"]["thread"],"task":home["id"]});
+    assert_eq!(call(&mut owner.person, promotion)["reply"], "ok");
+    wait_until("the owner to confirm independence", || {
+        origin.tasks()[0]["fleet"]["independent"] == true
+    });
+    drop(control);
+    let _again = open(&origin, &owner, &pair, address);
+    let refused = lifecycle::cancel(&mut origin, json!({"task":task}));
+    assert!(refused["error"].as_str().unwrap().contains("independent"), "{refused}");
+    assert_eq!(owner.tasks()[0]["state"], "working");
+    owner.release(1);
+    origin.wait_for("done", 1);
+    assert_eq!(origin.tasks()[0]["excerpt"], "Finding 1");
+}
+
+#[test]
+fn a_protected_question_stays_on_the_destination_and_the_parent_can_still_stop_work() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_accepted, address) = owner.route(&pair);
+    let _control = open(&origin, &owner, &pair, address);
+    let offer = origin.offer(&owner, &pair);
+    let (turn, card) = origin.propose(json!([give(&offer, "Repeated prompts")]));
+    let reply = origin.respond(turn, &card, "once");
+    let task = &reply[0]["tasks"][0]["task"];
+    wait_until("a local decision", || {
+        origin.tasks()[0]["fleet"]["state"] == "local-decision"
+    });
+    let status = origin.status(task.as_str().unwrap(), address, false);
+    assert_eq!(status.state, State::LocalDecision);
+    assert!(status.decision.is_none());
+    assert!(!reply.to_string().contains("Which edition?"));
+    assert!(!origin.tasks()[0].to_string().contains("Which edition?"));
+    let answer = lifecycle::cancel(&mut origin, json!({"task":task}));
+    assert_eq!(answer["reply"], "ok", "{answer}");
+    owner.wait_for("stopped", 1);
+    origin.wait_for("stopped", 1);
+    assert_eq!(origin.tasks()[0]["fleet"]["state"], "stopped");
+}

@@ -10,6 +10,74 @@ use std::process::Stdio;
 use std::time::Duration;
 
 #[test]
+fn the_parent_offers_only_the_machine_and_thread_that_the_terminal_verified() {
+    let lab = Lab::empty();
+    let socket = lab.directory.join("runtime/crowbar-lever");
+    fs::create_dir_all(&socket).unwrap();
+    let listener = UnixListener::bind(socket.join("person")).unwrap();
+    let id = "A".repeat(43);
+    let local = json!({"id":"B".repeat(43),"name":"Book"});
+    let pair = json!({"local":local,"peer":{"id":id,"name":"Desk"},"pairing":"session"});
+    let address = "127.0.0.1:1234";
+    let destination = json!({"pair":pair,"address":address});
+    for (thread, at) in [
+        ("t-other", address),
+        ("t-owner", "127.0.0.1:4321"),
+        ("t-owner", address),
+    ] {
+        let client = lab
+            .agent(&["fleet", "handoffs", "t-parent", &id, address, "t-owner"])
+            .spawn()
+            .unwrap();
+        let (mut person, _) = listener.accept().unwrap();
+        person.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        assert_eq!(read_framed(&mut person), json!({"version":1}));
+        write_framed(&mut person, &json!({"version":1}));
+        assert_eq!(read_framed(&mut person), json!({"op":"fleet","action":"list"}));
+        write_framed(
+            &mut person,
+            &json!({"reply":"fleet","result":"list","local":local,"pairs":[pair]}),
+        );
+        assert_eq!(
+            read_framed(&mut person),
+            json!({"op":"fleet","action":"handoffs","parent":"t-parent",
+            "thread":"t-owner","destination":destination})
+        );
+        write_framed(
+            &mut person,
+            &json!({"reply":"fleet","result":"received","destination":{"pair":pair,"address":at},
+            "response":{"report":"task","outcome":"targets","thread":thread,"targets":[],
+                "capacity":{"active":1,"available":2,"limit":3}}}),
+        );
+        let matches = thread == "t-owner" && at == address;
+        if matches {
+            assert_eq!(read_framed(&mut person), json!({"op":"fleet","action":"wait"}));
+            write_framed(
+                &mut person,
+                &json!({"reply":"error","code":"refused","message":"Route closed."}),
+            );
+        } else {
+            assert_eq!(std::io::Read::read(&mut person, &mut [0]).unwrap(), 0);
+        }
+        let ran = Ran::of(client.wait_with_output().unwrap());
+        assert_ne!(ran.status, 0, "{ran:?}");
+        if matches {
+            for text in [
+                "Verified thread t-owner on Desk",
+                "t-parent",
+                "Review each brief",
+                "Ctrl+C",
+                "Stop",
+            ] {
+                assert!(ran.err.contains(text), "{ran:?}");
+            }
+        } else {
+            assert!(ran.err.contains("another machine or thread"), "{ran:?}");
+        }
+    }
+}
+
+#[test]
 fn deciding_on_a_paired_assignment_only_asks_for_its_question() {
     let lab = Lab::empty();
     let socket = lab.directory.join("runtime/crowbar-lever");

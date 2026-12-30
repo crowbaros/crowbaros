@@ -120,6 +120,22 @@ impl Store {
             .map_err(failed)
     }
 
+    pub(crate) fn open_handoffs(&self, parent: &str, pair: &FleetPair, thread: &str) -> Result<Vec<String>, String> {
+        let pair = serde_json::to_string(pair).map_err(|e| e.to_string())?;
+        self.conn
+            .prepare_cached(
+                "SELECT f.task FROM fleet_outbox f JOIN tasks t ON t.id=f.task JOIN task_groups g ON g.id=t.group_id
+             WHERE g.parent_thread=?1 AND f.pair=?2 AND f.binding->>'$.thread'=?3
+               AND f.contact>0 AND t.ended_at IS NULL AND f.summary->>'$.handoff'",
+            )
+            .and_then(|mut query| {
+                query
+                    .query_map(params![parent, pair, thread], |row| row.get(0))?
+                    .collect()
+            })
+            .map_err(failed)
+    }
+
     pub(crate) fn fleet_outgoing(&self, parent: &str, task: &str) -> Result<Option<OutgoingTask>, String> {
         self.conn
             .query_row(
@@ -333,6 +349,7 @@ impl Store {
             };
             let FleetTaskView::Outgoing {
                 child,
+                handoff,
                 independent,
                 state,
                 notice,
@@ -367,6 +384,7 @@ impl Store {
             let summary = FleetTaskView::Outgoing {
                 machine: saved.pair.peer,
                 thread: id.thread.clone(),
+                handoff: *handoff,
                 state: receipt.state,
                 child: receipt.child.clone(),
                 limits: Some(receipt.limits),

@@ -1095,6 +1095,16 @@ IP:PORT` opens a route until Ctrl+C. At the other terminal,
 [fleet guide](../fleet.md) for cancellation, reconnecting and the decisions
 that stay on their own machine.
 
+For [read-only work](../fleet-tasks.md), open
+`crowbar-agent fleet accept ID THREAD IP:PORT` on the destination.
+On the parent machine run
+`crowbar-agent fleet handoffs PARENT ID IP:PORT THREAD` with its
+verified address and thread. Keep both terminals open. The Agent in
+the parent can propose one brief at a time. Review each one in the parent
+before sending. The open route follows results and Stop. Reopening it
+checks existing work without resending a brief. Use `fleet decide` for
+an ordinary question. Protected decisions stay on the owning machine.
+
 For [linked projects](../linked-projects.md), the owner opens
 `crowbar-agent fleet share-project ID PROJECT IP:PORT`. On the visitor,
 use `fleet inspect ID IP:PORT` to check the folder, then

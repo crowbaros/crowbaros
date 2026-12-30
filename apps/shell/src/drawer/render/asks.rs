@@ -459,17 +459,22 @@ impl AgentSurface {
         p: Palette,
     ) -> E {
         if req.gives_work() {
+            let warning = if req.title == crowbar_protocol::lever::HANDOFF_TITLE {
+                "A Model on the other machine can receive the brief and files it reads there. You can’t recall them."
+            } else {
+                "A Model can receive the brief and files it reads. You can’t recall them."
+            };
             container = container.child(
                 div()
                     .id(SharedString::from(format!("delegation-effect-{}", req.id)))
                     .role(Role::Label)
-                    .aria_label("A Model can receive the brief and files it reads. You can’t recall them.")
+                    .aria_label(warning)
                     .flex_none()
                     .w_full()
                     .text_size(p.interface.px(style::UI))
                     .line_height(p.interface.line(19.))
                     .text_color(rgb(p.warning()))
-                    .child("A Model can receive the brief and files it reads. You can’t recall them."),
+                    .child(warning),
             );
         }
         if let Some(action) = self.action_request(req) {

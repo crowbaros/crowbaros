@@ -412,3 +412,77 @@ fn the_owner_keeps_the_member_and_group_position_bound_after_deletion() {
         .unwrap();
     assert!(forgotten);
 }
+
+#[test]
+fn handoff_recovery_selects_only_contacted_members_of_the_exact_parent_pairing_and_destination() {
+    let store = store_in_temp("handoff-recovery");
+    let terminal = assign(&store, &["B"]).pop().unwrap();
+    contact(&store, &terminal);
+    let make = |offer: &str, pair: FleetPair, thread: &str, work: FleetWork| {
+        DelegateGroup::for_fleet(
+            "parent".into(),
+            1,
+            "hand-off".into(),
+            None,
+            FleetGroup::Handoff {
+                offer: offer.into(),
+                assignment: Box::new(FleetAssignment {
+                    pair,
+                    thread: thread.into(),
+                    work,
+                }),
+            },
+        )
+    };
+    let original = make("first", pair("B"), "owner", work());
+    let plans = [DelegatePlan::Paired {
+        access: DelegateAccess::Commands,
+    }];
+    let (receipt, _) = store
+        .begin_group(&original, &folder(), &plans, admission(false, 13))
+        .unwrap();
+    let id = &receipt.tasks[0].task;
+    let outgoing = stored(&store, id);
+    let open = |parent, pair: &FleetPair, thread| store.open_handoffs(parent, pair, thread).unwrap();
+    assert!(open("parent", &pair("B"), "owner").is_empty());
+    let (contact, _) = store.fleet_contact(&outgoing, false).unwrap();
+    let current = make("next", pair("B"), "owner", work());
+    let (retry, same) = store.prior_group(&current).unwrap().unwrap();
+    assert!(same);
+    assert_eq!(&retry.tasks[0].task, id);
+    let mut changed = pair("B");
+    changed.pairing.push_str("-new");
+    for different in [
+        make("next", changed.clone(), "owner", work()),
+        make("next", pair("C"), "owner", work()),
+        make("next", pair("B"), "other", work()),
+        make(
+            "next",
+            pair("B"),
+            "owner",
+            FleetWork {
+                brief: "Different".into(),
+                ..work()
+            },
+        ),
+    ] {
+        assert!(!store.prior_group(&different).unwrap().unwrap().1);
+    }
+    assert_eq!(open("parent", &pair("B"), "owner"), [id.clone()]);
+    assert!(open("other", &pair("B"), "owner").is_empty());
+    assert!(open("parent", &pair("C"), "owner").is_empty());
+    assert!(open("parent", &changed, "owner").is_empty());
+    assert!(open("parent", &pair("B"), "other").is_empty());
+    let done = FleetTaskReceipt {
+        id: outgoing.id,
+        state: State::Done,
+        result: Some("Checked.".into()),
+        ..terminal
+    };
+    let finished = store.reconcile_fleet(contact, &done, 15).unwrap().unwrap();
+    assert!(matches!(
+        finished.assignment.1.fleet.as_deref(),
+        Some(FleetTaskView::Outgoing { handoff: true, .. })
+    ));
+    assert!(open("parent", &pair("B"), "owner").is_empty());
+}
