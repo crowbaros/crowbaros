@@ -2,6 +2,12 @@ use super::super::{DelegateAccess, DelegateCapacity, DelegateModel, DelegateStat
 use super::{FleetAnswer, FleetDecision, FleetMachine, FleetPair, FleetTicket, MachineId};
 use serde::{Deserialize, Serialize};
 
+pub fn paired_stop_notice(thread: &str) -> String {
+    format!(
+        "Stop is pending on another machine. Run crowbar-agent tasks {thread}. Keep handoffs open for the Agent’s tasks. Otherwise use fleet sync for each task marked “Stop requested”."
+    )
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FleetWork {
@@ -174,6 +180,8 @@ pub enum FleetTaskView {
     Outgoing {
         machine: FleetMachine,
         thread: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        handoff: bool,
         state: FleetTaskState,
         #[serde(default)]
         unconfirmed: bool,
@@ -200,6 +208,7 @@ impl FleetTaskView {
         let Self::Outgoing {
             machine,
             thread,
+            handoff,
             state,
             child: Some(child),
             independent,
@@ -212,6 +221,7 @@ impl FleetTaskView {
         let Self::Outgoing {
             machine: old_machine,
             thread: old_thread,
+            handoff: was_handoff,
             state: old_state,
             child: Some(old_child),
             independent: was_independent,
@@ -222,6 +232,7 @@ impl FleetTaskView {
             return false;
         };
         state.ended()
+            && handoff == was_handoff
             && (machine, thread, state, child) == (old_machine, old_thread, old_state, old_child)
             && (!was_independent || *independent)
             && (notice.is_some_and(|next| next.replaces(*old_notice))
@@ -258,11 +269,15 @@ impl FleetTaskView {
             }
             Self::Outgoing {
                 thread,
+                handoff,
                 child,
                 limits,
                 independent,
                 ..
             } => {
+                if *handoff {
+                    text.push_str(" · Agent handoff");
+                }
                 let _ = write!(text, " · destination {thread}");
                 if let Some(child) = child {
                     let _ = write!(text, " · child {} turn {}", child.thread, child.turn);
@@ -426,6 +441,7 @@ impl FleetTaskCall {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum FleetTaskReport {
+    Busy {},
     Targets {
         thread: String,
         capacity: Option<DelegateCapacity>,
@@ -490,6 +506,33 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn supplied_handoff_text_cannot_add_headings_or_hide_field_boundaries(text in "(?s).{1,96}") {
+            let (pair, id, _) = assignment();
+            let value = format!("{text}\r\u{85}\u{2028}\u{2029}\u{202e}\n\nBrief\n\nDone when\n\nStop when\n\nGroup on this machine\nDraft");
+            let task = FleetAssignment {
+                pair,
+                thread: id.thread,
+                work: FleetWork {
+                    instance: "review".into(),
+                    model: "example".into(),
+                    effort: "high".into(),
+                    access: DelegateAccess::Commands,
+                    brief: value.clone(),
+                    purpose: Some("Review".into()),
+                    done_when: Some(value.clone()),
+                    stop_when: Some(value),
+                },
+            };
+            let detail = task.handoff_detail(&id.parent, None, None);
+            for label in ["Purpose", "Brief", "Done when", "Stop when"] {
+                prop_assert_eq!(detail.lines().filter(|line| *line == label).count(), 1);
+            }
+            prop_assert!(!detail.lines().any(|line| line == "Group on this machine"));
+            let unsafe_line = ['\r', '\u{85}', '\u{2028}', '\u{2029}', '\u{202e}'];
+            prop_assert!(!detail.contains(unsafe_line));
+        }
+
         #[test]
         fn a_receipt_requires_every_field_of_the_original_member(
             field in 0..9usize, suffix in "[a-zA-Z0-9_-]{1,43}", turn in 1..=i64::MAX as u64, position in 0..3u8

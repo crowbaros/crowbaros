@@ -51,14 +51,12 @@ impl Service {
         )
     }
 
-    fn paired_access(
+    pub(super) fn check_paired_parent(
         &self,
         parent: &ThreadMeta,
         thread: &str,
         turn: u64,
         access: DelegateAccess,
-        folders: &FolderRules,
-        result: &ProjectResult,
     ) -> Result<(), RequestOutcome> {
         let giving = self.giving(thread, parent)?;
         if !access.limited() || exceeds_giver(&giving.giver(), access) {
@@ -72,6 +70,19 @@ impl Service {
                 "Check this thread and its delegation settings before sending work.",
             ));
         }
+        Ok(())
+    }
+
+    fn paired_access(
+        &self,
+        parent: &ThreadMeta,
+        thread: &str,
+        turn: u64,
+        access: DelegateAccess,
+        folders: &FolderRules,
+        result: &ProjectResult,
+    ) -> Result<(), RequestOutcome> {
+        self.check_paired_parent(parent, thread, turn, access)?;
         let rules = self.delegate_limits(
             thread,
             parent,
@@ -88,7 +99,7 @@ impl Service {
         Ok(())
     }
 
-    pub(super) fn plan_outgoing(
+    pub(in crate::service) fn plan_outgoing(
         &self,
         request: &DelegateGroup,
         parent: &ThreadMeta,

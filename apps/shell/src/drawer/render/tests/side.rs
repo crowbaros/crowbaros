@@ -172,6 +172,18 @@ fn pressing_side_and_back_without_typing_discards_the_empty_draft(cx: &mut TestA
     click_drawer_control(&view, win, "side");
     model.read_with(win, |m, _| assert_eq!(m.agent.state().side_parent(), Some("parent")));
     let draft = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(
+        draft
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == gpui::Role::Heading && n.label() == Some("Ask in Side"))
+    );
+    assert!(
+        !draft
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == gpui::Role::Button && n.label() == Some("Open Lever Settings"))
+    );
     assert!(draft.nodes.iter().any(|(_, n)| n.label() == Some("Parent’s access")));
     win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
     click_drawer_control(&view, win, "side-back");

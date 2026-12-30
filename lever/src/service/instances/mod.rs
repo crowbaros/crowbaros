@@ -38,6 +38,9 @@ use std::collections::{HashMap, HashSet};
 use std::os::fd::RawFd;
 use std::sync::Arc;
 
+#[cfg(test)]
+type CopySync = Box<dyn Fn(&std::fs::File) -> std::io::Result<()> + Send>;
+
 /// Coordinates Lever's harness instance settings, background version/sign-in
 /// probing, keyring access, and persisted `last_pick`.
 pub(super) struct InstanceCoordinator {
@@ -58,9 +61,11 @@ pub(super) struct InstanceCoordinator {
     copies: Vec<projects::PendingCopy>,
     #[cfg(any(test, feature = "test-support"))]
     copies_held_for_test: bool,
+    #[cfg(test)]
+    sync_copy_removal_for_test: Option<CopySync>,
     preparing: Vec<projects::Preparing>,
     start_copies: Vec<projects::StartCopy>,
-    unused_copies: Vec<crowbar_protocol::lever::ProjectCopy>,
+    unused_copies: projects::UnusedCopies,
     match_projects: bool,
     project_watchers: HashSet<u64>,
     next_project_scan: Option<std::time::Instant>,
@@ -218,9 +223,11 @@ impl InstanceCoordinator {
             copies: Vec::new(),
             #[cfg(any(test, feature = "test-support"))]
             copies_held_for_test: false,
+            #[cfg(test)]
+            sync_copy_removal_for_test: None,
             preparing: Vec::new(),
             start_copies: Vec::new(),
-            unused_copies: Vec::new(),
+            unused_copies: projects::UnusedCopies::default(),
             match_projects: true,
             project_watchers: HashSet::new(),
             next_project_scan: None,

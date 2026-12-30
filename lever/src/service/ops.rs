@@ -5096,11 +5096,15 @@ impl Service {
         for (launch, turn) in launches.into_iter().zip(turns) {
             broadcasts.extend(self.launch_assignment(launch, turn, started_at, log));
         }
-        RequestOutcome {
+        let mut outcome = RequestOutcome {
             reply: Some(request.receipt(receipt).into()),
             subscribe: None,
             broadcasts,
+        };
+        if let Some(crate::store::FleetGroup::Handoff { offer, .. }) = &request.fleet {
+            self.send_handoff(peer, offer, &mut outcome);
         }
+        outcome
     }
 
     fn assignment_launch(
@@ -5561,6 +5565,7 @@ impl Service {
                 unsaved: false,
                 stop_asked: None,
                 heard_before_prompt: false,
+                handoff_receipts: BTreeMap::new(),
                 reads: Vec::new(),
                 search: None,
                 notices: Default::default(),

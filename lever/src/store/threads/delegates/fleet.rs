@@ -18,8 +18,13 @@ impl Store {
     ) -> Result<(), String> {
         let failed = |e| format!("could not save the paired assignment: {e}");
         match fleet {
-            FleetGroup::Outgoing(choices) => {
-                let choice = choices.get(position).ok_or("Missing task destination.")?;
+            FleetGroup::Outgoing(_) | FleetGroup::Handoff { .. } => {
+                let choice = match fleet {
+                    FleetGroup::Outgoing(choices) => choices.get(position),
+                    FleetGroup::Handoff { assignment, .. } if position == 0 => Some(assignment.as_ref()),
+                    _ => None,
+                }
+                .ok_or("Missing task destination.")?;
                 let pair = &choice.pair;
                 let id = FleetTaskId {
                     origin: pair.local.id.clone(),
@@ -38,6 +43,7 @@ impl Store {
                 let summary = FleetTaskView::Outgoing {
                     machine: pair.peer.clone(),
                     thread: choice.thread.clone(),
+                    handoff: matches!(fleet, FleetGroup::Handoff { .. }),
                     state: FleetTaskState::Unsent,
                     child: None,
                     limits: None,

@@ -399,6 +399,69 @@ fn a_child_is_in_place_exactly_while_it_and_its_parent_are_where_the_work_was_gi
     }
 }
 
+fn observe_copy_commits(store: &Store) {
+    store
+        .conn
+        .execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;
+             CREATE TEMP TABLE copy_commits(id TEXT, level INTEGER);
+             CREATE TEMP TRIGGER release_copy BEFORE UPDATE OF setup ON main.project_copies
+             WHEN json_extract(OLD.setup,'$.task') IS NOT NULL
+             BEGIN
+                 INSERT INTO copy_commits SELECT OLD.id,synchronous FROM pragma_synchronous;
+             END;
+             CREATE TEMP TRIGGER forget_copy BEFORE DELETE ON main.project_copies
+             BEGIN
+                 INSERT INTO copy_commits SELECT OLD.id,synchronous FROM pragma_synchronous;
+             END;",
+        )
+        .unwrap();
+}
+
+fn require_durable_copy_commit(store: &Store, copy: &ProjectCopy) {
+    let level: i64 = store
+        .conn
+        .query_row("SELECT level FROM copy_commits WHERE id=?1", [&copy.id], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert!(level >= 2, "copy commitment used synchronous={level}");
+    require_normal_sync(store);
+}
+
+fn require_normal_sync(store: &Store) {
+    let normal: i64 = store
+        .conn
+        .pragma_query_value(None, "synchronous", |row| row.get(0))
+        .unwrap();
+    assert_eq!(normal, 1);
+}
+
+#[test]
+fn forgetting_a_copy_is_durable_before_its_cleanup_marker_can_be_removed() {
+    let copies = Copies::new("copies-forgotten");
+    let store = &copies.tree.store;
+    observe_copy_commits(store);
+    let copy = copies.made("copy-1", "top");
+    store.forget_unpublished_copy(&copy.id, &copy.working.identity).unwrap();
+    assert!(store.unstarted_copies().unwrap().is_empty());
+    require_durable_copy_commit(store, &copy);
+    copies.tree.close();
+}
+
+#[test]
+fn keeping_a_copy_durably_protects_it_from_unstarted_task_cleanup() {
+    let copies = Copies::new("copies-kept");
+    let store = &copies.tree.store;
+    observe_copy_commits(store);
+    let copy = copies.made("copy-1", "top");
+    store.keep_unstarted_copy(&copy.id).unwrap();
+    assert!(!store.copy_unstarted(&copy).unwrap());
+    require_durable_copy_commit(store, &copy);
+    copies.tree.close();
+}
+
 #[test]
 fn a_copy_is_claimed_with_its_task_or_not_at_all() {
     for (refused, on) in [
@@ -410,6 +473,7 @@ fn a_copy_is_claimed_with_its_task_or_not_at_all() {
         let copies = Copies::new("copies-claim");
         let copy = copies.made("copy-1", "top");
         let store = &copies.tree.store;
+        observe_copy_commits(store);
         if !on.is_empty() {
             let trigger = format!("CREATE TRIGGER no BEFORE {on} BEGIN SELECT RAISE(ABORT,'no'); END;");
             store.conn.execute_batch(&trigger).unwrap();
@@ -433,10 +497,12 @@ fn a_copy_is_claimed_with_its_task_or_not_at_all() {
                 ((&copy).into(), Some("Because."))
             );
             assert_eq!((claimed, setup), ([1; 3], CopySetup::Used));
+            require_durable_copy_commit(store, &copy);
             copies.at_home("a", &copy, "a");
             assert!(!store.copy_unstarted(&copy).unwrap());
         } else {
             assert!(begun.is_err(), "{refused}");
+            require_normal_sync(store);
             assert_eq!((claimed, setup), ([0; 3], CopySetup::Task("top".into())), "{refused}");
             assert_eq!(copies.count("threads") + copies.count("task_groups"), 1, "{refused}");
             assert!(store.copy_unstarted(&copy).unwrap(), "{refused}");
@@ -582,6 +648,7 @@ fn a_continued_child_stays_in_its_copy_and_its_new_task_says_so() {
 fn a_task_that_waited_starts_in_its_copy_or_goes_on_waiting() {
     let copies = Copies::new("copies-waits");
     let store = &copies.tree.store;
+    observe_copy_commits(store);
     let mut request = copies.tree.request("top", 2, &TaskReport::Each);
     request.assignments[1].after = vec![1];
     let options = LaunchCopy {
@@ -686,10 +753,12 @@ fn a_task_that_waited_starts_in_its_copy_or_goes_on_waiting() {
     };
     store.save_task_copy(&request, &wrong, "top").unwrap();
     assert!(begin(&wrong).is_err());
+    require_normal_sync(store);
     assert!(copies.tree.summary(&waiting).waits_to_start());
     assert_eq!(copies.count("threads WHERE id='b'"), 0);
     let copy = copies.made("copy-2", "top");
     let (_, task) = begin(&copy).unwrap().unwrap();
+    require_durable_copy_commit(store, &copy);
     let claimed = task.copy.unwrap();
     assert!(!claimed.preparing);
     assert_eq!(claimed.made.unwrap(), (&copy).into());

@@ -62,7 +62,7 @@ const UNSAFE_FILES: &[(&str, &str)] = &[
     ),
     (
         "lever/src/sys/process.rs",
-        "Lever adopts and reaps orphaned processes, watches processes through pidfds and the kernel's process events, and signals them",
+        "Lever limits its own glibc allocator arenas, adopts and reaps orphaned processes, watches processes through pidfds and the kernel's process events, and signals them",
     ),
     (
         "lever/src/sys/signals.rs",
