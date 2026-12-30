@@ -1373,10 +1373,13 @@ from the firmware's boot menu, and join Wi-Fi from a terminal.
   meet it, and grows the Btrfs on it, all with the root mounted. When the root
   already fills its disk, it does nothing. It grows the root only when the
   root is the disk's last partition. The image's root partition is
-  `root_gib` in `config.json`, 10 GiB. `mkfs.btrfs` lays out its chunks to fit
-  what the root holds and can grow the filesystem past that, so the build
-  stops, naming both sizes, when the root filesystem is larger than its
-  partition ([`host/root-fits.sh`](host/root-fits.sh)).
+  `root_gib` in `config.json`, 11 GiB. `mkfs.btrfs` can make the filesystem
+  larger than that, so the build stops, naming both sizes, when it does not
+  fit its partition ([`host/root-fits.sh`](host/root-fits.sh)). The version CI
+  uses, 6.6.3, sizes the filesystem before it writes any file: what the files
+  hold and a quarter more, and 32 KiB for each file and directory. The root
+  can therefore reach the limit with gigabytes to spare, and many small files
+  count for more than their contents.
 - **Swap is compressed memory.** On every boot, before services start, a
   runit core service ([`system/04-crowbar-zram.sh`](system/04-crowbar-zram.sh))
   makes one zram device the smaller of half of RAM and 8 GiB, compressed with

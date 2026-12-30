@@ -288,6 +288,10 @@ class RootFits(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('raise root_gib', result.stderr)
 
+    def test_the_root_ci_built_on_december_30_fits_its_partition(self):
+        result = self.fits(10742661120, rootfs.CFG['root_gib'])
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_the_image_step_checks_the_root_before_it_writes_the_disk(self):
         script = (rootfs.HERE / 'host/image.sh').read_text()
         check = script.index('base/host/root-fits.sh" "$WORK/root.img" "$ROOT_GIB"')
