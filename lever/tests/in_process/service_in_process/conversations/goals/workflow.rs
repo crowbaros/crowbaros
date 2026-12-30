@@ -674,7 +674,10 @@ fn g9_restart_holds_an_assignment_result_until_the_parent_reconnects_and_recover
         reply
     };
     assert_eq!(recovered_reply["reply"], "ok", "{recovered_reply}");
-    if result_count == 0 {
+    let deadline = Instant::now() + LIMIT;
+    while result_count == 0 {
+        assert!(Instant::now() < deadline, "missing task result");
+        std::thread::sleep(Duration::from_millis(1));
         let returned = restarted.on_wake(&mut parent_log);
         result_count = returned
             .broadcasts
