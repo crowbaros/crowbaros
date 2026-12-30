@@ -8,6 +8,7 @@ use super::{
 };
 use crate::harness::{LIMITED_ACCESS, LimitedSession, task_failure};
 use crate::observation::Observation;
+use crate::project::ProjectError;
 use crate::project::copies::version::StartingPaths;
 use crate::store::{NoteInput, NoteReplay};
 use crate::sys;
@@ -963,6 +964,21 @@ impl Store {
             .map_err(|e| format!("could not check the child's session: {e}"))
     }
 
+    pub(super) fn record_task_start<T>(
+        &self,
+        what: &str,
+        plans: &[DelegatePlan],
+        write: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let save = || self.all_or_none(what, write);
+        if plans.iter().any(|plan| plan.copy().is_some()) {
+            self.with_full_sync(|| save().map_err(ProjectError::Storage))
+                .map_err(|error| error.message().to_owned())
+        } else {
+            save()
+        }
+    }
+
     pub(crate) fn begin_group(
         &self,
         request: &DelegateGroup,
@@ -981,7 +997,7 @@ impl Store {
             .iter()
             .filter(|p| !matches!(p, DelegatePlan::Refused { .. }))
             .count();
-        self.all_or_none("record the tasks", || {
+        self.record_task_start("record the tasks", plans, || {
             if !request.is_from_peer() {
                 self.check_goal_turn(&request.thread, request.turn)?;
             }
