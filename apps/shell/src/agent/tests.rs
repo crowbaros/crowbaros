@@ -8046,6 +8046,55 @@ fn instance_unusable_covers_all_seven_states_and_precedence() {
 }
 
 #[test]
+fn an_unanswered_sign_in_check_allows_steering_only_for_the_active_turn() {
+    use crowbar_protocol::lever::{HarnessKind, InstanceState};
+
+    let status = |state| {
+        AgentEvent::Instances(instances_snapshot(vec![instance_status(
+            "work",
+            HarnessKind::Codex,
+            "Work",
+            "#8B7CF6",
+            true,
+            state,
+            false,
+        )]))
+    };
+    for steering in [false, true] {
+        let mut state = connected_state(true);
+        state.set_thread_for_test(Some("t-1".into()));
+        state.set_thread_instance_for_test(Some("work".into()));
+        state.apply(status(InstanceState::CheckingSignIn), true);
+        let mut models = offer();
+        models.instance = Some("work".into());
+        models.steering = steering;
+        state.apply(AgentEvent::Offer(models), true);
+        state.apply(
+            lever_event(serde_json::json!({"event":"message","thread":"t-1","turn":1,"text":"Look"})),
+            true,
+        );
+        assert!(state.can_send());
+        state.apply(status(InstanceState::SignInUnknown), true);
+        assert_eq!(state.instance_unusable().is_none(), steering);
+        assert_eq!(state.can_send(), steering);
+        for queued in ["queued", "removed"] {
+            state.apply(
+                lever_event(serde_json::json!({
+                    "event":"queued","thread":"t-1","turn":1,"queued":"q-1","text":"Wait","state":queued
+                })),
+                true,
+            );
+            assert_eq!(state.can_send(), steering && queued == "removed");
+        }
+        state.apply(
+            lever_event(serde_json::json!({"event":"done","thread":"t-1","turn":1})),
+            true,
+        );
+        assert!(!state.can_send());
+    }
+}
+
+#[test]
 fn antigravity_shown_as_not_signed_in_can_still_be_sent_to() {
     use crowbar_protocol::lever::{HarnessKind, InstanceState};
 

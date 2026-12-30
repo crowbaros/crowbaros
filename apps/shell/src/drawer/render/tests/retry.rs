@@ -409,6 +409,7 @@ fn an_unanswered_sign_in_check_keeps_other_harnesses_and_the_draft_available(cx:
     assert!(drawer.offers("Open Lever Settings"), "{:?}", drawer.labels());
     drawer.hear(&instances(&[work, ("codex", "codex", "Codex", "not-signed-in")]));
     assert!(!drawer.shows("No harness is signed in"));
+    assert!(drawer.offers("Open Lever Settings"), "{:?}", drawer.labels());
     assert!(drawer.offers("Sign in to Codex"), "{:?}", drawer.labels());
     drawer.hear(&instances(&[work, ("codex", "codex", "Codex", "signed-in")]));
     assert!(!drawer.shows("Lever couldn’t check sign-in"));

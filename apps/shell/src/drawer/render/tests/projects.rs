@@ -482,6 +482,26 @@ fn the_first_run_card_waits_for_sign_in_before_suggesting_setup(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn the_first_run_card_names_the_harness_to_sign_in_to_when_another_check_failed(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = before_first_model(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 320., false, cx));
+    win.simulate_resize(size(px(320.), px(720.)));
+    deliver(
+        &view,
+        win,
+        json!({"reply":"instances","instances":[
+            {"id":"work","kind":"claude-code","name":"Work","program":"claude","enabled":true,"state":"sign-in-unknown"},
+            {"id":"codex","kind":"codex","name":"Codex","program":"codex","enabled":true,"state":"not-signed-in"}
+        ]}),
+    );
+    assert!(has(win, Role::Button, "Sign in to Codex"));
+    assert!(!has(win, Role::Button, "Sign in"));
+    assert!(has(win, Role::Button, "Open Lever Settings"));
+}
+
+#[gpui::test]
 fn the_first_run_settings_button_opens_just_once_per_keypress(cx: &mut TestAppContext) {
     bind(cx);
     for key in ["enter", "space"] {

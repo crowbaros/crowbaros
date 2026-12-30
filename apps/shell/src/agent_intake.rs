@@ -218,6 +218,30 @@ mod tests {
     }
 
     #[gpui::test]
+    fn an_unanswered_sign_in_check_leaves_available_free_hosted_models_in_the_launcher(cx: &mut TestAppContext) {
+        for (kind, state, free, sends) in [
+            ("opencode", "not-signed-in", true, true),
+            ("opencode", "not-signed-in", false, false),
+            ("opencode", "not-installed", true, false),
+            ("antigravity", "not-signed-in", false, true),
+        ] {
+            let mut agent = connected_controller();
+            let status = serde_json::json!({
+                "reply":"status", "version":"test", "models_chosen":true, "free_hosted_models":free,
+                "harnesses":[
+                    {"id":"open","kind":kind,"name":"Open","state":state},
+                    {"id":"work","kind":"codex","name":"Work","state":"sign-in-unknown"}
+                ]
+            });
+            agent.handle_event(parse_agent_event(&status).unwrap());
+            let model = model(agent, cx);
+            let waits = ask(&model, cx).unwrap();
+            assert_eq!(waits.is_none(), sends, "{kind} {state} {free} {waits:?}");
+            assert_eq!(is_sending(&model, cx), sends);
+        }
+    }
+
+    #[gpui::test]
     fn an_agent_that_is_not_ready_keeps_the_words_and_says_what_the_launcher_says(cx: &mut TestAppContext) {
         let without_a_harness = || {
             let mut agent = connected_controller();
