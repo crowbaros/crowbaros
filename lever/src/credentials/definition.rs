@@ -1,10 +1,7 @@
 mod words;
 
-use super::{basic_auth, explicit_marker, private_field, public_option, user_option};
-use words::{
-    Boundary::{Argument, Field},
-    Word, unwrapped, words,
-};
+use super::{basic_auth, explicit_marker, private_field, private_label, public_option, user_option};
+use words::{Word, unwrapped, words};
 
 fn variable_end(value: &str) -> Option<&str> {
     value
@@ -28,7 +25,24 @@ fn starts_assignment(text: &str) -> bool {
     variable_end(text).is_some_and(|rest| rest.starts_with('='))
 }
 
+fn vault_reference(value: &str) -> bool {
+    value.strip_prefix("op://").is_some_and(|path| {
+        !path.contains(['"', '\'', '`', '\\', '\r', '\n'])
+            && path.split('/').count() >= 3
+            && path.split('/').all(|part| !part.trim().is_empty())
+    })
+}
+
 fn reference_end(source: &str) -> Option<&str> {
+    if let Some(rest) = source.strip_prefix("...") {
+        return (!rest.starts_with('.')).then_some(rest);
+    }
+    if source.starts_with("op://") {
+        let end = source
+            .find(|ch: char| ch.is_whitespace() || matches!(ch, '"' | '\'' | '`' | '\\' | ',' | '[' | ']'))
+            .unwrap_or(source.len());
+        return vault_reference(&source[..end]).then_some(&source[end..]);
+    }
     if let Some(body) = source.strip_prefix('<') {
         let end = body.find(['>', '\n', '\r'])?;
         if body[..end].is_empty() || body[..end].contains(['<', '"', '\'']) {
@@ -50,11 +64,7 @@ fn reference_end(source: &str) -> Option<&str> {
 }
 
 fn reference(value: &str) -> bool {
-    value == "..."
-        || reference_end(value).is_some_and(str::is_empty)
-        || value
-            .strip_prefix("op://")
-            .is_some_and(|path| path.split('/').count() >= 3 && path.split('/').all(|part| !part.trim().is_empty()))
+    vault_reference(value) || reference_end(value).is_some_and(str::is_empty)
 }
 
 fn scheme(word: &str) -> bool {
@@ -68,11 +78,16 @@ fn header_reference(value: &str) -> bool {
             .is_some_and(|(kind, token)| scheme(kind) && reference(token))
 }
 
-fn header_argument(value: &str) -> bool {
-    value.split_once(':').is_some_and(|(name, body)| {
+fn header_argument(argument: Word<'_>) -> bool {
+    let value = if argument.starts_quoted() {
+        argument.quoted()
+    } else {
+        Some(argument.raw)
+    };
+    value.and_then(|s| s.split_once(':')).is_some_and(|(name, body)| {
         !name.is_empty()
             && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
-            && header_reference(body.trim_start())
+            && (!private_label(name) || header_reference(body.trim_start()))
     })
 }
 
@@ -100,9 +115,9 @@ fn authorization(word: &str, value: Word<'_>) -> bool {
         return !matches!(
             unwrapped(value.raw).to_ascii_lowercase().as_str(),
             "token" | "tokens" | "auth" | "authentication" | "header" | "headers"
-        ) && value.literal(Field);
+        ) && value.literal();
     }
-    if !scheme.eq_ignore_ascii_case("basic") || !value.literal(Field) {
+    if !scheme.eq_ignore_ascii_case("basic") || !value.literal() {
         return false;
     }
     let encoded = value
@@ -188,9 +203,7 @@ fn private_value(name: &str, value: Word<'_>, next: Option<Word<'_>>) -> bool {
     if value.raw.starts_with("//") || public_switch(name, value.raw) {
         return false;
     }
-    if field.eq_ignore_ascii_case("access-control-allow-headers")
-        && (value.raw == "*" || value.quoted(Field) == Some("*"))
-    {
+    if field.eq_ignore_ascii_case("access-control-allow-headers") && (value.raw == "*" || value.quoted() == Some("*")) {
         return false;
     }
     if field.eq_ignore_ascii_case("headers") && value.raw.starts_with('{') {
@@ -198,15 +211,13 @@ fn private_value(name: &str, value: Word<'_>, next: Option<Word<'_>>) -> bool {
     }
     if field.eq_ignore_ascii_case("authorization") {
         if value.starts_quoted() {
-            return value
-                .quoted(Field)
-                .is_none_or(|s| !s.is_empty() && !header_reference(s));
+            return value.quoted().is_none_or(|s| !s.is_empty() && !header_reference(s));
         }
         if scheme(unwrapped(value.raw)) {
-            return next.is_some_and(|v| v.literal(Field));
+            return next.is_some_and(|v| v.literal());
         }
     }
-    value.literal(Field)
+    value.literal()
 }
 
 fn assignment<'a>(previous: &str, word: Word<'a>, following: impl Iterator<Item = Word<'a>> + Clone) -> bool {
@@ -250,13 +261,14 @@ fn assignment<'a>(previous: &str, word: Word<'a>, following: impl Iterator<Item 
             if (inline || !heading(previous, name, value.raw)) && private_value(name, value, after.next()) {
                 return true;
             }
-        } else if inline
+            continue;
+        }
+        let form = inline
             && reference_end(value.source)
                 .and_then(|rest| rest.strip_prefix('&'))
                 .is_some_and(starts_assignment)
-        {
-            continue;
-        } else if value.literal(Argument) {
+            && word.form();
+        if !form && !(name == "--header" && header_argument(value)) && value.literal() {
             return true;
         }
     }
@@ -280,7 +292,7 @@ pub(crate) fn in_definition(text: &str) -> bool {
         } else {
             current
         };
-        if scheme(unwrapped(label.raw)) && label.quoted(Field).is_some_and(header_reference) {
+        if scheme(unwrapped(label.raw)) && label.quoted().is_some_and(header_reference) {
             continue;
         }
         if user_option(word, next) || argument.is_some_and(|value| authorization(word, value)) {
@@ -308,7 +320,7 @@ pub(crate) fn in_definition(text: &str) -> bool {
                         if private_value(name, value, following.next()) {
                             return true;
                         }
-                    } else if value.literal(Field) {
+                    } else if value.literal() {
                         return true;
                     }
                 }
@@ -317,11 +329,10 @@ pub(crate) fn in_definition(text: &str) -> bool {
                 && !argument.raw.starts_with('-')
                 && !matches!(argument.raw, "on" | "or" | "and" | "in" | "to" | "<" | ">")
             {
-                let end = if current.starts_quoted() { Field } else { Argument };
-                if word == "--header" && argument.quoted(end).is_some_and(header_argument) {
+                if word == "--header" && header_argument(argument) {
                     continue;
                 }
-                if argument.literal(end) {
+                if argument.literal() {
                     return true;
                 }
             }
