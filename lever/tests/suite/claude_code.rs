@@ -140,6 +140,44 @@ fn assert_no_claude_internals(value: &Value, forbidden: &[&str]) {
 }
 
 #[test]
+fn a_first_account_check_that_times_out_leaves_sign_in_unknown_until_a_reply() {
+    let dir = TempDir::new();
+    let slow = dir.0.join("slow");
+    let ready = dir.0.join("ready");
+    write_stub_account(&slow, "slow@example.org");
+    write_stub_account(&ready, "ready@example.org");
+    let gate = slow.join("hold-account");
+    std::fs::write(&gate, "").unwrap();
+    let script = common::write_script(&dir.0, &json!({}));
+    let settings = write_claude_settings(
+        &dir.0,
+        json!([
+            claude_instance_json("slow", "Slow", &script, None, Some(&slow)),
+            claude_instance_json("ready", "Ready", &script, None, Some(&ready))
+        ]),
+    );
+    let lever = RunningLever::start_raw(
+        &dir.0,
+        my_uid(),
+        my_uid(),
+        &["--settings".into(), settings.to_str().unwrap().into()],
+        &[],
+    );
+    let mut person = handshake(&lever.person);
+    person.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let status = call(&mut person, json!({"op":"instances"}));
+    let instances = &status["instances"];
+    assert_eq!(instances[1]["state"], "signed-in", "{status}");
+    assert_eq!(instances[0]["state"], "sign-in-unknown", "{status}");
+    assert!(instances[0]["signed_in_as"].is_null());
+    let current = call(&mut person, json!({"op":"status"}));
+    assert_eq!(current["harnesses"][0]["state"], "sign-in-unknown", "{current}");
+    std::fs::remove_file(gate).unwrap();
+    let refreshed = call(&mut person, json!({"op":"check-instances","id":"slow"}));
+    assert_eq!(refreshed["instances"][0]["state"], "signed-in", "{refreshed}");
+}
+
+#[test]
 fn claude_probe_reports_signed_in_as_five_modes_models_efforts_commands_and_streams_turn() {
     let dir = TempDir::new();
     let workdir = dir.0.join("work");

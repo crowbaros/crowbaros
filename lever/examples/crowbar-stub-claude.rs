@@ -2107,10 +2107,13 @@ fn main() -> ExitCode {
                 match subtype {
                     "initialize" => {
                         guard.hooks = req["hooks"].clone();
-                        if guard.hooks.is_object()
-                            && let Some(dir) = config_dir_path()
-                        {
-                            while dir.join("hold-init").exists() {
+                        if let Some(dir) = config_dir_path() {
+                            let hold = if guard.hooks.is_object() {
+                                "hold-init"
+                            } else {
+                                "hold-account"
+                            };
+                            while dir.join(hold).exists() {
                                 thread::sleep(Duration::from_millis(10));
                             }
                         }
