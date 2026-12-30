@@ -417,19 +417,23 @@ fn a_protected_approval_for_the_goal_returns_only_to_the_origin() {
     let goal = work.stop["change"]["goal"].as_str().unwrap();
     let thread = &work.origin.thread;
     let person = &mut work.origin.person;
-    let mode = call(person, json!({"op":"set-mode","thread":thread,"mode":"ask-first"}));
+    let mode = call(person, json!({"op":"set-mode","thread":thread,"mode":"read-only"}));
     assert_eq!(mode["reply"], "mode-set", "{mode}");
     let sent = call(
         person,
         json!({
             "op":"send","thread":thread,"conversation":work.read["project"],"draft_key":"third",
-            "expected_mode":"ask-first","workspace":{"type":"root","folder":work.origin.directory.0.join("Book")},
+            "expected_mode":"read-only","workspace":{"type":"root","folder":work.origin.directory.0.join("Book")},
             "text":"run","goal":{"goal":goal,"expected_revision":1}
         }),
     );
     assert_eq!(sent["turn"], 3, "{sent}");
     let approval = waiting(person);
     assert!(approval["act"].is_string());
+    assert_eq!(
+        std::fs::read_to_string(work.origin.directory.0.join("access")).unwrap(),
+        "readOnly/on-request"
+    );
     let mut drawer = handshake(&work.origin.lever.surface);
     let page = call(&mut drawer, work.read.clone());
     let status = &page["status"][goal];
