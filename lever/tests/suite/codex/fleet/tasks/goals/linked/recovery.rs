@@ -370,3 +370,38 @@ fn an_unconfirmed_retry_or_stop_does_not_direct_the_person_to_start_work() {
     assert!(ok && result.contains("Stopped"), "{result}");
     assert!(work.owner.tasks().is_empty());
 }
+
+#[test]
+fn the_task_list_checks_current_assignments_beyond_the_first_page_of_goals() {
+    let mut work = Linked::new();
+    let mut request = work.request("last", "wait");
+    for index in 1..=32 {
+        let added = call(
+            &mut work.origin.person,
+            json!({
+                "op":"change-goal","version":1,"project":work.read["project"],"thread":work.origin.thread,
+                "key":format!("{:032x}",index+2),"change":{"kind":"add","turn":1,"text":format!("Check chapter {index}")}
+            }),
+        );
+        assert_eq!(added["reply"], "goal-changed", "{added}");
+        request["operation"]["assignment"]["goal"]["goal"] = added["goal"]["goal"].clone();
+    }
+    let first = call(&mut work.origin.person, work.read.clone());
+    assert!(first["next"].is_number());
+    let saved = call(&mut work.origin.person, request);
+    let task = saved["tasks"][0].as_str().unwrap();
+    let parent = work.origin.thread.clone();
+    let directory = work.origin.directory.0.clone();
+    let terminal = crate::codex::promotion::terminal(&directory, &work.origin.lever);
+    let sync = format!("fleet sync {parent} {task} IP:PORT");
+    let receipt = format!("fleet receipt {parent} {task} IP:PORT");
+    let (ok, tasks) = terminal(&["tasks", &parent], "");
+    assert!(ok && tasks.contains(&sync) && !tasks.contains(&receipt), "{tasks}");
+    lifecycle::miss_contact(&mut work.origin, task);
+    let (ok, tasks) = terminal(&["tasks", &parent], "");
+    assert!(
+        ok && tasks.contains(&receipt) && tasks.contains("may start") && tasks.contains(&sync),
+        "{tasks}"
+    );
+    assert!(work.owner.tasks().is_empty());
+}
