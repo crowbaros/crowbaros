@@ -212,6 +212,31 @@ fn the_goal_identifies_a_completed_assignment_made_independent(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn the_remote_answer_and_the_reason_its_local_report_is_on_hold_appear_together(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    let mut data = pending_stop(&mut d);
+    let goal = &mut data["goals"][0];
+    goal["revision"] = json!(1);
+    goal["state"] = json!("open");
+    goal["change"] = json!("add");
+    goal["pending_stops"] = json!([]);
+    let status = &mut data["status"]["g-map"];
+    status["kind"] = json!("review");
+    status["next"] = json!("Check the results waiting to return.");
+    let task = &mut status["tasks"][0];
+    let reason = "Report on hold. You declined a request. Review the remaining work before sending a new message.";
+    task["waiting"] = json!(reason);
+    task["state"] = json!("done");
+    task["paired"]["excerpt"] = json!("Finding 1");
+    task["paired"]["view"]["state"] = json!("done");
+    task["paired"]["view"]["unconfirmed"] = json!(false);
+    deliver(&d.view, d.win, data);
+    assert!(has(d.win, Role::Status, "On Writer · Writer · Done"));
+    assert!(has(d.win, Role::Status, reason));
+    assert!(!has(d.win, Role::Button, "Retry contact"));
+}
+
+#[gpui::test]
 fn disconnecting_during_lookup_lets_the_person_fetch_linked_machines_again(cx: &mut TestAppContext) {
     let mut d = Drawer::open(cx);
     d.keys("l");
