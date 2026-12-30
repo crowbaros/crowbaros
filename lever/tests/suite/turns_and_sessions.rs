@@ -1628,8 +1628,12 @@ fn lever_speaks_every_message_documented_in_readme() {
     assert_eq!(keys(ready), keys(example));
     assert_eq!(keys(&ready["read_only"]), keys(&example["read_only"]));
     let saved = &available["saved"];
-    let example = &documented["saved"];
-    assert_eq!(keys(saved), keys(example));
+    let mut example = documented["saved"].clone();
+    let returning = example.as_object_mut().unwrap().remove("members").unwrap();
+    let members: Vec<crowbar_protocol::lever::Teammate> = serde_json::from_value(returning.clone()).unwrap();
+    assert_eq!(members.len(), 1);
+    assert_eq!(json!(members), returning);
+    assert_eq!(keys(saved), keys(&example));
     assert_eq!(saved["revision"], example["revision"]);
     assert_eq!(saved["roles"]["fixture"], example["roles"]["work"]);
     assert_eq!(saved["teams"], example["teams"]);
