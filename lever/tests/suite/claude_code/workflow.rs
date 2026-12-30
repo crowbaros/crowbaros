@@ -1046,6 +1046,51 @@ fn native_controls_cached_completion_drains_a_large_journal_when_claude_exits() 
     }
 }
 
+fn rejected_resume(call: &str, replay: bool) -> Value {
+    json!({"step":"session_event","message":{"type":"user","isReplay":replay,"message":{"role":"user","content":[
+        {"type":"tool_result","tool_use_id":call,"is_error":true,"content":"Workflow still running"}]}}})
+}
+
+#[test]
+fn native_controls_a_rejected_resume_keeps_the_original_workflows_journal_only_reader() {
+    let dir = TempDir::new();
+    let mut script = launch();
+    let steps = script["rules"][0]["steps"].as_array_mut().unwrap();
+    let mut batch = steps[..3].to_vec();
+    let mut red = readers("done", "start");
+    red["message"]["workflow_progress"].as_array_mut().unwrap().pop();
+    batch.extend([
+        red,
+        relaunch(steps, true)[0].clone(),
+        rejected_resume("second", false),
+        event("task_notification", json!({"status":"completed"})),
+    ]);
+    let frames = batch.iter().map(|step| &step["message"]).collect::<Vec<_>>();
+    *steps = steps[5..7].to_vec();
+    steps.push(json!({"step":"session_event","message":frames}));
+    let (lever, mut peer, thread, _) = own_turns::configured(&dir.0, &script, &[]);
+    read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "In progress.");
+    let journal = read_blue(&dir.0, Some("Blue is complete.")).join("journal.jsonl");
+    fs::write(&journal, "{\"type\":\"phase\"}\n".repeat(300)).unwrap();
+    append(&journal, &json!({"type":"started","agentId":BLUE,"label":"Check blue"}));
+    append(&journal, &json!({"type":"result","agentId":BLUE,"result":"Blue."}));
+    let mut other = handshake(&lever.person);
+    steer(&mut other, &thread, "Finish the survey");
+    read_until(&mut peer, |v| {
+        v["event"] == "subagent" && v["title"] == "Survey" && v["state"] == "done"
+    });
+    let saved = resume(&mut other, &thread);
+    let rows = saved["turns"][0]["subagents"].as_array().unwrap();
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    let blue = &rows[2];
+    assert_eq!(blue["parent"], rows[0]["subagent"]);
+    assert_eq!(blue["title"], "Check blue");
+    assert_eq!(blue["state"], "done");
+    assert_eq!(blue["acts"][0]["detail"], "Blue chapter.");
+    assert_eq!(blue["messages"][0]["text"], "Read blue.");
+    assert_eq!(blue["messages"][2]["text"], "Blue is complete.");
+}
+
 #[test]
 fn native_controls_an_immediate_resume_preserves_the_previous_workflows_last_read() {
     for (replacement, pause_before) in [
@@ -1075,6 +1120,10 @@ fn native_controls_an_immediate_resume_preserves_the_previous_workflows_last_rea
             _ => Vec::new(),
         };
         batch.extend(second);
+        if pause_before == Some("start") {
+            batch.push(rejected_resume("second", true));
+            batch.push(rejected_resume("unrelated", false));
+        }
         let finished = event(
             "task_notification",
             json!({"status":"completed","task_id":"next","run_id":"second-run","tool_use_id":"second"}),

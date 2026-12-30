@@ -10399,9 +10399,10 @@ a stalled read after one second.
 
 A resumed workflow starts reading after the previous one finishes its
 last read. From the explicit resume call, the finishing workflow keeps
-only the readers it already knows. Only readers in the new launch’s
-progress updates appear under it. They keep the work in their shared
-transcripts.
+only the readers it already knows. If Claude Code rejects the resume,
+the original workflow can still pick up readers from its journal.
+The new workflow shows only readers named in its own progress updates.
+They keep the work in their shared transcripts.
 
 The reader’s parent is part of the [database schema](#which-databases-lever-opens).
 On the first start with this schema, Lever opens an empty database.

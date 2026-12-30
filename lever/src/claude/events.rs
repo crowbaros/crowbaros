@@ -1739,7 +1739,13 @@ impl ClaudeHarness {
             if !is_replay && !is_error && blocks.len() == 1 {
                 workflow::bind(self, &thread_id, call_id, value);
             }
-            if self.pending_subagent_launches.contains_key(call_id) || self.launcher_to_task.contains_key(call_id) {
+            if let Some(launch) = self.pending_subagent_launches.get(call_id) {
+                if !is_replay && is_error && launch.resume.is_some() {
+                    self.pending_subagent_launches.remove(call_id);
+                }
+                continue;
+            }
+            if self.launcher_to_task.contains_key(call_id) {
                 continue;
             }
             if !self.emitted_tool_ids.contains(call_id) {
