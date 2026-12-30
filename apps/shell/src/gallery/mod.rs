@@ -203,6 +203,7 @@ pub(crate) const SCENES: &[&str] = &[
     "delegate-editing",
     "delegate-test-editing",
     "delegate-question-editing",
+    "delegate-approval-editing",
     "delegate-mode",
     "delegate-mode-independent",
     "delegate-mode-refused",
@@ -1153,6 +1154,7 @@ mod tests {
                 "delegate-editing"
                 | "delegate-test-editing"
                 | "delegate-question-editing"
+                | "delegate-approval-editing"
                 | "delegate-mode"
                 | "delegate-mode-independent"
                 | "delegate-mode-refused" => {
@@ -1166,10 +1168,17 @@ mod tests {
                     assert_eq!(parent.independent, name == "delegate-mode-independent");
                     assert_eq!(state.picker_modes(), ["ask-first", "full-access", "plan"]);
                     let snapshot = controller.render_snapshot();
-                    let [warning] = snapshot.overlaps() else {
-                        panic!("{name}")
-                    };
-                    assert_ne!(Some(warning.thread.as_str()), state.thread());
+                    let approval = name == "delegate-approval-editing";
+                    assert_eq!(snapshot.overlaps().len(), if approval { 3 } else { 1 });
+                    for warning in snapshot.overlaps() {
+                        assert_ne!(Some(warning.thread.as_str()), state.thread());
+                    }
+                    if approval {
+                        assert!(matches!(
+                            controller.pending_ask().unwrap().kind,
+                            crate::agent::PendingAskKind::Request { .. }
+                        ));
+                    }
                     assert_eq!(state.error().is_some(), name == "delegate-mode-refused");
                 }
                 "delegates-nested" | "delegates-nested-list" => {

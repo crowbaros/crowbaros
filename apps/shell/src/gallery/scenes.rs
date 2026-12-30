@@ -2065,6 +2065,7 @@ pub(super) fn scene(name: &str) -> Scene {
         | "delegates-editing"
         | "delegate-test-editing"
         | "delegate-question-editing"
+        | "delegate-approval-editing"
         | "delegate-mode"
         | "delegate-mode-independent"
         | "delegate-mode-refused"
@@ -2377,7 +2378,8 @@ fn delegates(name: &str) -> Scene {
     };
     let cwd = "/home/crowbar/checkouts/tide";
     let choosing_mode = name.starts_with("delegate-mode");
-    let editing_question = name == "delegate-question-editing";
+    let approval = name == "delegate-approval-editing";
+    let editing_ask = name == "delegate-question-editing" || approval;
     let work = name.ends_with("-editing") || choosing_mode;
     let title = if work {
         "Fix the retry limit"
@@ -2488,7 +2490,7 @@ fn delegates(name: &str) -> Scene {
             "failed"
         } else if failed {
             if id == "tests" { "failed" } else { "stopped" }
-        } else if id == "tests" && (!work || editing_question) {
+        } else if id == "tests" && (!work || editing_ask) {
             "waiting"
         } else {
             "working"
@@ -2522,6 +2524,7 @@ fn delegates(name: &str) -> Scene {
             if access.limited() {
                 "read-only+never"
             } else if name == "delegate-mode-refused"
+                || approval && id == "tests"
                 || matches!(name, "delegates-editing" | "delegate-mode-independent") && id == "restart"
             {
                 "ask-first"
@@ -2638,6 +2641,7 @@ fn delegates(name: &str) -> Scene {
             activity: match recovery {
                 _ if blocked_repeat && id == "tests" => Some("Running the restart tests".into()),
                 _ if waits => None,
+                _ if row.waiting && approval => Some("Waiting for permission".into()),
                 _ if row.waiting => Some("Waiting on scope clarification".into()),
                 Some(_) if row.working => Some("cargo test --test restart".into()),
                 _ if row.working && work => Some("Editing worker/store.rs".into()),
@@ -2657,6 +2661,7 @@ fn delegates(name: &str) -> Scene {
             seq: None,
             overlaps: match id {
                 "restart" if work => vec![shared("tests", "Add a restart test")],
+                "tests" if approval => approval_warnings(),
                 "tests" if work => vec![shared("restart", "Save the retry count")],
                 _ => Vec::new(),
             },
@@ -2697,7 +2702,10 @@ fn delegates(name: &str) -> Scene {
             && id == "restart")
             || (matches!(
                 name,
-                "delegate-question" | "delegate-test-editing" | "delegate-question-editing"
+                "delegate-question"
+                    | "delegate-test-editing"
+                    | "delegate-question-editing"
+                    | "delegate-approval-editing"
             ) && id == "tests")
         {
             let mut work = turn(
@@ -2707,7 +2715,7 @@ fn delegates(name: &str) -> Scene {
                 TurnState::Working,
                 (assigned_ago, 0),
             );
-            if row.waiting && !editing_question {
+            if row.waiting && !editing_ask {
                 work.message = "Find gaps in the tests for interrupted retries.".into();
                 work.answer =
                     "The tests cover a successful retry and a permanent failure. One case needs a decision.".into();
@@ -2766,7 +2774,7 @@ fn delegates(name: &str) -> Scene {
                     ],
                 );
             }
-            if name == "delegate-test-editing" || editing_question {
+            if name == "delegate-test-editing" || editing_ask {
                 work = turn(
                     1,
                     "Test a restart after the second failed attempt.",
@@ -2780,7 +2788,11 @@ fn delegates(name: &str) -> Scene {
                 );
             }
             if row.waiting {
-                work.requests.push(coverage_question(editing_question));
+                work.requests.push(if approval {
+                    recovery_approval()
+                } else {
+                    coverage_question(editing_ask)
+                });
             }
             if evidence {
                 work = turn(
@@ -2985,7 +2997,7 @@ fn delegates(name: &str) -> Scene {
             ))));
         }
     }
-    if name == "delegate-question" || editing_question {
+    if matches!(name, "delegate-question" | "delegate-question-editing") {
         then.push(Then::Draft("Restart after the second attempt"));
     }
     if let Some(request) = repeat {
@@ -3281,6 +3293,46 @@ fn answered_questions(requests: Vec<Request>) -> ResumedThread {
     );
     t.requests = requests;
     resumed("t-q", "Set up session persistence", HOME, vec![t])
+}
+
+fn approval_warnings() -> Vec<crowbar_protocol::lever::TaskOverlap> {
+    use crowbar_protocol::lever::{OverlapEvidence, TaskOverlap};
+    let editor = shared("restart", "Save the retry count");
+    vec![
+        editor.clone(),
+        TaskOverlap {
+            thread: "parent".into(),
+            title: None,
+            evidence: OverlapEvidence::Unattributed,
+            files: vec!["Cargo.lock".into()],
+            count: 1,
+        },
+        TaskOverlap {
+            evidence: OverlapEvidence::Expected,
+            files: vec!["worker/retry.rs".into()],
+            ..editor
+        },
+    ]
+}
+
+fn recovery_approval() -> Request {
+    Request {
+        secret: None,
+        choice: None,
+        note: None,
+        id: "recovery".into(),
+        act: None,
+        subagent: None,
+        kind: "command".into(),
+        title: "Run a command".into(),
+        detail: "cargo test --offline --test recovery -- restart_after_timeout restart_after_second_attempt queue_full delayed_reply network_loss worker_handoff interrupted_write stale_lock cancelled_job duplicate_job disk_full power_loss --show-output --test-threads=1".into(),
+        path: None,
+        answers: answers(),
+        questions: Vec::new(),
+        state: RequestState::Waiting,
+        answer: None,
+        sending: None,
+    }
 }
 
 fn coverage_question(extended: bool) -> Request {

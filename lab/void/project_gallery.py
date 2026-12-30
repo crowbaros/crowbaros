@@ -134,9 +134,9 @@ def changed_frame(ppm, width, height, theme, previous, *, channels=8000, older=F
 
 
 @contextmanager
-def gallery_scene(scene, binary, theme, place, width, text, env, log, directory, start):
+def gallery_scene(scene, binary, theme, place, width, text, env, log, directory, start, *, drawer_height=960):
     window = place == 'window'
-    left, top, height = (128, 100, 760) if window else (1280 - width, 0, 960)
+    left, top, height = (128, 100, 760) if window else (1280 - width, 0, drawer_height)
     area = f'{left},{top} {width}x{height}'
     grab = ['grim', '-g', area]
     command = [binary, '--drawer-gallery', scene, '--theme', theme, '--width', str(width),
@@ -145,6 +145,9 @@ def gallery_scene(scene, binary, theme, place, width, text, env, log, directory,
     def run(*args):
         return subprocess.run(args, env=env, check=True, stdout=subprocess.PIPE, stderr=log, timeout=8).stdout
 
+    resize = not window and drawer_height != 960
+    if resize:
+        run('swaymsg', 'output', '*', 'mode', f'1280x{drawer_height}')
     with process(command, env, log) as gallery:
         previous = None
 
@@ -168,6 +171,8 @@ def gallery_scene(scene, binary, theme, place, width, text, env, log, directory,
             print(path.name, flush=True)
 
         yield run, capture, left, top
+    if resize:
+        run('swaymsg', 'output', '*', 'mode', '1280x960')
 
 
 def exercise(*args):
@@ -333,6 +338,8 @@ def open_delegate(*args):
         capture(9, 'independent-modes', channels=1800)
     with gallery_scene('delegate-question-editing', *args) as (_, capture, _, _):
         capture(10, 'question')
+    with gallery_scene('delegate-approval-editing', *args, drawer_height=700) as (_, capture, _, _):
+        capture(11, 'approval')
 
 
 def delegates(*args):
@@ -409,7 +416,7 @@ def main(argv=None):
         prefix, check, steps = 'delegates', delegates, 19
         layouts = (LAYOUTS[0], ('drawer', 360, 'large'), *LAYOUTS[1:])
     elif options.open_delegate:
-        prefix, check, steps = 'open-delegate', open_delegate, 11
+        prefix, check, steps = 'open-delegate', open_delegate, 12
         layouts = (LAYOUTS[0], ('drawer', 360, 'large'), *LAYOUTS[1:])
     elif options.paired_tasks:
         prefix, check, steps = 'paired-tasks', paired_tasks, 5

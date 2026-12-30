@@ -117,13 +117,14 @@ class ProjectGallery(unittest.TestCase):
         self.assertEqual([args[0] for args, _ in scene.call_args_list], [
             'delegate-editing', 'delegate-test-editing', 'delegate-child',
             'delegate-mode', 'delegate-mode-refused', 'delegate-mode-independent',
-            'delegate-question-editing',
+            'delegate-question-editing', 'delegate-approval-editing',
         ])
+        self.assertEqual(scene.call_args.kwargs, {'drawer_height': 700})
         self.assertEqual(steps, [
             ('first-editor', []), ('second-editor', []), ('files-only', []), ('finished', []),
             ('mode-focus', ['Tab']), ('modes', ['Return']), ('stricter-focus', ['shift', 'Tab', 'shift']),
             ('draft', ['Return', 'Check the count again']), ('refused', []),
-            ('independent-modes', ['Tab', 'Return']), ('question', []),
+            ('independent-modes', ['Tab', 'Return']), ('question', []), ('approval', []),
         ])
 
     def test_generated_image_captures_move_past_the_reply_actions_to_files_and_viewer(self):
