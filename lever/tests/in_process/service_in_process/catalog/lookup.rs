@@ -617,7 +617,7 @@ fn keyring_reads_wake_discovery_and_stop_cancels_delivery_while_the_keyring_is_b
     }
 }
 
-fn register(svc: &mut Service, log: &mut Log, book: &TempDir) -> serde_json::Value {
+pub(super) fn register(svc: &mut Service, log: &mut Log, book: &TempDir) -> serde_json::Value {
     let open = json!({"op":"open-project","path":book.0});
     assert!(svc.handle_request(1, true, false, &open, log).reply.is_none());
     let project = project_reply(svc, log, 1)["project"].clone();
