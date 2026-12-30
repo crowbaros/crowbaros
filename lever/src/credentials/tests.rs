@@ -1,3 +1,4 @@
+mod shared_arguments;
 mod shared_syntax;
 mod shared_values;
 
