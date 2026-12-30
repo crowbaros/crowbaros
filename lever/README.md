@@ -1392,8 +1392,8 @@ An Agent cannot ask.
   instruction or personal skill has a `path` and a `state` of `applies`,
   `replaced`, `too-long` or `invalid`. For a skill, `applies` means its name
   and description fit on the list. `invalid` means Lever could not read
-  a valid skill at that path. `withheld` gives the reason a harness gets
-  none of them.
+  a valid skill at that path, even if a more specific one replaces it.
+  `withheld` gives the reason a harness gets none of them.
 - `repository` lists `AGENTS.md`, `CLAUDE.md` and similar files in the
   working folder and the folders above it, up to the project's. Above that,
   it lists only the files that harness reads itself. Lever never

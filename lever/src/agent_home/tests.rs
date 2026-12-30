@@ -676,9 +676,9 @@ fn a_file_that_is_not_a_valid_definition_is_named_and_an_invalid_skill_holds_not
     let broken = "project/p-a/skills/style/SKILL.md";
     commit(broken, b"No header.");
     let given = instructions(&home.0, &everywhere()).unwrap();
-    assert!(given.text.unwrap().ends_with("Saved."));
+    assert!(given.text.as_deref().unwrap().ends_with("Saved."));
     assert!(given.skills.is_empty());
-    let state = |path| {
+    let state = |given: &Instructions, path| {
         given
             .summary
             .sources
@@ -687,8 +687,14 @@ fn a_file_that_is_not_a_valid_definition_is_named_and_an_invalid_skill_holds_not
             .unwrap()
             .state
     };
-    assert_eq!(state(broken), InstructionState::Invalid);
-    assert_eq!(state(SKILL), InstructionState::Replaced);
+    assert_eq!(state(&given, broken), InstructionState::Invalid);
+    assert_eq!(state(&given, SKILL), InstructionState::Replaced);
+    commit(broken, CHECK.as_bytes());
+    commit(SKILL, b"No header.");
+    let given = instructions(&home.0, &everywhere()).unwrap();
+    assert_eq!(given.skills["style"].read(&home.0).unwrap(), CHECK);
+    assert_eq!(state(&given, broken), InstructionState::Applies);
+    assert_eq!(state(&given, SKILL), InstructionState::Invalid);
     commit("project/p-a/instructions/book.md", &[0xff]);
     let error = instructions(&home.0, &everywhere()).unwrap_err();
     assert!(

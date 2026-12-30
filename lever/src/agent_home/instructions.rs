@@ -114,17 +114,20 @@ pub(crate) fn instructions(home: &Path, context: &DefinitionContext) -> Result<I
             let text = text.map_err(|error| refused(format!("Check {path}. {}", error.message)))?;
             files.push((path, text));
         }
-        replaced.extend(definition.shadowed.into_iter().map(|source| source.path));
+        for source in definition.shadowed {
+            let path = source.path;
+            let state =
+                if path.kind() == DefinitionKind::Skill && history::read_blob(&repo, &path, catalog[&path]).is_err() {
+                    InstructionState::Invalid
+                } else {
+                    InstructionState::Replaced
+                };
+            replaced.push(InstructionSource { path, state });
+        }
     }
     let mut chosen = compose(files);
     chosen.offer_skills(skills);
-    chosen
-        .summary
-        .sources
-        .extend(replaced.into_iter().map(|path| InstructionSource {
-            path,
-            state: InstructionState::Replaced,
-        }));
+    chosen.summary.sources.extend(replaced);
     chosen
         .summary
         .sources
