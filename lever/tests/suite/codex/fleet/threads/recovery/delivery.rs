@@ -345,7 +345,7 @@ fn a_restart_after_removing_trust_erases_the_lost_cache_even_without_a_pending_m
     std::fs::write(&file, saved).unwrap();
     interrupt_removal(&mut visitor, &lost.pair);
     let visitor = start(&a.0);
-    assert_eq!(list(&visitor), [kept.pair.clone()]);
+    assert_eq!(list(&visitor), std::slice::from_ref(&kept.pair));
     assert_eq!(list_threads(&visitor, Some(&kept.pair), None).0, rows);
     assert_eq!(count(&visitor, &kept.pair), 2);
     assert_eq!(count(&visitor, &lost.pair), 0);
