@@ -164,6 +164,37 @@ fn a_recovery_point_does_not_cross_a_link_a_new_repository_or_another_registered
 }
 
 #[test]
+fn a_cancelled_or_unsaved_copy_leaves_the_point_and_later_edits_for_a_retry() {
+    for stop in [false, true] {
+        let fixture = Fixture::new();
+        put(&fixture.source, "idea", "before");
+        let source = recorded(&fixture, false);
+        put(&fixture.source, "idea", "later");
+        let mut retry = CopySource::from(source.project.clone());
+        retry.saved = source.saved.clone();
+        let result = fixture.copy(&earlier(), source, |copy| {
+            assert!(!Path::new(&copy.working.path).exists());
+            if stop {
+                fixture.cancel.store(true, Ordering::Relaxed);
+                Ok(())
+            } else {
+                Err(io::Error::from(io::ErrorKind::StorageFull).into())
+            }
+        });
+        if stop {
+            assert_eq!(result, Err(ProjectError::Cancelled));
+        } else {
+            assert_eq!(result.unwrap_err().message(), NO_SPACE);
+        }
+        fixture.empty();
+        fixture.cancel.store(false, Ordering::Relaxed);
+        let copy = fixture.made(&earlier(), retry).unwrap();
+        assert_eq!(fs::read(Path::new(&copy.working.path).join("idea")).unwrap(), b"before");
+        assert_eq!(fs::read(fixture.source.join("idea")).unwrap(), b"later");
+    }
+}
+
+#[test]
 fn a_saved_copy_checks_the_original_folder_again_at_publication() {
     let fixture = Fixture::new();
     let source = recorded(&fixture, false);
