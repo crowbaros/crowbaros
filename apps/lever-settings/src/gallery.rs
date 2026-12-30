@@ -217,6 +217,7 @@ impl GalleryHome {
         let sources: std::collections::BTreeMap<_, _> = self
             .paths()
             .into_iter()
+            .filter(|path| matches!(path.kind(), DefinitionKind::Instruction | DefinitionKind::Skill))
             .filter_map(|path| Some((path.clone(), self.at(&path, self.0.len())?.to_owned())))
             .collect();
         let guide = format!("{IMAGE_PROJECT}/AGENTS.md");

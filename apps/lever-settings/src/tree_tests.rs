@@ -4493,6 +4493,79 @@ fn an_unreadable_saved_skill_never_hides_its_unsaved_draft(cx: &mut TestAppConte
     assert!(window.update(|_, cx| view.update(cx, |view, cx| view.request_close(cx))));
 }
 
+#[gpui::test]
+fn closing_names_each_unsaved_skill_role_and_team_without_mixing_their_drafts(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("project-instructions", cx);
+    press(window, "Open project/release/skills/check/SKILL.md");
+    window.simulate_keystrokes("ctrl-a");
+    window.simulate_input("Keep the skill draft.");
+    press(window, "Threads");
+    press(window, "Manage roles");
+    window.simulate_input("check");
+    press(window, "Open or create");
+    window.simulate_input("Keep the role draft.");
+    press(window, "Back to roles");
+    press(window, "Manage teams");
+    window.simulate_input("check");
+    press(window, "Open or create");
+    window.simulate_input(r#"{"members":[{"role":"check"}]}"#);
+    assert!(!window.update(|_, cx| view.update(cx, |view, cx| view.request_close(cx))));
+    window.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+    let notice = "You have unsaved skill, role and team edits.";
+    assert!(assert_window_tree(window).find(Role::Status, notice).is_some());
+    window.simulate_keystrokes("escape");
+    assert!(field_text(window, "Team in global/teams/check.json").contains("members"));
+    press(window, "Back to teams");
+    press(window, "Manage roles");
+    press(window, "Edit global/roles/check.md");
+    assert_eq!(
+        field_text(window, "Role in global/roles/check.md"),
+        "Keep the role draft."
+    );
+    press(window, "Projects");
+    assert_eq!(
+        field_text(window, "Skill in project/release/skills/check/SKILL.md"),
+        "Keep the skill draft."
+    );
+}
+
+#[test]
+fn the_project_skill_list_stays_separate_from_saved_roles_and_teams() {
+    use crate::backend::LeverBackend;
+    use crowbar_protocol::lever::DefinitionPath;
+
+    let (backend, _) = GalleryBackend::for_scene("project-instructions");
+    let sources = || {
+        backend
+            .project_guidance("release")
+            .unwrap()
+            .harnesses
+            .into_iter()
+            .map(|harness| harness.instructions.sources)
+            .collect::<Vec<_>>()
+    };
+    let before = sources();
+    assert!(
+        before
+            .iter()
+            .flatten()
+            .any(|source| source.path.to_string() == "project/release/skills/check/SKILL.md")
+    );
+    for (file, text) in [
+        ("project/release/roles/check.md", "Check every footnote."),
+        ("project/release/teams/check.json", r#"{"members":[{"role":"check"}]}"#),
+    ] {
+        let reply = backend.agent_home(AgentHomeRequest::Edit {
+            path: DefinitionPath::try_from(file.to_owned()).unwrap(),
+            expected: None,
+            text: text.into(),
+        });
+        assert!(matches!(reply, Ok(AgentHomeReply::Saved { .. })));
+    }
+    assert_eq!(sources(), before);
+}
+
 #[test]
 fn a_skill_draft_appears_once_and_only_in_its_project() {
     use crate::backend::LeverBackend;
