@@ -429,25 +429,27 @@ fn a_question_that_cannot_be_forwarded_stays_on_the_assigned_machine() {
 
 #[test]
 fn a_protected_approval_for_the_goal_returns_only_to_the_origin() {
-    let mut work = Linked::new();
+    let mut work = Linked::from_conversation(|origin| {
+        let project = first_message(origin, "read-only", "Check references");
+        assert_eq!(text_of(&turn_events(&mut origin.person, &origin.thread, 1)), "answered");
+        first_goal(origin, &project)
+    });
     let (_route, address) = work.owner.route(&work.pair);
-    let task = work.assign("check", "wait");
+    let task = work.assign("check", "part 1");
     let started = work.origin.status(&task, address, false);
     assert_eq!(started.state, State::Working);
     let goal = work.stop["change"]["goal"].as_str().unwrap();
     let thread = &work.origin.thread;
     let person = &mut work.origin.person;
-    let mode = call(person, json!({"op":"set-mode","thread":thread,"mode":"read-only"}));
-    assert_eq!(mode["reply"], "mode-set", "{mode}");
     let sent = call(
         person,
         json!({
-            "op":"send","thread":thread,"conversation":work.read["project"],"draft_key":"third",
+            "op":"send","thread":thread,"conversation":work.read["project"],"draft_key":"second",
             "expected_mode":"read-only","workspace":{"type":"root","folder":work.origin.directory.0.join("Book")},
             "text":"run","goal":{"goal":goal,"expected_revision":1}
         }),
     );
-    assert_eq!(sent["turn"], 3, "{sent}");
+    assert_eq!(sent["turn"], 2, "{sent}");
     let approval = waiting(person);
     assert!(approval["act"].is_string());
     assert_eq!(
@@ -470,8 +472,34 @@ fn a_protected_approval_for_the_goal_returns_only_to_the_origin() {
     let decline = json!({"op":"answer","thread":thread,"request":approval["request"],"answer":"no"});
     assert_eq!(call(&mut work.owner.person, decline.clone())["reply"], "error");
     assert_eq!(call(&mut drawer, decline)["reply"], "ok");
-    assert_eq!(text_of(&turn_events(person, thread, 3)), "decline");
+    assert_eq!(text_of(&turn_events(person, thread, 2)), "decline");
     assert_eq!(work.origin.status(&task, address, false).state, State::Working);
+    work.owner.release(1);
+    work.owner.wait_for("done", 1);
+    assert_eq!(work.sync(&task, address)["response"]["state"], "done");
+    let saved = work.origin.db();
+    wait_until("the later denial on this goal to hold the report", || {
+        saved
+            .query_row(
+                "SELECT g.delivery='held' AND w.held='goal-denied' AND g.return_turn IS NULL
+             FROM task_groups g JOIN goal_wakes w ON w.group_id=g.id JOIN tasks a ON a.group_id=g.id WHERE a.id=?1",
+                [&task],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap()
+    });
+    let page = call(&mut drawer, work.read.clone());
+    let row = &page["status"][goal]["tasks"][0];
+    assert_eq!(row["id"], task);
+    assert_eq!(row["paired"]["excerpt"], "Finding 1");
+    let terminal = crate::codex::promotion::terminal(&work.origin.directory.0, &work.origin.lever);
+    let (ok, printed) = terminal(&["project", work.read["project"].as_str().unwrap(), "--status"], "");
+    let reason = "You declined a request.";
+    assert!(row["waiting"].as_str().is_some_and(|s| s.contains(reason)), "{row}");
+    assert!(
+        ok && printed.contains(reason) && printed.contains("Finding 1"),
+        "{printed}"
+    );
 }
 
 #[test]
