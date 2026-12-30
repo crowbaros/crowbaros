@@ -66,7 +66,35 @@ pub(crate) fn private_label(field: &str) -> bool {
     labelled(field, |word| word == "private" || credential(word))
 }
 
-pub(crate) fn credential_marker(lower: &str) -> bool {
+pub(crate) fn public_label(value: &str) -> bool {
+    value.len() <= 48
+        && value.starts_with(|c: char| c.is_ascii_lowercase())
+        && value.split(['-', '_']).all(|part| {
+            !part.is_empty()
+                && !private_field(part)
+                && part != "private"
+                && ((part.len() <= 16 && part.bytes().all(|b| b.is_ascii_lowercase()))
+                    || (part.len() <= 3 && part.bytes().all(|b| b.is_ascii_digit())))
+        })
+}
+
+pub(crate) fn public_option(arg: &str, next: Option<&str>) -> bool {
+    if matches!(arg, "--no-auth" | "--no-headers") {
+        return true;
+    }
+    let (flag, value) = arg
+        .split_once('=')
+        .map_or((arg, next.filter(|value| !value.starts_with('-'))), |(flag, value)| {
+            (flag, Some(value))
+        });
+    match flag {
+        "--token-limit" | "--max-tokens" | "--header-row" => value.is_none_or(|v| v.parse::<u32>().is_ok()),
+        "--primary-key" => value.is_some_and(|column| column.rsplit('_').next() == Some("id") && public_label(column)),
+        _ => false,
+    }
+}
+
+fn explicit_marker(lower: &str) -> bool {
     lower
         .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'))
         .any(|part| {
@@ -75,6 +103,10 @@ pub(crate) fn credential_marker(lower: &str) -> bool {
                 .any(|marker| part.starts_with(marker))
         })
         || lower.contains("-----begin ")
+}
+
+pub(crate) fn credential_marker(lower: &str) -> bool {
+    explicit_marker(lower)
         || lower.contains("bearer ")
         || lower
             .split(|c: char| !c.is_ascii_alphanumeric())
@@ -93,27 +125,127 @@ pub(crate) fn user_option(arg: &str, next: Option<&str>) -> bool {
         || (matches!(arg, "-u" | "--user") && next.is_some_and(|value| value.contains(':')))
 }
 
+fn literal_value(word: &str) -> bool {
+    let value = word.trim_matches(['"', '\'', '\x60', '*', ',', '.', ';', ')']);
+    if value.is_empty() || value.starts_with("op://") || value.starts_with('<') || value.starts_with('>') {
+        return false;
+    }
+    if let Some(reference) = value.strip_prefix('$') {
+        let name = reference
+            .strip_prefix('{')
+            .and_then(|s| s.strip_suffix('}'))
+            .unwrap_or(reference);
+        if !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            return false;
+        }
+    }
+    true
+}
+
+fn authorization(word: &str, value: &str) -> bool {
+    let scheme = word.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+    if scheme.eq_ignore_ascii_case("bearer") {
+        return !value.eq_ignore_ascii_case("token") && literal_value(value);
+    }
+    if !scheme.eq_ignore_ascii_case("basic") {
+        return false;
+    }
+    let encoded = value
+        .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '+' | '/' | '='))
+        .find(|part| !part.is_empty());
+    encoded.is_some_and(|part| basic_auth(scheme, part))
+}
+
+fn password_url(word: &str) -> bool {
+    let Some((scheme, url)) = word.split_once("://") else {
+        return false;
+    };
+    let host = url.split(['/', '?', '#']).next().unwrap_or_default();
+    host.rsplit_once('@').is_some_and(|(user, _)| {
+        let protocol = scheme
+            .rsplit(|c: char| !c.is_ascii_alphabetic())
+            .next()
+            .unwrap_or_default();
+        user.contains(':') || !protocol.eq_ignore_ascii_case("ssh")
+    })
+}
+
+fn assignment(word: &str, next: Option<&str>) -> bool {
+    let mut rest = word;
+    for part in word.split_inclusive(['?', '#', '&', ',', ';', '{', '=', ':']) {
+        rest = &rest[part.len()..];
+        let Some(name) = part.strip_suffix(['=', ':']) else {
+            continue;
+        };
+        if !private_field(name) {
+            continue;
+        }
+        let Some(value) = (if rest.is_empty() { next } else { Some(rest) }) else {
+            continue;
+        };
+        if part.ends_with(':') {
+            if value.starts_with("//") || matches!(value.trim_end_matches([',', '}']), "true" | "false" | "null") {
+                continue;
+            }
+            if rest.is_empty()
+                && !name.ends_with(['"', '\''])
+                && !name.contains(['_', '-'])
+                && !matches!(
+                    name.to_ascii_lowercase().as_str(),
+                    "password" | "passwd" | "passphrase" | "token" | "secret" | "authorization"
+                )
+                && !value.starts_with(['"', '\''])
+                && !value.contains(['_', '-', '='])
+                && !value.bytes().any(|c| c.is_ascii_digit())
+            {
+                continue;
+            }
+        }
+        if literal_value(value) {
+            return true;
+        }
+    }
+    false
+}
+
 pub(crate) fn in_definition(text: &str) -> bool {
-    if credential_marker(&text.to_ascii_lowercase()) {
+    if explicit_marker(&text.to_ascii_lowercase()) {
         return true;
     }
-    let mut words = text.split_whitespace().peekable();
+    let mut words = text.split_whitespace();
     while let Some(word) = words.next() {
-        let next = words.peek().copied();
-        if user_option(word, next)
-            || next.is_some_and(|value| basic_auth(word, value))
-            || word
-                .split_once("://")
-                .is_some_and(|(_, url)| url.split(['/', '?', '#']).next().is_some_and(|host| host.contains('@')))
-            || word.split(['?', '&', ',', ';', '{']).any(|piece| {
-                piece
-                    .split_once(['=', ':'])
-                    .is_some_and(|(name, _)| private_field(name))
-            })
-            || ((word.starts_with("--") || next.is_some_and(|next| next.starts_with(['=', ':'])))
-                && private_field(word))
-        {
+        let mut following = words.clone();
+        let next = following.next();
+        if user_option(word, next) || next.is_some_and(|value| authorization(word, value)) || password_url(word) {
             return true;
+        }
+        if public_option(word, next) {
+            continue;
+        }
+        if assignment(word, next) {
+            return true;
+        }
+        if let Some(next) = next
+            && (word.starts_with("--") || next.starts_with(['=', ':']))
+            && private_field(word)
+        {
+            if let Some(value) = next.strip_prefix(['=', ':']) {
+                let value = if value.is_empty() {
+                    following.next()
+                } else {
+                    Some(value)
+                };
+                if value.is_some_and(literal_value) {
+                    return true;
+                }
+            } else if word.starts_with("--")
+                && !word.contains('=')
+                && !next.starts_with('-')
+                && !matches!(next, "on" | "or" | "and" | "in" | "to")
+                && literal_value(next)
+            {
+                return true;
+            }
         }
     }
     false
@@ -157,6 +289,8 @@ mod tests {
         for text in [
             "Bearer example-private",
             "Set password: example-private",
+            "Set password: example",
+            "Set service_token: example",
             "email: private; password=example-private",
             "Use --password example-private",
             "Use --user=person:example-private",

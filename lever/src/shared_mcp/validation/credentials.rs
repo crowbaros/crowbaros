@@ -1,35 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 use super::private;
-use crate::credentials::{private_field, user_option};
-
-pub(super) fn label(value: &str) -> bool {
-    value.len() <= 48
-        && value.starts_with(|c: char| c.is_ascii_lowercase())
-        && value.split(['-', '_']).all(|part| {
-            !part.is_empty()
-                && !private_field(part)
-                && part != "private"
-                && ((part.len() <= 16 && part.bytes().all(|b| b.is_ascii_lowercase()))
-                    || (part.len() <= 3 && part.bytes().all(|b| b.is_ascii_digit())))
-        })
-}
-
-fn public_option(arg: &str, next: Option<&str>) -> bool {
-    if matches!(arg, "--no-auth" | "--no-headers") {
-        return true;
-    }
-    let (flag, value) = arg
-        .split_once('=')
-        .map_or((arg, next.filter(|value| !value.starts_with('-'))), |(flag, value)| {
-            (flag, Some(value))
-        });
-    match flag {
-        "--token-limit" | "--max-tokens" | "--header-row" => value.is_none_or(|v| v.parse::<u32>().is_ok()),
-        "--primary-key" => value.is_some_and(|column| column.rsplit('_').next() == Some("id") && label(column)),
-        _ => false,
-    }
-}
+pub(super) use crate::credentials::public_label as label;
+use crate::credentials::{private_field, public_option, user_option};
 
 fn private_argument(arg: &str, next: Option<&str>) -> bool {
     if private(arg) {
