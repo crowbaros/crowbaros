@@ -126,7 +126,7 @@ def exercise(stub, project, thread, remote):
         session.type(address)
         if review:
             shown('goal-retry-contact')
-            frame('04-receipt', 'goal-check-machine')
+            frame('05-receipt', 'goal-check-machine')
         if retry:
             choose('goal-retry-contact')
         else:
@@ -164,6 +164,16 @@ def exercise(stub, project, thread, remote):
     session.check('the saved task offers a receipt check and an explicit retry',
                   len(tasks()) == 1 and f'fleet receipt {thread} {second}' in pending
                   and f'fleet sync {thread} {second}' in pending and 'may start' in pending)
+    session.key('esc')
+    control = 'stop-group:' + rows()[0]['group']
+    shown(control)
+    frame('04-task', control)
+    listed = stub.crowbar_agent('tasks ' + thread)
+    session.check('the conversation lists a receipt check before any retry that might start work',
+                  len(tasks()) == 1 and 0 <= listed.find(f'fleet receipt {thread} {second}')
+                  < listed.find('may start') < listed.find(f'fleet sync {thread} {second}'))
+    session.key('ctrl', 'shift', 'g')
+    shown('goal-stop')
     signal('reconnect', 'returned')
     address = json.loads(side.read(stub, 'Writer/returned'))['task_address']
     reconnect(second, address, review=True)
@@ -178,7 +188,7 @@ def exercise(stub, project, thread, remote):
     shown('goal-resume-work')
     session.wait('the goal has stopped here and is waiting for its assigned machine',
                  lambda: page()['goals'][0].get('pending_stops') == [thread])
-    reconnect(second, address, '05-pending-stop')
+    reconnect(second, address, '06-pending-stop')
     pending = terminal()
     session.check('no remote cancellation is implied by the local Stop',
                   'Stop unconfirmed' in pending and second in pending
@@ -197,7 +207,7 @@ def exercise(stub, project, thread, remote):
                   'Stop unconfirmed' not in status and 'Stopped' in status and first in status and second in status
                   and 'Test command finished' in status)
     reveal(session, lambda: current('goal-receipt:' + second))
-    frame('06-confirmed', 'goal-receipt:' + second)
+    frame('07-confirmed', 'goal-receipt:' + second)
     session.key('esc')
     session.wait('the local draft is still in the original conversation',
                  lambda: (v := session.agent_view()) and side.visible(v, thread)
