@@ -34,6 +34,20 @@ fn separator(c: char) -> bool {
     c.is_whitespace() || matches!(c, ',' | '[' | ']')
 }
 
+fn list_marker(raw: &str, after: &str) -> bool {
+    let marker = matches!(raw, "*" | "-" | "+")
+        || raw
+            .strip_suffix(['.', ')'])
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    marker
+        && after.starts_with([' ', '\t'])
+        && after
+            .trim_start_matches([' ', '\t'])
+            .chars()
+            .next()
+            .is_some_and(|c| !c.is_whitespace())
+}
+
 fn words(text: &str) -> impl Iterator<Item = Word<'_>> + Clone {
     let mut rest = text;
     let mut start = true;
@@ -44,12 +58,7 @@ fn words(text: &str) -> impl Iterator<Item = Word<'_>> + Clone {
         context = context.through(piece);
         rest = &rest[piece.len()..];
         let raw = piece.trim_end_matches(separator);
-        let prefix = start
-            && (raw.trim_matches('>').is_empty()
-                || matches!(raw, "*" | "-" | "+")
-                || raw
-                    .strip_suffix(['.', ')'])
-                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())));
+        let prefix = start && (raw.trim_matches('>').is_empty() || list_marker(raw, &source[raw.len()..]));
         let fence = start
             && raw
                 .strip_prefix("```")
@@ -109,7 +118,8 @@ fn reference_end(source: &str) -> Option<&str> {
 }
 
 fn reference(value: &str) -> bool {
-    environment_reference(value)
+    value == "..."
+        || environment_reference(value)
         || reference_end(value).is_some_and(str::is_empty)
         || value
             .strip_prefix("op://")
