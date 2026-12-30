@@ -1,0 +1,165 @@
+use super::*;
+
+#[test]
+fn a_quoted_command_in_an_argument_list_keeps_its_program() {
+    let mut blocked = Vec::new();
+    for text in [
+        r#"["bash", "-c", "GH_TOKEN=$GITHUB_TOKEN gh pr list"]"#,
+        r#"["/bin/bash","-euo","pipefail","-c","GH_TOKEN=$GITHUB_TOKEN gh pr list"]"#,
+        r#"{"command":"bash","args":["-c","GH_TOKEN=$GITHUB_TOKEN gh pr list"]}"#,
+        r#"{"args":["-c","GH_TOKEN=$GITHUB_TOKEN gh pr list"],"command":"sh"}"#,
+        r#"{"args":["sh","-c","GH_TOKEN=$GITHUB_TOKEN gh pr list"]}"#,
+        r#"args = ["ssh", "-p", "22", "host", "GH_TOKEN=$GITHUB_TOKEN gh pr list"]"#,
+        r#"["psql", "-d", "password=$GITHUB_TOKEN dbname=example"]"#,
+    ] {
+        if in_definition(text) {
+            blocked.push(text);
+        }
+        assert!(
+            in_definition(&text.replace("$GITHUB_TOKEN", "example-private")),
+            "{text}"
+        );
+    }
+    assert!(blocked.is_empty(), "{blocked:?}");
+}
+
+#[test]
+fn an_argument_cannot_change_the_program_that_owns_a_list() {
+    let missed: Vec<_> = [
+        r#"["tool","bash","-c","PASSWORD=$TOKEN example-private"]"#,
+        r#"["env","APP=bash","-c","PASSWORD=$TOKEN example-private"]"#,
+        r#"["bash","-c","true","PASSWORD=$TOKEN example-private"]"#,
+        r#"["bash","-c","export \"PASSWORD=$TOKEN example-private\""]"#,
+        r#"{"command":"tool","args":["bash","-c","PASSWORD=$TOKEN example-private"]}"#,
+        r#"{"args":["bash","-c","PASSWORD=$TOKEN example-private"],"command":"tool"}"#,
+        r#"["psql","-U","curl","-d","password=$TOKEN&mode=example-private"]"#,
+    ]
+    .into_iter()
+    .filter(|text| !in_definition(text))
+    .collect();
+    assert!(missed.is_empty(), "{missed:?}");
+}
+
+#[test]
+fn a_wrapper_option_and_its_value_precede_the_command() {
+    let mut blocked = Vec::new();
+    for prefix in [
+        "sudo -u deploy",
+        "sudo -n -u deploy -g staff --",
+        "sudo --user deploy",
+        "sudo --user=deploy",
+        "/usr/bin/sudo -H -u deploy",
+        "sudo -udeploy",
+        "env -i -u APP",
+        "env --unset=APP",
+        "sudo -u deploy env LANG=C",
+    ] {
+        for command in [
+            "bash -c 'GH_TOKEN=$GITHUB_TOKEN gh pr list'",
+            "curl -d 'password=$GITHUB_TOKEN&mode=read'",
+        ] {
+            let text = format!("{prefix} {command}");
+            if in_definition(&text) {
+                blocked.push(text.clone());
+            }
+            assert!(
+                in_definition(&text.replace("$GITHUB_TOKEN", "example-private")),
+                "{text}"
+            );
+        }
+    }
+    assert!(blocked.is_empty(), "{blocked:?}");
+}
+
+#[test]
+fn a_wrapper_option_value_cannot_stand_in_for_the_command() {
+    for prefix in ["sudo -u", "sudo --user", "env -u", "env --unset"] {
+        for text in [
+            format!(r#"{prefix} "curl" psql -d 'password=$TOKEN&mode=example-private'"#),
+            format!(r#"{prefix} "ssh" export "PASSWORD=$TOKEN example-private""#),
+            format!(r#"{prefix} bash -c "PASSWORD=$TOKEN example-private""#),
+        ] {
+            assert!(in_definition(&text), "{text}");
+        }
+    }
+}
+
+#[test]
+fn a_shell_or_connection_string_can_run_through_a_known_wrapper() {
+    let mut blocked = Vec::new();
+    for text in [
+        r#"docker exec app sh -c 'curl -H "Authorization: Bearer $TOKEN" https://example.org'"#,
+        r#"kubectl exec pod -- sh -c "tool --token $TOKEN --verbose""#,
+        r#"sudo -u app bash -c "tool --token $TOKEN --verbose""#,
+        r#"sudo -E bash -c "tool --token $TOKEN --verbose""#,
+        r#"env -i bash -c "tool --token $TOKEN --verbose""#,
+        r#"ssh host bash -c "tool --token $TOKEN --verbose""#,
+        r#"sudo -u postgres psql "host=db password=$DB_PASSWORD dbname=app""#,
+        r#"docker exec db psql "host=db password=$DB_PASSWORD dbname=app""#,
+        r#"command: bash -c "tool --token $TOKEN --verbose""#,
+        r#"docker exec -it -u app db sh -c "tool --token $TOKEN --verbose""#,
+        r#"kubectl exec -it pod -c app -- bash -c "tool --token $TOKEN --verbose""#,
+        r#"ssh -p 22 host sudo -u deploy sh -c "tool --token $TOKEN --verbose""#,
+        r#"["sudo", "-u", "app", "bash", "-c", "GH_TOKEN=$TOKEN gh pr list"]"#,
+        r#"['bash', '-c', 'GH_TOKEN=$TOKEN gh pr list']"#,
+    ] {
+        if in_definition(text) {
+            blocked.push(text);
+        }
+        assert!(
+            in_definition(
+                &text
+                    .replace("$TOKEN", "example-private")
+                    .replace("$DB_PASSWORD", "example-private")
+            ),
+            "{text}"
+        );
+    }
+    assert!(blocked.is_empty(), "{blocked:?}");
+}
+
+#[test]
+fn a_container_or_remote_host_cannot_choose_the_command() {
+    let missed: Vec<_> = [
+        r#"docker exec app sh -c 'export "PASSWORD=$TOKEN example-private"'"#,
+        r#"docker exec bash -c "PASSWORD=$TOKEN example-private""#,
+        r#"docker exec -u bash app -c "PASSWORD=$TOKEN example-private""#,
+        r#"docker exec app tool --label bash -c "PASSWORD=$TOKEN example-private""#,
+        r#"kubectl exec pod -c bash -- tool -c "PASSWORD=$TOKEN example-private""#,
+        r#"kubectl exec pod -- export "PASSWORD=$TOKEN example-private""#,
+        r#"ssh bash -c "PASSWORD=$TOKEN example-private""#,
+        r#"ssh host export "PASSWORD=$TOKEN example-private""#,
+        r#"ssh host tool --label bash -c "PASSWORD=$TOKEN example-private""#,
+        r#"tool app sh -c "PASSWORD=$TOKEN example-private""#,
+    ]
+    .into_iter()
+    .filter(|text| !in_definition(text))
+    .collect();
+    assert!(missed.is_empty(), "{missed:?}");
+}
+
+#[test]
+fn form_data_can_be_an_argument_in_a_command_field_or_quoted_list() {
+    let mut blocked = Vec::new();
+    for text in [
+        r#"command: curl -d "client_secret=$S&grant_type=x" https://example.org"#,
+        r#"['curl', '-d', 'client_secret=$S&grant_type=x']"#,
+        r#"['curl', "-d", 'client_secret=$S&grant_type=x']"#,
+        r#"["sudo", "-u", "app", "curl", "-d", "client_secret=$S&grant_type=x"]"#,
+    ] {
+        if in_definition(text) {
+            blocked.push(text);
+        }
+        assert!(in_definition(&text.replace("$S", "example-private")), "{text}");
+        assert!(in_definition(&text.replace("curl", "psql")), "{text}");
+    }
+    assert!(blocked.is_empty(), "{blocked:?}");
+    for text in [
+        r#"['psql', '-U', 'curl', '-d', 'password=$TOKEN&mode=example-private']"#,
+        r#"['curl' '-d', 'password=$TOKEN&mode=example-private']"#,
+        r#"['curl', '-d', '', 'password=$TOKEN&mode=example-private']"#,
+        r#"['curl', '-d',, 'password=$TOKEN&mode=example-private']"#,
+    ] {
+        assert!(in_definition(text), "{text}");
+    }
+}

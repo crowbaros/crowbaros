@@ -2,6 +2,7 @@ mod shared_arguments;
 mod shared_commands;
 mod shared_context;
 mod shared_examples;
+mod shared_invocations;
 mod shared_syntax;
 mod shared_values;
 
