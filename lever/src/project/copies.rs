@@ -305,11 +305,11 @@ pub(crate) fn used_through_alias(copy: &ProjectCopy, paths: &BTreeSet<String>) -
 
 fn publish_recorded(
     copy: &ProjectCopy,
-    deadline: Instant,
+    expired: impl Fn() -> bool,
     sync_state: impl FnOnce(File) -> rustix::io::Result<()>,
 ) -> Result<()> {
     let permit = || {
-        if Instant::now() >= deadline {
+        if expired() {
             return Err(failure(super::FOLDER_TIMEOUT));
         }
         Ok(())
@@ -342,7 +342,7 @@ pub(crate) fn recover(copy: &ProjectCopy, deadline: Instant) -> Result<()> {
     if path
         .symlink_metadata()
         .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
-        && let Err(error) = publish_recorded(copy, deadline, rustix::fs::syncfs)
+        && let Err(error) = publish_recorded(copy, || Instant::now() >= deadline, rustix::fs::syncfs)
         && verify(&copy.working).is_err()
     {
         return Err(error);

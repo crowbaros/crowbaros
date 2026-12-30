@@ -225,10 +225,14 @@ fn a_restart_must_flush_removal_markers_left_by_a_stopped_process() {
 fn a_retry_cannot_publish_without_flushing_the_record() {
     let fixture = Fixture::new();
     let copy = interrupted_copy(&fixture);
-    let failed = publish_recorded(&copy, Instant::now() + TIME_LIMIT, |state| {
-        assert_eq!(identity(&state).unwrap(), folder(&fixture.state).identity);
-        Err(rustix::io::Errno::IO)
-    });
+    let failed = publish_recorded(
+        &copy,
+        || false,
+        |state| {
+            assert_eq!(identity(&state).unwrap(), folder(&fixture.state).identity);
+            Err(rustix::io::Errno::IO)
+        },
+    );
     assert_eq!(failed, Err(ProjectError::from(rustix::io::Errno::IO)));
     assert!(prepared_folder(&copy).is_ok());
     assert!(!Path::new(&copy.working.path).exists());
@@ -249,6 +253,25 @@ fn a_retry_cannot_publish_after_the_folder_check_deadline() {
         fs::read(Path::new(&copy.working.path).join("page")).unwrap(),
         b"original"
     );
+}
+
+#[test]
+fn a_retry_whose_deadline_expires_during_the_record_flush_stays_prepared() {
+    let fixture = Fixture::new();
+    let copy = interrupted_copy(&fixture);
+    let expired = std::cell::Cell::new(false);
+    let failed = publish_recorded(
+        &copy,
+        || expired.get(),
+        |_| {
+            expired.set(true);
+            Ok(())
+        },
+    );
+    assert!(expired.get());
+    assert_eq!(failed, Err(failure(crate::project::FOLDER_TIMEOUT)));
+    assert_eq!(prepared_folder(&copy).unwrap().identity, copy.working.identity);
+    assert!(!Path::new(&copy.working.path).exists());
 }
 
 #[test]
