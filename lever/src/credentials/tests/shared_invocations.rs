@@ -215,6 +215,46 @@ fn an_unclosed_call_cannot_borrow_a_list_number_as_its_closing_parenthesis() {
 }
 
 #[test]
+fn the_next_instruction_cannot_close_a_call_after_a_shell_assignment() {
+    let mut missed = Vec::new();
+    for line in ["\n", "\r\n", "\r"] {
+        for suffix in [
+            "mode=example-private".to_owned(),
+            format!("#example-private{line}mode=read"),
+            format!(" # comment{line}mode=example-private"),
+            "mode=example-private,".to_owned(),
+        ] {
+            for next in [
+                "1) Next step.",
+                "  17) Next step.",
+                "\t23)\tNext step.",
+                "> 3) Next step.",
+            ] {
+                let text = format!("Call helper({line}PASSWORD=\"$TOKEN\",{suffix}{line}{next}");
+                if !in_definition(&text) {
+                    missed.push(text);
+                }
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{missed:?}");
+}
+
+#[test]
+fn the_last_argument_can_be_a_number_or_contain_a_quoted_list_marker() {
+    for text in [
+        "Client(\n  api_key=\"$TOKEN\",\n  timeout=30)",
+        "Client(\n  api_key=\"$TOKEN\", # set in the environment\n  timeout=choose(\n    1)\n)",
+        "Client(\n  api_key=\"$TOKEN\",\n  mode=\"1) Next step.\")",
+        "run(\"tool\", \"--token\", \"$TOKEN\",\n  1)",
+        "Client(\n  api_key=\"$TOKEN\",\n  mode=choose(1, 2),\n)\n1) Next step.",
+    ] {
+        assert!(!in_definition(text), "{text}");
+        assert!(in_definition(&text.replace("$TOKEN", "example-private")), "{text}");
+    }
+}
+
+#[test]
 fn a_shell_assignment_cannot_be_a_positional_argument_of_an_old_call() {
     for start in ["See `foo(", "Call helper("] {
         for example in [
