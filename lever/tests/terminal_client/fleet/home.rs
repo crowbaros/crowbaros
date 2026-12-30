@@ -73,8 +73,10 @@ fn catalog(lab: &Lab) -> Value {
 fn review_needs_a_fresh_choice_for_each_path_and_a_saved_removal() {
     let mut owner = Lab::empty();
     let mut visitor = Lab::empty();
-    owner.start_lever(uid(), None);
-    visitor.start_lever(uid(), None);
+    for lab in [&mut owner, &mut visitor] {
+        fs::create_dir(lab.directory.join("home")).unwrap();
+        lab.start_lever(uid(), None);
+    }
     edit(&owner, STYLE, "Use headings.\n");
     edit(&owner, CHECK, "Check the title.\n");
     edit(&visitor, STYLE, "Keep the old heading.\n");
