@@ -3455,8 +3455,11 @@ from what [Lever supports today](../lever/README.md#delegate).
   ignore rules. Reuse a file digest only at the same path in the same
   copy with the same device, inode, size, mode, modification time and
   change time. Read the selected inputs and destination again for each
-  write. Recheck authority after each scan so Stop and changes to the
-  goal during that scan reach the worker before the write.
+  write. Check the chosen copies on both sides of the last request for
+  permission to write. A copy can change while the worker waits for
+  the reply. Stop, a goal revision or a closed connection can withdraw
+  permission even after the service grants it. The worker checks for
+  withdrawal after checking the files and before each write.
   Keep the decision with each contributing source in the receipt.
   A correction, a new choice or a change to a chosen version
   invalidates the earlier selection.

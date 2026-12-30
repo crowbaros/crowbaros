@@ -298,6 +298,7 @@ impl Integrations {
         for job in &mut self.running {
             if job.peer == Some(peer) {
                 job.peer = None;
+                job.cancel();
             }
         }
     }
