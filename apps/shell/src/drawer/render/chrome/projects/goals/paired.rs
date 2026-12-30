@@ -22,6 +22,8 @@ pub(super) fn details(
     window: &mut Window,
     cx: &mut Context<AgentSurface>,
 ) -> Div {
+    let title = heading(paired);
+    let id = format!("goal-receipt:{}", task.id);
     let mut body = div()
         .w_full()
         .min_w_0()
@@ -29,7 +31,16 @@ pub(super) fn details(
         .flex()
         .flex_col()
         .gap(px(4.))
-        .child(line(heading(paired), p.text, p).font_weight(FontWeight::SEMIBOLD));
+        .child(
+            line(title.clone(), p.text, p)
+                .id(SharedString::from(id.clone()))
+                .role(Role::Status)
+                .aria_label(title)
+                .aria_description(paired.next())
+                .font_weight(FontWeight::SEMIBOLD)
+                .relative()
+                .child(surface.visible_control(id)),
+        );
     for detail in paired.details() {
         body = body.child(line(detail, p.text, p));
     }
@@ -330,7 +341,11 @@ pub(super) fn form(
         }
     }
     if busy {
-        body = body.child(status("goal-contact", "Waiting for Lever…", p));
+        body = body.child(
+            status("goal-contact", "Waiting for Lever…", p)
+                .relative()
+                .child(surface.control("goal-contact".into(), false)),
+        );
     }
     footer = footer.child(surface.button(
         "goal-back",

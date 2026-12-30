@@ -75,10 +75,16 @@ subprocess.run(['git', '-C', {folder!r}, 'remote', 'add', 'origin', 'git@example
                              for row in session.agent_view()['state']['threads']))
     if not session.agent_view()['state']['list_view']:
         session.key('ctrl', 'l')
-    if not stub.control(session.agent_view(), 'thread:' + local):
-        drawer.expand_project(stub, project)
-    stub.click_control('thread:' + local, click=session.click)
+    if conversation:
+        stub.click_control('project-heading:' + project, click=session.click)
+    else:
+        if not stub.control(session.agent_view(), 'thread:' + local):
+            drawer.expand_project(stub, project)
+        stub.click_control('thread:' + local, click=session.click)
     session.wait('the original local thread opens', lambda: side.visible(session.agent_view(), local))
+    if conversation:
+        send = session.wait('the conversation is ready for a draft', lambda: stub.control(session.agent_view(), 'send'))
+        session.click(send['x'] - 224, send['y'] - 52)
     session.type(DRAFT)
     session.wait('the local draft is ready', lambda: session.agent_view()['draft'] == DRAFT)
     return project, local

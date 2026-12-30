@@ -975,7 +975,9 @@ impl AgentSurface {
             })
             .when(!label.is_empty(), |button| button.child(label))
             .map(|button| match &action {
-                ThreadAction::LoadHistory(_) => button.child(self.visible_control(control)),
+                ThreadAction::LoadHistory(_) | ThreadAction::Goal(crate::agent::controller::GoalAction::Paired(_)) => {
+                    button.child(self.visible_control(control))
+                }
                 _ => button.child(self.control(control, in_thread)),
             })
             .when(enabled, |button| {

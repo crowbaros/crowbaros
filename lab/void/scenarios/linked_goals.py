@@ -74,18 +74,19 @@ def exercise(stub, project, thread, remote):
         button = shown(control)
         session.click(button['x'] + button['w'] / 2, button['y'] + button['h'] / 2)
 
-    def frame(name):
-        drawer.frame(session, 'linked-goal-' + name, min_canvas=0.15)
+    def frame(name, control):
+        drawer.frame(session, 'linked-goal-' + name, dialog_control=control)
 
-    def terminal(stage):
-        output = stub.tmp + '/status-' + stage
-        command = shlex.join(['crowbar-agent', 'project', project, '--status'])
-        session.as_app(shlex.join(['sh', '-c', command + ' && echo GOALS-OK']), output)
+    def terminal():
+        return stub.crowbar_agent(shlex.join(['project', project, '--status']) + ' 2>&1')
 
-        def complete():
-            text = session.guest.ssh('cat ' + shlex.quote(output), check=False).stdout
-            return text.endswith('GOALS-OK\n') and text
-        return session.wait('the terminal reads the owning goal', complete)
+    def reveal(control):
+        for _ in range(8):
+            if current(control):
+                return
+            session.key('pagedown')
+            time.sleep(0.2)
+        shown(control)
 
     def send(brief, count):
         shown('goal-machine')
@@ -94,15 +95,17 @@ def exercise(stub, project, thread, remote):
         shown('goal-address')
         session.type(remote['task_address'])
         session.key('ret')
-        shown('goal-harness:0')
+        session.wait('the destination has returned its offer',
+                     lambda: current('goal-back') and not current('goal-address'))
+        reveal('goal-harness:0')
         if count == 1:
-            frame('01-offer')
+            frame('01-offer', 'goal-harness:0')
             session.check('neither linking nor inspection starts a task', not tasks() and not rows())
         choose('goal-harness:0')
         shown('goal-brief')
         session.type(brief)
         if count == 1:
-            frame('02-brief')
+            frame('02-brief', 'goal-brief')
         session.key('ctrl', 'ret')
         session.wait('only the requested task starts', lambda: len(tasks()) == count)
         shown('goal-stop')
@@ -112,13 +115,9 @@ def exercise(stub, project, thread, remote):
 
     def reconnect(task, address, capture=None):
         control = 'goal-reconnect:' + task
-        for _ in range(8):
-            if (button := current(control)) and button['h'] >= 18:
-                break
-            session.key('pagedown')
-            time.sleep(0.2)
+        reveal(control)
         if capture:
-            frame(capture)
+            frame(capture, control)
         choose(control)
         shown('goal-address')
         session.type(address)
@@ -142,13 +141,13 @@ def exercise(stub, project, thread, remote):
     session.check('only the brief reaches a read-only child', result['mode'] == 'read-only+never'
                   and linked_projects.owned(result, remote['folder'], [BRIEF])
                   and linked_projects.DRAFT not in json.dumps(result) and GOAL not in json.dumps(result))
-    status = terminal('checked')
+    status = terminal()
     session.check('the terminal attributes the result and check to the assigned machine',
                   all(text in status for text in [first, 'Writer', 'Goal revision 1', remote['folder'],
                                                    'Test command finished', 'Nothing was verified in the local project',
                                                    'Read the findings']) and linked_projects.DRAFT not in status)
-    session.key('pagedown')
-    frame('03-result')
+    reveal('goal-receipt:' + first)
+    frame('03-result', 'goal-receipt:' + first)
     second = send('wait', 2)
     signal('disconnect', 'offline')
     session.key('s')
@@ -156,7 +155,7 @@ def exercise(stub, project, thread, remote):
     session.wait('the goal has stopped here and is waiting for its assigned machine',
                  lambda: page()['goals'][0].get('pending_stops') == [thread])
     reconnect(second, remote['task_address'], '04-pending-stop')
-    pending = terminal('pending')
+    pending = terminal()
     session.check('no remote cancellation is implied by the local Stop',
                   'Stop unconfirmed' in pending and second in pending
                   and sorted(t['state'] for t in tasks()) == ['done', 'working'])
@@ -169,12 +168,12 @@ def exercise(stub, project, thread, remote):
         reconnect(second, address)
     session.wait('the stopped goal has no outstanding Stop',
                  lambda: (row := page()['goals'][0])['state'] == 'stopped' and not row.get('pending_stops'))
-    status = terminal('confirmed')
+    status = terminal()
     session.check('both results remain on the stopped goal',
                   'Stop unconfirmed' not in status and 'Stopped' in status and first in status and second in status
                   and 'Test command finished' in status)
-    session.key('pagedown')
-    frame('05-confirmed')
+    reveal('goal-receipt:' + second)
+    frame('05-confirmed', 'goal-receipt:' + second)
     session.key('esc')
     session.wait('the local draft is still in the original conversation',
                  lambda: (v := session.agent_view()) and side.visible(v, thread)

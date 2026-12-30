@@ -323,6 +323,7 @@ fn a_pending_stop_opens_a_visible_address_field_and_contacts_only_the_recorded_p
         }
     }}]}});
     deliver(&d.view, d.win, data);
+    assert!(has(d.win, Role::Status, "On Writer · Writer · Stop requested"));
     tab_to(&mut d, "goal-reconnect:remote", "Follow up Stop");
     d.keys("enter");
     assert!(has(d.win, Role::Button, "Send Stop and check"));
@@ -358,6 +359,7 @@ fn a_long_linked_folder_keeps_the_address_in_view_and_the_first_keystroke_in_its
         d.win,
         response(serial, Ok(PairedAnswer::Links(vec![selected.clone()]))),
     );
+    assert!(control_bounds(&d.view, d.win, "goal-machine:pair").is_none());
     tab_to(&mut d, "goal-machine:pair", "Choose Writer");
     d.keys("enter");
     d.win.update(Window::simulate_next_frame);
