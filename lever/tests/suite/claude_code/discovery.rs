@@ -1208,9 +1208,10 @@ fn native_controls_import_keeps_workflow_readers_and_ignores_unrelated_transcrip
         child("user",json!([{"type":"tool_result","tool_use_id":"toolu_read","content":"pages"}])),
         child("assistant",json!([{"type":"text","text":"Found blue."}])),
     ])).unwrap();
-    let (_lever, mut peer) = configured_parent(&dir.0, json!({}));
+    let (lever, mut peer) = configured_parent(&dir.0, json!({}));
     let rows = list(&mut peer, 1);
-    let saved = resume(&mut peer, rows[0]["thread"].as_str().unwrap());
+    let thread = rows[0]["thread"].as_str().unwrap();
+    let saved = resume(&mut peer, thread);
     let helpers = saved["turns"][0]["subagents"].as_array().unwrap();
     assert_eq!(helpers.len(), 3, "{helpers:?}");
     assert_eq!(helpers[0]["title"], "Survey");
@@ -1224,6 +1225,13 @@ fn native_controls_import_keeps_workflow_readers_and_ignores_unrelated_transcrip
     assert_eq!(helpers[2]["acts"][0]["state"], "done");
     assert_eq!(helpers[2]["acts"][0]["at"], "Checking.".len());
     assert_eq!(helpers[2].to_string().matches("Found blue.").count(), 1);
+    let cli = crate::codex::terminal(&dir.0, &lever);
+    let (ok, shown) = cli(&["subagent", thread, helpers[2]["subagent"].as_str().unwrap()], "");
+    assert!(ok, "{shown}");
+    let before = shown.find("Checking.").unwrap();
+    let read = shown.find("[act]").unwrap();
+    let after = shown.find("Found blue.").unwrap();
+    assert!(before < read && read < after, "{shown}");
     assert_no_claude_internals(
         &saved,
         &[

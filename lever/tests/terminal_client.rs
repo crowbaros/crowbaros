@@ -484,13 +484,19 @@ fn resume_for_links(lab: &Lab, turns: Value) -> (Running, UnixStream) {
     resume_record(lab, json!({"turns":turns}))
 }
 
-fn resume_record(lab: &Lab, mut record: Value) -> (Running, UnixStream) {
+fn resume_record(lab: &Lab, record: Value) -> (Running, UnixStream) {
+    let (client, stream) = resume_record_as(lab, record, &["--resume", "t-1"]);
+    client.wait_for_err("Switched on: fast, ultracode\n");
+    (client, stream)
+}
+
+fn resume_record_as(lab: &Lab, mut record: Value, args: &[&str]) -> (Running, UnixStream) {
     use std::os::unix::net::UnixListener;
 
     let socket = lab.directory.join("runtime/crowbar-lever");
     fs::create_dir_all(&socket).unwrap();
     let listener = UnixListener::bind(socket.join("person")).unwrap();
-    let client = Running::start(lab.agent(&["--resume", "t-1"]));
+    let client = Running::start(lab.agent(args));
     let (mut stream, _) = listener.accept().unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     assert_eq!(read_framed(&mut stream), json!({"version":1}));
@@ -500,8 +506,94 @@ fn resume_record(lab: &Lab, mut record: Value) -> (Running, UnixStream) {
     record["thread"] = json!("t-1");
     record["switches"] = json!({"deep":false,"fast":true,"ultracode":true});
     write_framed(&mut stream, &record);
-    client.wait_for_err("Switched on: fast, ultracode\n");
     (client, stream)
+}
+
+#[test]
+fn native_controls_focused_replay_splits_utf8_text_at_shared_act_offsets_in_order() {
+    let lab = Lab::empty();
+    let turns = json!([{"turn":1,"state":"done","message":"Check","subagents":[
+        {"subagent":"sub-1","state":"done","title":"Volume one",
+         "messages":[{"role":"prompt","text":"First prompt","order":0},
+            {"role":"answer","text":"Café chapter","order":1},
+            {"role":"person","text":"Then check the rest","order":4},
+            {"role":"answer","text":"End.","order":6}],
+         "acts":[{"act":"a","kind":"read","title":"Front","state":"done","at":5,"order":2},
+            {"act":"b","kind":"read","title":"Back","state":"done","at":5,"order":3},
+            {"act":"c","kind":"read","title":"Last","state":"done","at":13,"order":5}]}]}]);
+    let (mut client, _stream) = resume_record_as(&lab, json!({"turns":turns}), &["subagent", "t-1", "sub-1"]);
+    assert_eq!(client.ended(), 0);
+    let output = client.err.lock().unwrap();
+    let mut rest = output.as_str();
+    for part in [
+        "First prompt",
+        "Café",
+        "[act] Front",
+        "[act] Back",
+        "chapter",
+        "[you] Then check the rest",
+        "[act] Last",
+        "End.",
+    ] {
+        rest = rest
+            .split_once(part)
+            .unwrap_or_else(|| panic!("{part} out of order in {output:?}"))
+            .1;
+    }
+}
+
+#[test]
+fn native_controls_focused_answers_keep_words_and_spaces_between_deltas() {
+    let lab = Lab::empty();
+    let turns = json!([{"turn":1,"state":"working","message":"Check","subagents":[
+        {"subagent":"sub-1","state":"working","title":"Volume one"}]}]);
+    let (mut client, mut stream) = resume_record_as(&lab, json!({"turns":turns}), &["subagent", "t-1", "sub-1"]);
+    client.wait_for_err("Ctrl-D closes this view.");
+    for text in ["Check", "ing", " ", "chapter ", "two.", "\n", "One", " ", "page."] {
+        write_framed(
+            &mut stream,
+            &json!({"event":"subagent-text","thread":"t-1","turn":1,
+            "subagent":"sub-1","role":"answer","text":text}),
+        );
+    }
+    client.wait_for_err("two.");
+    write_framed(
+        &mut stream,
+        &json!({"event":"subagent","thread":"t-1","turn":1,
+        "subagent":"sub-1","title":"Volume one","state":"done"}),
+    );
+    assert_eq!(client.ended(), 0);
+    let output = client.err.lock().unwrap();
+    assert!(
+        output.contains("[subagent: Volume one] Checking chapter two.\n"),
+        "{output:?}"
+    );
+    assert!(output.contains("One page.\n"), "{output:?}");
+}
+
+#[test]
+fn native_controls_focused_requests_sanitize_saved_and_live_titles() {
+    let lab = Lab::empty();
+    let turns = json!([{"turn":1,"state":"working","message":"Check","subagents":[
+        {"subagent":"sub-1","state":"working","title":"Volume\u{1b}[31m one"}],
+        "requests":[{"request":"r-1","kind":"read","title":"Before","subagent":"sub-1"}]}]);
+    let (mut client, mut stream) = resume_record_as(&lab, json!({"turns":turns}), &["subagent", "t-1", "sub-1"]);
+    client.wait_for_err("Before");
+    write_framed(
+        &mut stream,
+        &json!({"event":"request","thread":"t-1","turn":1,"request":"r-2",
+        "kind":"read","title":"After","subagent":"sub-1"}),
+    );
+    client.wait_for_err("After");
+    write_framed(
+        &mut stream,
+        &json!({"event":"subagent","thread":"t-1","turn":1,
+        "subagent":"sub-1","title":"Done","state":"done"}),
+    );
+    assert_eq!(client.ended(), 0);
+    let output = client.err.lock().unwrap();
+    assert_eq!(output.matches("[request (Volume").count(), 2, "{output:?}");
+    assert!(!output.contains('\u{1b}'), "{output:?}");
 }
 
 #[test]

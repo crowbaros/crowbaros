@@ -79,6 +79,7 @@ pub(crate) fn open(lever: &mut Connection, thread: &str, id: &str) -> Result<End
                 if text.is_empty() {
                     continue;
                 }
+                answer.end_subagent_line();
                 let stop = text == "/stop";
                 let Some(current) = controls.as_ref().filter(|c| if stop { c.stop } else { c.steer }) else {
                     eprintln!("This subagent can’t take that action.");
@@ -96,6 +97,7 @@ pub(crate) fn open(lever: &mut Connection, thread: &str, id: &str) -> Result<End
                         if let Some(current) = &subagent.controls
                             && *seen.get_or_insert(current.run) != current.run
                         {
+                            answer.end_subagent_line();
                             eprintln!("This subagent started another run. Open it again to follow that run.");
                             break;
                         }

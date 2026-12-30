@@ -10,6 +10,7 @@ mod native_controls;
 mod nested;
 mod opencode;
 mod promotion;
+pub(crate) use promotion::terminal;
 mod real_claude;
 mod real_client;
 mod real_copies;
