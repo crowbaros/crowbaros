@@ -7,11 +7,12 @@ use crate::fulcrum::strip_share_fences;
 use crate::harness::SubagentLaunch;
 use files::{ReadRequest, Watch};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
 const MAX_READERS: usize = 1024;
+const MAX_WATCHES: usize = 16;
 const PREVIEW_WAIT: Duration = Duration::from_secs(3);
 
 pub(super) fn reader_call(session: &str, call: &str) -> String {
@@ -116,20 +117,26 @@ pub(super) fn bind(harness: &mut ClaudeHarness, thread: &str, launcher: &str, va
     };
     let resumed = workflow.resumes(run);
     let mut after = Vec::new();
+    let mut watched = HashSet::new();
     for (id, workflow) in &harness.workflows {
-        if !harness
+        let Some(folder) = harness
             .task_to_thread
             .get(id)
-            .is_some_and(|owner| owner.workflow_folder.as_deref() == Some(run))
-        {
+            .and_then(|owner| owner.workflow_folder.as_deref())
+        else {
             continue;
+        };
+        if workflow.watching() {
+            watched.insert(folder);
         }
-        if workflow.finishing.is_none() || !resumed {
-            return;
+        if folder == run {
+            if workflow.finishing.is_none() || !resumed {
+                return;
+            }
+            after.push(id.clone());
         }
-        after.push(id.clone());
     }
-    if harness.workflows.values().filter(|w| w.watching()).count() >= 16 {
+    if watched.len() >= MAX_WATCHES && !watched.contains(run) {
         return;
     }
     let (Some(workflow), Some(owner)) = (

@@ -2,13 +2,15 @@ use super::{heard, idle_claude, new_uuid_v4};
 use crate::claude::{CLAUDE_CONFIG_DIR_ENV, ClaudeHarness, workflow::poll_due};
 use crate::harness::HarnessEvent;
 use serde_json::json;
+use std::fmt::Write;
 use std::fs;
 use std::time::{Duration, Instant};
 
 const BLUE: &str = "a2000000000000002";
 const RED: &str = "a1000000000000001";
 
-enum Reject {
+#[derive(Clone, Copy)]
+enum ResumeAt {
     DuringFinalRead,
     DuringHandoff,
     AfterCompletion,
@@ -16,17 +18,17 @@ enum Reject {
 
 #[test]
 fn native_controls_a_resume_rejected_during_the_final_read_keeps_the_readers_transcript() {
-    rejected_resume(Reject::DuringFinalRead);
+    rejected_resume(ResumeAt::DuringFinalRead);
 }
 
 #[test]
 fn native_controls_a_resume_rejected_after_an_in_flight_read_keeps_the_readers_transcript() {
-    rejected_resume(Reject::DuringHandoff);
+    rejected_resume(ResumeAt::DuringHandoff);
 }
 
 #[test]
 fn native_controls_a_resume_rejected_after_the_original_finished_keeps_the_readers_transcript() {
-    rejected_resume(Reject::AfterCompletion);
+    rejected_resume(ResumeAt::AfterCompletion);
 }
 
 fn reader_files(config: &std::path::Path, session: &str) {
@@ -53,7 +55,7 @@ fn reader_files(config: &std::path::Path, session: &str) {
     ] {
         let row = json!({"sessionId":session,"isSidechain":true,"agentId":BLUE,"type":role,
             "message":{"role":role,"content":content}});
-        transcript.push_str(&format!("{row}\n"));
+        writeln!(transcript, "{row}").unwrap();
     }
     fs::write(folder.join(format!("agent-{BLUE}.jsonl")), transcript).unwrap();
 }
@@ -76,7 +78,19 @@ fn group_done(event: &HarnessEvent) -> bool {
         if harness_subagent_id == "group" && state == "done")
 }
 
-fn rejected_resume(when: Reject) {
+fn start_workflow(harness: &mut ClaudeHarness, session: &str, task: &str, call: &str, run: &str) {
+    for event in [
+        json!({"type":"system","session_id":session,"subtype":"task_started","task_type":"local_workflow",
+            "task_id":task,"tool_use_id":call,"workflow_name":"Check the index"}),
+        json!({"type":"user","session_id":session,"message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":call,"content":"Workflow launched"}]},
+            "tool_use_result":{"status":"async_launched","taskId":task,"taskType":"local_workflow","runId":run}}),
+    ] {
+        heard(harness, event);
+    }
+}
+
+fn pending_resume(when: ResumeAt, others: usize) -> (tempfile::TempDir, ClaudeHarness, String, Vec<HarnessEvent>) {
     let mut harness = idle_claude();
     let session = new_uuid_v4();
     harness.thread_to_session.insert("t".into(), session.clone());
@@ -86,20 +100,28 @@ fn rejected_resume(when: Reject) {
         .env
         .push((CLAUDE_CONFIG_DIR_ENV.into(), config.path().display().to_string()));
     reader_files(config.path(), &session);
-    for event in [
+    heard(
+        &mut harness,
         json!({"type":"system","subtype":"init","session_id":session}),
-        json!({"type":"system","session_id":session,"subtype":"task_started","task_type":"local_workflow",
-            "task_id":"group","tool_use_id":"launch","workflow_name":"Check the index"}),
-        json!({"type":"user","session_id":session,"message":{"role":"user","content":[
-            {"type":"tool_result","tool_use_id":"launch","content":"Workflow launched"}]},
-            "tool_use_result":{"status":"async_launched","taskId":"group","taskType":"local_workflow","runId":"wf_index"}}),
-        json!({"type":"system","session_id":session,"subtype":"task_progress","task_id":"group","tool_use_id":"launch",
-            "workflow_progress":[{"type":"workflow_agent","agentId":RED,"label":"Check red","state":"start"}]}),
-    ] {
-        heard(&mut harness, event);
+    );
+    for index in 0..others {
+        let task = format!("other-{index}");
+        let run = format!("wf_other_{index}");
+        start_workflow(&mut harness, &session, &task, &format!("call-{index}"), &run);
+        assert_eq!(harness.task_to_thread[&task].workflow_folder.as_ref(), Some(&run));
     }
+    start_workflow(&mut harness, &session, "group", "launch", "wf_index");
+    assert_eq!(
+        harness.task_to_thread["group"].workflow_folder.as_deref(),
+        Some("wf_index")
+    );
+    heard(
+        &mut harness,
+        json!({"type":"system","session_id":session,"subtype":"task_progress","task_id":"group","tool_use_id":"launch",
+        "workflow_progress":[{"type":"workflow_agent","agentId":RED,"label":"Check red","state":"start"}]}),
+    );
     let mut events = Vec::new();
-    if matches!(when, Reject::DuringHandoff) {
+    if matches!(when, ResumeAt::DuringHandoff) {
         poll_due(&mut harness, &mut events);
     }
     for event in [
@@ -116,15 +138,20 @@ fn rejected_resume(when: Reject) {
     );
     poll_due(&mut harness, &mut events);
     poll_until(&mut harness, &mut events, |_, events| match when {
-        Reject::DuringFinalRead => true,
-        Reject::DuringHandoff => events
+        ResumeAt::DuringFinalRead => true,
+        ResumeAt::DuringHandoff => events
             .iter()
             .any(|event| matches!(event, HarnessEvent::SubagentMessage { text, .. } if text == "Red.")),
-        Reject::AfterCompletion => events.iter().any(group_done),
+        ResumeAt::AfterCompletion => events.iter().any(group_done),
     });
     assert!(!events.iter().any(
         |event| matches!(event, HarnessEvent::SubagentUpdated { title: Some(title), .. } if title == "Check blue")
     ));
+    (config, harness, session, events)
+}
+
+fn rejected_resume(when: ResumeAt) {
+    let (_config, mut harness, session, mut events) = pending_resume(when, 0);
     events.extend(heard(
         &mut harness,
         json!({"type":"user","session_id":session,"message":{"role":"user","content":[
@@ -135,7 +162,7 @@ fn rejected_resume(when: Reject) {
     assert_eq!(events.iter().filter(|event| group_done(event)).count(), 1, "{events:?}");
     assert_eq!(
         events.last().is_some_and(group_done),
-        !matches!(when, Reject::AfterCompletion)
+        !matches!(when, ResumeAt::AfterCompletion)
     );
     assert_eq!(
         events
@@ -145,10 +172,46 @@ fn rejected_resume(when: Reject) {
         1,
         "{events:?}"
     );
-    assert_reader(&harness, &events);
+    assert_reader(&harness, &events, "group", false);
 }
 
-fn assert_reader(harness: &ClaudeHarness, events: &[HarnessEvent]) {
+#[test]
+fn native_controls_a_successful_resume_shares_the_original_workflows_watcher_slot() {
+    for (when, others) in [
+        (ResumeAt::AfterCompletion, 15),
+        (ResumeAt::DuringFinalRead, 15),
+        (ResumeAt::AfterCompletion, 14),
+    ] {
+        let (_config, mut harness, session, mut events) = pending_resume(when, others);
+        start_workflow(&mut harness, &session, "next", "second", "wf_index");
+        assert_eq!(
+            harness.task_to_thread["next"].workflow_folder.as_deref(),
+            Some("wf_index")
+        );
+        start_workflow(&mut harness, &session, "unrelated", "fresh", "wf_fresh");
+        assert_eq!(
+            harness.task_to_thread["unrelated"].workflow_folder.as_deref(),
+            (others == 14).then_some("wf_fresh")
+        );
+        events.extend(heard(
+            &mut harness,
+            json!({"type":"system","session_id":session,"subtype":"task_progress",
+            "task_id":"next","tool_use_id":"second","workflow_progress":[
+                {"type":"workflow_agent","agentId":BLUE,"label":"Check blue","state":"start"}]}),
+        ));
+        heard(
+            &mut harness,
+            json!({"type":"system","session_id":session,"subtype":"task_notification",
+            "task_id":"next","tool_use_id":"second","status":"completed"}),
+        );
+        poll_until(&mut harness, &mut events, |h, _| !h.workflows.contains_key("next"));
+        assert!(!harness.workflows.contains_key("group"));
+        assert_eq!(events.iter().filter(|event| group_done(event)).count(), 1);
+        assert_reader(&harness, &events, "next", true);
+    }
+}
+
+fn assert_reader(harness: &ClaudeHarness, events: &[HarnessEvent], parent: &str, reported: bool) {
     let mut trace = Vec::new();
     for event in events {
         let (id, item) = match event {
@@ -177,8 +240,9 @@ fn assert_reader(harness: &ClaudeHarness, events: &[HarnessEvent]) {
         };
         let owner = &harness.task_to_thread[id];
         if owner.native_task == BLUE {
-            assert_eq!(owner.parent.as_deref(), Some("group"));
-            assert!(!owner.stop && !owner.reported);
+            assert_eq!(owner.parent.as_deref(), Some(parent));
+            assert_eq!(owner.reported, reported);
+            assert!(!owner.stop);
             trace.push(item);
         }
     }
