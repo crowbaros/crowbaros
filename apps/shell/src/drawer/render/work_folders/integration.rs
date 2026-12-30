@@ -58,9 +58,12 @@ fn source(from: &IntegrationSource, p: Palette) -> Div {
     }
     column()
         .child(heading(words.join(" · "), p))
+        .children(from.version.as_ref().map(|version| version.label()))
         .child(from.folder.path.clone())
         .children(from.basis.clone())
-        .child(format!("Version {}", from.revision.get(..12).unwrap_or(&from.revision)))
+        .when(from.version.is_none(), |body| {
+            body.child(format!("Version {}", from.revision.get(..12).unwrap_or(&from.revision)))
+        })
 }
 
 fn limits(other: u32) -> Div {
@@ -188,6 +191,10 @@ impl AgentSurface {
         }
         let selection = &picker.integration;
         let (label, choice) = match selection.view.as_deref() {
+            None if picker.versions.is_some() => {
+                let review = picker.versions.as_ref()?.chosen()?;
+                ("Compare changes".into(), Choice::Chosen(review.review.clone()))
+            }
             None if !selection.copies.is_empty()
                 && picker
                     .review

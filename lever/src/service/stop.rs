@@ -115,6 +115,7 @@ impl Service {
         if saved.replayed {
             return Vec::new();
         }
+        self.cancel_goal_integrations(&saved.thread, &saved.goal.goal);
         let stopping = matches!(saved.goal.change, GoalChangeKind::Stop | GoalChangeKind::Correct);
         if stopping {
             self.cancel_goal_checks(&saved.thread, &saved.goal.goal);

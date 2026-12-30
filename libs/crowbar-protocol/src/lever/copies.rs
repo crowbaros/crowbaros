@@ -105,6 +105,8 @@ pub struct Alternative {
 /// A selection for later integration. No files change when it is recorded.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChosenVersion {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_revision: Option<u64>,
     pub turn: u64,
     pub outcome: TurnState,
     pub revision: String,

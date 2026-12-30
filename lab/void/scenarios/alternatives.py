@@ -5,7 +5,7 @@ import time
 
 from desktop_session import APPEARANCE_CONFIG
 from scenarios import alternatives_turn as script, delegate_copies as copies, drafts, drawer, notifications, side
-from scenarios import task_workspace
+from scenarios import goal_integration, goal_versions, task_workspace
 
 
 NOTE = 'Keep the map'
@@ -75,11 +75,14 @@ def reveal(stub, control, *, taller_than=0):
     raise AssertionError(f'Could not reach {control} in the parent')
 
 
-def exercise(stub, parent, guide):
+def exercise(stub, project, parent, guide):
     session = stub.session
     home = session.snapshot()['workspace']
     original = copies.files(stub, guide)
-    sent = side.person(stub, op='send', thread=parent, text=script.START)
+    work = goal_integration.add(stub, project, parent, 'Compare three endings for the guide')
+    sent = side.person(stub, op='send', thread=parent, text=script.START, conversation=project,
+                       draft_key='endings', goal=work, expected_mode=side.record(stub, parent)['mode'],
+                       workspace=dict(type='root', folder=guide))
     session.check('The parent starts the comparison', sent['reply'] == 'sent')
     session.wait('All three endings return together',
                  lambda: side.record(stub, parent)['turns'][-1].get('answer') == script.READY, timeout=90)
@@ -152,7 +155,7 @@ def exercise(stub, parent, guide):
     session.key('backspace')
     session.wait('Editing the draft did not send it', parent_here)
     compare()
-    drawer.frame(session, 'alternatives-04-compare', min_canvas=0.02)
+    drawer.frame(session, 'alternatives-04-compare', dialog_control='choose-version:' + tasks[0]['task'])
     tab(2)
     session.key('ret')
     child = tasks[0]['child']
@@ -175,13 +178,13 @@ def exercise(stub, parent, guide):
     session.key('spc')
     see('save-versions')
     session.check('Selection waits for Save choice', inspect() == revised)
-    drawer.frame(session, 'alternatives-06-selected', min_canvas=0.02)
+    drawer.frame(session, 'alternatives-06-selected', dialog_control='save-versions')
     press('save-versions')
     see('choose-version:' + tasks[0]['task'])
     saved = inspect()
     session.check('Saving refers to the reviewed revision and keeps all copies',
                   chosen(saved, revision) and [page(task) for task in tasks] == pages and copies.files(stub, guide) == original)
-    drawer.frame(session, 'alternatives-07-saved', min_canvas=0.02)
+    drawer.frame(session, 'alternatives-07-saved', dialog_control='compare-chosen')
     close()
 
     def kept():
@@ -196,6 +199,18 @@ def exercise(stub, parent, guide):
     session.wait('Back keeps the decision and the unsent message',
                  lambda: kept() and task_workspace.at(session.snapshot(), home, None, windows))
     session.check('The observed start and the reviewed work survive the visit', inspect() == saved)
+    time.sleep(5.1)
+    closed, = task_workspace.replies(stub, tasks[1]['child'],
+                                     dict(name='windows_close', arguments=dict(window=windows[1][0])))
+    session.check('The second thread closed its own Editor',
+                  closed.get('window') == windows[1][0] and closed.get('closed') is True)
+    session.wait('The second Editor closes', lambda: all(w['address'] != windows[1][0]
+                                                         for w in session.snapshot()['clients']))
+    after_close = inspect()
+    session.check('Closing a window keeps all three endings and the same choice',
+                  chosen(after_close, revision) and [page(task) for task in tasks] == pages
+                  and after_close['versions'][0] == saved['versions'][0] and copies.files(stub, guide) == original)
+    saved = after_close
     session.run('sv stop crowbar-lever')
     try:
         session.wait('The drawer sees Lever disconnect', lambda: not session.agent_view()['state']['connected'])
@@ -212,7 +227,7 @@ def exercise(stub, parent, guide):
     see('remove-copies')
     press('remove-copies')
     see('discard-copy-work')
-    drawer.frame(session, 'alternatives-08-unique', min_canvas=0.02)
+    drawer.frame(session, 'alternatives-08-unique', dialog_control='discard-copy-work')
     close()
     session.check('Declining discard keeps all three endings', [page(task) for task in tasks] == pages)
     compare()
@@ -239,6 +254,7 @@ def exercise(stub, parent, guide):
         time.sleep(0.5)
         session.capture('drawer-alternatives-09-light-large')
         close()
+    goal_versions.combine(stub, project, work, receipt, after, guide, NOTE, copies.files)
 
 
 def run(session):
@@ -250,4 +266,4 @@ def run(session):
         session.check('Lever has the example guide', opened['reply'] == 'project-saved')
         drafts.open_drawer(session)
         parent = copies.open_parent(stub, guide, opened['project'])
-        exercise(stub, parent, guide)
+        exercise(stub, opened['project'], parent, guide)

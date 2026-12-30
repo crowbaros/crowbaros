@@ -211,7 +211,7 @@ impl Service {
             guidance_on_copies(above.map(String::as_str))
         };
         if versions {
-            guidance.push_str(" Keep the alternative versions in their own copies. Compare their evidence and tell the person where to inspect each version. Choosing saves a preference only. Leave the project and all versions alone until the person asks for a separate action.");
+            guidance.push_str(" Keep the alternatives in their own copies. Compare the evidence for each, including any failed or unavailable version. The person can open Compare versions from the goal or the assignment. Choosing saves a preference only. Leave selection, preview and application to the person. A check in a copy does not verify the project.");
         }
         Ok(guidance)
     }

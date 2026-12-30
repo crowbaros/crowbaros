@@ -88,7 +88,10 @@ fn goal_integration_dismissing_the_panel_or_opening_the_review_cancels_its_inspe
         closed(agent, key, effects);
     }
     let (mut agent, target, key) = pending_goal();
-    let effects = act(&mut agent, GoalAction::Copies(target, Some("i-map".into())));
+    let effects = act(
+        &mut agent,
+        GoalAction::Copies(target, GoalCopies::Result("i-map".into())),
+    );
     assert!(effects.iter().any(|effect| matches!(effect,
         AgentEffect::SendLeverCommand(AgentCommand::Integrate { request, .. })
             if matches!(request.action, Action::Review { .. }))));
@@ -100,6 +103,28 @@ fn goal_integration_losing_the_project_cancels_the_inspection_when_the_panel_clo
     let (mut agent, _, key) = pending_goal();
     let effects = agent.handle_event(parse_agent_event(&json!({"event":"projects","projects":[]})).unwrap());
     closed(agent, key, effects);
+}
+
+#[test]
+fn goal_alternatives_the_receipt_keeps_each_chosen_file_version_beside_its_copy_after_the_tasks_leave_view() {
+    let (mut agent, _, key) = pending_goal();
+    let mut inspection = review();
+    inspection["type"] = json!("inspection");
+    let sources = ["opening", "ending"].map(|name| {
+        json!({
+            "copy":name, "folder":{"path":format!("/copies/{name}"),"identity":name},
+            "thread":name,"task":name,"start":"initial","revision":format!("comparison-{name}"),
+            "version":{"group":"maps","task":name,"basis":"common","decision":2,
+                "chosen":{"goal_revision":1,"turn":2,"outcome":"done","revision":format!("edit-{name}"),"at":1}}
+        })
+    });
+    inspection["receipt"]["sources"] = json!(sources);
+    agent.handle_event(reply(key, inspection, None));
+    let status = agent.project().goals().unwrap().destination.as_deref().unwrap();
+    for name in ["opening", "ending"] {
+        let source = format!("From copy {name}\nChoice 2 · turn 2 · Version edit-{name}");
+        assert!(status.contains(&source), "{status}");
+    }
 }
 
 fn continued_status(applied: &str, earlier: Option<&str>) -> String {

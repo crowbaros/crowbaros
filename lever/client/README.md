@@ -833,7 +833,8 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   `node_modules` folders in ordinary copies. A later ignore rule can’t
   hide changes to files present at the start. If work was interrupted,
   you can choose a successful later pass in that child while the group
-  stays on hold.
+  stays on hold. You can compare its changes for the goal. Resolve the
+  group before removing the copy.
 
   ```sh
   crowbar-agent versions t-book g-endings
@@ -851,10 +852,32 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
 
   This saves the choice for later. The project and every copy stay as
   they are. With a fresh review, use `--clear` in place of all the
-  `--choose` options to clear the choice. If any version or the saved
-  choice changes, run `versions` again before deciding. To discard a
-  finished alternative, run `crowbar-agent remove-copy PROJECT COPY`
-  and review the files. Unique work needs a separate confirmation.
+  `--choose` options to clear the choice.
+
+  For a goal, `crowbar-agent project Book --status` gives the
+  `versions` command for up to eight groups, separately from the latest
+  tasks. Find earlier groups in the project conversation. Check the
+  current goal revision and each copy’s latest turn. After a correction
+  or a change to a chosen copy, run `versions` again and choose the
+  whole set for the current instructions. A failed or unavailable version
+  stays unselected. After Stop or Finish the recorded choice still shows
+  the turn and goal revision you chose. Visiting a workspace needs a display.
+  Reading a thread, revising it, choosing and combining files all work in
+  the terminal.
+
+  **Compare chosen changes** prints the
+  [integration command](#keeping-changes-from-copies) with those copy
+  IDs, the goal and the expected revision. **Version** shows the first
+  12 characters of the full revision in **Chosen files**. Add `--keep`
+  for each change to preview. Stop there to keep the project untouched.
+  After applying, use `integration` to check the result in the project
+  and `project Book --status` to see the evidence at the goal.
+
+  For a thread you made independent, select its copy separately with
+  `crowbar-agent integrate Book COPY --for-goal GOAL --expect REV`.
+  To discard a finished alternative, run
+  `crowbar-agent remove-copy PROJECT COPY` and review the files.
+  Unique work needs a separate confirmation.
 - **[Move a parent](../README.md#moving-a-parent).** While a child works,
   wait for the parent to finish its turn. Use
   `crowbar-agent --resume PARENT --model MODEL` for another Model on the

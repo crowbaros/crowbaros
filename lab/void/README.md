@@ -39,7 +39,7 @@ Their [build](../../base/README.md#what-the-host-needs) replaces
 | [Stop a task group](#review-stopping-a-task-group) | `lab/void/desktop_check.py --only group-stop` | Seven `drawer-group-*.png` frames, sibling groups, a restart and an independent thread |
 | [Delegates in copies](#review-delegates-in-copies) | `lab/void/desktop_check.py --only delegate-copies` | The `drawer-copies-*.png` frames cover keyboard selection, cancellation, the applied result, a combined check, recovery, removal, a refused copy and Stop |
 | [Visiting an assigned child](#visit-a-childs-workspace) | `lab/void/desktop_check.py --only task-workspace` | Six `drawer-workspace-*.png` frames, two live previews, a workspace visit, a return and **Bring here** |
-| [Comparing versions](#compare-versions) | `lab/void/desktop_check.py --only alternatives` | Nine `drawer-alternatives-*.png` frames, three visits, a revision, a saved choice, a restart and a separate decision about unique work |
+| [Comparing versions](#compare-versions) | `lab/void/desktop_check.py --only alternatives` | Twenty-four `drawer-alternatives-*.png` frames, three visits, a revision, restart, correction, a choice of two and a check in the project |
 | [Task messages](#review-task-messages) | `lab/void/desktop_check.py --only task-messages` | Four `drawer-messages-*.png` frames, a group discussion, a decision in the child and Back to the parent |
 | [Ask in Side](#review-side) | `lab/void/desktop_check.py --only side` | 13 `drawer-side-*.png` frames, quoted text, parent and Side, Stop, promotion, search, a refused start and a shared copy |
 | [Project organization](#review-project-organization) | `lab/void/desktop_check.py --only project-organization` | 12 `organize-*.png` frames, project menus, ordering, search, paging, restart and a request elsewhere |
@@ -1018,14 +1018,21 @@ order.
 | Press Tab twice and Enter. Send **Mention the tide**. | 05 | The first child answers in its own thread. Escape returns to the parent and its draft. |
 | Compare again. Press Tab and Space. | 06 | The first version has a second turn. **Deselect** and **Save choice** are available. The choice is still local to the drawer. |
 | Choose **Save choice**. | 07 | Check the saved turn number and the message that the files are unchanged. |
-| Visit the chosen ending and return. Restart Lever and read `crowbar-agent versions`. Compare again. Tab six times and press Enter to review the second copy, then review unique work. | 08 | The terminal and drawer agree. The warning names the second copy’s unique work. **Keep** and **Discard and remove** are separate. |
+| Visit the chosen ending and return. Close the second Editor. Restart Lever and read `crowbar-agent versions`. Compare again. Tab six times and press Enter to review the second copy, then review unique work. | 08 | The terminal and drawer agree. The warning names the second copy’s unique work. **Keep** and **Discard and remove** are separate. |
 | Press Escape. Repeat that review and confirm discard. Switch to light colors and 20 px text, compare again and press Tab. | 09 | The second copy is gone. Its assignment stays readable. The first choice remains. Check that focus, wrapping and controls fit. |
+| Correct the goal in the terminal. Press Ctrl+Shift+G, then A. Open the first thread and press Alt+Left. | 10–11 | The earlier choice is visible. The new instructions need another choice. Back returns to the same goal and draft. |
+| Press A and choose the first and third versions. Save, compare and keep the tide ending and the separate ticket note. | 12–14 | Both turns and their copies are identifiable. The competing ending stays out. The preview leaves the guide untouched. |
+| Apply the selection, review the saved result and run **Check the guide**. Press Escape. | 15–18 | The applied result starts unverified. The successful check names the original folder and the corrected goal. Back shows the evidence at that goal. |
+| Narrow the drawer to 360 pixels. Reopen the choice, Tab to the first thread, open it and widen the drawer. | 19–23 | The choice fits at the narrow width. The thread stays open at 744, 792, 984 and 1,032 pixels. |
+| Press Alt+Left and Escape. Press Ctrl+O, Ctrl+Shift+G and A. Tab to the first version. Dock the window and type in the draft. | 24 | The same choice opens in the Agent window. The first key reaches the parent’s draft after returning. |
 
 The route checks the window IDs, workspace owners, starting points, draft,
 grants, recorded turns and file contents. An edit in one version leaves
 both siblings and the original intact. Closing the discard question keeps
-every copy. The final check compares the surviving files with the versions
-that were reviewed.
+every copy. Closing one Editor changes no choice. The
+[goal check](scenarios/goal_versions.py) compares the surviving files
+with the versions that were reviewed and checks both selected changes
+in the original folder.
 
 ### Check Auto across harnesses
 

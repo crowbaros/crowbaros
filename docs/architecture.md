@@ -3531,11 +3531,41 @@ from what [Lever supports today](../lever/README.md#delegate).
   and its starting point with its task, including after a revision.
   Visits change no ownership or permissions. The [comparison](../lever/README.md#versions)
   keeps assigned outcomes separate from later work. A successful revision
-  of interrupted work can be chosen while the group remains on hold. The
-  hold still prevents removal. Comparison stops at a promoted child.
+  of interrupted work can be chosen and compared for a goal while the
+  group remains on hold. The hold still prevents removal. A promoted
+  child keeps its original assignment in the record. The person can
+  select its copy independently. Its former choice gives no authority
+  over later work in that thread.
   Verify ownership, outcomes and working files again before saving a
   choice. Save the entire selection together, naming the exact turn and
-  revision of each version. An older event cannot reverse the decision.
+  revision of each version. For a goal, bind the review and the choice
+  to the current instructions. Keep the original assignment revision
+  with the group. An older event cannot reverse the decision.
+  When bringing back alternatives for that goal, require the whole
+  saved choice for each group in the comparison. Bind the change IDs
+  and preview to every group's decision, even if only one group
+  contributes changes. While applying, hold those decisions until the
+  worker finishes. Check for an active application when recording the
+  choice, including when the review started earlier. Recheck the attached
+  turns and working files after a restart and before each write. Read
+  the chosen files in full before the first write. For later writes in
+  that application, walk each copy again and check its Git state and
+  ignore rules. Reuse a file digest only at the same path in the same
+  copy with the same device, inode, size, mode, modification time and
+  change time. Read the selected inputs and destination again for each
+  write. Check the chosen copies on both sides of the last request for
+  permission to write. A copy can change while the worker waits for
+  the reply. Stop, a goal revision or a closed connection can withdraw
+  permission even after the service grants it. Withdraw it when a
+  chosen child starts another turn, becomes independent, is archived
+  with or without its parent, or is deleted. On shutdown withdraw all
+  grants before closing connections or waiting for workers. Check for
+  withdrawal after reading the staged file and the destination, just
+  before each forward rename. The worker can still put a displaced
+  original back and clean up its temporary files.
+  Keep the decision with each contributing source in the receipt.
+  A correction, a new choice or a change to a chosen version
+  invalidates the earlier selection.
   Selecting grants no authority to integrate or discard. Use the existing
   review and confirmation for removal, including a separate decision for
   unique work.

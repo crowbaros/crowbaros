@@ -1,7 +1,7 @@
 mod goal;
 pub use goal::*;
 
-use super::{ChangeKind, CopyFolder, GoalWork, ProjectScript, ProjectScriptStatus};
+use super::{ChangeKind, ChosenVersion, CopyFolder, GoalWork, ProjectScript, ProjectScriptStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -92,8 +92,33 @@ impl IntegrationAction {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelectedVersion {
+    pub group: String,
+    pub task: String,
+    pub basis: String,
+    pub decision: u64,
+    pub chosen: ChosenVersion,
+}
+
+impl SelectedVersion {
+    pub fn label(&self) -> String {
+        let revision = &self.chosen.revision;
+        format!(
+            "Choice {} · turn {} · Version {} · {} · {}",
+            self.decision,
+            self.chosen.turn,
+            revision.get(..12).unwrap_or(revision),
+            self.group,
+            self.task
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IntegrationSource {
     pub copy: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<Box<SelectedVersion>>,
     pub folder: CopyFolder,
     pub thread: Option<String>,
     pub task: Option<String>,

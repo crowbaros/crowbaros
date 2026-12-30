@@ -4320,6 +4320,7 @@ impl Service {
                 return Err(error_outcome(error.code(), error.message()));
             }
         };
+        self.cancel_chosen_integrations(&target.thread_id);
         let written = match prepared.origin {
             SendOrigin::Wait(wait) if request.retry.is_none() => self
                 .record()
@@ -5087,6 +5088,9 @@ impl Service {
             project_limit,
             now: started_at,
         };
+        for launch in &launches {
+            self.cancel_chosen_integrations(&launch.target.thread_id);
+        }
         let super::record::RecordedGroup {
             receipt,
             mut broadcasts,
@@ -5222,6 +5226,7 @@ impl Service {
         };
         let now = unix_now();
         let limit = self.assignment_limit(waiting.project.as_deref());
+        self.cancel_chosen_integrations(&launch.target.thread_id);
         match self.record().begin_waiting(&task, &plan, now, limit, log) {
             Ok(Some((turn, mut broadcasts))) => {
                 broadcasts.extend(self.launch_assignment(launch, turn, now, log));
@@ -5296,6 +5301,9 @@ impl Service {
             project_limit: checked.project_limit,
             now,
         };
+        for (target, _, _) in &launches {
+            self.cancel_chosen_integrations(&target.thread_id);
+        }
         let turns = match self.record().begin_recovery(&request, folder, &plan, admission) {
             Ok(turns) => turns,
             Err(err) => return turn_write_failed(Vec::new(), &err, log),

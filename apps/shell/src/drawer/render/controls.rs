@@ -155,6 +155,7 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
                     match choice {
                         Copy(id) => format!("compare-copy:{id}"),
                         Compare => "compare-copies".into(),
+                        Chosen(_) => "compare-chosen".into(),
                         Keep(id) => format!("keep-change:{id}"),
                         Preview => "preview-selection".into(),
                         Reselect => "edit-selection".into(),

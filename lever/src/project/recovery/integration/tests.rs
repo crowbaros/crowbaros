@@ -1,3 +1,4 @@
+mod alternatives;
 mod checks;
 mod finished;
 mod goals;
@@ -92,6 +93,7 @@ impl Kit {
                     remember(&state, &copy, &copies::prepared_folder(&copy)?)?;
                     sources.push(Source {
                         copy: *copy,
+                        version: None,
                         thread: Some(format!("t-{index}")),
                         first_turn: None,
                         assignment: None,
@@ -155,6 +157,7 @@ impl Kit {
         Job {
             keeper: self.keeper.clone(),
             settlement: Default::default(),
+            cancelled: Default::default(),
             plan: self.plan.clone(),
             reports,
             action,

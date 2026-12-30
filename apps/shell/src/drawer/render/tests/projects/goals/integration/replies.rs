@@ -24,7 +24,10 @@ fn pending_goal() -> (AgentController, GoalTarget, String) {
 fn open_review() -> (AgentController, String) {
     let (mut agent, target, inspection) = pending_goal();
     agent.handle_event(response(inspection, "inspection", true));
-    let effects = act(&mut agent, GoalAction::Copies(target, Some("i-map".into())));
+    let effects = act(
+        &mut agent,
+        GoalAction::Copies(target, GoalCopies::Result("i-map".into())),
+    );
     let key = expect_request(commands(effects), Action::Review { point: "i-map".into() });
     (agent, key)
 }
@@ -381,7 +384,7 @@ fn goal_integration_a_recovery_receipt_survives_a_revision_saved_after_the_last_
 fn applying() -> (AgentController, String, Value) {
     let (mut agent, target, inspection) = pending_goal();
     agent.handle_event(response(inspection, "inspection", true));
-    let effects = act(&mut agent, GoalAction::Copies(target, None));
+    let effects = act(&mut agent, GoalAction::Copies(target, GoalCopies::Project));
     let (key, target) = commands(effects)
         .find_map(|command| match command {
             AgentCommand::ManageCopies { key, target, .. } => Some((key, target)),

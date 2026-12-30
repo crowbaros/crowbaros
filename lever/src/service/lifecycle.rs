@@ -310,6 +310,13 @@ impl Service {
             return waits;
         }
         if let Some(archived) = archive {
+            if archived {
+                self.stop_project_actions(Some(thread), None);
+                self.cancel_chosen_integrations(thread);
+                for child in &children {
+                    self.cancel_chosen_integrations(child);
+                }
+            }
             if let Err(e) = self.record().archive(thread, archived, &children) {
                 return error_outcome(ErrorCode::StorageError, &e);
             }
@@ -431,6 +438,8 @@ impl Service {
                 });
             }
         }
+        self.stop_project_actions(Some(thread), None);
+        self.cancel_chosen_integrations(thread);
         let mut ended_titles = self.close_private_requests(thread, None, "deleted", log);
         self.secret_files().delete_inputs(thread);
         ended_titles.extend(self.private_receipts(log));
