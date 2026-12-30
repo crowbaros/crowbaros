@@ -3,7 +3,7 @@ use crate::agent::controller::{PairedAction, PasteFailure};
 use crate::agent::types::PairedAnswer;
 use crowbar_protocol::lever::{
     DelegateAccess, DelegateCapacity, FleetAssignment, FleetGoal, FleetTaskReport, FleetWork, LinkedGoalTask,
-    LinkedProject, LinkedProjectRequest as Request, LinkedTarget, PairedGoalTask,
+    LinkedProject, LinkedProjectRequest as Request, LinkedTarget, MAX_PAIRED_BRIEF_BYTES, PairedGoalTask,
 };
 use std::net::SocketAddr;
 
@@ -47,6 +47,10 @@ impl PairedForm {
         matches!(&self.step, PairedStep::Review { selected: Some(_), .. }) && self.pending.is_none()
     }
 
+    pub(crate) fn brief_ready(&self) -> bool {
+        self.paste_error.is_none() && !self.brief.trim().is_empty() && self.brief.len() <= MAX_PAIRED_BRIEF_BYTES
+    }
+
     fn request(&mut self, request: Request, send_to: Option<SocketAddr>, effects: &mut Vec<AgentEffect>) {
         let serial = next_history_request();
         self.pending = Some(serial);
@@ -85,11 +89,7 @@ impl PairedForm {
         else {
             return None;
         };
-        if !capacity.is_some_and(|c| c.available > 0)
-            || self.brief.trim().is_empty()
-            || self.paste_error.is_some()
-            || target.place != link.place
-        {
+        if !capacity.is_some_and(|c| c.available > 0) || !self.brief_ready() || target.place != link.place {
             return None;
         }
         let mut work = choices.get(*index)?.clone();

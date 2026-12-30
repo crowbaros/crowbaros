@@ -9,6 +9,12 @@ pub use projects::*;
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 
+pub const MAX_PAIRED_BRIEF_BYTES: usize = 24 * 1024;
+
+pub fn fleet_message_fits(value: &impl Serialize) -> bool {
+    serde_json::to_vec(value).is_ok_and(|body| body.len() <= 40 * 1024)
+}
+
 /// The public key of one Lever. A name or a network address can change owners.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]

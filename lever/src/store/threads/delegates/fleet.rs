@@ -1,5 +1,7 @@
 use crate::store::{FleetGroup, Store, fleet_digest, fleet_slot};
-use crowbar_protocol::lever::{FleetTaskId, FleetTaskState, FleetTaskView};
+use crowbar_protocol::lever::{
+    FleetCall, FleetTaskCall, FleetTaskId, FleetTaskState, FleetTaskView, fleet_message_fits,
+};
 use rusqlite::params;
 
 fn saved(value: &impl serde::Serialize) -> Result<String, String> {
@@ -35,6 +37,13 @@ impl Store {
                 };
                 if !id.goes_to(pair) || !choice.work.access.limited() {
                     return Err("Check the destination and access for this assignment.".into());
+                }
+                let operation = FleetCall::Task(Box::new(FleetTaskCall::Start {
+                    id: id.clone(),
+                    work: choice.work.clone(),
+                }));
+                if !fleet_message_fits(&operation) {
+                    return Err("The complete assignment exceeds 40 KiB. Shorten the brief before sending.".into());
                 }
                 let summary = FleetTaskView::Outgoing {
                     goal: id.goal.clone(),

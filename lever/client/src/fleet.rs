@@ -52,7 +52,7 @@ Use a new KEY for each message. If a receipt is missing, use resolve with the sa
 
 For a goal use the address from fleet accept. Inspect it with goal-targets before assign-goal.
 Use the displayed TARGET and the GOAL and REV from project LOCAL --status.
-The brief travels with the choices and IDs. The conversation stays here.
+Keep the goal brief within 24 KiB. It travels with the choices and IDs. The conversation stays here.
 
 Give one to three members. Each MEMBER is
 ID IP:PORT THREAD INSTANCE MODEL EFFORT ACCESS BRIEF
@@ -595,6 +595,34 @@ mod tests {
             let why = read(args).unwrap_err();
             assert!(!why.contains("private-code"));
         }
+    }
+
+    #[test]
+    fn a_linked_brief_is_limited_in_bytes_before_contacting_the_machine() {
+        let peer = "A".repeat(43);
+        let target = "a".repeat(64);
+        let assign = |brief: &str| {
+            read(&[
+                "fleet",
+                "assign-goal",
+                "project",
+                &peer,
+                "127.0.0.1:4200",
+                &target,
+                "goal",
+                "1",
+                "key",
+                "reader",
+                "fixture",
+                "high",
+                "commands",
+                brief,
+            ])
+        };
+        let mut brief = "é".repeat(12 * 1024);
+        assert!(matches!(assign(&brief), Ok(Command::Fleet(Action::Project(_)))));
+        brief.push('a');
+        assert!(assign(&brief).unwrap_err().contains("24 KiB"));
     }
 
     #[test]

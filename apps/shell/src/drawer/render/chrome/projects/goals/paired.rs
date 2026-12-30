@@ -313,7 +313,7 @@ pub(super) fn form(
                             "Paste failed. Try again or edit the brief."
                         }
                         crate::agent::controller::PasteFailure::TooLong => {
-                            "The brief would exceed 64 KiB. Paste less or edit the brief."
+                            "The brief would exceed 24 KiB. Paste less or edit the brief."
                         }
                     };
                     body = body.child(line(message, p.danger(), p));

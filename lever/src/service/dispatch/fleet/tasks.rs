@@ -6,7 +6,8 @@ use crate::service::instances::{FolderRules, ProjectCheck, ProjectResult};
 use crate::store::{DelegateGroup, FleetGroup, OutgoingTask};
 use crowbar_protocol::lever::{
     DelegateStatus, ErrorCode, FleetCall, FleetDestination, FleetLimits, FleetReply, FleetReport, FleetRequest,
-    FleetTaskCall, FleetTaskReceipt, FleetTaskReport, FleetTaskState, FleetTaskView, LinkedGoalTask, Reply,
+    FleetTaskCall, FleetTaskReceipt, FleetTaskReport, FleetTaskState, FleetTaskView, LinkedGoalTask,
+    MAX_PAIRED_BRIEF_BYTES, Reply,
 };
 use std::net::SocketAddr;
 
@@ -103,8 +104,13 @@ impl Service {
                 if assignments.iter().any(|member| !member.work.access.limited()) {
                     return refused("Choose read-only access offered by the destination.");
                 }
-                if assignments.iter().any(|member| !self.can_send_to_peer(member)) {
-                    return refused("Keep private or oversized assignments on this machine.");
+                for member in &assignments {
+                    if member.goal.is_some() && member.work.brief.len() > MAX_PAIRED_BRIEF_BYTES {
+                        return refused("Shorten the brief to 24 KiB or less for a linked assignment.");
+                    }
+                    if let Err(reason) = self.check_peer_message(member) {
+                        return refused(reason);
+                    }
                 }
                 let group = DelegateGroup::for_fleet(thread, turn, key, purpose, FleetGroup::Outgoing(assignments));
                 if let Err(outcome) = crate::service::decode::validate_group(&group) {
@@ -330,8 +336,9 @@ impl Service {
         call: FleetTaskCall,
     ) -> wire::RequestOutcome {
         let stop = matches!(call, FleetTaskCall::Stop { .. });
-        if !self.can_send_to_peer(&call) {
-            return refused("Keep private or oversized assignments and answers on this machine.");
+        let operation = FleetCall::Task(Box::new(call));
+        if let Err(reason) = self.check_peer_message(&operation) {
+            return refused(reason);
         }
         let Ok((contact, event)) = self.record().fleet_contact(&saved, stop) else {
             return wire::error_outcome(ErrorCode::StorageError, "Lever could not save the assignment’s status.");
@@ -340,7 +347,7 @@ impl Service {
             pair: saved.pair,
             address,
         };
-        let mut outcome = self.submit_fleet(peer, request(destination, call));
+        let mut outcome = self.submit_fleet(peer, FleetRequest::Contact { destination, operation });
         if outcome.reply.is_none() {
             self.peers.task_contacts.insert(
                 peer,

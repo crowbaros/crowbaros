@@ -4,7 +4,8 @@ use super::{
 };
 use crate::render::refused;
 use crowbar_protocol::lever::{
-    ClientRequest, FleetGoal, GOAL_VERSION, LinkedGoalTask, LinkedProject, LinkedProjectRequest, ProjectGoals, Reply,
+    ClientRequest, FleetGoal, GOAL_VERSION, LinkedGoalTask, LinkedProject, LinkedProjectRequest,
+    MAX_PAIRED_BRIEF_BYTES, ProjectGoals, Reply,
 };
 
 #[derive(Debug, PartialEq)]
@@ -35,6 +36,9 @@ pub(in crate::fleet) fn parse(action: &str, args: &[&str]) -> Result<Choice, Str
         ("assign-goal", [target, goal, revision, key, instance, model, effort, access, brief])
             if target.len() == 64 && target.bytes().all(|b| b.is_ascii_hexdigit()) =>
         {
+            if brief.len() > MAX_PAIRED_BRIEF_BYTES {
+                return Err("Shorten the brief to 24 KiB or less for a linked assignment.".into());
+            }
             Some(Send {
                 target: (*target).into(),
                 goal: (*goal).into(),

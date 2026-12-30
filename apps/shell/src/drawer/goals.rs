@@ -5,7 +5,7 @@ use crate::agent::controller::{
 };
 use crate::composer::Composer;
 use crate::theme::Palette;
-use crowbar_protocol::lever::{GoalDestination, GoalLink, GoalState, MAX_ASSIGNMENT_BYTES, MAX_GOAL_BYTES};
+use crowbar_protocol::lever::{GoalDestination, GoalLink, GoalState, MAX_GOAL_BYTES, MAX_PAIRED_BRIEF_BYTES};
 use gpui::{prelude::*, *};
 use std::{cell::Cell, rc::Rc};
 
@@ -38,7 +38,7 @@ impl GoalForm {
             let mut field = Composer::for_note(
                 "Assignment brief",
                 "What should this machine check?",
-                MAX_ASSIGNMENT_BYTES,
+                MAX_PAIRED_BRIEF_BYTES,
                 scroll,
                 cx,
             );
@@ -119,8 +119,7 @@ impl GoalForm {
     pub(super) fn can_send_brief(&self, form: &crate::agent::controller::PairedForm, cx: &App) -> bool {
         let field = self.brief.read(cx);
         form.writing()
-            && form.paste_error.is_none()
-            && !form.brief.trim().is_empty()
+            && form.brief_ready()
             && form.brief == field.text()
             && !field.is_composing()
             && !field.has_context_menu()
