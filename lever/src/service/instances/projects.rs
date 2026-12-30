@@ -1538,15 +1538,17 @@ impl Service {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn with_role_read_held_for_test(&mut self, peer: u64, work: impl FnOnce(&mut Self)) {
-        let at = self
+        let reads: Vec<_> = self
             .instances
             .projects
-            .iter()
-            .position(|job| matches!(job.request, Some((Some(id), ProjectCheck::ReadRoles { .. })) if id == peer))
-            .expect("pending role read");
-        let read = self.instances.projects.remove(at);
+            .extract_if(
+                ..,
+                |job| matches!(job.request, Some((Some(id), ProjectCheck::ReadRoles { .. })) if id == peer),
+            )
+            .collect();
+        assert_eq!(reads.len(), 1);
         work(self);
-        self.instances.projects.insert(0, read);
+        self.instances.projects.splice(..0, reads);
     }
 
     #[cfg(any(test, feature = "test-support"))]
