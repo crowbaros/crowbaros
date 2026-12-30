@@ -398,7 +398,8 @@ impl RecoveryJob {
             .map(|now| now.mode)
             .filter(|mode| selected.is_some() || Some(*mode) != left);
         let mut joined = None;
-        let (outcome, conflict) = if now.holds(before) || file.after == Some(before) {
+        let as_before = now.holds(before) && !file.after.is_some_and(|after| now.matches(after));
+        let (outcome, conflict) = if as_before || file.after == Some(before) {
             (RecoveryOutcome::Unchanged, None)
         } else if matches!(now, Now::Unusable)
             || now
