@@ -31,6 +31,16 @@ pub(super) fn scrollable(
     scroll_region(palette, id.into(), false, window, cx).0
 }
 
+pub(super) fn reading_region(palette: UiPalette, window: &mut Window, cx: &mut gpui::App) -> Stateful<Div> {
+    let (region, scroll) = scroll_region(palette, "paired-home-review".into(), false, window, cx);
+    region.on_key_down(move |event, window, cx| {
+        if crowbar_ui::scroll::read(&scroll, event) {
+            cx.stop_propagation();
+            window.refresh();
+        }
+    })
+}
+
 fn scroll_region(
     palette: UiPalette,
     id: String,

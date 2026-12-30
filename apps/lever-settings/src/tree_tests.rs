@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 mod browse;
+mod paired_home;
 
 use crate::gallery::{GalleryBackend, state_for_scene};
 use crate::view::LeverSettingsView;

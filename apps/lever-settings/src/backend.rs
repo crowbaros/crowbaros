@@ -4,6 +4,8 @@
 //! where the Agent's surface shows), and `LeverBackend` seam for displayless
 //! tests.
 
+pub(crate) mod home;
+
 use crate::drawer_place::{DrawerPlace, default_drawer_path, file_fingerprint, read_drawer_place_at};
 use crowbar_actions::vendor_apps::VendorAppDetails;
 use crowbar_ipc::frames::{FrameError, FramedStream, LARGE_MAX_FRAME, VERSION_1};
@@ -143,6 +145,7 @@ pub(crate) trait LeverBackend: Send + Sync {
     fn read_drawer_place(&self) -> DrawerPlace;
     fn write_drawer_place(&self, place: DrawerPlace) -> Result<(), BackendError>;
     fn agent_home(&self, request: AgentHomeRequest) -> Result<AgentHomeReply, BackendError>;
+    fn paired_home(&self, query: home::Query) -> Result<home::Answer, BackendError>;
     fn project_guidance(&self, project: &str) -> Result<Guidance, BackendError>;
     fn open_file(&self, path: &str) -> Result<(), BackendError>;
     fn capability_request(&self, request: ClientRequest) -> Result<CapabilityStatus, BackendError>;
@@ -768,6 +771,10 @@ impl LeverBackend for LiveLeverBackend {
                 "Lever did not confirm the folder’s image generation limits.".into(),
             )),
         }
+    }
+
+    fn paired_home(&self, query: home::Query) -> Result<home::Answer, BackendError> {
+        self.home_query(query)
     }
 
     fn agent_home(&self, request: AgentHomeRequest) -> Result<AgentHomeReply, BackendError> {
