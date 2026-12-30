@@ -573,6 +573,12 @@ fn an_existing_thread_can_be_opened_and_answered_without_revealing_side_or_share
             [],
         )
         .unwrap();
+    connection
+        .execute(
+            "UPDATE threads SET title='Protected summary',title_by='model' WHERE id=?1",
+            [thread],
+        )
+        .unwrap();
     let (_control, destination) = share(&owner, &pair, &id);
     let (offer, _) = inspect(&visitor, &destination);
     let saved = link(&visitor, &local, &destination, &offer);

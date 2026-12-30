@@ -634,3 +634,44 @@ fn a_read_can_page_past_withheld_turns_and_a_move_never_uses_a_truncated_preview
     assert!(departures.is_empty());
     assert!(list_threads(&visitor, None, None).0.threads.is_empty());
 }
+
+#[test]
+fn a_peer_sees_the_status_but_not_the_text_until_the_last_subagent_finishes() {
+    let a = TempDir::new();
+    let b = TempDir::new();
+    let owner = start(&a.0);
+    let visitor = start(&b.0);
+    let pair = pair_machines(&owner, &visitor);
+    let (_route, destination) = share(&owner, &pair, false);
+    let id = completed(&owner, "Choose a heading");
+    let db = rusqlite::Connection::open(owner.database()).unwrap();
+    db.execute(
+        "INSERT INTO subagents(id,thread_id,turn_number,harness_instance,harness_session_id,title,state,created_at,seq)
+        VALUES('sub',?1,1,'fixture','sub-session','Check','working',1,1)",
+        [&id],
+    )
+    .unwrap();
+    let read = || {
+        let Answer::Opened { record, .. } = ask(
+            &visitor,
+            Request::Open {
+                destination: destination.clone(),
+                thread: id.clone(),
+                before: None,
+            },
+        )
+        .unwrap() else {
+            panic!("no thread");
+        };
+        record
+    };
+    let pending = read();
+    assert_eq!(pending.row.state.as_str(), "working");
+    assert!(pending.row.title.is_empty() && pending.turns.is_empty() && pending.withheld);
+    db.execute("UPDATE subagents SET state='done',ended_at=2 WHERE id='sub'", [])
+        .unwrap();
+    let done = read();
+    assert_eq!(done.row.title, "Heading");
+    assert!(!done.withheld);
+    assert_eq!(done.turns[0].message, "Choose a heading");
+}
