@@ -358,9 +358,7 @@ impl Service {
             .filter(|sub| sub.turn == turn)
             .map(|sub| sub.subagent_id.clone());
         let origin = match (origin, parent.as_deref()) {
-            (SubagentOrigin::Launch | SubagentOrigin::Update, Some(parent))
-                if effective_state == Some(SubagentState::Working) =>
-            {
+            (SubagentOrigin::Launch, Some(parent)) if effective_state == Some(SubagentState::Working) => {
                 SubagentOrigin::Nested(parent)
             }
             _ => origin,

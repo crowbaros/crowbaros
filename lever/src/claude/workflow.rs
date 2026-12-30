@@ -310,7 +310,7 @@ impl Workflow {
                 title: Some(reader.label.clone()),
                 state: Some("working".into()),
                 error: None,
-                launch: None,
+                launch: (!known).then(SubagentLaunch::default),
             });
         }
         Some(reader)
