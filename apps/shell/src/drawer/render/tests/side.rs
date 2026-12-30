@@ -527,8 +527,10 @@ fn a_side_explains_the_shared_copy_before_sending_and_before_making_it_independe
             click_drawer_control(&view, win, "ask-promotion");
             let tree = crowbar_ui::capture_window_tree(win).unwrap();
             assert!(tree.nodes.iter().any(|(_, n)| {
-                n.label()
-                    .is_some_and(|label| label.contains("It stays in the same copy."))
+                n.label().is_some_and(|label| {
+                    label.contains("It stays in the same copy.")
+                        && label.contains("asks first and only reads until you pick another mode")
+                })
             }));
             assert!(visible(&view, win, "confirm-promotion"));
             click_drawer_control(&view, win, "cancel-promotion");

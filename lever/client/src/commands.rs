@@ -925,7 +925,7 @@ pub(crate) fn promote(lever: &mut Connection, thread: &str) -> Result<Ended> {
             }
         }
         eprintln!(
-            "This thread will keep working when its parent stops. It keeps its current access if Lever can verify both modes. Otherwise it asks first and only reads until you choose a mode. Other threads can find it where history access allows."
+            "This thread will keep working when its parent stops. It keeps its access unless Lever can’t keep to both its mode and the parent’s. In that case it asks first and only reads until you pick another mode. Other threads can find it where history access allows."
         );
         ClientRequest::PromoteSide {
             thread: thread.into(),

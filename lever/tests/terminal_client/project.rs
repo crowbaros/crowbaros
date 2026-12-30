@@ -1536,6 +1536,10 @@ fn the_terminal_lists_resumes_and_confirms_independence_for_a_side_in_a_managed_
     let no = lab.run(&["promote", side], "no\n");
     assert_ne!(no.status, 0);
     assert!(no.err.contains("same copy") && no.err.contains(path), "{no:?}");
+    assert!(
+        no.err.contains("asks first and only reads until you pick another mode"),
+        "{no:?}"
+    );
     assert!(lab.run(&["--list"], "").out.contains("Side of"));
     let yes = lab.run(&["promote", side], "yes\n");
     assert_eq!(yes.status, 0, "{yes:?}");

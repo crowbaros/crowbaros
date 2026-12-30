@@ -151,7 +151,7 @@ impl AgentSurface {
                 ""
             };
             let message = format!(
-                "Make this Side independent? It appears in Threads and keeps working when the parent stops.{place} It keeps its access if both modes allow it. Otherwise it only reads and asks first until you choose a mode. Other threads can find it where history access allows."
+                "Make this Side independent? It will appear in Threads and keep working when the parent stops.{place} It keeps its current access, unless Lever can’t keep to both its mode and the parent’s. In that case it asks first and only reads until you pick another mode. Other threads can find it where history access allows."
             );
             let cancel = self.evidence_action(ThreadAction::CancelPromotion, "Cancel".into(), true, p, cx);
             let confirm = self.evidence_action(
