@@ -926,6 +926,39 @@ fn role_prose_never_saves_labeled_credentials_as_instructions() {
 }
 
 #[test]
+fn role_instructions_can_discuss_authorization_and_token_limits() {
+    let path = "global/roles/reviewer.md";
+    let errors = [
+        "Flag calls with max_tokens=4096.",
+        "Check authorization, basic input handling and errors.",
+        "Check --max-tokens=4096, token_limit=1000 and max_output_tokens: 512.",
+        "Check the password: reject empty values.",
+    ]
+    .map(|text| Home::new().request(edit(path, None, text)).err());
+    assert!(errors.iter().all(Option::is_none), "{errors:?}");
+}
+
+#[test]
+fn a_role_cannot_save_headers_or_quoted_credentials() {
+    let path = "global/roles/reviewer.md";
+    let refused = [
+        "password: example123",
+        "X-API-Key: example123",
+        "Authorization: Token example123",
+        r#"{"password":"example123"}"#,
+        "Use the header value Bearer abcdefghijklmnop",
+        "'client_secret': 'example123'",
+        "authorization = token example123",
+    ]
+    .map(|text| {
+        Home::new()
+            .request(edit(path, None, text))
+            .is_err_and(|error| error.message.contains("credentials"))
+    });
+    assert_eq!(refused, [true; 7]);
+}
+
+#[test]
 fn team_targets_cannot_save_credentials_in_plain_or_escaped_fields() {
     let path = "global/teams/check.json";
     let refused = [
@@ -934,6 +967,8 @@ fn team_targets_cannot_save_credentials_in_plain_or_escaped_fields() {
         "Authorization: Basic ZXhhbXBsZTpleGFtcGxl",
         "password=example123",
         r"api_key\u003dexample123",
+        r"x-api-key\u003aexample123",
+        "password:example123",
     ]
     .map(|model| {
         let text = format!(
@@ -943,7 +978,7 @@ fn team_targets_cannot_save_credentials_in_plain_or_escaped_fields() {
             .request(edit(path, None, &text))
             .is_err_and(|error| error.message.contains("credentials"))
     });
-    assert_eq!(refused, [true; 5]);
+    assert_eq!(refused, [true; 7]);
 }
 
 #[test]

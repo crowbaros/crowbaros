@@ -81,16 +81,47 @@ fn url_credentials(text: &str) -> bool {
     })
 }
 
+fn token_limit(field: &str, value: &str) -> bool {
+    matches!(
+        field.trim_start_matches('-'),
+        "max_tokens" | "max-tokens" | "max_output_tokens" | "max-output-tokens" | "token_limit" | "token-limit"
+    ) && value.parse::<u32>().is_ok()
+}
+
 fn credential_assignment(lower: &str) -> bool {
-    lower.match_indices('=').any(|(at, _)| {
-        let field = lower[..at]
-            .trim_end()
+    lower.match_indices(['=', ':']).any(|(at, separator)| {
+        let label = lower[..at].trim_end();
+        let quotes = ['"', '\''];
+        let field = label
+            .trim_end_matches(quotes)
             .rsplit(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'))
             .next()
             .unwrap_or_default();
-        let value = lower[at + 1..].trim_start();
-        !value.is_empty() && !value.starts_with('=') && field != "key" && private_field(field)
+        if field == "key" || !private_field(field) {
+            return false;
+        }
+        let rest = lower[at + 1..].trim_start();
+        if rest.is_empty() || rest.starts_with('=') {
+            return false;
+        }
+        let value = rest
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        if token_limit(field, value) {
+            return false;
+        }
+        separator == "="
+            || label.ends_with(quotes)
+            || rest.starts_with(quotes)
+            || field.ends_with("authorization") && matches!(value, "basic" | "bearer" | "token")
+            || looks_like_value(value)
     })
+}
+
+fn looks_like_value(value: &str) -> bool {
+    value.len() >= 16 || value.bytes().any(|b| b.is_ascii_digit())
 }
 
 pub(crate) fn credential_in_prose(lower: &str) -> bool {
@@ -104,12 +135,7 @@ pub(crate) fn credential_in_prose(lower: &str) -> bool {
         if value.is_empty() {
             continue;
         }
-        if previous == "authorization" && matches!(value, "basic" | "bearer") {
-            return true;
-        }
-        if (previous == "bearer" || after_bearer_token)
-            && (value.len() >= 24 || value.bytes().any(|b| b.is_ascii_digit()))
-        {
+        if (previous == "bearer" || after_bearer_token) && looks_like_value(value) {
             return true;
         }
         after_bearer_token = previous == "bearer" && matches!(value, "token" | "tokens");
