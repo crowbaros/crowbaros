@@ -205,6 +205,11 @@ fn a_blank_thread_reaches_the_owner_list_and_review_by_keyboard_at_large_text(cx
             }),
         );
         assert!(has(win, Role::Dialog, "Move this thread?"));
+        assert!(has(
+            win,
+            Role::Label,
+            "After the move, you can’t use Undo on this thread’s past file changes."
+        ));
         win.simulate_keystrokes("enter");
         assert!(
             !sent

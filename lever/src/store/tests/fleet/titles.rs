@@ -175,12 +175,14 @@ fn paired_privacy_keeps_a_discovered_title_local_when_empty_history_repeats_it()
 }
 
 #[test]
-fn paired_privacy_a_model_adopting_an_existing_title_keeps_its_source_across_all_routes() {
-    for writer in [
-        None,
-        Some(TitleBy::Harness),
-        Some(TitleBy::Model),
-        Some(TitleBy::Person),
+fn paired_privacy_adopting_an_existing_title_keeps_its_source_across_all_routes() {
+    for (writer, adopter) in [
+        (None, TitleBy::Harness),
+        (Some(TitleBy::Harness), TitleBy::Harness),
+        (None, TitleBy::Model),
+        (Some(TitleBy::Harness), TitleBy::Model),
+        (Some(TitleBy::Model), TitleBy::Model),
+        (Some(TitleBy::Person), TitleBy::Model),
     ] {
         let store = store_in_temp("paired-title-adoption");
         let visitor = store_in_temp("paired-title-cache");
@@ -203,13 +205,23 @@ fn paired_privacy_a_model_adopting_an_existing_title_keeps_its_source_across_all
         store.finish_turn(THREAD, later, &TurnState::Done, None, 14).unwrap();
         let target = linked_target(folder, project);
         check_title(&store, &visitor, &target, title, 1, true);
-        assert!(store.set_model_title(THREAD, title, Some(later), 15).unwrap());
-        assert!(
-            !store
-                .set_thread_title(THREAD, "Later name", TitleBy::Harness, 16)
-                .unwrap()
-        );
+        if adopter == TitleBy::Harness {
+            assert!(store.set_thread_title(THREAD, title, adopter, 15).unwrap());
+        } else {
+            assert!(store.set_model_title(THREAD, title, Some(later), 15).unwrap());
+        }
+        assert_eq!(store.thread_title(THREAD).unwrap(), Some((title.into(), Some(adopter))));
         check_title(&store, &visitor, &target, title, 1, true);
+        let rewritten = store
+            .set_thread_title(THREAD, "Later name", TitleBy::Harness, 16)
+            .unwrap();
+        assert_eq!(rewritten, adopter == TitleBy::Harness);
+        if rewritten {
+            assert_eq!(shared_title(&store.paired_threads(None, false).unwrap()), "Later name");
+            assert_eq!(shared_title(&store.paired_threads(None, true).unwrap()), "");
+        } else {
+            check_title(&store, &visitor, &target, title, 1, true);
+        }
         discard(visitor);
         discard(store);
     }

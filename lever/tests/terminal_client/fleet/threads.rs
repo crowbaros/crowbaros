@@ -46,6 +46,7 @@ fn paired_threads_show_the_verified_owner_and_require_a_fresh_yes_to_move() {
         "No project",
         "read-only archive",
         "permissions",
+        "After the move, you can’t use Undo on this thread’s past file changes.",
         "Choose access",
     ] {
         assert!(declined.contains(part), "{declined}");

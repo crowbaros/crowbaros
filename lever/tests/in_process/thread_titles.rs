@@ -1186,6 +1186,17 @@ fn paired_privacy_keeps_the_title_of_the_original_prompt_when_a_private_turn_fin
 }
 
 #[test]
+fn paired_privacy_keeps_the_first_line_when_the_harness_adopts_it_after_private_work() {
+    let mut rig = rig(HarnessKind::OpenCode);
+    let original = "Choose a heading";
+    let thread = rig.thread(original, "s-1");
+    assert_eq!(rig.listed(&thread)["title"], original);
+    second_turn(&rig, &thread, "Draft window", true);
+    harness_title(&mut rig, &thread, original);
+    check_paired_title(rig, &thread, original);
+}
+
+#[test]
 fn paired_privacy_keeps_a_repeated_harness_title_after_a_private_turn() {
     let mut rig = rig(HarnessKind::OpenCode);
     let thread = rig.thread("Choose a heading", "s-1");
