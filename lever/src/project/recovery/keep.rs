@@ -306,12 +306,25 @@ impl Book {
                 "Could not open the saved recovery points: {error}"
             )));
         }
-        Ok(Self {
-            conn: connect(path).map_err(|error| storage(&error))?,
+        Ok(Self::from_connection(
+            path,
+            connect(path).map_err(|error| storage(&error))?,
+        ))
+    }
+
+    pub(super) fn read_only(path: &Path) -> Result<Self, ProjectError> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.busy_timeout(BUSY_TIME)?;
+        Ok(Self::from_connection(path, conn))
+    }
+
+    fn from_connection(path: &Path, conn: Connection) -> Self {
+        Self {
+            conn,
             expired_integrations: Vec::new(),
             free: free_space,
             folder: path.parent().unwrap_or(Path::new(".")).to_owned(),
-        })
+        }
     }
 
     pub(super) fn has(&self, digest: &Digest) -> rusqlite::Result<bool> {

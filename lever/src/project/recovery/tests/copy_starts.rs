@@ -126,11 +126,9 @@ fn saved_choices_on_upgrade_work_before_a_writer_opens_the_book() {
     assert!(!book.conn.table_exists(None, "copy_coverage").unwrap());
     let files = start(&kit).read(&kit.keeper, "p", &source(&kit)).unwrap();
     assert_eq!(files.file(Path::new("draft")).unwrap().0, b"before");
-    let reopened = rusqlite::Connection::open_with_flags(
-        Keeper::file(&state),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
+    let reopened =
+        rusqlite::Connection::open_with_flags(Keeper::file(&state), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
     assert!(!reopened.table_exists(None, "copy_coverage").unwrap());
 }
 

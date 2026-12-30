@@ -95,7 +95,10 @@ impl Service {
                 },
             ),
             Ok(CopyPlan::Existing(_)) if launch.is_some() => busy(),
-            Ok(CopyPlan::Existing(copy)) => self.check_folders(peer, FolderJob::ReopenCopy(copy)),
+            Ok(CopyPlan::Existing(copy)) => {
+                let saved = self.saved_copy_reader(&copy, None);
+                self.check_folders(peer, FolderJob::ReopenCopy(copy, saved))
+            }
             Err(error) => error_outcome(error.code(), error.message()),
         }
     }

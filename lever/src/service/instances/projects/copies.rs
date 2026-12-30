@@ -97,7 +97,7 @@ pub(in crate::service::instances) struct PendingCopy {
     waiting: Option<Waiting>,
     reservation: Option<Reservation>,
     worker: Option<Worker>,
-    saved_start: Option<Arc<SavedStart>>,
+    saved_start: Option<(Arc<SavedStart>, CopyFolder)>,
     saved: Option<Box<ProjectCopy>>,
     read: Option<Observation>,
 }
@@ -455,8 +455,8 @@ impl Service {
         }
     }
 
-    fn saved_start(&self, request: &CreateProjectCopy, caller: Option<&str>) -> Result<SavedStart, ProjectError> {
-        let CopyStart::RecoveryPoint(start) = &request.start else {
+    fn saved_start(&self, project: &str, choice: &CopyStart, caller: Option<&str>) -> Result<SavedStart, ProjectError> {
+        let CopyStart::RecoveryPoint(start) = choice else {
             return Err(unavailable());
         };
         let record = self.recorded();
@@ -468,13 +468,22 @@ impl Service {
         }
         let target = record
             .change_target(&start.thread, start.turn)?
-            .filter(|target| target.project == request.project)
+            .filter(|target| target.project == project)
             .ok_or_else(unavailable)?;
         Ok(SavedStart {
             point: record.recovery_point(&target)?.ok_or_else(unavailable)?,
             scope: target.scope,
             registered: record.registered_identities()?.ok_or_else(unavailable)?,
         })
+    }
+
+    pub(in crate::service) fn saved_copy_reader(
+        &mut self,
+        copy: &ProjectCopy,
+        caller: Option<&str>,
+    ) -> Option<copies::ReadSaved> {
+        let start = self.saved_start(&copy.project, &copy.start, caller).ok()?;
+        Some(Arc::new(start).reader(self.recovery_keeper()?))
     }
 
     pub(in crate::service) fn start_copy(&mut self, peer: Option<u64>, order: CopyOrder) -> RequestOutcome {
@@ -499,7 +508,7 @@ impl Service {
                 .as_ref()
                 .map(|task| task.parent.as_str())
                 .or_else(|| launch.as_ref()?.caller.as_deref());
-            let start = match self.saved_start(&request, caller) {
+            let start = match self.saved_start(&request.project, &request.start, caller) {
                 Ok(start) => start,
                 Err(error) => return refused(error),
             };
@@ -508,7 +517,7 @@ impl Service {
             };
             let start = Arc::new(start);
             source.saved = Some(Arc::clone(&start).reader(keeper));
-            saved_start = Some(start);
+            saved_start = Some((start, source.read().clone()));
         }
         if let Some((child, _)) = &update
             && self.updating_review(child)
@@ -672,18 +681,18 @@ impl Service {
             Ok(Step::Prepared(copy, permit)) => {
                 let parent = job.task.as_ref().map(|task| task.parent.as_str());
                 let caller = parent.or_else(|| job.launch.as_ref()?.caller.as_deref());
-                let decision = if job.cancelled() {
+                let allowed = if job.cancelled() {
                     Err(ProjectError::Cancelled)
-                } else if let Some(start) = job.saved_start.as_deref()
-                    && !self
-                        .saved_start(&job.request, caller)
-                        .is_ok_and(|checked| checked == *start)
-                {
-                    Err(unavailable())
+                } else if let Some((start, root)) = &job.saved_start {
+                    self.saved_start(&job.request.project, &job.request.start, caller)
+                        .and_then(|checked| start.confirm(&checked, root))
                 } else {
+                    Ok(())
+                };
+                let decision = allowed.and_then(|()| {
                     self.record()
                         .save_copy(&job.request, &copy, job.launch.as_ref(), parent)
-                };
+                });
                 if decision.is_ok() {
                     job.saved = Some(copy);
                 }

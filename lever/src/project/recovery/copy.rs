@@ -74,6 +74,17 @@ pub(in crate::project) fn available(state: &Path, project: &str, root: &CopyFold
 }
 
 impl SavedStart {
+    pub(crate) fn confirm(&self, current: &Self, root: &CopyFolder) -> Result<()> {
+        if self.point != current.point || !includes(&current.scope, root) {
+            return Err(unavailable());
+        }
+        let path = Path::new(&root.path);
+        if boundaries(&self.scope, path) != boundaries(&current.scope, path) {
+            return Err(lost("The folders in this project changed. Try again."));
+        }
+        Ok(())
+    }
+
     pub(crate) fn reader(self: Arc<Self>, keeper: Keeper) -> ReadSaved {
         Arc::new(move |project, root| self.read(&keeper, project, root))
     }
@@ -82,20 +93,23 @@ impl SavedStart {
         if !keeper.settled() {
             return Err(lost("Lever is still saving recovery points. Try again shortly."));
         }
-        let book = keeper.open()?;
+        let book = keeper.read_only()?;
         book.conn.execute_batch("BEGIN DEFERRED")?;
         let point = book.point(&self.point)?.ok_or_else(unavailable)?;
         if !includes(&point.scope, root) || !includes(&self.scope, root) || point.parent.is_some() {
             return Err(unavailable());
         }
+        let coverage = if book.conn.table_exists(None, "copy_coverage")? {
+            "SELECT coalesce(c.partial,p.partial),c.omissions FROM points p
+             LEFT JOIN copy_coverage c ON c.point=p.id WHERE p.id=?1 AND p.project=?2"
+        } else {
+            "SELECT partial,NULL FROM points WHERE id=?1 AND project=?2"
+        };
         let (partial, counts) = book
             .conn
-            .query_row(
-                "SELECT coalesce(c.partial,p.partial),c.omissions FROM points p
-             LEFT JOIN copy_coverage c ON c.point=p.id WHERE p.id=?1 AND p.project=?2",
-                params![self.point, project],
-                |row| Ok((row.get::<_, bool>(0)?, row.get::<_, Option<String>>(1)?)),
-            )
+            .query_row(coverage, params![self.point, project], |row| {
+                Ok((row.get::<_, bool>(0)?, row.get::<_, Option<String>>(1)?))
+            })
             .optional()?
             .ok_or_else(unavailable)?;
         if partial || point.stopped {

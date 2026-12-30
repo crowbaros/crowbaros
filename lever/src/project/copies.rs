@@ -26,8 +26,8 @@ pub(super) use git::{head, info_exclude, read_start, starts, tracked};
 use git2::Oid;
 pub use guards::texts_in;
 use rustix::fs::FileType;
-pub(crate) use saved::unavailable;
-pub(super) use saved::{ReadSaved, SavedFile, SavedFiles};
+pub(crate) use saved::{ReadSaved, unavailable};
+pub(super) use saved::{SavedFile, SavedFiles};
 use seen::Seen;
 pub use settings::{PersonSettings, SettingsAbove, SettingsFiles};
 pub(super) use stage::present;
@@ -326,8 +326,11 @@ pub(crate) fn used_through_alias(copy: &ProjectCopy, paths: &BTreeSet<String>) -
     })
 }
 
-fn publish_recorded(copy: &ProjectCopy) -> Result<()> {
+fn publish_recorded(copy: &ProjectCopy, saved: Option<&ReadSaved>) -> Result<()> {
     let mut stage = stage::Stage::reopen(copy)?;
+    if matches!(copy.start, CopyStart::RecoveryPoint(_)) {
+        saved.ok_or_else(unavailable)?(&copy.project, &copy.source)?;
+    }
     if let Some(git) = &copy.git {
         git::verify_branch(&stage.staging_path(), &git.branch)?;
     }
@@ -343,12 +346,12 @@ pub(crate) fn prepared_folder(copy: &ProjectCopy) -> Result<CopyFolder> {
     })
 }
 
-pub(crate) fn recover(copy: &ProjectCopy) -> Result<()> {
+pub(crate) fn recover(copy: &ProjectCopy, saved: Option<&ReadSaved>) -> Result<()> {
     let path = Path::new(&copy.working.path);
     if path
         .symlink_metadata()
         .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
-        && let Err(error) = publish_recorded(copy)
+        && let Err(error) = publish_recorded(copy, saved)
         && verify(&copy.working).is_err()
     {
         return Err(error);

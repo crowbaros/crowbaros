@@ -134,6 +134,9 @@ impl PendingLaunch {
         {
             return Err(refused(CHANGED));
         }
+        if let Some(Err(error)) = &result.destination {
+            return Err(refused(error.message()));
+        }
         let Some(folder) = result
             .folder()
             .filter(|f| result.launch_folders().is_some() && f.cwd == self.workspace.cwd(&self.destination))

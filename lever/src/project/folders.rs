@@ -679,7 +679,7 @@ pub(crate) enum FolderJob {
     InspectCopies(CopyPage, Vec<CopyUse>),
     Visit(Box<FolderVisit>),
     Recovery(Box<RecoveryJob>),
-    ReopenCopy(Box<ProjectCopy>),
+    ReopenCopy(Box<ProjectCopy>, Option<copies::ReadSaved>),
     ForkCopy(Box<ForkChoice>, Vec<Folder>),
     Browse {
         path: Option<String>,
@@ -813,8 +813,8 @@ impl FolderJob {
                 let folders = choice.verify(home, &reserved)?;
                 CheckedFolders::ForkCopy(choice, folders)
             }
-            Self::ReopenCopy(copy) => {
-                copies::recover(&copy)?;
+            Self::ReopenCopy(copy, saved) => {
+                copies::recover(&copy, saved.as_ref())?;
                 copies::verify_launch(&copy)?;
                 CheckedFolders::ReopenedCopy(copy)
             }

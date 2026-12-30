@@ -1790,6 +1790,10 @@ impl Service {
             },
             _ => (None, None),
         };
+        let saved = other_working_folders
+            .as_ref()
+            .and(copy.as_deref())
+            .and_then(|copy| self.saved_copy_reader(copy, source.as_ref().map(|s| s.thread.as_str())));
         let require_real = matches!(
             check,
             ProjectCheck::Launch { .. }
@@ -1848,8 +1852,8 @@ impl Service {
                     .as_deref()
                     .map(|path| Observation::take(path, settings.as_deref(), super::super::wire::unix_now()));
                 let unclaimed = other_working_folders.as_ref().and(copy.as_deref());
-                let mut resolved = if evidence || unclaimed.is_some_and(|c| crate::project::copies::recover(c).is_err())
-                {
+                let publication = unclaimed.map_or(Ok(()), |c| crate::project::copies::recover(c, saved.as_ref()));
+                let mut resolved = if evidence || publication.is_err() {
                     None
                 } else {
                     resolve(cwd, &folders, require_real, process_cwd)
@@ -1867,6 +1871,7 @@ impl Service {
                         .is_some_and(|copy| !crate::project::copies::used_through_alias(copy, paths))
                 });
                 let destination = match &launch_roots {
+                    Some(_) if let Err(error) = publication => Some(Err(error)),
                     Some(roots) => resolved
                         .as_mut()
                         .and_then(|check| check.launch_folders(&home, roots, copy.as_deref(), &folders))

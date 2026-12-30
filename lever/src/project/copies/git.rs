@@ -78,6 +78,7 @@ pub(in crate::project) fn tracked(root: &Path) -> Result<BTreeSet<PathBuf>> {
     let index = Index::open(&pinned(&file))?;
     Ok(index
         .iter()
+        .filter(|entry| matches!(entry.mode, 0o100644 | 0o100755))
         .map(|entry| PathBuf::from(OsStr::from_bytes(&entry.path)))
         .collect())
 }
@@ -533,7 +534,7 @@ pub(super) fn prepare(
                 progress.visit(path)?;
                 if item.mode == 0o160000 {
                     progress.submodules.insert(path.to_owned());
-                } else {
+                } else if matches!(item.mode, 0o100644 | 0o100755) {
                     progress.tracked.insert(path.to_owned(), None);
                 }
             }
