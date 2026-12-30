@@ -7,6 +7,16 @@ const MAX_DETAIL_LINES: usize = 400;
 /// Lines of a file shown around a change, as a diff has them.
 const DIFF_CONTEXT: usize = 3;
 
+pub(crate) const TOOL_RESULT_BYTES: usize = 24_000;
+
+pub(crate) fn json_char_bytes(ch: char) -> usize {
+    match ch {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        '\0'..='\u{1f}' => 6,
+        _ => ch.len_utf8(),
+    }
+}
+
 pub(crate) fn escape_prompt_json(json: &str) -> String {
     json.replace('$', "\\u0024")
         .replace('@', "\\u0040")

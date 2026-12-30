@@ -1,14 +1,13 @@
 use crate::backend::{BackendError, LeverBackend};
 use crowbar_protocol::lever::{
-    AgentHomeReply, AgentHomeRequest as Request, DefinitionPath, DefinitionScope, DefinitionVersion, Guidance,
-    InstructionState,
+    AgentHomeReply, AgentHomeRequest as Request, DefinitionKind, DefinitionPath, DefinitionScope, DefinitionVersion,
+    Guidance, GuidanceTarget, InstructionState,
 };
 use std::collections::BTreeMap;
 
-pub(crate) const CHANGED_ELSEWHERE: &str = "These instructions changed elsewhere. Your text is still here. Save again to replace the saved version, or discard to load it.";
-pub(crate) const NEWER_SHOWN: &str =
-    "These instructions changed elsewhere. The newer version is shown and nothing was changed.";
-const UNEXPECTED: &str = "Lever did not confirm the instructions. Check your Lever version.";
+pub(crate) const CHANGED_ELSEWHERE: &str = "This file changed elsewhere. Your text is still here. Save again to replace the saved version, or discard to load it.";
+pub(crate) const NEWER_SHOWN: &str = "This file changed elsewhere. The newer version is shown and nothing was changed.";
+const UNEXPECTED: &str = "Lever did not confirm the file. Check your Lever version.";
 
 pub(crate) fn project_file(project: &str) -> Option<DefinitionPath> {
     DefinitionPath::try_from(format!("project/{project}/instructions/project.md")).ok()
@@ -154,12 +153,13 @@ impl Ask {
 pub(crate) struct Source {
     pub(crate) title: String,
     pub(crate) detail: String,
-    pub(crate) opens: Opens,
+    pub(crate) opens: Option<Opens>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Opens {
     Definition(DefinitionPath),
+    Draft(DefinitionPath),
     File(String),
 }
 
@@ -182,13 +182,27 @@ pub(crate) fn scope_label(path: &DefinitionPath, guidance: Option<&Guidance>) ->
     }
 }
 
-pub(crate) fn sources(guidance: &Guidance, folder: &str, open: &DefinitionPath) -> Vec<Source> {
-    let mut definitions: BTreeMap<_, Vec<(&str, InstructionState)>> = BTreeMap::new();
+pub(crate) fn sources<'a>(
+    guidance: &'a Guidance,
+    folder: &str,
+    open: &DefinitionPath,
+    drafts: impl IntoIterator<Item = &'a DefinitionPath>,
+) -> Vec<Source> {
+    #[derive(Default)]
+    struct Uses<'a> {
+        harnesses: Vec<(&'a str, InstructionState)>,
+        draft: bool,
+    }
+    let mut definitions: BTreeMap<_, Uses<'_>> = BTreeMap::new();
     let mut files: Vec<(&str, Vec<&str>)> = Vec::new();
     for harness in &guidance.harnesses {
         for source in &harness.instructions.sources {
             let key = (source.path.scope(), source.path.name(), &source.path);
-            definitions.entry(key).or_default().push((&harness.name, source.state));
+            definitions
+                .entry(key)
+                .or_default()
+                .harnesses
+                .push((&harness.name, source.state));
         }
         for file in &harness.repository {
             let readers = match files.iter_mut().find(|(path, _)| *path == file.path) {
@@ -204,17 +218,25 @@ pub(crate) fn sources(guidance: &Guidance, folder: &str, open: &DefinitionPath) 
             }
         }
     }
+    for path in drafts {
+        if let DefinitionScope::Project(id) = path.scope()
+            && !matches!(&guidance.target, GuidanceTarget::Project(project) if id == project)
+        {
+            continue;
+        }
+        definitions.entry((path.scope(), path.name(), path)).or_default().draft = true;
+    }
     let definitions = definitions
         .into_iter()
         .filter(|((_, _, path), _)| *path != open)
-        .map(|((_, _, path), uses)| {
+        .map(|((_, _, path), Uses { harnesses, draft })| {
             let of = |state| {
-                let names: Vec<_> = uses
+                let names: Vec<_> = harnesses
                     .iter()
                     .filter(|(_, s)| *s == state)
                     .map(|(name, _)| *name)
                     .collect();
-                (names.len() == uses.len(), names)
+                (names.len() == harnesses.len(), names)
             };
             let mut detail = vec![path.to_string()];
             for (state, reason) in [
@@ -224,8 +246,9 @@ pub(crate) fn sources(guidance: &Guidance, folder: &str, open: &DefinitionPath) 
                 ),
                 (
                     InstructionState::TooLong,
-                    "Left out because the more specific files fill the limit",
+                    "Left out because the files together exceed the limit",
                 ),
+                (InstructionState::Invalid, "Lever couldn’t read this skill"),
             ] {
                 match of(state) {
                     (_, names) if names.is_empty() => {}
@@ -233,10 +256,26 @@ pub(crate) fn sources(guidance: &Guidance, folder: &str, open: &DefinitionPath) 
                     (false, names) => detail.push(format!("{reason} for {}", joined(&names))),
                 }
             }
+            let invalid = harnesses.iter().any(|(_, state)| *state == InstructionState::Invalid);
+            if draft && (invalid || harnesses.is_empty()) {
+                detail.push("Unsaved draft".into());
+            }
+            if invalid {
+                detail.push("Use crowbar-agent home history with this path, then recover a valid version with --expect and the current revision.".into());
+            }
+            let scope = scope_label(path, Some(guidance));
             Source {
-                title: scope_label(path, Some(guidance)),
+                title: if path.kind() == DefinitionKind::Skill {
+                    format!("Skill · {scope}")
+                } else {
+                    scope
+                },
                 detail: detail.join(" · "),
-                opens: Opens::Definition(path.clone()),
+                opens: match (invalid, draft) {
+                    (false, _) => Some(Opens::Definition(path.clone())),
+                    (true, true) => Some(Opens::Draft(path.clone())),
+                    (true, false) => None,
+                },
             }
         });
     let files = files.into_iter().map(|(path, readers)| {
@@ -253,7 +292,7 @@ pub(crate) fn sources(guidance: &Guidance, folder: &str, open: &DefinitionPath) 
                 [one] => format!("{place} · {one} reads it itself"),
                 names => format!("{place} · {} read it themselves", joined(names)),
             },
-            opens: Opens::File(path.to_owned()),
+            opens: Some(Opens::File(path.to_owned())),
         }
     });
     definitions.chain(files).collect()

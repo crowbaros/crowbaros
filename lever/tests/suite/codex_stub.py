@@ -1144,9 +1144,9 @@ for line in sys.stdin:
             emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta="waiting")
         elif brief == "wait" or (is_limited and text.endswith("</thread-history>\n\nwait")):
             emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta="waiting")
-        elif text in ("set a wait", "private wait", "child wait", "child project", "move parent", "stale wait", "unknown wait",
+        elif text in ("set a wait", "private wait", "child wait", "child project", "child skill", "move parent", "stale wait", "unknown wait",
                       "missing wait", "empty wait", "invalid wait", "no metadata"):
-            child_call = text in ("child wait", "child project")
+            child_call = text in ("child wait", "child project", "child skill")
             if child_call:
                 emit("thread/started", thread={"id": "worker", "parentThreadId": sid, "agentNickname": "Helper"})
                 emit("turn/started", threadId="worker", turn={"id": "work"})
@@ -1158,6 +1158,8 @@ for line in sys.stdin:
                        "params": {"name": "set_wait", "arguments": {"on": "time", "in_minutes": 20, "note": "Check the build log."}}}
             if text in ("child project", "move parent"):
                 request["params"] = {"name": "make_project", "arguments": {"name": "sample"}}
+            if text == "child skill":
+                request["params"] = {"name": "read_personal_skill", "arguments": {"name": "check"}}
             if text != "no metadata":
                 meta = {"sessionId": sid}
                 if text != "missing wait":
@@ -1169,7 +1171,11 @@ for line in sys.stdin:
                 env={**os.environ, **bridge["env"]}, input=json.dumps(request)+"\n", text=True)
             if child_call:
                 emit("turn/completed", threadId="worker", turn={"id": "work", "status": "completed"})
-            done("declined" if json.loads(output)["result"]["isError"] else "scheduled")
+            result = json.loads(output)["result"]
+            if text == "child skill":
+                done(json.dumps(result))
+            else:
+                done("declined" if result["isError"] else "scheduled")
         elif text == "with history":
             assert "answered" in str(params["input"][:-1])
             done("recovered")

@@ -1,9 +1,9 @@
+use crate::format::{TOOL_RESULT_BYTES, json_char_bytes as encoded};
 use crowbar_protocol::lever::{ProjectScriptRun, ProjectScriptStatus};
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 
 const OUTPUT_LIMIT: usize = 32 * 1024;
-const AGENT_LIMIT: usize = 24_000;
 const AGENT_FAILURE_LIMIT: usize = 9_500;
 const AGENT_COMMAND_LIMIT: usize = 1_000;
 const START_LIMIT: usize = OUTPUT_LIMIT / 4;
@@ -126,21 +126,13 @@ impl Printed {
 
 fn agent_limit(status: ProjectScriptStatus) -> usize {
     if status == ProjectScriptStatus::Succeeded {
-        AGENT_LIMIT
+        TOOL_RESULT_BYTES
     } else {
         AGENT_FAILURE_LIMIT
     }
 }
 
 type Size = fn(char) -> usize;
-
-fn encoded(ch: char) -> usize {
-    match ch {
-        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
-        '\0'..='\u{1f}' => 6,
-        _ => ch.len_utf8(),
-    }
-}
 
 fn sized(text: &str, size: Size) -> usize {
     text.chars().map(size).sum()

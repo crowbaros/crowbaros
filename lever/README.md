@@ -1295,32 +1295,42 @@ runs no commands and grants no access.
 
 #### What a session is given
 
-Lever gives the person's instructions to each session it opens for an
-ordinary thread. It reads them at one saved revision, off the event loop,
+Lever gives each ordinary session the person's instructions and a list of
+personal skills. It reads them at one saved revision, off the event loop,
 when a session is new, when its harness starts again and after a move.
-Without personal instructions, only Claude Code gets a note on where
-to put text the person needs to read. Skills in the Agent's home stay
-there for now.
+Without instructions or a skill list, only Claude Code gets an extra
+note on where to put text the person needs to read.
 
-- **Which files.** The [resolved](#personal-instructions-and-skills) file
-  for each name, from the general scopes to the specific ones. Different
+- **Instructions** come first, with the [resolved](#personal-instructions-and-skills)
+  file for each name, from the general scopes to the specific ones. Different
   names add up. Each file follows a heading with its path, in the person's
-  own words. One session takes up to 128 KiB, headings included. The more
-  specific files come first when that is not enough. A file that does not
-  fit is left out whole. The text names as many of those as 1 KiB holds and
+  own words. One session takes up to 128 KiB of personal guidance,
+  including headings and the skill list. More specific instructions have
+  priority when space runs out.
+  Lever leaves out whole files, names as many of those as 1 KiB holds and
   counts the rest.
+- **Personal skills** use the same scopes. Lever lists each selected name
+  and description that fits in the remaining space, most specific scope
+  first. An unreadable or invalid skill is left out. A more general file
+  with that name stays replaced. The other skills and instructions still
+  apply.
 - **Codex** gets them as developer instructions, after any the person set
   in Codex's own configuration. A resumed or forked Codex thread keeps
   what its history says, so Lever adds a developer message when the text
   has changed or no longer applies. A fork from an earlier reply is compared
   with what the thread had been told by then. The session opens only once
   Codex has taken the message.
-- **Claude Code** gets them as `appendSystemPrompt` at initialization.
-  The person's words follow a short instruction about where to put text
-  the person needs to read. Without personal instructions Lever puts
-  that note in `--append-system-prompt`, keeping the instance’s own
-  text and prompt file. Personal instructions use Claude Code’s
-  initialization field, which takes precedence over both flags.
+- **Claude Code** gets `appendSystemPrompt` at initialization. It starts
+  with a short note about where to put text the person needs to read,
+  then the instance’s `--append-system-prompt-file` and
+  `--append-system-prompt` text, then the personal instructions and
+  skill list. A relative file path starts in the thread’s working folder.
+  Lever can include a UTF-8 prompt file of up to 128 KiB, separate from
+  the personal guidance limit. If it can’t read that file, it leaves
+  the instance’s own additions to Claude Code and explains in the thread
+  why it withheld personal guidance. When there are no instructions or
+  skills to send, Lever puts the note in `--append-system-prompt`,
+  keeping the instance’s own text and file.
   Claude Code records a session's system prompt
   and sends the recorded one on resume. Lever turns that off for threads
   so a change or removal reaches the session.
@@ -1332,16 +1342,37 @@ there for now.
   different instructions. This happens when you make a thread's folder its
   own project, or send the first message to a session from a terminal whose
   history Lever has read.
-- **Antigravity and other ACP commands** have no channel for them. Lever
-  leaves the person's message as it is and says so in the thread's details.
+- **Antigravity and generic ACP commands** have no channel for this text.
+  Lever leaves the person's message alone, withholds the skill reader
+  and explains why in the thread's details.
 
-A running session keeps what it started with. [Side](#ask-side) follows the
-person's instructions as any thread does. A child with its [parent's
+Ask for a skill by name, for example “Use my personal check skill.” The
+Agent can call `read_personal_skill` with `{"name":"check"}` to get the
+source `path` and saved `text` of that `SKILL.md`. Each reply fits in
+24,000 bytes of JSON. If a reply includes `next`, the Agent uses that
+byte position as `offset` with the same name until it has all the text.
+Every page reads the same saved version. Only the main session that
+received the list can read it. A harness's native helpers cannot use
+their parent's list. Lever checks the calling turn and session before
+and after each read. The tool accepts only a listed name and an optional
+offset. It cannot choose another project, path or revision. Lever keeps
+the text out of its record of the tool call.
+The harness may retain it in its own history.
+
+Personal skills from the Agent's home have their own list. Lever leaves
+the harness's own skill picker, [shipped skills](#shipped-os-skills) and
+same-named files in your project or harness folders alone.
+
+A running session keeps what it started with, including the version it
+can read of each listed skill. An edit or removal reaches the next start.
+[Side](#ask-side) gets instructions and personal skills as any thread does.
+A child with its [parent's
 access](#access-of-a-delegate) gets them too, in its parent's project. A
 read-only child follows its brief. Titles and image runs get none. If the
 Agent's home cannot be read, the session starts without them and a note in the
 thread gives the reason. A Codex session that continues still has what its
-history says, and the thread's details go on naming it. What Lever records for
+history says, and the thread's details go on naming it. An earlier list
+alone gives no access to a skill. What Lever records for
 a start is what that session holds, so the next start adds text only when it
 differs.
 
@@ -1370,7 +1401,10 @@ An Agent cannot ask.
 ```
 
 - `harnesses` says what the next session gets. In `instructions`, each
-  source has a `path` and a `state` of `applies`, `replaced` or `too-long`.
+  instruction or personal skill has a `path` and a `state` of `applies`,
+  `replaced`, `too-long` or `invalid`. For a skill, `applies` means its name
+  and description fit on the list. `invalid` means Lever could not read
+  a valid skill at that path, even if a more specific one replaces it.
   `withheld` gives the reason a harness gets none of them.
 - `repository` lists `AGENTS.md`, `CLAUDE.md` and similar files in the
   working folder and the folders above it, up to the project's. Above that,
@@ -1382,7 +1416,8 @@ An Agent cannot ask.
   when there is none.
 - `started` is what the thread's latest session holds. With `withheld`, its
   `sources` name what the session's history still has. `changed` says
-  that the next one would get something else. It is absent for a thread
+  that the next one would get something else, including an edit to a listed
+  skill's body alone. It is absent for a thread
   with no recorded start. A `thread-updated` event follows a start that was
   given something else than the last, so a client that shows this can ask
   again.
@@ -1390,7 +1425,9 @@ An Agent cannot ask.
   `personal` or `missing`, and the tools Lever's bridge offers the thread. A
   skill counts only in a folder that kind of harness was seen to read: its
   own skills folder, `~/.agents/skills` for Codex and OpenCode, and
-  `~/.claude/skills` for OpenCode. `unavailable` says what the thread cannot
+  `~/.claude/skills` for OpenCode. While the harness is idle, this list
+  still shows whether it supports `read_personal_skill`. Only an active
+  session can read a skill. `unavailable` says what the thread cannot
   have now and why. A harness that is off or removed offers nothing.
 
 When Lever cannot answer, the reply is `guidance-refused` with the same

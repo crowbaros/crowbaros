@@ -20,6 +20,7 @@ pub enum InstructionState {
     Replaced,
     /// The more specific files already fill the limit.
     TooLong,
+    Invalid,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
