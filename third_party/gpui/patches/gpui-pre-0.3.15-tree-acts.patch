@@ -338,24 +338,29 @@
      focus: u32,
      commands: String,
  }
-@@ -159,6 +215,7 @@
+@@ -159,10 +215,11 @@
              ..Self::default()
          };
          let mut bytes = frame.commands.len();
 +        let mut label_budget = Limit::Bytes as usize;
          let reserved: HashSet<_> = self.nodes.values().map(|n| n.id).collect();
          let mut fresh = (1..).filter(|id| !reserved.contains(id));
-         let mut queue = VecDeque::from([(root, 0, 0, 0)]);
-@@ -180,12 +237,21 @@
+-        let mut queue = VecDeque::from([(root, 0, 0, 0)]);
+-        while let Some((key, parent, index, inherited)) = queue.pop_front() {
++        let mut queue = VecDeque::from([(root, 0, 0, 0, true)]);
++        while let Some((key, parent, index, inherited, ancestors_verified)) = queue.pop_front() {
+             if frame.nodes.len() == Limit::Nodes as usize {
+                 break;
+             }
+@@ -180,15 +237,23 @@
              let (actions, child_actions) = action_bits(&node);
              let actions = actions | inherited;
              let focused = key == update.focus;
 +            let label = node.label().unwrap_or_default();
 +            let name = text(label, Limit::NameBytes);
-+            if name != label {
-+                if label.len() > label_budget {
-+                    continue;
-+                }
++            let capped = name != label;
++            let labels_verified = ancestors_verified && (!capped || label.len() <= label_budget);
++            if labels_verified && capped {
 +                label_budget -= label.len();
 +                frame.full_labels.insert(key, label.into());
 +            }
@@ -368,8 +373,21 @@
 +                name,
                  value: value(&node, &source, geometry, scale),
                  states: state_bits(&node, focused, actions),
-                 actions,
-@@ -328,11 +394,9 @@
+-                actions,
++                actions: if labels_verified { actions } else { 0 },
+                 rect,
+             };
+             bytes += control.bytes();
+@@ -205,7 +270,7 @@
+                         .iter()
+                         .filter(|child| source.get(child).is_some_and(|n| n.role() != Role::TextRun))
+                         .enumerate()
+-                        .map(|(i, &child)| (child, id, i as u32, child_actions)),
++                        .map(|(i, &child)| (child, id, i as u32, child_actions, labels_verified)),
+                 );
+             }
+         }
+@@ -328,11 +393,9 @@
      Some((left, top, right.ceil() as i32 - left, bottom.ceil() as i32 - top))
  }
 
@@ -383,7 +401,7 @@
          (Action::Click, Act::Click),
          (Action::Focus, Act::Focus),
          (Action::Blur, Act::Blur),
-@@ -358,7 +422,13 @@
+@@ -358,7 +421,13 @@
          ),
          (Action::SetValue, Act::SetValue),
          (Action::ShowContextMenu, Act::ShowContextMenu),
@@ -409,7 +427,84 @@
              layer_shell: globals.bind(&qh, 1..=5, ()).ok(),
              kde_blur_manager: globals.bind(&qh, 1..=1, ()).ok(),
              background_effects_manager: globals.bind(&qh, 1..=1, ()).ok(),
-@@ -1744,7 +1744,6 @@
+@@ -370,6 +370,7 @@
+
+ pub(crate) struct WaylandClientState {
+     serial_tracker: SerialTracker,
++    tree_serial: Option<u32>,
+     globals: Globals,
+     pub gpu_context: GpuContext,
+     pub compositor_gpu: Option<CompositorGpuHint>,
+@@ -574,6 +575,12 @@
+ }
+
+ impl WaylandClientState {
++    fn selection_serial(&self) -> Option<u32> {
++        self.tree_serial.or_else(|| {
++            self.serial_tracker.selection_serial().map(|serial| serial.as_raw())
++        })
++    }
++
+     fn consume_startup_activation_token(&mut self, surface: &wl_surface::WlSurface) {
+         let Some(startup_activation_token) = self.startup_activation_token.take() else {
+             return;
+@@ -1109,6 +1116,7 @@
+
+         let state = Rc::new(RefCell::new(WaylandClientState {
+             serial_tracker: SerialTracker::new(),
++            tree_serial: None,
+             globals,
+             gpu_context,
+             compositor_gpu,
+@@ -1510,9 +1518,12 @@
+         ) else {
+             return;
+         };
+-        if state.mouse_focused_window.is_some() || state.keyboard_focused_window.is_some() {
++        if state.tree_serial.is_some()
++            || state.mouse_focused_window.is_some()
++            || state.keyboard_focused_window.is_some()
++        {
+             state.clipboard.set_primary(item);
+-            let Some(serial) = state.serial_tracker.selection_serial() else {
++            let Some(serial) = state.selection_serial() else {
+                 log::warn!(
+                     "Skipping Wayland primary selection ownership request because no keyboard or pointer press serial has been received"
+                 );
+@@ -1523,7 +1534,7 @@
+                 data_source.offer(mime_type.to_string());
+             }
+             data_source.offer(state.clipboard.self_mime());
+-            primary_selection.set_selection(Some(&data_source), serial.as_raw());
++            primary_selection.set_selection(Some(&data_source), serial);
+         }
+     }
+
+@@ -1535,9 +1546,12 @@
+         ) else {
+             return;
+         };
+-        if state.mouse_focused_window.is_some() || state.keyboard_focused_window.is_some() {
++        if state.tree_serial.is_some()
++            || state.mouse_focused_window.is_some()
++            || state.keyboard_focused_window.is_some()
++        {
+             state.clipboard.set(item);
+-            let Some(serial) = state.serial_tracker.selection_serial() else {
++            let Some(serial) = state.selection_serial() else {
+                 log::warn!(
+                     "Skipping Wayland clipboard ownership request because no keyboard or pointer press serial has been received"
+                 );
+@@ -1549,7 +1563,7 @@
+                 data_source.offer(mime_type.to_string());
+             }
+             data_source.offer(state.clipboard.self_mime());
+-            data_device.set_selection(Some(&data_source), serial.as_raw());
++            data_device.set_selection(Some(&data_source), serial);
+         }
+     }
+
+@@ -1744,7 +1758,6 @@
  delegate_noop!(WaylandClientStatePtr: ignore xdg_activation_v1::XdgActivationV1);
  delegate_noop!(WaylandClientStatePtr: ignore xdg_system_bell_v1::XdgSystemBellV1);
  delegate_noop!(WaylandClientStatePtr: ignore wl_compositor::WlCompositor);
@@ -417,7 +512,7 @@
  delegate_noop!(WaylandClientStatePtr: ignore wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
  delegate_noop!(WaylandClientStatePtr: ignore wp_cursor_shape_manager_v1::WpCursorShapeManagerV1);
  delegate_noop!(WaylandClientStatePtr: ignore wl_data_device_manager::WlDataDeviceManager);
-@@ -1795,6 +1794,25 @@
+@@ -1795,6 +1808,31 @@
      surface_id: &ObjectId,
  ) -> Option<WaylandWindowStatePtr> {
      state.windows.get(surface_id).cloned()
@@ -434,8 +529,14 @@
 +    ) {
 +        match event {
 +            super::app_tree::wire::Event::Act { surface, serial, stamp, command, node, action } => {
-+                let window = get_window(&mut this.get_client().borrow_mut(), &surface.id());
-+                let accepted = window.is_some_and(|w| w.handle_tree_action(stamp, command, node, action));
++                let client = this.get_client();
++                let window = get_window(&mut client.borrow_mut(), &surface.id());
++                let accepted = window.is_some_and(|w| {
++                    let previous = client.borrow_mut().tree_serial.replace(serial);
++                    let accepted = w.handle_tree_action(stamp, command, node, action);
++                    client.borrow_mut().tree_serial = previous;
++                    accepted
++                });
 +                trees.finished(serial, u32::from(accepted));
 +            }
 +        }

@@ -491,26 +491,44 @@ fn the_label_budget_preserves_readable_descendants_and_withholds_unverified_cont
     first.set_label("a".repeat(300 * 1024));
     let mut second = Node::new(Role::Group);
     second.set_label("b".repeat(300 * 1024));
+    second.add_action(Action::Expand);
     second.set_children([NodeId(3)]);
-    let mut update = tree(vec![(NodeId(1), first), (NodeId(2), second)]);
+    let mut row = Node::new(Role::Group);
+    row.set_label("Row");
+    row.add_child_action(Action::Focus);
+    row.set_children([NodeId(4)]);
     let mut button = Node::new(Role::Button);
     button.set_label("Keep readable");
     button.set_bounds(Rect::new(26., 48., 146., 98.));
     button.add_action(Action::Click);
-    update.nodes.push((NodeId(3), button));
+    let mut sibling = button.clone();
+    sibling.set_label("Independent");
+    let mut update = tree(vec![(NodeId(1), first), (NodeId(2), second), (NodeId(5), sibling)]);
+    update.nodes.extend([(NodeId(3), row), (NodeId(4), button)]);
     stage(&mut adapter, update, vec![]);
     let frame = wire.present(&mut adapter);
     let child = by_name(&frame, "Keep readable");
+    let row = by_name(&frame, "Row");
     let parent = by_name(&frame, &"b".repeat(Limit::NameBytes as usize));
-    assert_eq!(child.parent, parent.id);
+    assert_eq!(child.parent, row.id);
+    assert_eq!(row.parent, parent.id);
+    assert!(parent.actions.is_empty());
+    assert!(child.states.contains(State::Focusable));
     assert!(child.actions.is_empty());
     let Some(Change::Offer(stamp)) = frame.last() else {
         panic!()
     };
+    let click = wire::Action::Click.bits();
     assert!(
         adapter
-            .action(layout(), *stamp, String::new(), child.id, wire::Action::Click.bits())
+            .action(layout(), *stamp, String::new(), child.id, click)
             .is_none()
+    );
+    let sibling = by_name(&frame, "Independent");
+    assert!(
+        adapter
+            .action(layout(), *stamp, String::new(), sibling.id, click)
+            .is_some()
     );
 }
 
