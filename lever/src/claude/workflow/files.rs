@@ -236,9 +236,7 @@ impl Files {
                 let reader = self.readers.entry(id.into()).or_default();
                 if !reader.started {
                     reader.started = true;
-                    if !known_only {
-                        changes.push((id.into(), Change::Started(row["label"].as_str().unwrap_or("").into())));
-                    }
+                    changes.push((id.into(), Change::Started(row["label"].as_str().unwrap_or("").into())));
                 }
             } else if let Some(reader) = self.readers.get_mut(id) {
                 match row["type"].as_str() {

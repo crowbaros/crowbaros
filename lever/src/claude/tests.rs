@@ -3,6 +3,7 @@
 
 mod reports;
 mod schedule;
+mod workflow;
 use super::events::usable_task_title;
 use super::format::{
     CLAUDE_MODES, crowbar_mcp_tool_name, format_exit_plan_mode, format_permission_request, format_tool_call,

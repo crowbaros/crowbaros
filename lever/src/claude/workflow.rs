@@ -49,8 +49,21 @@ pub(super) struct Workflow {
     watch: Option<Watch>,
     pending_watch: Option<PendingWatch>,
     next: Option<Instant>,
-    finishing: Option<HarnessEvent>,
-    final_read: bool,
+    finishing: Option<Completion>,
+    final_read: Option<ReaderScope>,
+    reserved: Vec<(String, Change)>,
+}
+
+struct Completion {
+    update: Option<HarnessEvent>,
+    fallback: &'static str,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReaderScope {
+    All,
+    PendingResume,
+    Known,
 }
 
 struct PendingWatch {
@@ -143,7 +156,10 @@ pub(super) fn poll_due(harness: &mut ClaudeHarness, events: &mut Vec<HarnessEven
     let due = harness
         .workflows
         .iter()
-        .filter(|(_, w)| w.timeout() == Some(Duration::ZERO))
+        .filter(|(id, w)| {
+            w.timeout() == Some(Duration::ZERO)
+                || w.awaiting_resume() && w.reader_scope(harness, id) != ReaderScope::PendingResume
+        })
         .map(|(id, _)| id.clone())
         .collect::<Vec<_>>();
     for id in due {
@@ -211,7 +227,14 @@ impl Workflow {
     }
 
     pub(super) fn finish(&mut self, update: HarnessEvent) {
-        self.finishing = Some(update);
+        let fallback = match &update {
+            HarnessEvent::SubagentUpdated { state: Some(state), .. } if state == "stopped" => "stopped",
+            _ => "interrupted",
+        };
+        self.finishing = Some(Completion {
+            update: Some(update),
+            fallback,
+        });
         self.next = Some(Instant::now());
     }
 
@@ -219,7 +242,14 @@ impl Workflow {
         self.watch.is_some() || self.pending_watch.is_some()
     }
 
+    fn awaiting_resume(&self) -> bool {
+        self.finishing.is_some() && self.next.is_none()
+    }
+
     fn awaiting_read(&self, exited: Instant) -> bool {
+        if self.awaiting_resume() {
+            return false;
+        }
         self.pending_watch.is_some()
             || self.watch.as_ref().is_some_and(|watch| {
                 watch
@@ -228,30 +258,35 @@ impl Workflow {
             })
     }
 
-    fn known_readers_only(&self, harness: &ClaudeHarness, parent: &str) -> bool {
+    fn reader_scope(&self, harness: &ClaudeHarness, parent: &str) -> ReaderScope {
         let Some(owner) = harness.task_to_thread.get(parent) else {
-            return false;
+            return ReaderScope::All;
         };
         let Some(run) = owner.workflow_folder.as_deref() else {
-            return false;
+            return ReaderScope::All;
         };
         if self.resumes(run) {
-            return true;
+            return ReaderScope::Known;
         }
         if self.finishing.is_none() {
-            return false;
+            return ReaderScope::All;
         }
-        harness
+        if harness.workflows.iter().any(|(id, next)| {
+            next.resumes(run)
+                && harness.task_to_thread.get(id).is_some_and(|other| {
+                    other.thread == owner.thread && other.workflow_folder.as_deref().is_none_or(|folder| folder == run)
+                })
+        }) {
+            return ReaderScope::Known;
+        }
+        if harness
             .pending_subagent_launches
             .values()
             .any(|launch| launch.resume.as_deref() == Some(run))
-            || harness.workflows.iter().any(|(id, next)| {
-                next.resumes(run)
-                    && harness.task_to_thread.get(id).is_some_and(|other| {
-                        other.thread == owner.thread
-                            && other.workflow_folder.as_deref().is_none_or(|folder| folder == run)
-                    })
-            })
+        {
+            return ReaderScope::PendingResume;
+        }
+        ReaderScope::All
     }
 
     fn poll(&mut self, harness: &mut ClaudeHarness, parent: &str, events: &mut Vec<HarnessEvent>) -> bool {
@@ -274,7 +309,16 @@ impl Workflow {
             );
         }
         let finishing = self.finishing.is_some() || harness.workflow_exit.is_some();
-        let known_only = self.known_readers_only(harness, parent);
+        let scope = self.reader_scope(harness, parent);
+        if self.awaiting_resume() && scope == ReaderScope::Known {
+            return true;
+        }
+        if scope == ReaderScope::All {
+            for (id, change) in std::mem::take(&mut self.reserved) {
+                self.change(harness, parent, &id, change, events);
+            }
+        }
+        let mut wait_for_resume = false;
         let mut drain = false;
         let mut last = false;
         if let Some(watch) = self.watch.as_mut().filter(|watch| watch.reading_since.is_some()) {
@@ -282,13 +326,20 @@ impl Workflow {
                 Ok(batch) => {
                     watch.reading_since = None;
                     for (id, change) in batch.changes {
-                        if !known_only || self.readers.contains_key(&id) {
+                        if scope == ReaderScope::All || self.readers.contains_key(&id) {
                             self.change(harness, parent, &id, change, events);
+                        } else if scope == ReaderScope::PendingResume {
+                            self.reserved.push((id, change));
                         }
                     }
-                    if batch.drained && self.final_read {
+                    let complete = self
+                        .final_read
+                        .is_some_and(|sent| sent == ReaderScope::All || scope != ReaderScope::All);
+                    if batch.drained && complete {
                         if batch.journal_partial || !batch.partial_readers.is_empty() {
                             last = true;
+                        } else if scope == ReaderScope::PendingResume && !self.reserved.is_empty() {
+                            wait_for_resume = true;
                         } else {
                             self.watch = None;
                         }
@@ -311,20 +362,20 @@ impl Workflow {
         } else {
             drain = true;
         }
-        if let Some(watch) = self.watch.as_mut() {
+        if let Some(watch) = self.watch.as_mut().filter(|_| !wait_for_resume) {
             let pending = self
                 .readers
                 .values()
                 .any(|reader| reader.pending_end.is_some() && !reader.confirming);
             if watch.reading_since.is_none() && (drain || pending || finishing) {
-                self.final_read = finishing;
+                self.final_read = finishing.then_some(scope);
                 for reader in self.readers.values_mut() {
                     reader.confirming = reader.pending_end.is_some();
                 }
                 if !watch.read(ReadRequest {
                     agents: self.readers.keys().cloned().collect(),
                     last,
-                    known_only,
+                    known_only: scope != ReaderScope::All,
                 }) {
                     self.watch = None;
                 }
@@ -332,7 +383,7 @@ impl Workflow {
             let delay = if finishing || pending || drain { 25 } else { 150 };
             self.next = Some(Instant::now() + Duration::from_millis(delay));
         }
-        if self.watch.is_some() {
+        if self.watch.is_some() && !wait_for_resume {
             return false;
         }
         let can_bind = !finishing
@@ -345,20 +396,18 @@ impl Workflow {
             .values_mut()
             .filter_map(|reader| reader.finish_or_wait(harness, !can_bind, events))
             .min();
-        let Some(update) = self.finishing.take() else {
+        let Some(completion) = &mut self.finishing else {
             return false;
-        };
-        let fallback = match &update {
-            HarnessEvent::SubagentUpdated { state: Some(state), .. } if state == "stopped" => "stopped",
-            _ => "interrupted",
         };
         for reader in self.readers.values_mut() {
             if reader.ended.is_none() {
-                reader.end(harness, fallback, events);
+                reader.end(harness, completion.fallback, events);
             }
         }
-        events.push(update);
-        true
+        if let Some(update) = completion.update.take() {
+            events.push(update);
+        }
+        !wait_for_resume
     }
 
     pub(super) fn progress(
