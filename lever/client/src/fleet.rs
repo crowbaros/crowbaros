@@ -51,7 +51,8 @@ Run link in a terminal. Check the folder and its ID against inspect, then type y
 Use a new KEY for each message. If a receipt is missing, use resolve with the same KEY.
 
 For a goal use the address from fleet accept. Inspect it with goal-targets before assign-goal.
-Use the displayed TARGET and the GOAL and REV from project LOCAL --status. Only the brief goes with the assignment.
+Use the displayed TARGET and the GOAL and REV from project LOCAL --status.
+The brief travels with the choices and IDs. The conversation stays here.
 
 Give one to three members. Each MEMBER is
 ID IP:PORT THREAD INSTANCE MODEL EFFORT ACCESS BRIEF

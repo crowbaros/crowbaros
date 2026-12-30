@@ -269,6 +269,12 @@ fn revocation_during_an_offline_goal_stop_cannot_transfer_authority_to_a_new_pai
     assert_eq!(row["view"]["state"], "stopping", "{row}");
     assert_eq!(row["view"]["unconfirmed"], true);
     assert_eq!(work.owner.tasks()[0]["state"], "working");
+    let terminal = crate::codex::promotion::terminal(&work.origin.directory.0, &work.origin.lever);
+    let (ok, printed) = terminal(&["project", work.read["project"].as_str().unwrap(), "--status"], "");
+    assert!(ok, "{printed}");
+    for expected in ["Stop unconfirmed", "original pairing", &task, &work.pair.peer.id.0] {
+        assert!(printed.contains(expected), "{expected} {printed}");
+    }
     let status = call(&mut work.origin.person, work.read);
     assert_eq!(status["goals"][0]["pending_stops"], json!([work.origin.thread]));
     assert_eq!(status["goals"][0]["state"], "stopped");
@@ -397,6 +403,13 @@ fn a_question_that_cannot_be_forwarded_stays_on_the_assigned_machine() {
     assert!(request.is_string(), "{remote}");
     assert!(!page.to_string().contains(request.as_str().unwrap()));
     assert!(!page.to_string().contains("Which edition?"));
+    {
+        let terminal = crate::codex::promotion::terminal(&work.origin.directory.0, &work.origin.lever);
+        let (ok, printed) = terminal(&["project", work.read["project"].as_str().unwrap(), "--status"], "");
+        assert!(ok && printed.contains("Answer on the assigned machine"), "{printed}");
+        assert!(!printed.contains("Which edition?"));
+        assert!(!printed.contains("fleet decide"));
+    }
     let answer = json!({"op":"answer","thread":child,"request":request,"answer":"yes"});
     assert_eq!(call(&mut work.origin.person, answer)["reply"], "error");
     let decline = json!({"op":"answer","thread":child,"request":request,"answer":"no"});
