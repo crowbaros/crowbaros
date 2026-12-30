@@ -1129,10 +1129,10 @@ another line in the chapter. Open `drawer-undo-*.png` in order.
 | --- | --- | --- |
 | Open Changes and Preview undo | 01-choices | Turn, thread, group and both tasks are reachable. |
 | Tab to the group and press Enter | 02-group | The chapter keeps later edits, the key can go back and the outside effect remains. |
-| Press Esc | 03-cancel | The comparison returns and all three files remain as they were. |
-| Reopen the group, edit the key elsewhere, then confirm by keyboard | 04-conflict | Nothing went back. The new preview leaves the key in place and agrees with the terminal. |
+| Press Esc | 03-cancel | The comparison returns with focus on **Preview undo**. All three files remain as they were. |
+| Press Enter, choose the group again, edit the key elsewhere, then confirm by keyboard | 04-conflict | Nothing went back. The new preview leaves the key in place and agrees with the terminal. |
 | Tab to confirm and press Enter | 05-result | Only the chapter went back. Its later line and the unrelated file remain. |
-| Review taking the undo back | 06-take-back | The saved restore lists only the chapter. |
+| Review taking the undo back | 06-take-back | The saved restore lists only the chapter and offers no link back to itself. |
 | Confirm by keyboard | 07-returned | The chapter edit is back. The key and later work are untouched. |
 
 ### Review a fork

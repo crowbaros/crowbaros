@@ -3772,12 +3772,13 @@ from what [Lever supports today](../lever/README.md#delegate).
   their own turns. Check each saved folder against its current project
   or copy. A comparison establishes which files differ. Ownership needs
   a reliable edit report too. Use the recorded order of point starts
-  and ends to separate later work from concurrent edits. Combine verified
-  edits where one saved result equals the next starting file. Reverse
-  selected contributions in memory newest first, leaving a whole file in
-  place on an inseparable change. Bind the preview to the selection and all the
-  files checked. Journal a restore under that selection before writing so
-  the person can review an interrupted undo or take it back.
+  and ends to separate later work from concurrent edits. Combine the
+  verified edits in memory newest first, preserving independent changes
+  between turns. Check the combined result against the file as it stands.
+  Leave the whole file in place if the edits cannot be separated. Bind
+  the preview to the selection and every file checked. Journal a restore
+  under that selection before writing so the person can review an
+  interrupted undo or take it back.
 
 ### Capabilities and specialized Models
 

@@ -940,7 +940,9 @@ The same operation serves copies from threads the person started, with the
 
 The drawer and terminal use [recovery points](../../lever/README.md#preview-recovery-point-and-restore-recovery-point)
 and edit reports to undo one change, turn or task. They keep intervening
-edits by the person and other threads.
+edits by the person and other threads. The [checks of ownership and
+preview time](lever-selective-undo-2026-12-30.md#attribution-and-preview-time)
+cover moved folder links and projects with thousands of reported edits.
 
 - Interleave two tasks with a human edit to the same file. Preview and
   reverse one task and verify the other edits remain, including across
@@ -956,7 +958,8 @@ edits by the person and other threads.
 The [same preview](../../lever/README.md#preview-recovery-point-and-restore-recovery-point)
 covers groups and threads. It names the changes to put back and the
 files to leave in place. The person can review the saved undo and take
-it back. [Check the drawer and terminal](../../lab/void/README.md#undo-selected-changes).
+it back. [Check the drawer and terminal](../../lab/void/README.md#undo-selected-changes)
+or read the [keyboard and desktop results](lever-selective-undo-2026-12-30.md#keyboard-and-desktop).
 
 - Preview a group spanning two child tasks. Include a later unrelated edit
   and a recorded external effect. Cancel without changing anything, then
