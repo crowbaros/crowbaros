@@ -4,6 +4,7 @@
 
 mod browse;
 pub(crate) mod capabilities;
+mod copies;
 pub(crate) mod general;
 pub(crate) mod harnesses;
 mod icons;
@@ -63,6 +64,7 @@ pub(crate) enum Dropdown {
     TitlesModel,
     GeneralSurface,
     GeneralWidth,
+    CopyRetention,
 }
 
 const ACTION_SAVING: &str = "Wait for the action to finish saving.";
@@ -93,6 +95,7 @@ impl Dropdown {
             Self::TitlesModel => "titles-model-select",
             Self::GeneralSurface => "general-surface-select",
             Self::GeneralWidth => "general-width-select",
+            Self::CopyRetention => "copy-retention-select",
         };
         key.into()
     }
@@ -101,6 +104,7 @@ impl Dropdown {
 pub(crate) struct LeverSettingsView {
     pub(crate) state: LeverSettingsState,
     pub(crate) projects: Projects,
+    copies: copies::Copies,
     access: Option<harnesses::AccessEditor>,
     project_images: Option<tasks::ImageEditor>,
     instructions: Entity<instructions::Instructions>,
@@ -373,6 +377,7 @@ impl LeverSettingsView {
                                 this.instructions.update(cx, instructions::Instructions::reload);
                                 this.saved_delegates.update(cx, instructions::Instructions::reload);
                                 let diff = this.state.apply_connected(*status, *snapshot);
+                                copies::refresh(this, cx);
                                 if diff.selected_offer_stale && this.state.page != PageId::Projects {
                                     this.spawn_preload_selected_models(cx);
                                 }
@@ -390,6 +395,7 @@ impl LeverSettingsView {
                             }
                             LiveEvent::Disconnected(msg) => {
                                 this.state.apply_disconnected(msg);
+                                this.copies = copies::Copies::default();
                                 this.providers.connected = false;
                                 this.providers.secret_pending = false;
                                 this.providers.secret_clear = false;
@@ -450,9 +456,10 @@ impl LeverSettingsView {
         let instructions = cx.new(|cx| instructions::Instructions::new(Arc::clone(&backend), palette, window, cx));
         let saved_delegates =
             cx.new(|cx| instructions::Instructions::library(Arc::clone(&backend), palette, window, cx));
-        let view = Self {
+        let mut view = Self {
             saved_delegates,
             state: initial_state,
+            copies: copies::Copies::default(),
             providers,
             projects: Projects::new(project),
             access: None,
@@ -508,6 +515,7 @@ impl LeverSettingsView {
             did_initial_probe: false,
             _subscriptions: subs,
         };
+        copies::refresh(&mut view, cx);
         view.sync_provider_inputs(cx);
         view.sync_detail_inputs(cx);
         view.sync_wizard_inputs(cx);
@@ -886,6 +894,7 @@ impl LeverSettingsView {
     }
 
     fn finish_page_change(&mut self, cx: &mut Context<Self>) {
+        copies::refresh(self, cx);
         self.paired_home = None;
         self.project_images = None;
         self.open_dropdown = None;

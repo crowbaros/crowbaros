@@ -4027,12 +4027,13 @@ Then select it for image generation.
 
 Lever writes the first applicable version of `lever.json` in this list.
 
-1. Use version 6 with one or more shared `mcp_servers` entries.
-2. Use version 5 with a changed limit on delegates.
-3. Use version 4 with one or more `project_capabilities` entries.
-4. Use version 3 with Providers or a non-default global Capability choice.
-5. Use version 2 with project delegation limits.
-6. Use version 1 otherwise.
+1. Use version 7 with a finite [`copy_retention`](#copy-storage-set-copy-retention) period.
+2. Use version 6 with one or more shared `mcp_servers` entries.
+3. Use version 5 with a changed limit on delegates.
+4. Use version 4 with one or more `project_capabilities` entries.
+5. Use version 3 with Providers or a non-default global Capability choice.
+6. Use version 2 with project delegation limits.
+7. Use version 1 otherwise.
 
 Lever rejects a version mismatch and keeps the last good settings. Removing
 the last entry for a version restores the version for the remaining settings.
@@ -5313,8 +5314,9 @@ folder has none of this. Compare the two folders.
 from one or more copies. A check in a copy proves only the copy. Run the
 relevant check again in the original folder. Archiving, deleting or making a
 child independent leaves its copy in place. The person can [remove a finished
-copy or a group’s copies](#review-copies-remove-copies). Lever automatically
-clears a delegate’s copy only if no task took it.
+copy or a group’s copies](#review-copies-remove-copies) or choose
+[how long to keep integrated copies](#copy-storage-set-copy-retention).
+Lever clears a delegate’s unused copy if no task took it.
 
 **From a copy.** A thread that works in a copy gives work like any other. Its
 delegates share that copy or get a copy of it. `copy_source` stays the original
@@ -9396,6 +9398,72 @@ After Lever has decided the outcome, Stop can no longer change it. Read
 `check.status` for success or failure. Restoring files cannot recall
 messages or undo effects of commands outside these files.
 
+#### `copy-storage`, `set-copy-retention`
+
+In **Lever Settings → General → Project copies**, choose **Refresh** for
+the space used across all projects. This includes copies you started and
+copies made for delegates, their builds, and files held during preparation,
+review or removal. The default **Forever** leaves removal to you. Choose
+**1 day**, **7 days**, **30 days** or **90 days** to let Lever remove
+unchanged copies after a complete integration. The period starts at the
+integration. A shorter period can make an older copy eligible immediately.
+Choosing **Forever** stops further automatic removals.
+
+Lever checks on startup, when the period changes and hourly while enabled.
+It needs a saved starting point, every edit selected and written in one
+application, a current receipt and readable recovery files. It checks the
+same folder identities, owner, task, turn history, files, permissions and
+Git state. The applied paths and Git state in the original project must
+still match the result. Unrelated later files stay in the project.
+A partial application, a later edit in the copy, missing evidence from
+an older version, incomplete coverage or a recovery in progress keeps
+the copy. A clean comparison alone gives no permission to remove it.
+Moving, archiving or deleting a thread gives none either.
+
+Before removal Lever runs the [same review](#review-copies-remove-copies)
+as for a person. It skips copies in use and any unique, missing or
+unchecked work. Only the person can confirm discarding unique work.
+The saved receipt, recovery files and thread history remain available.
+A restart restores a copy still under automatic review for a fresh check.
+Once deletion has begun it resumes only the approved entries.
+
+Both operations use the person socket. Request `{"op":"copy-storage"}`.
+The `copy-storage` reply gives the saved `retention` and a fresh count of
+allocated `bytes` below [Lever’s copies folder](#state-and-logging).
+It counts hard links once, skips link targets and stays on that filesystem.
+Shared blocks can make the space freed smaller. When `incomplete` is true,
+the measurement is partial. Check folder access and refresh. The counts
+`copies`, `prepared`, `review_updates` and `removing` describe published
+folders, prepared folders, review backups and removals in progress.
+A missing folder uses no space even if it still has a record.
+
+Send the period you saw in `expected` and your choice in `retention`.
+
+```json
+{"op":"set-copy-retention","expected":"forever","retention":"seven-days"}
+```
+
+Both take `forever`, `one-day`, `seven-days`, `thirty-days` or `ninety-days`.
+An `ok` reply means the setting was saved. If it changed elsewhere, refresh
+and choose again. Lever omits `copy_retention` from `lever.json` for
+`forever`. Invalid settings suspend automatic cleanup.
+
+**Interrupted work.** Let an active operation finish and refresh. If the
+count remains, check `copies` under Lever’s state folder, normally
+`~/.local/state/crowbaros/lever`. Keep hidden folders in place while
+checking them.
+
+- A complete `.preparing-<copy-id>` may predate its database record.
+  Save any files you need elsewhere. Retry the original request with the
+  same key to publish a recorded copy. An unrecorded folder can remain
+  outside the list. Lever never infers permission from a missing record.
+- An interrupted review can leave earlier files under
+  `<copy-id>/.git/lever-update`. Keep that copy and its backup together,
+  compare them with the project, save the work you need and start a fresh
+  copy. Removal stays blocked while the backup is present.
+- If a removal stops, restore access and restart Lever. Keep the
+  [saved inventory](#state-and-logging) beside the folder.
+
 #### `review-copies`, `remove-copies`
 
 In the drawer choose **Review copies** on a task group. Review the whole
@@ -11909,9 +11977,10 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   task took it.
   Lever can clear an unused delegate’s copy under either its prepared or
   its published name.
-  For [removal on request](#review-copies-remove-copies), Lever first records
-  the decision and keeps new work out. `copies/.review-<nonce>` holds a copy
-  while Lever rechecks the group. Under `copies/.discard-<nonce>` deletion
+  For [removal on request](#review-copies-remove-copies) or
+  [after integration](#copy-storage-set-copy-retention), Lever records the
+  decision and keeps new work out. `copies/.review-<nonce>` holds a copy
+  while Lever rechecks the work. Under `copies/.discard-<nonce>` deletion
   can resume after a restart. Before deletion, Lever saves a fingerprint for
   each approved entry in `copies/.approved-<nonce>`. The intent in the
   database identifies that inventory by its digest. Lever checks each

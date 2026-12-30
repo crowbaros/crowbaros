@@ -994,8 +994,9 @@ and the [recovery checks across turns and copies](lever-undo-recovery-2026-12-30
 
 [#1085](https://github.com/crowbaros/crowbaros/issues/1085) · **Needs** [L32](#l32-start-a-delegated-task-in-a-project-copy), [L35](#l35-integrate-selected-changes-with-a-recovery-point) · [Q61](lever-plan.md#q53-to-q61-copies-integration-and-undo)
 
-Lever keeps every copy that a task was given, build output included. It
-removes by itself only a copy whose task never started.
+Lever keeps copies by default. The person can
+[set retention after integration](../../lever/README.md#copy-storage-set-copy-retention)
+or [review copies for removal](../../lever/README.md#review-copies-remove-copies).
 
 Show storage and retention choices in Lever Settings. Reclaim disposable
 copies only after safe integration or explicit discard. Coordinate deletion

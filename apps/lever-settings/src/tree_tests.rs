@@ -73,7 +73,10 @@ fn settings_headings_name_the_page_before_its_sections(cx: &mut TestAppContext) 
         ("harnesses", &["Harnesses"][..]),
         ("add-step-3", &["Add harness"][..]),
         ("threads", &["Threads", "New threads", "Titles", "Delegation"][..]),
-        ("general", &["General", "Window and drawer", "Lever"][..]),
+        (
+            "general",
+            &["General", "Window and drawer", "Project copies", "Lever"][..],
+        ),
     ] {
         let (_, window) = open(scene, cx);
         let tree = assert_window_tree(window);
@@ -552,6 +555,12 @@ fn offline_settings_announce_unavailable_actions_and_keep_navigation(cx: &mut Te
     window.run_until_parked();
     let tree = assert_window_tree(window);
     assert_eq!(tree.find(Role::Tab, "General").unwrap().selected, Some(true));
+    assert!(
+        tree.find(Role::ComboBox, "Keep copies after integration")
+            .unwrap()
+            .disabled
+    );
+    assert!(tree.find(Role::Button, "Refresh").unwrap().disabled);
     assert!(tree.find(Role::Status, "Reconnecting…").is_some());
     window.update(|_, cx| {
         view.update(cx, |v, cx| {
@@ -1317,6 +1326,83 @@ fn a_folder_switch_shows_the_local_rule_and_any_known_broader_block(cx: &mut Tes
         assert_window_tree(window).find(Role::Switch, local).unwrap().toggled,
         Some(gpui::Toggled::False)
     );
+}
+
+#[gpui::test]
+fn copy_retention_is_a_keyboard_choice_and_refresh_reads_the_current_period(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::{CopyRetention, SetCopyRetention};
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("general", cx);
+    let trigger = "Keep copies after integration";
+    let tree = assert_window_tree(window);
+    tree.assert_visible(Role::Status, "2.5 GiB on disk");
+    assert_eq!(
+        tree.assert_visible(Role::ComboBox, trigger).value.as_deref(),
+        Some("Forever")
+    );
+    tab_to(window, trigger);
+    window.simulate_keystrokes("enter tab");
+    assert_eq!(focus_name(window), "Forever");
+    window.simulate_keystrokes("escape");
+    assert_eq!(focus_name(window), trigger);
+    window.simulate_keystrokes("enter tab tab tab");
+    assert_eq!(focus_name(window), "7 days");
+    window.simulate_keystrokes("enter");
+    window.run_until_parked();
+    assert_eq!(focus_name(window), trigger);
+    assert_eq!(
+        assert_window_tree(window)
+            .assert_visible(Role::ComboBox, trigger)
+            .value
+            .as_deref(),
+        Some("7 days")
+    );
+    view.read_with(window, |v, _| {
+        assert_eq!(v.backend.copy_storage().unwrap().retention, CopyRetention::SevenDays);
+        v.backend
+            .set_copy_retention(SetCopyRetention {
+                expected: CopyRetention::SevenDays,
+                retention: CopyRetention::NinetyDays,
+            })
+            .unwrap();
+    });
+    click(window, Role::ComboBox, trigger);
+    click(window, Role::ListBoxOption, "1 day");
+    let stale = assert_window_tree(window);
+    stale.assert_visible(Role::Status, "Copy settings changed. Refresh and choose again.");
+    assert!(stale.assert_visible(Role::ComboBox, trigger).disabled);
+    click(window, Role::Button, "Refresh");
+    let tree = assert_window_tree(window);
+    assert_eq!(
+        tree.assert_visible(Role::ComboBox, trigger).value.as_deref(),
+        Some("90 days")
+    );
+    click(window, Role::ComboBox, trigger);
+    click(window, Role::ListBoxOption, "Forever");
+    view.read_with(window, |v, _| {
+        assert_eq!(v.backend.copy_storage().unwrap().retention, CopyRetention::Forever);
+    });
+}
+
+#[gpui::test]
+fn incomplete_storage_explains_how_to_recover_preparations_and_review_backups(cx: &mut TestAppContext) {
+    let (_, window) = open("copy-recovery", cx);
+    let tree = assert_window_tree(window);
+    tree.assert_visible(Role::Status, "2.5 GiB measured so far");
+    for phrase in [
+        "couldn’t measure",
+        ".preparing-c-",
+        ".git/lever-update",
+        "restart Lever",
+    ] {
+        assert!(
+            tree.controls
+                .iter()
+                .any(|c| c.role == Role::Status && c.name.contains(phrase)),
+            "{phrase}"
+        );
+    }
+    assert!(!tree.assert_visible(Role::Button, "Refresh").disabled);
 }
 
 #[gpui::test]

@@ -146,7 +146,9 @@ can pass one check without passing the other. The person can also
   copies with [the same starting files](../../lever/README.md#trying-alternatives).
   Visit their workspaces, ask one child for another revision and
   [save a choice](../../lever/README.md#versions) in the drawer or terminal.
-  Every copy stays available until the person decides what to discard.
+  Saving a choice leaves the other copies in place. The person can
+  [set retention after integration](../../lever/README.md#copy-storage-set-copy-retention)
+  or review copies individually.
 - **[Discuss an assignment][L17].** A parent can turn on
   [task messages](../../lever/README.md#task-messages) for a group. The
   drawer and terminal show direct messages, group replies and ordinary
@@ -419,7 +421,7 @@ Keep these numbers stable when updating status.
 | **Q58** | Reverse only the work attributable to the selection. Preserve intervening edits by the person and other threads. | **In use** · Lever checks saved edits against the current file and keeps later lines. A file with inseparable changes stays in place. [L36] |
 | **Q59** | Preview undo for an individual change, turn, task, group or thread. Show what goes, what stays and what cannot be reversed. | **In use** · The drawer and terminal share one preview. Confirmation rechecks it and keeps a receipt for taking back even a partial undo. [L36] [L37] |
 | **Q60** | Identify known irreversible effects before acting. Wait for the person’s yes where required. Keep those limits visible in history and recovery. | **Partial** · Confirmations, briefs and follow-ups explain that messages sent to a Model cannot be recalled. Copy review and recovery explain which files change and which command effects remain. Undo shows recorded tool activity and warns that messages and external effects stay. [L12] [L35] [L36] [L39] |
-| **Q61** | Reclaim disposable copies only after safe integration or explicit discard. Keep unique work. Show storage, retention and cleanup choices in Lever Settings. | **Partial** · The person can [review and remove finished copies](../../lever/README.md#review-copies-remove-copies) in the drawer or terminal or ask the Agent. Lever asks separately before discarding unique work. Automatic cleanup and retention choices in Lever Settings remain. [L38] |
+| **Q61** | Reclaim disposable copies only after safe integration or explicit discard. Keep unique work. Show storage, retention and cleanup choices in Lever Settings. | **In use** · [Lever Settings](../../lever/README.md#copy-storage-set-copy-retention) measures storage and lets the person choose how long to keep fully integrated copies. Lever keeps uncertain work and [asks separately](../../lever/README.md#review-copies-remove-copies) before discarding unique work. [L38] |
 
 ### Q62 to Q65. How to deliver the work
 
