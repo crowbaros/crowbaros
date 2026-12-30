@@ -33,6 +33,14 @@ class LinkedProjects(unittest.TestCase):
                     route.run(session)
             owner.assert_not_called()
 
+    def test_follow_up_stop_uses_the_qemu_page_down_key_until_the_control_is_visible(self):
+        session = Mock()
+        visible = Mock(side_effect=[False, True])
+        with patch.object(linked_goals.time, 'sleep'):
+            linked_goals.reveal(session, visible)
+        session.key.assert_called_once_with('pgdn')
+        self.assertEqual(visible.call_count, 2)
+
     def test_the_goal_needs_a_recorded_check_on_the_bound_remote_turn(self):
         goal = dict(goal='goal', revision=1, place=dict(folder='/Book'))
         view = dict(state='done', machine=dict(id='owner'), check='finished', goal=goal, child=dict(turn=1))

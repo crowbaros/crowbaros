@@ -41,6 +41,16 @@ def reported(task, goal, machine, folder):
             and 'child' not in task and view.get('child', {}).get('turn') == 1)
 
 
+def reveal(session, visible):
+    for key in ('pgdn', 'pgup'):
+        for _ in range(8):
+            if visible():
+                return
+            session.key(key)
+            time.sleep(0.2)
+    session.wait('the linked assignment control is visible', visible)
+
+
 def exercise(stub, project, thread, remote):
     session = stub.session
     pair = linked(stub, project, remote)
@@ -80,14 +90,6 @@ def exercise(stub, project, thread, remote):
     def terminal():
         return stub.crowbar_agent(shlex.join(['project', project, '--status']) + ' 2>&1')
 
-    def reveal(control):
-        for _ in range(8):
-            if current(control):
-                return
-            session.key('pagedown')
-            time.sleep(0.2)
-        shown(control)
-
     def send(brief, count):
         shown('goal-machine')
         session.key('l')
@@ -97,7 +99,7 @@ def exercise(stub, project, thread, remote):
         session.key('ret')
         session.wait('the destination has returned its offer',
                      lambda: current('goal-back') and not current('goal-address'))
-        reveal('goal-harness:0')
+        reveal(session, lambda: current('goal-harness:0'))
         if count == 1:
             frame('01-offer', 'goal-harness:0')
             session.check('neither linking nor inspection starts a task', not tasks() and not rows())
@@ -115,7 +117,7 @@ def exercise(stub, project, thread, remote):
 
     def reconnect(task, address, capture=None):
         control = 'goal-reconnect:' + task
-        reveal(control)
+        reveal(session, lambda: current(control))
         if capture:
             frame(capture, control)
         choose(control)
@@ -146,7 +148,7 @@ def exercise(stub, project, thread, remote):
                   all(text in status for text in [first, 'Writer', 'Goal revision 1', remote['folder'],
                                                    'Test command finished', 'Nothing was verified in the local project',
                                                    'Read the findings']) and linked_projects.DRAFT not in status)
-    reveal('goal-receipt:' + first)
+    reveal(session, lambda: current('goal-receipt:' + first))
     frame('03-result', 'goal-receipt:' + first)
     second = send('wait', 2)
     signal('disconnect', 'offline')
@@ -172,7 +174,7 @@ def exercise(stub, project, thread, remote):
     session.check('both results remain on the stopped goal',
                   'Stop unconfirmed' not in status and 'Stopped' in status and first in status and second in status
                   and 'Test command finished' in status)
-    reveal('goal-receipt:' + second)
+    reveal(session, lambda: current('goal-receipt:' + second))
     frame('05-confirmed', 'goal-receipt:' + second)
     session.key('esc')
     session.wait('the local draft is still in the original conversation',
