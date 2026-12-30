@@ -582,7 +582,8 @@ impl Service {
                 .iter()
                 .all(|thread| self.callers_unknown(Some(thread), instance).is_none())
         });
-        Some(handoff::side_guide(&link.parent, messages))
+        let in_copy = self.recorded().side_in_copy(side).unwrap_or(false);
+        Some(handoff::side_guide(&link.parent, messages, in_copy))
     }
 
     pub(super) fn side_handoff(&self, side: &str, turn: u64) -> Option<String> {

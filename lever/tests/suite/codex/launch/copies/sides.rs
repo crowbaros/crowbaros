@@ -34,6 +34,7 @@ fn side_in_a_managed_copy_shares_its_parents_folder_without_claiming_it() {
     call(&mut drawer, json!({"op":"models","instance":"fixture","cwd":path}));
     let threads = list(&mut drawer).len();
     let ask = ask(&project, &before, 1, "Which chapter?");
+    fs::write(dir.0.join("record-parent"), "").unwrap();
     let reply = call(&mut drawer, ask.clone());
     assert_eq!(reply["reply"], "sent", "{reply}");
     let child = reply["thread"].as_str().unwrap();
@@ -41,6 +42,7 @@ fn side_in_a_managed_copy_shares_its_parents_folder_without_claiming_it() {
     assert_eq!(saved["side"]["thread"], parent);
     assert_eq!(saved["side"]["context"], "native");
     assert_eq!(saved["mode"], before["mode"]);
+    assert!(prompts(&dir.0)[0][0].contains("You share the parent’s managed copy."));
     let mut terminal = handshake(&lever.person);
     let rows = list(&mut terminal);
     assert_eq!(rows.len(), threads + 1);
@@ -202,6 +204,7 @@ fn queued_side_messages_in_a_managed_copy_check_the_original_limits_at_dispatch(
         ask(&project, &resume(&mut peer, &parent), 1, "until released"),
     );
     wait_until("the Side prompt", || !prompts(&dir.0).is_empty());
+    assert!(prompts(&dir.0)[0][0].contains("You share the parent’s managed copy."));
     let queued = follow(&mut peer, &side, "Do not send");
     assert_eq!(queued["reply"], "queued", "{queued}");
     let denied = json!([{"folder":root,"allowed":["desk"]}]);
