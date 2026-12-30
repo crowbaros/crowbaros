@@ -63,6 +63,28 @@ fn several_files() -> (Kit, Act) {
 }
 
 #[test]
+fn goal_alternatives_withdrawal_between_the_last_file_reads_prevents_the_swap() {
+    let (kit, apply) = several_files();
+    let job = kit.job(apply);
+    let cancelled = job.cancelled.clone();
+    crate::project::recovery::tests::staging::cancel_at_swap(cancelled.clone());
+    let View::Receipt(receipt) = job.run(|| true).unwrap() else {
+        panic!()
+    };
+    assert!(cancelled.load(std::sync::atomic::Ordering::Acquire));
+    assert_eq!(
+        receipt.state,
+        IntegrationState::Unchanged,
+        "wrote {:?}",
+        receipt.written
+    );
+    assert!(receipt.written.is_empty());
+    assert_eq!(receipt.left, ["chapter", "map", "tickets", "travel"]);
+    assert_eq!(fs::read(kit.root.join("chapter")).unwrap(), b"Start\n");
+    assert_eq!(fs::read_dir(&kit.root).unwrap().count(), 1);
+}
+
+#[test]
 fn goal_alternatives_read_unchanged_unselected_contents_once_across_the_project_writes() {
     use crowbar_fs::inotify::Inotify;
 

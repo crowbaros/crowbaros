@@ -286,6 +286,8 @@ struct Inspection {
 pub(in crate::service::mcp_tools) struct Integrations {
     running: Vec<Running>,
     waiting: VecDeque<Inspection>,
+    #[cfg(feature = "test-support")]
+    release_on_shutdown: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl Integrations {
@@ -554,6 +556,10 @@ impl Service {
 
     pub(in crate::service) fn stop_integrations(&mut self) {
         self.mcp.integrations.waiting.clear();
+        #[cfg(feature = "test-support")]
+        if let Some(release) = self.mcp.integrations.release_on_shutdown.take() {
+            release();
+        }
         let workers: Vec<_> = self.mcp.integrations.running.drain(..).map(|job| job.worker).collect();
         for worker in workers {
             let _ = worker.join();
@@ -562,6 +568,11 @@ impl Service {
 
     pub(in crate::service) fn integration_fds(&self) -> impl Iterator<Item = RawFd> {
         self.mcp.integrations.running.iter().map(|job| job.wake.as_raw_fd())
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn release_on_shutdown_for_test(&mut self, release: impl FnOnce() + Send + 'static) {
+        self.mcp.integrations.release_on_shutdown = Some(Box::new(release));
     }
 
     #[cfg(feature = "test-support")]

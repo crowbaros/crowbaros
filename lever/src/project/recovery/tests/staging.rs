@@ -1,6 +1,7 @@
 use super::*;
 use std::cell::Cell;
 use std::io::{Error, ErrorKind, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 type Fault = fn(&mut fs::File, &[u8]) -> std::io::Result<()>;
 
@@ -9,6 +10,17 @@ thread_local! {
     static INHERIT_ANOTHER_GROUP: Cell<bool> = const { Cell::new(false) };
     static MOUNT: Cell<u64> = const { Cell::new(0) };
     static INTERRUPT: Cell<Option<Stop>> = const { Cell::new(None) };
+    static CANCEL_AT_SWAP: Cell<Option<Arc<AtomicBool>>> = const { Cell::new(None) };
+}
+
+pub(in crate::project::recovery) fn cancel_at_swap(cancelled: Arc<AtomicBool>) {
+    CANCEL_AT_SWAP.set(Some(cancelled));
+}
+
+pub(in crate::project::recovery) fn read_staged_file() {
+    if let Some(cancelled) = CANCEL_AT_SWAP.take() {
+        cancelled.store(true, Ordering::Release);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

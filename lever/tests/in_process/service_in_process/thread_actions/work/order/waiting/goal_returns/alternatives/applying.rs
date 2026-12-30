@@ -162,6 +162,20 @@ fn goal_alternatives_a_closed_connection_withdraws_a_granted_write_during_the_fi
     let pair = &mut versions.work.pair;
     pair.service.on_peer_gone(40);
     release();
+    assert_unchanged_history(versions);
+}
+
+#[test]
+fn goal_alternatives_shutdown_withdraws_a_granted_write_before_joining_the_worker() {
+    let mut versions = Versions::returned(false);
+    let release = hold_grant(&mut versions);
+    versions.work.pair.service.release_on_shutdown_for_test(release);
+    versions.work = versions.work.restart();
+    assert_unchanged_history(versions);
+}
+
+fn assert_unchanged_history(mut versions: Versions) {
+    let pair = &mut versions.work.pair;
     let history = by_person(
         pair,
         &json!({"op":"integrate-copies","project":versions.project,"action":{"type":"history"}}),

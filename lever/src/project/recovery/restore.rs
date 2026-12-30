@@ -742,6 +742,8 @@ impl Restore<'_> {
         if !place.read(&temporary).matches(then) || progress::at(place, &temporary)? != place.progress.created {
             return Ok(Swapped::Beside);
         }
+        #[cfg(test)]
+        super::tests::staging::read_staged_file();
         if !places.still_holds(&place.folder, &file.path)
             || !places.look(&file.path).matches_file(file.now.as_ref())
             || progress::at(place, &place.name)? != place.progress.original
