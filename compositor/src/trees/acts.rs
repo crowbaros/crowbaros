@@ -51,19 +51,30 @@ impl Tree {
                 .then_some((rect.width / 2, rect.height / 2));
         }
         let node = self.nodes.get(&act.node)?;
-        if !act.action.is_power_of_two()
-            || act.action & ACTIONS & node.actions == 0
-            || node.states & state::DISABLED != 0
-            || node.width <= 0
-            || node.height <= 0
-        {
-            return None;
-        }
-        Some((
-            node.x.checked_add(node.width / 2)?,
-            node.y.checked_add(node.height / 2)?,
-        ))
+        control_point(
+            node.states,
+            node.actions,
+            act.action,
+            (node.x, node.y, node.width, node.height),
+        )
     }
+}
+
+fn control_point(
+    states: u32,
+    offered: u32,
+    action: u32,
+    (x, y, width, height): (i32, i32, i32, i32),
+) -> Option<(i32, i32)> {
+    if !action.is_power_of_two()
+        || action & ACTIONS & offered == 0
+        || states & state::DISABLED != 0
+        || width <= 0
+        || height <= 0
+    {
+        return None;
+    }
+    Some((x.checked_add(width / 2)?, y.checked_add(height / 2)?))
 }
 
 impl State {
@@ -131,5 +142,38 @@ impl State {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// Contract: an enabled control yields its exact representable center only for one
+    /// supported, advertised act and a positive box. All other inputs are refused.
+    /// Domain: all state and action masks and every signed 32-bit box on the wire.
+    /// Assumptions: the caller checks the center against the window and share.
+    #[kani::proof]
+    fn one_offered_action_has_a_representable_center() {
+        let states: u32 = kani::any();
+        let offered: u32 = kani::any();
+        let action: u32 = kani::any();
+        let (x, y, w, h): (i32, i32, i32, i32) = kani::any();
+        let center = control_point(states, offered, action, (x, y, w, h));
+        let cx = i64::from(x) + i64::from(w) / 2;
+        let cy = i64::from(y) + i64::from(h) / 2;
+        let permitted = action.count_ones() == 1
+            && action & !offered == 0
+            && action & !ACTIONS == 0
+            && states & state::DISABLED == 0
+            && w > 0
+            && h > 0
+            && i32::try_from(cx).is_ok()
+            && i32::try_from(cy).is_ok();
+        assert_eq!(center.is_some(), permitted);
+        if let Some((px, py)) = center {
+            assert_eq!(i64::from(px), cx);
+            assert_eq!(i64::from(py), cy);
+        }
     }
 }

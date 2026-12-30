@@ -333,6 +333,13 @@ impl State {
                 && tree.told != watch
             {
                 tree.told = watch.clone();
+                let previous = tree.contents.clone();
+                if tree.contents.stamp != 0 {
+                    let contents = Rc::make_mut(&mut tree.contents);
+                    contents.stamp = 0;
+                    contents.revision.clear();
+                    self.send_tree_change(surface, Some(&previous));
+                }
                 self.send_watch(surface, &watch);
             }
         }

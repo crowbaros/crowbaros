@@ -1260,7 +1260,20 @@ fn a_live_offer_and_any_prior_authority_cannot_act_on_a_secret_keeper() {
         super::trees::offer(&mut desk.keeper, &desk.keeper_window);
         let mut reader = TreeReader::connect(&desk.harness.sockets[THREAD].path).unwrap();
         let rev = super::trees::revision(&mut reader, &desk.keeper_id);
+        desk.compositor.with(|state| state.hold_agent_pace_for_tests(true));
+        let underway = desk
+            .harness
+            .thread(THREAD)
+            .start_tree_act(&desk.keeper_id, &rev, "", 2, 1, 0)
+            .unwrap();
+        desk.harness.thread(THREAD).roundtrip().unwrap();
         desk.becomes_person_only();
+        desk.compositor.with(|state| state.hold_agent_pace_for_tests(false));
+        assert_eq!(
+            desk.outcome(underway).reason_str(),
+            Some("person_only"),
+            "{authority:?}"
+        );
         for (command, node, action) in [("notes::Save", 0, 0), ("", 2, 1)] {
             let op = desk
                 .harness

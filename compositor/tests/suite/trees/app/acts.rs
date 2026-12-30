@@ -171,7 +171,7 @@ fn only_one_exact_enabled_act_in_the_offered_revision_is_usable() {
 
 #[test]
 fn a_new_frame_a_revocation_or_a_person_interrupts_an_act_before_delivery() {
-    for why in ["invalid_request", "not_shared", "stepped_in", "locked"] {
+    for why in ["invalid_request", "not_shared", "stepped_in", "stopped", "locked"] {
         let mut w = world();
         grant(&w.compositor, &mut w.control, "use_window", &w.id);
         let tree = offer(&mut w.app, &w.window);
@@ -190,6 +190,7 @@ fn a_new_frame_a_revocation_or_a_person_interrupts_an_act_before_delivery() {
                 commit(&mut w.app, surface);
             }
             "not_shared" => revoke(&mut w.control, "use_window", &w.id),
+            "stopped" => assert_eq!(ask_reply(&mut w.control, r#"{"op":"stop_agent"}"#), r#"{"reply":"ok"}"#),
             "stepped_in" => {
                 assert_eq!(
                     ask_reply(&mut w.control, &format!(r#"{{"op":"focus_window","id":"{}"}}"#, w.id)),
@@ -208,8 +209,69 @@ fn a_new_frame_a_revocation_or_a_person_interrupts_an_act_before_delivery() {
 }
 
 #[test]
+fn a_shell_layer_at_the_destination_blocks_delivery_even_in_yolo_mode() {
+    use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::{
+        anchor::LEFT, keyboard_interactivity::NONE,
+    };
+
+    for namespace in ["crowbaros-ask", "crowbaros-bar", AGENT_NAMESPACE, "crowbaros-lock"] {
+        let mut w = world();
+        w.compositor.with(|state| {
+            state.set_yolo_mode(true);
+            state.hold_agent_pace_for_tests(true);
+        });
+        offer(&mut w.app, &w.window);
+        let rev = revision(&mut w.reader, &w.id);
+        let mut ops = ThreadOpsClient::connect(&w.socket).unwrap();
+        let op = ops.start_tree_act(&w.id, &rev, "", 2, action::CLICK, 0).unwrap();
+        ops.roundtrip().unwrap();
+        let mut shell = w.compositor.shell();
+        let _layer = shell
+            .open_layer(
+                LayerRequest {
+                    layer: OVERLAY,
+                    namespace,
+                    size: (600, 400),
+                    anchor: TOP | LEFT,
+                    exclusive_zone: -1,
+                    keyboard: NONE,
+                },
+                0xff11_1111,
+            )
+            .unwrap();
+        shell.roundtrip().unwrap();
+        w.compositor.with(|state| state.hold_agent_pace_for_tests(false));
+        let outcome = ops.wait_op(op, WAIT).unwrap();
+        assert_eq!(outcome.reason_str(), Some("not_shared"), "{namespace}: {outcome:?}");
+        w.app.roundtrip().unwrap();
+        assert!(!w.app.events.iter().any(|e| e.name == "act"));
+    }
+}
+
+#[test]
+fn a_refusal_or_an_uncertain_result_never_replays_an_act() {
+    let mut w = world();
+    grant(&w.compositor, &mut w.control, "use_window", &w.id);
+    w.app.listen_to_pointer().unwrap();
+    let tree = offer(&mut w.app, &w.window);
+    let rev = revision(&mut w.reader, &w.id);
+    let mut ops = ThreadOpsClient::connect(&w.socket).unwrap();
+    for (accepted, reason) in [(0, "invalid_request"), (2, "unavailable")] {
+        w.app.events.clear();
+        let op = ops.start_tree_act(&w.id, &rev, "notes::Save", 0, 0, 0).unwrap();
+        ops.roundtrip().unwrap();
+        let serial = receive_act(&mut w.app, tree, w.window.surface, ("notes::Save", 0, 0), (150, 100));
+        w.app.request(tree, Request::Finished { serial, accepted }).unwrap();
+        let outcome = ops.wait_op(op, WAIT).unwrap();
+        assert_eq!(outcome.reason_str(), Some(reason), "{outcome:?}");
+        w.app.roundtrip().unwrap();
+        assert_eq!(w.app.events.iter().filter(|e| e.name == "act").count(), 1);
+    }
+}
+
+#[test]
 fn an_accessibility_act_needs_a_fresh_go_ahead_after_the_live_control_check() {
-    for revoke_first in [false, true] {
+    for interrupt in ["none", "revoked", "renamed", "refused"] {
         let mut w = world();
         grant(&w.compositor, &mut w.control, "use_window", &w.id);
         let _read = w.reader.read(&w.id).unwrap();
@@ -243,14 +305,35 @@ fn an_accessibility_act_needs_a_fresh_go_ahead_after_the_live_control_check() {
             assert!(Instant::now() < deadline, "{events:?}");
             std::thread::sleep(Duration::from_millis(5));
         };
-        if revoke_first {
-            revoke(&mut w.control, "use_window", &w.id);
+        match interrupt {
+            "revoked" => revoke(&mut w.control, "use_window", &w.id),
+            "renamed" => {
+                w.app
+                    .request(
+                        w.window.toplevel,
+                        xdg_toplevel::Request::SetTitle {
+                            title: "Different".into(),
+                        },
+                    )
+                    .unwrap();
+                w.app.roundtrip().unwrap();
+            }
+            "refused" => w
+                .lever
+                .tree_reply(bridge::Request::Finished { serial, accepted: 0 })
+                .unwrap(),
+            _ => {}
         }
         w.lever.tree_reply(bridge::Request::Ready { serial }).unwrap();
         let events = w.lever.take_bridge_events().unwrap();
-        if revoke_first {
+        if interrupt != "none" {
             assert!(!events.iter().any(|event| matches!(event, BridgeEvent::Invoke { .. })));
-            assert_eq!(ops.wait_op(op, WAIT).unwrap().reason_str(), Some("not_shared"));
+            let reason = if interrupt == "revoked" {
+                "not_shared"
+            } else {
+                "invalid_request"
+            };
+            assert_eq!(ops.wait_op(op, WAIT).unwrap().reason_str(), Some(reason));
         } else {
             assert_eq!(events, [BridgeEvent::Invoke { serial }]);
             w.lever

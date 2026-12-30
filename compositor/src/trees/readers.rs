@@ -294,6 +294,7 @@ impl State {
         let mut bytes = 0;
         let mut focus_changed = false;
         let mut commands_changed = false;
+        let revision = self.trees.receiver(surface).map_or("", |_| tree.revision.as_str());
         if let Some(previous) = previous {
             removed.extend(previous.nodes.keys().copied().filter(|id| !tree.nodes.contains_key(id)));
             for id in tree.in_order() {
@@ -318,11 +319,13 @@ impl State {
             }
             let version = self.reader_version(key);
             let commands = commands_changed && version >= 3;
-            let revision = version >= 5 && previous.is_none_or(|old| old.revision != tree.revision);
-            if changed.is_empty() && removed.is_empty() && !focus_changed && !commands && !revision {
+            let send_revision = version >= 5 && previous.is_none_or(|old| old.revision != revision);
+            if changed.is_empty() && removed.is_empty() && !focus_changed && !commands && !send_revision {
                 continue;
             }
-            let size = bytes + if commands { tree.commands.len() + 16 } else { 0 };
+            let size = bytes
+                + if commands { tree.commands.len() + 16 } else { 0 }
+                + if send_revision { revision.len() + 16 } else { 0 };
             if !self.reader_has_room(key.0, size) {
                 self.refuse_reader(key, "busy", "the reader has too much waiting; read again");
                 continue;
@@ -343,11 +346,11 @@ impl State {
                         },
                     );
                 }
-                if revision {
+                if send_revision {
                     client.send(
                         key.1,
                         Event::Revision {
-                            revision: tree.revision.clone(),
+                            revision: revision.to_owned(),
                         },
                     );
                 }
@@ -371,13 +374,14 @@ impl State {
         let Some(tree) = self.trees.current(surface).cloned() else {
             return;
         };
-        if !self.reader_has_room(key.0, tree.bytes) {
-            self.refuse_reader(key, "busy", "the reader has too much waiting; read again");
-            return;
-        }
         let version = self.reader_version(key);
         let commands = version >= 3 && !tree.commands.is_empty();
         let revision = version >= 5 && !tree.revision.is_empty() && self.trees.receiver(surface).is_some();
+        let size = tree.bytes + if revision { tree.revision.len() + 16 } else { 0 };
+        if !self.reader_has_room(key.0, size) {
+            self.refuse_reader(key, "busy", "the reader has too much waiting; read again");
+            return;
+        }
         if let Some(client) = self.client_mut(key.0) {
             for id in tree.in_order() {
                 client.send(key.1, tree.nodes[&id].event(id));

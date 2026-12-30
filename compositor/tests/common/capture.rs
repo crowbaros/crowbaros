@@ -262,7 +262,7 @@ impl LeverWayland {
                     action,
                 }),
                 Ok(crowbar_agent_tree_bridge_v1::Event::Invoke { serial }) => {
-                    self.bridge_events.push(BridgeEvent::Invoke { serial })
+                    self.bridge_events.push(BridgeEvent::Invoke { serial });
                 }
                 Ok(crowbar_agent_tree_bridge_v1::Event::Unwatch { window_id }) => {
                     self.bridge_events.push(BridgeEvent::Unwatch { window_id });
