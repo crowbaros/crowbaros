@@ -1,0 +1,340 @@
+--- a/gpui/src/platform.rs
++++ b/gpui/src/platform.rs
+@@ -1108,6 +1108,14 @@
+     }
+ }
+
++/// An act offered by a window in its presented tree.
++pub enum WindowTreeAction {
++    /// A command on the window's dispatch path.
++    Command(String),
++    /// An act on a control in this window.
++    Control(accesskit::ActionRequest),
++}
++
+ /// Callbacks for the accessibility adapter.
+ pub struct A11yCallbacks {
+     /// Called when the adapter is activated (a screen reader connects).
+@@ -1382,6 +1390,9 @@
+     }
+     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>);
+     fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>);
++
++    /// Returns whether the window could dispatch an act on its tree.
++    fn on_tree_action(&self, _callback: Box<dyn FnMut(WindowTreeAction) -> bool>) {}
+     fn on_modifier_press(&self, _callback: Rc<dyn Fn()>) {}
+     fn on_active_status_change(&self, callback: Box<dyn FnMut(bool)>);
+     /// Registers the callback invoked when [`Self::visibility`] changes. Only
+--- a/gpui/src/window.rs
++++ b/gpui/src/window.rs
+@@ -2294,6 +2294,15 @@
+                     .log_err();
+             }
+         }));
++        #[cfg(not(target_family = "wasm"))]
++        platform_window.on_tree_action({
++            let mut cx = cx.to_async();
++            Box::new(move |act| {
++                handle
++                    .update(&mut cx, |_, window, cx| window.dispatch_tree_action(act, cx))
++                    .unwrap_or(false)
++            })
++        });
+         platform_window.on_input({
+             let mut cx = cx.to_async();
+             Box::new(move |event| {
+@@ -7832,7 +7841,31 @@
+     }
+
+     #[cfg(not(target_family = "wasm"))]
+-    pub(crate) fn handle_a11y_action(&mut self, request: accesskit::ActionRequest, cx: &mut App) {
++    /// Tries a command or control act in this window's rendered frame.
++    pub fn dispatch_tree_action(&mut self, act: crate::WindowTreeAction, cx: &mut App) -> bool {
++        if self.invalidator.is_dirty() || self.removed {
++            return false;
++        }
++        match act {
++            crate::WindowTreeAction::Command(name) => {
++                let Ok(action) = cx.actions.build_action(&name, None) else {
++                    return false;
++                };
++                if !self.is_action_available(action.as_ref(), cx)
++                    && !cx.global_action_listeners.contains_key(&action.as_any().type_id())
++                {
++                    return false;
++                }
++                let target = self.focus_node_id_in_rendered_frame(self.focus);
++                self.dispatch_action_on_node(target, action.as_ref(), cx);
++                true
++            }
++            crate::WindowTreeAction::Control(request) => self.handle_a11y_action(request, cx),
++        }
++    }
++
++    #[cfg(not(target_family = "wasm"))]
++    pub(crate) fn handle_a11y_action(&mut self, request: accesskit::ActionRequest, cx: &mut App) -> bool {
+         // Take listeners out temporarily so the closures can borrow Window
+         // mutably, then restore them afterward.
+         if let Some(mut listeners) = self.a11y.action_listeners.remove(&request.target_node) {
+@@ -7848,7 +7881,7 @@
+                 .action_listeners
+                 .insert(request.target_node, listeners);
+             if matched {
+-                return;
++                return true;
+             }
+         }
+
+@@ -7872,6 +7905,7 @@
+                     });
+                     self.dispatch_event(mouse_down, cx);
+                     self.dispatch_event(mouse_up, cx);
++                    return true;
+                 }
+             }
+             accesskit::Action::Focus => {
+@@ -7879,10 +7913,12 @@
+                     && let Some(handle) = FocusHandle::for_id(focus_id, &cx.focus_handles)
+                 {
+                     self.focus(&handle, cx);
++                    return true;
+                 }
+             }
+             accesskit::Action::Blur => {
+                 self.blur(cx);
++                return true;
+             }
+             _ => {
+                 log::debug!(
+@@ -7892,6 +7928,7 @@
+                 );
+             }
+         }
++        false
+     }
+
+     /// Toggles the inspector mode on this window.
+--- a/gpui_linux/src/linux/wayland/app_tree.rs
++++ b/gpui_linux/src/linux/wayland/app_tree.rs
+@@ -6,7 +6,7 @@
+
+ use accesskit::{Action, Node, NodeId, Role, Toggled, TreeUpdate};
+ use gpui::{A11yCallbacks, Bounds, Pixels};
+-use wayland_client::protocol::wl_surface::WlSurface;
++use wayland_client::{Proxy, protocol::wl_surface::WlSurface};
+
+ mod protocol {
+     use wayland_client::{self, protocol::*};
+@@ -32,6 +32,7 @@
+ pub struct AppTrees {
+     proxy: CrowbarAppTreeV1,
+     windows: Cell<u32>,
++    next_stamp: Cell<u32>,
+ }
+
+ impl AppTrees {
+@@ -39,6 +40,7 @@
+         Rc::new(Self {
+             proxy,
+             windows: Cell::new(0),
++            next_stamp: Cell::new(0),
+         })
+     }
+ }
+@@ -50,6 +52,7 @@
+         trees: Rc<AppTrees>,
+         pending: Option<(TreeUpdate, Vec<&'static str>)>,
+         shown: Frame,
++        stamp: u32,
+     },
+     Bus(B),
+ }
+@@ -73,6 +76,7 @@
+             trees: trees.clone(),
+             pending: None,
+             shown: Frame::default(),
++            stamp: 0,
+         })
+     }
+
+@@ -96,17 +100,53 @@
+     }
+
+     pub fn before_present(&mut self, surface: &WlSurface, geometry: Bounds<Pixels>, scale: f32) {
+-        if let Target::App { trees, pending, shown } = &mut self.0
++        if let Target::App { trees, pending, shown, stamp } = &mut self.0
+             && let Some((update, commands)) = pending.take()
+-            && let Some(frame) = shown.frame(update, commands, geometry, scale)
+         {
+-            frame.send_changes(shown, &trees.proxy, surface);
+-            *shown = frame;
+-        }
+-    }
+-}
+-
+-#[derive(Default)]
++            let Some(frame) = shown.frame(update, commands, geometry, scale) else {
++                *stamp = 0;
++                return;
++            };
++            if frame != *shown || *stamp == 0 {
++                frame.send_changes(shown, &trees.proxy, surface);
++                if trees.proxy.version() >= 2 {
++                    *stamp = trees.next_stamp.get().wrapping_add(1).max(1);
++                    trees.next_stamp.set(*stamp);
++                    trees.proxy.offer(surface, *stamp);
++                }
++                *shown = frame;
++            }
++        }
++    }
++
++    pub fn action(&self, stamp: u32, command: String, node: u32, action: u32) -> Option<gpui::WindowTreeAction> {
++        let Target::App { shown, pending: None, stamp: current, .. } = &self.0 else {
++            return None;
++        };
++        if stamp == 0 || stamp != *current {
++            return None;
++        }
++        if !command.is_empty() {
++            return (node == 0 && action == 0 && shown.commands.split('\n').any(|name| name == command))
++                .then_some(gpui::WindowTreeAction::Command(command));
++        }
++        let (&target_node, control) = shown.nodes.iter().find(|(_, n)| n.id == node)?;
++        if control.states & State::Disabled.bits() != 0 || control.actions & action == 0
++            || control.rect.2 <= 0 || control.rect.3 <= 0
++        {
++            return None;
++        }
++        let (action, _) = action_bits_by_name().into_iter().find(|(_, bit)| bit.bits() == action)?;
++        Some(gpui::WindowTreeAction::Control(accesskit::ActionRequest {
++            action,
++            target_node,
++            target_tree: accesskit::TreeId::ROOT,
++            data: None,
++        }))
++    }
++}
++
++#[derive(Default, PartialEq)]
+ struct Frame {
+     nodes: HashMap<NodeId, Control>,
+     focus: u32,
+@@ -328,11 +368,9 @@
+     Some((left, top, right.ceil() as i32 - left, bottom.ceil() as i32 - top))
+ }
+
+-fn action_bits(node: &Node) -> (u32, u32) {
++fn action_bits_by_name() -> [(Action, wire::Action); 22] {
+     use wire::Action as Act;
+-    let mut actions = 0;
+-    let mut children = 0;
+-    for (action, bit) in [
++    [
+         (Action::Click, Act::Click),
+         (Action::Focus, Act::Focus),
+         (Action::Blur, Act::Blur),
+@@ -358,7 +396,13 @@
+         ),
+         (Action::SetValue, Act::SetValue),
+         (Action::ShowContextMenu, Act::ShowContextMenu),
+-    ] {
++    ]
++}
++
++fn action_bits(node: &Node) -> (u32, u32) {
++    let mut actions = 0;
++    let mut children = 0;
++    for (action, bit) in action_bits_by_name() {
+         if node.supports_action(action) {
+             actions |= bit.bits();
+         }
+--- a/gpui_linux/src/linux/wayland/client.rs
++++ b/gpui_linux/src/linux/wayland/client.rs
+@@ -311,7 +311,7 @@
+             fractional_scale_manager: globals.bind(&qh, 1..=1, ()).ok(),
+             decoration_manager: globals.bind(&qh, 1..=1, ()).ok(),
+             importer: globals.bind(&qh, 1..=1, ()).ok(),
+-            app_trees: globals.bind(&qh, 1..=1, ()).ok().map(AppTrees::new),
++            app_trees: globals.bind(&qh, 1..=2, ()).ok().map(AppTrees::new),
+             layer_shell: globals.bind(&qh, 1..=5, ()).ok(),
+             kde_blur_manager: globals.bind(&qh, 1..=1, ()).ok(),
+             background_effects_manager: globals.bind(&qh, 1..=1, ()).ok(),
+@@ -1744,7 +1744,6 @@
+ delegate_noop!(WaylandClientStatePtr: ignore xdg_activation_v1::XdgActivationV1);
+ delegate_noop!(WaylandClientStatePtr: ignore xdg_system_bell_v1::XdgSystemBellV1);
+ delegate_noop!(WaylandClientStatePtr: ignore wl_compositor::WlCompositor);
+-delegate_noop!(WaylandClientStatePtr: ignore CrowbarAppTreeV1);
+ delegate_noop!(WaylandClientStatePtr: ignore wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
+ delegate_noop!(WaylandClientStatePtr: ignore wp_cursor_shape_manager_v1::WpCursorShapeManagerV1);
+ delegate_noop!(WaylandClientStatePtr: ignore wl_data_device_manager::WlDataDeviceManager);
+@@ -1795,6 +1794,25 @@
+     surface_id: &ObjectId,
+ ) -> Option<WaylandWindowStatePtr> {
+     state.windows.get(surface_id).cloned()
++}
++
++impl Dispatch<CrowbarAppTreeV1, ()> for WaylandClientStatePtr {
++    fn event(
++        this: &mut Self,
++        trees: &CrowbarAppTreeV1,
++        event: <CrowbarAppTreeV1 as Proxy>::Event,
++        _: &(),
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        match event {
++            super::app_tree::wire::Event::Act { surface, serial, stamp, command, node, action } => {
++                let window = get_window(&mut this.get_client().borrow_mut(), &surface.id());
++                let accepted = window.is_some_and(|w| w.handle_tree_action(stamp, command, node, action));
++                trees.finished(serial, u32::from(accepted));
++            }
++        }
++    }
+ }
+
+ impl Dispatch<wl_surface::WlSurface, ()> for WaylandClientStatePtr {
+--- a/gpui_linux/src/linux/wayland/window.rs
++++ b/gpui_linux/src/linux/wayland/window.rs
+@@ -53,6 +53,7 @@
+ pub(crate) struct Callbacks {
+     request_frame: Option<Box<dyn FnMut(RequestFrameOptions)>>,
+     input: Option<Box<dyn FnMut(gpui::PlatformInput) -> gpui::DispatchEventResult>>,
++    tree_action: Option<Box<dyn FnMut(gpui::WindowTreeAction) -> bool>>,
+     modifier_press: Option<Rc<dyn Fn()>>,
+     active_status_change: Option<Box<dyn FnMut(bool)>>,
+     visibility_change: Option<Box<dyn FnMut(WindowVisibility)>>,
+@@ -1729,6 +1730,22 @@
+         }
+     }
+
++    pub fn handle_tree_action(&self, stamp: u32, command: String, node: u32, action: u32) -> bool {
++        if self.is_blocked() {
++            return false;
++        }
++        let Some(act) = self.state.borrow().accesskit_adapter.as_ref()
++            .and_then(|adapter| adapter.action(stamp, command, node, action)) else {
++            return false;
++        };
++        let Some(mut callback) = self.callbacks.borrow_mut().tree_action.take() else {
++            return false;
++        };
++        let accepted = callback(act);
++        self.callbacks.borrow_mut().tree_action = Some(callback);
++        accepted
++    }
++
+     pub fn handle_input(&self, input: PlatformInput) {
+         if self.is_blocked() {
+             return;
+@@ -2169,6 +2186,10 @@
+
+     fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>) {
+         self.0.callbacks.borrow_mut().input = Some(callback);
++    }
++
++    fn on_tree_action(&self, callback: Box<dyn FnMut(gpui::WindowTreeAction) -> bool>) {
++        self.0.callbacks.borrow_mut().tree_action = Some(callback);
+     }
+
+     fn on_modifier_press(&self, callback: Rc<dyn Fn()>) {

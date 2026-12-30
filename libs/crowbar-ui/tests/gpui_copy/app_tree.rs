@@ -55,6 +55,7 @@ struct Control {
 
 #[derive(Debug, PartialEq)]
 enum Change {
+    Offer(u32),
     Node(Control),
     Removed(u32),
     Focus(u32),
@@ -96,6 +97,7 @@ fn change(opcode: u16, mut body: &[u8], surface: u32) -> Change {
         wire::REQ_REMOVE_OPCODE => Change::Removed(word(&mut body)),
         wire::REQ_FOCUS_OPCODE => Change::Focus(word(&mut body)),
         wire::REQ_COMMANDS_OPCODE => Change::Commands(string(&mut body)),
+        wire::REQ_OFFER_OPCODE => Change::Offer(word(&mut body)),
         _ => panic!("unexpected tree request {opcode}"),
     };
     assert!(body.is_empty());
@@ -111,13 +113,17 @@ struct Wire {
 
 impl Wire {
     fn new() -> Self {
+        Self::version(1)
+    }
+
+    fn version(version: u32) -> Self {
         let (client, mut peer) = UnixStream::pair().unwrap_or_else(|e| panic!("Wayland socket pair: {e}"));
         let connection = Connection::from_socket(client).unwrap_or_else(|e| panic!("connecting the test client: {e}"));
         let queue = connection.new_event_queue::<Client>();
         let qh = queue.handle();
         let registry = connection.display().get_registry(&qh, ());
         let compositor: WlCompositor = registry.bind(1, 1, &qh, ());
-        let tree: CrowbarAppTreeV1 = registry.bind(2, 1, &qh, ());
+        let tree: CrowbarAppTreeV1 = registry.bind(2, version, &qh, ());
         let surface = compositor.create_surface(&qh, ());
         let proxy = tree.id().protocol_id();
         let id = surface.id().protocol_id();
@@ -229,18 +235,80 @@ struct Notes {
 }
 
 impl Render for Notes {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div().on_action(|_: &Print, _, _| panic!("printed")).child(
             div()
                 .id("draft")
+                .size(px(48.))
                 .track_focus(&self.focus)
                 .role(Role::Button)
                 .aria_label(if self.draft { "Save" } else { "Undo" })
-                .on_click(|_, _, _| panic!("clicked"))
-                .when(self.draft, |d| d.on_action(|_: &Save, _, _| panic!("saved")))
+                .on_click(cx.listener(|notes, _, _, cx| {
+                    notes.draft = !notes.draft;
+                    cx.notify();
+                }))
+                .when(self.draft, |d| {
+                    d.on_action(cx.listener(|notes, _: &Save, _, cx| {
+                        notes.draft = false;
+                        cx.notify();
+                    }))
+                })
                 .when(!self.draft, |d| d.on_action(|_: &Undo, _, _| panic!("undid"))),
         )
     }
+}
+
+#[gpui::test]
+fn the_presented_command_and_control_reach_the_same_window_and_stale_acts_do_not(cx: &mut TestAppContext) {
+    let wire = Wire::version(2);
+    let mut adapter = wire.direct();
+    let (notes, window) = cx.add_window_view(|window, cx| {
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        Notes { focus, draft: true }
+    });
+    let first = window.activate_a11y().unwrap();
+    stage(&mut adapter, first, window.last_a11y_commands());
+    let frame = wire.present(&mut adapter);
+    let save = by_name(&frame, "Save");
+    let Some(Change::Offer(stamp)) = frame.last() else {
+        panic!("no offer")
+    };
+    let click = wire::Action::Click.bits();
+    assert!(adapter.action(*stamp, "tree_test::Undo".into(), 0, 0).is_none());
+    assert!(
+        adapter
+            .action(*stamp, String::new(), save.id, wire::Action::Expand.bits())
+            .is_none()
+    );
+    assert!(
+        adapter
+            .action(*stamp, String::new(), save.id, click | wire::Action::Focus.bits())
+            .is_none()
+    );
+    let command = adapter.action(*stamp, "tree_test::Save".into(), 0, 0).unwrap();
+    assert!(window.update(|w, cx| w.dispatch_tree_action(command, cx)));
+    window.run_until_parked();
+    assert!(!notes.read_with(window, |notes, _| notes.draft));
+    stage(
+        &mut adapter,
+        window.last_a11y_tree_update().unwrap(),
+        window.last_a11y_commands(),
+    );
+    assert!(adapter.action(*stamp, String::new(), save.id, click).is_none());
+    let next = wire.present(&mut adapter);
+    let Some(Change::Offer(updated)) = next.last() else {
+        panic!("no new offer")
+    };
+    assert_ne!(stamp, updated);
+    assert!(adapter.action(*stamp, String::new(), save.id, click).is_none());
+    assert!(adapter.action(*updated, "tree_test::Save".into(), 0, 0).is_none());
+    let control = adapter
+        .action(*updated, String::new(), by_name(&next, "Undo").id, click)
+        .unwrap();
+    assert!(window.update(|w, cx| w.dispatch_tree_action(control, cx)));
+    window.run_until_parked();
+    assert!(notes.read_with(window, |notes, _| notes.draft));
 }
 
 #[gpui::test]
@@ -500,7 +568,7 @@ proptest! {
                         assert_ne!(focus, id);
                         focus = id;
                     }
-                    Change::Commands(_) => panic!("no commands"),
+                    Change::Commands(_) | Change::Offer(_) => panic!("no commands or offers"),
                 }
             }
             let root = current.values().find(|n| n.parent == 0).unwrap();
@@ -548,7 +616,7 @@ fn updates_fit_even_when_the_tree_is_full_and_replacements_shrink_after_their_ne
             match change {
                 Change::Node(node) => assert!(ids.insert(node.id)),
                 Change::Commands(_) | Change::Focus(_) => assert_eq!(count, 16),
-                Change::Removed(_) => panic!("growing the tree removed a control"),
+                Change::Removed(_) | Change::Offer(_) => panic!("unexpected removal or offer"),
             }
         }
         full.extend(additions);
