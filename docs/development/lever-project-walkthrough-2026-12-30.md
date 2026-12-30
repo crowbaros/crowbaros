@@ -147,6 +147,45 @@ and map in the folder. Revising the goal required another check. The
 drawer showed the selection from revision 1, the passing check for
 revision 2 and the earlier failure together.
 
+## Project list in Dark and Light
+
+The [project gallery](../../lab/void/README.md#review-the-project-list-in-both-themes)
+ran separately at `6bf69b9769` on `main`, based on `b96c318745`.
+`lab/void/project_gallery.py` used fixed shell records, including two
+requests with the same ID in different threads. It ran without a
+guest, Lever or a Model. I inspected all 60 captures in order.
+
+| Layout | Text | Dark frames | Light frames |
+| --- | --- | --- | --- |
+| 360 × 960 drawer | Default | 01–10 | 31–40 |
+| 760 × 960 drawer | Larger | 11–20 | 41–50 |
+| 1,024 × 760 window | Larger | 21–30 | 51–60 |
+
+In all six sequences the **Writing** and **Archive** prefixes
+distinguished the two Manuscript folders even when names ended in an
+ellipsis. The pin, **+**, waiting count and Stop controls stayed
+distinct. Ctrl+L and Right outlined the expanded heading. Moving to
+the working thread and pressing Right outlined its full title, which
+wrapped over two lines at the default text size and five with larger
+text. Ctrl+Shift+L outlined the first request. Both sources wrapped in
+full. After Escape and a return through the list, the first keystroke
+added one period to the draft, leaving “Check the closing paragraph.”
+
+Shift+F10 opened the menu on **Focus on project**. In **Change icon**,
+**Folder** had the focus and **Pencil** had the check mark. At 360
+pixels the submenu covered part of the parent menu. Focusing Manuscript
+kept **All projects** in view. End and Enter revealed three older rows
+above **Lever Settings**, with the outline on the first. After Home
+and F2, the name field showed “Second edition” as typed. The script
+stopped before saving the name.
+
+With larger text the lower edge of the list cut through secondary
+details above the footer. Frames 13 and 43 showed only the top of
+“tools” in **Instructions, skills and tools**. The full label was
+visible after scrolling in 19 and 49. In the shorter window, 28
+and 58 cut through the **Harness** line. The focused controls and
+both request choices stayed readable.
+
 ## Shell and Lever tests
 
 The [shell project tests](../../apps/shell/src/drawer/render/tests/projects.rs)
@@ -194,11 +233,9 @@ the tool’s raw JSON.
 The desktop routes mixed pointer and keyboard on a 1280 × 960 display
 in Dark. Only `drafts` included a popped-out window. These routes did
 not exercise the [direct link](../../lab/void/README.md#review-a-thread-link)
-by keyboard or pointer. The
-[project gallery](../../lab/void/README.md#review-the-project-list-in-both-themes)
-for long and duplicate names is separate. These routes did not repeat
-the walkthrough in Light, with larger text, at narrow and wide drawer
-widths or entirely by keyboard.
+by keyboard or pointer. The gallery varied the theme, text and width
+for the project list. The full desktop walkthrough was not repeated
+at those sizes, in Light or entirely by keyboard.
 
 Returning to a scrolled passage and counting requests offscreen or
 outside a filter were shell tests only. The desktop runs did not
