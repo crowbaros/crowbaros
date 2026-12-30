@@ -902,6 +902,30 @@ fn a_saved_delegate_rechecks_limits_edited_through_another_hard_link() {
 }
 
 #[test]
+fn a_saved_delegate_rechecks_a_command_when_its_other_hard_link_is_removed() {
+    for remove in ["before", "never", "during"] {
+        let fixture = Fixture::repository();
+        let source = claude(&fixture, false);
+        let path = ".claude/commands/check.md";
+        put(&fixture.source, path, "check");
+        let alias = fixture.root.join("alias");
+        fs::hard_link(fixture.source.join(path), &alias).unwrap();
+        if remove == "before" {
+            fs::remove_file(&alias).unwrap();
+            let error = fixture.copy(&earlier(), source, |_| panic!("prepared")).unwrap_err();
+            assert!(error.message().contains(path), "{error:?}");
+            continue;
+        }
+        let result = change_during_permission(&fixture, source, || {
+            if remove == "during" {
+                fs::remove_file(&alias).unwrap();
+            }
+        });
+        assert_eq!(result.is_ok(), remove == "never", "removed: {remove}");
+    }
+}
+
+#[test]
 fn a_saved_delegate_rechecks_the_empty_folder_its_parent_works_in() {
     for empty in [true, false] {
         let fixture = Fixture::repository();

@@ -124,9 +124,17 @@ impl Walk<'_, '_> {
             None => (names_in(dir)?, only),
         };
         for name in names {
-            let path = at.join(name);
+            let path = at.join(&name);
             self.progress.visit(&path)?;
-            match find(self.progress, &self.ignores, dir, &path, within)? {
+            let mut entry = find(self.progress, &self.ignores, dir, &path, within)?;
+            if only.is_empty()
+                && matches!(entry, Found::Unusable(CopyExclusion::Link))
+                && let Some(watch) = &mut self.progress.watch
+            {
+                watch.named(dir, &name)?;
+                entry = find(self.progress, &self.ignores, dir, &path, within)?;
+            }
+            match entry {
                 Found::Gone => {}
                 Found::Named(why) | Found::Unusable(why) => self.found.push(Taken {
                     path,
