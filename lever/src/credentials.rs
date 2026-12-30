@@ -337,6 +337,43 @@ mod tests {
     }
 
     #[test]
+    fn shared_url_parameters_and_documented_options_are_checked_individually() {
+        let blocked: Vec<_> = [
+            "https://example.org/api?token=$TOKEN&page=1",
+            "https://example.org/api?token=&page=1",
+            "https://example.org/api?token=${TOKEN}&page=1",
+            "Authorization: Bearer <token>",
+            "Authorization: Bearer op://vault/item/field",
+            "Use Bearer headers.",
+            "Use --token-limit=10.",
+            "Pass \x60--token-limit=10\x60.",
+            "Use --primary-key user_id.",
+            "Use NPM_TOKEN=$NPM_TOKEN and npm_config_registry.",
+        ]
+        .into_iter()
+        .filter(|text| in_definition(text))
+        .collect();
+        assert!(blocked.is_empty(), "{blocked:?}");
+    }
+
+    #[test]
+    fn shared_camel_case_labels_and_individual_url_parameters_do_not_hide_credentials() {
+        let missed: Vec<_> = [
+            "serviceApiKey: example",
+            "AccessToken: example",
+            "APIKey: example",
+            "https://example.org/api?token=example-private&page=1",
+            "https://example.org/api?token=$TOKEN&otherToken=example-private",
+            "https://example.org/api?token=&page=1#access_token=example-private",
+            "Use \x60--token-limit=example-private\x60.",
+        ]
+        .into_iter()
+        .filter(|text| !in_definition(text))
+        .collect();
+        assert!(missed.is_empty(), "{missed:?}");
+    }
+
+    #[test]
     fn shared_options_links_and_labelled_values_are_checked_inside_markdown_and_json() {
         let missed: Vec<_> = [
             "**Password:** example2",
