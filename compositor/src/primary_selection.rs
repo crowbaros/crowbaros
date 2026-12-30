@@ -133,7 +133,7 @@ impl State {
             return;
         };
         let new = source.and_then(|source| self.primary_source_of(client_id, source));
-        if let Some(bridge) = self.agent_input.pending_bridge_write(client_id, serial) {
+        if let Some(bridge) = self.pending_bridge_write(client_id, serial) {
             if let Some((_, Some(old))) = bridge.primary.replace((serial, new))
                 && Some(old) != new
             {
@@ -150,13 +150,7 @@ impl State {
                 if let Some(source) = new {
                     self.cancel_primary_source(source);
                 }
-                if let Some(thread) = self.agent_selection_holder_for_client(client_id) {
-                    let current = self.agent_thread(&thread).and_then(|state| state.primary);
-                    self.offer_primary_source_to_client(client_id, current);
-                } else if self.keyboard_client() == Some(client_id) {
-                    self.offer_primary_selection(client_id);
-                    self.person_holds_selection_for(client_id);
-                }
+                self.restore_primary_offer(client_id);
                 return;
             }
             Some(FocusHolder::Human) => {}

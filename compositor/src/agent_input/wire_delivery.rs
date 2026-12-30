@@ -113,7 +113,7 @@ impl State {
         if !already_entered {
             self.leave_client_pointer(client_id);
             let serial = self.next_serial();
-            self.agent_input.record_serial(client_id, serial, thread);
+            self.agent_input.record_pointer_enter(client_id, serial, thread);
             for pointer in self.objects_an_agent_reaches(client_id, false) {
                 if let Some(client) = self.client_mut(client_id) {
                     let version = client.objects.get(&pointer).map_or(1, |o| o.version);
@@ -182,7 +182,7 @@ impl State {
         {
             self.leave_client_pointer(client_id);
             let serial = self.next_serial();
-            self.agent_input.record_serial(client_id, serial, thread);
+            self.agent_input.record_pointer_enter(client_id, serial, thread);
             for pointer in self.objects_an_agent_reaches(client_id, false) {
                 if let Some(client) = self.client_mut(client_id) {
                     let version = client.objects.get(&pointer).map_or(1, |o| o.version);

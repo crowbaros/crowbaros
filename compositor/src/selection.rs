@@ -147,6 +147,14 @@ impl State {
 
     /// Tells a source's client it is no longer the selection, or that its
     /// drag is over.
+    pub(crate) fn has_clipboard_source(&self, source: SourceId) -> bool {
+        self.data.has_source(source)
+    }
+
+    pub(crate) fn has_primary_source(&self, source: PrimarySourceId) -> bool {
+        self.primary.sources.contains_key(&source)
+    }
+
     pub(crate) fn cancel_source(&mut self, source: SourceId) {
         self.send_source(source, 1, wl_data_source::Event::Cancelled);
     }

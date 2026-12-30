@@ -175,7 +175,7 @@ impl State {
                     }
                     None => None,
                 };
-                if let Some(bridge) = self.agent_input.pending_bridge_write(client_id, serial) {
+                if let Some(bridge) = self.pending_bridge_write(client_id, serial) {
                     if let Some((_, Some(old))) = bridge.clipboard.replace((serial, new))
                         && Some(old) != new
                     {
@@ -192,13 +192,7 @@ impl State {
                         if let Some(source) = new {
                             self.cancel_source(source);
                         }
-                        if let Some(thread) = self.agent_selection_holder_for_client(client_id) {
-                            let current = self.agent_thread(&thread).and_then(|state| state.clipboard);
-                            self.offer_source_to_client(client_id, current);
-                        } else if self.keyboard_client() == Some(client_id) {
-                            self.offer_selection(client_id);
-                            self.person_holds_selection_for(client_id);
-                        }
+                        self.restore_clipboard_offer(client_id);
                         return Ok(());
                     }
                     Some(FocusHolder::Human) => {}

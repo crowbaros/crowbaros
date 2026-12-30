@@ -506,8 +506,108 @@ fn a_bridge_copy_excludes_a_sibling_press_until_the_reply() {
     bridge_selection(true, None, BridgeWrite::Sibling);
 }
 
+#[test]
+fn a_bridge_copy_from_a_closed_window_discards_held_selections() {
+    bridge_selection(true, None, BridgeWrite::Closed);
+}
+
+#[test]
+fn a_bridge_copy_can_arrive_without_a_prior_button_serial() {
+    bridge_selection(true, Some(false), BridgeWrite::Zero);
+}
+
+#[test]
+fn a_bridge_invoke_is_refused_during_sibling_typing_on_the_same_connection() {
+    let mut w = world();
+    w.app.listen_to_keyboard().unwrap();
+    w.compositor.with(|state| state.set_yolo_mode(true));
+    let path = w.lever.create_thread_socket("t-sibling").unwrap().path;
+    let mut sibling = ThreadOpsClient::connect(&path).unwrap();
+    let _target = w
+        .app
+        .open_toplevel("Third", "org.example.Notes", (300, 200), 0xff00_0000)
+        .unwrap();
+    let id = w
+        .lever
+        .desktop_context()
+        .unwrap()
+        .window_by_title("Third")
+        .unwrap()
+        .id
+        .clone();
+    let (mut ops, op, serial) = prepare_bridge_click(&mut w);
+    let text = sibling.start_text(&id, &"a".repeat(160), 0).unwrap();
+    sibling.roundtrip().unwrap();
+    let busy = sibling.key(&id, "x", 0).unwrap();
+    assert_eq!(busy.reason_str(), Some("busy"), "{busy:?}");
+    w.lever.tree_reply(bridge::Request::Ready { serial }).unwrap();
+    let outcome = ops.wait_op(op, WAIT).unwrap();
+    assert_eq!(outcome.reason_str(), Some("in_use"), "{outcome:?}");
+    assert!(w.lever.take_bridge_events().unwrap().is_empty());
+    sibling.destroy_op(text).unwrap();
+}
+
+#[test]
+fn a_bridge_invoke_outlives_cancellation_on_the_same_connection() {
+    for interrupt in ["destroy", "turn", "person"] {
+        let mut w = world();
+        w.compositor.with(|state| state.set_yolo_mode(true));
+        w.app.listen_to_pointer().unwrap();
+        let path = w.lever.create_thread_socket("t-sibling").unwrap().path;
+        let mut sibling = ThreadOpsClient::connect(&path).unwrap();
+        let _target = w
+            .app
+            .open_toplevel("Third", "org.example.Notes", (300, 200), 0xff00_0000)
+            .unwrap();
+        let id = w
+            .lever
+            .desktop_context()
+            .unwrap()
+            .window_by_title("Third")
+            .unwrap()
+            .id
+            .clone();
+        let (mut ops, op, serial) = prepare_bridge_click(&mut w);
+        w.lever.tree_reply(bridge::Request::Ready { serial }).unwrap();
+        wait_for_invoke(&mut w, serial);
+        match interrupt {
+            "destroy" => {
+                ops.destroy_op(op).unwrap();
+                ops.roundtrip().unwrap();
+            }
+            "turn" => {
+                w.lever.end_turn(THREAD).unwrap();
+                w.lever.roundtrip().unwrap();
+            }
+            _ => {
+                assert_eq!(
+                    ask_reply(&mut w.control, &format!(r#"{{"op":"focus_window","id":"{}"}}"#, w.id)),
+                    r#"{"reply":"ok"}"#
+                );
+                human_key(&w.compositor);
+            }
+        }
+        let click = sibling.click(&id, 20, 20, 0, 1, 0).unwrap();
+        assert!(
+            matches!(click.reason_str(), Some("in_use" | "stepped_in")),
+            "{interrupt}: {click:?}"
+        );
+        w.lever
+            .tree_reply(bridge::Request::Finished { serial, accepted: 1 })
+            .unwrap();
+        w.lever.roundtrip().unwrap();
+        let click = sibling.click(&id, 20, 20, 0, 1, 0).unwrap();
+        assert!(
+            matches!(click.reason_str(), Some("in_use" | "stepped_in")),
+            "{interrupt}: {click:?}"
+        );
+    }
+}
+
 #[derive(Clone, Copy)]
 enum BridgeWrite {
+    Zero,
+    Closed,
     Press,
     Release,
     During,
@@ -556,7 +656,9 @@ fn bridge_selection(same_thread: bool, delayed: Option<bool>, attempt: BridgeWri
     };
     let mut first = ThreadOpsClient::connect(&path).unwrap();
     let [press, release] = click_serials(&mut first, &mut w.app, &other);
-    let event = if matches!(attempt, BridgeWrite::Release | BridgeWrite::During) {
+    let event = if matches!(attempt, BridgeWrite::Zero) {
+        0
+    } else if matches!(attempt, BridgeWrite::Release | BridgeWrite::During) {
         release
     } else {
         press
@@ -628,8 +730,22 @@ fn bridge_selection(same_thread: bool, delayed: Option<bool>, attempt: BridgeWri
         );
         (sibling, id, target)
     });
-    let early = matches!(attempt, BridgeWrite::During | BridgeWrite::DuringRefusal)
+    w.app.roundtrip().unwrap();
+    w.app.events.retain(|event| event.name != "selection");
+    let closed = matches!(attempt, BridgeWrite::Closed);
+    let early = (closed || matches!(attempt, BridgeWrite::During | BridgeWrite::DuringRefusal))
         .then(|| write(&mut w.app, (dm, d), (pm, p), event));
+    if closed {
+        use fulcrum_wire::protocol::xdg_shell::xdg_surface;
+        w.app
+            .request(w.window.toplevel, xdg_toplevel::Request::Destroy)
+            .unwrap();
+        w.app
+            .request(w.window.xdg_surface, xdg_surface::Request::Destroy)
+            .unwrap();
+        w.app.request(w.window.surface, wl_surface::Request::Destroy).unwrap();
+        w.app.roundtrip().unwrap();
+    }
     let refused = matches!(attempt, BridgeWrite::Refused | BridgeWrite::DuringRefusal);
     w.lever
         .tree_reply(bridge::Request::Finished {
@@ -653,12 +769,27 @@ fn bridge_selection(same_thread: bool, delayed: Option<bool>, attempt: BridgeWri
             [!refused; 2]
         );
     }
+    w.app.roundtrip().unwrap();
+    if matches!(attempt, BridgeWrite::DuringRefusal) {
+        for device in [d, p] {
+            let restored = w
+                .app
+                .take_event(device, "selection")
+                .expect("held selection was not restored");
+            assert!(matches!(restored.args.as_slice(), [Arg::Object(Some(_))]));
+        }
+    }
     let mut cancelled = |id| w.app.take_event(id, "cancelled").is_some();
     assert_eq!(
         (original.map(&mut cancelled), attempted.map(cancelled)),
-        ([same_thread; 2], [!same_thread || refused; 2])
+        ([same_thread && !closed; 2], [!same_thread || refused || closed; 2])
     );
     if let Some((mut sibling, id, _target)) = sibling {
+        assert_eq!(
+            sibling.click(&id, 20, 20, 0, 1, 0).unwrap().reason_str(),
+            Some("in_use")
+        );
+        std::thread::sleep(Duration::from_millis(550));
         let click = sibling.click(&id, 20, 20, 0, 1, 0).unwrap();
         assert!(matches!(click, OpOutcome::Done { .. }), "{click:?}");
     }

@@ -3214,12 +3214,17 @@ lock rules apply whichever way the window gives its tree.
   GPUI keeps the initiating serial so a delayed copy goes to the
   requesting thread. An accessibility bridge cannot pass that serial
   to the app. While it acts, Fulcrum holds the thread's selection
-  changes until the reply and refuses other Agent input on that app
-  connection. A refusal discards those changes. An accepted act can
-  reuse the thread's latest press or release. If the toolkit reuses
-  that event for a slow copy, Fulcrum cannot tell it apart from a copy
-  made by the accepted act. A slow copy by the person can be refused
-  after a tree act. Check the clipboard before pasting.
+  changes until the reply. It refuses other Agent input on that app
+  connection through the reply and for another 400 ms to cover the
+  delayed clicks of GTK and Qt buttons. Cancellation after dispatch
+  keeps the connection reserved until the reply or a three-second
+  limit. Closing the window or refusing the act discards held changes.
+  An accepted act can reuse the thread's latest pointer enter, press
+  or release, or supply no serial while the thread holds the selection.
+  A slow copy can still arrive outside the guard interval. Fulcrum
+  cannot distinguish two copies that reuse the same event. A copy by
+  the person can be refused during the interval. Check the clipboard
+  before pasting.
 - **Acts on the bus** use the toolkit's `org.a11y.atspi.Action.DoAction`.
   Lever reads the machine names by index with `NActions` and `GetName`.
   The labels in `GetActions` are localized and may be empty. Lever keeps

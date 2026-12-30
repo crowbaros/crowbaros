@@ -188,7 +188,7 @@ impl State {
             bridge: Some(bridge), ..
         } = &pending.action
         {
-            self.finish_bridge_selections(bridge, &pending.target.thread, false);
+            self.finish_bridge_selections(bridge, &pending.target.thread, None);
         }
         if let PacedAction::Drag {
             button,
@@ -408,6 +408,19 @@ impl State {
         self.schedule_paced_op(paced, delay, PacedAction::TreeArrived(act, target, None));
     }
 
+    pub(crate) fn paced_input_on_client(&self, window: &AuthorizedWindow) -> bool {
+        let client = window.client_id;
+        !self
+            .agent_input
+            .paced_ids_where(|op| {
+                !matches!(op.action, PacedAction::TreeReply { .. } | PacedAction::TreeArrived(..))
+                    && self
+                        .surface(op.target.surface)
+                        .is_some_and(|surface| surface.client == client)
+            })
+            .is_empty()
+    }
+
     pub(crate) fn take_pending_tree_reply(
         &mut self,
         receiver: Receiver,
@@ -526,7 +539,7 @@ impl State {
         } = &pending.action
         {
             if let Some(bridge) = bridge {
-                self.finish_bridge_selections(bridge, &pending.target.thread, false);
+                self.finish_bridge_selections(bridge, &pending.target.thread, None);
             }
             self.finish_agent_op(pending.target.reply, Err(("unavailable", UNKNOWN_RESULT)));
             return None;

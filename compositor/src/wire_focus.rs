@@ -23,6 +23,26 @@ use crate::{
 };
 
 impl State {
+    pub(crate) fn restore_primary_offer(&mut self, client_id: ClientId) {
+        if let Some(thread) = self.agent_selection_holder_for_client(client_id) {
+            let current = self.agent_thread(&thread).and_then(|state| state.primary);
+            self.offer_primary_source_to_client(client_id, current);
+        } else if self.keyboard_client() == Some(client_id) {
+            self.offer_primary_selection(client_id);
+            self.person_holds_selection_for(client_id);
+        }
+    }
+
+    pub(crate) fn restore_clipboard_offer(&mut self, client_id: ClientId) {
+        if let Some(thread) = self.agent_selection_holder_for_client(client_id) {
+            let current = self.agent_thread(&thread).and_then(|state| state.clipboard);
+            self.offer_source_to_client(client_id, current);
+        } else if self.keyboard_client() == Some(client_id) {
+            self.offer_selection(client_id);
+            self.person_holds_selection_for(client_id);
+        }
+    }
+
     pub(crate) fn selection_writer(
         &mut self,
         client: ClientId,
@@ -37,37 +57,43 @@ impl State {
     /// clipboard/primary selection, if any.
     pub(crate) fn agent_selection_holder_for_client(&mut self, client_id: ClientId) -> Option<String> {
         let thread = self.agent_input.agent_selection_holder(client_id)?;
-        if self.agent_input.selection_holder(client_id).is_none() {
-            self.agent_input
-                .set_selection_holder(client_id, FocusHolder::Agent(thread.clone()));
-        }
+        self.ensure_agent_selection_offer(&thread, client_id);
         Some(thread)
     }
 
-    pub(crate) fn finish_bridge_selections(&mut self, bridge: &BridgeSelections, thread: &str, accepted: bool) {
-        if accepted {
-            self.agent_input.accept_bridge_selection(bridge, thread);
-        }
+    pub(crate) fn pending_bridge_write(&mut self, client: ClientId, serial: u32) -> Option<&mut BridgeSelections> {
+        self.agent_input.pending_bridge_write(client, serial)
+    }
+
+    pub(crate) fn finish_bridge_selections(&mut self, bridge: &BridgeSelections, thread: &str, accepted: Option<bool>) {
+        self.agent_input.finish_bridge_delivery(bridge, thread, accepted);
+        let accepted = accepted == Some(true);
         if let Some((serial, source)) = bridge.clipboard {
             if accepted
-                && source.is_none_or(|id| self.data.has_source(id))
+                && source.is_none_or(|id| self.has_clipboard_source(id))
                 && matches!(self.selection_writer(bridge.client, serial, Selection::Clipboard),
                     Some(FocusHolder::Agent(owner)) if owner == thread)
             {
                 self.set_agent_clipboard(thread, source);
-            } else if let Some(id) = source {
-                self.cancel_source(id);
+            } else {
+                if let Some(id) = source {
+                    self.cancel_source(id);
+                }
+                self.restore_clipboard_offer(bridge.client);
             }
         }
         if let Some((serial, source)) = bridge.primary {
             if accepted
-                && source.is_none_or(|id| self.primary.sources.contains_key(&id))
+                && source.is_none_or(|id| self.has_primary_source(id))
                 && matches!(self.selection_writer(bridge.client, serial, Selection::Primary),
                     Some(FocusHolder::Agent(owner)) if owner == thread)
             {
                 self.set_agent_primary_selection(thread, source);
-            } else if let Some(id) = source {
-                self.cancel_primary_source(id);
+            } else {
+                if let Some(id) = source {
+                    self.cancel_primary_source(id);
+                }
+                self.restore_primary_offer(bridge.client);
             }
         }
     }
@@ -123,7 +149,23 @@ impl State {
     }
 
     fn clients_holding_agent_selection(&mut self, thread: &str) -> Vec<ClientId> {
-        self.agent_input.clients_holding_agent_selection(thread)
+        let clients = self.agent_input.clients_holding_agent_selection(thread);
+        let (clip, primary) = self
+            .agent_input
+            .thread(thread)
+            .map_or((None, None), |state| (state.clipboard, state.primary));
+        clients
+            .into_iter()
+            .filter_map(|(client, first)| {
+                if first {
+                    self.offer_source_to_client(client, clip);
+                    self.offer_primary_source_to_client(client, primary);
+                    None
+                } else {
+                    Some(client)
+                }
+            })
+            .collect()
     }
 
     /// Stores a new clipboard `SourceId` on `thread`'s isolated Agent clipboard

@@ -111,6 +111,9 @@ impl State {
                 ));
             }
             self.validate_authorized_point(window.surface, window.rect, &auth, target.point)?;
+            if prepared.is_some() && self.paced_input_on_client(&window) {
+                return Err(("in_use", "another action is using this app".to_string()));
+            }
             let serial = prepared.unwrap_or_else(|| self.next_serial());
             let bridge = if prepare {
                 None
@@ -155,7 +158,7 @@ impl State {
         };
         let paced = pending.target;
         if let Some(bridge) = bridge {
-            self.finish_bridge_selections(&bridge, &paced.thread, accepted == Some(1));
+            self.finish_bridge_selections(&bridge, &paced.thread, Some(accepted == Some(1) && !closed));
         }
         match (accepted, preparing) {
             (None, Some((act, target))) => self.schedule_paced_op(
