@@ -104,6 +104,49 @@ fn recovery_point_launch_uses_only_the_saved_root_and_keeps_later_work_after_res
 }
 
 #[test]
+fn a_recovery_point_launch_interrupted_before_the_receipt_keeps_the_published_copy() {
+    let dir = TempDir::new();
+    let root = dir.0.join("Book");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("text"), "draft").unwrap();
+    let mut lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &root);
+    let point = record(&mut peer, &project, &root);
+    fs::write(root.join("text"), "later").unwrap();
+    let hold = dir.0.join("hold-launch-catalog");
+    fs::write(&hold, "copy").unwrap();
+    fs::write(dir.0.join("record-parent"), "").unwrap();
+    let work = request(
+        json!({"project":project,"request_id":"prepare","instance":"fixture","message":"Read once",
+        "workspace":{"type":"copy","start":{"recovery-point":point}}}),
+    );
+    write_frame(&mut peer, &work).unwrap();
+    wait_until("the copy catalog", || dir.0.join("checking-launch-catalog").exists());
+    let copy = copies(&mut handshake(&lever.surface), &project)[0]["copy"].clone();
+    let path = copy_path(&copy);
+    assert_eq!(fs::read(path.join("text")).unwrap(), b"draft");
+    lever.kill_and_wait();
+    fs::remove_file(hold).unwrap();
+    fs::write(path.join("text"), "unique work").unwrap();
+    let restarted = start(&dir.0);
+    let mut peer = handshake(&restarted.person);
+    let receipt = call(&mut peer, work.clone());
+    assert_eq!(receipt["copy_id"], copy["id"], "{receipt}");
+    assert_eq!(receipt["copy_start"]["recovery-point"], point);
+    let id = receipt["thread_id"].as_str().unwrap();
+    finished(&mut peer, id);
+    assert_eq!(call(&mut peer, work)["thread_id"], id);
+    assert_eq!(copies(&mut peer, &project).len(), 1);
+    assert_eq!(fs::read(path.join("text")).unwrap(), b"unique work");
+    assert_eq!(fs::read(root.join("text")).unwrap(), b"later");
+    assert_eq!(
+        fs::read_to_string(dir.0.join("parent-prompts")).unwrap(),
+        "[\"Read once\"]\n"
+    );
+}
+
+#[test]
 fn a_recovery_point_is_unavailable_to_another_project_with_the_same_folder_or_after_archiving() {
     let dir = TempDir::new();
     let book = dir.0.join("Book");
@@ -214,15 +257,25 @@ fn recovery_point_git_copy_has_one_clean_commit_with_saved_uncommitted_bytes_and
     git(&root, &["add", "text"]);
     fs::write(root.join("text"), "draft\r\n").unwrap();
     fs::write(root.join("idea"), "untracked").unwrap();
+    fs::write(root.join("hidden-later"), "private").unwrap();
+    fs::create_dir(root.join("module")).unwrap();
+    fs::write(root.join("module/page"), "draft").unwrap();
     fs::remove_file(root.join("remove")).unwrap();
     let lever = start(&dir.0);
     let mut peer = handshake(&lever.person);
     let project = open(&mut peer, &root);
     let point = record(&mut peer, &project, &root);
+    fs::write(root.join(".git/info/exclude"), "text\nhidden-later\n").unwrap();
+    fs::remove_dir_all(root.join("module")).unwrap();
     fs::write(root.join("text"), "later").unwrap();
     fs::write(root.join("other"), "another turn").unwrap();
     git(&root, &["add", "."]);
     git(&root, &["commit", "-m", "later"]);
+    let head = git(&root, &["rev-parse", "HEAD"]);
+    git(
+        &root,
+        &["update-index", "--add", "--cacheinfo", &format!("160000,{head},module")],
+    );
     let before = files(&root);
     let draft = call(
         &mut peer,
@@ -232,6 +285,18 @@ fn recovery_point_git_copy_has_one_clean_commit_with_saved_uncommitted_bytes_and
     assert_eq!(draft["reply"], "project-copy", "{draft}");
     let copy = &draft["copy"];
     let path = copy_path(copy);
+    for reason in ["ignored", "submodule", "sensitive"] {
+        assert!(
+            copy["exclusions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["reason"] == reason && entry["count"] == 1),
+            "{copy}"
+        );
+    }
+    assert!(!path.join("module").exists());
+    assert!(!path.join("hidden-later").exists());
     assert_eq!(git(path, &["branch", "--show-current"]), "try-again");
     assert_eq!(git(path, &["rev-list", "--all", "--count"]), "1");
     assert_eq!(git(path, &["rev-parse", "HEAD"]), copy["git"]["base_revision"]);

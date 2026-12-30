@@ -87,7 +87,8 @@ proptest! {
                 fs::remove_file(file).unwrap();
             }
             if *hidden {
-                ignore.push_str(&format!("{}\n", path(i)));
+                ignore.push_str(&path(i));
+                ignore.push('\n');
             }
         }
         fs::write(fixture.source.join(".gitignore"), ignore).unwrap();
@@ -177,7 +178,7 @@ fn a_cancelled_or_unsaved_copy_leaves_the_point_and_later_edits_for_a_retry() {
         let source = recorded(&fixture, false);
         put(&fixture.source, "idea", "later");
         let mut retry = CopySource::from(source.project.clone());
-        retry.saved = source.saved.clone();
+        retry.saved.clone_from(&source.saved);
         let result = fixture.copy(&earlier(), source, |copy| {
             assert!(!Path::new(&copy.working.path).exists());
             if stop {
