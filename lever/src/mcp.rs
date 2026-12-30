@@ -829,7 +829,7 @@ fn task_tools(unread_target: &str, paired: bool) -> Vec<Value> {
             "description":format!("Assign work to one to three threads here or in copies. {TASK_TURNS} For local assignments Auto carries across harnesses. Without Auto, Full access needs the person’s permission here. Otherwise Lever matches your access or falls back to read-only. Omit access to respect the person’s limit.{handoff} Use native helpers where suitable. If later steps need these tools, use a Lever delegate or keep native work in this turn. When Lever returns results you can start another group without a new message. The person may need to approve and can change the workspace. The receipt lists access and copy or refusal for each task in order. Keep task IDs to cancel. The call waits for immediate copies. Lever makes queued copies and rechecks access when tasks start automatically after dependencies or project_limit waits. Retry with the same key only for identical work this turn. Keep working or end your turn. Lever returns unread results as tasks finish. Never poll. Delegates may delegate within Lever Settings limits. Check their changes yourself."),
             "inputSchema":{"type":"object","properties":{
                 "key":{"type":"string","minLength":1,"maxLength":128},
-                "team":{"type":"string","minLength":1,"maxLength":64,"description":"Optional team name from delegate_targets. Give one assignment per member in order, including its role and any exact target. Omit for individual work. Teams carry no access or history."},
+                "team":{"type":"string","minLength":1,"maxLength":64,"description":"Team name from delegate_targets. Assign each role once in order. Match pinned targets. Teams carry no access or history."},
                 "purpose":purpose,
                 "messages":{"type":"boolean","description":"Let delegates and parent exchange messages visible to the person. Omit for independent answers. Receive questions with task_messages and wait_ms this turn."},
                 "earlier_turns":{"type":"boolean","description":"With messages only. Share recent turns as text, excluding shares, permissions, tool records and reasoning."},
@@ -841,7 +841,7 @@ fn task_tools(unread_target: &str, paired: bool) -> Vec<Value> {
                     "items":{
                         "type":"object","properties":{
                             "instance":name,"model":name,"effort":name,"purpose":purpose,
-                            "role":{"type":"string","minLength":1,"maxLength":64,"description":"Optional saved role name from delegate_targets. Adds instructions to this brief and grants no access."},
+                            "role":{"type":"string","minLength":1,"maxLength":64,"description":"Role name from delegate_targets. Adds instructions to this brief and grants no access."},
                             "brief":{"type":"string","minLength":1,"description":"Give the task and revision. Say if read-only or which shared files may change. Limit the whole message including context and conditions to 64 KiB."},
                             "access":{"type":"string","enum":["parent","files-only","commands","commands-with-scratch"],
                                 "description":"Omit for your access within the person’s limit. Use read_only.access for files only, offline read-only commands or those commands with private scratch space. Pass parent to refuse any downgrade."},
