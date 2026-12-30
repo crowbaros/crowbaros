@@ -30,6 +30,19 @@ fn preview_one(versions: &mut Versions, copy: &Value) -> Value {
     shown
 }
 
+fn refused_comparison(versions: &mut Versions, action: &Value) -> String {
+    let explicit = versions.integrate(1, action.clone());
+    let inferred = by_person(
+        &mut versions.work.pair,
+        &json!({"op":"integrate-copies","project":versions.project,"action":action}),
+    );
+    for reply in [&explicit, &inferred] {
+        assert_eq!(reply["reply"], "error", "{reply}");
+    }
+    assert_eq!(explicit["message"], inferred["message"]);
+    explicit["message"].as_str().unwrap().into()
+}
+
 #[test]
 fn goal_alternatives_a_successful_revision_can_be_compared_while_interrupted_work_holds_removal() {
     let keyring = MemoryKeyring::unlocked();
@@ -70,10 +83,8 @@ fn goal_alternatives_a_successful_revision_can_be_compared_while_interrupted_wor
     assert_eq!(saved["versions"][2]["alternative"]["chosen"]["turn"], 2, "{saved}");
     let preview = preview_one(&mut versions, &last["copy"]["copy_id"]);
     assert_eq!(preview["sources"][0]["version"]["chosen"]["turn"], 2);
-    let removal = by_person(
-        &mut versions.work.pair,
-        &json!({"op":"review-copies","type":"task","task":last["task"]}),
-    );
+    let remove = json!({"op":"review-copies","type":"task","task":last["task"]});
+    let removal = by_person(&mut versions.work.pair, &remove);
     assert_eq!(removal["reply"], "error", "{removal}");
     assert!(removal.get("confirmation").is_none());
     let sent = person(
@@ -85,7 +96,23 @@ fn goal_alternatives_a_successful_revision_can_be_compared_while_interrupted_wor
     let compare = json!({"type":"compare","copies":[last["copy"]["copy_id"]]});
     assert_eq!(versions.integrate(1, compare.clone())["reply"], "error");
     versions.work.finishes(child, 3);
-    assert_eq!(versions.integrate(1, compare)["reply"], "error");
+    let stale = refused_comparison(&mut versions, &compare);
+    let latest = versions.review();
+    let cleared = versions.choose(&latest, &[]);
+    assert_eq!(cleared["reply"], "versions", "{cleared}");
+    let unchosen = refused_comparison(&mut versions, &compare);
+    assert_eq!(
+        [stale, unchosen],
+        [
+            "The goal, versions or your choice changed. Compare the versions again.",
+            "Compare versions and save your choice for the current goal before choosing changes.",
+        ]
+    );
+    let saved = versions.choose(&cleared, &[2]);
+    assert_eq!(saved["versions"][2]["alternative"]["chosen"]["turn"], 3, "{saved}");
+    let preview = preview_one(&mut versions, &last["copy"]["copy_id"]);
+    assert_eq!(preview["sources"][0]["version"]["chosen"]["turn"], 3);
+    assert_eq!(by_person(&mut versions.work.pair, &remove), removal);
     versions.original();
     assert_eq!(fs::read(&path).unwrap(), b"Finished");
 }
