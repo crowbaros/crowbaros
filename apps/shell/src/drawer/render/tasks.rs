@@ -1709,7 +1709,7 @@ impl AgentSurface {
             (None, place_mark)
         };
         let marks: Vec<_> = place_mark.into_iter().chain(access).collect();
-        let may_wrap = whole_place.is_some() || remote.is_some();
+        let may_wrap = whole_place.is_some() || remote.is_some() || activity == Activity::Waiting;
         let keeps_a_mark = never_clipped && !may_wrap;
 
         let (inline, progress) = if remote.is_some()

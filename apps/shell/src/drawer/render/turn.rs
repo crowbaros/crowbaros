@@ -145,6 +145,165 @@ impl SubagentStands {
     }
 }
 
+pub(super) fn subagent_row(
+    prefix: &str,
+    turn: &agent::Turn,
+    sub: &agent::Subagent,
+    harness_mark: Option<rows::HarnessMark>,
+    now: i64,
+    p: Palette,
+    cx: &App,
+) -> (String, Stateful<Div>) {
+    let waits_on_person = turn.requests.iter().any(|r| {
+        r.subagent.as_deref() == Some(sub.id.as_str())
+            && matches!(
+                agent::request_view(&turn.state, r),
+                agent::RequestView::Waiting | agent::RequestView::Sending(_)
+            )
+    });
+    let stands = match &sub.state {
+        _ if waits_on_person => SubagentStands::Waiting,
+        agent::SubagentState::Working => SubagentStands::Working,
+        agent::SubagentState::Failed(_) => SubagentStands::Failed,
+        _ => SubagentStands::Ended,
+    };
+    let control = format!("{prefix}:{}", sub.id);
+    let preview = sub.preview(turn);
+    let is_active = matches!(stands, SubagentStands::Working | SubagentStands::Waiting);
+    let right_text = match stands {
+        SubagentStands::Working | SubagentStands::Waiting => sub.started.map_or_else(
+            || "Working".into(),
+            |began| agent::format_elapsed(now.saturating_sub(began)),
+        ),
+        SubagentStands::Failed => "Failed".into(),
+        SubagentStands::Ended => match &sub.state {
+            agent::SubagentState::Done => sub
+                .ended
+                .and_then(|ended| agent::format_finished_time(ended, now, crowbar_ui::time_format::current(cx)))
+                .unwrap_or_else(|| "Done".into()),
+            other => other.label().into(),
+        },
+    };
+    let right_color = match stands {
+        SubagentStands::Failed => p.danger(),
+        _ => p.muted,
+    };
+    let harness_name = harness_mark.as_ref().map(|m| m.name.clone());
+    let harness_icon = harness_mark.map_or_else(
+        || icon("robot", p.muted, 14.).into_any_element(),
+        |mark| thread_list::harness_icon(&mark, 14., p.canvas, p).into_any_element(),
+    );
+    let status_word = match stands {
+        SubagentStands::Waiting => "Waiting for you",
+        SubagentStands::Working => "Working",
+        _ => sub.state.label(),
+    };
+    let mut aria = match &preview {
+        Some(text) => format!("{} · {status_word} · {text} · {right_text}", sub.title),
+        None => format!("{} · {status_word} · {right_text}", sub.title),
+    };
+    if let Some(name) = harness_name {
+        aria.push_str(" · ");
+        aria.push_str(&name);
+    }
+    let work = div()
+        .flex_1()
+        .min_w_0()
+        .when(stands == SubagentStands::Waiting, |row| row.flex_basis(p.grow(168.)))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .child(
+            div()
+                .flex_shrink(1.)
+                .min_w(p.grow(48.))
+                .max_w(p.grow(240.))
+                .overflow_hidden()
+                .text_ellipsis()
+                .text_size(p.interface.px(style::UI))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(p.text))
+                .child(sub.title.clone()),
+        )
+        .when(stands == SubagentStands::Waiting, |row| {
+            row.child(
+                div()
+                    .id(SharedString::from(format!("{prefix}-waiting:{}", sub.id)))
+                    .role(Role::Label)
+                    .aria_label("Waiting for you")
+                    .flex_none()
+                    .px(px(6.))
+                    .py(px(1.))
+                    .rounded(px(style::RADIUS_S))
+                    .bg(rgb(style::mix(
+                        p.canvas,
+                        p.warning(),
+                        if p.is_dark() { 0.18 } else { 0.12 },
+                    )))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_size(p.interface.px(style::META))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.warning()))
+                    .child(icon("clock", p.warning(), 11.))
+                    .child("Waiting for you"),
+            )
+        })
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .text_color(rgb(p.muted))
+                .children(preview),
+        );
+    let row = div()
+        .id(SharedString::from(control.clone()))
+        .role(Role::Button)
+        .aria_label(aria)
+        .relative()
+        .w_full()
+        .pl(px(4.))
+        .pr(px(6.))
+        .py(px(4.))
+        .rounded(px(style::RADIUS_S))
+        .border_1()
+        .border_color(transparent_black())
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .text_size(p.interface.px(style::SMALL))
+        .line_height(p.interface.line(18.))
+        .child(div().flex_none().flex().items_center().child(harness_icon))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x(px(8.))
+                .child(work)
+                .child(
+                    div()
+                        .id(SharedString::from(format!("{prefix}-status:{}", sub.id)))
+                        .role(Role::Label)
+                        .aria_label(right_text.clone())
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(p.interface.px(style::SMALL))
+                        .text_color(rgb(right_color))
+                        .child(right_text)
+                        .when(is_active, |right| right.child(style::state_dot(stands.colour(p)))),
+                ),
+        );
+    (control, row)
+}
+
 /// Inline single-line row for a context compaction event.
 pub(super) fn compaction_row(state: &CompactionState, p: Palette) -> Div {
     let color = if *state == CompactionState::Failed {
@@ -1263,7 +1422,7 @@ impl AgentSurface {
         belongs.then_some(&ask.kind)
     }
 
-    fn turn_status(&self, label: String, color: u32, waiting: bool, p: Palette) -> Div {
+    fn turn_status(&self, label: impl IntoElement, color: u32, waiting: bool, p: Palette) -> Div {
         let ink = crowbar_theme::ensure_contrast(color, style::hover_fill(p), 4.5);
         div()
             .relative()
@@ -1423,7 +1582,9 @@ impl AgentSurface {
         let retry_reason = assignment
             .and_then(crowbar_protocol::lever::TaskSummary::retry_reason)
             .filter(|_| self.reachable && !stopping && !asks && !sending);
-        let (header_label, header_color) = if !self.reachable {
+        let mut clock = None;
+        let mut detail = None;
+        let (phase, header_color) = if !self.reachable {
             ("Paused".to_string(), p.muted)
         } else if stopping {
             ("Stopping".to_string(), p.muted)
@@ -1452,27 +1613,53 @@ impl AgentSurface {
             } else {
                 "Working"
             };
-            let mut label = elapsed.map_or_else(
-                || format!("{phase}…"),
-                |seconds| format!("{phase} · {}", agent::format_elapsed(seconds)),
-            );
+            clock = elapsed.map(agent::format_elapsed);
             if !open && let Some(act) = footer.act {
                 let action = turn
                     .approval_label(act, subagent)
                     .unwrap_or_else(|| act.live_label(turn, subagent));
                 if !action.trim().is_empty() {
-                    label.push_str(" · ");
-                    label.push_str(&action);
+                    detail = Some(action);
                 }
             }
-            (label, p.focus)
+            (
+                if clock.is_some() {
+                    phase.to_owned()
+                } else {
+                    format!("{phase}…")
+                },
+                p.focus,
+            )
         };
+        let mut header_label = phase.clone();
+        let caption = div()
+            .min_w_0()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x(px(5.))
+            .child(div().min_w_0().text_ellipsis().child(phase))
+            .when_some(clock, |row, time| {
+                header_label.push_str(" · ");
+                header_label.push_str(&time);
+                row.child(
+                    div()
+                        .debug_selector(|| "turn-elapsed".into())
+                        .flex_none()
+                        .child(format!("· {time}")),
+                )
+            })
+            .when_some(detail, |row, action| {
+                header_label.push_str(" · ");
+                header_label.push_str(&action);
+                row.child(div().min_w_0().text_ellipsis().child(format!("· {action}")))
+            });
         let control = controls::control_id(&action);
         let row_phase = view
             .shimmer_phase
             .filter(|_| self.reachable && !asks && !sending && !stopping && retry_reason.is_none());
         let mut header = self
-            .turn_status(header_label.clone(), header_color, asks, p)
+            .turn_status(caption, header_color, asks, p)
             .id(SharedString::from(control.clone()))
             .aria_label(header_label);
         if room > 0 {
@@ -2027,75 +2214,12 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let (now, p) = (view.now, view.palette);
-        let waits_on_person = turn.requests.iter().any(|r| {
-            r.subagent.as_deref() == Some(sub.id.as_str())
-                && matches!(
-                    agent::request_view(&turn.state, r),
-                    agent::RequestView::Waiting | agent::RequestView::Sending(_)
-                )
-        });
-        let stands = match &sub.state {
-            _ if waits_on_person => SubagentStands::Waiting,
-            agent::SubagentState::Working => SubagentStands::Working,
-            agent::SubagentState::Failed(_) => SubagentStands::Failed,
-            _ => SubagentStands::Ended,
-        };
         let selected = controller.open_subagent.as_deref() == Some(sub.id.as_str());
-        let control = format!("subagent:{}", sub.id);
         let action = ThreadAction::Subagent(sub.id.clone());
-        let preview = sub.preview(turn);
-        let is_active = matches!(stands, SubagentStands::Working | SubagentStands::Waiting);
-        let right_text = match stands {
-            SubagentStands::Working | SubagentStands::Waiting => sub.started.map_or_else(
-                || "Working".into(),
-                |began| agent::format_elapsed(now.saturating_sub(began)),
-            ),
-            SubagentStands::Failed => "Failed".into(),
-            SubagentStands::Ended => match &sub.state {
-                agent::SubagentState::Done => sub
-                    .ended
-                    .and_then(|ended| agent::format_finished_time(ended, now, crowbar_ui::time_format::current(cx)))
-                    .unwrap_or_else(|| "Done".into()),
-                other => other.label().into(),
-            },
-        };
-        let right_color = match stands {
-            SubagentStands::Failed => p.danger(),
-            _ => p.muted,
-        };
-        let harness_mark = turn_harness_mark(&controller.state, controller.state.instances(), turn.turn);
-        let harness_name = harness_mark.as_ref().map(|m| m.name.clone());
-        let harness_icon = harness_mark.map_or_else(
-            || icon("robot", p.muted, 14.).into_any_element(),
-            |mark| thread_list::harness_icon(&mark, 14., p.canvas, p).into_any_element(),
-        );
-        let status_word = match stands {
-            SubagentStands::Waiting => "Waiting for you",
-            SubagentStands::Working => "Working",
-            _ => sub.state.label(),
-        };
-        let mut aria = match &preview {
-            Some(text) => format!("{} · {status_word} · {text} · {right_text}", sub.title),
-            None => format!("{} · {status_word} · {right_text}", sub.title),
-        };
-        if let Some(name) = harness_name {
-            aria.push_str(" · ");
-            aria.push_str(&name);
-        }
-        div()
-            .id(SharedString::from(control.clone()))
-            .role(Role::Button)
-            .aria_label(aria)
-            .aria_expanded(selected)
-            .relative()
-            .w_full()
+        let mark = turn_harness_mark(&controller.state, controller.state.instances(), turn.turn);
+        let (control, row) = subagent_row("subagent", turn, sub, mark, now, p, cx);
+        row.aria_expanded(selected)
             .tab_index(0)
-            .pl(px(4.))
-            .pr(px(6.))
-            .py(px(4.))
-            .rounded(px(style::RADIUS_S))
-            .border_1()
-            .border_color(transparent_black())
             .focus(style::button_focus(p))
             .when(selected, |row| {
                 row.bg(rgb(style::mix(p.canvas, p.focus, 0.09))).child(
@@ -2111,72 +2235,6 @@ impl AgentSurface {
             })
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(style::hover_fill(p))))
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .text_size(p.interface.px(style::SMALL))
-            .line_height(p.interface.line(18.))
-            .child(div().flex_none().flex().items_center().child(harness_icon))
-            .child(
-                div()
-                    .flex_shrink(1.)
-                    .min_w(p.grow(48.))
-                    .max_w(p.grow(240.))
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .text_size(p.interface.px(style::UI))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(p.text))
-                    .child(sub.title.clone()),
-            )
-            .when(stands == SubagentStands::Waiting, |row| {
-                row.child(
-                    div()
-                        .id(SharedString::from(format!("subagent-waiting:{}", sub.id)))
-                        .role(Role::Label)
-                        .aria_label("Waiting for you")
-                        .flex_none()
-                        .px(px(6.))
-                        .py(px(1.))
-                        .rounded(px(style::RADIUS_S))
-                        .bg(rgb(style::mix(
-                            p.canvas,
-                            p.warning(),
-                            if p.is_dark() { 0.18 } else { 0.12 },
-                        )))
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .text_size(p.interface.px(style::META))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(p.warning()))
-                        .child(icon("clock", p.warning(), 11.))
-                        .child("Waiting for you"),
-                )
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .text_color(rgb(p.muted))
-                    .children(preview),
-            )
-            .child(
-                div()
-                    .id(SharedString::from(format!("subagent-status:{}", sub.id)))
-                    .role(Role::Label)
-                    .aria_label(right_text.clone())
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .text_size(p.interface.px(style::SMALL))
-                    .text_color(rgb(right_color))
-                    .child(right_text)
-                    .when(is_active, |right| right.child(style::state_dot(stands.colour(p)))),
-            )
             .child(tracked(&self.frame, control, true))
             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
             .map(|button| Self::turn_button(button, action, false, cx))
@@ -2509,9 +2567,9 @@ impl AgentSurface {
         let emit_requests_and_answer_heading = |mut col: Div, window: &mut Window, cx: &mut Context<Self>| -> Div {
             if !working && subagent_working {
                 col = col.child(if self.reachable {
-                    self.turn_status("Subagent working…".into(), p.focus, false, p)
+                    self.turn_status("Subagent working…", p.focus, false, p)
                 } else {
-                    self.turn_status("Paused".into(), p.muted, false, p)
+                    self.turn_status("Paused", p.muted, false, p)
                 });
             }
             let place = RecordPlace {

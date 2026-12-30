@@ -246,7 +246,13 @@ fn near(a: Pixels, b: f32) -> bool {
     (a - px(b)).abs() <= px(1.)
 }
 
-fn shaped(view: &Entity<AgentSurface>, win: &mut VisualTestContext, words: &str, size: f32, weight: FontWeight) -> f32 {
+pub(super) fn shaped(
+    view: &Entity<AgentSurface>,
+    win: &mut VisualTestContext,
+    words: &str,
+    size: f32,
+    weight: FontWeight,
+) -> f32 {
     let face = view.read_with(win, |v, cx| v.palette(cx).interface.font());
     win.update(|w, _| {
         let run = TextRun {
