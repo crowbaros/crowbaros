@@ -4512,6 +4512,13 @@ person's decision at the pull request ([`AGENTS.md`](../AGENTS.md#checks)).
 - **Dependency bans, licenses, and advisories**: [`deny.toml`](../deny.toml) and
   [`compositor/deny.toml`](../compositor/deny.toml) enforce `cargo deny check`.
 - **Unused dependencies**: `cargo machete` runs on both workspaces.
+- **How SQLite is built**: [`.cargo/config.toml`](../.cargo/config.toml) turns
+  off SQLite's memory statistics and the page-cache pool all its connections
+  share. Nothing here uses either, and each makes every connection in a process
+  take turns at one lock. Lever's tests open many stores at once and would
+  spend most of their time waiting for it. Cargo reads the file when it starts
+  inside the repository, so the Base build and `crowbar_dev.py` name it with
+  `--config`. A Lever test fails when SQLite was built without it.
 - **One pin for each outside crate**: a crate from outside that two members
   of a workspace use is named once, in that workspace's
   `[workspace.dependencies]`, with its version and the features every user

@@ -1208,7 +1208,7 @@ class Changes(unittest.TestCase):
                 self.assertEqual((needs['rust_packages'], needs['interface_packages']), ('', ''))
 
     def test_guardrail_config_and_manifest_changes_trigger_expected_jobs(self):
-        for path in ('rustfmt.toml', 'clippy.toml'):
+        for path in ('.cargo/config.toml', 'rustfmt.toml', 'clippy.toml'):
             with self.subTest(path=path):
                 before = self.git('rev-parse', 'HEAD')
                 head = self.commit({path: '# updated\n'})
@@ -1498,7 +1498,7 @@ class Changes(unittest.TestCase):
         self.assertEqual(job.count('AFFECTED: ${{ steps.selection.outputs.packages }}'), 2)
         lock = "${{ hashFiles('Cargo.lock') }}"
         self.assertIn(f'LOCK: {lock}', job)
-        self.assertIn("MANIFESTS: ${{ hashFiles('Cargo.toml', 'lever/Cargo.toml') }}", job)
+        self.assertIn("MANIFESTS: ${{ hashFiles('.cargo/config.toml', 'Cargo.toml', 'lever/Cargo.toml') }}", job)
         prefix = '${{ steps.rustc.outputs.prefix }}'
         sources = ("${{ hashFiles('lever/src/**/*.rs', 'libs/*/src/**/*.rs', "
                    "'!libs/crowbar-ui/src/**/*.rs', '.github/workflows/cache/zstdmt', '.github/workflows/prune_builds.py') }}")
@@ -2296,8 +2296,8 @@ class CachedBuildTimes(unittest.TestCase):
                 self.assertNotEqual(self.key(), original)
         self.commit({'base/config.json': json.dumps(self.config)})
         for path in ['base/host/build.sh', 'base/host/fontconfig.sh', '.github/workflows/cache/zstdmt',
-                     'Cargo.lock', 'compositor/Cargo.lock', 'compositor/protocols/crowbar-app-tree-v1.xml',
-                     'third_party/gpui/packaging/prepare-gpui.py', 'third_party/gpui/patches/still.patch']:
+                     '.cargo/config.toml', 'Cargo.lock', 'compositor/Cargo.lock',
+                     'compositor/protocols/crowbar-app-tree-v1.xml', 'third_party/gpui/packaging/prepare-gpui.py', 'third_party/gpui/patches/still.patch']:
             with self.subTest(path=path):
                 before = self.key()
                 self.commit({path: 'changed'})

@@ -345,7 +345,7 @@ def classify_changed_paths(repo_root, paths, include_lab=False):
     }
 
     for raw_path in paths:
-        path = raw_path.strip().lstrip("./")
+        path = raw_path.strip().removeprefix("./")
         if not path:
             continue
         if path.startswith("docs/") or path.startswith("compositor/docs/") or path.startswith(".impeccable/"):
@@ -353,7 +353,7 @@ def classify_changed_paths(repo_root, paths, include_lab=False):
         if path.endswith(".md") and not path.startswith("base/desktop/skills/"):
             continue
 
-        if path in ("Cargo.toml", "Cargo.lock"):
+        if path in (".cargo/config.toml", "Cargo.toml", "Cargo.lock"):
             seed_pkgs |= set(dir_to_pkg.values())
             continue
 
@@ -1034,13 +1034,14 @@ def build_programs_native(repo_root, programs, profile="release", run_tests=Fals
 
     if ws_bins:
         ws_manifest = repo_root / "Cargo.toml"
+        settings = ("--config", repo_root / ".cargo/config.toml")
         bin_args = [arg for name in ws_bins for arg in ("--bin", name)]
-        rootfs.run(*capacity.command("build", cargo, "build", "--locked", *profile_flag, "--manifest-path", ws_manifest, *bin_args), env=env)
+        rootfs.run(*capacity.command("build", cargo, "build", "--locked", *profile_flag, *settings, "--manifest-path", ws_manifest, *bin_args), env=env)
         if run_tests:
             pkgs = sorted({dir_to_pkg[programs[n]] for n in ws_bins if programs[n] in dir_to_pkg})
             pkg_args = [arg for pkg in pkgs for arg in ("-p", pkg)]
             if pkg_args:
-                rootfs.run(*capacity.command("test", cargo, "test", "--locked", "--manifest-path", ws_manifest, *pkg_args), env=env)
+                rootfs.run(*capacity.command("test", cargo, "test", "--locked", *settings, "--manifest-path", ws_manifest, *pkg_args), env=env)
         ws_target = Path(os.environ.get("CARGO_TARGET_DIR", repo_root / "target"))
         for name in ws_bins:
             built[name] = ws_target / profile_dir / name

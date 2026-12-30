@@ -438,12 +438,24 @@ class TargetResolutionAndClassification(unittest.TestCase):
         self.assertIn("crowbaros-calc", progs)
 
     def test_workspace_dependencies_build_services_and_interfaces(self):
-        for path in ("Cargo.toml", "Cargo.lock"):
+        for path in (".cargo/config.toml", "Cargo.toml", "Cargo.lock"):
             with self.subTest(path=path):
                 progs, layers = crowbar_dev.classify_changed_paths(rootfs.ROOT, [path])
                 self.assertTrue({"crowbar-notify", "crowbar-lever", "crowbar", "crowbaros-shell"} <= set(progs))
                 self.assertNotIn("crowbar-compositor", progs)
                 self.assertEqual(layers, [])
+
+    def test_workspace_builds_take_the_repositorys_cargo_settings_wherever_they_start(self):
+        with (
+            patch.object(crowbar_dev.image, "rust_toolchain", return_value=Path("/rust")),
+            patch.object(crowbar_dev, "build_env", return_value={}),
+            patch.object(crowbar_dev.rootfs, "run") as run,
+        ):
+            crowbar_dev.build_programs_native(rootfs.ROOT, {"crowbar-lever": "lever"}, run_tests=True)
+        cargo = [call.args for call in run.call_args_list if "/rust/bin/cargo" in call.args]
+        self.assertEqual(len(cargo), 2)
+        for command in cargo:
+            self.assertEqual(command[command.index("--config") + 1], str(rootfs.ROOT / ".cargo/config.toml"))
 
     def test_gpui_preparation_builds_interfaces_without_services(self):
         progs, layers = crowbar_dev.classify_changed_paths(

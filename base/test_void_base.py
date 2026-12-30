@@ -716,6 +716,8 @@ class Desktop(BuildFixture):
             'CARGO_TARGET_DIR=/target/compositor \\\n'
             '      cargo build --release --locked --offline --manifest-path /src/compositor/Cargo.toml \\\n'
             '        ' + ' '.join(f'--bin {name}' for name in image.compositor_programs()) + '\n', script)
+        self.assertIn('--config /src/.cargo/config.toml --manifest-path /src/Cargo.toml', script)
+        self.assertTrue((rootfs.ROOT / '.cargo/config.toml').is_file())
         for name, path in image.binaries().items():
             target = 'compositor/release' if name in image.compositor_programs() else 'release'
             self.assertEqual(path, image.TARGET / target / name)
