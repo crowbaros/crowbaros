@@ -313,6 +313,7 @@ pub(super) fn format_tree(
     let mut bytes = 0usize;
     let mut shown = 0usize;
     let mut left_out = 0usize;
+    let mut offered = !tree.commands.is_empty();
     if !tree.commands.is_empty() {
         let commands = format!("Window commands {:?}", tree.commands);
         bytes += commands.len() + 1;
@@ -366,6 +367,7 @@ pub(super) fn format_tree(
         }
         bytes += line.len() + 1;
         shown += 1;
+        offered |= usable;
         lines.push(line);
     }
     let body = fulcrum::escape_untrusted_tag(&lines.join("\n"), "shared-tree");
@@ -397,8 +399,8 @@ pub(super) fn format_tree(
             "\n[{left_out} more controls left out to stay within the tool's size; capture or zoom to see the rest]"
         );
     }
-    let use_tree = if tree.revision.is_empty() {
-        "This window offers no direct actions. Use the pointer tools at a control's place.".into()
+    let use_tree = if tree.revision.is_empty() || !offered {
+        "This tree offers no direct actions.".into()
     } else {
         format!(
             "Use act_on_tree with revision {} and a window command or a numbered node and action.",
@@ -480,6 +482,29 @@ mod tests {
         );
         assert!(text.contains("no direct actions"), "{text}");
         assert!(text.trim_end().ends_with("</shared-tree>"));
+    }
+
+    #[test]
+    fn a_revision_only_invites_acts_on_enabled_controls_with_a_place_or_an_offered_command() {
+        let mut t = tree();
+        t.revision = "0123456789abcdef0123456789abcdef".into();
+        let render = |tree| format_tree(tree, "0x5", "", "", None).0;
+        let text = render(&t);
+        assert!(text.contains("node 3 acts: click"));
+        assert!(!text.contains("node 4"));
+        assert!(text.contains(&t.revision));
+        t.nodes.get_mut(&3).unwrap().states |= state::DISABLED;
+        let disabled = render(&t);
+        assert!(!disabled.contains("node 3"));
+        assert!(!disabled.contains("act_on_tree"));
+        t.nodes.get_mut(&3).unwrap().states = 0;
+        t.nodes.get_mut(&3).unwrap().rect.2 = 0;
+        assert!(!render(&t).contains("act_on_tree"));
+        t.commands.push("notes::Save".into());
+        let text = render(&t);
+        assert!(text.contains("act_on_tree"));
+        assert!(text.contains("notes::Save"));
+        assert!(!text.contains("node 3"));
     }
 
     #[test]

@@ -63,19 +63,22 @@ fn receive_act(app: &mut Client, tree: u32, surface: u32, expected: (&str, u32, 
 
 #[test]
 fn a_named_command_and_a_control_reach_the_offering_window_after_the_pointer() {
-    for owned in [true, false] {
+    for authority in ["owned", "use_window", "use_display"] {
         let mut w = world();
-        if owned {
+        if authority == "owned" {
             w.app = crate::common::connect(&w.socket).unwrap();
             w.window = w
                 .app
                 .open_toplevel("Draft", "org.example.Notes", (300, 200), 0xff11_2233)
                 .unwrap();
+        } else if authority == "use_display" {
+            let display = w.compositor.with(|s| s.outputs()[0].name.clone());
+            grant(&w.compositor, &mut w.control, authority, &display);
         } else {
-            grant(&w.compositor, &mut w.control, "use_window", &w.id);
+            grant(&w.compositor, &mut w.control, authority, &w.id);
         }
         let mut ops = ThreadOpsClient::connect(&w.socket).unwrap();
-        if owned {
+        if authority == "owned" {
             w.id = ops.context.window_by_title("Draft").unwrap().id.clone();
         }
         w.app.listen_to_pointer().unwrap();
@@ -124,6 +127,42 @@ fn seeing_a_command_never_grants_use_and_a_personal_window_needs_a_live_share_an
     refused(&mut ops, &w.id, &rev, command, "locked");
     w.app.roundtrip().unwrap();
     assert!(!w.app.events.iter().any(|e| e.name == "act"));
+}
+
+#[test]
+fn matching_names_nodes_and_stamps_never_transfer_a_revision_to_another_window_or_a_pending_tree() {
+    let mut w = world();
+    w.compositor.with(|s| s.set_yolo_mode(true));
+    let tree = offer(&mut w.app, &w.window);
+    let first = revision(&mut w.reader, &w.id);
+    let other = w
+        .app
+        .open_toplevel("Other", "org.example.Notes", (300, 200), 0xff11_2233)
+        .unwrap();
+    offer(&mut w.app, &other);
+    let mut ops = ThreadOpsClient::connect(&w.socket).unwrap();
+    let other_id = ops.context.window_by_title("Other").unwrap().id.clone();
+    let second = revision(&mut w.reader, &other_id);
+    assert_ne!(first, second);
+    refused(&mut ops, &other_id, &first, ("", 2, action::CLICK), "invalid_request");
+    refused(&mut ops, &w.id, &second, ("notes::Save", 0, 0), "invalid_request");
+
+    let surface = ObjectId(w.window.surface);
+    w.app.request(tree, Request::Focus { surface, id: 2 }).unwrap();
+    w.app.roundtrip().unwrap();
+    for pending in [true, false] {
+        if !pending {
+            commit(&mut w.app, surface);
+        }
+        let read = w.reader.read(&w.id).unwrap();
+        let events = w.reader.take(read, SHORT).unwrap();
+        assert_eq!(nodes(&events).len(), 3);
+        assert!(!events.iter().any(|event| matches!(event, TreeEvent::Revision(_))));
+        w.reader.stop(read).unwrap();
+        refused(&mut ops, &w.id, &first, ("notes::Save", 0, 0), "invalid_request");
+    }
+    w.app.roundtrip().unwrap();
+    assert!(!w.app.events.iter().any(|event| event.name == "act"));
 }
 
 #[test]
