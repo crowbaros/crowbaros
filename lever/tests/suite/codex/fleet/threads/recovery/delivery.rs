@@ -213,14 +213,7 @@ fn a_restart_after_removing_trust_drops_only_the_lost_pairings_deliveries() {
     let other = start(&c.0);
     let (lost, original) = pending(&owner, &receiver);
     let (kept, remaining) = pending(&owner, &other);
-    let file = owner.state.join("fleet-v1.json");
-    owner.kill_and_wait();
-    let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    saved["pairs"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|pair| pair["pairing"] != original.destination.pair.pairing);
-    std::fs::write(&file, serde_json::to_vec(&saved).unwrap()).unwrap();
+    interrupt_removal(&mut owner, &original.destination.pair);
     let owner = start(&a.0);
     let departures = list_threads(&owner, None, None).1;
     assert_eq!(departures.len(), 2);
@@ -299,4 +292,53 @@ fn a_new_conversation_changes_the_last_pick_without_changing_a_move_already_unde
     assert_eq!(moved["instance"], "fixture");
     assert_eq!(moved["mode"], CHOOSE_ACCESS);
     assert_eq!(move_to(&owner, &review), received);
+}
+
+fn interrupt_removal(machine: &mut RunningLever, lost: &FleetPair) {
+    let file = machine.state.join("fleet-v1.json");
+    machine.kill_and_wait();
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    saved["pairs"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|pair| pair["pairing"] != lost.pairing);
+    std::fs::write(&file, serde_json::to_vec(&saved).unwrap()).unwrap();
+}
+
+#[test]
+fn a_restart_after_removing_trust_erases_the_lost_cache_even_without_a_pending_move() {
+    let a = TempDir::new();
+    let b = TempDir::new();
+    let c = TempDir::new();
+    let mut visitor = start(&a.0);
+    let first = start(&b.0);
+    let second = start(&c.0);
+    let visit = |owner: &RunningLever| {
+        let pair = pair_machines(owner, &visitor);
+        unrelated_thread(owner, "t-same");
+        let (_sharing, route) = share(owner, &pair, false);
+        let page = refresh(&visitor, &route, None);
+        assert_eq!(page.threads[0].thread, "t-same");
+        (route, page)
+    };
+    let (lost, _) = visit(&first);
+    let (kept, rows) = visit(&second);
+    let count = |reader: &RunningLever, pair: &FleetPair| {
+        rusqlite::Connection::open(reader.database())
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM meta WHERE key='thread_route:'||?1 OR instr(key,'thread_rows:'||?1||':')=1",
+                [&pair.pairing],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(count(&visitor, &lost.pair), 2);
+    assert_eq!(count(&visitor, &kept.pair), 2);
+    interrupt_removal(&mut visitor, &lost.pair);
+    let visitor = start(&a.0);
+    assert_eq!(list(&visitor), [kept.pair.clone()]);
+    assert_eq!(list_threads(&visitor, Some(&kept.pair), None).0, rows);
+    assert_eq!(count(&visitor, &kept.pair), 2);
+    assert_eq!(count(&visitor, &lost.pair), 0);
 }

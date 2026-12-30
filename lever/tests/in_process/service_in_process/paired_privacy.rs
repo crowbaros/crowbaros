@@ -355,3 +355,83 @@ fn a_different_local_harness_cannot_supply_access_for_an_arriving_thread() {
         machine.service.shutdown(&mut machine.log).unwrap();
     }
 }
+
+#[test]
+fn a_working_turn_that_later_requests_a_share_never_reaches_the_reader_or_its_cache() {
+    let dir = TempDir::new();
+    let visitor = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.state.lock().unwrap().snapshot = foot_multi_window_snapshot();
+    let (mut service, handle, mut log, _) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    let sent = service.handle_request(
+        1,
+        false,
+        false,
+        &json!({"op":"send","text":"Inspect a terminal"}),
+        &mut log,
+    );
+    let thread = sent.reply.unwrap()["thread"].as_str().unwrap().to_owned();
+    drive_init_and_session(&mut service, &handle, &mut log, &thread, "ses-term", "ask-first");
+    handle.push_event(HarnessEvent::TextChunk {
+        thread_id: thread.clone(),
+        text: "A partial answer".into(),
+    });
+    service.on_harness_readable(&mut log);
+    let mut machines = Pair([
+        Machine {
+            service,
+            log,
+            replies: HashMap::new(),
+        },
+        Machine::start(&visitor),
+    ]);
+    let (owner, _) = machines.share();
+    let local = machines.ask(0, 13, json!({"op":"paired-threads","action":"list"}));
+    assert_eq!(local["page"]["threads"][0]["title"], "Inspect a terminal");
+    let live = machines.ask(
+        1,
+        14,
+        json!({"op":"paired-threads","action":"refresh","destination":owner}),
+    );
+    let opened = machines.ask(
+        1,
+        15,
+        json!({"op":"paired-threads","action":"open","destination":owner,"thread":thread}),
+    );
+    let (auth, session) = mcp_credentials(&handle, &thread);
+    let writer = &mut machines.0[0];
+    let asking = writer.service.handle_request(
+        81,
+        false,
+        true,
+        &json!({"op":"mcp-call","auth":auth,"session":session,
+        "tool":"read_terminal","arguments":{"id":"0x1","scope":"visible"}}),
+        &mut writer.log,
+    );
+    assert!(asking.broadcasts.iter().any(|b| b.message["event"] == "share-request"));
+    writer.service.on_peer_gone(12);
+    let cached = machines.ask(
+        1,
+        16,
+        json!({"op":"paired-threads","action":"list","owner":owner["pair"]}),
+    );
+    let row = &live["page"]["threads"][0];
+    let record = &opened["record"];
+    assert_eq!(row["thread"], thread);
+    assert_eq!(row["state"], "working");
+    assert_eq!(record["row"]["state"], "working");
+    assert_eq!(cached["page"]["threads"][0]["thread"], thread);
+    assert_eq!(
+        (
+            &row["title"],
+            &record["row"]["title"],
+            &record["turns"],
+            &record["withheld"],
+            &cached["page"]["threads"][0]["title"]
+        ),
+        (&json!(""), &json!(""), &json!([]), &json!(true), &json!(""))
+    );
+    for mut machine in machines.0 {
+        machine.service.shutdown(&mut machine.log).unwrap();
+    }
+}
