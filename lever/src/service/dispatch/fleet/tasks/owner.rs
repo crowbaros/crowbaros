@@ -229,7 +229,12 @@ impl Service {
                         let _ = incoming.reply.send(FleetReport::Invalid {});
                         return;
                     }
-                    let Ok(id) = fleet_digest(&(&incoming.route.pair, &incoming.route.thread, place, &copy)) else {
+                    let Ok(id) = crate::fleet::linked_target_id(
+                        &incoming.route.pair,
+                        &incoming.route.thread,
+                        place,
+                        copy.as_ref(),
+                    ) else {
                         let _ = incoming.reply.send(FleetReport::Invalid {});
                         return;
                     };

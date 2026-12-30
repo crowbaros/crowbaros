@@ -6,9 +6,18 @@ mod worker;
 pub(crate) use hub::{Fleet, Update};
 pub(crate) use worker::{ProjectContact, ProjectJob, Route};
 
-use crowbar_protocol::lever::ErrorCode;
+use crowbar_protocol::lever::{ErrorCode, FleetCopy, FleetPair, ProjectPlace};
 
 type Result<T> = std::result::Result<T, Failure>;
+
+pub(crate) fn linked_target_id(
+    owner: &FleetPair,
+    thread: &str,
+    place: &ProjectPlace,
+    copy: Option<&FleetCopy>,
+) -> Result<String> {
+    crate::store::fleet_digest(&(owner, thread, place, copy)).map_err(|_| Failure::Verification)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Failure {

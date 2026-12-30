@@ -509,3 +509,110 @@ fn a_replaced_folder_at_the_same_path_cannot_receive_or_redirect_a_saved_assignm
     let again = call(&mut work.origin.person, targets(&work.link, address));
     assert_ne!(again["response"]["outcome"], "targets", "{again}");
 }
+
+#[test]
+fn an_edit_before_first_contact_keeps_the_old_brief_here() {
+    let mut work = Linked::new();
+    let (_route, address) = work.owner.route(&work.pair);
+    let task = work.assign("first", "Check assigned folder");
+    let changed = call(
+        &mut work.origin.person,
+        json!({
+            "op":"change-goal","version":1,"key":format!("{:032x}",3),"project":work.read["project"],
+            "thread":work.origin.thread,"change":{"kind":"edit","goal":work.stop["change"]["goal"],
+            "expected_revision":1,"text":"Check only chapter two"}
+        }),
+    );
+    assert_eq!(changed["goal"]["revision"], 2, "{changed}");
+    let old = work.sync(&task, address);
+    assert_eq!(old["reply"], "error", "{old}");
+    assert_eq!(work.paired(&task)["revision"], 1);
+    assert!(work.owner.tasks().is_empty());
+    let stale = work.request("stale", "part 1");
+    assert_eq!(call(&mut work.origin.person, stale)["reply"], "error");
+    let mut next = work.request("chapter", "part 2");
+    next["operation"]["assignment"]["goal"]["revision"] = json!(2);
+    let saved = call(&mut work.origin.person, next);
+    assert_eq!(saved["result"], "assigned", "{saved}");
+    let new_task = saved["tasks"][0].as_str().unwrap();
+    assert_ne!(task, new_task);
+    assert_eq!(work.sync(new_task, address)["response"]["state"], "working");
+    assert_eq!(work.paired(new_task)["revision"], 2);
+    assert_eq!(work.owner.tasks().len(), 1);
+}
+
+#[test]
+fn stopping_one_of_two_goals_on_the_same_turn_reaches_only_its_own_linked_child() {
+    let mut work = Linked::new();
+    let (route, address) = work.owner.route(&work.pair);
+    let second = call(
+        &mut work.origin.person,
+        json!({
+            "op":"change-goal","version":1,"key":format!("{:032x}",3),"project":work.read["project"],
+            "thread":work.origin.thread,"change":{"kind":"add","turn":1,"text":"Check the second edition"}
+        }),
+    );
+    assert_eq!(second["reply"], "goal-changed", "{second}");
+    let sibling_goal = second["goal"]["goal"].as_str().unwrap();
+    let first = work.assign("stop", "wait");
+    let mut sibling = work.request("keep", "wait");
+    sibling["operation"]["assignment"]["goal"]["goal"] = json!(sibling_goal);
+    let sibling = call(&mut work.origin.person, sibling);
+    assert_eq!(sibling["result"], "assigned", "{sibling}");
+    let keep = sibling["tasks"][0].as_str().unwrap();
+    let left = work.origin.status(&first, address, false).child.unwrap();
+    let right = work.origin.status(keep, address, false).child.unwrap();
+    assert_ne!(left, right);
+    drop(route);
+    stop_goal(&mut work.origin, &work.stop);
+    let pending = call(&mut work.origin.person, work.read.clone());
+    let goal = work.stop["change"]["goal"].as_str().unwrap();
+    assert_eq!(
+        pending["status"][goal]["tasks"][0]["paired"]["view"]["state"], "stopping",
+        "{pending}"
+    );
+    assert_eq!(
+        pending["status"][sibling_goal]["tasks"][0]["paired"]["view"]["state"],
+        "working"
+    );
+    let (_route, address) = work.owner.route(&work.pair);
+    work.sync(&first, address);
+    work.owner.wait_for("stopped", 1);
+    assert_eq!(work.sync(&first, address)["response"]["state"], "stopped");
+    assert_eq!(work.sync(keep, address)["response"]["state"], "working");
+    assert_eq!(
+        resume(&mut work.owner.person, &right.thread)["turns"][0]["state"],
+        "working"
+    );
+    let confirmed = call(&mut work.origin.person, work.read);
+    assert_eq!(confirmed["status"][goal]["kind"], "stopped");
+    assert!(
+        confirmed["goals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row.get("pending_stops").is_none())
+    );
+    assert_eq!(confirmed["status"][sibling_goal]["tasks"][0]["id"], keep);
+}
+
+#[test]
+fn deleting_the_remote_child_replaces_its_answer_and_check_on_the_next_contact() {
+    let mut work = Linked::new();
+    let (_route, address) = work.owner.route(&work.pair);
+    let task = work.assign("checked", "Check assigned folder");
+    let child = work.origin.status(&task, address, false).child.unwrap();
+    work.owner.wait_for("done", 1);
+    assert_eq!(work.sync(&task, address)["response"]["check"], "finished");
+    let deleted = call(&mut work.owner.person, json!({"op":"delete","thread":child.thread}));
+    assert_eq!(deleted["reply"], "deleted", "{deleted}");
+    assert_eq!(work.paired(&task)["excerpt"], "Read the findings");
+    let result = work.sync(&task, address);
+    assert_eq!(result["response"]["notice"], "deleted", "{result}");
+    assert!(result["response"].get("check").is_none());
+    let row = work.paired(&task);
+    assert_eq!(row["view"]["child"]["thread"], child.thread);
+    assert_eq!(row["view"]["notice"], "deleted");
+    assert!(row["view"].get("check").is_none());
+    assert_eq!(row["excerpt"], "The answer was deleted on the assigned machine.");
+}

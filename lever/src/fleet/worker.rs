@@ -51,6 +51,16 @@ enum Pairing {
 }
 
 fn confirmed_report(pair: &FleetPair, call: &FleetCall, received: Result<FleetReport>) -> Result<FleetReport> {
+    if let Ok(FleetReport::Task(report)) = &received
+        && let crowbar_protocol::lever::FleetTaskReport::Targets {
+            thread,
+            linked: Some(target),
+            ..
+        } = report.as_ref()
+        && super::linked_target_id(&pair.reversed(), thread, &target.place, target.copy.as_ref())? != target.id
+    {
+        return Err(Failure::Verification);
+    }
     match received {
         Ok(report) if call.accepts(pair, &report) => Ok(report),
         _ if call.is_answer() => Err(Failure::UnknownAnswer),
@@ -302,6 +312,49 @@ mod tests {
     use super::*;
     use crowbar_protocol::lever::{FleetAnswer, FleetTicket, MachineId};
     use std::net::Ipv4Addr;
+
+    #[test]
+    fn another_thread_or_copy_cannot_reuse_the_reviewed_linked_target() {
+        use crowbar_protocol::lever::{FleetCopy, FleetTaskCall, FleetTaskReport, LinkedTarget, ProjectPlace};
+        let machine = |name: &str| FleetMachine {
+            id: MachineId(name.into()),
+            name: name.into(),
+        };
+        let pair = FleetPair {
+            local: machine("Reader"),
+            peer: machine("Writer"),
+            pairing: "confirmed".into(),
+        };
+        let place = ProjectPlace {
+            owner: pair.peer.id.clone(),
+            project: "project".into(),
+            folder: "/Book".into(),
+            identity: "primary".into(),
+        };
+        let call = FleetCall::Task(Box::new(FleetTaskCall::LinkedTargets { place: place.clone() }));
+        let copy = Some(FleetCopy {
+            id: "draft".into(),
+            folder: "/Draft".into(),
+            identity: "draft-folder".into(),
+        });
+        let id = crate::store::fleet_digest(&(&pair.reversed(), "offered", &place, &copy)).unwrap();
+        let check = |thread: &str, copy| {
+            let report = FleetReport::Task(Box::new(FleetTaskReport::Targets {
+                linked: Some(Box::new(LinkedTarget {
+                    id: id.clone(),
+                    place: place.clone(),
+                    copy,
+                })),
+                thread: thread.into(),
+                targets: Vec::new(),
+                capacity: None,
+            }));
+            confirmed_report(&pair, &call, Ok(report))
+        };
+        assert!(check("offered", copy.clone()).is_ok());
+        assert!(check("different", copy).is_err());
+        assert!(check("offered", None).is_err());
+    }
 
     #[test]
     fn a_lost_or_unrelated_receipt_cannot_confirm_or_deny_a_sent_answer() {
