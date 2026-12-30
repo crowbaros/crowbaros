@@ -457,12 +457,16 @@ impl Book {
     }
 
     pub(super) fn retain_within(&self, points: i64, bytes: i64) -> rusqlite::Result<()> {
+        const UNFINISHED: &str = "SELECT parent FROM points WHERE parent IS NOT NULL AND NOT ended
+            UNION ALL SELECT s.member FROM points p JOIN restore_sources s ON s.point=p.id WHERE NOT p.ended";
         self.conn.execute(
-            "DELETE FROM points WHERE number IN (SELECT number FROM
+            &format!(
+                "DELETE FROM points WHERE number IN (SELECT number FROM
                 (SELECT number,row_number() OVER (PARTITION BY project ORDER BY number DESC) AS place
                  FROM points WHERE parent IS NULL AND id NOT LIKE 'c-%'
                    AND id NOT IN (SELECT point FROM integrations)) WHERE place>?1)
-             AND NOT EXISTS (SELECT 1 FROM points restore WHERE restore.parent=points.id AND restore.ended=0)",
+             AND id NOT IN ({UNFINISHED})"
+            ),
             [points],
         )?;
         self.drop_unused()?;
@@ -475,11 +479,12 @@ impl Book {
             |row| row.get(0),
         )? {
             let dropped = self.conn.execute(
-                "DELETE FROM points WHERE number=(SELECT min(number) FROM points point WHERE parent IS NULL
-                 AND id NOT LIKE 'c-%' AND id NOT IN (SELECT point FROM integrations) AND NOT EXISTS
-                     (SELECT 1 FROM points restore WHERE restore.parent=point.id AND restore.ended=0))
+                &format!(
+                    "DELETE FROM points WHERE number=(SELECT min(number) FROM points WHERE parent IS NULL
+                 AND id NOT LIKE 'c-%' AND id NOT IN (SELECT point FROM integrations) AND id NOT IN ({UNFINISHED}))
                  AND number<(SELECT max(number) FROM points WHERE parent IS NULL AND id NOT LIKE 'c-%'
-                              AND id NOT IN (SELECT point FROM integrations))",
+                              AND id NOT IN (SELECT point FROM integrations))"
+                ),
                 [],
             )?;
             if dropped == 0 {
