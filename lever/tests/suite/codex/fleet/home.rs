@@ -391,6 +391,7 @@ fn a_private_selection_is_refused_as_a_whole_without_echoing_its_contents() {
     for text in [
         "Use token=example-private.",
         "Set serviceApiKey = example-private",
+        "**Password:** example-private",
         "Run tool --password example-private",
         "curl -u person:example-private https://example.org/",
         "curl --user=person:example-private https://example.org/",
@@ -477,8 +478,11 @@ fn routine_skill_examples_switches_and_long_public_ids_can_be_offered_and_read()
         &serde_json::to_string_pretty(&preferences).unwrap(),
         None,
     );
+    let compact = "project/compact/project.json";
+    let _ = m.share(selection(&revision, &[project]));
+    let revision = save(&m.owner, compact, &preferences.to_string(), None);
     let mut paths: Vec<_> = examples.iter().map(|(path, _)| path.as_str()).collect();
-    paths.push(project);
+    paths.extend([project, compact]);
     let (_control, offer, remote) = m.share(selection(&revision, &paths));
     for (path, text) in &examples {
         let (mut peer, review) = m.preview(&review_file(&remote, &offer, path));

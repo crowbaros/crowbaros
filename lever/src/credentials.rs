@@ -263,7 +263,13 @@ mod tests {
             "Shortcut keys: Ctrl+K",
             "Secrets: keep them in the password manager.",
             "Never put a bearer token in a URL.",
+            "Never share a bearer token.",
+            "Use bearer tokens.",
+            "Refer to bearer auth or bearer authentication.",
+            "Authorization: Bearer $TOKEN",
+            "Authorization: Basic \x60${AUTH}\x60",
             "A standard-bearer for the team.",
+            "https://git.example.org",
             "Never pass --password on the command line.",
             "gh auth login --with-token < \"$file\"",
             "KEY=op://vault/item/field op run -- program",
@@ -277,6 +283,7 @@ mod tests {
             "machine/agent1234567890123456789012345678900/instructions/style.md",
             "0123456789012345678901234567890123456789012",
             r#"{"switches": {"show_headers": true, "fast_pass": false}}"#,
+            r#"{"switches":{"fast_pass":true,"show_headers":false}}"#,
         ]
         .into_iter()
         .filter(|text| in_definition(text))
@@ -307,6 +314,49 @@ mod tests {
     }
 
     #[test]
+    fn shared_private_values_stay_private_when_the_label_is_formatted() {
+        for marker in ["**", "*", "_", "__", "\x60", "~~"] {
+            for label in ["Password", "service_token", "Authorization"] {
+                for field in [format!("{marker}{label}:{marker}"), format!("{marker}{label}{marker}:")] {
+                    for value in ["example-private", "example"] {
+                        let text = format!("{field} {value}");
+                        assert!(in_definition(&text), "{text}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shared_tokens_with_recognized_prefixes_need_no_label() {
+        let missed: Vec<_> = ["gho_", "ghu_", "ghs_", "ghr_", "glpat-", "npm_"]
+            .into_iter()
+            .filter(|prefix| !in_definition(&format!("Sign in with {prefix}{}.", "abc123".repeat(6))))
+            .collect();
+        assert!(missed.is_empty(), "{missed:?}");
+    }
+
+    #[test]
+    fn shared_options_links_and_labelled_values_are_checked_inside_markdown_and_json() {
+        let missed: Vec<_> = [
+            "**Password:** example2",
+            "**API key:** 8f3a91c2",
+            "**password**: example",
+            "\x60password: example\x60",
+            "\x60--password example2\x60",
+            r#""args": ["--token", "example2"]"#,
+            r#"{"args":["--token","example2"]}"#,
+            "[https://git.example.org](https://person:example-private@git.example.org/a)",
+            "Authorization: Bearer example-private",
+            "Authorization: Basic YTpi",
+        ]
+        .into_iter()
+        .filter(|text| !in_definition(text))
+        .collect();
+        assert!(missed.is_empty(), "{missed:?}");
+    }
+
+    #[test]
     fn shared_basic_credentials_stay_private_in_prose_and_markdown() {
         for text in [
             "Use Basic YTpi.",
@@ -322,6 +372,14 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn shared_labelled_passwords_cannot_be_hidden_by_emphasis(value in "[a-zA-Z0-9]{1,64}") {
+            for marker in ["*", "**", "\x60"] {
+                prop_assert!(in_definition(&format!("{marker}Password:{marker} {value}")), "value after emphasis");
+                prop_assert!(in_definition(&format!("{marker}Password{marker}: {value}")), "emphasized label");
+            }
+        }
+
         #[test]
         fn shared_assignments_stay_private_after_a_delimiter(prefix in r"\S{0,64}") {
             for delimiter in ['=', ':', '#'] {

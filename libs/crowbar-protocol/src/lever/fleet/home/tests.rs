@@ -14,6 +14,18 @@ fn both_clients_can_show_printable_text_verbatim_without_activating_hidden_contr
     }
 }
 
+#[test]
+fn a_literal_escape_cannot_be_mistaken_for_a_hidden_character_in_a_comparison() {
+    let left = "a\r\nb\\r\n";
+    let right = "a\\r\nb\r\n";
+    assert_eq!(left.len(), right.len());
+    assert_ne!(definition_preview(left), definition_preview(right));
+    for hidden in ['\r', '\0', '\x1b', '\u{202e}', '\u{2066}', '\u{200b}', '\u{feff}'] {
+        let shown = definition_preview(&hidden.to_string());
+        assert_ne!(definition_preview(&shown), shown);
+    }
+}
+
 fn path(raw: &str) -> DefinitionPath {
     DefinitionPath::try_from(raw.to_owned()).unwrap()
 }
