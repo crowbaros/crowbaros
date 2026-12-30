@@ -27,7 +27,7 @@ use git2::Oid;
 pub use guards::texts_in;
 use rustix::fs::FileType;
 pub(crate) use saved::{ReadSaved, unavailable};
-pub(super) use saved::{SavedFile, SavedFiles};
+pub(super) use saved::{SavedBook, SavedFile, SavedFiles};
 use seen::Seen;
 pub use settings::{PersonSettings, SettingsAbove, SettingsFiles};
 pub(super) use stage::present;
@@ -329,7 +329,8 @@ pub(crate) fn used_through_alias(copy: &ProjectCopy, paths: &BTreeSet<String>) -
 fn publish_recorded(copy: &ProjectCopy, saved: Option<&ReadSaved>) -> Result<()> {
     let mut stage = stage::Stage::reopen(copy)?;
     if matches!(copy.start, CopyStart::RecoveryPoint(_)) {
-        saved.ok_or_else(unavailable)?(&copy.project, &copy.source)?;
+        let files = saved.ok_or_else(unavailable)?(&copy.project, &copy.source)?;
+        saved::confirm(copy, &stage.directory, &files)?;
     }
     if let Some(git) = &copy.git {
         git::verify_branch(&stage.staging_path(), &git.branch)?;

@@ -1,7 +1,7 @@
-use super::super::copies::{ReadSaved, SavedFile, SavedFiles, relative, unavailable};
-use super::keep::{MAX_POINTS, storage};
+use super::super::copies::{ReadSaved, SavedBook, SavedFile, SavedFiles, relative, unavailable};
+use super::keep::{Book, MAX_POINTS, storage};
 use super::{Keeper, ProjectError, Scope, lost};
-use crowbar_protocol::lever::{CopyExclusion, CopyFolder};
+use crowbar_protocol::lever::{CopyExclusion, CopyFolder, ProjectCopy};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -93,7 +93,7 @@ impl SavedStart {
         if !keeper.settled() {
             return Err(lost("Lever is still saving recovery points. Try again shortly."));
         }
-        let book = keeper.read_only()?;
+        let book = keeper.read_only()?.ok_or_else(unavailable)?;
         book.conn.execute_batch("BEGIN DEFERRED")?;
         let point = book.point(&self.point)?.ok_or_else(unavailable)?;
         if !includes(&point.scope, root) || !includes(&self.scope, root) || point.parent.is_some() {
@@ -172,11 +172,33 @@ impl SavedStart {
                 .chain(point.scope.folders.iter().map(|folder| &folder.identity))
                 .cloned()
                 .collect(),
-            contents: Box::new(move |digest| {
-                book.contents(digest)
-                    .map_err(|error| storage(&error))?
-                    .ok_or_else(incomplete)
-            }),
+            separate: now
+                .into_iter()
+                .filter_map(|dir| dir.strip_prefix(selected).ok().map(Path::to_owned))
+                .collect(),
+            book: Box::new(book),
         })
+    }
+}
+
+impl SavedBook for Book {
+    fn bytes(&self, digest: &[u8; 32]) -> Result<Vec<u8>> {
+        self.contents(digest)
+            .map_err(|error| storage(&error))?
+            .ok_or_else(incomplete)
+    }
+
+    fn prepared(&self, copy: &ProjectCopy) -> Result<BTreeMap<PathBuf, bool>> {
+        let id = super::integration::start_id(copy);
+        let files = self.starting(&id).map_err(|error| storage(&error))?;
+        let mut folders = self.folders(&id).map_err(|error| storage(&error))?;
+        if folders.remove("").is_none() || files.len() as u64 != copy.files {
+            return Err(incomplete());
+        }
+        Ok(files
+            .into_keys()
+            .map(|p| (PathBuf::from(p), false))
+            .chain(folders.into_keys().map(|p| (PathBuf::from(p), true)))
+            .collect())
     }
 }

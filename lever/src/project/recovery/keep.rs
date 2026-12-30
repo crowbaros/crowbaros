@@ -312,10 +312,14 @@ impl Book {
         ))
     }
 
-    pub(super) fn read_only(path: &Path) -> Result<Self, ProjectError> {
-        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        conn.busy_timeout(BUSY_TIME)?;
-        Ok(Self::from_connection(path, conn))
+    pub(super) fn read_only(path: &Path) -> Result<Option<Self>, ProjectError> {
+        if !path.try_exists()? {
+            return Ok(None);
+        }
+        let conn =
+            Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|error| storage(&error))?;
+        conn.busy_timeout(BUSY_TIME).map_err(|error| storage(&error))?;
+        Ok(Some(Self::from_connection(path, conn)))
     }
 
     fn from_connection(path: &Path, conn: Connection) -> Self {

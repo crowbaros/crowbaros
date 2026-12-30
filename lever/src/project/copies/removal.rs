@@ -17,6 +17,7 @@ pub(crate) const REMOVING: &str = "Lever is removing this copy. Start a new thre
 pub(crate) const CHANGED: &str = "The copy or its work changed. Review it again before removing it.";
 const REPLACED: &str = "The copy’s folder was replaced or is a link. Lever left it alone. Check its location.";
 const UNCHECKED: &str = "Lever couldn’t check every file. Check access to both folders and try again.";
+const PREPARED: &str = "prepared-";
 const REVIEW_BACKUP: &str =
     "This copy holds files from a review update. Keep the copy and check those files before removing it.";
 
@@ -124,6 +125,10 @@ fn parent(copy: &ProjectCopy) -> Result<Option<File>> {
     stage::copies_folder(parent).map_err(|_| failure(REPLACED))
 }
 
+fn prepared_name(copy: &ProjectCopy) -> String {
+    format!(".preparing-{}", copy.id)
+}
+
 fn measure(row: &mut ReviewedCopy, until: Instant) -> Result<String> {
     let copy = &row.copy;
     let opened = parent(copy)?;
@@ -132,26 +137,31 @@ fn measure(row: &mut ReviewedCopy, until: Instant) -> Result<String> {
         .map(|parent| root(parent, &copy.id, copy))
         .transpose()?
         .flatten();
-    let Some(dir) = dir else {
-        if let Some(parent) = &opened
-            && root(parent, &format!(".preparing-{}", copy.id), copy)?.is_some()
-        {
-            return Err(failure("This copy is still being prepared. Wait for it to finish."));
+    let mut path = Path::new(&copy.working.path).to_owned();
+    let mut prefix = "";
+    let dir = if let (None, Some(parent)) = (&dir, &opened) {
+        let name = prepared_name(copy);
+        let prepared = root(parent, &name, copy)?;
+        if prepared.is_some() {
+            if !matches!(copy.start, super::CopyStart::RecoveryPoint(_)) {
+                return Err(failure("This copy is still being prepared. Wait for it to finish."));
+            }
+            path.set_file_name(name);
+            prefix = PREPARED;
         }
+        prepared
+    } else {
+        dir
+    };
+    let Some(dir) = dir else {
         row.bytes = Some(0);
         row.work = CopyWork::Missing;
         return Ok("missing".into());
     };
-    let measured = inspect::measure(
-        copy,
-        &dir,
-        Path::new(&copy.working.path),
-        until,
-        inventory::Inventory::default(),
-    )?;
+    let measured = inspect::measure(copy, &dir, &path, until, inventory::Inventory::default())?;
     row.bytes = Some(measured.bytes);
     row.work = measured.work;
-    Ok(measured.seal)
+    Ok(format!("{prefix}{}", measured.seal))
 }
 
 pub(crate) fn inspect(mut review: CopyReview) -> Inspection {

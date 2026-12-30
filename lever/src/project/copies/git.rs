@@ -490,6 +490,29 @@ fn saved_commit(repository: &Repository, reference: &str, progress: &Progress<'_
     Ok(commit)
 }
 
+fn saved_index(git: &GitSource, progress: &mut Progress<'_>) -> Result<Option<Index>> {
+    let index = git.index(progress)?;
+    if let Some(index) = &index {
+        for item in index.iter() {
+            let path = Path::new(OsStr::from_bytes(&item.path));
+            progress.visit(path)?;
+            if item.mode == 0o160000 {
+                progress.submodules.insert(path.to_owned());
+            } else if matches!(item.mode, 0o100644 | 0o100755) {
+                progress.tracked.insert(path.to_owned(), None);
+            }
+        }
+    }
+    Ok(index)
+}
+
+pub(super) fn saved_source(path: &Path, branch: &str, progress: &mut Progress<'_>) -> Result<()> {
+    let git = GitSource::open(path, &progress.request.start, branch, progress)?.ok_or_else(saved::unavailable)?;
+    progress.has_own_git = true;
+    saved_index(&git, progress)?;
+    Ok(())
+}
+
 pub(super) fn prepare(
     root: &File,
     source: &CopySource,
@@ -527,18 +550,7 @@ pub(super) fn prepare(
         repository.config()?.set_bool("core.filemode", false)?;
     }
     if matches!(request.start, CopyStart::RecoveryPoint(_)) {
-        let index = git.index(progress)?;
-        if let Some(index) = &index {
-            for item in index.iter() {
-                let path = Path::new(OsStr::from_bytes(&item.path));
-                progress.visit(path)?;
-                if item.mode == 0o160000 {
-                    progress.submodules.insert(path.to_owned());
-                } else if matches!(item.mode, 0o100644 | 0o100755) {
-                    progress.tracked.insert(path.to_owned(), None);
-                }
-            }
-        }
+        let index = saved_index(&git, progress)?;
         saved::write(source, root, dest, Some(&repository), progress)?;
         let info = repository.path().join("info");
         std::fs::create_dir_all(&info)?;

@@ -4,6 +4,7 @@ use super::{
     CopyExclusion, CopyFolder, CopySource, File, Ignores, Path, PathBuf, Progress, ProjectError, Result, below,
     failure, files, identity,
 };
+use crowbar_protocol::lever::{CreateProjectCopy, ProjectCopy};
 use git2::Repository;
 use rustix::fs::{AtFlags, FileType, statat};
 use rustix::io::Errno;
@@ -12,7 +13,11 @@ use std::io::Write;
 use std::sync::Arc;
 
 pub(crate) type ReadSaved = Arc<dyn Fn(&str, &CopyFolder) -> Result<SavedFiles> + Send + Sync>;
-type Contents = Box<dyn Fn(&[u8; 32]) -> Result<Vec<u8>>>;
+
+pub(in crate::project) trait SavedBook {
+    fn bytes(&self, digest: &[u8; 32]) -> Result<Vec<u8>>;
+    fn prepared(&self, copy: &ProjectCopy) -> Result<BTreeMap<PathBuf, bool>>;
+}
 
 pub(in crate::project) struct SavedFile {
     pub(in crate::project) digest: [u8; 32],
@@ -23,7 +28,8 @@ pub(crate) struct SavedFiles {
     pub(in crate::project) entries: BTreeMap<PathBuf, Option<SavedFile>>,
     pub(in crate::project) omissions: BTreeMap<CopyExclusion, u64>,
     pub(in crate::project) outside: BTreeSet<String>,
-    pub(in crate::project) contents: Contents,
+    pub(in crate::project) separate: Vec<PathBuf>,
+    pub(in crate::project) book: Box<dyn SavedBook>,
 }
 
 impl SavedFiles {
@@ -37,7 +43,7 @@ impl SavedFiles {
             .get(path)
             .and_then(Option::as_ref)
             .ok_or_else(unavailable)?;
-        Ok(((self.contents)(&entry.digest)?, entry.executable))
+        Ok((self.book.bytes(&entry.digest)?, entry.executable))
     }
 }
 
@@ -128,6 +134,48 @@ fn selected<'a>(root: &File, saved: &'a SavedFiles, progress: &mut Progress<'_>)
         selected.push((path, folder));
     }
     Ok(selected)
+}
+
+pub(super) fn confirm(copy: &ProjectCopy, stage: &File, saved: &SavedFiles) -> Result<()> {
+    let request = CreateProjectCopy {
+        project: copy.project.clone(),
+        folder: Some(copy.source.path.clone()),
+        key: copy.key.clone(),
+        start: copy.start.clone(),
+        exclude: copy.requested_exclusions.clone(),
+        branch: copy.git.as_ref().map(|git| git.branch.clone()),
+        compare_with: None,
+    };
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let mut progress = Progress::new(&request, None, &cancel, std::time::Instant::now() + super::TIME_LIMIT);
+    let root = super::verify(&copy.source)?;
+    let changed = || {
+        failure(
+            "The files allowed in this copy changed. Start a new request. Review the unfinished copy before removing it.",
+        )
+    };
+    if git_metadata(&root)? {
+        return Err(changed());
+    }
+    if let Some(branch) = &request.branch {
+        super::git::saved_source(Path::new(&copy.source.path), branch, &mut progress)?;
+    }
+    let entries = selected(&root, saved, &mut progress)?;
+    let prepared = saved.book.prepared(copy)?;
+    if !prepared
+        .iter()
+        .map(|(name, folder)| (name.as_path(), *folder))
+        .eq(entries)
+    {
+        return Err(changed());
+    }
+    for path in progress.excluded.values().flatten().chain(&saved.separate) {
+        progress.check()?;
+        if !matches!(look(stage, path)?, Found::Missing) {
+            return Err(changed());
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn write(
