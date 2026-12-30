@@ -34,6 +34,11 @@ impl Given {
                 .continues
                 .filter(|(earlier, _)| forked || (!afresh && earlier == session))
                 .map_or_else(Held::default, |(_, held)| held);
+            let reason = if kept.lists_skills() {
+                format!("{reason} Lever can’t read personal skills for this session from its earlier list.")
+            } else {
+                reason
+            };
             let held = Held {
                 given: SessionInstructions {
                     withheld: Some(reason),
@@ -201,9 +206,10 @@ impl Service {
             let kept = if held.given.sources.is_empty() {
                 ""
             } else {
-                " It keeps the ones it had."
+                " Earlier text stays in the session’s history."
             };
-            let note = format!("Lever could not give this session your instructions. {reason}{kept}");
+            let note =
+                format!("Lever could not give this session your instructions or personal skills. {reason}{kept}");
             let after_turn = !self.turns.has_working_turn(thread);
             broadcasts.extend(self.record_note(thread, NEW_SESSION_SOURCE, &note, after_turn, log));
         }

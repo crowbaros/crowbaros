@@ -486,7 +486,7 @@ fn a_damaged_home_starts_the_session_without_it_and_says_so_in_the_thread() {
     let record = resume(lab.peer.as_mut().unwrap(), &thread).to_string();
     assert!(
         record.contains(&format!(
-            "Lever could not give this session your instructions. {reason}"
+            "Lever could not give this session your instructions or personal skills. {reason}"
         )),
         "{record}"
     );

@@ -2,8 +2,8 @@ use crate::agent_home;
 use crate::harness::{GuidanceFiles, HarnessKindSpec};
 use crate::skills::SkillsSync;
 use crowbar_protocol::lever::{
-    DefinitionContext, Guidance, GuidanceTarget, HarnessGuidance, HarnessInstanceConfig, RepositoryGuidance,
-    SessionInstructions, StartedInstructions, ThreadCapabilities,
+    DefinitionContext, DefinitionKind, Guidance, GuidanceTarget, HarnessGuidance, HarnessInstanceConfig,
+    InstructionState, RepositoryGuidance, SessionInstructions, StartedInstructions, ThreadCapabilities,
 };
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -81,6 +81,15 @@ pub(crate) struct Held {
     pub(crate) digest: String,
 }
 
+impl Held {
+    pub(crate) fn lists_skills(&self) -> bool {
+        self.given
+            .sources
+            .iter()
+            .any(|source| source.path.kind() == DefinitionKind::Skill && source.state == InstructionState::Applies)
+    }
+}
+
 pub(crate) struct Inspection {
     pub(crate) target: GuidanceTarget,
     pub(crate) harnesses: Vec<Harness>,
@@ -128,7 +137,9 @@ impl Inspection {
             })
             .collect();
         let started = self.started.map(|started| StartedInstructions {
-            changed: next.is_some_and(|next| next != started.digest),
+            changed: next.is_some_and(|next| {
+                next != started.digest || started.given.withheld.is_some() && started.lists_skills()
+            }),
             given: started.given,
         });
         let mut capabilities = self.capabilities;

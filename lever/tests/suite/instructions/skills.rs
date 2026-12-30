@@ -224,6 +224,38 @@ fn personal_skills_follow_the_saved_session_even_across_a_body_only_edit_then_re
 }
 
 #[test]
+fn an_earlier_list_in_history_cannot_authorize_reads_after_a_failed_start() {
+    let mut lab = Lab::new();
+    lab.start();
+    let (_, folder) = lab.project("book");
+    lab.save(SKILL, None, &check("Check examples."));
+    let args = [json!({"name":NAME})];
+    let (thread, original) = lab.read_skills(None, &folder, &args);
+    assert_eq!(original, [json!({"path":SKILL,"text":check("Check examples.")})]);
+    let head = lab.dir.0.join("lever-home/.crowbar-agent/.git/HEAD");
+    let saved = fs::read(&head).unwrap();
+    fs::write(&head, "damaged").unwrap();
+    let (_, unavailable) = lab.read_skills(Some(&thread), &folder, &args);
+    assert!(unavailable[0]["error"].as_str().unwrap().contains("this version"));
+    lab.restart();
+    let (_, withheld) = lab.read_skills(Some(&thread), &folder, &args);
+    assert!(withheld[0]["error"].is_string());
+    let started = lab.of(&thread)["started"].clone();
+    assert_eq!(applying(&started), [(SKILL, "applies")]);
+    assert_eq!(started["changed"], false);
+    assert!(started["withheld"].as_str().unwrap().contains("personal skills"));
+    fs::write(&head, saved).unwrap();
+    let (_, after_repair) = lab.read_skills(Some(&thread), &folder, &args);
+    assert_eq!(after_repair, withheld);
+    assert_eq!(lab.of(&thread)["started"]["changed"], true);
+    lab.restart();
+    let (_, resumed) = lab.read_skills(Some(&thread), &folder, &args);
+    assert_eq!(resumed, original);
+    assert_eq!(lab.of(&thread)["started"]["changed"], false);
+    assert_eq!(lab.codex_told(&thread).len(), 1);
+}
+
+#[test]
 fn a_move_changes_which_skill_is_read_and_removing_an_override_reveals_the_broader_scope() {
     let mut lab = Lab::new();
     lab.start();
