@@ -30,10 +30,15 @@ pub(super) fn private(text: &str) -> bool {
             .is_some_and(|(scheme, value)| scheme.eq_ignore_ascii_case("basic") && basic_credential(value))
 }
 
-fn basic_credential(value: &str) -> bool {
+fn decode_basic(value: &str) -> Option<zeroize::Zeroizing<Vec<u8>>> {
     STANDARD_NO_PAD
         .decode(value.trim().trim_end_matches('='))
-        .is_ok_and(|decoded| zeroize::Zeroizing::new(decoded).contains(&b':'))
+        .ok()
+        .map(zeroize::Zeroizing::new)
+}
+
+fn basic_credential(value: &str) -> bool {
+    decode_basic(value).is_some_and(|decoded| decoded.contains(&b':'))
 }
 
 pub(super) fn complete_components(text: &str, value: &str) -> bool {

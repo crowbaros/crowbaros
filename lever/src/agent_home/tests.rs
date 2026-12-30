@@ -998,6 +998,59 @@ fn role_instructions_can_discuss_authorization_and_token_limits() {
 }
 
 #[test]
+fn role_instructions_can_describe_validation_without_setting_header_values() {
+    let path = "global/roles/reviewer.md";
+    for text in [
+        "Keep it basic. Only report bugs that break a build.",
+        "Keep comments basic. Open the diff before you comment.",
+        "Check basic OpenAPI validation.",
+        "## Basic Overview",
+        "## Basic Options",
+        "Check basic OpenCode configuration.",
+        "Check basic OpenAPI routes.",
+        "Reject HTTP Basic. Only allow bearer tokens.",
+        "Disable HTTP Basic. Open an issue if any endpoint accepts it.",
+        "Keep checks basic.\nOmit style nits.",
+        "Check basic (Optional) fields.",
+        "## Basic\n\nOnly read the diff.",
+        "Check `password: null` is rejected.",
+        "Check `token: string` in the interface.",
+        "Confirm `secret: true` marks the field.",
+        "Set \"token: none\" for guests.",
+        "Check the bearer token\n\n    tests/auth/session_expiry.rs",
+        "Explain bearer\n\n    authenticate_session",
+        "Explain bearer:\n```\nauthenticate_session\n```",
+        "Check the bearer token:\n```\ntests/auth/session_expiry.rs\n```",
+        "Check `\"Authorization:\"` header handling.",
+        "Check HTTP Basic Only when the service permits it.",
+        "Check authorization: basic OpenAPI checks must pass.",
+    ] {
+        let result = Home::new().request(edit(path, None, text));
+        assert!(result.is_ok(), "{text:?}: {:?}", result.err());
+    }
+}
+
+#[test]
+fn role_validation_rejects_credentials_in_inline_commands_and_prose() {
+    let path = "global/roles/reviewer.md";
+    for text in [
+        "Run `curl -H \"Authorization: Bearer opensesame\" https://example.org` to test.",
+        "Run `curl -H \"Authorization: Token opensesame\" https://example.org` to test.",
+        "Run `curl -H 'Authorization: Bearer opensesame' https://example.org` to test.",
+        "Run `curl -H 'Proxy-Authorization: token opensesame' https://example.org`.",
+        "Send `password: opensesame` to the service.",
+        "Send Authorization:Basic YTpi with each request.",
+        "Send Proxy-Authorization: bAsIc OnBhc3M= with each request.",
+        "Use Basic dXNlcjpwYXNz for this check.",
+        "Send `Basic YTpi` with each request.",
+        "Use BeArEr ToKeN\n```\nabcdefghijklmnop\n```",
+    ] {
+        let result = Home::new().request(edit(path, None, text));
+        assert!(result.is_err_and(|err| err.message.contains("credentials")), "{text:?}");
+    }
+}
+
+#[test]
 fn a_role_cannot_save_headers_or_quoted_credentials() {
     let path = "global/roles/reviewer.md";
     for text in [
@@ -1069,6 +1122,8 @@ proptest! {
         let header = format!("Send {quote}Authorization: Basic {encoded}{quote} with each request.");
         let result = validate(&path, &header);
         prop_assert!(result.is_err_and(|err| err.message.contains("credentials")));
+        let pair = format!("Send {quote}Basic {encoded}{quote} with each request.");
+        prop_assert!(validate(&path, &pair).is_err_and(|err| err.message.contains("credentials")));
         let reference = format!("Reject requests without an {quote}Authorization:{quote} header.");
         prop_assert!(validate(&path, &reference).is_ok());
     }

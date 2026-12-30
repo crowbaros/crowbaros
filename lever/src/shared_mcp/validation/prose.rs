@@ -1,15 +1,32 @@
-use super::{basic_credential, known_key, opaque, private_field};
+use super::{decode_basic, known_key, opaque, private_field};
+
+fn basic_pair(word: &str) -> bool {
+    let value = word.trim_matches(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '+' | '/' | '='));
+    let Some(decoded) = decode_basic(value) else {
+        return false;
+    };
+    let Ok(pair) = std::str::from_utf8(&decoded) else {
+        return false;
+    };
+    let Some((user, _)) = pair.split_once(':') else {
+        return false;
+    };
+    !pair.chars().any(char::is_control)
+        && (!user.is_empty() || value.len() >= 8 || value.bytes().any(|byte| !byte.is_ascii_alphabetic()))
+}
 
 fn basic_in_prose(text: &str) -> bool {
-    let mut basic = false;
-    let words = text.split(|ch: char| !ch.is_ascii_alphanumeric() && !matches!(ch, '+' | '/' | '='));
-    for word in words.filter(|s| !s.is_empty()) {
-        if basic && basic_credential(word) {
-            return true;
-        }
-        basic = word.eq_ignore_ascii_case("basic");
-    }
-    false
+    text.lines().any(|line| {
+        let words = line.split_whitespace();
+        words.clone().zip(words.skip(1)).any(|(label, word)| {
+            let scheme = label
+                .rsplit([':', '='])
+                .next()
+                .unwrap_or_default()
+                .trim_matches(['"', '\'', '`', '*', '_']);
+            scheme.eq_ignore_ascii_case("basic") && basic_pair(word)
+        })
+    })
 }
 
 fn url_credentials(text: &str) -> bool {
@@ -40,14 +57,11 @@ fn starts_comment(word: &str) -> bool {
 }
 
 fn field_value<'a>(label: &str, field: &str, in_code: bool, rest: &'a str) -> (&'a str, bool) {
-    let quote = if in_code {
-        Some('`')
-    } else {
-        label
-            .strip_suffix(field)
-            .and_then(|before| before.chars().next_back())
-            .filter(|ch| matches!(ch, '"' | '\''))
-    };
+    let quote = label
+        .strip_suffix(field)
+        .and_then(|before| before.chars().next_back())
+        .filter(|ch| matches!(ch, '"' | '\''))
+        .or(in_code.then_some('`'));
     match quote.and_then(|ch| rest.split_once(ch)) {
         Some((value, after)) if value.trim().is_empty() => (after, false),
         Some((value, _)) => (value, true),
@@ -119,9 +133,9 @@ fn credential_assignment(line: &str, following: Option<&str>) -> bool {
             }
         }
         let api_key = field.ends_with("api-key") || field.ends_with("api_key") || field.ends_with("apikey");
-        looks_like_value(value)
-            || next.is_none()
-                && (api_key || !prose && matches!(field, "password" | "passwd" | "passphrase" | "secret" | "token"))
+        let named_secret = matches!(field, "password" | "passwd" | "passphrase" | "secret" | "token");
+        let example = quoted && matches!(value, "null" | "true" | "false" | "none" | "string" | "boolean");
+        looks_like_value(value) || next.is_none() && (api_key || named_secret && !prose && !example)
     })
 }
 
@@ -175,10 +189,12 @@ fn following_line<'a>(line: &str, mut lines: std::str::Lines<'a>) -> Option<&'a 
 
 fn bearer_value(text: &str) -> bool {
     let value = text.trim_end_matches('=');
-    looks_like_value(value)
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'+' | b'/'))
+    let opaque_word = value.len() >= 16 && value.bytes().all(|byte| byte.is_ascii_alphabetic());
+    opaque_word
+        || value.bytes().any(|byte| byte.is_ascii_digit())
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'+' | b'/'))
 }
 
 pub(crate) fn credential_in_prose(text: &str) -> bool {
