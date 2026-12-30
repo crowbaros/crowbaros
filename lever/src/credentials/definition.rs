@@ -1,9 +1,33 @@
 use super::{basic_auth, explicit_marker, private_field, public_option, user_option};
 
+#[derive(Clone, Copy, Default)]
+struct Wrapping {
+    quote: Option<char>,
+    code: bool,
+}
+
+impl Wrapping {
+    fn through(mut self, text: &str) -> Self {
+        let mut opening = true;
+        for ch in text.chars() {
+            match ch {
+                '\n' | '\r' => self = Self::default(),
+                '`' => self.code = !self.code,
+                '"' | '\'' if self.quote == Some(ch) => self.quote = None,
+                '"' | '\'' if opening && self.quote.is_none() => self.quote = Some(ch),
+                _ => (),
+            }
+            opening = !ch.is_alphanumeric();
+        }
+        self
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Word<'a> {
     raw: &'a str,
     source: &'a str,
+    wrapping: Wrapping,
 }
 
 fn separator(c: char) -> bool {
@@ -13,8 +37,11 @@ fn separator(c: char) -> bool {
 fn words(text: &str) -> impl Iterator<Item = Word<'_>> + Clone {
     let mut rest = text;
     let mut start = true;
+    let mut context = Wrapping::default();
     text.split_inclusive(separator).filter_map(move |piece| {
         let source = rest;
+        let wrapping = context;
+        context = context.through(piece);
         rest = &rest[piece.len()..];
         let raw = piece.trim_end_matches(separator);
         let prefix = start
@@ -33,7 +60,7 @@ fn words(text: &str) -> impl Iterator<Item = Word<'_>> + Clone {
                         .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'+'))
                 });
         start = piece.ends_with(['\n', '\r']) || prefix;
-        (!raw.is_empty() && !prefix && !fence).then_some(Word { raw, source })
+        (!raw.is_empty() && !prefix && !fence).then_some(Word { raw, source, wrapping })
     })
 }
 
@@ -119,11 +146,7 @@ fn header_references(source: &str) -> bool {
 }
 
 fn shell_end(rest: &str) -> bool {
-    let tail = if let Some(tail) = rest.strip_prefix('`') {
-        tail.trim_start_matches(['.', ';', '!', '?', ')'])
-    } else {
-        rest.strip_prefix(';').unwrap_or(rest)
-    };
+    let tail = rest.strip_prefix(';').unwrap_or(rest);
     tail.is_empty() || tail.starts_with(char::is_whitespace)
 }
 
@@ -131,7 +154,7 @@ fn field_end(rest: &str) -> bool {
     shell_end(rest) || rest.starts_with(['}', ']', ','])
 }
 
-fn marked_reference(raw: &str) -> bool {
+fn marked_reference(raw: &str, wrapping: Wrapping) -> bool {
     if raw
         .strip_suffix(['.', ';', '?', ')'])
         .is_some_and(environment_reference)
@@ -139,15 +162,18 @@ fn marked_reference(raw: &str) -> bool {
         return true;
     }
     let outer = raw.trim_end_matches(['.', ';', '!', '?', ')']);
-    let inner = outer.trim_end_matches('`');
-    if let Some(value) = inner.trim_end_matches('\'').trim_end_matches('}').strip_suffix('"') {
+    let inner = if wrapping.code {
+        outer.strip_suffix('`').unwrap_or(outer)
+    } else {
+        outer
+    };
+    if let Some(quote) = wrapping.quote
+        && let Some(value) = inner.trim_end_matches('}').strip_suffix(quote)
+    {
         return reference(value);
     }
-    if let Some(value) = inner.strip_suffix('\'') {
-        return reference(value);
-    }
-    if outer.ends_with('`') {
-        return reference(inner.trim_start_matches('`'));
+    if outer != inner {
+        return reference(inner);
     }
     ["**", "*", "__", "_", "~~"].iter().any(|marker| {
         outer
@@ -162,17 +188,32 @@ impl<'a> Word<'a> {
         Self {
             raw: &self.raw[bytes..],
             source: &self.source[bytes..],
+            wrapping: self.wrapping.through(&self.raw[..bytes]),
         }
     }
 
+    fn ends(self, rest: &str, end: fn(&str) -> bool) -> bool {
+        if self.wrapping.code
+            && let Some(tail) = rest.strip_prefix('`')
+        {
+            return end(tail.trim_start_matches(['.', ';', '!', '?', ')']));
+        }
+        end(rest)
+    }
+
     fn quoted(self, end: fn(&str) -> bool) -> Option<&'a str> {
-        let quote = self.raw.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        let quote = self.raw.chars().next().filter(|c| matches!(c, '"' | '\'' | '`'))?;
         let (value, rest) = self.source[1..].split_once(quote)?;
-        (!value.contains(['\r', '\n']) && end(rest)).then_some(value)
+        let rest = if quote == '`' {
+            rest.trim_start_matches(['.', ';', '!', '?', ')'])
+        } else {
+            rest
+        };
+        (!value.contains(['\r', '\n']) && self.ends(rest, end)).then_some(value)
     }
 
     fn literal(self, end: fn(&str) -> bool) -> bool {
-        if self.raw.starts_with(['"', '\'']) {
+        if self.raw.starts_with(['"', '\'', '`']) {
             return self
                 .quoted(end)
                 .is_none_or(|value| !value.is_empty() && !reference(value));
@@ -183,7 +224,7 @@ impl<'a> Word<'a> {
             } else {
                 rest
             };
-            return !end(rest);
+            return !self.ends(rest, end);
         }
         if let Some((value, next)) = self.raw.split_once('&')
             && environment_reference(value)
@@ -191,14 +232,15 @@ impl<'a> Word<'a> {
         {
             return false;
         }
-        if let Some(tail) = self.source[self.raw.len()..].strip_prefix([',', '['])
+        if let Some(tail) = self.source[self.raw.len()..].strip_prefix([',', '[', ']'])
             && !tail.is_empty()
             && !tail.starts_with(char::is_whitespace)
+            && !tail.starts_with([',', '.', ';', '!', '?', ')', '}', '`'])
             && environment_reference(self.raw)
         {
             return true;
         }
-        !matches!(self.raw, "" | "...") && !reference(self.raw) && !marked_reference(self.raw)
+        !matches!(self.raw, "" | "...") && !reference(self.raw) && !marked_reference(self.raw, self.wrapping)
     }
 }
 
@@ -354,6 +396,7 @@ fn assignment<'a>(previous: &str, word: Word<'a>, following: impl Iterator<Item 
             value = Word {
                 raw: parameter,
                 source: parameter,
+                wrapping: value.wrapping,
             };
         }
         if colon {
@@ -379,7 +422,12 @@ pub(crate) fn in_definition(text: &str) -> bool {
         let next = argument.map(|value| unwrapped(value.raw));
         let word = unwrapped(current.raw);
         let before = std::mem::replace(&mut previous, word);
-        if scheme(word) && current.quoted(field_end).is_some_and(header_reference) {
+        let label = if current.raw.starts_with(':') {
+            current.after(1)
+        } else {
+            current
+        };
+        if scheme(unwrapped(label.raw)) && label.quoted(field_end).is_some_and(header_reference) {
             continue;
         }
         if user_option(word, next) || argument.is_some_and(|value| authorization(word, value)) {
