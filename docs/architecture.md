@@ -2485,6 +2485,14 @@ Lever to inspect or settle a request on its service loop.
   until confirmation and never binds another conversation. A peer cannot
   submit arbitrary Lever requests, move a thread, or acquire a command or
   root allowance.
+- A [definition route](../lever/fleet-home.md) offers only named,
+  committed files and recorded removals from one revision of the Agent's
+  home. Keep project links local and use the exact saved link to map
+  project scope. Other scopes retain their IDs. Bind the review to the
+  pair, route, selected versions and local person connection. Before a
+  save, read the same offer again and check the link. Use the normal
+  versioned save for that one local file. Applying project preferences
+  remains a separate local choice. No pairing or link initiates a transfer.
 - A separate [assignment route](../lever/fleet-tasks.md) lets one peer
   give read-only work in one selected local thread. The origin saves a
   fixed group before sending. The destination checks its own folder,

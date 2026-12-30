@@ -16,6 +16,10 @@ machine, open a separate project route for the paired machine. To
 for that destination, open [handoffs](fleet-tasks.md#let-the-agent-hand-off-a-task)
 in the parent. An ordinary question route carries no permission to start work.
 
+To [review definitions from the Agent's home](fleet-home.md), choose the
+saved paths with `fleet share-home`. Only that route serves those files.
+Pairing and project links transfer no definitions.
+
 ## Pair once
 
 1. On the owner, run `crowbar-agent fleet offer NAME IP:PORT`. Choose
@@ -93,7 +97,8 @@ again creates a distinct pairing.
 The [shared types](../libs/crowbar-protocol/src/lever/fleet.rs) are in
 `crowbar_protocol::lever`. The [version 1 person socket](README.md#channels-and-framing)
 takes `ClientRequest::Fleet(Box<FleetRequest>)` and gives
-`Reply::Fleet(Box<FleetReply>)` or an ordinary error. Surface, tool,
+`Reply::Fleet(Box<FleetReply>)` or an ordinary error. A successful
+`ApplyHome` returns the local `AgentHome` save receipt. Surface, tool,
 thread and unattributed callers cannot manage fleet connections.
 
 | Person request | Result and next step |
@@ -104,6 +109,8 @@ thread and unattributed callers cannot manage fleet connections.
 | `Confirm { pair }` | Echo the exact reviewed pair at each end. Send both confirmations before waiting for `Paired`. |
 | `Cancel` | `Cancelled` while the worker is waiting for a local choice. Close the socket to interrupt an outstanding `Wait`. |
 | `Listen { pair, listen }` | `Listening { pair, address }` then `Wait` to serve identity checks. |
+| `ShareHome { pair, listen, selection }` | `SharingHome { offer, address }` then `Wait` for the selected [definitions](fleet-home.md#person-socket). |
+| `ReviewHome`, `ApplyHome` | Compare one file, then use its confirmation on the same local connection to save that change. |
 | `ShareThreads { pair, listen, accept_moves }` | `SharingThreads` with the pair, bound address and choice, then `Wait` for [paired thread requests](paired-threads.md#client-contract). |
 | `ShareProject { pair, project, listen }` | `SharingProject { pair, project, address }` then `Wait` for [project visits](linked-projects.md#client-contract). |
 | `AcceptTasks { pair, thread, listen }` | `AcceptingTasks { pair, thread, address }` then `Wait` for [assignments](fleet-tasks.md#person-socket). |
@@ -137,6 +144,7 @@ to its call. This comparison relies on the authenticated transport.
 | --- | --- |
 | `Verify` | `Verified` after checking both pinned keys and the pairing. |
 | `Pending` | `Question` with a ticket and public prompts, `Idle` for no pending request, `LocalOnly` for a protected decision, or `VerificationOnly` when no thread was offered. |
+| `Home` | Only a home route can return the offer, a selected text chunk or a recorded removal. |
 | `Threads` | Only a thread route serves the list and read operations. Receiving a move also requires the destination's explicit choice. |
 | `Project` | Only a project route can serve a project offer or visit. Clients use [linked project requests](linked-projects.md#client-contract). |
 | `Task` | An assignment route returns `Task` with targets or a receipt for the selected work. Use the [assignment requests](fleet-tasks.md#person-socket) on the origin. |
@@ -157,9 +165,10 @@ A ticket works only on the issuing route and pairing. Closing that route,
 revoking the pairing, stopping the turn, withdrawing the question or
 answering it anywhere invalidates the ticket.
 
-For [assignments](fleet-tasks.md) and [project links](linked-projects.md)
-the person opens separate, temporary routes. Each accepts only operations
-for its purpose. Keep the full pairing and owning machine ID with each
+The person opens separate, temporary routes for [definitions](fleet-home.md),
+[paired threads](paired-threads.md), [assignments](fleet-tasks.md) and
+[project links](linked-projects.md). Each accepts only operations for
+its purpose. Keep the full pairing and owning machine ID with each
 local record ID. Check the pairing at the chosen address on each contact.
 A successful identity check says nothing about folders, harnesses,
 access or work already started. An answer ticket can only settle the
