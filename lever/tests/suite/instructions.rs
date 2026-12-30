@@ -138,6 +138,22 @@ impl Lab {
         (id, events)
     }
 
+    fn move_after_first_turn(&mut self, thread: &str, from: (&str, &Path), to: (&str, &Path)) {
+        let known = self.ask(json!({"op":"projects"}));
+        let place = |id: &str, folder: &Path| {
+            let project = known["projects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|project| project["id"] == id);
+            let folder = folder.to_str().unwrap();
+            json!({"project":id,"cwd":folder,"folder_identity":project.unwrap()["folder_identities"][folder]})
+        };
+        let moved = self.ask(json!({"op":"move-to-project","thread":thread,"turns":1,
+            "from":place(from.0, from.1),"to":place(to.0, to.1)}));
+        assert_eq!(moved["reply"], "project-saved", "{moved}");
+    }
+
     fn guidance(&mut self, target: Value) -> Value {
         let mut request = json!({"op":"guidance"});
         request
@@ -415,19 +431,7 @@ fn a_moved_thread_leaves_one_projects_instructions_for_the_others() {
     lab.save(&new, None, "Other.");
     for instance in ["claude", "opencode", "fixture"] {
         let thread = lab.turn(None, instance, &book_folder);
-        let known = lab.ask(json!({"op":"projects"}));
-        let place = |id: &str, folder: &Path| {
-            let project = known["projects"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|project| project["id"] == id);
-            let folder = folder.to_str().unwrap();
-            json!({"project":id,"cwd":folder,"folder_identity":project.unwrap()["folder_identities"][folder]})
-        };
-        let moved = lab.ask(json!({"op":"move-to-project","thread":thread,"turns":1,
-            "from":place(&book, &book_folder),"to":place(&other, &other_folder)}));
-        assert_eq!(moved["reply"], "project-saved", "{moved}");
+        lab.move_after_first_turn(&thread, (&book, &book_folder), (&other, &other_folder));
         lab.turn(Some(&thread), instance, &other_folder);
         let (book, other) = (told(&[(&old, "Book.")]), told(&[(&new, "Other.")]));
         match instance {

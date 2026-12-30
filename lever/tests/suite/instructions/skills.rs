@@ -42,6 +42,7 @@ impl Lab {
         let (id, events) = self.send(thread, "fixture", cwd, ASK);
         let answers: Value = serde_json::from_str(&text_of(&events)).unwrap();
         assert!(answers["tools"].as_array().unwrap().contains(&json!(READ)));
+        assert_eq!(answers["replies"].as_array().unwrap().len(), requests.len());
         (id, answers["replies"].as_array().unwrap().to_vec())
     }
 }
@@ -98,6 +99,7 @@ fn each_harness_gets_only_the_personal_skills_for_its_scope_and_project() {
             assert_eq!(checks, [expected]);
             assert!(!text.contains("Wrong") && !text.contains("on demand.") && !text.contains("Read later."));
             let seen = lab.of(&thread);
+            assert!(seen["capabilities"]["tools"].as_array().unwrap().contains(&json!(READ)));
             let offered = applying(&seen["started"]);
             assert!(offered.contains(&(winner, "applies")), "{seen}");
             assert!(offered.contains(&(SKILL, "replaced")), "{seen}");
@@ -186,11 +188,12 @@ fn personal_skills_follow_the_saved_session_even_across_a_body_only_edit_then_re
     assert_eq!(read, [json!({"path":path,"text":check("First.")})]);
     let claude = lab.turn(None, "claude", &folder);
     let opencode = lab.turn(None, "opencode", &folder);
+    let (_, elsewhere) = lab.read_skills(None, &other, std::slice::from_ref(&ask));
+    assert!(elsewhere[0]["error"].is_string(), "{elsewhere:?}");
     let (_, refused) = lab.read_skills(
-        None,
-        &other,
+        Some(&thread),
+        &folder,
         &[
-            ask.clone(),
             json!({"name":"near"}),
             json!({"name":path}),
             json!({"name":NAME,"path":path}),
@@ -221,6 +224,34 @@ fn personal_skills_follow_the_saved_session_even_across_a_body_only_edit_then_re
 }
 
 #[test]
+fn a_move_changes_which_skill_is_read_and_removing_an_override_reveals_the_broader_scope() {
+    let mut lab = Lab::new();
+    lab.start();
+    let (book, folder) = lab.project("book");
+    let (other, destination) = lab.project("other");
+    let start = format!("project/{book}/skills/check/SKILL.md");
+    let end = format!("project/{other}/skills/check/SKILL.md");
+    let machine = "machine/desk/skills/check/SKILL.md";
+    lab.save(machine, None, &check("On this machine."));
+    lab.save(&start, None, &check("Book."));
+    let latest = lab.save(&end, None, &check("Other."));
+    let args = [json!({"name":NAME})];
+    let (thread, before) = lab.read_skills(None, &folder, &args);
+    assert_eq!(before, [json!({"path":start,"text":check("Book.")})]);
+    lab.move_after_first_turn(&thread, (&book, &folder), (&other, &destination));
+    let (_, moved) = lab.read_skills(Some(&thread), &destination, &args);
+    assert_eq!(moved, [json!({"path":end,"text":check("Other.")})]);
+    lab.remove(&end, &latest);
+    let (_, kept) = lab.read_skills(Some(&thread), &destination, &args);
+    assert_eq!(kept, moved);
+    assert_eq!(lab.of(&thread)["started"]["changed"], true);
+    lab.restart();
+    let (_, next) = lab.read_skills(Some(&thread), &destination, &args);
+    assert_eq!(next, [json!({"path":machine,"text":check("On this machine.")})]);
+    assert_eq!(applying(&lab.of(&thread)["started"]), [(machine, "applies")]);
+}
+
+#[test]
 fn personal_skills_are_withheld_on_a_harness_without_an_instruction_channel() {
     let mut lab = Lab::new();
     lab.start();
@@ -230,7 +261,10 @@ fn personal_skills_are_withheld_on_a_harness_without_an_instruction_channel() {
     let log = fs::read_to_string(lab.dir.0.join("plain.log")).unwrap();
     assert!(log.contains("session/prompt") && !log.contains(DESCRIPTION) && !log.contains("Never include me."));
     let seen = lab.of(&thread);
-    assert!(seen["started"]["withheld"].as_str().unwrap().contains("skills"));
+    assert_eq!(
+        seen["started"]["withheld"],
+        "Plain has no way to take instructions or personal skills from Lever."
+    );
     assert_eq!(seen["started"]["changed"], false);
     assert!(!seen["capabilities"]["tools"].as_array().unwrap().contains(&json!(READ)));
 }
