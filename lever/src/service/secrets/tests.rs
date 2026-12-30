@@ -98,6 +98,17 @@ fn expiry_clears_the_file_and_retry_without_inheriting_across_threads_or_turns()
 }
 
 #[test]
+fn a_shared_team_checks_decoded_members_against_active_private_input() {
+    let runtime = Runtime::new();
+    let mut secrets = runtime.secrets();
+    provide(&mut secrets, "t-first", "example-value");
+    let path = DefinitionPath::try_from("global/teams/check.json".to_owned()).unwrap();
+    let team = r#"{"members":[{"role":"ex\u0061mple-value"}]}"#;
+    assert!(!secrets.public_definition(&path, team));
+    assert!(secrets.public_definition(&path, r#"{"members":[{"role":"reviewer"}]}"#));
+}
+
+#[test]
 fn a_queue_receipt_owns_only_its_own_files_and_delivery_keeps_the_original_deadline() {
     let runtime = Runtime::new();
     let mut secrets = runtime.secrets();

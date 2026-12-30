@@ -1,5 +1,4 @@
 use super::{Service, wire};
-use crate::service::requests::can_record_scope;
 use crowbar_protocol::lever::{AgentHomeRequest, DefinitionPath, ErrorCode, HomeReview, ReviewHome};
 
 pub(super) const UNLINKED: &str =
@@ -19,15 +18,16 @@ impl Service {
         Some(path)
     }
 
-    pub(super) fn public_definition(&mut self, text: Option<&str>) -> bool {
-        text.is_none_or(|value| can_record_scope(value) && !self.secret_files().private_on_this_machine(value))
-    }
-
     pub(super) fn apply_home(&mut self, peer: u64, review: HomeReview) -> wire::RequestOutcome {
         let Some(path) = self.home_target(&review.request) else {
             return wire::error_outcome(ErrorCode::Refused, UNLINKED);
         };
-        if !self.can_send_to_peer(&path) || !self.public_definition(review.incoming.as_deref()) {
+        if !self.can_send_to_peer(&path)
+            || review
+                .incoming
+                .as_deref()
+                .is_some_and(|text| !self.secret_files().public_definition(&path, text))
+        {
             return wire::error_outcome(ErrorCode::Refused, "Keep private values out of shared definitions.");
         }
         let expected = review.local_text.and(review.local_revision);

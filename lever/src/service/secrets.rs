@@ -8,8 +8,8 @@ use crate::store::{StreamingPngRedactor, ThreadMeta};
 use crate::{runtime_dir, sys};
 use crowbar_ipc::secret::Secret;
 use crowbar_protocol::lever::{
-    ErrorCode, MAX_SECRET_FIELD_BYTES, SECRET_FILE_TTL_SECONDS, SecretValue, valid_attached_secret_name,
-    valid_secret_field,
+    DefinitionKind, DefinitionPath, ErrorCode, MAX_SECRET_FIELD_BYTES, SECRET_FILE_TTL_SECONDS, SecretValue,
+    valid_attached_secret_name, valid_secret_field,
 };
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, fstat, fstatfs, openat, statat};
 use serde_json::json;
@@ -1018,6 +1018,16 @@ impl Secrets {
             .iter()
             .filter(|entry| entry.origin.thread == thread)
             .any(|entry| entry.names_private_file(text))
+    }
+
+    pub(super) fn public_definition(&self, path: &DefinitionPath, text: &str) -> bool {
+        let private = |value: &str| !can_record_scope(value) || self.private_on_this_machine(value);
+        match path.kind() {
+            DefinitionKind::Role | DefinitionKind::Team => {
+                !crate::agent_home::private_role_or_team(path, text, private)
+            }
+            _ => !private(text),
+        }
     }
 
     pub(super) fn private_on_this_machine(&self, text: &str) -> bool {

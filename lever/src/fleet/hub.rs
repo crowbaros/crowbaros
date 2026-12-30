@@ -34,7 +34,7 @@ pub(crate) enum Update {
     },
     CheckHome {
         offer: Box<crowbar_protocol::lever::HomeOffer>,
-        text: Option<String>,
+        file: Option<(crowbar_protocol::lever::DefinitionPath, String)>,
         reply: mpsc::Sender<Result<bool>>,
     },
     ApplyHome {
@@ -184,7 +184,7 @@ impl Fleet {
                         result: Ok(answer),
                     });
                 }
-                Ok(News::CheckHome { offer, text, reply }) => updates.push(Update::CheckHome { offer, text, reply }),
+                Ok(News::CheckHome { offer, file, reply }) => updates.push(Update::CheckHome { offer, file, reply }),
                 Ok(News::ApplyHome(review)) => {
                     updates.push(Update::ApplyHome { peer, review });
                     return false;

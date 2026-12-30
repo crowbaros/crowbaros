@@ -14,7 +14,8 @@ use crate::channel::PeerProcess;
 use crate::log::Log;
 use crate::project::FolderJob;
 use crowbar_protocol::lever::{
-    ClientRequest, DelegateOutcome, ErrorCode, Event as WireEvent, GuidanceTarget, Reply as WireReply, TextName,
+    ClientRequest, DefinitionKind, DelegateOutcome, ErrorCode, Event as WireEvent, GuidanceTarget, Reply as WireReply,
+    TextName,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -733,11 +734,11 @@ impl Service {
                 }
                 let secrets = self.secret_files();
                 if let crowbar_protocol::lever::AgentHomeRequest::Edit { path, text, .. } = &request
-                    && (path.kind() == crowbar_protocol::lever::DefinitionKind::Project
-                        && secrets.private_on_this_machine(text)
-                        || crate::agent_home::private_role_or_team(path, text, |value| {
-                            secrets.private_on_this_machine(value) || !super::requests::can_record_scope(value)
-                        }))
+                    && match path.kind() {
+                        DefinitionKind::Project => secrets.private_on_this_machine(text),
+                        DefinitionKind::Role | DefinitionKind::Team => !secrets.public_definition(path, text),
+                        _ => false,
+                    }
                 {
                     return error_outcome(ErrorCode::Refused, "Keep private values out of the Agent’s home.");
                 }
