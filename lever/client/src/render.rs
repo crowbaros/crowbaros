@@ -441,10 +441,16 @@ impl WatchedTask {
     }
 }
 
+#[derive(PartialEq)]
+pub(crate) enum RefreshAssignment {
+    AtPrompt,
+    OnMessage,
+}
+
 #[derive(Default)]
 pub(crate) struct ThreadActivity {
     pub(crate) observed_mode: Option<(String, String)>,
-    pub(crate) pending_assignment: Option<Box<TaskParent>>,
+    pub(crate) pending_assignment: Option<(RefreshAssignment, Box<TaskParent>)>,
     assignment: Option<Box<WatchedTask>>,
     tasks: HashMap<String, TaskSummary>,
     /// Titles, by Lever ID.
@@ -497,6 +503,7 @@ impl ThreadActivity {
     }
 
     pub(crate) fn follow_assignment(&mut self, parent: &TaskParent, task: Option<WatchedTask>) {
+        self.pending_assignment = None;
         eprintln!("[task] {}", assignment_origin(parent, task.as_ref().map(|t| &t.row)));
         if let Some(task) = &task {
             show_overlaps(&task.row.overlaps);
@@ -508,7 +515,7 @@ impl ThreadActivity {
         self.assignment.is_some()
     }
 
-    pub(crate) fn restored_assignment(&self, event: &Event) -> Option<(String, TaskParent)> {
+    pub(crate) fn restored_assignment(&mut self, event: &Event) -> Option<(String, TaskParent)> {
         let Event::Archived {
             thread,
             archived: false,
@@ -518,8 +525,9 @@ impl ThreadActivity {
         };
         let watch = self
             .assignment
-            .as_ref()
+            .as_mut()
             .filter(|watch| watch.archived && watch.parent == *thread)?;
+        watch.archived = false;
         Some((
             watch.row.child.as_ref()?.thread.clone(),
             assignment_link(thread, &watch.row),
@@ -544,6 +552,7 @@ impl ThreadActivity {
             }
             _ => return Ok(()),
         };
+        self.pending_assignment = None;
         let overlaps = next.map_or(&[][..], |task| task.overlaps.as_slice());
         if overlaps != previous.overlaps {
             answer.make_way()?;

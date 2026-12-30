@@ -948,6 +948,99 @@ fn following_a_delegate_after_stopping_during_parent_restoration_keeps_warnings_
     assert_eq!(err.matches("outdated.md").count(), 1, "{err}");
 }
 
+fn leave_restoration_early(lab: &Lab) -> (Running, UnixStream, Value) {
+    let mut parent = delegate_link();
+    parent["independent"] = json!(true);
+    let (client, mut stream) = resume_record(
+        lab,
+        json!({"parent":parent,"working":true,
+        "turns":[{"turn":1,"state":"done","message":"Edit the draft","answer":"Done."},
+                 {"turn":2,"state":"working","message":"Keep going","answer":"Checking the draft"}]}),
+    );
+    let mut row = assignment_row("first", 1, "archived.md");
+    row["independent"] = json!(true);
+    row["state"] = json!("done");
+    assert_eq!(
+        read_framed(&mut stream),
+        json!({"op":"tasks","thread":"parent","watch":true})
+    );
+    write_framed(
+        &mut stream,
+        &json!({"reply":"tasks","thread":"parent","tasks":[row],"archived":true}),
+    );
+    client.wait_for_out("Checking the draft");
+    write_framed(
+        &mut stream,
+        &json!({"event":"archived","thread":"parent","archived":false}),
+    );
+    assert_eq!(
+        read_framed(&mut stream),
+        json!({"op":"tasks","thread":"parent","watch":true})
+    );
+    client.signal(libc::SIGINT);
+    assert_eq!(read_framed(&mut stream), json!({"op":"stop","thread":"t-1","turn":2}));
+    client.signal(libc::SIGINT);
+    client.wait_for_out("Checking the draft\n");
+    (client, stream, row)
+}
+
+#[test]
+fn following_a_delegate_can_leave_on_the_second_interrupt_without_a_restore_or_stop_reply() {
+    let lab = Lab::empty();
+    let (mut client, mut stream, _) = leave_restoration_early(&lab);
+    drop(client.child.stdin.take());
+    assert_eq!(
+        stream.read(&mut [0]).unwrap(),
+        0,
+        "another request after leaving the watch"
+    );
+    assert_eq!(client.ended(), 0);
+}
+
+#[test]
+fn following_a_delegate_after_two_interrupts_still_shows_live_updates_at_the_prompt() {
+    let lab = Lab::empty();
+    let (mut client, mut stream, mut row) = leave_restoration_early(&lab);
+    write_framed(&mut stream, &json!({"reply":"tasks","thread":"parent","tasks":[row]}));
+    write_framed(&mut stream, &json!({"reply":"ok"}));
+    row["overlaps"][0]["files"] = json!(["current.md"]);
+    send_parent_row(&mut stream, &row);
+    write_framed(&mut stream, &json!({"event":"stopped","thread":"t-1","turn":2}));
+    client.wait_for_err("current.md also edited by “Add a test”.");
+    writeln!(client.child.stdin.as_mut().unwrap(), "Try again").unwrap();
+    let send = read_framed(&mut stream);
+    assert_eq!(send["op"], "send");
+    write_framed(&mut stream, &json!({"reply":"sent","thread":"t-1","turn":3}));
+    drop(client.child.stdin.take());
+    finish_followed_message(&mut client, &mut stream, 3);
+    let err = client.err.lock().unwrap();
+    assert_eq!(err.matches("current.md").count(), 1, "{err}");
+    assert!(!err.contains("archived.md"), "{err}");
+}
+
+#[test]
+fn following_a_delegate_can_check_the_assignment_on_the_next_message_after_two_interrupts() {
+    let lab = Lab::empty();
+    let (mut client, mut stream, mut row) = leave_restoration_early(&lab);
+    writeln!(client.child.stdin.as_mut().unwrap(), "Try again").unwrap();
+    write_framed(&mut stream, &json!({"reply":"tasks","thread":"parent","tasks":[row]}));
+    write_framed(&mut stream, &json!({"reply":"ok"}));
+    write_framed(&mut stream, &json!({"event":"stopped","thread":"t-1","turn":2}));
+    row["overlaps"][0]["files"] = json!(["current.md"]);
+    answer_parent_watch(&mut stream, &[&row]);
+    client.wait_for_err("current.md also edited by “Add a test”.");
+    let send = read_framed(&mut stream);
+    assert_eq!(send["op"], "send");
+    assert_eq!(send["text"], "Try again");
+    write_framed(&mut stream, &json!({"reply":"sent","thread":"t-1","turn":3}));
+    row["overlaps"] = json!([]);
+    send_parent_row(&mut stream, &row);
+    client.wait_for_err("No current overlap warnings.");
+    drop(client.child.stdin.take());
+    finish_followed_message(&mut client, &mut stream, 3);
+    assert!(!client.err.lock().unwrap().contains("archived.md"));
+}
+
 #[test]
 fn following_a_delegate_refreshes_its_assignment_when_the_parent_is_restored() {
     let lab = Lab::empty();

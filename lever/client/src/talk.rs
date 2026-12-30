@@ -8,8 +8,8 @@ use crate::connection::{Connection, Happening, Typing, plain};
 use crate::ended::Ended;
 use crate::onboarding::{self, Selection};
 use crate::render::{
-    Answer, ThreadActivity, answers_of, message_line, no_answer, refused, show_act, show_delegate, show_move,
-    show_note, show_pending_move, show_request, show_subagent, switched_on, write_answer,
+    Answer, RefreshAssignment, ThreadActivity, answers_of, message_line, no_answer, refused, show_act, show_delegate,
+    show_move, show_note, show_pending_move, show_request, show_subagent, switched_on, write_answer,
 };
 use crate::thread_choice::{Picked, ThreadPicker};
 use crowbar_protocol::lever::{
@@ -232,11 +232,25 @@ fn follow_during_turn(
 ) -> Result<()> {
     match follow_assignment(lever, child, parent, activity) {
         Err(error) if error.kind() == ErrorKind::Interrupted => {
-            activity.pending_assignment = Some(Box::new(parent.clone()));
+            activity.pending_assignment = Some((RefreshAssignment::AtPrompt, Box::new(parent.clone())));
             Ok(())
         }
         result => result,
     }
+}
+
+fn refresh_assignment(
+    lever: &mut Connection,
+    thread: Option<&str>,
+    activity: &mut ThreadActivity,
+    when: RefreshAssignment,
+) -> Result<()> {
+    if let Some(child) = thread
+        && let Some((_, parent)) = activity.pending_assignment.take_if(|(pending, _)| *pending == when)
+    {
+        follow_assignment(lever, child, &parent, activity)?;
+    }
+    Ok(())
 }
 
 fn parent_event(
@@ -698,6 +712,9 @@ fn watch(
             Happening::Server(msg) => *msg,
             Happening::Interrupt if stopping => {
                 activity.leave(&mut answer)?;
+                if let Some((when, _)) = &mut activity.pending_assignment {
+                    *when = RefreshAssignment::OnMessage;
+                }
                 return Ok(Some(Ended::Stopped));
             }
             Happening::Interrupt => {
@@ -1519,11 +1536,7 @@ fn lines(
     }
     let mut refresh_project = false;
     'prompt: loop {
-        if let Some(child) = thread.as_deref()
-            && let Some(parent) = activity.pending_assignment.take()
-        {
-            follow_assignment(lever, child, &parent, &mut activity)?;
-        }
+        refresh_assignment(lever, thread.as_deref(), &mut activity, RefreshAssignment::AtPrompt)?;
         if prompted {
             eprint!("> ");
         }
@@ -1706,6 +1719,7 @@ fn lines(
         if line.trim().is_empty() {
             continue;
         }
+        refresh_assignment(lever, thread.as_deref(), &mut activity, RefreshAssignment::OnMessage)?;
         let mut words = line.split_whitespace();
         last = if words.next() == Some("/retry") {
             match (&thread, retry_choice(&words.collect::<Vec<_>>())) {

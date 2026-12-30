@@ -593,8 +593,10 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   with status 130 and leaves the child running. Once Lever accepts a
   message, Ctrl-C can stop that turn or take back a message waiting for
   its own turn, even while the terminal checks for warnings. If that
-  check was interrupted, the terminal checks again when you return to
-  the prompt. Use
+  check was interrupted, the terminal checks again after Stop finishes.
+  A second Ctrl-C returns to the prompt without waiting. New warnings
+  still arrive there. If no update arrives, the terminal checks again
+  when you send your next message. Use
   `--stop CHILD` to stop that thread and the work it gave out, or
   `--stop PARENT` to stop the parent and all its attached work, even if the
   parent is idle.
