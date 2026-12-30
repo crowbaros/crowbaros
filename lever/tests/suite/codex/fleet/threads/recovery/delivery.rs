@@ -101,7 +101,17 @@ fn a_revoked_delivery_can_be_deleted_but_never_restored() {
     let restore = call(&mut person, json!({"op":"archive","thread":id,"archived":false}));
     assert_eq!(restore["reply"], "error", "{restore}");
     assert!(ask(&owner, Request::Move { review }).is_err());
-    let deleted = call(&mut person, json!({"op":"delete","thread":id}));
+    let warning = call(&mut person, json!({"op":"delete","thread":id}));
+    assert_eq!(warning["code"], "confirm-archive-delete", "{warning}");
+    assert_eq!(warning["thread"], id);
+    assert!(
+        warning["message"]
+            .as_str()
+            .unwrap()
+            .contains("may already have this thread")
+    );
+    assert!(list_threads(&owner, None, None).1[0].abandoned);
+    let deleted = call(&mut person, json!({"op":"delete","thread":id,"reviewed_archive":true}));
     assert_ne!(deleted["reply"], "error", "{deleted}");
     assert!(list_threads(&owner, None, None).0.threads.is_empty());
     let db = rusqlite::Connection::open(owner.database()).unwrap();
@@ -226,7 +236,18 @@ fn a_restart_after_removing_trust_drops_only_the_lost_pairings_deliveries() {
     );
     let mut local = handshake(&owner.person);
     assert_eq!(call(&mut local, json!({"op":"delete","thread":kept}))["reply"], "error");
-    assert_ne!(call(&mut local, json!({"op":"delete","thread":lost}))["reply"], "error");
+    assert_eq!(
+        call(&mut local, json!({"op":"delete","thread":kept,"reviewed_archive":true}))["reply"],
+        "error"
+    );
+    assert_eq!(
+        call(&mut local, json!({"op":"delete","thread":lost}))["code"],
+        "confirm-archive-delete"
+    );
+    assert_ne!(
+        call(&mut local, json!({"op":"delete","thread":lost,"reviewed_archive":true}))["reply"],
+        "error"
+    );
     let (_sharing, to) = share(&other, &remaining.destination.pair.reversed(), true);
     let Answer::Review { review, retry: true } = ask(&owner, review_at(&to, &kept)).unwrap() else {
         panic!("the other move must stay deliverable");
