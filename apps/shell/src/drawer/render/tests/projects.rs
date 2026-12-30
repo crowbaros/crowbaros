@@ -1030,6 +1030,7 @@ fn folded_projects_start_focused_drafts_by_pointer_and_keyboard(cx: &mut TestApp
     assert!(!has(win, Role::Button, "Inspect project Books, /work/Books"));
     click_drawer_control(&view, win, "new-thread-in:one");
     win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    super::assert_blank_conversation(win);
     win.simulate_input("a");
     model.read_with(win, |m, _| {
         assert_eq!(m.agent.state().cwd(), Some("/work/Books"));
