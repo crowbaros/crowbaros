@@ -1,5 +1,5 @@
 use super::{
-    Assignment, DelegateAccess, DelegateTarget, MAX_ACTIVE_DELEGATES, MemberTarget, RoleOffer, TeamOffer,
+    Assignment, DelegateAccess, DelegateTarget, MAX_ACTIVE_DELEGATES, MemberTarget, RoleOffer, TeamMember, TeamOffer,
     resolve_delegate_target, valid_token,
 };
 use crate::lever::{DefinitionPath, DelegateModel, DelegateStatus, is_definition_revision};
