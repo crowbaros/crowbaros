@@ -54,6 +54,12 @@ fn inconsistent_recovery_evidence_prevents_automatic_removal() {
         "UPDATE points SET at=at-1 WHERE id LIKE 'apply-%'",
         "UPDATE points SET partial=1 WHERE id LIKE 'i-%'",
         "UPDATE points SET interrupted=1 WHERE id LIKE 'apply-%'",
+        "UPDATE points SET project='elsewhere' WHERE id IN (SELECT start FROM copy_applications)",
+        "UPDATE points SET at=at+1 WHERE id IN (SELECT start FROM copy_applications)",
+        "UPDATE points SET interrupted=1 WHERE id IN (SELECT start FROM copy_applications)",
+        "UPDATE points SET staged=1 WHERE id IN (SELECT start FROM copy_applications)",
+        "UPDATE points SET staged=1 WHERE id LIKE 'i-%'",
+        "DELETE FROM files WHERE point IN (SELECT start FROM copy_applications) AND path='page'",
     ] {
         let kit = Kit::new(&[("page", b"start")], 1);
         kit.edit(0, "page", "proposed");
@@ -62,6 +68,12 @@ fn inconsistent_recovery_evidence_prevents_automatic_removal() {
         assert_eq!(book.conn.execute(damage, []).unwrap(), 1);
         assert!(
             !application.matches_copy(&kit.keeper, &kit.plan.sources[0], &kit.plan.registered),
+            "{damage}"
+        );
+        assert!(
+            application
+                .hold_result(&kit.keeper, &kit.plan.sources[0], &kit.plan.registered)
+                .is_none(),
             "{damage}"
         );
         assert_eq!(fs::read(kit.copy(0).join("page")).unwrap(), b"proposed");

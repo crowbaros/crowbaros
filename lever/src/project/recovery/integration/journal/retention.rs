@@ -126,10 +126,11 @@ impl Application {
         let (revision, edits, saved): (String, String, String) = book.conn.query_row(
             "SELECT a.revision,e.value,a.evidence FROM copy_applications a JOIN integrations i ON i.point=a.point
              JOIN json_each(i.receipt,'$.copy_edits') e ON e.key=a.copy
+             JOIN points s ON s.id=a.start AND s.project=i.project AND NOT s.interrupted
              JOIN points p ON p.id=i.point AND p.project=i.project AND p.parent IS NULL
              JOIN points w ON w.id=('apply-'||i.point) AND w.project=i.project AND w.parent=i.point
              WHERE a.copy=?1 AND a.start=?2 AND a.point=?3 AND p.at=?4 AND w.at=?4
-               AND p.ended AND NOT (p.partial OR p.stopped OR p.interrupted OR w.interrupted)
+               AND p.ended AND NOT (p.staged OR p.partial OR p.stopped OR p.interrupted OR w.interrupted)
                AND p.missing='[]' AND p.scope=w.scope",
             params![self.copy, start_id(&source.copy), self.point, self.at],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
@@ -163,7 +164,9 @@ impl Application {
         {
             return Ok(false);
         }
-        if inspect_copy && !compare::matches_application(book, &source.copy, registered, &item.start, &revision)? {
+        if !compare::matches_start(book, &source.copy, &item.start)?
+            || inspect_copy && !compare::matches_application(&source.copy, registered, &item.start, &revision)?
+        {
             return Ok(false);
         }
         let changes = book.changes(&apply)?;

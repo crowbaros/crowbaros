@@ -131,25 +131,28 @@ fn complete_revision(
         .then(|| fingerprint((copy, start, branch, now, &current.groups, &current.folders)))
 }
 
+pub(super) fn matches_start(book: &Book, copy: &ProjectCopy, start: &str) -> Result<bool> {
+    let Some(saved) = book.point(&start_id(copy))? else {
+        return Ok(false);
+    };
+    Ok(saved.scope == scope(&copy.working)
+        && saved.at == copy.created_at
+        && saved.parent.is_none()
+        && !saved.ended
+        && !saved.staged
+        && !saved.partial
+        && !saved.stopped
+        && saved.missing.is_empty()
+        && fingerprint((&saved.id, book.starting(&saved.id)?)) == start)
+}
+
 pub(super) fn matches_application(
-    book: &Book,
     copy: &ProjectCopy,
     registered: &[String],
     start: &str,
     revision: &str,
 ) -> Result<bool> {
     let working = scope(&copy.working);
-    let Some(saved) = book.point(&start_id(copy))? else {
-        return Ok(false);
-    };
-    if saved.scope != working
-        || saved.partial
-        || saved.stopped
-        || !saved.missing.is_empty()
-        || fingerprint((&saved.id, book.starting(&saved.id)?)) != start
-    {
-        return Ok(false);
-    }
     copies::verify_launch(copy)?;
     let branch = head(&copy.working)?;
     let current = history::capture(&working, registered, LOOK_LIMITS);
