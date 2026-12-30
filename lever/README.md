@@ -8514,15 +8514,18 @@ discards the staging folder without publishing it. Disconnecting the
 creator also cancels preparation. Once Lever has recorded the copy for
 publication, cancellation returns `refused`.
 Check the list or retry the original request to learn the outcome.
-If publication fails after that, Lever forgets the record and removes the
-folder, and the key can be used again. This also holds when Lever ends
-during the removal: its next start finishes it. If Lever can't rename the
-folder for its removal, it deletes nothing and keeps the record. Repeat the
-request to publish that copy.
+If publication fails after that, Lever sets the folder aside and flushes
+the deletion of the record to disk before removing the folder. The key
+can be used again. If Lever ends during removal, its next start finishes
+it. If Lever can't set the folder aside, it deletes nothing and keeps the
+record. Repeat the request to publish that copy.
+
 If Lever stopped after recording a copy but before publishing it, the
 list can show the working folder as unavailable. Repeat the request to
-finish publication. Lever checks the original staging folder, source
-and Git branch and keeps any edits. A replacement or an occupied
+finish publication. Lever flushes the record again and checks the original
+staging folder, source and Git branch. If the five-second folder check
+expires before the final rename, the prepared copy stays available for
+another retry. Lever keeps any edits. A replacement or an occupied
 destination blocks recovery. If the copy's folder is gone, the refusal names
 where it was. Put it back there, or use a new key for another copy. Lever never overwrites another folder. It
 never deletes a published copy by itself either, except a copy made for a
@@ -8536,8 +8539,10 @@ work is cancelled or its caller is lost, otherwise at Lever's next start.
 Lever first checks that no thread or launch uses the copy and that its
 folder is still the one it made. If one of these checks fails, or Lever
 can't rename the folder for its removal, Lever keeps the folder and ends the
-hold, so the copy is then like any other. A copy that a task took is never
-removed this way.
+hold, so the copy is then like any other. Before the delegate can work,
+Lever saves the task and its claim on the copy together and flushes them
+to disk. This also applies to a task that waited to start. A copy that a
+task took is never removed this way.
 
 Lever prepares at most four copies at a time, also of one project. A fifth
 creation returns `working`, and so does a `key` whose copy is still being made or cancelled.
