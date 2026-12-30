@@ -25,7 +25,8 @@ fn only_the_selected_live_child_takes_the_persons_words_and_stop() {
         stale[name] = bad;
         assert_eq!(call(&mut peer, stale)["reply"], "error", "{name}");
     }
-    assert_eq!(call(&mut peer, request.clone())["reply"], "ok");
+    let mut drawer = handshake(&lever.surface);
+    assert_eq!(call(&mut drawer, request.clone())["reply"], "ok");
     request["text"] = json!("wrong turn");
     assert_eq!(call(&mut peer, request.clone())["reply"], "error");
     let live = resume(&mut peer, &thread);
@@ -49,4 +50,74 @@ fn only_the_selected_live_child_takes_the_persons_words_and_stop() {
     assert_eq!(live["turns"][0]["subagents"][0]["state"], "stopped");
     assert_eq!(call(&mut peer, stop)["reply"], "error");
     assert_eq!(call(&mut peer, request)["reply"], "error");
+}
+
+#[test]
+fn focused_terminal_reads_and_messages_one_subagent_and_uses_its_own_stop() {
+    let dir = TempDir::new();
+    let lever = start(&dir.0);
+    let terminal = promotion::terminal(&dir.0, &lever);
+    let mut peer = handshake(&lever.person);
+    let (thread, _) = send(&mut peer, None, "network: helper starts, helper says, parent says");
+    read_until(&mut peer, |v| v["event"] == "text");
+    let saved = resume(&mut peer, &thread);
+    let row = &saved["turns"][0]["subagents"][0];
+    let id = row["subagent"].as_str().unwrap();
+    let run = row["controls"]["run"].to_string();
+    let (ok, shown) = terminal(&["subagent", &thread, id], "Check the index.\n");
+    assert!(
+        ok && shown.contains("Still here.") && !shown.contains("network: helper"),
+        "{shown}"
+    );
+    let (ok, shown) = terminal(&["subagent", &thread, id], "");
+    assert!(
+        ok && shown.contains("[you] Check the index.") && shown.contains(&format!("stop-subagent {thread} {id} {run}")),
+        "{shown}"
+    );
+    assert!(!terminal(&["stop-subagent", &thread, id, "0"], "").0);
+    assert!(terminal(&["steer-subagent", &thread, id, &run, "Check the next page."], "").0);
+    assert!(terminal(&["stop-subagent", &thread, id, &run], "").0);
+    read_until(&mut peer, |v| v["event"] == "subagent" && v["state"] == "stopped");
+    let (ok, shown) = terminal(&["subagent", &thread, id], "");
+    assert!(
+        ok && shown.contains("[you] Check the next page.") && !shown.contains("stop-subagent"),
+        "{shown}"
+    );
+    assert_eq!(resume(&mut peer, &thread)["turns"][0]["state"], "working");
+}
+
+#[test]
+fn a_previous_helper_turn_cannot_steer_or_stop_a_later_turn_of_the_same_helper() {
+    let dir = TempDir::new();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (thread, turn) = send(&mut peer, None, "network: helper starts, helper says, parent ends");
+    turn_events(&mut peer, &thread, turn);
+    let before = resume(&mut peer, &thread);
+    let prior = &before["turns"][0]["subagents"][0]["controls"]["run"];
+    assert!(prior.is_u64());
+    send(
+        &mut peer,
+        Some(&thread),
+        "network: helper ends, parent follows, helper continues, helper says, parent says",
+    );
+    read_until(&mut peer, |v| v["event"] == "text");
+    let live = resume(&mut peer, &thread);
+    let current = live["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|turn| turn["subagents"].as_array().into_iter().flatten())
+        .find(|row| row["state"] == "working")
+        .unwrap();
+    let fresh = &current["controls"]["run"];
+    assert!(fresh.is_u64() && fresh != prior, "{current}");
+    let mut stale = json!({"op":"stop-subagent","thread":thread,"subagent":current["subagent"],"run":prior});
+    assert_eq!(call(&mut peer, stale.clone())["reply"], "error");
+    stale["op"] = json!("steer-subagent");
+    stale["text"] = json!("Check the map.");
+    assert_eq!(call(&mut peer, stale.clone())["reply"], "error");
+    stale["run"] = fresh.clone();
+    assert_eq!(call(&mut peer, stale)["reply"], "ok");
+    assert!(!dir.0.join("interrupts").exists());
 }

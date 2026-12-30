@@ -75,6 +75,9 @@ crowbar-agent --resume ID --unqueue Q  # take back message Q that waits in a thr
 crowbar-agent --resume ID (--project N [--place DIR] | --path DIR)
                                        # make a thread a project in ~/Projects/N or DIR
 crowbar-agent --stop ID                # stop a thread and its attached work
+crowbar-agent subagent THREAD ID
+crowbar-agent stop-subagent THREAD ID RUN
+crowbar-agent steer-subagent THREAD ID RUN MESSAGE
 crowbar-agent stop-command THREAD ACT
 crowbar-agent home --help              # manage personal instructions and skills
 crowbar-agent harnesses                # list harness instances and their state
@@ -953,6 +956,20 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   each thread opened. For `[River notes](crowbar-thread://t-51c79fa368ab)`,
   run `crowbar-agent --resume t-51c79fa368ab`. While that search gives the
   Agent access, the next line shows how to take it back.
+- **Follow one subagent.** Run `crowbar-agent --resume THREAD` to see the
+  commands available for each reader. `crowbar-agent subagent THREAD ID`
+  opens just that reader, including its prompt, acts, answers and requests.
+  It follows new work until the reader finishes. Ctrl-D or Ctrl-C leaves
+  this view and lets the work continue. A workflow lists each reader
+  under its group. Completed readers are available after a restart.
+- **Step in.** Where supported, type `/stop` to stop that subagent, or
+  type a message and press Enter to send it to the subagent alone.
+  `[you]` marks a message it took. The view explains unavailable actions.
+  To act from another terminal use the printed
+  `crowbar-agent stop-subagent THREAD ID RUN` or
+  `crowbar-agent steer-subagent THREAD ID RUN "Check the map too."`.
+  Copy the current run number. An old one cannot affect later work.
+  [Lever](../README.md#stop-subagent-and-steer-subagent) checks each request.
 - **The answer is plain text on standard output**, a piece at a time, so it
   reads the same in a terminal and down a pipe. Acts (`[act] ...`), subagents
   (`[subagent] ...`), requests (`[request] ...`), harness moves (`[moved] ...`,

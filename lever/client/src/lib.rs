@@ -151,6 +151,10 @@ pub fn run() -> ExitCode {
         Command::Project(request) => talk::project::open(&mut lever, request.clone()),
         Command::Launch(request) => commands::launch(&mut lever, request.clone()),
         Command::Stop { thread } => commands::stop(&mut lever, thread, None),
+        Command::Subagent { thread, id } => talk::subagent::open(&mut lever, thread, id),
+        Command::ControlSubagent { thread, id, run, text } => {
+            talk::subagent::control(&mut lever, thread, id, *run, text.as_deref())
+        }
         Command::StopRunning { thread, act } => commands::stop_command(&mut lever, thread, act),
         Command::WithdrawTask { thread, task } => commands::withdraw_task(&mut lever, thread, task),
         Command::StopGroup { thread, group } => commands::stop(&mut lever, thread, Some(group)),

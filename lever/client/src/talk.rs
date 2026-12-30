@@ -2,6 +2,7 @@
 //! thread a line at a time, watching live events and answering requests.
 
 pub(crate) mod project;
+pub(crate) mod subagent;
 
 pub(crate) mod retry;
 use crate::connection::{Connection, Happening, Typing, plain};
@@ -9,7 +10,7 @@ use crate::ended::Ended;
 use crate::onboarding::{self, Selection};
 use crate::render::{
     Answer, ThreadActivity, answers_of, message_line, no_answer, refused, show_act, show_delegate, show_move,
-    show_note, show_pending_move, show_request, show_subagent, switched_on, task_origin, write_answer,
+    show_note, show_pending_move, show_request, switched_on, task_origin, write_answer,
 };
 use crate::thread_choice::{Picked, ThreadPicker};
 use crowbar_protocol::lever::{
@@ -1142,14 +1143,11 @@ fn show_switched_on(switches: &Switches) {
     }
 }
 
-/// Follows a thread that is already there, and shows it as it stands.
-/// Nothing when there is no such thread.
-fn resume(
+fn read_thread(
     lever: &mut Connection,
     thread: &str,
     project: Option<&str>,
-    activity: &mut ThreadActivity,
-) -> Result<Option<Resumed>> {
+) -> Result<Option<Box<crowbar_protocol::lever::ResumedWire>>> {
     let reply = lever.request(&ClientRequest::Resume {
         thread: thread.to_string(),
         conversation: project.map(str::to_owned),
@@ -1160,17 +1158,6 @@ fn resume(
     let Reply::Resumed(mut resumed) = reply else {
         return Ok(None);
     };
-    if let Some(id) = resumed.mode.as_deref() {
-        if project.is_some() {
-            activity.observed_mode = Some((thread.to_owned(), id.to_owned()));
-        } else {
-            onboarding::show_access(id);
-        }
-    }
-    show_switched_on(&resumed.switches);
-    if resumed.copy.as_ref().is_some_and(|copy| copy.copy_removed) {
-        eprintln!("{}", crowbar_protocol::lever::COPY_REMOVED);
-    }
     let mut more = resumed.more;
     while more {
         let Some(before) = resumed.turns.first().map(|turn| turn.turn) else {
@@ -1203,6 +1190,31 @@ fn resume(
     }
     for turn in &mut resumed.turns {
         read_cut_texts(lever, thread, turn)?;
+    }
+    Ok(Some(resumed))
+}
+
+/// Follows a thread that is already there, and shows it as it stands.
+/// Nothing when there is no such thread.
+fn resume(
+    lever: &mut Connection,
+    thread: &str,
+    project: Option<&str>,
+    activity: &mut ThreadActivity,
+) -> Result<Option<Resumed>> {
+    let Some(resumed) = read_thread(lever, thread, project)? else {
+        return Ok(None);
+    };
+    if let Some(id) = resumed.mode.as_deref() {
+        if project.is_some() {
+            activity.observed_mode = Some((thread.to_owned(), id.to_owned()));
+        } else {
+            onboarding::show_access(id);
+        }
+    }
+    show_switched_on(&resumed.switches);
+    if resumed.copy.as_ref().is_some_and(|copy| copy.copy_removed) {
+        eprintln!("{}", crowbar_protocol::lever::COPY_REMOVED);
     }
     let mut answer = Answer::new();
     if let Some(parent) = &resumed.parent {
@@ -1245,11 +1257,7 @@ fn resume(
                 }
                 activity.show_tasks(&mut answer, thread, &turn.tasks)?;
                 for sub in &turn.subagents {
-                    show_subagent(&mut answer, sub)?;
-                    for act in &sub.acts {
-                        show_act(&mut answer, thread, Some(&sub.title), act)?;
-                    }
-                    activity.resume_subagent_answers(&mut answer, sub)?;
+                    activity.resume_subagent(&mut answer, thread, sub)?;
                 }
                 for request in &turn.requests {
                     if request.state != RequestState::Waiting {
