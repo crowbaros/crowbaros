@@ -1128,15 +1128,20 @@ fn selective_undo_waits_longer_for_writes_than_for_a_preview() {
 
 #[test]
 fn selective_undo_recovers_the_written_part_of_an_interrupted_thread_undo() {
-    interrupted_thread_undo(0);
+    interrupted_thread_undo(0, 0);
 }
 
 #[test]
 fn selective_undo_finds_a_retained_interruption_after_thirty_two_newer_turns() {
-    interrupted_thread_undo(32);
+    interrupted_thread_undo(32, 0);
 }
 
-fn interrupted_thread_undo(newer: u64) {
+#[test]
+fn selective_undo_finds_an_interruption_after_another_thread_expires_every_selected_point() {
+    interrupted_thread_undo(32, 32);
+}
+
+fn interrupted_thread_undo(newer: u64, elsewhere: u64) {
     let mut h = ProjectTurn::start();
     h.wait_for_prompt(1);
     for path in ["chapter", "notes"] {
@@ -1162,6 +1167,30 @@ fn interrupted_thread_undo(newer: u64) {
         assert_eq!(started["reply"], "sent", "{started}");
         h.wait_for_prompt(turn);
         h.finish(turn, TurnOutcome::Done);
+    }
+    if elsewhere > 0 {
+        let opened = h.person(json!({"op":"open-project","path":h.root.0}));
+        let sent = h.person(json!({"op":"send","cwd":h.root.0,"project":opened["project"],"text":"Read the files"}));
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        let first = std::mem::replace(&mut h.thread, sent["thread"].as_str().unwrap().to_owned());
+        assert_ne!(first, h.thread);
+        drive_init_and_session(
+            &mut h.svc,
+            &h.handle,
+            &mut h.log,
+            &h.thread,
+            "another-book",
+            "ask-first",
+        );
+        for turn in 1..=elsewhere {
+            if turn > 1 {
+                let started = h.person(json!({"op":"send","thread":h.thread,"text":"Read again"}));
+                assert_eq!(started["reply"], "sent", "{started}");
+            }
+            h.wait_for_prompt(turn);
+            h.finish(turn, TurnOutcome::Done);
+        }
+        h.thread = first;
     }
     let mut h = h.restart();
     let settled = h.person(request.clone());

@@ -287,6 +287,86 @@ fn selective_undo_marks_a_group_incomplete_when_a_child_left_the_project() {
     missing_member("moved");
 }
 
+fn remove_copy(work: &mut Working, task: &Value, unique: bool) {
+    let remove = json!({"op":"review-copies","type":"task","task":task});
+    let review = asking::by_person(&mut work.pair, &remove);
+    let confirm = |work: &mut Working, review: Value| {
+        let remove = json!({"op":"remove-copies","confirmation":review["confirmation"]});
+        asking::by_person(&mut work.pair, &remove)
+    };
+    let result = confirm(work, review);
+    if unique {
+        assert_eq!(result["discard"], true, "{result}");
+    }
+    let removed = if result["discard"] == true {
+        confirm(work, result)
+    } else {
+        result
+    };
+    assert_eq!(removed["reply"], "copies-removed", "{removed}");
+}
+
+#[test]
+fn selective_undo_can_be_taken_back_after_the_first_copy_is_removed() {
+    take_back_after_removal(0);
+}
+
+#[test]
+fn selective_undo_can_be_taken_back_after_the_second_copy_is_removed() {
+    take_back_after_removal(1);
+}
+
+fn take_back_after_removal(removed: usize) {
+    let mut work = working(project(FULL));
+    let give = tool(
+        &work.pair,
+        "main",
+        "delegate",
+        request("versions", &[proposed(), proposed()]),
+    );
+    let group = receipt(&work.pair.response(&give));
+    let children = [0, 1].map(|i| group["tasks"][i]["child"].as_str().unwrap().to_owned());
+    let id = work.text("SELECT group_id FROM tasks WHERE child_thread=?1", &children[0]);
+    let edits = ["first", "second"];
+    let folders = [0, 1].map(|i| {
+        work.opens(&children[i], 1, MODEL);
+        PathBuf::from(work.copy_of(&children[i]).1)
+    });
+    for i in 0..2 {
+        report_text(&mut work, &children[i], 1, &folders[i], edits[i]);
+    }
+    let request = preview(&work.parent, json!({"kind":"group","group":id}));
+    let both = person(&mut work.pair, &request);
+    let done = person(&mut work.pair, &confirm(&request, &both));
+    assert_eq!(done["restored"].as_array().map(Vec::len), Some(2), "{done}");
+    let mut take_back = request.clone();
+    take_back["restore"] = done["restore"].clone();
+    let full = person(&mut work.pair, &take_back);
+    assert_eq!(full["files"].as_array().map(Vec::len), Some(2), "{full}");
+    remove_copy(&mut work, &group["tasks"][removed]["task"], false);
+    assert!(!folders[removed].exists());
+    let survivor = 1 - removed;
+    let file = folders[survivor].join("text");
+    let mut work = work.restart();
+    let partial = person(&mut work.pair, &request);
+    assert_eq!(partial["incomplete"], true, "{partial}");
+    assert_eq!(partial["restores"][0]["id"], done["restore"], "{partial}");
+    let seen = person(&mut work.pair, &take_back);
+    assert_eq!(seen["reply"], "recovery-preview", "{seen}");
+    assert_eq!(seen["incomplete"], true, "{seen}");
+    assert_eq!(seen["files"].as_array().map(Vec::len), Some(1), "{seen}");
+    assert_eq!(seen["files"][0]["path"], "text", "{seen}");
+    assert_eq!(seen["files"][0]["outcome"], "restores", "{seen}");
+    let stale = person(&mut work.pair, &confirm(&take_back, &full));
+    assert_eq!(stale["stale"], true, "{stale}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "original");
+    let returned = person(&mut work.pair, &confirm(&take_back, &seen));
+    assert_eq!(returned["restored"], json!(["text"]), "{returned}");
+    assert_eq!(fs::read_to_string(file).unwrap(), edits[survivor]);
+    assert!(!folders[removed].exists());
+    assert_eq!(fs::read(work.pair.project.join("text")).unwrap(), b"original");
+}
+
 fn missing_member(reason: &str) {
     let mut work = working(project(FULL));
     let give = tool(
@@ -310,16 +390,7 @@ fn missing_member(reason: &str) {
     assert!(both["incomplete"].is_null(), "{both}");
     match reason {
         "removed" => {
-            let remove = json!({"op":"review-copies","type":"task","task":group["tasks"][0]["task"]});
-            let review = asking::by_person(&mut work.pair, &remove);
-            let confirm = |work: &mut Working, review: Value| {
-                let remove = json!({"op":"remove-copies","confirmation":review["confirmation"]});
-                asking::by_person(&mut work.pair, &remove)
-            };
-            let unique = confirm(&mut work, review);
-            assert_eq!(unique["discard"], true, "{unique}");
-            let removed = confirm(&mut work, unique);
-            assert_eq!(removed["reply"], "copies-removed", "{removed}");
+            remove_copy(&mut work, &group["tasks"][0]["task"], true);
             assert!(!first.exists());
         }
         "archived" => archive(&mut work, &one, true),
