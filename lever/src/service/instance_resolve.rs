@@ -359,16 +359,25 @@ impl Service {
     /// Resolves a launch-ready [`HarnessConfig`] for `id`, reading any
     /// `sensitive_env` values from the keyring right before spawning.
     pub(super) fn resolve_harness_config(&self, id: &str) -> Result<HarnessConfig, KeyringError> {
+        self.resolve_harness_config_and_keys(id).map(|(config, _)| config)
+    }
+
+    pub(super) fn resolve_harness_config_and_keys(
+        &self,
+        id: &str,
+    ) -> Result<(HarnessConfig, Vec<String>), KeyringError> {
         let Some(inst) = self.instance_config(id) else {
             return Err(KeyringError::Failed(format!(
                 "Harness instance '{id}' is not configured."
             )));
         };
         if inst.sensitive_env.is_empty() {
-            return Ok(settings::to_harness_config(inst));
+            return Ok((settings::to_harness_config(inst), Vec::new()));
         }
         let secrets = self.instances.secret_env(inst)?;
-        Ok(settings::to_harness_config_with_secrets(inst, &secrets))
+        let config = settings::to_harness_config_with_secrets(inst, &secrets);
+        let keys = secrets.into_iter().map(|(key, _)| key).collect();
+        Ok((config, keys))
     }
 
     /// Returns the ID of the default instance when a client omits `instance`.

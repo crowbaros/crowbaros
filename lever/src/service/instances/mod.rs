@@ -387,7 +387,9 @@ impl InstanceCoordinator {
         let Some(previous) = self.before_lock.remove(id).or_else(|| previous.cloned()) else {
             return (false, None);
         };
-        if previous.sensitive_env_set != keys {
+        if previous.sensitive_env_set.len() != keys.len()
+            || keys.iter().any(|key| !previous.sensitive_env_set.contains(key))
+        {
             return (true, None);
         }
         let confirmed = previous.state == InstanceState::SignedIn && !previous.local_signin_only;
@@ -920,10 +922,8 @@ impl Service {
                                     };
                                     existing.state_detail = None;
                                 } else if !kr.keyring_locked
-                                    && matches!(
-                                        existing.state,
-                                        InstanceState::NotSignedIn | InstanceState::SignInUnknown
-                                    )
+                                    && (existing.state == InstanceState::SignInUnknown
+                                        || existing.state == InstanceState::NotSignedIn && !checks_sign_in(&inst))
                                 {
                                     if let Some(who) = kr.local_signin.clone() {
                                         if existing.signed_in_as.is_none() {

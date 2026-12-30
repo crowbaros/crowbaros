@@ -4040,10 +4040,10 @@ impl Service {
                 .instance_config(plan.instance_id())
                 .is_some_and(|inst| !inst.sensitive_env.is_empty())
         {
-            match self.resolve_harness_config(plan.instance_id()) {
-                Ok(cfg) => {
+            match self.resolve_harness_config_and_keys(plan.instance_id()) {
+                Ok((cfg, keys)) => {
                     if self.instances.keyring_was_locked(plan.instance_id()) {
-                        self.apply_unlocked_secret_probe(plan.instance_id(), &[], None, log);
+                        self.apply_unlocked_secret_probe(plan.instance_id(), &keys, None, log);
                         self.request_keyring_probe();
                     }
                     Some(cfg)

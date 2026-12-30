@@ -686,6 +686,56 @@ cat >/dev/null
 }
 
 #[test]
+fn an_immediate_startup_send_preserves_the_offer_and_session_with_unchanged_keys() {
+    let keyring = MemoryKeyring::unlocked();
+    keyring.seed("work", "API_KEY", "example");
+    let mut rig = codex_with_account(keyring, true);
+    assert_eq!(rig.settled()["state"], "signed-in");
+    let home = common::home_dir();
+    read_catalog(&mut rig.svc, &rig.handle, &mut rig.log, &home, "alpha", "high");
+    std::fs::write(rig.dir.0.join("codex.no-answer"), "").unwrap();
+    let mut rig = rig.restarted();
+    let send = json!({"op":"send","instance":"work","text":"hello","mode":"read-only","cwd":home});
+    let sent = rig
+        .svc
+        .handle_request(7, true, false, &send, &mut rig.log)
+        .reply
+        .unwrap();
+    assert_eq!(sent["reply"], "sent", "{}", sent["code"]);
+    let thread = sent["thread"].as_str().unwrap();
+    assert!(!rig.svc.thread_harness_stale(thread));
+    assert_eq!(rig.settled()["state"], "sign-in-unknown");
+    let models = json!({"op":"models","instance":"work"});
+    let cached = rig.ask(&models);
+    assert_eq!(cached["default"], "alpha", "{}", cached["code"]);
+    assert!(!rig.svc.thread_harness_stale(thread));
+    let mut rig = rig.restarted();
+    assert_eq!(rig.settled()["state"], "sign-in-unknown");
+    assert_eq!(rig.ask(&models)["default"], "alpha");
+}
+
+#[test]
+fn confirming_the_same_keys_in_declaration_order_keeps_a_new_session_current() {
+    let mut rig = codex_with_account(MemoryKeyring::unlocked(), true);
+    assert_eq!(rig.settled()["state"], "signed-in");
+    let set = |key| json!({"op":"set-instance-secret","instance":"work","name":key,"value":"example"});
+    assert_eq!(rig.ask(&set("SECOND_KEY"))["reply"], "instance");
+    assert_eq!(rig.settled()["sensitive_env_set"], json!(["SECOND_KEY"]));
+    let wait = rig.dir.0.join("codex.wait");
+    std::fs::write(&wait, "").unwrap();
+    assert_eq!(rig.ask(&set("API_KEY"))["reply"], "instance");
+    let send = json!({"op":"send","instance":"work","text":"hello","mode":"read-only","cwd":common::home_dir()});
+    let sent = rig.ask(&send);
+    assert_eq!(sent["reply"], "sent", "{}", sent["code"]);
+    let thread = sent["thread"].as_str().unwrap();
+    drive_harness_start(&mut rig.svc, &mut rig.log, thread);
+    assert!(!rig.svc.thread_harness_stale(thread));
+    std::fs::remove_file(wait).unwrap();
+    assert_eq!(rig.settled()["sensitive_env_set"], json!(["API_KEY", "SECOND_KEY"]));
+    assert!(!rig.svc.thread_harness_stale(thread));
+}
+
+#[test]
 fn the_first_keyring_unlock_preserves_an_offer_across_restarts() {
     let keyring = MemoryKeyring::unlocked();
     keyring.seed("work", "API_KEY", "example");
@@ -819,6 +869,10 @@ fn removing_a_claude_sign_in_key_checks_for_revoked_local_credentials() {
     let result = rig.settled();
     assert_eq!(result["state"], "not-signed-in");
     assert!(result["signed_in_as"].is_null());
+    rig.svc.on_keyring_changed(&mut rig.log);
+    let repeated = rig.settled();
+    assert_eq!(repeated["state"], "not-signed-in");
+    assert!(repeated["signed_in_as"].is_null());
 }
 
 #[test]
