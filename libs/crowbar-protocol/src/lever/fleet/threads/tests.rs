@@ -48,7 +48,7 @@ proptest! {
         let id = |i: u8| format!("t-{i:02}");
         let page = PairedThreadPage {
             threads: ids.iter().copied().map(id).map(row).collect(),
-            next: more.then(|| ids.last().copied().map(id).unwrap_or_else(|| id(0))),
+            next: more.then(|| id(ids.last().copied().unwrap_or(0))),
         };
         let mut expected = ids.clone();
         expected.sort_unstable();
