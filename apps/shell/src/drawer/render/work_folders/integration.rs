@@ -61,7 +61,9 @@ fn source(from: &IntegrationSource, p: Palette) -> Div {
         .children(from.version.as_ref().map(|version| version.label()))
         .child(from.folder.path.clone())
         .children(from.basis.clone())
-        .child(format!("Version {}", from.revision.get(..12).unwrap_or(&from.revision)))
+        .when(from.version.is_none(), |body| {
+            body.child(format!("Version {}", from.revision.get(..12).unwrap_or(&from.revision)))
+        })
 }
 
 fn limits(other: u32) -> Div {

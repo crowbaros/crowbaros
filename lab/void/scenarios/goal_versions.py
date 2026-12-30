@@ -222,6 +222,8 @@ print((root / 'chapter.txt').read_text() == {script.ORIGINAL + script.REVISED + 
                   goal_integration.verified(checked, work, point, guide, CHECK['id'])
                   and same_choice(checked['receipt']['sources'], reviewed) and 'Verified in project' in status
                   and all(task['task'] in status for task in (first, third))
+                  and all('Version ' + source['version']['chosen']['revision'][:12] in status
+                          for source in result['sources'])
                   and [files(stub, folder) for folder in folders] == kept)
     drawer.frame(session, 'alternatives-17-verified', dialog_control='recover-selection')
     session.key('esc')

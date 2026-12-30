@@ -102,9 +102,14 @@ pub struct SelectedVersion {
 
 impl SelectedVersion {
     pub fn label(&self) -> String {
+        let revision = &self.chosen.revision;
         format!(
-            "Choice {} · turn {} · {} · {}",
-            self.decision, self.chosen.turn, self.group, self.task
+            "Choice {} · turn {} · Version {} · {} · {}",
+            self.decision,
+            self.chosen.turn,
+            revision.get(..12).unwrap_or(revision),
+            self.group,
+            self.task
         )
     }
 }

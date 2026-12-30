@@ -111,8 +111,10 @@ fn source(row: &IntegrationSource) {
         println!("  {}", plain(&version.label()));
         println!("  Chosen files  {}", plain(&version.chosen.revision));
         println!("  Common starting files  {}", plain(&version.basis));
+        println!("  Comparison source  {}", plain(&row.revision));
+    } else {
+        println!("  Version {}", plain(&row.revision));
     }
-    println!("  Version {}", plain(&row.revision));
     if let Some(basis) = &row.basis {
         println!("  {}", plain(basis));
     }

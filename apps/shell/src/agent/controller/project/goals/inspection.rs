@@ -62,20 +62,14 @@ impl Application<'_> {
             }
             lines.push(label);
         }
-        if !self.tasks.is_empty() {
-            lines.extend(
-                receipt
-                    .sources
-                    .iter()
-                    .map(|source| format!("From copy {}", source.copy)),
-            );
+        for source in &receipt.sources {
+            if source.version.is_some() || !self.tasks.is_empty() {
+                lines.push(format!("From copy {}", source.copy));
+            }
+            if let Some(version) = &source.version {
+                lines.push(version.label());
+            }
         }
-        lines.extend(
-            receipt
-                .sources
-                .iter()
-                .filter_map(|source| source.version.as_ref().map(|version| version.label())),
-        );
         lines.extend(receipt.other_copy_labels(self.tasks));
         lines.extend(
             receipt
