@@ -21,12 +21,32 @@ struct File {
 
 pub(super) struct Comparison {
     pub(super) shown: CopyComparison,
+    choices: Option<String>,
     files: Vec<File>,
     record_edits: bool,
     incomplete: BTreeSet<String>,
     destination_head: String,
     heads: Vec<String>,
     remaining: usize,
+}
+
+fn bind_choices(digest: String, choices: Option<&str>) -> String {
+    match choices {
+        Some(choices) => fingerprint((&digest, choices)),
+        None => digest,
+    }
+}
+
+fn verify_choice(source: &Source) -> Result<()> {
+    let Some(input) = &source.version else { return Ok(()) };
+    let revision = copies::version::revision(&source.copy, Instant::now() + copies::version::CHECK_TIME, &input.paths)
+        .map_err(|error| ProjectError::Changed(error.message()))?;
+    if revision != input.selection.chosen.revision {
+        return Err(ProjectError::Changed(
+            "A chosen copy changed. Compare versions and save a fresh choice.",
+        ));
+    }
+    Ok(())
 }
 
 pub(super) struct Selection {
@@ -204,7 +224,13 @@ impl Comparison {
         let destination = plan.destination()?;
         let scope = scope(destination);
         let places = Places::for_integration(&scope, &plan.registered)?;
+        let choices: Vec<_> = plan
+            .sources
+            .iter()
+            .filter_map(|source| source.version.as_ref().map(|input| (&source.copy.id, &input.selection)))
+            .collect();
         let mut comparison = Self {
+            choices: (!choices.is_empty()).then(|| fingerprint(choices)),
             shown: CopyComparison {
                 goal: plan.goal.clone(),
                 destination: destination.clone(),
@@ -259,15 +285,7 @@ impl Comparison {
         }
         let branch = head(&copy.working)?;
         let current = history::capture(&working, registered, LOOK_LIMITS);
-        if let Some(input) = &source.version {
-            let revision = copies::version::revision(copy, Instant::now() + copies::version::CHECK_TIME, &input.paths)
-                .map_err(|error| ProjectError::Changed(error.message()))?;
-            if revision != input.selection.chosen.revision {
-                return Err(ProjectError::Changed(
-                    "A chosen copy changed. Compare versions and save a fresh choice.",
-                ));
-            }
-        }
+        verify_choice(source)?;
         if current.skipped.contains(Path::new("")) || saved.missing.contains(Path::new("")) {
             return Err(lost(NO_START));
         }
@@ -316,6 +334,7 @@ impl Comparison {
             basis: basis.clone(),
             revision: revision.clone(),
         });
+        let revision = bind_choices(revision, self.choices.as_deref());
         let incomplete = source_incomplete(&current, &saved.missing, saved.partial);
         if incomplete {
             self.incomplete.insert(copy.id.clone());
@@ -613,6 +632,7 @@ impl Comparison {
             Some(goal) => fingerprint((&digest, &goal.thread, &goal.goal, goal.revision)),
             None => digest,
         };
+        let digest = bind_choices(digest, self.choices.as_deref());
         let result: BTreeMap<_, _> = stamps.iter().map(|(path, _, version)| (*path, *version)).collect();
         let destination_revision = fingerprint((&self.destination_head, result));
         let mut shown = preview(destination, files, digest, &places, &wanted);
@@ -675,6 +695,7 @@ impl Selection {
             for (index, source) in plan.sources.iter().enumerate() {
                 let copy = &source.copy;
                 copies::verify_launch(copy)?;
+                verify_choice(source)?;
                 let root = scope(&copy.working);
                 let places = Places::for_integration(&root, &plan.registered)?;
                 if head(&copy.working)? != self.heads[index]
