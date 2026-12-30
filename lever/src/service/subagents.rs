@@ -102,6 +102,7 @@ impl Service {
         launch: Option<SubagentLaunch>,
     ) -> bool {
         let previous = self.recorded().working_subagent(&record.id);
+        let stop_saved = previous.and_then(|sub| sub.stop_saved);
         let first_turn = launch.is_some()
             && previous.is_some_and(|sub| sub.controls.is_none())
             && self
@@ -143,6 +144,7 @@ impl Service {
             title: record.title.clone(),
             started: record.started,
             stop_asked,
+            stop_saved,
         });
         changed
     }
@@ -230,14 +232,16 @@ impl Service {
                 .recorded()
                 .working_subagent(&record.id)
                 .and_then(|existing| existing.stop_asked);
-            if self.track_working_subagent(
+            let changed = self.track_working_subagent(
                 thread_id,
                 recorded_turn,
                 harness_subagent_id,
                 &mut record,
                 prev_stop,
                 None,
-            ) {
+            );
+            self.record().save_subagent_stop(&record.id, log);
+            if changed {
                 broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
                     message: subagent_event(thread_id, recorded_turn, &record),
@@ -293,6 +297,7 @@ impl Service {
             {
                 let prior = sub.stop_asked;
                 self.track_working_subagent(thread, turn, &session, &mut record, stop.or(prior), None);
+                self.record().save_subagent_stop(&record.id, log);
                 if stop.is_some() && prior.is_none() {
                     self.cancel_late_subagent(thread, &record.id, &session);
                     effects.broadcasts.extend(self.withdraw_requests(
@@ -507,14 +512,16 @@ impl Service {
             }
         };
         let tracked_changed = if record.state == SubagentState::Working {
-            self.track_working_subagent(
+            let changed = self.track_working_subagent(
                 thread_id,
                 recorded_turn,
                 harness_subagent_id,
                 &mut record,
                 stop_asked,
                 launch,
-            )
+            );
+            self.record().save_subagent_stop(&record.id, log);
+            changed
         } else {
             let launcher = if launch.is_none() {
                 self.launcher_session(thread_id, harness_subagent_id).map(str::to_owned)

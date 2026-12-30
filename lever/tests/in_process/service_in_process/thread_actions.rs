@@ -2143,6 +2143,70 @@ fn stop_withdraws_the_actual_subagent_and_holds_the_wait_named_by_the_request() 
 }
 
 #[test]
+fn a_stop_of_the_whole_thread_outlasts_lever_for_each_of_its_subagents() {
+    for stop in [false, true] {
+        let mut pair = Pair::new("full-access");
+        let target = pair.target.clone();
+        let works = |session: &str, title: &str| HarnessEvent::SubagentUpdated {
+            thread_id: target.clone(),
+            harness_subagent_id: session.into(),
+            title: Some(title.into()),
+            state: Some("working".into()),
+            error: None,
+            launch: Some(Default::default()),
+        };
+        pair.harness
+            .push_events([works("silent", "Silent"), works("talking", "Asks")]);
+        pair.service.on_harness_readable(&mut pair.log);
+        if stop {
+            let request = json!({"op":"stop","thread":target});
+            let outcome = pair.service.handle_request(5, true, false, &request, &mut pair.log);
+            assert_eq!(outcome.reply.unwrap()["reply"], "ok");
+        }
+        pair.selected(works("talking", "Talks"));
+        Store::open(std::path::Path::new(pair.db.path().unwrap()), unix_now()).unwrap();
+        let states: String = pair
+            .db
+            .query_row(
+                "SELECT group_concat(title||' '||state) FROM (SELECT * FROM subagents ORDER BY title)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let expected = if stop {
+            "Silent stopped,Talks stopped"
+        } else {
+            "Silent interrupted,Talks interrupted"
+        };
+        assert_eq!(states, expected);
+    }
+}
+
+#[test]
+fn a_subagents_stop_that_could_not_be_saved_is_saved_when_it_is_next_heard_of() {
+    let mut pair = Pair::new("full-access");
+    let target = pair.target.clone();
+    pair.selected(task_helper(&target, "working"));
+    pair.db
+        .execute_batch(
+            "CREATE TRIGGER full BEFORE INSERT ON meta WHEN NEW.key LIKE 'stopping_subagent:%'
+             BEGIN SELECT RAISE(ABORT,'full'); END",
+        )
+        .unwrap();
+    let request = json!({"op":"stop","thread":target});
+    let outcome = pair.service.handle_request(5, true, false, &request, &mut pair.log);
+    assert_eq!(outcome.reply.unwrap()["reply"], "ok");
+    let marks = "SELECT count(*) FROM meta WHERE key LIKE 'stopping_subagent:%'";
+    let marked = |pair: &Pair| pair.db.query_row(marks, [], |row| row.get::<_, i64>(0)).unwrap();
+    assert_eq!(marked(&pair), 0);
+    pair.db.execute_batch("DROP TRIGGER full").unwrap();
+    pair.selected(task_helper(&target, "working"));
+    assert_eq!(marked(&pair), 1);
+    pair.selected(task_helper(&target, "stopped"));
+    assert_eq!(marked(&pair), 0);
+}
+
+#[test]
 fn restart_waits_for_the_last_subagent_and_never_undoes_the_persons_stop() {
     for stop in [false, true] {
         let mut pair = Pair::new("full-access");

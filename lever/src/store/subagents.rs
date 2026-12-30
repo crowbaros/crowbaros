@@ -353,6 +353,20 @@ impl Store {
         Ok((turn_number, record))
     }
 
+    /// Records whether the person asked a working subagent to stop, so the
+    /// Stop outlasts Lever. The mark goes when the subagent ends.
+    pub(crate) fn mark_subagent_stopping(&self, subagent_id: &str, stopping: bool) -> Result<(), String> {
+        let sql = if stopping {
+            "INSERT OR IGNORE INTO meta (key, value) VALUES ('stopping_subagent:' || ?1, '1')"
+        } else {
+            "DELETE FROM meta WHERE key = 'stopping_subagent:' || ?1"
+        };
+        self.conn
+            .execute(sql, [subagent_id])
+            .map(|_| ())
+            .map_err(|e| format!("could not save a subagent's Stop: {e}"))
+    }
+
     /// Marks a subagent as ended with `state` and optional `error`.
     pub fn finish_subagent(
         &self,

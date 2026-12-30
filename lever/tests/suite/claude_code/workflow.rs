@@ -141,8 +141,8 @@ fn native_controls_workflow_readers_have_their_own_work_and_stop_and_survive_res
     );
     steer(&mut other, &thread, "Finish the survey");
     turn_events(&mut peer, &thread, turn);
-    wait_until("the final transcript to be saved", || {
-        resume(&mut other, &thread).to_string().contains("Found blue.")
+    wait_until("the blue reader to finish", || {
+        resume(&mut other, &thread)["turns"][0]["subagents"][2]["state"] == "done"
     });
     lever.kill_and_wait();
     let restarted = RunningLever::start_raw(
@@ -491,6 +491,50 @@ fn permission(agent: &str, call: &str) -> Value {
     json!({"step":"session_event","message":{"type":"control_request","request_id":format!("request-{call}"),
         "request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},
             "tool_use_id":call,"agent_id":agent}}})
+}
+
+#[test]
+fn native_controls_a_readers_stop_outlasts_lever_unless_the_harness_declined_it() {
+    for (declined, state) in [(false, "stopped"), (true, "interrupted")] {
+        let dir = TempDir::new();
+        let mut script = launch();
+        script["refuse_stop"] = json!(declined);
+        let (mut lever, mut peer, thread, _) = own_turns::configured(&dir.0, &script, &[]);
+        read_until(&mut peer, |f| f["event"] == "text" && f["text"] == "In progress.");
+        let mut other = handshake(&lever.person);
+        let live = resume(&mut other, &thread);
+        let red = &live["turns"][0]["subagents"][1];
+        let stop =
+            json!({"op":"stop-subagent","thread":thread,"subagent":red["subagent"],"run":red["controls"]["run"]});
+        assert_eq!(ask_lever(&mut other, stop)["reply"], "ok");
+        if declined {
+            read_until(&mut peer, |f| {
+                f["event"] == "subagent"
+                    && f["subagent"] == red["subagent"]
+                    && f["controls"]["reason"].as_str().is_some_and(|s| s.contains("declined"))
+            });
+        }
+        assert_eq!(
+            resume(&mut other, &thread)["turns"][0]["subagents"][1]["state"],
+            "working"
+        );
+        lever.kill_and_wait();
+        let restarted = RunningLever::start_raw(
+            &dir.0,
+            my_uid(),
+            my_uid(),
+            &[
+                "--settings".into(),
+                dir.0.join("lever-settings.json").display().to_string(),
+            ],
+            &[],
+        );
+        let saved = resume(&mut handshake(&restarted.person), &thread);
+        let rows = &saved["turns"][0]["subagents"];
+        assert_eq!(rows[1]["title"], "Check red");
+        assert_eq!(rows[1]["state"], state, "{rows}");
+        assert_eq!(rows[2]["state"], "interrupted", "{rows}");
+    }
 }
 
 #[test]

@@ -10818,7 +10818,10 @@ Lever checks the current run and capability again at delivery. An old
 run, a different thread or an unavailable control gets an error. Stop
 replies `ok` when requested. Watch the subagent’s state for the outcome.
 Its siblings and parent stay active. A stalled Stop never escalates to
-the whole thread. If Codex reports a helper launched by the stopped
+the whole thread. If Lever ends before the outcome is saved, the
+subagent shows `stopped` after a restart, unless the harness had
+declined the Stop. When the person stops the whole thread, each of its
+subagents shows `stopped`. If Codex reports a helper launched by the stopped
 subagent after the stop takes effect, that helper loses tool access and
 receives its own interrupt. Lever sends a short notice of the
 interruption to the same active parent turn. If Codex declines messages
