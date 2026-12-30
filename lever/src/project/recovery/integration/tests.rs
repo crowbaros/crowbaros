@@ -1,3 +1,4 @@
+mod alternatives;
 mod checks;
 mod finished;
 mod goals;

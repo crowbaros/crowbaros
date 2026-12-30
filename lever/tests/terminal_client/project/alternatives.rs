@@ -150,12 +150,39 @@ fn goal_alternatives_the_terminal_follows_the_saved_pair_from_status_to_preview(
         "{earlier}"
     );
     assert!(status().contains("Earlier choice · review again"));
+    let digest = earlier.split("Review  ").nth(1).unwrap().lines().next().unwrap();
+    run_here(&[
+        "versions",
+        &thread,
+        group,
+        "--review",
+        digest,
+        "--choose",
+        tasks[0]["id"].as_str().unwrap(),
+        "--choose",
+        tasks[1]["id"].as_str().unwrap(),
+    ]);
     run_here(&["project", project, "--stop-goal", goal, "--expect", "2"]);
     let stopped = run_here(&["versions", &thread, group]);
-    assert!(
-        stopped.contains("Only an open goal") && !stopped.contains("--choose"),
-        "{stopped}"
-    );
-    assert_eq!(query(read)["goals"][0]["state"], "stopped");
+    let after_stop = status();
+    assert_eq!(query(read.clone())["goals"][0]["state"], "stopped");
+    run_here(&["project", project, "--resume-goal", goal, "--expect", "3"]);
+    run_here(&["project", project, "--finish-goal", goal, "--expect", "4"]);
+    let finished = run_here(&["versions", &thread, group]);
+    assert_eq!(query(read)["goals"][0]["state"], "finished");
+    for (review, page) in [(stopped, after_stop), (finished, status())] {
+        assert!(
+            review.contains("Only an open goal") && !review.contains("--choose"),
+            "{review}"
+        );
+        assert_eq!(
+            page.matches("Recorded choice · turn 1 · goal revision 2").count(),
+            2,
+            "{page}"
+        );
+        assert_eq!(review.matches("Recorded choice · turn 1").count(), 2, "{review}");
+        assert!(!page.contains("review again") && !review.contains("changed or unavailable"));
+        assert!(!review.contains("crowbar-agent integrate"));
+    }
     assert_eq!(fs::read_to_string(root.join("chapter")).unwrap(), original);
 }

@@ -1,3 +1,5 @@
+mod ownership;
+
 use super::super::super::super::{copies::repository, integration::report_text, versions::alternatives};
 use super::*;
 use std::fs;
