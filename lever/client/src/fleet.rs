@@ -1,3 +1,4 @@
+mod home;
 mod preferences;
 mod projects;
 mod tasks;
@@ -54,7 +55,16 @@ usage: crowbar-agent fleet list                         show this machine and it
        crowbar-agent fleet resolve LOCAL ID KEY
        crowbar-agent fleet stop LOCAL ID THREAD TURN
        crowbar-agent fleet save-project LOCAL [--action ACTION]... [--expect REV]
-       crowbar-agent fleet use-project LOCAL ID REV
+       crowbar-agent fleet use-project LOCAL ID REV [--from-local]
+
+       crowbar-agent fleet share-home ID IP:PORT PATH... [--removed PATH]...
+       crowbar-agent fleet inspect-home ID IP:PORT
+       crowbar-agent fleet sync-home ID IP:PORT [--project LOCAL] [PATH...]
+
+Share up to 16 exact paths from home list. Use --removed for recorded removals.
+Share from a terminal. Compare each change with sync-home or in Lever Settings.
+Use --project with the receiving project for project paths. use-project --from-local
+applies the preferences already saved under that project's own ID.
 
 For move, THREAD belongs to this machine. Review both IDs and type yes in a terminal.
 Share-threads lets one peer read ordinary messages. Add --accept-moves to receive threads too.
@@ -74,7 +84,7 @@ Use one argument for the brief. Choose read-only access from fleet targets.
 Keep handoffs open to review new assignments in the parent and follow results and Stop.
 Close sends nothing. The remote task may still be running. Check its outcome on that machine.
 NAME is this machine's name. ID is the other machine's full public ID from fleet list.
-Use a specific local IP for offer, listen, route, accept, share-threads and share-project. Port 0 chooses a free port.
+Use a specific local IP for offer, listen, route, accept, share-threads, share-project and share-home. Port 0 chooses a free port.
 Use the address shown on the other machine for pair, check and answer.
 Ctrl+C cancels a wait or closes a route. Check fleet all after an interrupted move.";
 
@@ -91,6 +101,7 @@ pub(crate) enum Action {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Operation {
+    Home(home::Command),
     Listen(SocketAddr),
     ShareThreads(SocketAddr, bool),
     Accept(String, SocketAddr),
@@ -118,6 +129,9 @@ pub(crate) fn parse(args: &[String]) -> Result<Action, String> {
     let peer = |id: &str, operation| Ok(Action::Peer(machine_id(id)?, operation));
     let words: Vec<_> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
+        ["share-home", id, bind, files @ ..] => peer(id, Operation::Home(home::share(address(bind)?, files)?)),
+        ["inspect-home", id, at] => peer(id, Operation::Home(home::Command::Inspect(address(at)?))),
+        ["sync-home", id, at, files @ ..] => peer(id, Operation::Home(home::sync(address(at)?, files)?)),
         ["share-threads", id, bind] => peer(id, Operation::ShareThreads(address(bind)?, false)),
         ["share-threads", id, bind, "--accept-moves"] => peer(id, Operation::ShareThreads(address(bind)?, true)),
         ["all"] => Ok(Action::Threads(threads::Action::All)),
@@ -331,6 +345,7 @@ fn review(lever: &mut Connection, action: FleetRequest, name: &str, local: Optio
 
 fn use_peer(lever: &mut Connection, pair: FleetPair, operation: &Operation) -> io::Result<Ended> {
     match operation {
+        Operation::Home(command) => home::execute(lever, pair, command),
         Operation::ShareThreads(listen, receive) => threads::share(lever, pair, *listen, *receive),
         Operation::Accept(thread, listen) => tasks::accept(lever, pair, thread, *listen),
         Operation::Targets(address) => tasks::targets(
@@ -694,6 +709,54 @@ mod tests {
         assert!(matches!(assign(&brief), Ok(Command::Fleet(Action::Project(_)))));
         brief.push('a');
         assert!(assign(&brief).unwrap_err().contains("24 KiB"));
+    }
+
+    #[test]
+    fn a_home_command_chooses_exact_paths_and_distinguishes_a_recorded_removal() {
+        let id = "A".repeat(43);
+        let at = "127.0.0.1:4200";
+        let first = "global/instructions/style.md";
+        let second = "project/book/skills/check/SKILL.md";
+        let share = ["fleet", "share-home", &id, at, first, "--removed", second];
+        let Ok(Command::Fleet(Action::Peer(_, Operation::Home(home::Command::Share(_, paths))))) = read(&share) else {
+            panic!()
+        };
+        assert_eq!(
+            paths
+                .iter()
+                .map(|(p, removed)| (p.to_string(), *removed))
+                .collect::<Vec<_>>(),
+            [(first.to_owned(), false), (second.to_owned(), true)]
+        );
+        let sync = ["fleet", "sync-home", &id, at, "--project", "here", second];
+        assert!(matches!(
+            read(&sync),
+            Ok(Command::Fleet(Action::Peer(_, Operation::Home(home::Command::Sync(_, Some(local), files)))))
+                if local == "here" && files.len() == 1 && files[0].to_string() == second
+        ));
+        for invalid in [
+            &share[..4],
+            &share[..6],
+            &sync[..5],
+            &["fleet", "share-home", &id, at, first, "--removed", first],
+            &["fleet", "sync-home", &id, at, first, first],
+            &["fleet", "share-home", &id, at, "global/instructions/../private-code"],
+            &["fleet", "sync-home", &id, at, "--project", "../private-code"],
+            &["fleet", "inspect-home", &id, at, first],
+            &["fleet", "use-project", "here", &id, "HEAD", "--from-local"],
+        ] {
+            assert!(!read(invalid).unwrap_err().contains("private-code"));
+        }
+        let files: Vec<_> = (0..=crowbar_protocol::lever::MAX_SHARED_DEFINITIONS)
+            .map(|n| format!("global/instructions/file-{n}.md"))
+            .collect();
+        for op in ["share-home", "sync-home"] {
+            let mut args = vec!["fleet", op, &id, at];
+            args.extend(files.iter().map(String::as_str));
+            assert!(read(&args).is_err());
+            args.pop();
+            assert!(read(&args).is_ok());
+        }
     }
 
     #[test]

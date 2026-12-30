@@ -92,6 +92,10 @@ impl Definitions {
         RequestOutcome::default()
     }
 
+    pub(super) fn person_home(&self) -> Option<PathBuf> {
+        self.home.clone()
+    }
+
     pub(super) fn home(&self) -> Option<&PathBuf> {
         self.home.as_ref().filter(|home| !agent_home::is_empty(home))
     }

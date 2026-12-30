@@ -1,3 +1,4 @@
+mod home;
 mod projects;
 mod tasks;
 mod threads;

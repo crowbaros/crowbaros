@@ -6,7 +6,10 @@ mod worker;
 pub(crate) use hub::{Fleet, MAX_CONNECTIONS, Update};
 pub(crate) use worker::{ProjectContact, ProjectJob, Route, Transfer};
 
-use crowbar_protocol::lever::{ErrorCode, FleetCopy, FleetMachine, FleetPair, FleetReply, ProjectPlace};
+use crowbar_protocol::lever::{
+    DefinitionPath, ErrorCode, FleetCopy, FleetMachine, FleetPair, FleetReply, ProjectPlace,
+};
+use std::borrow::Cow;
 
 pub(crate) fn saved_pairs(state: &std::path::Path) -> Option<(FleetMachine, Vec<FleetPair>)> {
     let trust = trust::Trust::new(state.to_owned());
@@ -30,7 +33,7 @@ pub(crate) fn linked_target_id(
     crate::store::fleet_digest(&(owner, thread, place, copy)).map_err(|_| Failure::Verification)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Failure {
     Storage,
     Identity,
@@ -41,6 +44,12 @@ pub(crate) enum Failure {
     Unpaired,
     Address,
     Unavailable,
+    HomeSelection,
+    HomeLocal,
+    HomeConflict,
+    HomePrivate,
+    HomeFile(Box<DefinitionPath>),
+    HomeRoute,
     ProjectFolder,
     AssignmentRoute,
     UnknownAnswer,
@@ -53,9 +62,9 @@ pub(crate) enum Failure {
 }
 
 impl Failure {
-    pub(crate) fn explanation(self) -> (ErrorCode, &'static str) {
+    pub(crate) fn explanation(&self) -> (ErrorCode, Cow<'static, str>) {
         use ErrorCode::{InvalidRequest, Refused, StorageError, Working};
-        match self {
+        let (code, message) = match self {
             Self::Storage => (
                 StorageError,
                 "Lever could not read or save the private fleet record. Check the state folder and its permissions.",
@@ -92,6 +101,32 @@ impl Failure {
                 Refused,
                 "The machine is unavailable or the connection closed. Check the address and the other machine.",
             ),
+            Self::HomeSelection => (
+                Refused,
+                "Check the selected definitions and removals at the current revision. Leave out private or invalid text.",
+            ),
+            Self::HomeLocal => (
+                Refused,
+                "Lever could not read the local definition. Check the Agent’s home and try again.",
+            ),
+            Self::HomeConflict => (
+                Refused,
+                "The local definition changed during review. Compare the two versions again before saving.",
+            ),
+            Self::HomePrivate => (
+                Refused,
+                "Keep private values, files and Shares out of shared definitions.",
+            ),
+            Self::HomeFile(path) => {
+                return (
+                    Refused,
+                    format!("Check {path} for private values, hidden characters or invalid text. Leave it out to share the other files.").into(),
+                );
+            }
+            Self::HomeRoute => (
+                Refused,
+                "These definitions are no longer available. Check the pairing and start a fresh review.",
+            ),
             Self::ProjectFolder => (
                 Refused,
                 "The project folder is missing or changed. Check it on this machine.",
@@ -122,7 +157,8 @@ impl Failure {
                 InvalidRequest,
                 "This request is too large. Answer it on the machine that asked.",
             ),
-        }
+        };
+        (code, message.into())
     }
 }
 

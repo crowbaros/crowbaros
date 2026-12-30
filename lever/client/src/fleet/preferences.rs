@@ -55,7 +55,7 @@ fn project(lever: &mut Connection, id: &str) -> io::Result<Option<ProjectInfo>> 
     Ok(None)
 }
 
-fn home(lever: &mut Connection, request: AgentHomeRequest) -> io::Result<Option<AgentHomeReply>> {
+pub(super) fn home(lever: &mut Connection, request: AgentHomeRequest) -> io::Result<Option<AgentHomeReply>> {
     let reply = lever.request(&ClientRequest::AgentHome(request))?;
     if let Reply::AgentHome(answer) = reply {
         return Ok(Some(answer));
@@ -108,7 +108,7 @@ pub(super) fn save(lever: &mut Connection, save: &Save) -> io::Result<Ended> {
     Ok(Ended::Done)
 }
 
-fn read(lever: &mut Connection, path: &DefinitionPath, revision: &str) -> io::Result<Option<String>> {
+pub(super) fn read(lever: &mut Connection, path: &DefinitionPath, revision: &str) -> io::Result<Option<String>> {
     let request = AgentHomeRequest::Read {
         path: path.clone(),
         at: Some(revision.to_owned()),
@@ -127,6 +127,7 @@ fn definitions(
     lever: &mut Connection,
     link: &LinkedProject,
     revision: &str,
+    from_local: bool,
 ) -> io::Result<Option<Vec<(DefinitionPath, String)>>> {
     let Some(AgentHomeReply::List {
         revision: current,
@@ -140,6 +141,9 @@ fn definitions(
             "Check the current revision with crowbar-agent home list. Review its project definitions before applying them."
         );
         return Ok(None);
+    }
+    if from_local {
+        return Ok(Some(Vec::new()));
     }
     let source = DefinitionScope::Project(link.place.project.clone());
     let mut edits = Vec::new();
@@ -168,8 +172,14 @@ fn definitions(
     Ok(Some(edits))
 }
 
-pub(super) fn apply(lever: &mut Connection, link: &LinkedProject, revision: &str) -> io::Result<Ended> {
-    let Ok(path) = DefinitionPath::project(&link.place.project) else {
+pub(super) fn apply(
+    lever: &mut Connection,
+    link: &LinkedProject,
+    revision: &str,
+    from_local: bool,
+) -> io::Result<Ended> {
+    let source = if from_local { &link.local } else { &link.place.project };
+    let Ok(path) = DefinitionPath::project(source) else {
         return Ok(Ended::Refused);
     };
     let Some(text) = read(lever, &path, revision)? else {
@@ -185,7 +195,7 @@ pub(super) fn apply(lever: &mut Connection, link: &LinkedProject, revision: &str
             return Ok(Ended::Refused);
         }
     };
-    let Some(edits) = definitions(lever, link, revision)? else {
+    let Some(edits) = definitions(lever, link, revision, from_local)? else {
         return Ok(Ended::Refused);
     };
     let reply = lever.request(&ClientRequest::UpdateProject(change))?;

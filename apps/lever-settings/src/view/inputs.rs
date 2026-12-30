@@ -211,7 +211,7 @@ impl LeverSettingsView {
         clear_entry(&self.wiz_new_env_secret_input, cx);
     }
 
-    fn all_inputs(&self) -> [&Entity<TextInput>; 28] {
+    fn all_inputs(&self) -> [&Entity<TextInput>; 29] {
         [
             &self.name_input,
             &self.accent_input,
@@ -223,6 +223,7 @@ impl LeverSettingsView {
             &self.new_env_secret_input,
             &self.edit_secret_input,
             &self.project_folder_input,
+            &self.home_address,
             &self.image_folder_input,
             &self.action_name_input,
             &self.action_command_input,

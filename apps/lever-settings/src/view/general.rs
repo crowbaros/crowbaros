@@ -201,6 +201,6 @@ pub(crate) fn render_general(
                 .flex_col()
                 .gap(px(8.0))
                 .child(section_title("Lever", palette))
-                .child(lever_group),
+                .child(lever_group.child(super::paired_home::entry(view, window, cx))),
         )
 }

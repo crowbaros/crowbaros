@@ -153,6 +153,10 @@ impl PendingActions {
         self.definitions.start(peer, request, self.wake_tx.as_ref())
     }
 
+    pub(super) fn person_home(&self) -> Option<PathBuf> {
+        self.definitions.person_home()
+    }
+
     pub(super) fn has_agent_home(&self) -> bool {
         self.definitions.home().is_some()
     }

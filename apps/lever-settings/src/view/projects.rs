@@ -331,7 +331,10 @@ pub(super) fn render(view: &LeverSettingsView, window: &mut Window, cx: &mut Con
     }
     let instructed = view.state.connected && view.projects.loaded && view.projects.current().is_some();
     project_settings(view, window, cx)
-        .when(instructed, |body| body.child(view.instructions.clone()))
+        .when(instructed, |body| {
+            body.child(view.instructions.clone())
+                .child(settings_group(view.palette).child(super::paired_home::entry(view, window, cx)))
+        })
         .when(view.state.connected, |body| {
             body.child(super::project_images::manage(view, window, cx))
         })

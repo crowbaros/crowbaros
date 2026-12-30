@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 mod browse;
+pub(super) mod paired_home;
 
 use crate::gallery::{GalleryBackend, state_for_scene};
 use crate::view::LeverSettingsView;
@@ -8,7 +9,10 @@ use crowbar_ui::assert_window_tree;
 use gpui::{Entity, Role, TestAppContext, VisualTestContext, px, size};
 use std::sync::Arc;
 
-fn open<'a>(scene: &str, cx: &'a mut TestAppContext) -> (Entity<LeverSettingsView>, &'a mut VisualTestContext) {
+pub(super) fn open<'a>(
+    scene: &str,
+    cx: &'a mut TestAppContext,
+) -> (Entity<LeverSettingsView>, &'a mut VisualTestContext) {
     let state = state_for_scene(scene).unwrap_or_else(|error| panic!("scene {scene} failed: {error}"));
     let (backend, providers) = GalleryBackend::for_scene(scene);
     cx.update(|cx| {
@@ -4169,7 +4173,7 @@ fn saved_instructions(view: &Entity<LeverSettingsView>, window: &mut VisualTestC
     })
 }
 
-fn press(window: &mut VisualTestContext, name: &str) {
+pub(super) fn press(window: &mut VisualTestContext, name: &str) {
     tab_to(window, name);
     window.simulate_keystrokes("enter");
     window.run_until_parked();

@@ -5,8 +5,8 @@ mod launcher;
 mod setting;
 
 use super::{Result, Values};
-use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
-use credentials::{private_arguments, private_field};
+use crate::credentials::{basic_auth, credential_marker, private_field};
+use credentials::private_arguments;
 use crowbar_protocol::lever::{
     MAX_MCP_ARGUMENTS, MAX_MCP_SERVERS, MAX_MCP_VARIABLES, McpSetup, McpTarget, SharedMcpServer, check_base_url,
     is_valid_instance_id,
@@ -23,12 +23,9 @@ pub(super) fn private(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     lower.contains("://")
         || credential_marker(&lower)
-        || text.split_once(' ').is_some_and(|(scheme, value)| {
-            scheme.eq_ignore_ascii_case("basic")
-                && STANDARD_NO_PAD
-                    .decode(value.trim().trim_end_matches('='))
-                    .is_ok_and(|decoded| zeroize::Zeroizing::new(decoded).contains(&b':'))
-        })
+        || text
+            .split_once(' ')
+            .is_some_and(|(scheme, value)| basic_auth(scheme, value))
 }
 
 pub(super) fn complete_components(text: &str, value: &str) -> bool {
@@ -52,21 +49,6 @@ fn private_path(path: &str) -> bool {
             part.split_once(['=', ':', ';'])
                 .is_some_and(|(field, _)| private_field(field))
         })
-}
-
-fn credential_marker(lower: &str) -> bool {
-    lower
-        .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'))
-        .any(|part| {
-            ["sk-", "ghp_", "github_pat_", "xoxb-", "xoxp-", "eyjh"]
-                .iter()
-                .any(|marker| part.starts_with(marker))
-        })
-        || lower.contains("-----begin ")
-        || lower.contains("bearer ")
-        || lower
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .any(|part| part.len() >= 32 && part.bytes().any(|b| b.is_ascii_digit()))
 }
 
 pub(super) fn validate_setup(setup: &McpSetup) -> Result<()> {

@@ -142,7 +142,7 @@ pub(super) fn serve(worker: &Worker, pair: FleetPair, address: SocketAddr, accep
         worker.trust.key_for(pair)?;
         let response = match call {
             FleetCall::Verify {} => FleetReport::Verified {},
-            FleetCall::Pending {} | FleetCall::Project(_) => FleetReport::VerificationOnly {},
+            FleetCall::Pending {} | FleetCall::Project(_) | FleetCall::Home(_) => FleetReport::VerificationOnly {},
             FleetCall::Answer { .. } => FleetReport::Stale {},
             FleetCall::Task(_) => FleetReport::Invalid {},
             FleetCall::Threads(call) if !call.valid_for(&pair.reversed()) => FleetReport::Invalid {},

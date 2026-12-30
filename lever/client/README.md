@@ -1245,6 +1245,13 @@ to follow up only when the task says **Stop requested**. The assigned
 machine keeps its files and owns the check. A new pairing cannot confirm
 old work.
 
+For [definitions in the Agent's home](../fleet-home.md), choose the saved
+paths with `crowbar-agent fleet share-home ID IP:PORT PATH...`. On the
+receiving machine, use `fleet inspect-home ID IP:PORT` to list the offer
+and `fleet sync-home ID IP:PORT [--project LOCAL] [PATH...]` to compare
+and save one change at a time. Share a recorded deletion with
+`--removed PATH`. Omitting a path never deletes it.
+
 ## Personal instructions and skills
 
 Save instructions, skills and [project preferences](../linked-projects.md#carry-reviewed-definitions)

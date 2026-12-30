@@ -9,6 +9,7 @@ pub(crate) mod harnesses;
 mod icons;
 mod inputs;
 mod instructions;
+mod paired_home;
 mod project_actions;
 mod project_images;
 mod projects;
@@ -103,6 +104,8 @@ pub(crate) struct LeverSettingsView {
     access: Option<harnesses::AccessEditor>,
     project_images: Option<tasks::ImageEditor>,
     instructions: Entity<instructions::Instructions>,
+    paired_home: Option<paired_home::Session>,
+    home_address: Entity<TextInput>,
     image_folder_input: Entity<TextInput>,
     action_name_input: Entity<TextInput>,
     action_command_input: Entity<TextInput>,
@@ -180,6 +183,7 @@ impl LeverSettingsView {
         let new_env_val_input = make_input("Variable value", "Value", 512, true, palette, cx);
         let new_env_secret_input = make_masked_input("Secret value", 512, palette, cx);
         let edit_secret_input = make_masked_input("New secret value", 512, palette, cx);
+        let home_address = make_input("Sharing address", "IP address and port", 128, true, palette, cx);
         let image_folder_input = make_input("Image folder path", "Absolute folder path", 4096, true, palette, cx);
         let action_name_input = make_input("Action name", "Build PDF", 1024, false, palette, cx);
         let action_command_input = make_input("Command", "make pdf", 64 * 1024, true, palette, cx);
@@ -449,6 +453,8 @@ impl LeverSettingsView {
             access: None,
             project_images: None,
             instructions,
+            paired_home: None,
+            home_address,
             image_folder_input,
             action_name_input,
             action_command_input,
@@ -707,6 +713,9 @@ impl LeverSettingsView {
         };
         let next = PageId::from_protocol(destination.page);
 
+        if self.paired_home.as_ref().is_some_and(paired_home::Session::saving) {
+            return self.navigation_blocked("Wait for the definition to finish saving.", cx);
+        }
         if next != self.state.page {
             if self.state.confirm.is_some() {
                 self.restore_focus(window, cx);
@@ -775,6 +784,7 @@ impl LeverSettingsView {
                 };
             }
             self.open_dropdown = None;
+            self.paired_home = None;
         }
         cx.notify();
         ControlReply::Ok {
@@ -796,7 +806,7 @@ impl LeverSettingsView {
     }
 
     fn guard_provider_close(&mut self) -> bool {
-        if self.providers.saving {
+        if self.providers.saving || self.paired_home.as_ref().is_some_and(paired_home::Session::saving) {
             return false;
         }
         if self.projects.actions.saving {
@@ -869,6 +879,7 @@ impl LeverSettingsView {
     }
 
     fn finish_page_change(&mut self, cx: &mut Context<Self>) {
+        self.paired_home = None;
         self.project_images = None;
         self.open_dropdown = None;
         self.discard_editor(cx);
@@ -925,6 +936,10 @@ impl LeverSettingsView {
         if self.editing.is_some() {
             self.finish_editor(window, cx);
             cx.notify();
+            return;
+        }
+        if self.paired_home.is_some() {
+            self.back_from_home(window, cx);
             return;
         }
         if self.project_images.is_some() {
@@ -1034,7 +1049,10 @@ impl LeverSettingsView {
                 true,
                 false,
                 self.action_cb(cx, move |this, _, cx| {
-                    if this.state.page == page || this.providers.saving {
+                    if this.state.page == page
+                        || this.providers.saving
+                        || this.paired_home.as_ref().is_some_and(paired_home::Session::saving)
+                    {
                         return;
                     }
                     if this.providers.draft_is_dirty() {
@@ -1328,12 +1346,16 @@ impl Render for LeverSettingsView {
         harnesses::AccessEditor::load_instance_access(self, cx);
         project_actions::load_actions(self, window, cx);
         browse::leave(self);
+        if self.paired_home.as_ref().is_some_and(|session| !session.current(self)) {
+            self.paired_home = None;
+        }
         self.follow_project(window, cx);
         self.focus_confirmation(window, cx);
         if self.state.page == PageId::Projects
             && self.state.connected
             && self.projects.current().is_some()
             && self.project_images.is_none()
+            && self.paired_home.is_none()
             && self.root_focus.is_focused(window)
         {
             window.focus(&self.focus_for(Dropdown::Project.trigger(), cx), cx);
@@ -1382,13 +1404,19 @@ impl Render for LeverSettingsView {
         .title_content(breadcrumb);
 
         let is_harnesses = self.state.page == PageId::Harnesses;
-        let page_content: gpui::AnyElement = match self.state.page {
-            PageId::Harnesses => harnesses::render_harnesses(self, &self.state, palette, window, cx).into_any_element(),
-            PageId::Threads => threads::render_threads(self, &self.state, palette, window, cx).into_any_element(),
-            PageId::Projects => projects::render(self, window, cx).into_any_element(),
-            PageId::General => general::render_general(self, &self.state, palette, window, cx).into_any_element(),
-            PageId::Providers => providers::render(self, palette, window, cx).into_any_element(),
-            PageId::Capabilities => capabilities::render(self, palette, window, cx).into_any_element(),
+        let page_content: gpui::AnyElement = if let Some(session) = &self.paired_home {
+            paired_home::render(self, session, window, cx).into_any_element()
+        } else {
+            match self.state.page {
+                PageId::Harnesses => {
+                    harnesses::render_harnesses(self, &self.state, palette, window, cx).into_any_element()
+                }
+                PageId::Threads => threads::render_threads(self, &self.state, palette, window, cx).into_any_element(),
+                PageId::Projects => projects::render(self, window, cx).into_any_element(),
+                PageId::General => general::render_general(self, &self.state, palette, window, cx).into_any_element(),
+                PageId::Providers => providers::render(self, palette, window, cx).into_any_element(),
+                PageId::Capabilities => capabilities::render(self, palette, window, cx).into_any_element(),
+            }
         };
 
         div()
@@ -1433,24 +1461,31 @@ impl Render for LeverSettingsView {
                                     .p(px(20.0))
                                     .child(page_content)
                             } else {
-                                widgets::scrollable(
-                                    palette,
-                                    format!(
-                                        "lever-settings-{page_title}-{}",
-                                        self.project_limits_open || self.project_images.is_some()
-                                    ),
-                                    window,
-                                    cx,
-                                )
-                                .flex_1()
-                                .min_w_0()
-                                .min_h_0()
-                                .w_full()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .p(px(20.0))
-                                .child(page_content)
+                                let region = if self.paired_home.as_ref().is_some_and(paired_home::Session::reading) {
+                                    widgets::reading_region(palette, window, cx)
+                                } else {
+                                    widgets::scrollable(
+                                        palette,
+                                        format!(
+                                            "lever-settings-{page_title}-{}",
+                                            self.project_limits_open
+                                                || self.project_images.is_some()
+                                                || self.paired_home.is_some()
+                                        ),
+                                        window,
+                                        cx,
+                                    )
+                                };
+                                region
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .w_full()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .p(px(20.0))
+                                    .child(page_content)
                             })
                             .children(self.page_notice(palette)),
                     ),
