@@ -672,19 +672,31 @@ mod tests {
     }
 
     #[test]
-    fn only_a_return_with_ordinary_access_carries_a_known_mode() {
+    fn ordinary_choices_can_pin_a_mode_and_must_pin_it_for_a_return() {
         for access in DelegateAccess::ALL {
             for child in [None, Some("t-one")] {
-                for mode in [None, Some("plan"), Some("workspace-write"), Some("unknown")] {
+                for mode in [
+                    None,
+                    Some("plan"),
+                    Some("workspace-write"),
+                    Some("full-access"),
+                    Some("auto"),
+                    Some("unknown"),
+                    Some(""),
+                ] {
                     let member = json!({
                         "role":"reviewer", "target":{"instance":"work", "model":"one", "effort":"high"},
                         "access":access, "continue_child":child, "mode":mode
                     });
                     let pick: SavedChoice = serde_json::from_value(json!({"members":[member]})).unwrap();
-                    let expected = if child.is_some() && access == DelegateAccess::Parent {
-                        matches!(mode, Some("plan" | "workspace-write"))
-                    } else {
-                        mode.is_none()
+                    let expected = match (access, child) {
+                        (DelegateAccess::Parent, None) => {
+                            matches!(mode, None | Some("plan" | "workspace-write" | "full-access" | "auto"))
+                        }
+                        (DelegateAccess::Parent, Some(_)) => {
+                            matches!(mode, Some("plan" | "workspace-write" | "full-access" | "auto"))
+                        }
+                        _ => mode.is_none(),
                     };
                     assert_eq!(pick.is_valid(), expected, "{pick:?}");
                 }
@@ -779,6 +791,17 @@ mod tests {
                 }
             }
         }
+        let mut pinned = picks.clone();
+        for member in &mut pinned.members {
+            member.access = DelegateAccess::Parent;
+            member.mode = Some("plan".into());
+        }
+        let mut offered = targets.clone();
+        offered[0].mode = Some("plan".into());
+        let resolved = catalog.resolve_choice(&pinned, &offered).unwrap();
+        assert_eq!(resolved.saved.as_deref(), Some(&pinned));
+        offered[0].mode = Some("full-access".into());
+        assert!(catalog.resolve_choice(&pinned, &offered).is_err());
         for member in &mut picks.members {
             member.access = DelegateAccess::FilesOnly;
         }
