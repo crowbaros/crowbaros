@@ -2,6 +2,7 @@ use super::Failure;
 use super::acts::ServiceAct;
 use crowbar_ipc::root_helper::{RootErrorCode, SERVICE_DIR, SERVICE_SOURCE_DIR, kept_up_service};
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
@@ -90,7 +91,7 @@ impl Services {
             .is_ok()
     }
 
-    pub(super) fn supervised_folders(&self, name: &str) -> Vec<Option<FolderId>> {
+    pub(super) fn supervised_folders(&self, name: &str) -> BTreeSet<Option<FolderId>> {
         let command = format!("runsv\0{name}\0");
         let replaced = PathBuf::from(format!("{} (deleted)", self.supervisor.display()));
         let is_its_supervisor = |process: &PathBuf| {
