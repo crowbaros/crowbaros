@@ -3449,9 +3449,14 @@ from what [Lever supports today](../lever/README.md#delegate).
   contributes changes. While applying, hold those decisions until the
   worker finishes. Check for an active application when recording the
   choice, including when the review started earlier. Recheck the attached
-  turns and working files after a restart and before each write.
-  After the full file scan, check authority again so Stop and changes
-  to the goal during that scan reach the worker before the write.
+  turns and working files after a restart and before each write. Read
+  the chosen files in full before the first write. For later writes in
+  that application, walk each copy again and check its Git state and
+  ignore rules. Reuse a file digest only at the same path in the same
+  copy with the same device, inode, size, mode, modification time and
+  change time. Read the selected inputs and destination again for each
+  write. Recheck authority after each scan so Stop and changes to the
+  goal during that scan reach the worker before the write.
   Keep the decision with each contributing source in the receipt.
   A correction, a new choice or a change to a chosen version
   invalidates the earlier selection.

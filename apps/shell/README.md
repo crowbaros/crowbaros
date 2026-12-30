@@ -1704,9 +1704,10 @@ exercise the choices and verify which prompts reach the harness.
   copy. **Keep** leaves it alone. Discarding unique work takes a separate
   decision.
 
-  For an open goal, check the current instructions before choosing.
-  **Earlier choice** keeps the old turn on record. If the goal or a
-  chosen version changed, choose the whole set again. After Finish or
+  **Earlier choice** keeps the old turn on record. If one chosen version
+  changes, review the whole set, including the unchanged versions. For
+  an open goal, check the current instructions before choosing. A change
+  to the goal also requires a new choice. After Finish or
   Stop, **Recorded choice** shows the turn and goal revision you chose.
   If you made a thread independent, press P on the open goal to
   select its copy separately.
