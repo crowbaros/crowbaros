@@ -155,7 +155,7 @@ def exercise(stub, project, parent, guide):
     session.key('backspace')
     session.wait('Editing the draft did not send it', parent_here)
     compare()
-    drawer.frame(session, 'alternatives-04-compare', min_canvas=0.02)
+    drawer.frame(session, 'alternatives-04-compare', dialog_control='choose-version:' + tasks[0]['task'])
     tab(2)
     session.key('ret')
     child = tasks[0]['child']
@@ -178,13 +178,13 @@ def exercise(stub, project, parent, guide):
     session.key('spc')
     see('save-versions')
     session.check('Selection waits for Save choice', inspect() == revised)
-    drawer.frame(session, 'alternatives-06-selected', min_canvas=0.02)
+    drawer.frame(session, 'alternatives-06-selected', dialog_control='save-versions')
     press('save-versions')
     see('choose-version:' + tasks[0]['task'])
     saved = inspect()
     session.check('Saving refers to the reviewed revision and keeps all copies',
                   chosen(saved, revision) and [page(task) for task in tasks] == pages and copies.files(stub, guide) == original)
-    drawer.frame(session, 'alternatives-07-saved', min_canvas=0.02)
+    drawer.frame(session, 'alternatives-07-saved', dialog_control='compare-chosen')
     close()
 
     def kept():
@@ -223,7 +223,7 @@ def exercise(stub, project, parent, guide):
     see('remove-copies')
     press('remove-copies')
     see('discard-copy-work')
-    drawer.frame(session, 'alternatives-08-unique', min_canvas=0.02)
+    drawer.frame(session, 'alternatives-08-unique', dialog_control='discard-copy-work')
     close()
     session.check('Declining discard keeps all three endings', [page(task) for task in tasks] == pages)
     compare()

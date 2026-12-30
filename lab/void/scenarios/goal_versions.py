@@ -44,6 +44,60 @@ def selection(changes, copies):
     return result
 
 
+def layouts(stub, parent, child, draft):
+    session = stub.session
+
+    def resize(width, direction):
+        session.key('ctrl', 'alt', direction)
+        session.wait(f'The drawer reaches {width} pixels', lambda:
+                     (edge := stub.control(session.agent_view(), 'resize')) and edge['x'] - 1 == 1280 - width)
+
+    def visible(name):
+        session.wait('The drawer shows ' + name, lambda: name in side.controls(session.agent_view()))
+
+    for width in (379, 360):
+        resize(width, 'right')
+    session.key('ctrl', 'shift', 'g')
+    visible('goal-copies')
+    session.key('a')
+    visible('compare-chosen')
+    session.key('tab')
+    drawer.frame(session, 'alternatives-19-narrow', dialog_control='compare-chosen')
+    session.key('tab')
+    session.key('ret')
+    session.wait('The narrow drawer reopens the chosen thread', lambda: side.visible(session.agent_view(), child))
+    captures = {744: '20', 792: '21', 984: '22', 1032: '23'}
+    for width in range(408, 1033, 48):
+        resize(width, 'left')
+        if width in captures:
+            session.check('Resizing keeps the chosen thread', side.visible(session.agent_view(), child))
+            drawer.frame(session, f'alternatives-{captures[width]}-width-{width}', dialog_control='resize')
+    session.key('alt', 'left')
+    visible('goal-copies')
+    session.key('esc')
+    session.wait('Back keeps the draft', lambda: side.visible(session.agent_view(), parent)
+                 and session.agent_view()['draft'] == draft and 'goal-copies' not in side.controls(session.agent_view()))
+    session.key('ctrl', 'o')
+    session.wait('The Agent window has the keyboard', lambda: session.agent_view()['popped_out']
+                 and session.snapshot()['active']['class'] == 'com.crowbaros.Agent')
+    session.key('ctrl', 'shift', 'g')
+    visible('goal-copies')
+    session.key('a')
+    visible('compare-chosen')
+    session.key('tab')
+    time.sleep(0.5)
+    session.capture('drawer-alternatives-24-window')
+    session.key('esc')
+    visible('goal-copies')
+    session.key('esc')
+    drafts.show_drawer(session, 'ctrl', 'o')
+    session.type('s')
+    session.wait('The first key reaches the original draft', lambda: session.agent_view()['draft'] == draft + 's')
+    session.key('backspace')
+    session.wait('The message stays unsent', lambda: session.agent_view()['draft'] == draft)
+    session.check('Reading the saved choice starts no harness', not side.person(stub, op='status')['harness_started'])
+
+
 def combine(stub, project, work, receipt, earlier, guide, draft, files):
     session = stub.session
     parent, group = receipt['thread'], receipt['group']
@@ -177,3 +231,5 @@ print((root / 'chapter.txt').read_text() == {script.ORIGINAL + script.REVISED + 
     session.wait('The same conversation and draft are still ready', lambda:
                  (view := session.agent_view()) and side.visible(view, parent) and view['draft'] == draft
                  and drafts.no_access(view) and 'goal-copies' not in side.controls(view))
+    layouts(stub, parent, first['child'], draft)
+    session.check('Resizing and opening the Agent window leave the choice alone', versions() == reviewed)
