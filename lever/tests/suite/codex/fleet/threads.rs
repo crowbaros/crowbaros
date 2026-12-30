@@ -129,6 +129,8 @@ fn completed(owner: &RunningLever, text: &str) -> String {
     let mut person = handshake(&owner.person);
     let (thread, turn) = send(&mut person, None, text);
     assert_eq!(turn_events(&mut person, &thread, turn).last().unwrap()["event"], "done");
+    let renamed = call(&mut person, json!({"op":"rename","thread":thread,"title":"Heading"}));
+    assert_eq!(renamed["reply"], "ok", "{renamed}");
     thread
 }
 

@@ -1,4 +1,5 @@
 use super::*;
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::time::Duration;
@@ -21,19 +22,23 @@ struct Relay {
 impl Relay {
     fn start(owner: &RunningLever, mut review: Box<ReviewThreadMove>) -> Self {
         let listener = TcpListener::bind(loopback()).unwrap();
-        listener.set_nonblocking(true).unwrap();
         let endpoint = review.destination.address;
         review.destination.address = listener.local_addr().unwrap();
         let mut peer = handshake(&owner.person);
         ClientRequest::PairedThreads(Box::new(Request::Move { review }))
             .write_to(&mut peer)
             .unwrap();
-        let mut client = None;
-        wait_until("the move to reach the loopback relay", || {
-            client = listener.accept().ok();
-            client.is_some()
-        });
-        let (mut source, _) = client.unwrap();
+        let limit = Timespec::try_from(Duration::from_secs(15)).unwrap();
+        loop {
+            let mut fds = [PollFd::new(&listener, PollFlags::IN), PollFd::new(&peer, PollFlags::IN)];
+            assert_ne!(poll(&mut fds, Some(&limit)).unwrap(), 0, "No contact or reply");
+            if fds[0].revents().contains(PollFlags::IN) {
+                break;
+            }
+            let response = crate::common::read_frame(&mut peer).unwrap();
+            assert!(response.get("reply").is_none(), "Move ended before contact: {response}");
+        }
+        let (mut source, _) = listener.accept().unwrap();
         let mut destination = TcpStream::connect(endpoint).unwrap();
         for socket in [&source, &destination] {
             socket.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
@@ -185,6 +190,8 @@ fn two_reviewed_destinations_cannot_both_receive_one_conversation_even_when_the_
     let id = completed(&owner, "Choose the heading");
     let selected = proposed(&owner, &to, &id);
     let competing = proposed(&owner, &elsewhere, &id);
+    assert_eq!(selected.source_revision, competing.source_revision);
+    assert_eq!(selected.transfer.revision, competing.transfer.revision);
     let mut later = Relay::start(&owner, competing.clone());
     let mut earlier = Relay::start(&owner, selected.clone());
     earlier.ready();
