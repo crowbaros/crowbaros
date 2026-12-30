@@ -208,6 +208,9 @@ def call_tools(bridge, calls):
             call["_meta"] = {"sessionId": sid}
             if caller != "absent":
                 call["_meta"]["threadId"] = sid if caller == "main" else caller
+            if call.get("arguments", {}).get("goal") == "receipt":
+                goal = replies[-1]["goal"]
+                call["arguments"]["goal"] = {"goal": goal["goal"], "expected_revision": goal["revision"]}
             if call.get("arguments", {}).get("task") == "receipt":
                 call["arguments"]["task"] = task
             if group and call.get("arguments", {}).get("group") == "receipt":

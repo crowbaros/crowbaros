@@ -1,3 +1,5 @@
+mod proposals;
+
 use super::*;
 
 #[test]
@@ -480,7 +482,7 @@ fn a_request_still_waiting_at_assignment_holds_the_report_when_declined_even_aft
     let task = work.assign("read", "part 1");
     decline_own_request(&mut work, &approval);
     work.origin.restart();
-    held_after_retry(work, task);
+    held_after_retry(work, task, 2);
 }
 
 #[test]
@@ -500,10 +502,10 @@ fn declining_a_helpers_request_after_assignment_holds_the_report_even_when_its_t
     read_until(&mut work.origin.person, |event| {
         event["event"] == "subagent" && event["state"] == "done"
     });
-    held_after_retry(work, task);
+    held_after_retry(work, task, 2);
 }
 
-fn held_after_retry(mut work: Linked, task: String) {
+fn held_after_retry(mut work: Linked, task: String, turns: usize) {
     assert_eq!(work.assign("read", "part 1"), task);
     let (_route, address) = work.owner.route(&work.pair);
     assert_eq!(work.sync(&task, address)["response"]["state"], "working");
@@ -536,6 +538,48 @@ fn held_after_retry(mut work: Linked, task: String) {
             .as_array()
             .unwrap()
             .len(),
-        2
+        turns
     );
+}
+
+#[test]
+fn eight_pending_independent_results_cannot_hide_an_attached_send_or_retry() {
+    let mut work = Linked::new();
+    let (_route, address) = work.owner.route(&work.pair);
+    let saved = work.assign("saved", "wait");
+    let unknown = work.assign("unconfirmed", "wait");
+    lifecycle::miss_contact(&mut work.origin, &unknown);
+    for n in 1..=8 {
+        let recent = work.assign(&format!("recent-{n}"), "wait");
+        let child = work.origin.status(&recent, address, false).child.unwrap().thread;
+        lifecycle::detach(&mut work.owner, &child);
+        let receipt = work.sync(&recent, address);
+        assert_eq!(receipt["response"]["independent"], true, "{receipt}");
+        assert_eq!(receipt["response"]["state"], "working", "{receipt}");
+    }
+    let parent = &work.origin.thread;
+    let terminal = crate::codex::promotion::terminal(&work.origin.directory.0, &work.origin.lever);
+    let (ok, tasks) = terminal(&["tasks", parent], "");
+    assert!(ok, "{tasks}");
+    let send = format!("fleet sync {parent} {saved} IP:PORT");
+    let receipt = format!("fleet receipt {parent} {unknown} IP:PORT");
+    let retry = format!("fleet sync {parent} {unknown} IP:PORT");
+    let (ok, project) = terminal(&["project", work.read["project"].as_str().unwrap(), "--status"], "");
+    assert!(ok, "{project}");
+    let guidance = [&tasks, &project].map(|text| {
+        let offered = (text.find(&receipt), text.find("may start"), text.find(&retry));
+        (
+            text.contains(&send),
+            matches!(offered, (Some(c), Some(w), Some(s)) if c < w && w < s),
+        )
+    });
+    let mut drawer = handshake(&work.origin.lever.surface);
+    let page = call(&mut drawer, work.read);
+    let status = &page["status"][work.stop["change"]["goal"].as_str().unwrap()];
+    assert_eq!(status["more_tasks"], true);
+    let rows = status["tasks"].as_array().unwrap();
+    assert_eq!(rows.len(), 8);
+    let visible = [saved, unknown].map(|task| rows.iter().any(|row| row["id"] == task));
+    assert_eq!((guidance, visible), ([(true, true); 2], [true; 2]));
+    assert_eq!(work.owner.tasks().len(), 8);
 }
