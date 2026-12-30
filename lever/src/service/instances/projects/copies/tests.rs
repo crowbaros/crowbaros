@@ -6,6 +6,7 @@ use crate::factory::ProductionHarnessFactory;
 use crate::harness::HarnessConfig;
 use crate::project::copies::{CopyPlan, CopyTask, PersonSettings, SettingsFiles};
 use crate::service::decode::{MainCaller, MainProof};
+use crate::service::ops::{AutomaticWork, CheckedStart, StartFolder};
 use crate::service::wire;
 use crate::store::{CheckedFolder, DelegateGroup, Store};
 use crowbar_protocol::lever::{CopyStart, HarnessKind};
@@ -340,6 +341,101 @@ fn said(result: &Result<Box<ProjectCopy>, ProjectError>) -> &str {
 
 fn at(copy: &ProjectCopy) -> &Path {
     Path::new(&copy.working.path)
+}
+
+#[derive(Clone, Copy)]
+enum FirstCheck {
+    Timeout,
+    RulesChanged,
+    RulesRestored,
+}
+
+fn automatic_copy_check(work: impl Fn() -> AutomaticWork<'static>, change: FirstCheck) {
+    let mut desk = Desk::new();
+    let copy: ProjectCopy = serde_json::from_value(desk.create("draft")["copy"].clone()).unwrap();
+    let folders = crate::project::StartFolders::check(
+        &copy.working.path,
+        Path::new(&wire::default_cwd()),
+        &desk.service.recorded().reserved_project_folders().unwrap(),
+    )
+    .unwrap();
+    let db = rusqlite::Connection::open(desk.dir.join("state/lever.sqlite")).unwrap();
+    db.execute(
+        "UPDATE threads SET cwd=?1,copy_id=?2,project_id=?3,project_state='chosen',
+            harness_instance='fake',session_instance='fake' WHERE id=?4",
+        rusqlite::params![copy.working.path, copy.id, desk.project, PARENT],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO thread_launches(thread,folder_identity,folder_fingerprint,configured_access,receipt)
+         VALUES (?1,?2,?3,0,'{}')",
+        rusqlite::params![PARENT, copy.working.identity, folders.fingerprint()],
+    )
+    .unwrap();
+    let service = &mut desk.service;
+    for first in [true, false] {
+        assert!(matches!(
+            service.automatic_folder(PARENT, work(), &[]),
+            StartFolder::Checking
+        ));
+        let timeout = first && matches!(change, FirstCheck::Timeout);
+        if timeout {
+            service.instances.projects.last_mut().unwrap().deadline = Instant::now();
+        }
+        let mut ready = Vec::new();
+        until("the automatic check", || {
+            ready.extend(service.checked_projects());
+            !ready.is_empty()
+        });
+        let (_, ProjectCheck::Automatic { start, .. }, result) = ready.pop().unwrap() else {
+            panic!("expected a copy check")
+        };
+        assert_eq!(result.unanswered, timeout);
+        if first && !timeout {
+            let mut settings = service.instances.settings().clone();
+            settings
+                .project_delegation
+                .push(crowbar_protocol::lever::ProjectDelegation {
+                    folder: desk.source.to_str().unwrap().into(),
+                    allowed: BTreeSet::from(["fake".into()]),
+                });
+            service.instances.save_settings(settings).unwrap();
+            if matches!(change, FirstCheck::RulesRestored) {
+                let mut settings = service.instances.settings().clone();
+                settings.project_delegation.clear();
+                service.instances.save_settings(settings).unwrap();
+            }
+        }
+        let status = service.automatic_folder(PARENT, work(), &[CheckedStart { start, result }]);
+        if first {
+            assert!(matches!(status, StartFolder::Retry));
+        } else {
+            assert!(matches!(status, StartFolder::Ready(Some(_))));
+        }
+    }
+}
+
+#[test]
+fn a_report_rechecks_the_copy_after_the_first_check_times_out() {
+    for group in [None, Some("held")] {
+        automatic_copy_check(|| AutomaticWork::Results(group), FirstCheck::Timeout);
+    }
+}
+
+#[test]
+fn private_input_rechecks_the_copy_after_the_first_check_times_out() {
+    for steering in [false, true] {
+        automatic_copy_check(|| AutomaticWork::Delivery { steering }, FirstCheck::Timeout);
+    }
+}
+
+#[test]
+fn a_copy_rechecks_delegation_rules_that_changed_during_the_check() {
+    for change in [FirstCheck::RulesChanged, FirstCheck::RulesRestored] {
+        automatic_copy_check(|| AutomaticWork::Results(None), change);
+        automatic_copy_check(|| AutomaticWork::Results(Some("held")), change);
+        automatic_copy_check(|| AutomaticWork::Delivery { steering: false }, change);
+    }
 }
 
 #[test]

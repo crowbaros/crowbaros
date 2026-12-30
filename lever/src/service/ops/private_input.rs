@@ -123,7 +123,7 @@ impl Service {
             let work = super::AutomaticWork::Delivery { steering };
             let folder = match self.automatic_folder(thread, work, checked) {
                 StartFolder::Checking | StartFolder::Retry => continue,
-                StartFolder::Changed => {
+                StartFolder::Changed | StartFolder::Denied => {
                     events.extend(self.undelivered_input(&input, log));
                     continue;
                 }

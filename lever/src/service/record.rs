@@ -3100,8 +3100,10 @@ impl<'a> Recorder<'a> {
         group: &str,
         revision: u64,
         folder: &Folder,
+        allowed: bool,
     ) -> Result<(), String> {
-        self.store.confirm_report_folder(thread, group, revision, folder)
+        self.store
+            .confirm_report_folder(thread, group, revision, folder, allowed)
     }
 
     pub(super) fn set_report_harnesses(&mut self, runnable: &[String]) -> Result<(), String> {

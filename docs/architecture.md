@@ -3184,11 +3184,14 @@ today from the deliveries that establish these guarantees.
   spelled differently. Only the owner claims `threads.copy_id`.
   Recheck the copy, branch, source and applicable folder limits at
   Side admission, before each prompt and before steering, including
-  task notices after promotion. Check before claiming a report so a
-  denied result stays on hold. A direct thread keeps the ordinary
-  rules for the person’s messages, private input and reports from
-  allowed delegates. A Side or fork that inherits the copy checks the
-  original folder’s limits even on queued messages.
+  task notices after promotion. Retry an unanswered check or a check
+  whose rules changed while it ran. Check before claiming a report so a
+  denied result stays on hold. For a held goal report, distinguish a
+  changed folder from a harness restriction. Recheck both before
+  clearing the warning or returning the result. A direct thread keeps
+  the ordinary rules for the person’s messages, private input and
+  reports from allowed delegates. A Side or fork that inherits the
+  copy checks the original folder’s limits even on queued messages.
   Keep the binding through promotion and parent deletion. Check current
   bindings as well as paths when counting users for claims and removal.
   [One module](../lever/src/service/sides.rs) holds what an attached link

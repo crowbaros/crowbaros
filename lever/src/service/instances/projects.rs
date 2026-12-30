@@ -329,6 +329,7 @@ pub(in super::super) enum ProjectCheck {
     ReportFolder {
         report: crate::store::ReportFolder,
         reserved: Vec<Folder>,
+        check_limits: bool,
     },
     Automatic {
         start: AutomaticStart,
@@ -458,6 +459,11 @@ impl ProjectCheck {
             Self::Automatic { start, .. } if start.copy == Some(AutomaticCopy::CheckLimits) => {
                 return Ok(Some(&start.cwd));
             }
+            Self::ReportFolder {
+                report,
+                check_limits: true,
+                ..
+            } => return Ok(Some(&report.cwd)),
             Self::Destination { cwd, request, .. } if request.send_thread().is_some() => cwd,
             Self::Capture { cwd, .. } => cwd,
             Self::SendDelegate { folders, .. } => &folders.cwd,
@@ -1099,7 +1105,18 @@ impl Service {
         if owner.is_none() {
             self.instances.last_report_folder.clone_from(&report.group);
         }
-        self.start_project_check(None, ProjectCheck::ReportFolder { report, reserved });
+        let check_limits = match self.automatic_copy(&report.thread, &report.cwd) {
+            Ok(copy) => copy == Some(AutomaticCopy::CheckLimits),
+            Err(error) => return super::super::wire::store_failed(log, &error),
+        };
+        self.start_project_check(
+            None,
+            ProjectCheck::ReportFolder {
+                report,
+                reserved,
+                check_limits,
+            },
+        );
     }
 
     pub(in super::super) fn watch_projects(&mut self, peer: u64) {
@@ -1689,7 +1706,7 @@ impl Service {
         }
         let destination = match &mut check {
             ProjectCheck::Automatic { start, reserved } => reserved.take().map(|roots| (start.cwd.clone(), roots)),
-            ProjectCheck::ReportFolder { report, reserved } => Some((report.cwd.clone(), std::mem::take(reserved))),
+            ProjectCheck::ReportFolder { report, reserved, .. } => Some((report.cwd.clone(), std::mem::take(reserved))),
             ProjectCheck::Parent {
                 cwd,
                 continuation: true,

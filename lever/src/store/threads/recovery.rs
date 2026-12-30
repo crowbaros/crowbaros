@@ -154,11 +154,10 @@ impl Store {
         Ok(self
             .conn
             .prepare_cached(
-                "SELECT g.parent_thread,g.id,g.recovery_version,w.cwd FROM goal_wakes w
-             JOIN task_groups g ON g.id=w.group_id JOIN threads t ON t.id=g.parent_thread
-             JOIN goal_group_origins a ON a.group_id=g.id JOIN project_goals p ON p.id=a.goal
-             WHERE w.group_id IS NOT NULL AND w.held='goal-folder' AND g.delivery='held'
-               AND t.cwd=w.cwd AND t.copy_id IS w.copy_id AND NOT t.archived
+                "SELECT w.parent_thread,w.group_id,w.recovery_version,w.cwd FROM held_report_checks w
+             JOIN threads t ON t.id=w.parent_thread
+             JOIN goal_group_origins a ON a.group_id=w.group_id JOIN project_goals p ON p.id=a.goal
+             WHERE t.cwd=w.cwd AND t.copy_id IS w.copy_id AND NOT t.archived
                AND (?1 IS NULL OR (p.thread=?1 AND w.group_id>?2))
              ORDER BY w.group_id<=?2,w.group_id LIMIT 1",
             )?
@@ -180,14 +179,23 @@ impl Store {
         group: &str,
         revision: u64,
         folder: &crate::project::Folder,
+        allowed: bool,
     ) -> Result<(), String> {
         self.conn
             .execute(
-                "UPDATE goal_wakes SET held=NULL WHERE group_id=?1 AND held='goal-folder' AND cwd=?2
+                "UPDATE goal_wakes SET held=?6 WHERE group_id=?1 AND held IS NOT ?6 AND cwd=?2
+             AND EXISTS (SELECT 1 FROM held_report_checks WHERE group_id=?1)
              AND EXISTS (SELECT 1 FROM task_groups g JOIN threads t ON t.id=g.parent_thread
                WHERE g.id=?1 AND g.parent_thread=?3 AND g.delivery='held' AND g.recovery_version=?4
                  AND g.folder_id=?5 AND t.cwd=?2 AND t.copy_id IS goal_wakes.copy_id AND NOT t.archived)",
-                params![group, folder.path, thread, revision as i64, folder.identity],
+                params![
+                    group,
+                    folder.path,
+                    thread,
+                    revision as i64,
+                    folder.identity,
+                    (!allowed).then_some("goal-access")
+                ],
             )
             .map_err(|e| format!("Could not confirm the folder for these results. {e}"))?;
         Ok(())

@@ -61,18 +61,19 @@ pub(super) struct CheckedStart {
 
 type CheckedStarts = [CheckedStart];
 
-enum AutomaticWork<'a> {
+pub(super) enum AutomaticWork<'a> {
     Queued(&'a str),
     Results(Option<&'a str>),
     Wait(Option<FolderFingerprint>),
     Delivery { steering: bool },
 }
 
-enum StartFolder {
+pub(super) enum StartFolder {
     Ready(Option<FolderFingerprint>),
     Checking,
     Retry,
     Changed,
+    Denied,
 }
 
 pub(super) enum Drain<'a> {
@@ -770,7 +771,23 @@ impl Service {
         }
     }
 
-    fn automatic_folder(&mut self, thread: &str, work: AutomaticWork<'_>, checked: &CheckedStarts) -> StartFolder {
+    pub(super) fn automatic_copy(&self, thread: &str, cwd: &str) -> Result<Option<AutomaticCopy>, String> {
+        let record = self.recorded();
+        if !record.in_managed_copy(Some(thread), cwd)? {
+            return Ok(None);
+        }
+        Ok(Some(match record.shared_copy(thread)? {
+            Some(crate::store::SharedCopy::Direct) => AutomaticCopy::Direct,
+            _ => AutomaticCopy::CheckLimits,
+        }))
+    }
+
+    pub(super) fn automatic_folder(
+        &mut self,
+        thread: &str,
+        work: AutomaticWork<'_>,
+        checked: &CheckedStarts,
+    ) -> StartFolder {
         if self.checking_automatic_start(thread) {
             return StartFolder::Checking;
         }
@@ -778,17 +795,11 @@ impl Service {
             return StartFolder::Retry;
         };
         let copy = if matches!(work, AutomaticWork::Delivery { .. } | AutomaticWork::Results(_)) {
-            let record = self.recorded();
-            match record.in_managed_copy(Some(thread), &meta.cwd) {
-                Ok(false) if matches!(work, AutomaticWork::Delivery { steering: true }) => {
+            match self.automatic_copy(thread, &meta.cwd) {
+                Ok(None) if matches!(work, AutomaticWork::Delivery { steering: true }) => {
                     return StartFolder::Ready(None);
                 }
-                Ok(false) => None,
-                Ok(true) => match record.shared_copy(thread) {
-                    Ok(Some(crate::store::SharedCopy::Direct)) => Some(AutomaticCopy::Direct),
-                    Ok(_) => Some(AutomaticCopy::CheckLimits),
-                    Err(_) => return StartFolder::Retry,
-                },
+                Ok(copy) => copy,
                 Err(_) => return StartFolder::Retry,
             }
         } else {
@@ -820,21 +831,26 @@ impl Service {
         };
         let result = checked.iter().find(|item| item.start == start).map(|item| &item.result);
         if let Some(result) = result {
+            if result.unanswered {
+                return StartFolder::Retry;
+            }
             if copy.is_some() && (result.checked_copy.is_none() || result.matches().is_none()) {
                 return StartFolder::Changed;
             }
-            if copy == Some(AutomaticCopy::CheckLimits)
-                && !result
-                    .copy_limits(self)
-                    .is_ok_and(|limits| self.check_copy_harness(limits.as_ref(), &start.instance).is_ok())
-            {
-                return StartFolder::Changed;
+            let folder = (recovery_group.is_none() || result.destination.is_some())
+                .then(|| self.checked_automatic_folder(thread, &start.instance, &start.cwd, expected, result));
+            if copy == Some(AutomaticCopy::CheckLimits) && matches!(folder, Some(StartFolder::Ready(_))) {
+                match self.checked_copy_access(result, &start.instance) {
+                    Ok(true) => {}
+                    Ok(false) => return StartFolder::Denied,
+                    Err(_) => return StartFolder::Retry,
+                }
             }
             if recovery_group.is_some() && !self.recovery_store_matches(thread, &meta, result) {
                 return StartFolder::Changed;
             }
-            if recovery_group.is_none() || result.destination.is_some() {
-                return self.checked_automatic_folder(thread, &start.instance, &start.cwd, expected, result);
+            if let Some(status) = folder {
+                return status;
             }
         }
         let reserved = if home {
@@ -864,7 +880,7 @@ impl Service {
         match self.automatic_folder(thread, AutomaticWork::Delivery { steering: true }, checked) {
             StartFolder::Ready(_) => true,
             StartFolder::Checking | StartFolder::Retry => false,
-            StartFolder::Changed => {
+            StartFolder::Changed | StartFolder::Denied => {
                 self.set_notices(thread, turn, super::notices::Notices::Declined);
                 false
             }
@@ -1060,7 +1076,7 @@ impl Service {
                                     self.retry_delegate_drain(thread_id, person_retry);
                                     return;
                                 }
-                                StartFolder::Changed | StartFolder::Checking => {
+                                StartFolder::Changed | StartFolder::Denied | StartFolder::Checking => {
                                     self.turns.drain_done(thread_id);
                                     return;
                                 }
@@ -1179,7 +1195,7 @@ impl Service {
                             self.turns.retry_drain(thread_id, UNSAVED_RETRY);
                             return;
                         }
-                        StartFolder::Changed => {
+                        StartFolder::Changed | StartFolder::Denied => {
                             self.turns.drain_done(thread_id);
                             return;
                         }
@@ -1324,6 +1340,10 @@ impl Service {
                         checked,
                     ) {
                         StartFolder::Ready(folder) => Some((text, tasks, inputs, folder)),
+                        StartFolder::Denied => {
+                            hold = Some("goal-access");
+                            None
+                        }
                         StartFolder::Changed => {
                             hold = Some("goal-folder");
                             None
@@ -1422,6 +1442,10 @@ impl Service {
             let outcome = match folder {
                 StartFolder::Checking => continue,
                 StartFolder::Retry => RequestOutcome::default(),
+                StartFolder::Denied => {
+                    hold = Some("goal-access");
+                    RequestOutcome::default()
+                }
                 StartFolder::Changed => {
                     hold = Some("goal-folder");
                     RequestOutcome::default()
@@ -2036,14 +2060,21 @@ impl Service {
         self.check_first_copy(result)
     }
 
-    fn check_copy_harness(&self, limits: Option<&CopyLimits>, instance: &str) -> Result<(), RequestOutcome> {
+    pub(super) fn checked_copy_access(&self, result: &ProjectResult, instance: &str) -> Result<bool, RequestOutcome> {
+        self.copy_harness_allowed(result.copy_limits(self)?.as_ref(), instance)
+    }
+
+    fn copy_harness_allowed(&self, limits: Option<&CopyLimits>, instance: &str) -> Result<bool, RequestOutcome> {
         let revision = self.project_revision();
-        let allowed = limits
+        limits
             .filter(|_| self.project_settings_current(revision))
             .ok_or_else(CopyLimits::unchecked)
             .and_then(|limits| limits.permits(revision, instance))
-            .map_err(|error| error_outcome(error.code(), error.message()))?;
-        if !allowed {
+            .map_err(|error| error_outcome(error.code(), error.message()))
+    }
+
+    fn check_copy_harness(&self, limits: Option<&CopyLimits>, instance: &str) -> Result<(), RequestOutcome> {
+        if !self.copy_harness_allowed(limits, instance)? {
             return Err(error_outcome(
                 ErrorCode::Refused,
                 "This harness isn’t allowed in this project’s folder.",

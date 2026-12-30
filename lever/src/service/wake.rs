@@ -304,21 +304,30 @@ impl Service {
                     outcome.reply = outcome.reply.map(|reply| reply.for_draft(key));
                     outcome
                 }
-                ProjectCheck::ReportFolder { report, .. } => {
+                ProjectCheck::ReportFolder {
+                    report, check_limits, ..
+                } => {
                     if let Some(folders) = result.checked_folders()
                         && let Some(folder) = folders.session.first()
                         && self.session_matches_folders(&report.thread, &folders.session)
-                        && self
-                            .checked_thread_folder(
-                                &report.thread,
-                                &report.cwd,
-                                folders.projects(),
-                                result.checked_copy.as_ref(),
-                            )
-                            .is_ok()
-                        && let Err(error) =
-                            self.record()
-                                .confirm_report_folder(&report.thread, &report.group, report.revision, folder)
+                        && let Ok(parent) = self.checked_thread_folder(
+                            &report.thread,
+                            &report.cwd,
+                            folders.projects(),
+                            result.checked_copy.as_ref(),
+                        )
+                        && let Ok(allowed) = if check_limits {
+                            self.checked_copy_access(&result, &parent.harness_instance)
+                        } else {
+                            Ok(true)
+                        }
+                        && let Err(error) = self.record().confirm_report_folder(
+                            &report.thread,
+                            &report.group,
+                            report.revision,
+                            folder,
+                            allowed,
+                        )
                     {
                         wire::store_failed(log, &error);
                     }

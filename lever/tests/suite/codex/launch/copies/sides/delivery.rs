@@ -259,6 +259,131 @@ fn a_copy_owner_hears_about_a_withheld_review_once_allowed() {
     withheld_report(false, false);
 }
 
+fn goal_report_with_limits(branch_changed: bool) {
+    let dir = TempDir::new();
+    let root = dir.0.join("Book");
+    let desk = dir.0.join("Desk");
+    if branch_changed {
+        repo(&root);
+    } else {
+        fs::create_dir(&root).unwrap();
+    }
+    fs::create_dir(&desk).unwrap();
+    fs::write(dir.0.join("full"), "").unwrap();
+    let lever = start_with_instances(&dir.0, vec![codex_instance("desk", "Desk", &desk)]);
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &root);
+    let copy = prepared(&mut peer, &project);
+    let path = copy_path(&copy);
+    review_models(&mut peer, "fixture", path);
+    let sent = call(
+        &mut peer,
+        json!({
+            "op":"send","conversation":project,"project":project,"draft_key":"book","cwd":path,
+            "workspace":{"type":"existing_copy","id":copy["id"]},
+            "instance":"fixture","model":"fixture","mode":"unrestricted","text":"Plan the book"
+        }),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let parent = sent["thread"].as_str().unwrap();
+    assert_eq!(text_of(&turn_events(&mut peer, parent, 1)), "answered");
+    let saved = call(
+        &mut peer,
+        json!({
+            "op":"change-goal","version":1,"project":project,"thread":parent,"key":format!("{:032x}",1),
+            "change":{"kind":"add","turn":1,"text":"Check the book","stop_when":"Ask before printing"}
+        }),
+    );
+    assert_eq!(saved["reply"], "goal-changed", "{saved}");
+    fs::write(
+        dir.0.join("tool-calls"),
+        json!([bridge_assignment("review", "part 1")]).to_string(),
+    )
+    .unwrap();
+    let linked = call(
+        &mut peer,
+        json!({
+            "op":"send","conversation":project,"thread":parent,"draft_key":"review","expected_mode":"unrestricted",
+            "workspace":{"type":"existing_copy","id":copy["id"],"path":path},"text":"Use the review tools",
+            "goal":{"goal":saved["goal"]["goal"],"expected_revision":1}
+        }),
+    );
+    assert_eq!(linked["turn"], 2, "{linked}");
+    let receipt = tool_results(&mut peer, parent, 2);
+    let task = &receipt["replies"][0]["tasks"][0];
+    assert!(task["child"].is_string(), "{receipt}");
+    wait_until("the review to start", || dir.0.join("ready-1").exists());
+    let denied = json!([{"folder":root,"allowed":["desk"]}]);
+    set_limits(&mut peer, &json!([]), &denied);
+    if branch_changed {
+        git(path, &["switch", "-c", "other"]);
+    }
+    fs::write(dir.0.join("release-1"), "").unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
+    wait_until("the report to be held", || {
+        db.query_row("SELECT delivery='held' FROM task_groups", [], |row| {
+            row.get::<_, bool>(0)
+        })
+        .unwrap()
+    });
+    let goals = json!({"op":"project-goals","version":1,"project":project,"thread":parent});
+    if branch_changed {
+        let page = call(&mut peer, goals.clone());
+        let held = &page["goals"][0]["continuations"][0];
+        assert_eq!(
+            held["reason"],
+            crowbar_protocol::lever::GoalHold::Folder.reason(),
+            "{held}"
+        );
+        git(path, &["switch", copy["git"]["branch"].as_str().unwrap()]);
+        wait_until("the restored branch to leave only the harness limit", || {
+            let page = call(&mut peer, goals.clone());
+            page["goals"][0]["continuations"][0]["reason"] == crowbar_protocol::lever::GoalHold::Access.reason()
+        });
+    }
+    let page = call(&mut peer, goals.clone());
+    let result = &page["goals"][0]["continuations"][0];
+    assert_eq!(result["task"], task["task"], "{page}");
+    assert_eq!(result["state"], "held", "{result}");
+    let reason: Option<String> = db
+        .query_row("SELECT held FROM goal_wakes", [], |row| row.get(0))
+        .unwrap();
+    let tasks = call(&mut peer, json!({"op":"tasks","thread":parent}));
+    let held = &tasks["tasks"][0];
+    assert_eq!(held["recovery"]["return_hold"], "access", "{held}");
+    let release = json!({"op":"recover-tasks","thread":parent,"group":held["group"],
+        "revision":held["recovery"]["revision"],"action":{"kind":"return-results"}});
+    let blocked = call(&mut peer, release.clone());
+    assert_eq!(blocked["code"], "refused", "{blocked}");
+    assert_eq!(reason.as_deref(), Some("goal-access"), "{result}");
+    assert_eq!(result["reason"], crowbar_protocol::lever::GoalHold::Access.reason());
+    assert_eq!(turn_count(&mut peer, parent), 2);
+    set_limits(&mut peer, &denied, &json!([]));
+    wait_until("the original folder to allow this harness again", || {
+        let page = call(&mut peer, goals.clone());
+        page["goals"][0]["continuations"][0]["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("Review the saved result"))
+    });
+    let restored = call(&mut peer, json!({"op":"tasks","thread":parent}));
+    assert!(restored["tasks"][0]["recovery"]["return_hold"].is_null(), "{restored}");
+    let reply = call(&mut peer, release);
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    let report = turn_done(&mut peer, parent, 3);
+    assert_eq!(report["state"], "done", "{report}");
+    assert!(report["message"].as_str().unwrap().contains("Finding 1"), "{report}");
+}
+
+#[test]
+fn a_goal_report_held_by_a_harness_limit_explains_the_access_change() {
+    goal_report_with_limits(false);
+}
+
+#[test]
+fn a_goal_report_held_by_a_branch_change_rechecks_access_when_the_branch_returns() {
+    goal_report_with_limits(true);
+}
+
 #[test]
 fn a_direct_parent_hears_from_an_allowed_delegate_while_the_persons_harness_is_limited() {
     let dir = TempDir::new();
