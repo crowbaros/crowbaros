@@ -548,6 +548,65 @@ fn a_bridge_invoke_is_refused_during_sibling_typing_on_the_same_connection() {
 }
 
 #[test]
+fn a_bridge_paste_cannot_see_the_persons_selections_after_the_turn_ends() {
+    use crate::{data_device, primary_selection};
+    let mut w = world();
+    w.compositor.with(|state| state.set_yolo_mode(true));
+    w.app.listen_to_keyboard().unwrap();
+    assert_eq!(
+        ask_reply(&mut w.control, &format!(r#"{{"op":"focus_window","id":"{}"}}"#, w.id)),
+        r#"{"reply":"ok"}"#
+    );
+    let (dm, d) = data_device::data_device(&mut w.app);
+    let (pm, p) = primary_selection::device(&mut w.app);
+    let source = data_device::source(&mut w.app, dm, &["text/plain"]);
+    data_device::set_selection(&mut w.app, d, Some(source));
+    primary_selection::select(&mut w.app, pm, p, "text/plain");
+    let has_offer = |app: &mut Client, device| {
+        let mut offered = false;
+        while let Some(event) = app.take_event(device, "selection") {
+            offered |= matches!(event.args.as_slice(), [Arg::Object(Some(_))]);
+        }
+        offered
+    };
+    for device in [d, p] {
+        assert!(has_offer(&mut w.app, device), "missing initial selection");
+    }
+    let (mut ops, op, serial) = prepare_bridge_click(&mut w);
+    w.lever.tree_reply(bridge::Request::Ready { serial }).unwrap();
+    wait_for_invoke(&mut w, serial);
+    w.app.roundtrip().unwrap();
+    for device in [d, p] {
+        let selection = w.app.take_event(device, "selection").unwrap();
+        assert!(matches!(selection.args.as_slice(), [Arg::Object(None)]));
+    }
+    w.lever
+        .tree_reply(bridge::Request::Finished { serial, accepted: 1 })
+        .unwrap();
+    assert!(matches!(ops.wait_op(op, WAIT).unwrap(), OpOutcome::Done { .. }));
+    w.lever.end_turn(THREAD).unwrap();
+    w.lever.roundtrip().unwrap();
+    w.app.roundtrip().unwrap();
+    let other = data_device::data_device(&mut w.app).1;
+    let primary = primary_selection::device(&mut w.app).1;
+    w.app.roundtrip().unwrap();
+    for device in [d, p, other, primary] {
+        assert!(
+            !has_offer(&mut w.app, device),
+            "a delayed Paste received a personal selection"
+        );
+    }
+    std::thread::sleep(Duration::from_millis(550));
+    w.app.roundtrip().unwrap();
+    for device in [d, p, other, primary] {
+        assert!(
+            has_offer(&mut w.app, device),
+            "the person did not get the selection back"
+        );
+    }
+}
+
+#[test]
 fn a_bridge_invoke_outlives_cancellation_on_the_same_connection() {
     for interrupt in ["destroy", "turn", "person"] {
         let mut w = world();

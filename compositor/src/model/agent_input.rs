@@ -622,7 +622,12 @@ impl AgentInput {
         }))
     }
 
-    pub(crate) fn finish_bridge_delivery(&mut self, bridge: &BridgeSelections, thread: &str, accepted: Option<bool>) {
+    pub(crate) fn finish_bridge_delivery(
+        &mut self,
+        bridge: &BridgeSelections,
+        thread: &str,
+        accepted: Option<bool>,
+    ) -> Instant {
         if accepted == Some(true) {
             self.record_agent_serial(bridge.client, bridge.serial, thread, SerialOrigin::AppAct);
         }
@@ -632,12 +637,13 @@ impl AgentInput {
             Duration::from_secs(3)
         };
         self.selection_boundaries.entry(bridge.client).or_default().last_human = self.human_serials.back().copied();
+        let until = Instant::now() + delay;
         self.bridge_deliveries.insert(
             bridge.client,
             BridgeDelivery {
                 receiver: bridge.receiver,
                 serial: bridge.serial,
-                until: Instant::now() + delay,
+                until,
                 pending: accepted.is_none(),
                 accepted: accepted == Some(true),
             },
@@ -653,6 +659,19 @@ impl AgentInput {
                 self.agent_serials.push_back(event);
             }
         }
+        until
+    }
+
+    pub(crate) fn expire_bridge_delivery(&mut self, client: ClientId) -> bool {
+        if self
+            .bridge_deliveries
+            .get(&client)
+            .is_some_and(|delivery| delivery.until <= Instant::now())
+        {
+            self.bridge_deliveries.remove(&client);
+            return true;
+        }
+        false
     }
 
     pub(crate) fn selection_writer(
@@ -767,9 +786,7 @@ impl AgentInput {
         self.client_pointer_focus.remove(&client);
         self.remove_selection_holder(client);
         self.selection_boundaries.remove(&client);
-        self.bridge_deliveries.retain(|&id, delivery| {
-            id != client && !matches!(delivery.receiver, Receiver::Bridge(lever, _) if lever == client)
-        });
+        self.bridge_deliveries.remove(&client);
         self.agent_serials.retain(|event| event.client != client);
         self.client_keymap.remove(&client);
     }
@@ -923,17 +940,18 @@ impl AgentInput {
         }
     }
 
+    pub(crate) fn finish_cancelled_bridge(&mut self, receiver: Receiver, serial: u32) -> Option<(ClientId, Instant)> {
+        let now = Instant::now();
+        let (&client, delivery) = self
+            .bridge_deliveries
+            .iter_mut()
+            .find(|(_, d)| d.pending && d.receiver == receiver && d.serial == serial && now < d.until)?;
+        delivery.pending = false;
+        delivery.until = now + BRIDGE_CLICK_DELAY;
+        Some((client, delivery.until))
+    }
+
     pub(crate) fn take_tree_reply(&mut self, receiver: Receiver, serial: u32, ready: bool) -> Option<PendingPacedOp> {
-        if !ready
-            && let Some(delivery) = self
-                .bridge_deliveries
-                .values_mut()
-                .find(|d| d.pending && d.receiver == receiver && d.serial == serial && Instant::now() < d.until)
-        {
-            delivery.pending = false;
-            delivery.until = Instant::now() + BRIDGE_CLICK_DELAY;
-            return None;
-        }
         let (&id, _) = self.pending_paced.iter().find(|(_, op)| {
             matches!(&op.action, PacedAction::TreeReply { receiver: to, serial: sent, preparing, .. }
                 if *sent == serial && *to == receiver && (!ready || preparing.is_some()))
@@ -1458,6 +1476,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_delivery_guards_the_app_after_the_manager_disconnects() {
+        let mut input = AgentInput::default();
+        input.set_selection_holder(1, FocusHolder::Agent("one".into()));
+        let receiver = Receiver::Bridge(3, 7);
+        let bridge = input.note_tree_selection(1, "one", 14, receiver).unwrap();
+        input.finish_bridge_delivery(&bridge, "one", Some(true));
+        input.forget_client(3);
+        input.clear_window_owners_and_serials();
+        input.record_human_serial(15);
+        input.set_selection_holder(1, FocusHolder::Human);
+        for selection in [Selection::Clipboard, Selection::Primary] {
+            assert_eq!(input.selection_writer(1, 15, selection), None);
+        }
+        assert!(input.bridge_in_use(1));
+        input.forget_client(1);
+        assert!(!input.bridge_in_use(1));
+    }
+
+    #[test]
     fn a_delivery_covers_the_delayed_click_but_never_reopens_for_a_duplicate_reply() {
         for accepted in [None, Some(true), Some(false)] {
             let mut input = AgentInput::default();
@@ -1487,14 +1524,14 @@ mod tests {
                 assert_eq!(input.selection_writer(1, 0, selection), None);
             }
             if accepted.is_none() {
-                input.take_tree_reply(Receiver::Bridge(3, 8), 14, false);
-                input.take_tree_reply(receiver, 15, false);
+                input.finish_cancelled_bridge(Receiver::Bridge(3, 8), 14);
+                input.finish_cancelled_bridge(receiver, 15);
                 assert!(input.bridge_deliveries[&1].pending);
-                input.take_tree_reply(receiver, 14, false);
+                input.finish_cancelled_bridge(receiver, 14);
                 assert!(!input.bridge_deliveries[&1].pending);
             }
             input.bridge_deliveries.get_mut(&1).unwrap().until = Instant::now();
-            input.take_tree_reply(receiver, 14, false);
+            input.finish_cancelled_bridge(receiver, 14);
             assert!(!input.bridge_in_use(1));
             input.record_human_serial(16);
             for selection in [Selection::Clipboard, Selection::Primary] {

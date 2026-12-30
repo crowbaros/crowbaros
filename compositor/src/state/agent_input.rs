@@ -11,6 +11,10 @@ use crate::{
 };
 
 impl State {
+    pub(crate) fn human_selection_available(&self, client: ClientId) -> bool {
+        !self.agent_input.bridge_in_use(client)
+    }
+
     /// Whether the person stopped every Agent's input, with Super+Escape or
     /// the mark's stop.
     pub(crate) fn agent_input_stopped(&self) -> bool {

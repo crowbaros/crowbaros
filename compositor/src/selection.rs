@@ -192,12 +192,18 @@ impl State {
     /// devices: as it gains the keyboard, and when the selection changes
     /// while it holds it.
     pub(crate) fn offer_selection(&mut self, client_id: ClientId) {
-        let source = self.data.live_selection();
+        let source = self
+            .data
+            .live_selection()
+            .filter(|_| self.human_selection_available(client_id));
         self.offer_source_to_client(client_id, source);
     }
 
     pub(crate) fn offer_selection_on(&mut self, client_id: ClientId, device: u32) {
-        let source = self.data.live_selection();
+        let source = self
+            .data
+            .live_selection()
+            .filter(|_| self.human_selection_available(client_id));
         self.offer_specific_source_on(client_id, device, source);
     }
 
@@ -300,7 +306,7 @@ impl State {
         let source = self
             .primary
             .selection
-            .filter(|source| self.primary.sources.contains_key(source));
+            .filter(|source| self.primary.sources.contains_key(source) && self.human_selection_available(client_id));
         self.offer_primary_source_to_client(client_id, source);
     }
 
@@ -308,7 +314,7 @@ impl State {
         let source = self
             .primary
             .selection
-            .filter(|source| self.primary.sources.contains_key(source));
+            .filter(|source| self.primary.sources.contains_key(source) && self.human_selection_available(client_id));
         self.offer_specific_primary_on(client_id, device, source);
     }
 }

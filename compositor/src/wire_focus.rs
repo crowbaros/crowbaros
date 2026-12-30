@@ -23,6 +23,16 @@ use crate::{
 };
 
 impl State {
+    pub(crate) fn bridge_delivery_expired(&mut self, client: ClientId) {
+        if self.agent_input.expire_bridge_delivery(client)
+            && self.keyboard_client() == Some(client)
+            && self.agent_input.selection_holder(client) == Some(&FocusHolder::Human)
+        {
+            self.offer_selection(client);
+            self.offer_primary_selection(client);
+        }
+    }
+
     pub(crate) fn restore_primary_offer(&mut self, client_id: ClientId) {
         if let Some(thread) = self.agent_selection_holder_for_client(client_id) {
             let current = self.agent_thread(&thread).and_then(|state| state.primary);
@@ -66,7 +76,8 @@ impl State {
     }
 
     pub(crate) fn finish_bridge_selections(&mut self, bridge: &BridgeSelections, thread: &str, accepted: Option<bool>) {
-        self.agent_input.finish_bridge_delivery(bridge, thread, accepted);
+        let until = self.agent_input.finish_bridge_delivery(bridge, thread, accepted);
+        self.set_timer(until, crate::event_loop::TimerKey::BridgeDelivery(bridge.client));
         let accepted = accepted == Some(true);
         if let Some((serial, source)) = bridge.clipboard {
             if accepted

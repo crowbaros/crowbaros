@@ -427,6 +427,10 @@ impl State {
         serial: u32,
         ready: bool,
     ) -> Option<PendingPacedOp> {
+        if !ready && let Some((client, until)) = self.agent_input.finish_cancelled_bridge(receiver, serial) {
+            self.set_timer(until, TimerKey::BridgeDelivery(client));
+            return None;
+        }
         let pending = self.agent_input.take_tree_reply(receiver, serial, ready)?;
         self.cancel_timer(pending.timer);
         Some(pending)
