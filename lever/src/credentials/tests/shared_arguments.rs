@@ -150,3 +150,58 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn form_separators_and_json_fields_are_not_boundaries_in_a_header_or_shell_assignment() {
+    let mut missed = Vec::new();
+    for token in [
+        "$TOKEN",
+        "${TOKEN}",
+        "$(gh auth token)",
+        "${{ secrets.KEY }}",
+        "<your token>",
+    ] {
+        for text in [
+            format!(r#"curl -H "Authorization: Bearer {token}&mode=example-private""#),
+            format!(r#"export "PASSWORD={token}",mode=example-private"#),
+            format!(r#"curl -d "client_secret={token}","example-private""#),
+            format!(r#"curl -H "Authorization: Bearer {token}"}}!example-private"#),
+            format!(r#"curl -H "Authorization: Bearer {token}"}}!"#),
+        ] {
+            if !in_definition(&text) {
+                missed.push(text);
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{missed:?}");
+}
+
+#[test]
+fn each_supported_reference_can_fill_a_complete_argument_in_scripts_and_examples() {
+    let mut blocked = Vec::new();
+    for token in [
+        "$TOKEN",
+        "${TOKEN}",
+        "$(gh auth token)",
+        "${{ secrets.KEY }}",
+        "<your token>",
+    ] {
+        for command in [
+            format!(r#"curl -H "Authorization: Bearer {token}" https://example.org"#),
+            format!(r#"curl --header "Authorization: Bearer {token}""#),
+            format!(r#"curl -d "client_secret={token}&mode=read""#),
+            format!(r#"tool --token "{token}""#),
+        ] {
+            for text in [
+                format!("Run `{command}`."),
+                format!("bash -c '{command}'"),
+                serde_json::json!({"command": &command, "name":"Check"}).to_string(),
+            ] {
+                if in_definition(&text) {
+                    blocked.push(text);
+                }
+            }
+        }
+    }
+    assert!(blocked.is_empty(), "{blocked:?}");
+}
