@@ -307,14 +307,16 @@ impl Contact {
             }
             Self::Receipt => eprintln!("Could not check the receipt. No assignment or Stop was sent."),
             Self::Decide => eprintln!("Could not check the question. No assignment or answer was sent."),
-            Self::Stop | Self::Sync => {
-                let action = if self == Self::Stop { "Stop" } else { "Assignment" };
-                eprintln!(
-                    "{action} unconfirmed. For an open assignment use fleet sync {} {} IP:PORT with the same machine.",
-                    thread.escape_debug(),
-                    task.escape_debug()
-                );
-            }
+            Self::Stop => eprintln!(
+                "Stop unconfirmed. Request Stop again on the same machine with crowbar-agent fleet stop {} {} IP:PORT.",
+                thread.escape_debug(),
+                task.escape_debug()
+            ),
+            Self::Sync => eprintln!(
+                "Assignment unconfirmed. Check {} with crowbar-agent tasks {} before retrying.",
+                task.escape_debug(),
+                thread.escape_debug()
+            ),
         }
     }
 }
