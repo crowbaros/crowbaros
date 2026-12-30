@@ -92,7 +92,7 @@ In the terminal on the originating machine use the local project ID for
 
 Lever saves the assignment on the originating machine before sending it.
 The selected goal owns the assignment and receives its result.
-A decline or failure on a turn that ended before you assigned this work
+A decline or failure that happened before you assigned this work
 cannot hold up its report. You can also send new work after resuming a
 stopped goal. If you stopped the whole conversation, send a new message
 there first. Stopping another goal leaves this one alone, even if both
@@ -116,8 +116,10 @@ the result meets the goal.
 The assigned machine can finish even when the conversation cannot take
 its report. For example, you might decline a request for this goal
 after you assign the work. That includes a request already waiting
-when you made the assignment. Look for **Report on hold** beside the
-answer and check the reason. Open the original conversation or run
+when you made the assignment, even if a helper asked on a turn that
+has ended. An interruption after assignment can also hold the report,
+even when a newer turn finished first. Look for **Report on hold**
+beside the answer and check the reason. Open the original conversation or run
 `crowbar-agent tasks PARENT` for [recovery choices](README.md#recover-tasks).
 
 After a lost acknowledgment, choose **Reconnect** and enter the current
@@ -133,6 +135,11 @@ assignment if it never arrived. They keep the original task ID.
 Repeating `assign-goal` with the same choices and key can also start
 work. It recovers the original task ID even when that task took the
 destination's last place.
+
+`crowbar-agent tasks PARENT` shows the receipt command before the retry
+and explains what retrying can start. If the task already has a child,
+the link is missing or the goal changed, check the receipt. A saved
+task that never left this machine has no remote receipt.
 
 A saved brief cannot start after a goal edit or while its link is missing.
 Without a receipt, delivery stays unconfirmed. Use **Stop group** in the
@@ -179,6 +186,12 @@ another check. A protected request stays on the owning machine. If an
 answer has no receipt, check the request again before trying to answer.
 
 Use `crowbar-agent fleet stop PARENT TASK IP:PORT` for just that assignment.
+If the terminal loses contact while requesting Stop, repeat `fleet stop`
+with the same parent and task on the same machine. Check
+`crowbar-agent tasks PARENT`. Use `fleet sync` to follow up a Stop only
+when the task says **Stop requested**. Otherwise Sync could send the
+assignment for the first time.
+
 Only the person can request Stop for a single paired assignment. The
 parent Agent can ask to stop its whole group with `cancel_task`.
 Stop a whole group in the drawer or with
