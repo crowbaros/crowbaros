@@ -49,6 +49,12 @@ fn verify_choice(source: &Source) -> Result<()> {
     Ok(())
 }
 
+impl Plan {
+    pub(super) fn choices_current(&self) -> bool {
+        self.sources.iter().all(|source| verify_choice(source).is_ok())
+    }
+}
+
 pub(super) struct Selection {
     pub(super) preview: IntegrationPreview,
     pub(super) selected: Vec<CopyChange>,
@@ -695,7 +701,6 @@ impl Selection {
             for (index, source) in plan.sources.iter().enumerate() {
                 let copy = &source.copy;
                 copies::verify_launch(copy)?;
-                verify_choice(source)?;
                 let root = scope(&copy.working);
                 let places = Places::for_integration(&root, &plan.registered)?;
                 if head(&copy.working)? != self.heads[index]
