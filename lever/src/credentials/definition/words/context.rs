@@ -151,12 +151,25 @@ fn call(before: &str, at: usize) -> bool {
     before[..at - 1].ends_with(|c: char| c.is_alphanumeric() || c == '_')
 }
 
-fn named_argument(before: &str, at: usize) -> bool {
-    before[at..]
-        .rsplit(',')
-        .next()
-        .and_then(|argument| argument.trim_end().strip_suffix('='))
-        .is_some_and(|name| variable_end(name.trim()).is_some_and(str::is_empty))
+fn separates_arguments(before: &str, at: usize, next: &str, structured: bool) -> bool {
+    let prefix = before[at..].rsplit(',').next().unwrap_or_default().trim();
+    let Some(name) = prefix.strip_suffix('=') else {
+        return structured || prefix.is_empty();
+    };
+    variable_end(name.trim_end()).is_some_and(str::is_empty)
+        && (next.starts_with(')') || variable_end(next).is_some_and(|tail| tail.trim_start().starts_with('=')))
+}
+
+fn paragraph_break(text: &str) -> bool {
+    text.match_indices(['\n', '\r']).any(|(at, mark)| {
+        let rest = &text[at + 1..];
+        let rest = if mark == "\r" {
+            rest.strip_prefix('\n').unwrap_or(rest)
+        } else {
+            rest
+        };
+        rest.trim_start_matches([' ', '\t']).starts_with(['\n', '\r'])
+    })
 }
 
 impl<'a> Context<'a> {
@@ -207,20 +220,15 @@ impl<'a> Context<'a> {
             .is_none_or(|line| line.trim().is_empty());
         let mut discard = 0;
         for (depth, frame) in self.frames.iter().enumerate() {
+            let continues = discard == 0
+                && !blank
+                && !self.frames[depth + 1..]
+                    .iter()
+                    .any(|frame| matches!(frame, Frame::Quoted(Quote::Code | Quote::Single, _)));
             match frame {
                 Frame::Root => break,
-                Frame::Substitution(_)
-                    if discard == 0
-                        && !blank
-                        && !self.frames[depth + 1..]
-                            .iter()
-                            .any(|frame| matches!(frame, Frame::Quoted(Quote::Code | Quote::Single, _))) =>
-                {
-                    break;
-                }
-                Frame::Parentheses(at)
-                    if discard == 0 && !blank && before.trim_end().ends_with(['(', ',']) && call(before, *at) =>
-                {
+                Frame::Substitution(_) if continues => break,
+                Frame::Parentheses(at) if continues && before.trim_end().ends_with(['(', ',']) && call(before, *at) => {
                     break;
                 }
                 Frame::List(_) | Frame::Object(_) if depth == 0 => break,
@@ -324,6 +332,9 @@ impl<'a> Context<'a> {
     fn end_of_arguments<'s>(&self, mut rest: &'s str) -> Option<&'s str> {
         let mut nested = Self::new(self.text);
         while let Some((part, tail)) = rest.split_once(')') {
+            if paragraph_break(part) {
+                return None;
+            }
             nested = nested.through(rest, part.len());
             let closer = &rest[part.len()..];
             if nested.frames[0] == Frame::Root {
@@ -348,14 +359,10 @@ impl<'a> Context<'a> {
                     {
                         let end = rest.trim_start();
                         if let Some(tail) = end.strip_prefix(',') {
-                            let next = tail.trim_start();
-                            if !next.starts_with(')')
-                                && named_argument(&self.text[..start], at)
-                                && !variable_end(next).is_some_and(|tail| tail.trim_start().starts_with('='))
-                            {
+                            if !separates_arguments(&self.text[..start], at, tail.trim_start(), structured) {
                                 return false;
                             }
-                            let Some(closer) = self.end_of_arguments(next) else {
+                            let Some(closer) = self.end_of_arguments(tail) else {
                                 return false;
                             };
                             rest = closer;

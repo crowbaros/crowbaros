@@ -48,8 +48,6 @@ fn command_prefix(arg: &str) -> bool {
             | "-"
             | "*"
             | "+"
-            | "run:"
-            | "command:"
             | "RUN"
             | "if"
             | "then"
@@ -62,9 +60,11 @@ fn command_prefix(arg: &str) -> bool {
             | "time"
             | "exec"
             | "nohup"
-    ) || arg
-        .strip_suffix(['.', ')'])
-        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    ) || arg.eq_ignore_ascii_case("run:")
+        || arg.eq_ignore_ascii_case("command:")
+        || arg
+            .strip_suffix(['.', ')'])
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
         || super::starts_assignment(arg)
 }
 
