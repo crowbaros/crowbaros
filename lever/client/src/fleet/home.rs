@@ -4,7 +4,7 @@ use crowbar_protocol::lever::{
     AgentHomeReply, AgentHomeRequest, ClientRequest, DefinitionChange, DefinitionKind, DefinitionPath, DefinitionScope,
     FleetCall, FleetDestination, FleetHomeCall, FleetHomeReport, FleetPair, FleetReply, FleetReport, FleetRequest,
     HomeFile, HomeOffer, HomeReview, HomeSelection, LinkedProject, LinkedProjectReply, LinkedProjectRequest,
-    MAX_SHARED_DEFINITIONS, Reply, ReviewHome, SharedDefinition, is_definition_revision,
+    MAX_SHARED_DEFINITIONS, Reply, ReviewHome, SharedDefinition, definition_preview, is_definition_revision,
 };
 use std::io::IsTerminal;
 use std::net::SocketAddr;
@@ -121,8 +121,8 @@ fn removal(lever: &mut Connection, path: &DefinitionPath) -> io::Result<Option<S
 
 fn show_text(label: &str, text: &str) {
     eprintln!("{label}  ({} bytes)", text.len());
-    for line in text.split_terminator('\n') {
-        eprintln!("    | {}", line.escape_debug());
+    for line in definition_preview(text).split_terminator('\n') {
+        eprintln!("    | {line}");
     }
     if !text.ends_with('\n') {
         eprintln!("    No final line break");

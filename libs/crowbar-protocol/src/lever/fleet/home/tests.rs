@@ -3,6 +3,17 @@ use crate::lever::{ClientRequest, FleetMachine, FleetRequest, MachineId, Project
 use proptest::prelude::*;
 use serde_json::json;
 
+#[test]
+fn both_clients_can_show_printable_text_verbatim_without_activating_hidden_controls() {
+    let text = "Don't use \"force\".\tUse a\\b.\nCafe\u{301} ☕\n";
+    assert_eq!(definition_preview(text), text);
+    for hidden in ['\r', '\0', '\x1b', '\u{202e}', '\u{2066}', '\u{200b}', '\u{feff}'] {
+        let preview = definition_preview(&format!("a{hidden}b"));
+        assert!(!preview.contains(hidden));
+        assert!(preview.starts_with("a\\") && preview.ends_with('b'));
+    }
+}
+
 fn path(raw: &str) -> DefinitionPath {
     DefinitionPath::try_from(raw.to_owned()).unwrap()
 }

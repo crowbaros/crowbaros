@@ -5,7 +5,7 @@ use super::widgets::{
 use super::{LeverSettingsView as View, PageId};
 use crate::backend::home::{Answer, Pending, Query, Source};
 use crate::backend::{BackendError, LeverBackend};
-use crowbar_protocol::lever::{DefinitionKind, FleetMachine, HomeReview, ReviewHome};
+use crowbar_protocol::lever::{DefinitionKind, FleetMachine, HomeReview, ReviewHome, definition_preview};
 use crowbar_ui::{TEXT_BODY, TEXT_SUPPORTING, UiPalette};
 use gpui::{Context, Div, Focusable, Role, Task, Window, div, prelude::*, px, rgb};
 
@@ -371,11 +371,7 @@ fn version(title: &'static str, path: String, revision: Option<&str>, text: Opti
         group = group.child(mono_value(revision.to_owned(), palette));
     }
     if let Some(text) = text {
-        let shown = text
-            .split('\n')
-            .map(|line| line.escape_debug().to_string())
-            .collect::<Vec<_>>()
-            .join("\n");
+        let shown = definition_preview(text);
         let ending = if text.ends_with('\n') {
             "Final line break"
         } else {

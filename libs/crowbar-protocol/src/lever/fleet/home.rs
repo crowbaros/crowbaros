@@ -1,10 +1,24 @@
-use super::super::{DefinitionPath, DefinitionScope, MAX_DEFINITION_BYTES, is_definition_revision};
+use super::super::{DefinitionPath, DefinitionScope, MAX_DEFINITION_BYTES, UpdateProject, is_definition_revision};
 use super::{FleetDestination, FleetPair, LinkedProject};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub const MAX_SHARED_DEFINITIONS: usize = 16;
 pub const DEFINITION_CHUNK_BYTES: usize = 16 * 1024;
+
+pub fn definition_preview(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if UpdateProject::unsafe_character(ch) && !matches!(ch, '\n' | '\t')
+            || matches!(ch, '\u{00ad}' | '\u{200b}' | '\u{2060}' | '\u{feff}')
+        {
+            shown.extend(ch.escape_debug());
+        } else {
+            shown.push(ch);
+        }
+    }
+    shown
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
