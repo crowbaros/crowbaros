@@ -91,10 +91,12 @@ In the terminal on the originating machine use the local project ID for
    recovers its task ID even when the destination has no places left.
 
 Lever saves the assignment on the originating machine before sending it.
-The selected goal owns this assignment even if another goal owns the
-message you used to create it. Stopping one leaves the other alone.
-Declining a request on the first goal's message also leaves the second
-goal free to receive its result.
+The selected goal owns the assignment and receives its result. If you
+declined a request or the message failed before you made it a goal,
+you can still send the assignment and receive its answer. If you stopped
+the whole conversation, send a new message there first. Stopping another
+goal leaves this one alone, even if both came from the same message.
+
 The other machine receives the brief, choices and identifying information.
 The goal text, conversation history, Side questions, files, secrets,
 shares and root allowances stay where they are. Keep private information
@@ -110,14 +112,16 @@ It cannot establish that every test passed or that anything was checked in
 the local project. No files are copied back. The person decides whether
 the result meets the goal.
 
-Choose **Reconnect** and enter the current address from `fleet accept`,
-or run `crowbar-agent fleet sync PARENT TASK IP:PORT`. After a lost
-acknowledgment, **Retry contact** and `fleet sync` may deliver the saved
-assignment for the first time. They keep the original identity.
-To check without sending work, choose **Check assignment** or run
-`crowbar-agent fleet receipt PARENT TASK IP:PORT`. These only ask for
-a receipt. They cannot start or stop work, even if someone restores
-the link while the form is open.
+After a lost acknowledgment, choose **Reconnect** and enter the current
+address from `fleet accept`. Press **Enter** for **Check assignment** or
+run `crowbar-agent fleet receipt PARENT TASK IP:PORT`. Both actions only
+ask for a receipt. They cannot start or stop work, even if someone
+restores the link while the form is open.
+
+If delivery is still uncertain and you want to send the same assignment
+again, choose **Retry contact** or run
+`crowbar-agent fleet sync PARENT TASK IP:PORT`. These may start the saved
+assignment if it never arrived. They keep the original task ID.
 
 A saved brief cannot start after a goal edit or while its link is missing.
 Without a receipt, delivery stays unconfirmed. Use **Stop group** in the
@@ -141,7 +145,8 @@ keeps the owner, child and any returned answer and check. Stop on the
 goal no longer controls that thread. Follow it on its own machine.
 If the original assignment still owes a result, choose **Check result**
 or run `fleet receipt` with the same parent and task IDs. This checks
-only the original assignment.
+only the original assignment. While the goal is waiting for the result,
+both views keep it ahead of completed assignments.
 
 ## Reconnect, answer or stop
 
