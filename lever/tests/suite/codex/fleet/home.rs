@@ -422,6 +422,8 @@ fn a_private_selection_is_refused_as_a_whole_without_echoing_its_contents() {
     let mut latest = None;
     for text in [
         "Use token=example-private.",
+        "env: { API_KEY: $API_KEY//example-private\n}",
+        r#"Auth type: "Bearer" example-private"#,
         r#"PGAPPNAME="curl" psql -d 'password=$TOKEN&mode=example-private'"#,
         r#"APP="ssh" export "PASSWORD=$TOKEN example-private""#,
         r#"run("tool", "--password", "$TOKEN" + "example-private")"#,

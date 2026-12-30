@@ -352,3 +352,114 @@ fn reference_only_examples_can_name_an_authentication_scheme_or_collection() {
         assert!(in_definition(text), "{text}");
     }
 }
+
+#[test]
+fn a_bare_map_value_cannot_discard_a_literal_as_a_comment() {
+    let mut missed = Vec::new();
+    for field in ["API_KEY: $API_KEY", "DB_PASSWORD: <password>", "TOKEN: ${TOKEN}"] {
+        for line in ["\n", "\r\n", "\r"] {
+            for separator in ["//", " //"] {
+                let text = format!("env: {{ {field}{separator}example-private{line}}}");
+                if !in_definition(&text) {
+                    missed.push(text);
+                }
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{missed:?}");
+    assert!(!in_definition(
+        "{\n  \"token\": \"$TOKEN\" // set in the environment\n}"
+    ));
+}
+
+#[test]
+fn a_bearer_type_in_prose_cannot_hide_a_literal() {
+    let mut missed = Vec::new();
+    for text in [
+        r#"Auth type: "Bearer" example-private"#,
+        r#"Auth type: 'bearer' example-private"#,
+        r#"Auth type: "Bearer"  example-private"#,
+    ] {
+        if !in_definition(text) {
+            missed.push(text);
+        }
+    }
+    assert!(missed.is_empty(), "{missed:?}");
+    for text in [
+        r#"auth: { type: "bearer", token: "$TOKEN" }"#,
+        r#"auth: { token: "$TOKEN", type: "Bearer" }"#,
+    ] {
+        assert!(!in_definition(text), "{text}");
+        assert!(in_definition(&text.replace("$TOKEN", "example-private")), "{text}");
+    }
+}
+
+#[test]
+fn named_arguments_can_use_a_colon_without_loosening_reference_boundaries() {
+    let mut blocked = Vec::new();
+    for text in [
+        r#"Client.new(api_key: "$TOKEN", timeout: 30)"#,
+        r#"login(token: "$TOKEN", mode: "read")"#,
+        r#"get(url, headers: { Authorization: "Bearer $TOKEN" }, x: 1)"#,
+        r#"login(token: "$TOKEN",)"#,
+    ] {
+        if in_definition(text) {
+            blocked.push(text);
+        }
+        assert!(in_definition(&text.replace("$TOKEN", "example-private")), "{text}");
+    }
+    assert!(blocked.is_empty(), "{blocked:?}");
+    for text in [
+        r#"login(token: "$TOKEN",example-private)"#,
+        r#"login(token: "$TOKEN" + "example-private", mode: 1)"#,
+        "Call helper(\nPASSWORD: \"$TOKEN\",example-private\n1) Next step.",
+    ] {
+        assert!(in_definition(text), "{text}");
+    }
+}
+
+#[test]
+fn a_blank_line_can_separate_indented_arguments_or_callback_statements() {
+    let mut blocked = Vec::new();
+    for text in [
+        "client = Client(\n    api_key=\"$TOKEN\",\n\n    timeout=30,\n)",
+        "client = Client(\n    api_key=\"$TOKEN\",\n\n)",
+        "https.get(url, { headers: { Authorization: \"Bearer $TOKEN\" } }, (res) => {\n  let body = \"\";\n\n  res.on(\"end\", done);\n});",
+    ] {
+        if in_definition(text) {
+            blocked.push(text);
+        }
+        assert!(in_definition(&text.replace("$TOKEN", "example-private")), "{text}");
+    }
+    assert!(blocked.is_empty(), "{blocked:?}");
+}
+
+#[test]
+fn an_invocation_can_follow_container_options_or_combined_flags() {
+    let mut blocked = Vec::new();
+    for text in [
+        r#"kubectl -n prod exec pod -- sh -c "tool --token $TOKEN --verbose""#,
+        r#"kubectl --namespace=prod exec pod -- sh -c "tool --token $TOKEN --verbose""#,
+        r#"docker compose exec app sh -c "tool --token $TOKEN --verbose""#,
+        r#"docker compose exec -T app sh -c "tool --token $TOKEN --verbose""#,
+        r#"docker run --rm alpine sh -c "tool --token $TOKEN --verbose""#,
+        r#"docker run --rm -it -e MODE=read alpine sh -c "tool --token $TOKEN --verbose""#,
+        r#"sudo -iu postgres psql "host=db password=$TOKEN dbname=app""#,
+        r#"sudo -nHu deploy sh -c "tool --token $TOKEN --verbose""#,
+    ] {
+        if in_definition(text) {
+            blocked.push(text);
+        }
+        assert!(in_definition(&text.replace("$TOKEN", "example-private")), "{text}");
+    }
+    assert!(blocked.is_empty(), "{blocked:?}");
+    for text in [
+        r#"kubectl -n bash exec pod -- tool -c "PASSWORD=$TOKEN example-private""#,
+        r#"docker run --rm bash -c "PASSWORD=$TOKEN example-private""#,
+        r#"docker compose exec bash -c "PASSWORD=$TOKEN example-private""#,
+        r#"sudo -iu bash -c "PASSWORD=$TOKEN example-private""#,
+        r#"sudo -iu curl psql -d "password=$TOKEN&mode=example-private""#,
+    ] {
+        assert!(in_definition(text), "{text}");
+    }
+}
