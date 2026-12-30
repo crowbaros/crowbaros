@@ -822,6 +822,47 @@ fn outcomes(preview: &Value) -> Vec<(&str, &str)> {
 }
 
 #[test]
+#[ignore = "measure a service preview on an idle worker"]
+fn service_previews_more_than_nine_thousand_reported_edits_with_five_hundred_ignore_rules() {
+    let root = TempDir::new();
+    let part = root.0.join("part");
+    fs::create_dir(&part).unwrap();
+    let paths = (0..9_216).map(|i| part.join(format!("{i:05}"))).collect::<Vec<_>>();
+    for path in &paths {
+        fs::write(path, "before\n").unwrap();
+    }
+    let mut h = ProjectTurn::start_in(TempDir::new(), root.0.clone(), root);
+    h.wait_for_prompt(1);
+    for path in &paths {
+        fs::write(path, "after\n").unwrap();
+    }
+    h.handle.push_event(HarnessEvent::FilesEdited {
+        thread_id: h.thread.clone(),
+        paths,
+    });
+    h.svc.on_harness_readable(&mut h.log);
+    h.finish(1, TurnOutcome::Done);
+    let mut h = h.restart();
+    let mut rules = (0..499).map(|i| format!("notes-{i}\n")).collect::<String>();
+    rules.push_str("part/00000\n");
+    for (ignore, first) in [("", "part/00000"), (rules.as_str(), "part/00001")] {
+        fs::write(h.root.0.join(".gitignore"), ignore).unwrap();
+        let start = Instant::now();
+        let seen = h.before(1);
+        let elapsed = start.elapsed();
+        eprintln!("9,216 reported edits, {} rules, {elapsed:?}", ignore.lines().count());
+        assert_eq!(seen["reply"], "recovery-preview", "{}", seen["message"]);
+        assert_eq!(seen["more"], 8_216);
+        let files = outcomes(&seen);
+        assert_eq!(files.len(), 1_000);
+        assert_eq!(files[0].0, first);
+        assert!(files.iter().all(|(_, outcome)| *outcome == "restores"));
+        assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    }
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
 fn a_batch_that_moves_a_folder_link_cannot_undo_someone_elses_edit_at_its_new_target() {
     use std::os::unix::fs::symlink;
 
