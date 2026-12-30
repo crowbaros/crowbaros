@@ -202,6 +202,7 @@ impl Service {
         }
         let query = TargetsQuery {
             thread: Some(thread),
+            project: None,
             cwd: Some(&folders.cwd),
             parent_instance: None,
             parent_mode: None,

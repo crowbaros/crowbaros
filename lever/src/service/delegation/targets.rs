@@ -15,6 +15,7 @@ use crowbar_protocol::lever::{
 
 pub(in crate::service) struct TargetsQuery<'a> {
     pub(in crate::service) thread: Option<&'a str>,
+    pub(in crate::service) project: Option<&'a str>,
     pub(in crate::service) cwd: Option<&'a str>,
     pub(in crate::service) parent_instance: Option<&'a str>,
     pub(in crate::service) parent_mode: Option<&'a str>,
@@ -80,6 +81,7 @@ impl Service {
         let has_home = self.pending_actions().has_agent_home();
         let rules = self.project_delegation();
         if copy.is_none()
+            && query.project.is_none()
             && !has_home
             && rules.is_empty()
             && self
@@ -104,6 +106,7 @@ impl Service {
             ProjectCheck::Targets {
                 caller,
                 thread: query.thread.map(str::to_owned),
+                project: query.project.map(str::to_owned),
                 parent_instance: query.parent_instance.map(str::to_owned),
                 parent_mode: query.parent_mode.map(str::to_owned),
                 instance: query.instance.map(str::to_owned),
@@ -150,19 +153,33 @@ impl Service {
                     .filter_map(|(rule, applies)| applies.then_some(rule))
                     .collect::<Vec<_>>()
             });
+        let project = match (
+            query.thread,
+            &result.checked_copy,
+            directory.and_then(CatalogDirectory::projects),
+        ) {
+            (Some(_), _, _) => None,
+            (_, Some((copy, _)), _) if query.project.is_none_or(|id| id == copy.project) => Some(copy.project.clone()),
+            (_, None, Some(folders)) => {
+                let root = crowbar_protocol::lever::LaunchWorkspace::Root {
+                    folder: Some(cwd.to_owned()),
+                };
+                let membership = match query.project {
+                    Some(id) => self.recorded().project_for_new_thread(Some(id), Some(&root), folders),
+                    None => self.recorded().starting_project(None, folders),
+                };
+                match membership {
+                    Ok(membership) => membership.single().map(str::to_owned),
+                    Err(error) => return error_outcome(error.code(), error.message()),
+                }
+            }
+            _ if query.project.is_some() => {
+                return error_outcome(ErrorCode::ProjectError, "Choose an available project folder.");
+            }
+            _ => None,
+        };
         let saved = limits.as_ref().and_then(|_| {
             let roster = result.roster.as_ref()?.as_ref().ok()?;
-            let project = match (query.thread, &result.checked_copy, directory?.projects()) {
-                (Some(_), _, _) => None,
-                (_, Some((copy, _)), _) => Some(copy.project.clone()),
-                (_, _, Some(folders)) => self
-                    .recorded()
-                    .starting_project(None, folders)
-                    .ok()?
-                    .single()
-                    .map(str::to_owned),
-                _ => None,
-            };
             Some(ScopedRoster { roster, project })
         });
         self.targets(

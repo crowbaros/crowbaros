@@ -708,6 +708,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         }),
         ClientRequest::DelegateTargets {
             thread: Some(thread()),
+            project: None,
             cwd: None,
             parent_instance: None,
             parent_mode: None,

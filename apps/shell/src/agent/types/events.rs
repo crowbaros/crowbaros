@@ -94,6 +94,7 @@ pub(crate) struct CatalogScope {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct DelegateTargetsKey {
     pub(crate) thread: Option<String>,
+    pub(crate) project: Option<String>,
     pub(crate) cwd: Option<String>,
     pub(crate) parent_instance: Option<String>,
     pub(crate) parent_mode: Option<String>,

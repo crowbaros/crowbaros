@@ -69,6 +69,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 )],
             );
             let key = crate::agent::types::DelegateTargetsKey {
+                project: None,
                 thread: Some(thread.thread.clone()),
                 cwd: Some(thread.cwd.clone()),
                 parent_instance: thread.instance.clone(),

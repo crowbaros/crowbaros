@@ -1596,6 +1596,7 @@ fn copies_lines(offer: &CopyOffer) -> Vec<String> {
 pub(crate) fn targets(lever: &mut Connection, thread: &str, instance: Option<&str>) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::DelegateTargets {
         thread: Some(thread.into()),
+        project: None,
         cwd: None,
         parent_instance: None,
         parent_mode: None,

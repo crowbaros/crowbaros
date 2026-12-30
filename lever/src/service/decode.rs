@@ -1609,6 +1609,10 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
         "delegate-targets" => {
             let thread = optional_filled(value, "thread", "Expected thread to be a non-empty string or null.")?;
             let cwd = optional_absolute(value, "cwd")?;
+            let project = optional_filled(value, "project", "Expected a project ID or null.")?;
+            if project.is_some() && (thread.is_some() || cwd.is_none()) {
+                return refused("Give a project and folder for a new thread, or the existing thread alone.");
+            }
             let parent_instance = optional_filled(value, "parent_instance", INSTANCE_OR_NULL)?;
             let parent_mode = optional_filled(
                 value,
@@ -1627,6 +1631,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             let instance = optional_filled(value, "instance", INSTANCE_OR_NULL)?;
             ClientRequest::DelegateTargets {
                 thread,
+                project,
                 cwd,
                 parent_instance,
                 parent_mode,
@@ -3226,6 +3231,7 @@ mod tests {
             }),
             ClientRequest::DelegateTargets {
                 thread: Some(thread()),
+                project: None,
                 cwd: None,
                 parent_instance: None,
                 parent_mode: None,
@@ -3233,6 +3239,7 @@ mod tests {
             },
             ClientRequest::DelegateTargets {
                 thread: None,
+                project: some("p-book"),
                 cwd: some("/tmp/project"),
                 parent_instance: some("opencode"),
                 parent_mode: some("full-access"),

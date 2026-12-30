@@ -1483,6 +1483,7 @@ impl AgentState {
         let cwd = self.cwd.source.clone().or_else(|| self.cwd().map(str::to_owned));
         DelegateTargetsKey {
             thread: self.thread.clone(),
+            project: self.draft_project().map(|project| project.id.clone()),
             cwd,
             parent_instance: self.active_instance().map(str::to_owned),
             parent_mode: self.shown_mode(),

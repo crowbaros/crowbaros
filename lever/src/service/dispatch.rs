@@ -987,6 +987,7 @@ impl Service {
             ClientRequest::Delegate(request) => self.handle_delegate(peer_id, request.into()),
             ClientRequest::DelegateTargets {
                 thread,
+                project,
                 cwd,
                 parent_instance,
                 parent_mode,
@@ -995,6 +996,7 @@ impl Service {
                 peer_id,
                 TargetsQuery {
                     thread: thread.as_deref(),
+                    project: project.as_deref(),
                     cwd: cwd.as_deref(),
                     parent_instance: parent_instance.as_deref(),
                     parent_mode: parent_mode.as_deref(),

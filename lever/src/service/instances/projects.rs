@@ -430,6 +430,7 @@ pub(in super::super) enum ProjectCheck {
     Targets {
         caller: Option<Box<MainCaller>>,
         thread: Option<String>,
+        project: Option<String>,
         parent_instance: Option<String>,
         parent_mode: Option<String>,
         instance: Option<String>,

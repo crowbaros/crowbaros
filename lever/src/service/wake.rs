@@ -504,6 +504,7 @@ impl Service {
                 }
                 ProjectCheck::Targets {
                     thread,
+                    project,
                     parent_instance,
                     parent_mode,
                     instance,
@@ -515,6 +516,7 @@ impl Service {
                         self.checked_targets(
                             &super::delegation::TargetsQuery {
                                 thread: thread.as_deref(),
+                                project: project.as_deref(),
                                 cwd: Some(&cwd),
                                 parent_instance: parent_instance.as_deref(),
                                 parent_mode: parent_mode.as_deref(),

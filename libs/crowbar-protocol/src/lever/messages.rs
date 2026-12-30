@@ -571,10 +571,12 @@ pub enum ClientRequest {
     LaunchThread(super::LaunchThread),
     Delegate(DelegateRequest),
     /// Who can be given a task, and the access each would have. A thread that
-    /// has not started yet is described by its folder, harness and mode.
+    /// has not started yet is described by its project, folder, harness and mode.
     DelegateTargets {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thread: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -6722,6 +6722,9 @@ When `thread` is given, Lever uses the parent thread's recorded folder and
 mode. A client composing a first message before a thread exists may omit
 `thread` and pass optional `cwd` (defaulting to Lever's home folder),
 `parent_instance` and `parent_mode` to list the exact choices for that folder.
+Include `project` with `cwd` when the person chose a project. Lever checks
+that the folder belongs to it, so two projects that share the same folder
+can offer different roles and teams.
 
 ```json
 {"op":"delegate-targets","thread":"t-01a2b3c4d5e6"}

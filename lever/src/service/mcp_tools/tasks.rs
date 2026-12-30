@@ -732,6 +732,7 @@ impl Service {
                     peer,
                     TargetsQuery {
                         thread: Some(thread),
+                        project: None,
                         cwd: None,
                         parent_instance: None,
                         parent_mode: None,

@@ -490,6 +490,51 @@ fn a_first_message_in_a_copy_waits_for_the_models_its_delegate_offers_there() {
 }
 
 #[test]
+fn a_shared_folder_lists_the_chosen_projects_role_for_the_first_message() {
+    let mut desk = Desk::new();
+    let folder = desk.folder("Book");
+    let other = desk.folder("Magazine");
+    let project = desk.open(&folder);
+    let second = desk.open(&other);
+    let added = desk.call(&json!({"op":"add-project-folder","project":second,"path":folder}));
+    assert_eq!(added["reply"], "project-saved", "{added}");
+    desk.add_codex();
+    let home = TempDir::new();
+    desk.svc.use_agent_home_for_test(home.0.clone());
+    let path = format!("project/{project}/roles/reviewer.md");
+    let request = json!({"op":"agent-home","action":"edit","path":path,"text":"Review the ending."});
+    let saved = desk
+        .svc
+        .handle_request(1, true, false, &request, &mut desk.log)
+        .reply
+        .unwrap_or_else(|| project_reply(&mut desk.svc, &mut desk.log, 1));
+    assert_eq!(saved["result"], "saved", "{saved}");
+    let mut query = json!({"op":"delegate-targets","cwd":folder,"instance":"review-codex",
+        "parent_instance":"review-codex","parent_mode":"unrestricted"});
+    let selected = |reply: &Value| {
+        assert_eq!(reply["reply"], "delegate-targets", "{reply}");
+        reply["saved"]["roles"]["review-codex"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|role| role["name"] == "reviewer")
+            .unwrap()["source"]["selected"]
+            .clone()
+    };
+    assert!(selected(&desk.call(&query)).is_null());
+    query["project"] = json!(project);
+    let listed = desk.call(&query);
+    assert_eq!(selected(&listed), path);
+    query["project"] = json!(second);
+    assert!(selected(&desk.call(&query)).is_null());
+    query["project"] = json!(project);
+    query["cwd"] = json!(other);
+    assert_eq!(desk.call(&query)["code"], "project-error");
+    query["thread"] = json!("existing");
+    assert_eq!(desk.call(&query)["code"], "invalid-request");
+}
+
+#[test]
 fn a_team_in_a_new_copy_uses_the_project_role_and_checks_effort_for_every_selected_model() {
     let mut desk = Desk::new();
     let folder = desk.folder("Book");
