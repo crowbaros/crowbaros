@@ -912,7 +912,7 @@ It needs no account or live Model. Open `drawer-workspace-*.png` in order.
 | Input | Frame | What to look for |
 | --- | --- | --- |
 | Type **Keep the notes**. | 01 | Draft and Sources each show **Visit**, **Preview** and **Bring here**. The draft is unsent. |
-| Choose **Preview** in each row. Scroll both rows out of view and back. | 02 | Draft shows Editor and Sources shows Files. Each has its own **Hide preview**. There are no shares on the draft. |
+| Choose **Preview** in each row. Scroll both rows out of view and back down to the latest reply. | 02 | Draft shows Editor and Sources shows Files. Each has its own **Hide preview**. There are no shares on the draft. |
 | Choose the picture under Sources. | 03 | Files appears beside the parent. The row offers a way back to the numbered workspace. Editor stays in its own preview. |
 | Choose **Back** with the workspace number. | 04 | The same rows are at the same heights. The message box still holds the draft. |
 | Hide both previews, scroll up a step and use **Visit** and **Back**. Type ** here**, visit Sources again and choose **Bring here** beside Files. | 05 | Files arrives on the personal workspace. Draft still offers **Visit**. Both rows still open their conversations. |

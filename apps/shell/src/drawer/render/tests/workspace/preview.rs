@@ -171,6 +171,66 @@ fn a_preview_scrolled_out_of_view_forgets_the_image_and_requests_nothing_until_v
 }
 
 #[gpui::test]
+fn a_picture_behind_jump_to_latest_does_not_request_frames(cx: &mut TestAppContext) {
+    let (model, view, win, mut peer) = parent_surface(cx, false, versions());
+    win.run_until_parked();
+    let area = view.read_with(win, |v, _| v.frame.borrow().thread_area.unwrap());
+    wheel_at(win, area.center(), -4096.);
+    let number = show(&view, win, &mut peer, "right");
+    let toggle = |win: &mut VisualTestContext| control_bounds(&view, win, "task-preview:right").unwrap().top();
+    let top = control_bounds(&view, win, "task-preview-visit:right").unwrap().top();
+    let offset = top - toggle(win);
+    let scroll = |win: &mut VisualTestContext, delta| {
+        wheel_at(win, area.center(), delta);
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+    };
+    scroll(win, f32::from(area.bottom() - top - px(20.)));
+    let jump = control_bounds(&view, win, "newest").unwrap();
+    let hidden_top = toggle(win) + offset;
+    assert!(
+        hidden_top < area.bottom() && hidden_top >= jump.top(),
+        "{hidden_top:?} {jump:?} {area:?}"
+    );
+    no_frames(&model, win, &mut peer);
+    assert_eq!(colour(&view, win, number), None);
+    scroll(win, -80.);
+    assert_eq!(request(&mut peer), number);
+    draw(&mut peer, number, "112233");
+    wait_for(win, |win| colour(&view, win, number) == Some([0x33, 0x22, 0x11, 255]));
+}
+
+#[gpui::test]
+fn a_picture_behind_the_top_fade_does_not_request_frames(cx: &mut TestAppContext) {
+    let mut parent = versions();
+    parent["turns"][2]["answer"] = json!("Read the rest.\n\n".repeat(45));
+    let (model, view, win, mut peer) = parent_surface(cx, false, parent);
+    win.run_until_parked();
+    let area = view.read_with(win, |v, _| v.frame.borrow().thread_area.unwrap());
+    let toggle = |win: &mut VisualTestContext| control_bounds(&view, win, "task-preview:right").unwrap().top();
+    let scroll = |win: &mut VisualTestContext, delta| {
+        wheel_at(win, area.center(), delta);
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+    };
+    let centre = area.center().y - toggle(win);
+    scroll(win, f32::from(centre));
+    let number = show(&view, win, &mut peer, "right");
+    let bottom = control_bounds(&view, win, "task-preview-visit:right").unwrap().bottom();
+    let offset = bottom - toggle(win);
+    scroll(win, f32::from(area.top() - bottom + px(3.)));
+    let behind = toggle(win) + offset - area.top();
+    assert!(view.read_with(win, |v, _| v.scroll.active.fade_top));
+    assert!(behind > px(0.) && behind < px(6.), "{behind:?}");
+    no_frames(&model, win, &mut peer);
+    assert_eq!(colour(&view, win, number), None);
+    scroll(win, 80.);
+    assert_eq!(request(&mut peer), number);
+    draw(&mut peer, number, "112233");
+    wait_for(win, |win| colour(&view, win, number) == Some([0x33, 0x22, 0x11, 255]));
+}
+
+#[gpui::test]
 fn a_virtualized_turn_resumes_its_preview_without_another_press(cx: &mut TestAppContext) {
     let mut parent = short_parent();
     parent["turns"].as_array_mut().unwrap().extend(

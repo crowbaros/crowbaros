@@ -130,8 +130,11 @@ def run(session):
 
         previews = set()
 
-        def ready():
-            found = controls(session.agent_view(), parent, pair, NOTE)
+        def ready(latest=False):
+            view = session.agent_view()
+            if latest and 'newest' in side.controls(view):
+                return None
+            found = controls(view, parent, pair, NOTE)
             return found if found and found.keys() == names | previews else None
 
         session.type(NOTE)
@@ -148,8 +151,8 @@ def run(session):
         session.scroll(1080, 420, direction='up', count=12)
         session.wait('Scrolling away hides both assignments and pictures',
                      lambda: controls(session.agent_view(), parent, pair, NOTE) == {})
-        session.scroll(1080, 420, direction='down', count=12)
-        before = session.wait('Both pictures return with their workspace controls without another press', ready)
+        session.scroll(1080, 420, direction='down', count=24)
+        before = session.wait('Both pictures return above the draft without another press', lambda: ready(latest=True))
         session.check('Both live owners match their receipts', at(session.snapshot(), home, None, initial))
         drawer.frame(session, 'workspace-02-previews', min_canvas=0.20)
         stub.click_control('task-preview-visit:' + right['task'], click=session.click)
