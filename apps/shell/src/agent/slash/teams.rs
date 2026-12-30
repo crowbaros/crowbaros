@@ -12,7 +12,7 @@ pub(crate) enum TeamStep {
         current: Option<Box<SavedChoice>>,
     },
     Choose {
-        team: Option<TeamOffer>,
+        team: Option<Box<TeamOffer>>,
         role: String,
         index: usize,
         picked: Vec<SavedMember>,
@@ -58,7 +58,7 @@ fn choose_team(team: &TeamOffer, state: &AgentState) -> (Item, String) {
     let take = match (reason, team.members.first()) {
         (Some(reason), _) => Take::Refuse(reason),
         (None, Some(first)) => step(TeamStep::Choose {
-            team: Some(team.clone()),
+            team: Some(Box::new(team.clone())),
             role: first.role.clone(),
             index: 0,
             picked: Vec::new(),
@@ -222,7 +222,7 @@ impl TeamStep {
                 } => {
                     let member = MemberMenu {
                         prefix,
-                        team: team.as_ref(),
+                        team: team.as_deref(),
                         role,
                         index: *index,
                         picked,
@@ -282,7 +282,7 @@ fn manage(
                     format!("{} · {}", member.target.model, member.target.effort),
                     "Change",
                     step(TeamStep::Choose {
-                        team: team.cloned(),
+                        team: team.cloned().map(Box::new),
                         role: member.role.clone(),
                         index,
                         picked: choice.members.clone(),
@@ -419,7 +419,7 @@ impl MemberMenu<'_> {
             && let Some(next) = team.members.get(members.len())
         {
             return step(TeamStep::Choose {
-                team: Some(team.clone()),
+                team: Some(Box::new(team.clone())),
                 role: next.role.clone(),
                 index: members.len(),
                 picked: members,

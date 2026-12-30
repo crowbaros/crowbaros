@@ -302,7 +302,7 @@ fn a_read_only_teammate_with_a_stale_session_cannot_be_selected_for_return() {
             rusqlite::params![child, before],
         )
         .unwrap();
-        assert_eq!(members(&mut peer, &parent), [original.clone()]);
+        assert_eq!(members(&mut peer, &parent), std::slice::from_ref(&original));
     }
     db.execute("UPDATE threads SET session_continuation_key=NULL WHERE id=?1", [child])
         .unwrap();
