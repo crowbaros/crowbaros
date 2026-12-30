@@ -196,3 +196,32 @@ fn quoted_references_must_cover_the_whole_value() {
     .collect();
     assert!(missed.is_empty(), "{missed:?}");
 }
+
+proptest! {
+    #[test]
+    fn a_private_suffix_never_turns_into_a_complete_quoted_reference(
+        suffix in "[!@#?&.,;_!?:*=()@<> \\[\\]A-Za-z0-9]{1,16}",
+    ) {
+        for reference in ["${TOKEN}", "$(gh auth token)", "${{ secrets.TOKEN }}"] {
+            let value = format!("{reference}{suffix}");
+            for text in [
+                serde_json::json!({"password": &value}).to_string(),
+                serde_json::json!({"Authorization": format!("Bearer {value}")}).to_string(),
+                format!("PASSWORD='{value}'"),
+                format!("--password \"{value}\""),
+            ] {
+                prop_assert!(in_definition(&text), "{}", text);
+            }
+        }
+    }
+
+    #[test]
+    fn url_passwords_stay_private_with_template_usernames(
+        username in "[A-Z][A-Z0-9_]{0,14}", password in "[a-zA-Z0-9_-]{1,32}",
+    ) {
+        for user in [format!("${{{username}}}"), format!("<{username}>"), username] {
+            let text = format!("https://{user}:{password}@example.org/repo");
+            prop_assert!(in_definition(&text), "{}", text);
+        }
+    }
+}
