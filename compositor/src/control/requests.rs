@@ -136,6 +136,8 @@ impl State {
             }),
             "open_workspace_preview" => only(&["preview", "thread", "window"], &request)
                 .and_then(|()| self.open_workspace_preview(id, &request)),
+            "workspace_preview_area" => only(&["preview", "x", "y", "width", "height"], &request)
+                .and_then(|()| self.workspace_preview_area(id, &request)),
             "workspace_preview" => only(&["preview", "width"], &request)
                 .and_then(|()| self.workspace_preview(id, &request)),
             "close_workspace_preview" => only(&["preview"], &request)

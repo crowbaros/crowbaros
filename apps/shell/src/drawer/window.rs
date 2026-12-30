@@ -70,6 +70,10 @@ fn on_surface(
     }
 }
 
+pub(crate) fn recheck_workspace_previews(model: &Entity<Model>, cx: &mut App) {
+    on_surface(model, cx, super::AgentSurface::recheck_workspace_previews);
+}
+
 pub(crate) fn project_actions_changed(model: &Entity<Model>, cx: &mut App) {
     model.update(cx, |m, _| m.tidy_action_runs());
     on_surface(model, cx, |_, _, cx| cx.notify());
@@ -140,7 +144,7 @@ pub(crate) fn handle_agent_event(model: &Entity<Model>, agent_event: agent::Agen
     if closed_externally {
         log::info!("SHELL agent-surface up=false reason=external-close");
     } else if assignment_changed {
-        on_surface(model, cx, super::AgentSurface::recheck_workspace_previews);
+        recheck_workspace_previews(model, cx);
     }
     apply_effects_from_app(model, effects, cx)
 }

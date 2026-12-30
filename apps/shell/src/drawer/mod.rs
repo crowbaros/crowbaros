@@ -41,8 +41,9 @@ pub(crate) use render::TRAY_ROWS;
 pub(crate) use selection::decode_png_thumbnail_base64;
 pub(crate) use window::{
     handle_agent_event, open_activity_from_launcher, open_from_app, open_from_launcher, open_to_target, preload_drawer,
-    project_actions_changed, put_agent_surface_away, put_drawer_away, reconcile_drawer_window, room_beside,
-    spawn_sync_external_drawer_place, summoned, toggle_from_bar, trigger_in_drawer_quote,
+    project_actions_changed, put_agent_surface_away, put_drawer_away, recheck_workspace_previews,
+    reconcile_drawer_window, room_beside, spawn_sync_external_drawer_place, summoned, toggle_from_bar,
+    trigger_in_drawer_quote,
 };
 
 use crowbar_protocol::lever::{
@@ -247,7 +248,7 @@ pub(crate) struct ControlFrame {
     after_draw: Option<AfterDraw>,
     pub(crate) controls: Vec<(String, Bounds<Pixels>, bool)>,
     workspace_controls: Vec<FocusHandle>,
-    preview_tiles: Vec<(u64, bool)>,
+    preview_tiles: Vec<(u64, Bounds<Pixels>)>,
     decision_choices: Vec<usize>,
     menu_choice: Option<(String, Rc<std::cell::Cell<bool>>)>,
     pub(crate) thread_area: Option<Bounds<Pixels>>,
@@ -1863,11 +1864,27 @@ impl AgentSurface {
         self.scroll.workspace_previews.end(number, window, cx);
     }
 
+    pub(crate) fn workspace_preview_visibility(
+        &mut self,
+        number: u64,
+        visible: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.scroll
+            .workspace_previews
+            .visibility(number, visible, Some(window), cx);
+    }
+
     fn recheck_workspace_previews(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.scroll.workspace_previews.recheck(&self.model, window, cx);
     }
 
-    fn request_preview_frame(&mut self, number: u64, cx: &mut Context<Self>) -> Option<Receiver<Vec<u8>>> {
+    fn request_preview_frame(
+        &mut self,
+        number: u64,
+        cx: &mut Context<Self>,
+    ) -> Option<Receiver<crate::compositor::PreviewFrame>> {
         let frame = self.scroll.workspace_previews.request(number, self.model.read(cx));
         if frame.is_none() {
             self.end_workspace_preview(number, None, cx);
@@ -1875,8 +1892,13 @@ impl AgentSurface {
         frame
     }
 
-    fn present_preview_frame(&mut self, number: u64, pixels: Option<Vec<u8>>, cx: &mut Context<Self>) -> bool {
-        self.scroll.workspace_previews.present(number, pixels, &self.model, cx)
+    fn present_preview_frame(
+        &mut self,
+        number: u64,
+        frame: Option<crate::compositor::PreviewFrame>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.scroll.workspace_previews.present(number, frame, &self.model, cx)
     }
 
     fn use_task_workspace(&mut self, choice: &workspace::Choice, cx: &mut Context<Self>) {

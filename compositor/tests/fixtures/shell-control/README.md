@@ -69,13 +69,29 @@ rounding the height to the nearest pixel. The reply echoes the number
 and gives `width`, `height` and `rgb` in row order, two hexadecimal digits
 per byte. Fulcrum sends no frames on its own.
 
+For a popped-out Agent, the shell sends `workspace_preview_area` before
+the first frame and when the visible part of a picture moves or changes
+size. The rectangle is in logical pixels from the surface’s top left. Its
+`x` and `y` are nonnegative and its `width` and `height` are positive.
+Each fits in 16 bits. A drawer needs no area report.
+
 Fulcrum checks the grant at every request. Every unminimized window must
 belong to the child and be clear of program restrictions. Only those
-windows and their own surfaces appear, against a flat canvas. Losing the
-binding, hiding the Agent surface, locking, Stop or revoking the thread’s
-access ends the grant. Only the connection that held it gets
-`workspace_preview_ended`. A voluntary `close_workspace_preview` needs no
-event. Dropping the connection drops all its grants.
+windows and their own surfaces appear, against a flat canvas. While a
+picture is covered by other windows, an ask or the screensaver, or while
+a new program awaits identification, `workspace_preview_paused` carries
+the preview number and no pixels. Fulcrum tells the connection when
+delivery pauses or resumes with `workspace_preview_visibility`. The shell
+drops the image and stops asking while paused or scrolled out of view.
+It asks again only when the picture can be seen.
+
+A foreign window or a protected program ends the grant. So does losing
+the binding, hiding the Agent surface, locking, Stop or revoking the
+thread’s access from Lever or the shell. Moving the chosen window out or
+minimizing it ends the grant even if the window comes straight back.
+Only the connection that held it gets `workspace_preview_ended`. A
+voluntary `close_workspace_preview` needs no event. Dropping the connection
+drops all its grants.
 
 ## Window frames
 
@@ -150,7 +166,9 @@ more. The last column says what such a reply is written for.
 | `close_window` | [`close_window.request.json`](close_window.request.json) | [`close_window.reply.json`](close_window.reply.json) | Asks a window to close |  |
 | `show_agent_workspace` | [`show_agent_workspace.request.json`](show_agent_workspace.request.json) | [`show_agent_workspace.reply.json`](show_agent_workspace.reply.json) | The person goes to a thread's Agent's workspace |  |
 | `open_workspace_preview` | [`open_workspace_preview.request.json`](open_workspace_preview.request.json) | [`open_workspace_preview.reply.json`](open_workspace_preview.reply.json) | Authorizes one child’s workspace on this connection | |
+| `workspace_preview_area` | [`workspace_preview_area.request.json`](workspace_preview_area.request.json) | [`workspace_preview_area.reply.json`](workspace_preview_area.reply.json) | Reports the picture’s visible rectangle | |
 | `workspace_preview` | [`workspace_preview.request.json`](workspace_preview.request.json) | [`workspace_preview.reply.json`](workspace_preview.reply.json) | Returns one [preview](#workspace-previews) | The desk, 8 × 5 pixels |
+| `workspace_preview` | [`workspace_preview_paused.request.json`](workspace_preview_paused.request.json) | [`workspace_preview_paused.reply.json`](workspace_preview_paused.reply.json) | Keeps the grant while delivery pauses | No pixels |
 | `close_workspace_preview` | [`close_workspace_preview.request.json`](close_workspace_preview.request.json) | [`close_workspace_preview.reply.json`](close_workspace_preview.reply.json) | Ends this preview | |
 | `arrange_agent_workspace` | [`arrange_agent_workspace.request.json`](arrange_agent_workspace.request.json) | [`arrange_agent_workspace.reply.json`](arrange_agent_workspace.reply.json) | Checks the owning thread, numbered workspace and current visit before visiting, returning or bringing one window over. Use null for no visit and a null window for return. |  |
 | `return_window` | [`return_window.request.json`](return_window.request.json) | [`return_window.reply.json`](return_window.reply.json) | Sends a thread's window back to its Agent's workspace |  |
@@ -191,6 +209,7 @@ word.
 | `snapshot` | [`snapshot.event.json`](snapshot.event.json) | The desk, as a connection is told of it once it has stated the version. It carries what the `snapshot` reply does |
 | `launcher` | [`launcher.event.json`](launcher.event.json) | The person tapped Super alone |
 | `summon` | [`summon.event.json`](summon.event.json) | The person pressed Super+L with the pointer on `DP-1`, while the Agent's surface does not have the keyboard |
+| `workspace_preview_visibility` | [`workspace_preview_visibility.event.json`](workspace_preview_visibility.event.json) | Delivery of preview 1 paused |
 | `workspace_preview_ended` | [`workspace_preview_ended.event.json`](workspace_preview_ended.event.json) | Lock ended the grant for preview 1 |
 | `locked` | [`locked.event.json`](locked.event.json) | The desktop locked |
 | `unlocked` | [`unlocked.event.json`](unlocked.event.json) | The desktop unlocked |

@@ -126,7 +126,9 @@ fn the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_repl
         "close_window",
         "show_agent_workspace",
         "open_workspace_preview",
+        "workspace_preview_area",
         "workspace_preview",
+        "workspace_preview_paused",
         "close_workspace_preview",
         "arrange_agent_workspace",
         "return_window",
@@ -183,6 +185,7 @@ fn the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_repl
     compositor.close_window(PERSONS_WINDOW).unwrap();
     compositor.show_agent_workspace(THREAD).unwrap();
     compositor.open_workspace_preview(1, THREAD, THREADS_WINDOW).unwrap();
+    compositor.workspace_preview_area(1, [64, 56, 160, 100]).unwrap();
     let pixels = compositor.workspace_preview(1, 8, &|| true).unwrap();
     let expected = (0..40)
         .flat_map(|index| {
@@ -193,7 +196,11 @@ fn the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_repl
             }
         })
         .collect::<Vec<u8>>();
-    assert_eq!(pixels, expected);
+    assert_eq!(pixels, PreviewFrame::Pixels(expected));
+    assert_eq!(
+        compositor.workspace_preview(1, 8, &|| true).unwrap(),
+        PreviewFrame::Paused
+    );
     compositor.close_workspace_preview(1).unwrap();
     compositor
         .arrange_agent_workspace(

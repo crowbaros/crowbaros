@@ -8,7 +8,7 @@ use crate::{
     json::quote,
     log,
     model::{
-        control::{ControlConnection, WorkspacePreview},
+        control::{ControlConnection, PreviewStatus, WorkspacePreview},
         ids::{ClientId, SurfaceId},
         xdg::ProgramKnown,
     },
@@ -36,23 +36,43 @@ impl State {
         }
     }
 
-    pub(crate) fn end_workspace_previews_where(&mut self, end: impl Fn(&Self, &WorkspacePreview) -> bool) {
-        let ended: Vec<_> = self
+    pub(crate) fn end_workspace_previews_where(&mut self, end: impl Fn(&WorkspacePreview) -> bool) {
+        self.update_workspace_previews(|_, preview| {
+            if end(preview) {
+                PreviewStatus::Ended
+            } else {
+                preview.status
+            }
+        });
+    }
+
+    pub(crate) fn update_workspace_previews(&mut self, status: impl Fn(&Self, &WorkspacePreview) -> PreviewStatus) {
+        let changes: Vec<_> = self
             .controls
             .previews()
-            .filter(|(_, preview)| end(self, preview))
-            .map(|(id, preview)| (id, preview.number))
+            .filter_map(|(id, preview)| {
+                let next = status(self, preview);
+                (next != preview.status).then_some((id, preview.number, next))
+            })
             .collect();
-        for (id, number) in ended {
-            if let Some(connection) = self.controls.connection_mut(id) {
+        for (id, number, next) in changes {
+            let Some(connection) = self.controls.connection_mut(id) else {
+                continue;
+            };
+            let event = if next == PreviewStatus::Ended {
                 connection.close_preview(number);
-                self.controls.queue(
-                    id,
-                    &format!(r#"{{"event":"workspace_preview_ended","preview":{number}}}"#),
-                );
-                if !self.controls.flush(&mut self.event_loop, id) {
-                    self.close_control(id);
-                }
+                format!(r#"{{"event":"workspace_preview_ended","preview":{number}}}"#)
+            } else {
+                let Some(preview) = connection.previews.iter_mut().find(|p| p.number == number) else {
+                    continue;
+                };
+                preview.status = next;
+                let visible = next == PreviewStatus::Visible;
+                format!(r#"{{"event":"workspace_preview_visibility","preview":{number},"visible":{visible}}}"#)
+            };
+            self.controls.queue(id, &event);
+            if !self.controls.flush(&mut self.event_loop, id) {
+                self.close_control(id);
             }
         }
     }

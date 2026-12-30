@@ -327,10 +327,20 @@ impl Adapter for Compositor {
         })?)
     }
 
-    fn workspace_preview(&self, preview: u64, width: u32, visible: &dyn Fn() -> bool) -> Result<Vec<u8>> {
+    fn workspace_preview_area(&self, preview: u64, [x, y, width, height]: [u32; 4]) -> Result<()> {
+        Self::frame_ack(self.request(&ControlRequest::WorkspacePreviewArea {
+            preview,
+            x,
+            y,
+            width,
+            height,
+        })?)
+    }
+
+    fn workspace_preview(&self, preview: u64, width: u32, visible: &dyn Fn() -> bool) -> Result<super::PreviewFrame> {
         self.request_if(&ControlRequest::WorkspacePreview { preview, width }, visible)?
             .decode::<super::protocol::PreviewReply>()?
-            .rgba(preview, width)
+            .frame(preview, width)
     }
 
     fn close_workspace_preview(&self, preview: u64) -> Result<()> {

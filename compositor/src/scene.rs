@@ -1169,6 +1169,10 @@ impl State {
     /// Returns `true` when every visible on-screen pixel of `surface` is
     /// covered by mapped windows stacked above it on the active workspace.
     pub(crate) fn is_window_fully_covered(&self, surface: SurfaceId) -> bool {
+        self.window_area_covered(surface, None)
+    }
+
+    pub(crate) fn window_area_covered(&self, surface: SurfaceId, area: Option<Rect>) -> bool {
         let showing: Vec<&crate::model::windows::Window> = self
             .windows
             .iter()
@@ -1177,8 +1181,13 @@ impl State {
         let Some(pos) = showing.iter().position(|w| w.surface == surface) else {
             return true;
         };
-        let rect = showing[pos].tile().unwrap_or_else(|| self.window_rect(showing[pos]));
-        if rect.width <= 0 || rect.height <= 0 {
+        let window = showing[pos];
+        let mut rect = window.tile().unwrap_or_else(|| self.window_rect(window));
+        if let Some(area) = area {
+            let (x, y) = self.window_origin(window);
+            rect = rect.intersection(&area.translated(x, y));
+        }
+        if rect.is_empty() {
             return true;
         }
         let mut remaining: Vec<Rect> = self

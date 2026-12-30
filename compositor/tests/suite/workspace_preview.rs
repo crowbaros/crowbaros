@@ -242,3 +242,188 @@ fn workspace_preview_grants_are_bounded_and_do_not_survive_either_peer() {
     let _replacement = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
     refused(&mut next, &frame(9));
 }
+
+fn ended_before_refusal(control: &mut Control, preview: u64, mut successes: usize) {
+    let mut events = 0;
+    loop {
+        let message = Json::read(&control.message());
+        if let Some(answer) = message.get("reply") {
+            if successes == 0 {
+                assert_eq!(answer.text(), "error");
+                assert!(message.get("rgb").is_none());
+                assert_eq!(events, 1);
+                return;
+            }
+            assert_eq!(answer.text(), "ok");
+            successes -= 1;
+        } else if message.get("event") == Some(&Json::String("workspace_preview_ended".into())) {
+            assert_eq!(message.field("preview"), &Json::Number(preview as i64));
+            events += 1;
+        }
+    }
+}
+
+#[test]
+fn workspace_preview_revocation_by_lever_spares_a_sibling_with_no_shares() {
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut harness = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
+    let _one = open_threads_window_and_toplevel(&mut harness, "one", "First");
+    let _two = open_threads_window_and_toplevel(&mut harness, "two", "Second");
+    let _drawer = open_drawer(&compositor, &mut control);
+    let desk = snapshot(&mut control);
+    for (number, thread, title) in [(1, "one", "First"), (2, "two", "Second")] {
+        press(&compositor, InputSource::Human);
+        assert_eq!(reply(&mut control, &open(number, thread, &id_of(&desk, title))), OK);
+        check_pixels(&mut control, number, "d06010", &[]);
+    }
+    harness.lever.revoke_thread_shares("one").unwrap();
+    control.send(&frame(1));
+    ended_before_refusal(&mut control, 1, 0);
+    check_pixels(&mut control, 2, "d06010", &[]);
+}
+
+#[test]
+fn workspace_preview_cannot_survive_a_batched_move_away_and_back() {
+    batched_loss(|id| {
+        [
+            format!(r#"{{"op":"move_window","id":"{id}","workspace":1}}"#),
+            format!(r#"{{"op":"return_window","id":"{id}"}}"#),
+        ]
+    });
+}
+
+#[test]
+fn workspace_preview_cannot_survive_a_batched_minimize_and_restore() {
+    batched_loss(|id| {
+        [
+            format!(r#"{{"op":"minimize_window","id":"{id}"}}"#),
+            format!(r#"{{"op":"focus_window","id":"{id}"}}"#),
+        ]
+    });
+}
+
+fn batched_loss(actions: impl FnOnce(&str) -> [String; 2]) {
+    use std::io::Write;
+
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut harness = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
+    let _owner = open_threads_window_and_toplevel(&mut harness, "one", "Page");
+    let _drawer = open_drawer(&compositor, &mut control);
+    let id = id_of(&snapshot(&mut control), "Page");
+    press(&compositor, InputSource::Human);
+    assert_eq!(reply(&mut control, &open(1, "one", &id)), OK);
+    check_pixels(&mut control, 1, "d06010", &[]);
+    let mut batch = Vec::new();
+    for request in actions(&id).into_iter().chain([frame(1)]) {
+        batch.extend_from_slice(&(request.len() as u32).to_be_bytes());
+        batch.extend_from_slice(request.as_bytes());
+    }
+    control.stream.write_all(&batch).unwrap();
+    ended_before_refusal(&mut control, 1, 2);
+    refused(&mut control, &frame(1));
+}
+
+pub(super) fn visibility(control: &mut Control, number: u64, visible: bool) {
+    loop {
+        let message = Json::read(&control.message());
+        if message
+            .get("event")
+            .is_some_and(|name| name.text().starts_with("workspace_preview_"))
+        {
+            assert_eq!(message.field("event").text(), "workspace_preview_visibility");
+            assert_eq!(message.field("preview"), &Json::Number(number as i64));
+            assert_eq!(message.field("visible"), &Json::Bool(visible));
+            return;
+        }
+    }
+}
+
+pub(super) fn paused(control: &mut Control, request: &str) {
+    let answer = Json::read(&reply(control, request));
+    assert_eq!(answer.field("reply").text(), "workspace_preview_paused");
+    assert!(answer.get("rgb").is_none());
+}
+
+#[test]
+fn workspace_preview_pauses_when_another_window_covers_only_the_picture() {
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut harness = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
+    let _owner = open_threads_window_and_toplevel(&mut harness, "one", "Page");
+    let mut shell = compositor.shell();
+    shell
+        .open_toplevel(
+            "Agent",
+            crowbar_compositor::agent::AGENT_APP_ID,
+            (600, 500),
+            0xff20_6040,
+        )
+        .unwrap();
+    shell.roundtrip().unwrap();
+    let id = id_of(&snapshot(&mut control), "Page");
+    assert_eq!(reply(&mut control, r#"{"op":"focus_agent"}"#), OK);
+    let area = |number, y| {
+        format!(r#"{{"op":"workspace_preview_area","preview":{number},"x":64,"y":{y},"width":160,"height":100}}"#)
+    };
+    for (number, y) in [(1, 56), (2, 360)] {
+        press(&compositor, InputSource::Human);
+        assert_eq!(reply(&mut control, &open(number, "one", &id)), OK);
+        refused(&mut control, &frame(number));
+        assert_eq!(reply(&mut control, &area(number, y)), OK);
+        check_pixels(&mut control, number, "d06010", &[]);
+    }
+    let mut other = Control::connect(&compositor);
+    refused(&mut other, &area(1, 360));
+    for bad in [
+        area(1, -1),
+        area(1, 65536),
+        area(1, 56).replace("160", "0"),
+        area(1, 56).replace("100", "null"),
+    ] {
+        refused(&mut control, &bad);
+    }
+    let mut app = compositor.app();
+    app.open_toplevel("cover", "test.cover", (260, 180), 0xffc0_2020)
+        .unwrap();
+    app.roundtrip().unwrap();
+    let rects = compositor.with(|state| state.window_rects());
+    let drawer = rects[0];
+    let overlap = drawer.intersection(&rects[1]);
+    assert!(overlap.contains(drawer.x + 64, drawer.y + 56), "{rects:?}");
+    assert!(overlap.contains(drawer.x + 223, drawer.y + 155), "{rects:?}");
+    let screen = compositor.screen(0);
+    assert_eq!(screen.pixel(drawer.x + 144, drawer.y + 106), Some(0xffc0_2020));
+    assert_eq!(screen.pixel(drawer.x + 144, drawer.y + 410), Some(0xff20_6040));
+    visibility(&mut control, 1, false);
+    paused(&mut control, &frame(1));
+    check_pixels(&mut control, 2, "d06010", &["c02020"]);
+    assert_eq!(reply(&mut control, &area(1, 280)), OK);
+    visibility(&mut control, 1, true);
+    check_pixels(&mut control, 1, "d06010", &["c02020"]);
+    assert_eq!(reply(&mut control, &area(1, 56)), OK);
+    visibility(&mut control, 1, false);
+    drop(app);
+    visibility(&mut control, 1, true);
+    check_pixels(&mut control, 1, "d06010", &[]);
+}
+
+#[test]
+fn workspace_preview_pauses_while_approval_is_covered() {
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut harness = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
+    let _owner = open_threads_window_and_toplevel(&mut harness, "one", "Page");
+    let _drawer = open_drawer(&compositor, &mut control);
+    let id = id_of(&snapshot(&mut control), "Page");
+    press(&compositor, InputSource::Human);
+    assert_eq!(reply(&mut control, &open(1, "one", &id)), OK);
+    check_pixels(&mut control, 1, "d06010", &[]);
+    compositor.with(|state| state.ask_set_covered(true));
+    visibility(&mut control, 1, false);
+    paused(&mut control, &frame(1));
+    compositor.with(|state| state.ask_set_covered(false));
+    visibility(&mut control, 1, true);
+    check_pixels(&mut control, 1, "d06010", &[]);
+}

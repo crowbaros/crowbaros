@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MIT
 use super::{AgentSurface, workspace::Assignment};
-use crate::{channel::Receiver, compositor::WorkspacePreview, model::Model};
-use gpui::{App, Context, Entity, RenderImage, Task, Window};
+use crate::{
+    channel::Receiver,
+    compositor::{PreviewFrame, WorkspacePreview},
+    model::Model,
+};
+use gpui::{App, Bounds, Context, Entity, Pixels, RenderImage, Task, Window};
 use std::{sync::Arc, time::Duration};
 
 #[derive(Clone, Hash, PartialEq, Eq)]
@@ -11,7 +15,7 @@ pub(super) struct Target {
 }
 
 impl Target {
-    fn current(&self, model: &Model) -> bool {
+    pub(super) fn current(&self, model: &Model) -> bool {
         model.agent.drawer_up()
             && !model.agent.state().hands_stopped()
             && self.assignment.matches(&model.agent)
@@ -22,8 +26,17 @@ impl Target {
     }
 }
 
+fn tile_area(area: Bounds<Pixels>) -> [u32; 4] {
+    let x = f32::from(area.left()).floor() as u32;
+    let y = f32::from(area.top()).floor() as u32;
+    let width = f32::from(area.right()).ceil() as u32 - x;
+    let height = f32::from(area.bottom()).ceil() as u32 - y;
+    [x, y, width, height]
+}
+
 pub(super) struct Preview {
     pub(super) target: Target,
+    blocked: bool,
     grant: WorkspacePreview,
     pub(super) image: Option<Arc<RenderImage>>,
     refresh: Option<Task<()>>,
@@ -80,6 +93,7 @@ impl Previews {
                 Some(grant) => self.open.push(Preview {
                     target: target.clone(),
                     grant,
+                    blocked: false,
                     image: None,
                     refresh: None,
                 }),
@@ -117,32 +131,23 @@ impl Previews {
         self.unavailable.retain(|target| target.current(model.read(cx)));
     }
 
-    pub(super) fn sync(
+    pub(super) fn visibility(
         &mut self,
-        tiles: &[(u64, bool)],
-        covered: bool,
-        window: &mut Window,
+        number: u64,
+        visible: bool,
+        window: Option<&mut Window>,
         cx: &mut Context<AgentSurface>,
     ) {
-        self.open.retain_mut(|preview| {
-            let number = preview.number();
-            let Some((_, shown)) = tiles.iter().find(|(id, _)| *id == number) else {
-                preview.pause(Some(window), cx);
-                return false;
-            };
-            if covered || !shown {
-                if preview.image.is_some() {
-                    cx.notify();
-                }
-                preview.pause(Some(window), cx);
-            } else if preview.refresh.is_none() {
-                preview.refresh = Some(refresh(number, cx));
+        if let Some(preview) = self.open.iter_mut().find(|p| p.number() == number) {
+            preview.blocked = !visible;
+            if !visible {
+                preview.pause(window, cx);
             }
-            true
-        });
+            cx.notify();
+        }
     }
 
-    pub(super) fn request(&mut self, number: u64, model: &Model) -> Option<Receiver<Vec<u8>>> {
+    pub(super) fn request(&mut self, number: u64, model: &Model) -> Option<Receiver<PreviewFrame>> {
         let preview = self
             .open
             .iter_mut()
@@ -153,7 +158,7 @@ impl Previews {
     pub(super) fn present(
         &mut self,
         number: u64,
-        pixels: Option<Vec<u8>>,
+        frame: Option<PreviewFrame>,
         model: &Entity<Model>,
         cx: &mut Context<AgentSurface>,
     ) -> bool {
@@ -164,11 +169,16 @@ impl Previews {
         else {
             return false;
         };
-        let image = pixels
-            .filter(|_| preview.target.current(model.read(cx)))
-            .and_then(|pixels| {
+        let image = match frame {
+            Some(PreviewFrame::Paused) => {
+                self.visibility(number, false, None, cx);
+                return false;
+            }
+            Some(PreviewFrame::Pixels(pixels)) if preview.target.current(model.read(cx)) => {
                 crowbar_ui::render_image_from_rgba(WorkspacePreview::WIDTH, WorkspacePreview::HEIGHT, pixels)
-            });
+            }
+            _ => None,
+        };
         let Some(image) = image else {
             self.end(number, None, cx);
             return false;
@@ -178,6 +188,36 @@ impl Previews {
         }
         cx.notify();
         true
+    }
+
+    pub(super) fn sync(
+        &mut self,
+        tiles: &[(u64, Bounds<Pixels>)],
+        popped: bool,
+        covered: bool,
+        virtualized: impl Fn(&Target, &App) -> bool,
+        window: &mut Window,
+        cx: &mut Context<AgentSurface>,
+    ) {
+        self.open.retain_mut(|preview| {
+            let number = preview.number();
+            let Some((_, tile)) = tiles.iter().find(|(id, _)| *id == number) else {
+                preview.pause(Some(window), cx);
+                return virtualized(&preview.target, cx);
+            };
+            if popped && !tile.is_empty() && !covered {
+                preview.grant.locate(tile_area(*tile));
+            }
+            if covered || preview.blocked || tile.is_empty() {
+                if preview.image.is_some() {
+                    cx.notify();
+                }
+                preview.pause(Some(window), cx);
+            } else if preview.refresh.is_none() {
+                preview.refresh = Some(refresh(number, cx));
+            }
+            true
+        });
     }
 }
 

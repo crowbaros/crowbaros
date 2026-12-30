@@ -256,6 +256,10 @@ enum WireEvent {
     WorkspacePreviewEnded {
         preview: u64,
     },
+    WorkspacePreviewVisibility {
+        preview: u64,
+        visible: bool,
+    },
     SharesChanged(SharesPayload),
     Root(RootState),
     Asks {
@@ -302,6 +306,9 @@ impl WireEvent {
             Self::PutAgentAway => Some(Event::PutAgentAway),
             Self::Snapshot(payload) => Some(Event::Snapshot(payload.into_snapshot())),
             Self::WorkspacePreviewEnded { preview } => Some(Event::WorkspacePreviewEnded(preview)),
+            Self::WorkspacePreviewVisibility { preview, visible } => {
+                Some(Event::WorkspacePreviewVisibility(preview, visible))
+            }
             Self::SharesChanged(payload) => Some(Event::SharesChanged(payload.into_snapshot())),
             Self::Root(root) => Some(Event::RootState(root)),
             Self::Asks { threads } => Some(Event::AsksWaiting(threads)),
@@ -649,6 +656,7 @@ pub(crate) enum Event {
     Lock(bool),
     Snapshot(Snapshot),
     WorkspacePreviewEnded(u64),
+    WorkspacePreviewVisibility(u64, bool),
     Displays(Vec<String>),
     DisplayScale(DisplayScale),
     SharesChanged(SharesSnapshot),
@@ -1066,6 +1074,13 @@ pub(super) enum ControlRequest<'a> {
         thread: &'a str,
         window: &'a str,
     },
+    WorkspacePreviewArea {
+        preview: u64,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    },
     WorkspacePreview {
         preview: u64,
         width: u32,
@@ -1170,6 +1185,9 @@ pub(super) enum ControlRequest<'a> {
 #[derive(Deserialize)]
 #[serde(tag = "reply", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum PreviewReply {
+    WorkspacePreviewPaused {
+        preview: u64,
+    },
     WorkspacePreview {
         preview: u64,
         width: u32,
@@ -1178,16 +1196,25 @@ pub(super) enum PreviewReply {
     },
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PreviewFrame {
+    Paused,
+    Pixels(Vec<u8>),
+}
+
 impl PreviewReply {
-    pub(super) fn rgba(self, number: u64, requested: u32) -> Result<Vec<u8>> {
-        let Self::WorkspacePreview {
-            preview,
-            width,
-            height,
-            rgb,
-        } = self;
-        if number != preview
-            || requested != width
+    pub(super) fn frame(self, number: u64, requested: u32) -> Result<PreviewFrame> {
+        let (width, height, rgb) = match self {
+            Self::WorkspacePreviewPaused { preview } if preview == number => return Ok(PreviewFrame::Paused),
+            Self::WorkspacePreview {
+                preview,
+                width,
+                height,
+                rgb,
+            } if preview == number => (width, height, rgb),
+            _ => bail!("Mismatched workspace preview"),
+        };
+        if requested != width
             || !(8..=192).contains(&width)
             || height != (width * 5 + 4) / 8
             || rgb.len() != (width * height * 6) as usize
@@ -1202,7 +1229,7 @@ impl PreviewReply {
             }
             rgba.push(255);
         }
-        Ok(rgba)
+        Ok(PreviewFrame::Pixels(rgba))
     }
 }
 
@@ -1226,7 +1253,8 @@ pub(crate) trait Adapter: Send + Sync {
     /// display the pointer is on.
     fn show_agent_workspace(&self, thread: &str) -> Result<()>;
     fn open_workspace_preview(&self, preview: u64, thread: &str, window: &str) -> Result<()>;
-    fn workspace_preview(&self, preview: u64, width: u32, visible: &dyn Fn() -> bool) -> Result<Vec<u8>>;
+    fn workspace_preview_area(&self, preview: u64, area: [u32; 4]) -> Result<()>;
+    fn workspace_preview(&self, preview: u64, width: u32, visible: &dyn Fn() -> bool) -> Result<PreviewFrame>;
     fn close_workspace_preview(&self, preview: u64) -> Result<()>;
     fn arrange_agent_workspace(
         &self,

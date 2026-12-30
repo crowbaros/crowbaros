@@ -10,8 +10,8 @@ use std::{
 use super::{
     fulcrum::Compositor,
     protocol::{
-        Adapter, Event, OutputsReply, Request, ShareKind, ShareScope, SharesGrantRequest, SharesSnapshot, Snapshot,
-        YoloDuration,
+        Adapter, Event, OutputsReply, PreviewFrame, Request, ShareKind, ShareScope, SharesGrantRequest, SharesSnapshot,
+        Snapshot, YoloDuration,
     },
 };
 use crate::channel::{Receiver, Sender, channel};
@@ -23,9 +23,13 @@ enum WindowRequest {
         thread: String,
         window: String,
     },
+    Area {
+        number: u64,
+        area: [u32; 4],
+    },
     Frame {
         number: u64,
-        reply: async_channel::Sender<Vec<u8>>,
+        reply: async_channel::Sender<PreviewFrame>,
     },
     ClosePreview(u64),
 }
@@ -42,6 +46,11 @@ fn serve_windows(adapter: &dyn Adapter, requests: mpsc::Receiver<WindowRequest>)
             WindowRequest::OpenPreview { number, thread, window } => {
                 if adapter.open_workspace_preview(number, &thread, &window).is_ok() {
                     previews.insert(number);
+                }
+            }
+            WindowRequest::Area { number, area } => {
+                if previews.contains(&number) && adapter.workspace_preview_area(number, area).is_err() {
+                    previews.remove(&number);
                 }
             }
             WindowRequest::Frame { number, reply } => {
@@ -63,14 +72,25 @@ fn serve_windows(adapter: &dyn Adapter, requests: mpsc::Receiver<WindowRequest>)
 pub(crate) struct WorkspacePreview {
     pub(crate) number: u64,
     requests: mpsc::Sender<WindowRequest>,
-    pending: Option<Receiver<Vec<u8>>>,
+    area: Option<[u32; 4]>,
+    pending: Option<Receiver<PreviewFrame>>,
 }
 
 impl WorkspacePreview {
     pub(crate) const WIDTH: u32 = 192;
     pub(crate) const HEIGHT: u32 = 120;
 
-    pub(crate) fn frame(&mut self) -> Receiver<Vec<u8>> {
+    pub(crate) fn locate(&mut self, area: [u32; 4]) {
+        if self.area != Some(area) {
+            self.area = Some(area);
+            let _ = self.requests.send(WindowRequest::Area {
+                number: self.number,
+                area,
+            });
+        }
+    }
+
+    pub(crate) fn frame(&mut self) -> Receiver<PreviewFrame> {
         self.cancel_frame();
         let (reply, receive) = async_channel::bounded(1);
         self.pending = Some(receive.clone());
@@ -198,6 +218,7 @@ impl CompositorClient {
         Some(WorkspacePreview {
             number,
             requests,
+            area: None,
             pending: None,
         })
     }

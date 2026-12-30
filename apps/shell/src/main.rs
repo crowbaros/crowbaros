@@ -174,6 +174,13 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             Event::MediaKey(key) => quick_settings::handle_media_key(model, key, cx),
             Event::Osd { kind, percent, muted } => quick_settings::show_osd(model, kind, percent, muted, cx),
             Event::Quit => cx.quit(),
+            Event::WorkspacePreviewVisibility(number, visible) => {
+                if let Some(drawer) = drawer::agent_window(model.read(cx)) {
+                    let _ = drawer.update(cx, |view, window, cx| {
+                        view.workspace_preview_visibility(number, visible, window, cx);
+                    });
+                }
+            }
             Event::WorkspacePreviewEnded(number) => {
                 if let Some(drawer) = drawer::agent_window(model.read(cx)) {
                     let _ = drawer.update(cx, |view, window, cx| {
@@ -200,6 +207,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                     m.agent
                         .handle_intent(AgentIntent::DesktopSnapshot { snapshot: s, displays })
                 });
+                drawer::recheck_workspace_previews(model, cx);
                 let _ = drawer::apply_effects_from_app(model, effects, cx);
                 launcher::refresh_entries(model, cx);
                 if lock_changes {
@@ -338,6 +346,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                         stopped: shares.stopped,
                     })
                 });
+                drawer::recheck_workspace_previews(model, cx);
                 if drawer::apply_effects_from_app(model, effects, cx) {
                     refresh = true;
                 }
@@ -346,6 +355,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             Event::StopAgent => {
                 log::info!("SHELL agent-stop source=compositor");
                 let effects = model.update(cx, |m, _| m.agent.handle_intent(AgentIntent::StopAllFromCompositor));
+                drawer::recheck_workspace_previews(model, cx);
                 if drawer::apply_effects_from_app(model, effects, cx) {
                     refresh = true;
                 }

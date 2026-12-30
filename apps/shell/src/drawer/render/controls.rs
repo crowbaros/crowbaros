@@ -585,7 +585,7 @@ impl AgentSurface {
                     size: window.viewport_size(),
                 };
                 let area = bounds.intersect(&window.content_mask().bounds).intersect(&screen);
-                frame.borrow_mut().preview_tiles.push((number, !area.is_empty()));
+                frame.borrow_mut().preview_tiles.push((number, area));
             },
             |_, (), _, _| {},
         )

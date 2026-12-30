@@ -7,10 +7,10 @@ use crowbar_protocol::lever::{GoalTask, TaskSummary, WorkspaceAction};
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(super) struct Assignment {
     front: String,
-    parent: String,
+    pub(super) parent: String,
     task: String,
     group: String,
-    turn: u64,
+    pub(super) turn: u64,
     child_turn: u64,
     pub(super) child: String,
 }

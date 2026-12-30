@@ -401,15 +401,27 @@ impl Render for AgentSurface {
             cx.defer_in(window, |this, window, cx| {
                 let model = this.model.read(cx);
                 let covered = this.has_lightbox()
+                    || this.navigation().choosing_request()
                     || this.picker_open
                     || model.agent.header_menu_open()
                     || model.agent.share_menu_open()
                     || model.agent.project_form_open()
                     || model.agent.folder_picker_open()
                     || (this.popped && super::window::agent_window_minimized(&model.snapshot.clients));
-                this.scroll
-                    .workspace_previews
-                    .sync(&this.frame.borrow().preview_tiles, covered, window, cx);
+                this.scroll.workspace_previews.sync(
+                    &this.frame.borrow().preview_tiles,
+                    this.popped,
+                    covered,
+                    |target, cx| {
+                        let assignment = &target.assignment;
+                        target.current(this.model.read(cx))
+                            && [&this.scroll.active, &this.scroll.beside]
+                                .iter()
+                                .any(|reading| reading.virtualized(&assignment.parent, assignment.turn))
+                    },
+                    window,
+                    cx,
+                );
             });
         }
         if let Some(ready) = previous.after_draw.take() {

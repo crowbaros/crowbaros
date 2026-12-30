@@ -1270,3 +1270,26 @@ fn workspace_previews_exclude_person_only_and_unidentified_programs_even_after_a
         refused(&mut desk.control, &frame(1));
     }
 }
+
+#[test]
+fn workspace_preview_waits_for_a_new_program_then_resumes_without_another_press() {
+    use super::workspace_preview::{check_pixels, frame, open, paused, press, visibility};
+    let mut desk = Desk::new(Authority::Opened, Told::AnotherProgram);
+    assert_eq!(reply(&mut desk.control, r#"{"op":"focus_agent"}"#), OK);
+    press(&desk.compositor, InputSource::Human);
+    assert_eq!(reply(&mut desk.control, &open(1, THREAD, &desk.keeper_id)), OK);
+    check_pixels(&mut desk.control, 1, "d06010", &["402080"]);
+    desk.teller.now_says(None);
+    let mut teller = Control::at(&desk.authority);
+    teller.send(r#"{"op":"tell_programs"}"#);
+    desk.keeper
+        .open_toplevel("Later", "foot", (300, 200), 0xff80_4020)
+        .unwrap();
+    desk.keeper.roundtrip().unwrap();
+    assert!(teller.message().starts_with(PROCESS));
+    visibility(&mut desk.control, 1, false);
+    paused(&mut desk.control, &frame(1));
+    teller.send(r#"{"op":"program","person_only":false}"#);
+    visibility(&mut desk.control, 1, true);
+    check_pixels(&mut desk.control, 1, "804020", &["402080"]);
+}

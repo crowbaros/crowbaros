@@ -22,6 +22,9 @@ impl State {
                 window.minimized = true;
             }
         }
+        self.end_workspace_previews_where(|preview| {
+            newly_hidden.contains(&preview.window) || newly_hidden.contains(&preview.drawer)
+        });
         let configured_by_focus = self.focus_after_minimize(&newly_hidden);
         self.end_pointer_focus_if_in(&newly_hidden);
         for &member in &newly_hidden {

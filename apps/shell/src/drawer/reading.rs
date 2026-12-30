@@ -156,6 +156,12 @@ impl Reading {
         self.list.is_some()
     }
 
+    pub(super) fn virtualized(&self, thread: &str, turn: u64) -> bool {
+        self.thread.as_deref() == Some(thread)
+            && self.is_list()
+            && !self.turns.borrow().iter().any(|(number, _)| *number == turn)
+    }
+
     pub(super) fn rows(
         &self,
         surface: &AgentSurface,

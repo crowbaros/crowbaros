@@ -10,6 +10,7 @@ use std::{
 use crate::{
     event_loop::{EventLoop, TimerId, Token},
     frames::{self, Unread},
+    geometry::Rect,
     log,
     model::{ids::SurfaceId, programs::Programs},
 };
@@ -38,7 +39,16 @@ impl ChannelKind {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PreviewStatus {
+    Visible,
+    Paused,
+    Ended,
+}
+
 pub(crate) struct WorkspacePreview {
+    pub(crate) status: PreviewStatus,
+    pub(crate) area: Option<Rect>,
     pub(crate) number: u64,
     pub(crate) session: u64,
     pub(crate) drawer: SurfaceId,

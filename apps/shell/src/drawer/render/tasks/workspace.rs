@@ -235,10 +235,13 @@ impl AgentSurface {
             .items_center()
             .justify_center()
             .bg(rgb(p.surface))
-            .rounded(px(style::RADIUS_S))
-            .child(self.track_workspace_preview(number));
+            .rounded(px(style::RADIUS_S));
+        let tracker = self.track_workspace_preview(number);
         let Some(image) = &preview.image else {
             return tile
+                .border_1()
+                .border_color(rgb(p.line))
+                .child(tracker)
                 .text_size(p.interface.px(style::SMALL))
                 .text_color(rgb(p.muted))
                 .child("Loading preview…");
@@ -256,6 +259,7 @@ impl AgentSurface {
             .px_0()
             .overflow_hidden()
             .border_color(rgb(p.line))
+            .child(tracker)
             .child(img(image.clone()).size_full().object_fit(ObjectFit::Contain));
         tile.child(activate_once(
             control,

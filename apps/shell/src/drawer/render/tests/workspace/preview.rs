@@ -171,6 +171,38 @@ fn a_preview_scrolled_out_of_view_forgets_the_image_and_requests_nothing_until_v
 }
 
 #[gpui::test]
+fn a_virtualized_turn_resumes_its_preview_without_another_press(cx: &mut TestAppContext) {
+    let mut parent = short_parent();
+    parent["turns"].as_array_mut().unwrap().extend(
+        (4..=30).map(|turn| json!({"turn":turn, "message":"Read more", "state":"done", "answer":"Another chapter."})),
+    );
+    let (model, view, win, mut peer) = parent_surface(cx, false, parent);
+    win.run_until_parked();
+    let middle = view.read_with(win, |v, _| {
+        assert!(v.scroll.active.is_list());
+        v.scroll.active.bounds().center()
+    });
+    let scroll = |win: &mut VisualTestContext, delta| {
+        wheel_at(win, middle, delta);
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+    };
+    scroll(win, 100_000.);
+    let number = show(&view, win, &mut peer, "right");
+    scroll(win, -100_000.);
+    assert!(control_bounds(&view, win, "task:right").is_none());
+    assert_eq!(colour(&view, win, number), None);
+    no_frames(&model, win, &mut peer);
+    scroll(win, 100_000.);
+    assert_eq!(request(&mut peer), number);
+    draw(&mut peer, number, "000000");
+    wait_for(win, |win| colour(&view, win, number) == Some([0, 0, 0, 255]));
+    click_drawer_control(&view, win, "task-preview:right");
+    close(&mut peer, number);
+    no_frames(&model, win, &mut peer);
+}
+
+#[gpui::test]
 fn a_denial_drops_the_image_without_losing_the_record_or_visit_and_a_late_frame_cannot_revive_it(
     cx: &mut TestAppContext,
 ) {
@@ -389,4 +421,157 @@ fn a_narrow_drawer_keeps_the_live_picture_and_a_partial_result_reachable_at_larg
     click_drawer_control(&view, win, "review-result:right");
     model.read_with(win, |m, _| assert_eq!(m.agent.state().thread(), Some("two")));
     no_frames(&model, win, &mut peer);
+}
+
+#[gpui::test]
+fn a_request_chooser_hides_the_picture_and_stops_frames_until_dismissed(cx: &mut TestAppContext) {
+    let (model, view, win, mut peer) = parent_surface(cx, false, short_parent());
+    win.run_until_parked();
+    let number = show(&view, win, &mut peer, "right");
+    let mut threads = children();
+    for id in ["third", "fourth"] {
+        threads["threads"].as_array_mut().unwrap().push(json!({
+            "thread":id,"title":"Check another chapter","waiting":true,"working":true,
+            "pending":[{"link":{"thread":id,"turn":1,"request":"continue"},"title":"Continue?"}]
+        }));
+    }
+    model.update(win, |m, _| m.agent.handle_event(parse_agent_event(&threads).unwrap()));
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    assert!(colour(&view, win, number).is_some());
+    let links = model.read_with(win, |m, _| {
+        crate::drawer::rows::Activity::all(m.agent.state().threads(), m.agent.stopping_threads()).waiting
+    });
+    assert_eq!(links.len(), 2);
+    win.update(|w, cx| view.update(cx, |v, cx| v.show_requests(&links, w, cx)));
+    win.run_until_parked();
+    assert!(has(win, Role::Dialog, "Waiting for you"));
+    assert_eq!(colour(&view, win, number), None);
+    no_frames(&model, win, &mut peer);
+    win.update(|w, cx| view.update(cx, |v, cx| assert!(v.dismiss_requests(w, cx))));
+    win.run_until_parked();
+    assert_eq!(request(&mut peer), number);
+    draw(&mut peer, number, "112233");
+    wait_for(win, |win| colour(&view, win, number) == Some([0x33, 0x22, 0x11, 255]));
+    win.update(|w, cx| view.update(cx, |v, cx| v.toggle_picker(w, cx)));
+    win.run_until_parked();
+    assert_eq!(colour(&view, win, number), None);
+    no_frames(&model, win, &mut peer);
+    win.update(|w, cx| view.update(cx, |v, cx| v.toggle_picker(w, cx)));
+    win.run_until_parked();
+    assert_eq!(request(&mut peer), number);
+    draw(&mut peer, number, "223344");
+    wait_for(win, |win| colour(&view, win, number) == Some([0x44, 0x33, 0x22, 255]));
+}
+
+fn preview_after_access_returns(cx: &mut TestAppContext, lost: crate::events::Event, back: crate::events::Event) {
+    let (model, view, win, mut peer) = parent_surface(cx, false, short_parent());
+    win.run_until_parked();
+    let handle = win.update(|w, _| w.window_handle());
+    model.update(win, |m, _| m.agent_window = Some(handle));
+    let number = show(&view, win, &mut peer, "left");
+    win.cx.update(|cx| {
+        crate::handle_events(
+            &model,
+            vec![crate::events::Event::WorkspacePreviewEnded(number), lost, back],
+            cx,
+        );
+    });
+    win.run_until_parked();
+    close(&mut peer, number);
+    no_frames(&model, win, &mut peer);
+    assert_eq!(colour(&view, win, number), None);
+    assert!(!has(win, Role::Status, "Preview unavailable"));
+    assert!(has(win, Role::Button, "Preview workspace for left"));
+    assert_ne!(show(&view, win, &mut peer, "left"), number);
+}
+
+#[gpui::test]
+fn a_minimized_then_restored_window_offers_a_new_preview_without_a_stale_error(cx: &mut TestAppContext) {
+    use crate::events::Event::Snapshot;
+    let mut minimized = desktop();
+    minimized.clients[1].minimized = true;
+    preview_after_access_returns(cx, Snapshot(minimized), Snapshot(desktop()));
+}
+
+#[gpui::test]
+fn after_stop_and_resume_the_row_offers_a_new_preview_without_a_stale_error(cx: &mut TestAppContext) {
+    use crate::{compositor::SharesSnapshot, events::Event::SharesChanged};
+    preview_after_access_returns(
+        cx,
+        SharesChanged(SharesSnapshot {
+            stopped: true,
+            ..Default::default()
+        }),
+        SharesChanged(SharesSnapshot::default()),
+    );
+}
+
+#[gpui::test]
+fn a_popped_picture_tracks_its_area_and_waits_for_visibility_before_requesting_another_frame(cx: &mut TestAppContext) {
+    use crate::events::Event::WorkspacePreviewVisibility;
+    let (model, view, win, mut peer) = parent_surface(cx, true, versions());
+    win.run_until_parked();
+    let handle = win.update(|w, _| w.window_handle());
+    model.update(win, |m, _| m.agent_window = Some(handle));
+    let middle = view.read_with(win, |v, _| v.scroll.active.bounds().center());
+    wheel_at(win, middle, -4096.);
+    click_drawer_control(&view, win, "task-preview:right");
+    let number = open(&mut peer, "two", "0x2");
+    let locate = |peer: &mut UnixStream| {
+        let request = next(peer);
+        assert_eq!(request["op"], "workspace_preview_area");
+        assert_eq!(request["preview"], number);
+        peer.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
+        request
+    };
+    let first = locate(&mut peer);
+    assert_eq!(request(&mut peer), number);
+    draw(&mut peer, number, "112233");
+    wait_for(win, |win| colour(&view, win, number).is_some());
+    let bounds = control_bounds(&view, win, "task-preview-visit:right").unwrap();
+    let x = f32::from(bounds.left()).floor() as u32;
+    let y = f32::from(bounds.top()).floor() as u32;
+    assert_eq!(first["x"], x);
+    assert_eq!(first["y"], y);
+    assert_eq!(first["width"], f32::from(bounds.right()).ceil() as u32 - x);
+    assert_eq!(first["height"], f32::from(bounds.bottom()).ceil() as u32 - y);
+    let visibility = |win: &mut VisualTestContext, visible| {
+        win.cx.update(|cx| {
+            crate::handle_events(&model, vec![WorkspacePreviewVisibility(number, visible)], cx);
+        });
+        win.run_until_parked();
+    };
+    win.executor().advance_clock(Duration::from_millis(500));
+    win.run_until_parked();
+    assert_eq!(request(&mut peer), number);
+    visibility(win, false);
+    draw(&mut peer, number, "ffffff");
+    no_frames(&model, win, &mut peer);
+    assert_eq!(colour(&view, win, number), None);
+    assert!(control_bounds(&view, win, "task-preview-visit:right").is_none());
+    wheel_at(win, middle, 24.);
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    let moved = locate(&mut peer);
+    assert!(moved["y"].as_u64().unwrap() > u64::from(y));
+    no_frames(&model, win, &mut peer);
+    visibility(win, true);
+    assert_eq!(request(&mut peer), number);
+    draw(&mut peer, number, "445566");
+    wait_for(win, |win| colour(&view, win, number) == Some([0x66, 0x55, 0x44, 255]));
+    win.executor().advance_clock(Duration::from_millis(500));
+    win.run_until_parked();
+    assert_eq!(request(&mut peer), number);
+    peer.write_all(&framed(
+        &json!({"reply":"workspace_preview_paused","preview":number}).to_string(),
+    ))
+    .unwrap();
+    wait_for(win, |win| colour(&view, win, number).is_none());
+    no_frames(&model, win, &mut peer);
+    assert!(!has(win, Role::Status, "Preview unavailable"));
+    visibility(win, true);
+    assert_eq!(request(&mut peer), number);
+    draw(&mut peer, number, "112233");
+    wait_for(win, |win| colour(&view, win, number) == Some([0x33, 0x22, 0x11, 255]));
 }

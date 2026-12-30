@@ -4,8 +4,12 @@ use std::{collections::BTreeMap, time::Instant};
 use crate::control::{ok_reply, shares::parse_thread_id};
 use crate::{
     State,
+    geometry::Rect,
     json::Value,
-    model::{control::WorkspacePreview, ids::parse_window_id},
+    model::{
+        control::{PreviewStatus, WorkspacePreview},
+        ids::parse_window_id,
+    },
 };
 
 const MAX_PREVIEWS: usize = 8;
@@ -20,20 +24,18 @@ fn preview_number(request: &BTreeMap<String, Value>) -> Result<u64, String> {
 }
 
 impl State {
-    pub(in crate::control) fn preview_allowed(&self, preview: &WorkspacePreview) -> bool {
+    pub(in crate::control) fn workspace_preview_status(&self, preview: &WorkspacePreview) -> PreviewStatus {
         if self.locked()
-            || self.showing_idle_art()
-            || self.ask_or_cover_active()
             || self.agent_input_stopped()
             || self.active_agent_session_id() != Some(preview.session)
             || self.agent_surface() != Some(preview.drawer)
             || !self.is_agent_surface_visible()
-            || (self.is_agent_window(preview.drawer) && self.is_window_fully_covered(preview.drawer))
             || self.agent_workspace_thread(preview.workspace) != Some(&preview.thread)
         {
-            return false;
+            return PreviewStatus::Ended;
         }
         let mut found = false;
+        let mut waiting = self.showing_idle_art() || self.ask_or_cover_active();
         for window in self
             .window_stack()
             .iter()
@@ -42,13 +44,21 @@ impl State {
             if window.thread.as_ref() != Some(&preview.thread)
                 || self.is_agent_window(window.surface)
                 || self.only_the_person_uses(window.surface)
-                || !self.is_program_told(window.surface)
             {
-                return false;
+                return PreviewStatus::Ended;
             }
+            waiting |= !self.is_program_told(window.surface);
             found |= window.surface == preview.window;
         }
-        found
+        if !found {
+            PreviewStatus::Ended
+        } else if waiting
+            || (self.is_agent_window(preview.drawer) && self.window_area_covered(preview.drawer, preview.area))
+        {
+            PreviewStatus::Paused
+        } else {
+            PreviewStatus::Visible
+        }
     }
 
     pub(super) fn open_workspace_preview(
@@ -63,13 +73,17 @@ impl State {
         };
         let preview = WorkspacePreview {
             number,
+            status: PreviewStatus::Visible,
+            area: None,
             session: self.active_agent_session_id().ok_or(UNAVAILABLE)?,
             drawer: self.agent_surface().ok_or(UNAVAILABLE)?,
             workspace: self.agent_workspace_of(&thread).ok_or(UNAVAILABLE)?,
             thread,
             window: parse_window_id(window).ok_or(UNAVAILABLE)?,
         };
-        if !self.shares.has_recent_human_input(Instant::now()) || !self.preview_allowed(&preview) {
+        if !self.shares.has_recent_human_input(Instant::now())
+            || self.workspace_preview_status(&preview) != PreviewStatus::Visible
+        {
             return Err(UNAVAILABLE.into());
         }
         let connection = self.controls.connection_mut(id).ok_or(UNAVAILABLE)?;
@@ -94,22 +108,47 @@ impl State {
         Ok(ok_reply())
     }
 
+    pub(super) fn workspace_preview_area(
+        &mut self,
+        id: u64,
+        request: &BTreeMap<String, Value>,
+    ) -> Result<String, String> {
+        let number = preview_number(request)?;
+        let coordinate = |name: &str, min| match request.get(name) {
+            Some(Value::Number(n)) if (min..=i64::from(u16::MAX)).contains(n) => Ok(*n as i32),
+            _ => Err(format!("invalid preview {name}")),
+        };
+        let area = Rect::new(
+            coordinate("x", 0)?,
+            coordinate("y", 0)?,
+            coordinate("width", 1)?,
+            coordinate("height", 1)?,
+        );
+        let preview = self
+            .controls
+            .connection_mut(id)
+            .and_then(|connection| connection.previews.iter_mut().find(|p| p.number == number))
+            .ok_or(UNAVAILABLE)?;
+        preview.area = Some(area);
+        Ok(ok_reply())
+    }
+
     pub(super) fn workspace_preview(&mut self, id: u64, request: &BTreeMap<String, Value>) -> Result<String, String> {
         let number = preview_number(request)?;
         let Some(Value::Number(width @ 8..=MAX_WIDTH)) = request.get("width") else {
             return Err("invalid preview width".into());
         };
+        self.update_workspace_previews(Self::workspace_preview_status);
         let preview = self
             .controls
             .connection(id)
             .and_then(|connection| connection.previews.iter().find(|p| p.number == number))
             .ok_or(UNAVAILABLE)?;
-        if !self.preview_allowed(preview) {
-            self.controls
-                .connection_mut(id)
-                .ok_or(UNAVAILABLE)?
-                .close_preview(number);
-            return Err(UNAVAILABLE.into());
+        if self.is_agent_window(preview.drawer) && preview.area.is_none() {
+            return Err("a popped-out preview needs its area".into());
+        }
+        if preview.status == PreviewStatus::Paused {
+            return Ok(format!(r#"{{"reply":"workspace_preview_paused","preview":{number}}}"#));
         }
         let scene = self
             .workspace_preview_scene(preview.workspace, *width as i32)

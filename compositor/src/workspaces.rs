@@ -140,6 +140,7 @@ impl State {
             window.mode,
             crate::model::modes::Mode::Left | crate::model::modes::Mode::Right
         );
+        self.end_workspace_previews_where(|preview| preview.window == surface);
         if snapped {
             self.join_tile_split(surface);
         }

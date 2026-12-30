@@ -230,7 +230,7 @@ impl State {
         if !self.controls.anyone_hears_events() {
             return;
         }
-        self.end_workspace_previews_where(|state, preview| !state.preview_allowed(preview));
+        self.update_workspace_previews(Self::workspace_preview_status);
         let snapshot = self.snapshot_fields();
         let ids = self
             .controls

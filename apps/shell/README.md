@@ -1678,13 +1678,19 @@ exercise the choices and verify which prompts reach the harness.
   Choose **Preview** to see the child’s workspace in the row. You can
   open more than one. Choose a picture to visit that workspace, or to
   return if you’re already there. **Hide preview** ends its permission.
-  The drawer requests a fresh picture only while the tile is in view
-  and drops the picture when you scroll it away. Closing the row or
-  drawer, locking the desktop or losing access ends the preview. If an
-  app is protected or a window belongs to someone else, the drawer says
-  **Preview unavailable**. Choose **Retry preview** to ask again. You
-  can still open the conversation, inspect results or use **Visit**.
-  The pictures stay out of the Agent’s shares.
+  Scrolling a picture out of view clears it and stops requests for new
+  frames, even in a long conversation. Scroll back to see a fresh picture.
+  Covering the picture in a popped-out window pauses just that preview.
+  An approval, the screensaver or a check on a new app can also pause a
+  preview. It resumes when the picture can be shown safely.
+
+  Closing the row or drawer, minimizing or moving the chosen window,
+  locking the desktop, Stop or losing access ends the preview. Choose
+  **Preview** again when the window is available. If an app is protected
+  or a window belongs to someone else, the drawer says **Preview
+  unavailable**. Choose **Retry preview** to ask again. You can still
+  open the conversation, inspect results or use **Visit**. The pictures
+  stay out of the Agent’s shares.
 
   For [alternatives](../../lever/README.md#trying-alternatives), choose
   **Compare versions** on the parent’s group. The comparison shows the

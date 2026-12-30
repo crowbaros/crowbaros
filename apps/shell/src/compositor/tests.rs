@@ -780,6 +780,9 @@ fn assert_event_eq(actual: Option<Event>, expected: Option<Event>, context: &str
         (Some(Event::Lock(a)), Some(Event::Lock(b))) => a == b,
         (Some(Event::Snapshot(a)), Some(Event::Snapshot(b))) => a == b,
         (Some(Event::WorkspacePreviewEnded(a)), Some(Event::WorkspacePreviewEnded(b))) => a == b,
+        (Some(Event::WorkspacePreviewVisibility(a, av)), Some(Event::WorkspacePreviewVisibility(b, bv))) => {
+            a == b && av == bv
+        }
         (Some(Event::Displays(a)), Some(Event::Displays(b))) => a == b,
         (Some(Event::DisplayScale(a)), Some(Event::DisplayScale(b))) => a == b,
         (Some(Event::SharesChanged(a)), Some(Event::SharesChanged(b))) => a == b,
@@ -941,6 +944,10 @@ fn every_event_fixture_and_its_extra_field_form_is_read_over_the_channel() {
         ("shares_changed.event.json", Event::SharesChanged(pinned_shares())),
         ("snapshot.event.json", Event::Snapshot(pinned_desk())),
         ("workspace_preview_ended.event.json", Event::WorkspacePreviewEnded(1)),
+        (
+            "workspace_preview_visibility.event.json",
+            Event::WorkspacePreviewVisibility(1, false),
+        ),
         ("stop_agent.event.json", Event::StopAgent),
         ("terminal.event.json", Event::Terminal),
         ("browser.event.json", Event::Browser),
@@ -1564,16 +1571,26 @@ fn workspace_preview_frames_match_the_grant_and_exact_requested_size_before_deco
     use super::protocol::PreviewReply;
     use serde_json::{Value, json};
 
-    let decode = |frame: Value, width: u32| -> anyhow::Result<Vec<u8>> {
-        serde_json::from_value::<PreviewReply>(frame)?.rgba(3, width)
+    let decode = |frame: Value, width: u32| -> anyhow::Result<PreviewFrame> {
+        serde_json::from_value::<PreviewReply>(frame)?.frame(3, width)
     };
+    let paused = json!({"reply":"workspace_preview_paused","preview":3});
+    assert_eq!(decode(paused.clone(), 192).unwrap(), PreviewFrame::Paused);
+    for (field, value) in [("preview", json!(4)), ("rgb", json!("123456"))] {
+        let mut invalid = paused.clone();
+        invalid[field] = value;
+        assert!(decode(invalid, 192).is_err());
+    }
     for width in 8..=192 {
         let height = (width * 5 + 4) / 8;
         let count = (width * height) as usize;
         let valid = json!({
             "reply":"workspace_preview","preview":3,"width":width,"height":height,"rgb":"12abef".repeat(count)
         });
-        assert_eq!(decode(valid, width).unwrap(), [0x12, 0xab, 0xef, 255].repeat(count));
+        assert_eq!(
+            decode(valid, width).unwrap(),
+            PreviewFrame::Pixels([0x12, 0xab, 0xef, 255].repeat(count))
+        );
     }
     let valid = json!({"reply":"workspace_preview","preview":3,"width":8,"height":5,"rgb":"000000".repeat(40)});
     for (field, value) in [

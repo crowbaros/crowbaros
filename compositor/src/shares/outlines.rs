@@ -119,6 +119,7 @@ impl State {
         let target = ShareTarget::Window(surface);
         let use_target = ShareTarget::UseWindow(surface);
         self.shares.target_gone(&target, &use_target);
+        self.end_workspace_previews_where(|preview| preview.window == surface || preview.drawer == surface);
         self.clear_capture_outlines_with_redraw(
             |o| matches!(o.target, CaptureOutlineTarget::Window(s) if s == surface),
             was_shown,
