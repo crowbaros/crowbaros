@@ -743,12 +743,79 @@ fn an_edit_to_a_committed_file_with_a_sensitive_name_stays_out_and_is_named() {
 }
 
 #[test]
+fn sensitive_files_keep_the_committed_bytes_and_mode_even_when_the_comparison_matches() {
+    let fixture = Fixture::repository();
+    let source = &fixture.source;
+    let mut working = vec![0xff; 64 * 1024 - 1];
+    let mut committed = working.clone();
+    working.extend_from_slice(b"\r\n\0\r\r\nline\n\r");
+    committed.extend_from_slice(b"\n\0\r\nline\n\r");
+    put(source, ".env", &committed);
+    put(source, "exact.key", &working);
+    put(source, "reverse.key", &working);
+    put(source, "changed.pem", &committed);
+    put(source, "mode.key", b"");
+    put(source, "large.key", b"kept");
+    allow_running(&source.join("mode.key"), true);
+    fixture.commit("binary files");
+    let mut expected = files(source);
+    expected.insert("page".into(), b"ordinary edit".to_vec());
+    put(source, "page", b"ordinary edit");
+    put(source, ".env", &working);
+    put(source, "reverse.key", &committed);
+    working.push(b'!');
+    put(source, "changed.pem", &working);
+    allow_running(&source.join("mode.key"), false);
+    large(source, "large.key", MAX_BLOB as u64 + 1);
+    let edit = git(source, &["hash-object", "changed.pem"]);
+    let tree = git(source, &["rev-parse", "HEAD^{tree}"]);
+    for ignore_modes in [false, true] {
+        let mode = if ignore_modes { "false" } else { "true" };
+        git(source, &["config", "core.fileMode", mode]);
+        let copy = fixture.made(&request(), folder(source)).unwrap();
+        let mut edits = vec!["changed.pem", "large.key", "reverse.key"];
+        if !ignore_modes {
+            edits.insert(2, "mode.key");
+        }
+        assert_eq!(named(&copy, CopyExclusion::SensitiveEdit), edits);
+        assert!(files(at(&copy)) == expected);
+        assert!(files::is_executable(&fs::metadata(at(&copy).join("mode.key")).unwrap()));
+        assert_eq!(git(at(&copy), &["write-tree"]), tree);
+        let objects = git(
+            at(&copy),
+            &["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"],
+        );
+        assert!(!objects.lines().any(|id| id == edit));
+    }
+}
+
+#[test]
+fn a_bad_sensitive_blob_never_falls_back_to_the_working_file() {
+    let fixture = Fixture::repository();
+    let source = &fixture.source;
+    put(source, ".env", "committed bytes");
+    fixture.commit("settings");
+    put(source, ".env", "working edit");
+    let id = git(source, &["rev-parse", "HEAD:.env"]);
+    let object = source.join(".git/objects").join(&id[..2]).join(&id[2..]);
+    allow_running(&object, false);
+    fs::write(&object, b"damaged").unwrap();
+    assert!(fixture.made(&request(), folder(source)).is_err());
+    fixture.empty();
+    fs::remove_file(object).unwrap();
+    assert!(fixture.made(&request(), folder(source)).is_err());
+    fixture.empty();
+    assert_eq!(fs::read(source.join(".env")).unwrap(), b"working edit");
+}
+
+#[test]
 fn a_committed_file_too_large_for_a_copy_is_named_and_can_be_left_out() {
     let fixture = Fixture::repository();
     let source = &fixture.source;
     for (name, size, shown) in [
         ("build/film", MAX_BLOB as u64 + 1, "64.1"),
         ("dist/film", 2 * MAX_BLOB as u64 + 1, "128.1"),
+        ("secrets/film", MAX_BLOB as u64 + 1, "64.1"),
     ] {
         fs::create_dir_all(source.join(name).parent().unwrap()).unwrap();
         large(source, name, size);
@@ -766,7 +833,7 @@ fn a_committed_file_too_large_for_a_copy_is_named_and_can_be_left_out() {
         asked.exclude = vec![name.into()];
         let copy = fixture.made(&asked, folder(source)).unwrap();
         assert_eq!(named(&copy, CopyExclusion::Requested), [name]);
-        fs::rename(at(&copy), fixture.root.join(format!("made-{shown}"))).unwrap();
+        fs::rename(at(&copy), fixture.root.join(format!("made-{}", copy.id))).unwrap();
         fs::remove_file(source.join(name)).unwrap();
         git(
             source,
@@ -851,12 +918,14 @@ fn a_git_object_whose_file_is_far_larger_than_what_it_holds_is_refused_before_it
     let fixture = Fixture::repository();
     let source = &fixture.source;
     put(source, "inside/note", "small");
+    put(source, "inside/file.key", "committed");
     fixture.commit("first");
     for (name, limit) in [
         ("HEAD", git::MAX_METADATA),
         ("HEAD^{tree}", git::MAX_METADATA),
         ("HEAD:inside", git::MAX_METADATA),
         ("HEAD:inside/note", MAX_BLOB),
+        ("HEAD:inside/file.key", MAX_BLOB),
     ] {
         let id = git(source, &["rev-parse", name]);
         let id = id.trim();
@@ -880,6 +949,7 @@ fn a_git_object_whose_file_is_far_larger_than_what_it_holds_is_refused_before_it
     }
     let copy = fixture.made(&request(), folder(source)).unwrap();
     assert_eq!(fs::read(at(&copy).join("inside/note")).unwrap(), b"small");
+    assert_eq!(fs::read(at(&copy).join("inside/file.key")).unwrap(), b"committed");
 }
 
 #[test]
