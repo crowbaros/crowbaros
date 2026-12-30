@@ -212,6 +212,7 @@ impl Service {
     }
 
     fn check_copy_users(&self, plan: &mut Plan) {
+        let _pass = crate::sys::cleanup_pass();
         let record = self.recorded();
         for (row, users) in plan.review.copies.iter_mut().zip(&plan.users) {
             if row.blocked.is_some() {
@@ -226,6 +227,7 @@ impl Service {
                 || users.iter().any(|id| {
                     self.session_wait(id).is_some()
                         || record.has_moved_command(id)
+                        || self.processes_using_copy(id)
                         || self.pending_actions.running_script(id)
                         || self.untracked_project_action(id)
                 })

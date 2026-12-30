@@ -781,6 +781,110 @@ fn desk_in_copy() -> Desk {
     desk
 }
 
+#[test]
+fn retention_waits_for_a_deferred_settings_reload_before_starting_another_job() {
+    let mut desk = Desk::new();
+    let path = desk.dir.join("lever.json");
+    let mut writer = SettingsManager::from_file(path.clone());
+    let original = desk.service.instances.settings().clone();
+    let mut finite = original.clone();
+    finite.copy_retention = crowbar_protocol::lever::CopyRetention::OneDay;
+    writer.save(finite).unwrap();
+    desk.service.instances.settings = SettingsManager::from_file(path);
+    let proof = desk.service.copy_removal_check();
+    let held = proof.hold().unwrap();
+    writer.save(original).unwrap();
+    desk.service.settings_reloaded(&mut desk.log);
+    assert!(desk.service.settings_reload_pending());
+    drop(held);
+    desk.service.on_wake(&mut desk.log);
+    assert!(desk.service.copy_retention().is_forever());
+    assert!(desk.service.removal_fds().next().is_none());
+}
+
+fn check_review_while_busy(mut desk: Desk, finish: impl FnOnce(&mut Desk)) {
+    let id = desk.rows().into_keys().next().unwrap();
+    let request = json!({"op":"review-copies","type":"copy","project":desk.project,"id":id});
+    let review = desk
+        .service
+        .handle_request_from(90, true, false, Some(desk.person), &request, &mut desk.log);
+    finish(&mut desk);
+    let reply = review.reply.expect("a busy copy must be refused before inspection");
+    assert_eq!(reply["code"], "refused", "{reply}");
+    assert!(reply["message"].as_str().unwrap().contains("command"), "{reply}");
+    assert_eq!(desk.ask(&request)["reply"], "copy-review");
+}
+
+fn start_in_copy(desk: &mut Desk) -> crate::service::HarnessKey {
+    let key = crate::service::HarnessKey::Thread(PARENT.into());
+    let mut config = desk.service.resolve_launch_config("fake", None, &mut desk.log).unwrap();
+    config.program = "sleep".into();
+    config.args = vec!["30".into()];
+    desk.service
+        .ensure_harness_with_config(key.clone(), "fake", Some(config), &mut desk.log)
+        .unwrap();
+    key
+}
+
+#[test]
+fn copy_review_waits_for_a_departing_harness() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let mut desk = desk_in_copy();
+    let key = start_in_copy(&mut desk);
+    desk.service
+        .stop_harness_slot(&key, "after idle timeout", &mut desk.log);
+    assert!(!desk.service.departing_pids_of(&key).is_empty());
+    check_review_while_busy(desk, |desk| desk.service.kill_departures_of(&key, &mut desk.log));
+}
+
+fn command_in_copy(desk: &mut Desk) -> std::process::Child {
+    let child = crate::sys::spawn_harness("cat", &[], &[], &[]).unwrap();
+    desk.service
+        .cgroups
+        .record_fallback_process(PARENT, child.id(), crate::sys::start_time(child.id()).unwrap());
+    child
+}
+
+#[test]
+fn copy_review_waits_for_a_command_before_its_first_scan() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let mut desk = desk_in_copy();
+    let key = start_in_copy(&mut desk);
+    desk.service.begin_process_tracking(PARENT, 1);
+    let mut child = command_in_copy(&mut desk);
+    check_review_while_busy(desk, |desk| {
+        child.wait().unwrap();
+        desk.service.kill_slot(&key, "after the command ended", &mut desk.log);
+        desk.service.cgroups.forget_reaped_groups();
+    });
+}
+
+#[test]
+fn copy_review_waits_for_the_end_of_a_stopping_group() {
+    use crate::sys;
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let mut desk = desk_in_copy();
+    let mut child = command_in_copy(&mut desk);
+    let pass = sys::cleanup_pass();
+    sys::REFUSE_SIGNALS_TO.set(Some(child.id()));
+    desk.service.end_thread_slot(PARENT, "on thread archive", &mut desk.log);
+    sys::REFUSE_SIGNALS_TO.set(None);
+    drop(pass);
+    assert!(desk.service.next_departure_wait().is_some());
+    assert!(child.try_wait().unwrap().is_none());
+    check_review_while_busy(desk, |desk| {
+        child.wait().unwrap();
+        desk.service.finish_fallback_kills();
+        desk.service.cgroups.forget_reaped_groups();
+    });
+}
+
 fn finish_automatic_check(service: &mut Service) -> CheckedStart {
     let mut ready = Vec::new();
     until("the automatic check", || {

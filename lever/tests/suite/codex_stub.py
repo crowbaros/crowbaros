@@ -1544,3 +1544,8 @@ for line in sys.stdin:
     send(id=i, result=result)
     if method == "thread/fork" and owner and (home / "record-fork-replies").exists():
         (home / f"fork-replied-{owner}").touch()
+
+if owner and (home / f"leave-command-{owner}").exists():
+    child = subprocess.Popen(["sleep", "60"], cwd=cwd, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    (home / f"child-{owner}").write_text(str(child.pid))

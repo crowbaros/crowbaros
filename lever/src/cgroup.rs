@@ -453,6 +453,13 @@ impl CgroupManager {
         !self.ending_groups.is_empty() || !self.ending_children.is_empty()
     }
 
+    pub(crate) fn ending_processes_for(&self, thread: &str) -> bool {
+        self.ending_groups
+            .values()
+            .chain(self.ending_children.values())
+            .any(|owner| owner == thread)
+    }
+
     fn fallback_owner(&self, pid: u32, group: u32, birth: u64) -> Option<String> {
         if let Some(thread) = self.ending_children.get(&(pid, birth)) {
             return Some(thread.clone());

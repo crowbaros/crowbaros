@@ -82,7 +82,7 @@ impl Service {
     pub(in crate::service) fn next_copy_retention(&self) -> Option<Duration> {
         let period = self.copy_retention();
         let removals = &self.mcp.removals;
-        if period.is_forever() || !removals.jobs.is_empty() {
+        if period.is_forever() || self.settings_reload_pending() || !removals.jobs.is_empty() {
             return None;
         }
         let schedule = &removals.schedule;
