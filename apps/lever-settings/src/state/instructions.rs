@@ -159,6 +159,7 @@ pub(crate) struct Source {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Opens {
     Definition(DefinitionPath),
+    Draft(DefinitionPath),
     File(String),
 }
 
@@ -187,12 +188,21 @@ pub(crate) fn sources<'a>(
     open: &DefinitionPath,
     drafts: impl IntoIterator<Item = &'a DefinitionPath>,
 ) -> Vec<Source> {
-    let mut definitions: BTreeMap<_, Vec<(&str, InstructionState)>> = BTreeMap::new();
+    #[derive(Default)]
+    struct Uses<'a> {
+        harnesses: Vec<(&'a str, InstructionState)>,
+        draft: bool,
+    }
+    let mut definitions: BTreeMap<_, Uses<'_>> = BTreeMap::new();
     let mut files: Vec<(&str, Vec<&str>)> = Vec::new();
     for harness in &guidance.harnesses {
         for source in &harness.instructions.sources {
             let key = (source.path.scope(), source.path.name(), &source.path);
-            definitions.entry(key).or_default().push((&harness.name, source.state));
+            definitions
+                .entry(key)
+                .or_default()
+                .harnesses
+                .push((&harness.name, source.state));
         }
         for file in &harness.repository {
             let readers = match files.iter_mut().find(|(path, _)| *path == file.path) {
@@ -214,19 +224,19 @@ pub(crate) fn sources<'a>(
         {
             continue;
         }
-        definitions.entry((path.scope(), path.name(), path)).or_default();
+        definitions.entry((path.scope(), path.name(), path)).or_default().draft = true;
     }
     let definitions = definitions
         .into_iter()
         .filter(|((_, _, path), _)| *path != open)
-        .map(|((_, _, path), uses)| {
+        .map(|((_, _, path), Uses { harnesses, draft })| {
             let of = |state| {
-                let names: Vec<_> = uses
+                let names: Vec<_> = harnesses
                     .iter()
                     .filter(|(_, s)| *s == state)
                     .map(|(name, _)| *name)
                     .collect();
-                (names.len() == uses.len(), names)
+                (names.len() == harnesses.len(), names)
             };
             let mut detail = vec![path.to_string()];
             for (state, reason) in [
@@ -246,12 +256,12 @@ pub(crate) fn sources<'a>(
                     (false, names) => detail.push(format!("{reason} for {}", joined(&names))),
                 }
             }
-            let invalid = uses.iter().any(|(_, state)| *state == InstructionState::Invalid);
+            let invalid = harnesses.iter().any(|(_, state)| *state == InstructionState::Invalid);
+            if draft && (invalid || harnesses.is_empty()) {
+                detail.push("Unsaved draft".into());
+            }
             if invalid {
                 detail.push("Use crowbar-agent home history with this path, then recover a valid version with --expect and the current revision.".into());
-            }
-            if uses.is_empty() {
-                detail.push("Unsaved draft".into());
             }
             let scope = scope_label(path, Some(guidance));
             Source {
@@ -261,7 +271,11 @@ pub(crate) fn sources<'a>(
                     scope
                 },
                 detail: detail.join(" · "),
-                opens: (!invalid).then(|| Opens::Definition(path.clone())),
+                opens: match (invalid, draft) {
+                    (false, _) => Some(Opens::Definition(path.clone())),
+                    (true, true) => Some(Opens::Draft(path.clone())),
+                    (true, false) => None,
+                },
             }
         });
     let files = files.into_iter().map(|(path, readers)| {

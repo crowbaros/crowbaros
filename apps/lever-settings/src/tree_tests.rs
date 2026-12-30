@@ -4429,6 +4429,68 @@ fn a_replacement_draft_for_a_removed_skill_can_be_reopened_saved_or_discarded(cx
     assert!(window.update(|_, cx| view.update(cx, |view, cx| view.request_close(cx))));
 }
 
+#[gpui::test]
+fn an_unreadable_saved_skill_never_hides_its_unsaved_draft(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::DefinitionPath;
+
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("project-instructions", cx);
+    let path = DefinitionPath::try_from("project/release/skills/check/SKILL.md".to_owned()).unwrap();
+    let field = format!("Skill in {path}");
+    let draft = format!("Open draft for {path}");
+    let read = || AgentHomeRequest::Read {
+        path: path.clone(),
+        at: None,
+    };
+    tab_to(window, INSTRUCTIONS);
+    window.simulate_keystrokes("ctrl-a");
+    window.simulate_input("Keep these project edits.");
+    press(window, &format!("Open {path}"));
+    window.simulate_keystrokes("ctrl-a");
+    window.simulate_input("Only in my draft.");
+    view.read_with(window, |view, _| {
+        let AgentHomeReply::Read { revision, .. } = view.backend.agent_home(read()).unwrap() else {
+            panic!()
+        };
+        view.backend
+            .agent_home(AgentHomeRequest::Edit {
+                path: path.clone(),
+                expected: Some(revision),
+                text: "Malformed saved version.".into(),
+            })
+            .unwrap();
+        assert!(view.backend.agent_home(read()).is_err());
+    });
+    press(window, "Back to this project");
+    let tree = assert_window_tree(window);
+    assert!(tree.find(Role::Button, &format!("Open {path}")).is_none());
+    assert!(tree.find(Role::Button, &draft).is_some());
+    press(window, &draft);
+    assert_eq!(focus_name(window), field);
+    assert_eq!(field_text(window, &field), "Only in my draft.");
+    let warning = "Lever couldn’t read the saved skill. You can copy or discard this draft.";
+    assert!(assert_window_tree(window).find(Role::Status, warning).is_some());
+    window.simulate_keystrokes("ctrl-a ctrl-c backspace ctrl-s");
+    window.run_until_parked();
+    let copied = window.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied.as_deref(), Some("Only in my draft."));
+    assert_eq!(field_text(window, &field), "Only in my draft.");
+    assert!(view.read_with(window, |view, _| view.backend.agent_home(read()).is_err()));
+    let tree = assert_window_tree(window);
+    assert!(tree.find(Role::Button, "Save skill").is_none());
+    assert!(tree.find(Role::Button, "Remove skill").is_none());
+    assert!(tree.find(Role::Button, "History").unwrap().disabled);
+    press(window, "Back to this project");
+    press(window, &draft);
+    assert_eq!(field_text(window, &field), "Only in my draft.");
+    press(window, "Discard");
+    assert!(assert_window_tree(window).find(Role::Button, &draft).is_none());
+    assert_eq!(focus_name(window), INSTRUCTIONS);
+    assert_eq!(field_text(window, INSTRUCTIONS), "Keep these project edits.");
+    press(window, "Discard");
+    assert!(window.update(|_, cx| view.update(cx, |view, cx| view.request_close(cx))));
+}
+
 #[test]
 fn a_skill_draft_appears_once_and_only_in_its_project() {
     use crate::backend::LeverBackend;

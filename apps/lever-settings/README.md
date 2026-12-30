@@ -247,6 +247,8 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   A supported harness gets the name and description at its next start and
   can ask for the saved text. If you start a replacement after **Remove**,
   its **Unsaved draft** stays on this list until you save or discard it.
+  If a saved skill becomes unreadable while you have unsaved edits,
+  **Open draft** lets you copy the text or discard just that draft.
   For a skill Lever can’t read, use `crowbar-agent home history PATH`
   with the path shown. To restore a valid revision, use
   `crowbar-agent home recover PATH VALID --expect CURRENT` with the full

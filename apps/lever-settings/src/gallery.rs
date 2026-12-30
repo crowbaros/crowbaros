@@ -9,12 +9,12 @@ use crowbar_actions::vendor_apps::VendorAppDetails;
 use crowbar_protocol::lever::{
     AccessChange, AccessChoice, AccessSource, AddedModel, AgentHomeReply, AgentHomeRequest, BackendReadiness,
     CapabilityAvailability, CapabilityBackend, CapabilityHarnessWire, CapabilityResolvedTarget, CapabilityStatus,
-    ClientRequest, DEFAULT_OPENCODE_PROGRAM, DefinitionChange, DefinitionContext, DefinitionPath, DefinitionVersion,
-    DelegationSettings, EffortInfo, Guidance, GuidanceTarget, HarnessGuidance, HarnessInstanceConfig,
-    HarnessInstanceStatus, HarnessKind, ImageGenerationStatusWire, InstanceAccess, InstanceModelsConfig, InstanceState,
-    InstancesSnapshot, InstructionSource, InstructionState, LastPick, ModelInfo, NewThreadStart, Offer,
-    ProjectCapabilityPolicy, ProjectCapabilityRule, ProjectCapabilityStatus, ProjectDelegation, ProjectInfo,
-    ProjectScript, ProjectSetupTrust, ProjectSummary, ProviderKeyStatus, ProviderKind, ProviderStatusWire,
+    ClientRequest, DEFAULT_OPENCODE_PROGRAM, DefinitionChange, DefinitionContext, DefinitionKind, DefinitionPath,
+    DefinitionVersion, DelegationSettings, EffortInfo, Guidance, GuidanceTarget, HarnessGuidance,
+    HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, ImageGenerationStatusWire, InstanceAccess,
+    InstanceModelsConfig, InstanceState, InstancesSnapshot, InstructionSource, InstructionState, LastPick, ModelInfo,
+    NewThreadStart, Offer, ProjectCapabilityPolicy, ProjectCapabilityRule, ProjectCapabilityStatus, ProjectDelegation,
+    ProjectInfo, ProjectScript, ProjectSetupTrust, ProjectSummary, ProviderKeyStatus, ProviderKind, ProviderStatusWire,
     RepositoryGuidance, Route, RouteCandidate, SecretValue, SessionInstructions, StatusInfo, SwitchInfo, TitleModel,
     UpdateProject, resolve_image_route,
 };
@@ -135,6 +135,10 @@ impl GalleryHome {
         self.at(path, index + 1)
     }
 
+    fn readable(path: &DefinitionPath, text: &str) -> bool {
+        path.kind() != DefinitionKind::Skill || text.lines().next() == Some("---")
+    }
+
     fn change(&mut self, path: DefinitionPath, expected: Option<&str>, text: Option<String>) -> Option<AgentHomeReply> {
         let reviewed = expected.map(|revision| self.text_at(&path, revision));
         if reviewed.unwrap_or_default() != self.at(&path, self.0.len()) {
@@ -165,7 +169,7 @@ impl GalleryHome {
             AgentHomeRequest::Read { path, at } => {
                 let revision = at.or(head)?;
                 let text = self.text_at(&path, &revision)?.to_owned();
-                Some(AgentHomeReply::Read { path, revision, text })
+                Self::readable(&path, &text).then_some(AgentHomeReply::Read { path, revision, text })
             }
             AgentHomeRequest::Edit { path, expected, text } => self.change(path, expected.as_deref(), Some(text)),
             AgentHomeRequest::Remove { path, expected } => self.change(path, Some(&expected), None),
@@ -233,10 +237,13 @@ impl GalleryHome {
                     path: source.path,
                     state: InstructionState::Replaced,
                 }));
-                found.push(InstructionSource {
-                    path: definition.selected,
-                    state: InstructionState::Applies,
-                });
+                let path = definition.selected;
+                let state = if Self::readable(&path, &sources[&path]) {
+                    InstructionState::Applies
+                } else {
+                    InstructionState::Invalid
+                };
+                found.push(InstructionSource { path, state });
             }
             HarnessGuidance {
                 instance: id.into(),
