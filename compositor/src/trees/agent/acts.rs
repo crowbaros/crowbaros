@@ -88,7 +88,7 @@ impl State {
         }
         let window = self.validate_authorized_window(op.thread, op.window_id, &[], true)?;
         let target = self.locate_tree_act(window.surface, window.rect, &act)?;
-        if matches!(target.receiver, Receiver::Bridge(..)) && self.input_on_client(&window) {
+        if self.input_blocks_tree(&window, target.receiver) {
             return Err(("in_use", "another action is using this app".into()));
         }
         self.pace_tree_act(op, window, act, target)
@@ -114,7 +114,7 @@ impl State {
                 ));
             }
             self.validate_authorized_point(window.surface, window.rect, &auth, target.point)?;
-            if matches!(target.receiver, Receiver::Bridge(..)) && self.input_on_client(&window) {
+            if self.input_blocks_tree(&window, target.receiver) {
                 return Err(("in_use", "another action is using this app".to_string()));
             }
             let serial = prepared.unwrap_or_else(|| self.next_serial());

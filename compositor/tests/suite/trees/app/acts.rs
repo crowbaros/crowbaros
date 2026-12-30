@@ -550,15 +550,26 @@ fn a_bridge_unknown_reply_does_not_release_an_outstanding_action_early() {
 
 #[test]
 fn a_bridge_invoke_respects_a_siblings_held_virtual_button() {
-    held_sibling_button(false);
+    held_sibling_button(HeldAt::Invoke);
 }
 
 #[test]
 fn a_bridge_glide_respects_a_siblings_held_virtual_button() {
-    held_sibling_button(true);
+    held_sibling_button(HeldAt::BridgeGlide);
 }
 
-fn held_sibling_button(during_glide: bool) {
+#[test]
+fn a_native_glide_respects_a_siblings_held_virtual_button() {
+    held_sibling_button(HeldAt::NativeGlide);
+}
+
+enum HeldAt {
+    NativeGlide,
+    BridgeGlide,
+    Invoke,
+}
+
+fn held_sibling_button(at_step: HeldAt) {
     use crate::virtual_input::Hands;
     let mut w = world();
     w.compositor.with(|state| state.set_yolo_mode(true));
@@ -586,13 +597,25 @@ fn held_sibling_button(during_glide: bool) {
         .wait_until(|client| client.events.iter().filter(|event| event.name == "button").count() == 2)
         .unwrap();
     w.app.events.clear();
-    let (mut ops, op, serial) = if during_glide {
-        w.compositor.with(|state| state.hold_agent_pace_for_tests(true));
-        let (ops, op) = start_bridge_click(&mut w);
-        (ops, op, None)
-    } else {
-        let (ops, op, serial) = prepare_bridge_click(&mut w);
-        (ops, op, Some(serial))
+    let (mut ops, op, serial) = match at_step {
+        HeldAt::NativeGlide => {
+            offer(&mut w.app, &w.window);
+            let rev = revision(&mut w.reader, &w.id);
+            let mut ops = ThreadOpsClient::connect(&w.socket).unwrap();
+            w.compositor.with(|state| state.hold_agent_pace_for_tests(true));
+            let op = ops.start_tree_act(&w.id, &rev, "notes::Save", 0, 0, 0).unwrap();
+            ops.roundtrip().unwrap();
+            (ops, op, None)
+        }
+        HeldAt::BridgeGlide => {
+            w.compositor.with(|state| state.hold_agent_pace_for_tests(true));
+            let (ops, op) = start_bridge_click(&mut w);
+            (ops, op, None)
+        }
+        HeldAt::Invoke => {
+            let (ops, op, serial) = prepare_bridge_click(&mut w);
+            (ops, op, Some(serial))
+        }
     };
     hands.button(pointer, true);
     w.app
@@ -607,8 +630,11 @@ fn held_sibling_button(during_glide: bool) {
     }
     let outcome = ops.wait_op(op, WAIT).unwrap();
     assert_eq!(outcome.reason_str(), Some("in_use"), "{outcome:?}");
-    assert!(w.lever.take_bridge_events().unwrap().is_empty());
+    if !matches!(at_step, HeldAt::NativeGlide) {
+        assert!(w.lever.take_bridge_events().unwrap().is_empty());
+    }
     w.app.roundtrip().unwrap();
+    assert!(!w.app.events.iter().any(|e| e.name == "act"));
     assert!(
         !w.app
             .events

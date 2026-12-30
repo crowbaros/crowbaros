@@ -408,19 +408,20 @@ impl State {
         self.schedule_paced_op(paced, delay, PacedAction::TreeArrived(act, target, None));
     }
 
-    pub(crate) fn input_on_client(&self, window: &AuthorizedWindow) -> bool {
+    pub(crate) fn input_blocks_tree(&self, window: &AuthorizedWindow, receiver: Receiver) -> bool {
         let client = window.client_id;
         self.agent_input
             .input_held_on(|id| self.surface(id).is_some_and(|surface| surface.client == client))
-            || !self
-                .agent_input
-                .paced_ids_where(|op| {
-                    !matches!(op.action, PacedAction::TreeReply { .. } | PacedAction::TreeArrived(..))
-                        && self
-                            .surface(op.target.surface)
-                            .is_some_and(|surface| surface.client == client)
-                })
-                .is_empty()
+            || matches!(receiver, Receiver::Bridge(..))
+                && !self
+                    .agent_input
+                    .paced_ids_where(|op| {
+                        !matches!(op.action, PacedAction::TreeReply { .. } | PacedAction::TreeArrived(..))
+                            && self
+                                .surface(op.target.surface)
+                                .is_some_and(|surface| surface.client == client)
+                    })
+                    .is_empty()
     }
 
     pub(crate) fn take_pending_tree_reply(
@@ -596,8 +597,8 @@ impl State {
                 );
             }
             PacedAction::PointerGlide { points, index, finish } => {
-                if matches!(finish, GlideFinish::Tree(_, tree) if matches!(tree.receiver, Receiver::Bridge(..)))
-                    && self.input_on_client(&target)
+                if let GlideFinish::Tree(_, tree) = finish
+                    && self.input_blocks_tree(&target, tree.receiver)
                 {
                     self.abort_paced_op(pending, Some(("in_use", "another action is using this app")));
                     return None;
