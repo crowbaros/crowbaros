@@ -54,6 +54,7 @@ pub(super) struct InstanceCoordinator {
     probed: HashMap<String, ProbeResult>,
     before_lock: HashMap<String, ProbeResult>,
     first_checks: HashMap<String, FirstCheck>,
+    check_observations: HashMap<String, CheckObservations>,
     changed_names: HashSet<String>,
     /// Peers waiting for an `instances` or `check-instances` reply once the
     /// probe generation `>= target_gen` finishes: `(peer_id, is_person, target_gen)`.
@@ -101,8 +102,13 @@ pub(super) struct InstanceCoordinator {
 
 enum FirstCheck {
     Pending,
-    Launched,
     Replacement(u64),
+}
+
+#[derive(Default)]
+struct CheckObservations {
+    launch: Option<u64>,
+    live_answer: Option<u64>,
 }
 
 fn checks_sign_in(inst: &HarnessInstanceConfig) -> bool {
@@ -257,6 +263,7 @@ impl InstanceCoordinator {
             probed,
             before_lock: HashMap::new(),
             first_checks,
+            check_observations: HashMap::new(),
             changed_names: HashSet::new(),
             pending_checks: Vec::new(),
             projects: Vec::new(),
@@ -399,40 +406,41 @@ impl InstanceCoordinator {
         matches!(self.first_checks.get(id), Some(FirstCheck::Replacement(first)) if generation < *first)
     }
 
-    fn launched_during_check(&self, id: &str) -> bool {
-        matches!(self.first_checks.get(id), Some(FirstCheck::Launched))
+    fn active_check(&self, id: &str) -> Option<u64> {
+        self.probe_runner
+            .as_ref()?
+            .awaiting_full_generation(id)
+            .filter(|generation| *generation >= self.settings_probe_gen && !self.predates_launch(id, *generation))
     }
 
-    fn request_launch_check(&mut self, id: &str) {
+    fn request_launch_check(&mut self, id: &str, active: Option<u64>) {
         if let Some(inst) = self.settings.settings().instance(id)
             && let Some(runner) = self.probe_runner.as_mut()
         {
-            self.requested_gen = runner.request_probe(vec![inst.clone()]);
+            let generation = active.unwrap_or_else(|| runner.request_probe(vec![inst.clone()]));
+            self.requested_gen = self.requested_gen.max(generation);
             self.first_checks
-                .insert(id.to_owned(), FirstCheck::Replacement(self.requested_gen));
+                .insert(id.to_owned(), FirstCheck::Replacement(generation));
             for (_, _, target) in &mut self.pending_checks {
-                *target = self.requested_gen;
+                *target = (*target).max(generation);
             }
         }
     }
 
-    fn check_launch_keys(&mut self, id: &str, result: &mut ProbeResult) -> bool {
-        let Some(launch) = self.probed.get(id) else {
-            return true;
-        };
-        if result.keyring_locked || !same_keys(&launch.sensitive_env_set, &result.sensitive_env_set) {
-            self.request_launch_check(id);
-            return false;
+    fn finish_check(&mut self, id: &str, generation: u64, result: &ProbeResult) -> Option<CheckObservations> {
+        if self.predates_launch(id, generation) {
+            return None;
         }
-        if launch.has_account_answer
-            && matches!(
-                result.state,
-                InstanceState::SignedIn | InstanceState::NotSignedIn | InstanceState::SignInUnknown
-            )
+        let observed = self.check_observations.remove(id).unwrap_or_default();
+        if observed.launch == Some(generation)
+            && let Some(launch) = self.probed.get(id)
+            && (result.keyring_locked || !same_keys(&launch.sensitive_env_set, &result.sensitive_env_set))
         {
-            keep_account_answer(result, launch.clone());
+            let newer = self.active_check(id).filter(|active| *active > generation);
+            self.request_launch_check(id, newer);
+            return None;
         }
-        true
+        Some(observed)
     }
 
     fn reconcile_sign_in_keys(&mut self, id: &str, locked: bool, keys: &[String]) -> (bool, Option<ProbeResult>) {
@@ -493,6 +501,7 @@ impl InstanceCoordinator {
     }
 
     pub(super) fn record_launch_keys(&mut self, id: &str, keys: Vec<String>) -> bool {
+        let active = self.active_check(id);
         let Some(inst) = self.settings.settings().instance(id) else {
             return false;
         };
@@ -500,7 +509,11 @@ impl InstanceCoordinator {
             return false;
         };
         let known = probe.keyring_probed && !probe.keyring_locked;
-        if known && (!checks_sign_in(inst) || same_keys(&probe.sensitive_env_set, &keys)) {
+        let checks = checks_sign_in(inst);
+        if checks && let Some(generation) = active {
+            self.check_observations.entry(id.to_owned()).or_default().launch = Some(generation);
+        }
+        if known && (!checks || same_keys(&probe.sensitive_env_set, &keys)) {
             return false;
         }
         probe.sensitive_env_set = keys;
@@ -508,21 +521,12 @@ impl InstanceCoordinator {
         if known {
             clear_account_answer(probe);
         }
-        let awaiting = match self.first_checks.get(id) {
-            Some(FirstCheck::Pending) => true,
-            Some(FirstCheck::Launched | FirstCheck::Replacement(_)) => false,
-            None => {
-                known
-                    && self
-                        .probe_runner
-                        .as_ref()
-                        .is_some_and(|runner| runner.awaiting_full_result(id, self.settings_probe_gen))
+        if known || self.first_checks.contains_key(id) {
+            if active.is_some() {
+                self.first_checks.insert(id.to_owned(), FirstCheck::Pending);
+            } else {
+                self.request_launch_check(id, None);
             }
-        };
-        if awaiting {
-            self.first_checks.insert(id.to_owned(), FirstCheck::Launched);
-        } else if known {
-            self.request_launch_check(id);
         }
         known
     }
@@ -542,6 +546,7 @@ impl InstanceCoordinator {
     /// and says whether that changed what Lever holds of it. An instance
     /// that is not installed, unsupported, off, or locked stays as it is.
     pub(super) fn note_account(&mut self, instance_id: &str, authenticated: bool, who: Option<String>) -> bool {
+        let active = self.active_check(instance_id);
         let Some(instance) = self.settings.settings().instance(instance_id) else {
             return false;
         };
@@ -563,6 +568,12 @@ impl InstanceCoordinator {
             } else {
                 InstanceState::NotSignedIn
             };
+        if let Some(generation) = active {
+            self.check_observations
+                .entry(instance_id.to_owned())
+                .or_default()
+                .live_answer = Some(generation);
+        }
         probe.has_account_answer = true;
         if probe.state == state && probe.signed_in_as == who {
             return false;
@@ -909,12 +920,9 @@ impl Service {
             match batch.results {
                 ProbeBatchResults::Full(results) => {
                     for (id, mut res) in results {
-                        if self.instances.predates_launch(&id, batch.generation)
-                            || self.instances.launched_during_check(&id)
-                                && !self.instances.check_launch_keys(&id, &mut res)
-                        {
+                        let Some(observed) = self.instances.finish_check(&id, batch.generation, &res) else {
                             continue;
-                        }
+                        };
                         let first = self.instances.first_checks.remove(&id).is_some();
                         let (keys_changed, confirmed) =
                             self.instances
@@ -942,8 +950,11 @@ impl Service {
                                     );
                             let known = self.instances.probed.get(&id);
                             if let Some(confirmed) = confirmed
-                                && !res.has_account_answer
-                                && matches!(res.state, InstanceState::SignInUnknown | InstanceState::SignedIn)
+                                && (observed.live_answer == Some(batch.generation) || !res.has_account_answer)
+                                && matches!(
+                                    res.state,
+                                    InstanceState::SignInUnknown | InstanceState::SignedIn | InstanceState::NotSignedIn
+                                )
                             {
                                 keep_account_answer(&mut res, confirmed);
                             }
@@ -964,9 +975,7 @@ impl Service {
                 }
                 ProbeBatchResults::KeyringOnly(results) => {
                     for (id, kr) in results {
-                        if self.instances.predates_launch(&id, batch.generation)
-                            || self.instances.launched_during_check(&id)
-                        {
+                        if self.instances.predates_launch(&id, batch.generation) {
                             continue;
                         }
                         let Some(inst) = self.instance_config(&id).cloned() else {
@@ -1287,6 +1296,7 @@ impl Service {
             let generation = runner.request_probe(next.instances.clone());
             self.instances.requested_gen = generation;
             self.instances.settings_probe_gen = generation;
+            self.instances.check_observations.clear();
         }
 
         // Mark changed slots stale (stopping idle ones) so in-flight turns are never interrupted.

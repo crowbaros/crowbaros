@@ -610,8 +610,8 @@ impl ProbeRunner {
         self.in_flight_gen.is_some()
     }
 
-    pub(crate) fn awaiting_full_result(&self, id: &str, since: u64) -> bool {
-        self.in_flight_gen.is_some_and(|generation| generation >= since) && self.awaiting_full.contains(id)
+    pub(crate) fn awaiting_full_generation(&self, id: &str) -> Option<u64> {
+        self.in_flight_gen.filter(|_| self.awaiting_full.contains(id))
     }
 
     pub fn quick_probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {
@@ -973,13 +973,12 @@ mod tests {
         let first = next_batch(&mut runner);
         assert!(!first.finished && runner.in_flight());
         assert_eq!(probed(&first), ["quick"]);
-        assert!(runner.awaiting_full_result("slow", generation));
-        assert!(!runner.awaiting_full_result("slow", generation + 1));
-        assert!(!runner.awaiting_full_result("quick", generation));
+        assert_eq!(runner.awaiting_full_generation("slow"), Some(generation));
+        assert_eq!(runner.awaiting_full_generation("quick"), None);
         drop(held);
         assert_eq!(finish(&mut runner), (generation, vec!["slow".to_string()]));
         assert!(!runner.in_flight());
-        assert!(!runner.awaiting_full_result("slow", generation));
+        assert_eq!(runner.awaiting_full_generation("slow"), None);
     }
 
     #[test]
