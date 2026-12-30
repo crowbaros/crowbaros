@@ -37,8 +37,8 @@ use std::fs::{File, Metadata};
 use std::io;
 use std::ops::Bound::{Excluded, Unbounded};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 pub(crate) const TIME_LIMIT: Duration = Duration::from_secs(120);

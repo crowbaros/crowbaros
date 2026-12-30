@@ -5,6 +5,7 @@ use crate::project::history::{Scope, TimeLimits, capture};
 use crate::project::recovery::{Keeper, Start, copy::SavedStart};
 use crowbar_protocol::lever::RecoveryStart;
 use proptest::prelude::*;
+use std::sync::Arc;
 
 fn earlier() -> CreateProjectCopy {
     CreateProjectCopy {
