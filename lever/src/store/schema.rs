@@ -403,7 +403,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          LEFT JOIN main.goal_turns w ON w.thread=g.parent_thread AND w.turn=g.parent_turn
          WHERE g.delivery='held' AND (r.goal IS NOT NULL OR w.goal IS NOT NULL);
          CREATE TEMP VIEW held_report_checks AS
-         SELECT w.group_id,w.held,w.cwd,w.copy_id,g.parent_thread,g.recovery_version
+         SELECT w.group_id,w.held,w.cwd,w.copy_id,g.parent_thread,g.recovery_version,g.folder_id
          FROM main.goal_wakes w JOIN main.task_groups g ON g.id=w.group_id
          WHERE w.group_id IS NOT NULL AND w.held IN ('goal-folder','goal-access') AND g.delivery='held'
            AND (w.held='goal-folder' OR w.copy_id IS NOT NULL OR EXISTS (

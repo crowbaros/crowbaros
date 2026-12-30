@@ -468,7 +468,7 @@ impl ProjectCheck {
                 report,
                 check_limits: true,
                 ..
-            } => return Ok(Some(&report.cwd)),
+            } => return Ok(Some(&report.folder.path)),
             Self::Destination { cwd, request, .. } if request.send_thread().is_some() => cwd,
             Self::Capture { cwd, .. } => cwd,
             Self::SendDelegate { folders, .. } => &folders.cwd,
@@ -922,6 +922,12 @@ impl ProjectResult {
         self.resolved.as_ref().map(|check| check.matches.as_slice())
     }
 
+    pub(in super::super) fn copy_rules_current(&self, service: &Service) -> bool {
+        self.limits.as_ref().is_some_and(|limits| {
+            limits.rules == service.project_delegation() && service.project_settings_current(limits.revision)
+        })
+    }
+
     pub(in super::super) fn task_copy(&self, copy: &ProjectCopy) -> Result<&CheckedTaskCopy, &'static str> {
         self.copies
             .get(&copy.id)
@@ -1081,6 +1087,17 @@ impl PendingProject {
 }
 
 impl Service {
+    pub(in super::super) fn automatic_copy(&self, thread: &str, cwd: &str) -> Result<Option<AutomaticCopy>, String> {
+        let record = self.recorded();
+        if !record.in_managed_copy(Some(thread), cwd)? {
+            return Ok(None);
+        }
+        Ok(Some(match record.shared_copy(thread)? {
+            Some(crate::store::SharedCopy::Direct) => AutomaticCopy::Direct,
+            _ => AutomaticCopy::CheckLimits,
+        }))
+    }
+
     pub(in super::super) fn check_held_report_folder(
         &mut self,
         owner: Option<&str>,
@@ -1112,7 +1129,7 @@ impl Service {
         if owner.is_none() {
             self.instances.last_report_folder.clone_from(&report.group);
         }
-        let check_limits = match self.automatic_copy(&report.thread, &report.cwd) {
+        let check_limits = match self.automatic_copy(&report.thread, &report.folder.path) {
             Ok(copy) => copy == Some(AutomaticCopy::CheckLimits),
             Err(error) => return super::super::wire::store_failed(log, &error),
         };
@@ -1714,7 +1731,9 @@ impl Service {
         }
         let destination = match &mut check {
             ProjectCheck::Automatic { start, reserved } => reserved.take().map(|roots| (start.cwd.clone(), roots)),
-            ProjectCheck::ReportFolder { report, reserved, .. } => Some((report.cwd.clone(), std::mem::take(reserved))),
+            ProjectCheck::ReportFolder { report, reserved, .. } => {
+                Some((report.folder.path.clone(), std::mem::take(reserved)))
+            }
             ProjectCheck::Parent {
                 cwd,
                 continuation: true,

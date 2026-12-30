@@ -321,7 +321,13 @@ impl Service {
             && let Some(first) = folders.first()
         {
             self.record()
-                .confirm_report_folder(&request.thread, &request.group, request.revision, first, true)
+                .update_report_hold(
+                    &request.thread,
+                    &request.group,
+                    request.revision,
+                    first,
+                    crate::store::ReportCheck::Ready,
+                )
                 .map_err(storage)?;
         }
         let Some(plan) = self.recorded().recovery_plan(request, folder).map_err(storage)? else {

@@ -1,5 +1,4 @@
 use super::Service;
-use super::ops::CheckedStart;
 use super::wire::{Effects, store_failed};
 use crate::harness::PromptAttachments;
 use crate::harness::task_failure::for_the_parent;
@@ -78,7 +77,7 @@ pub(super) fn still_running(tasks: RunningTasks) -> String {
 }
 
 impl Service {
-    pub(super) fn tell_working_parents(&mut self, checked: &[CheckedStart], log: &mut Log) {
+    pub(super) fn tell_working_parents(&mut self, log: &mut Log, folder_ready: impl Fn(&mut Self, &str, u64) -> bool) {
         for parent in self.working_parents_to_tell() {
             let Some((turn, session)) = self.steerable_prompt(&parent) else {
                 continue;
@@ -86,7 +85,7 @@ impl Service {
             if !self.hears_now(&parent, turn) {
                 continue;
             }
-            let notice = self.notice_for(&parent, turn, checked).and_then(|notice| {
+            let notice = self.notice_for(&parent, turn, &folder_ready).and_then(|notice| {
                 if let Some(notice) = &notice {
                     let tasks: Vec<_> = notice.tasks.iter().map(|(task, _)| task.as_str()).collect();
                     self.record().heard_of(&parent, turn, &tasks)?;
@@ -127,7 +126,7 @@ impl Service {
         &mut self,
         parent: &str,
         turn: u64,
-        checked: &[CheckedStart],
+        folder_ready: &impl Fn(&mut Self, &str, u64) -> bool,
     ) -> Result<Option<PendingNotice>, String> {
         let record = self.recorded();
         let untold = record.untold_tasks(parent, turn)?;
@@ -156,7 +155,7 @@ impl Service {
             return Ok(None);
         }
         let running = still_running(record.running_for_notice(parent, turn)?);
-        if !self.notice_folder_ready(parent, turn, checked) {
+        if !folder_ready(self, parent, turn) {
             return Ok(None);
         }
         let interrupted = tasks.iter().any(|task| task.state == TaskState::Interrupted);

@@ -359,9 +359,10 @@ enum FirstCheck {
     Timeout,
     RulesChanged,
     RulesRestored,
+    UnavailableRuleRemoved,
 }
 
-fn automatic_copy_check(work: impl Fn() -> AutomaticWork<'static>, change: FirstCheck) {
+fn desk_in_copy() -> Desk {
     let mut desk = Desk::new();
     let copy: ProjectCopy = serde_json::from_value(desk.create("draft")["copy"].clone()).unwrap();
     let folders = crate::project::StartFolders::check(
@@ -383,7 +384,37 @@ fn automatic_copy_check(work: impl Fn() -> AutomaticWork<'static>, change: First
         rusqlite::params![PARENT, copy.working.identity, folders.fingerprint()],
     )
     .unwrap();
+    desk
+}
+
+fn finish_automatic_check(service: &mut Service) -> CheckedStart {
+    let mut ready = Vec::new();
+    until("the automatic check", || {
+        ready.extend(service.checked_projects());
+        !ready.is_empty()
+    });
+    let (_, ProjectCheck::Automatic { start, .. }, result) = ready.pop().unwrap() else {
+        panic!("expected a copy check")
+    };
+    CheckedStart { start, result }
+}
+
+fn automatic_copy_check(work: impl Fn() -> AutomaticWork<'static>, change: FirstCheck) {
+    let mut desk = desk_in_copy();
     let service = &mut desk.service;
+    if matches!(change, FirstCheck::UnavailableRuleRemoved) {
+        let old = desk.dir.join("Old");
+        fs::create_dir(&old).unwrap();
+        let mut settings = service.instances.settings().clone();
+        settings
+            .project_delegation
+            .push(crowbar_protocol::lever::ProjectDelegation {
+                folder: old.to_str().unwrap().into(),
+                allowed: BTreeSet::from(["fake".into()]),
+            });
+        service.instances.save_settings(settings).unwrap();
+        fs::remove_dir(old).unwrap();
+    }
     for first in [true, false] {
         assert!(matches!(
             service.automatic_folder(PARENT, work(), &[]),
@@ -393,16 +424,14 @@ fn automatic_copy_check(work: impl Fn() -> AutomaticWork<'static>, change: First
         if timeout {
             service.instances.projects.last_mut().unwrap().deadline = Instant::now();
         }
-        let mut ready = Vec::new();
-        until("the automatic check", || {
-            ready.extend(service.checked_projects());
-            !ready.is_empty()
-        });
-        let (_, ProjectCheck::Automatic { start, .. }, result) = ready.pop().unwrap() else {
-            panic!("expected a copy check")
-        };
+        let CheckedStart { start, result } = finish_automatic_check(service);
         assert_eq!(result.unanswered, timeout);
-        if first && !timeout {
+        if first && matches!(change, FirstCheck::UnavailableRuleRemoved) {
+            assert!(result.matches().is_none());
+            let mut settings = service.instances.settings().clone();
+            settings.project_delegation.clear();
+            service.instances.save_settings(settings).unwrap();
+        } else if first && !timeout {
             let mut settings = service.instances.settings().clone();
             settings
                 .project_delegation
@@ -447,6 +476,60 @@ fn a_copy_rechecks_delegation_rules_that_changed_during_the_check() {
         automatic_copy_check(|| AutomaticWork::Results(Some("held")), change);
         automatic_copy_check(|| AutomaticWork::Delivery { steering: false }, change);
     }
+}
+
+#[test]
+fn a_report_retries_after_an_unavailable_rule_is_removed() {
+    automatic_copy_check(|| AutomaticWork::Results(None), FirstCheck::UnavailableRuleRemoved);
+}
+
+#[test]
+fn private_input_retries_after_an_unavailable_rule_is_removed() {
+    for steering in [false, true] {
+        automatic_copy_check(
+            || AutomaticWork::Delivery { steering },
+            FirstCheck::UnavailableRuleRemoved,
+        );
+    }
+}
+
+#[test]
+fn a_copy_report_waits_for_readable_settings_without_starting_more_folder_checks() {
+    let mut desk = desk_in_copy();
+    let service = &mut desk.service;
+    let path = desk.dir.join("lever.json");
+    let settings = service.instances.settings().clone();
+    service.instances.settings = crate::settings::SettingsManager::from_file(path.clone());
+    service.instances.save_settings(settings).unwrap();
+    let good = fs::read(&path).unwrap();
+    let report = || AutomaticWork::Results(None);
+    assert!(matches!(
+        service.automatic_folder(PARENT, report(), &[]),
+        StartFolder::Checking
+    ));
+    let checked = finish_automatic_check(service);
+    fs::write(&path, "{").unwrap();
+    service.settings_reloaded(&mut desk.log);
+    assert!(service.instances.settings_error().is_some());
+    let status = service.automatic_folder(PARENT, report(), &[checked]);
+    assert!(matches!(status, StartFolder::Checking), "wait for a settings reload");
+    assert!(matches!(
+        service.automatic_folder(PARENT, report(), &[]),
+        StartFolder::Checking
+    ));
+    assert!(service.instances.projects.is_empty());
+    fs::write(&path, good).unwrap();
+    service.settings_reloaded(&mut desk.log);
+    assert!(service.instances.settings_error().is_none());
+    assert!(matches!(
+        service.automatic_folder(PARENT, report(), &[]),
+        StartFolder::Checking
+    ));
+    let checked = finish_automatic_check(service);
+    assert!(matches!(
+        service.automatic_folder(PARENT, report(), &[checked]),
+        StartFolder::Ready(Some(_))
+    ));
 }
 
 #[test]

@@ -10,6 +10,42 @@ use super::{HarnessKey, Service, wire};
 use crate::log::Log;
 
 impl Service {
+    fn report_folder_check(
+        &self,
+        report: &crate::store::ReportFolder,
+        check_limits: bool,
+        result: &ProjectResult,
+    ) -> Option<crate::store::ReportCheck> {
+        use crate::project::ProjectError;
+        use crate::store::ReportCheck;
+        if result.unanswered {
+            return None;
+        }
+        let changed = || (!check_limits || result.copy_rules_current(self)).then_some(ReportCheck::FolderChanged);
+        let folders = match result.destination.as_ref()? {
+            Ok(folders) => folders,
+            Err(ProjectError::Storage(_) | ProjectError::Cancelled) => return None,
+            Err(_) => return changed(),
+        };
+        if folders.session.first()? != &report.folder || !self.session_matches_folders(&report.thread, &folders.session)
+        {
+            return changed();
+        }
+        let parent = self
+            .checked_thread_folder(
+                &report.thread,
+                &report.folder.path,
+                folders.projects(),
+                result.checked_copy.as_ref(),
+            )
+            .ok()?;
+        if check_limits && !self.checked_copy_access(result, &parent.harness_instance).ok()? {
+            Some(ReportCheck::AccessDenied)
+        } else {
+            Some(ReportCheck::Ready)
+        }
+    }
+
     pub(super) fn probe_ready(&mut self, log: &mut Log) -> wire::Effects {
         let mut effects = self.collect_instance_probes(log);
         effects.extend(super::instances::collect_instance_access(self, log));
@@ -308,26 +344,13 @@ impl Service {
                 ProjectCheck::ReportFolder {
                     report, check_limits, ..
                 } => {
-                    if let Some(folders) = result.checked_folders()
-                        && let Some(folder) = folders.session.first()
-                        && self.session_matches_folders(&report.thread, &folders.session)
-                        && let Ok(parent) = self.checked_thread_folder(
-                            &report.thread,
-                            &report.cwd,
-                            folders.projects(),
-                            result.checked_copy.as_ref(),
-                        )
-                        && let Ok(allowed) = if check_limits {
-                            self.checked_copy_access(&result, &parent.harness_instance)
-                        } else {
-                            Ok(true)
-                        }
-                        && let Err(error) = self.record().confirm_report_folder(
+                    if let Some(check) = self.report_folder_check(&report, check_limits, &result)
+                        && let Err(error) = self.record().update_report_hold(
                             &report.thread,
                             &report.group,
                             report.revision,
-                            folder,
-                            allowed,
+                            &report.folder,
+                            check,
                         )
                     {
                         wire::store_failed(log, &error);
