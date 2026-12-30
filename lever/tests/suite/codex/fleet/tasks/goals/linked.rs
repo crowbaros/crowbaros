@@ -586,7 +586,9 @@ fn an_edit_before_first_contact_keeps_the_old_brief_here() {
     assert_eq!(changed["goal"]["revision"], 2, "{changed}");
     let old = work.sync(&task, address);
     assert_eq!(old["reply"], "error", "{old}");
-    assert_eq!(work.paired(&task)["revision"], 1);
+    let row = task_on_goal(&mut work.origin, &work.read, &task);
+    assert_eq!(row["paired"]["revision"], 1);
+    assert!(row.get("waiting").is_none(), "{row}");
     assert!(work.owner.tasks().is_empty());
     {
         let terminal = crate::codex::promotion::terminal(&work.origin.directory.0, &work.origin.lever);

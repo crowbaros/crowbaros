@@ -232,7 +232,7 @@ impl<'a> Activity<'a> {
             status.more_tasks = status.tasks.len() > TASKS;
             status.tasks.truncate(TASKS);
             if let Some(queue) = queue {
-                for task in &mut status.tasks {
+                for task in status.tasks.iter_mut().filter(|task| task.paired.is_none()) {
                     if let Some(live) = queue.for_goal(Some(&goal.goal)).find(|a| a.task == task.id) {
                         task.waiting.clone_from(&live.waiting_for);
                     }
@@ -400,9 +400,10 @@ impl<'a> Activity<'a> {
                     let group = row.get::<_, String>(1)?;
                     let thread = row.get::<_, String>(2)?;
                     let state = TaskState::from(row.get::<_, String>(4)?);
+                    let paired = paired::assignment(row)?;
                     let waiting = if let Some(held) = row.get::<_, Option<String>>("held_report")? {
                         Some(paired::held_report(self.db, &thread, &group, &held)?)
-                    } else if state == TaskState::Starting {
+                    } else if paired.is_none() && state == TaskState::Starting {
                         let need = row.get::<_, Option<String>>(9)?.map(StartNeed::from);
                         let reason = task_start_status(need.as_ref(), row.get(10)?, row.get(12)?);
                         if reason.is_none() && row.get::<_, bool>(11)? {
@@ -421,7 +422,7 @@ impl<'a> Activity<'a> {
                         None => None,
                     };
                     Ok(GoalTask {
-                        paired: paired::assignment(row)?,
+                        paired,
                         id: row.get(0)?,
                         group,
                         thread,
