@@ -42,7 +42,7 @@ fn compare(groups: [&str; 2]) -> Kit {
 
 #[test]
 fn goal_alternatives_recheck_every_chosen_copy_before_the_first_write() {
-    for changed in [0, 1] {
+    for changed in [1, 0] {
         let kit = compare(["drafts", "drafts"]);
         let apply = kit.apply(vec![kit.compare().changes[0].id.clone()]);
         let mut permits = 0;

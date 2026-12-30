@@ -1,7 +1,7 @@
 use super::*;
 
-fn assigned() -> Versions {
-    let (mut work, thread) = linked(&MemoryKeyring::unlocked());
+fn assigned(keyring: &std::sync::Arc<MemoryKeyring>) -> Versions {
+    let (mut work, thread) = linked(keyring);
     let project = work.text("SELECT project_id FROM threads WHERE id=?1", &thread);
     let goal = work.text("SELECT goal FROM goal_turns WHERE thread=?1 AND turn=2", &thread);
     fs::write(work.pair.project.join("text"), ORIGINAL).unwrap();
@@ -32,7 +32,8 @@ fn preview_one(versions: &mut Versions, copy: &Value) -> Value {
 
 #[test]
 fn goal_alternatives_a_successful_revision_can_be_compared_while_interrupted_work_holds_removal() {
-    let mut versions = assigned();
+    let keyring = MemoryKeyring::unlocked();
+    let mut versions = assigned(&keyring);
     let tasks = versions.group["tasks"].clone();
     for i in [0, 1] {
         versions.work.done(tasks[i]["child"].as_str().unwrap(), 1);
@@ -41,7 +42,18 @@ fn goal_alternatives_a_successful_revision_can_be_compared_while_interrupted_wor
     let child = last["child"].as_str().unwrap();
     let path = Path::new(last["copy"]["copy_path"].as_str().unwrap()).join("text");
     fs::write(&path, "Unfinished").unwrap();
-    versions.work = versions.work.restart();
+    versions.work = versions.work.restart_as(|store, harness, fulcrum, dir, log| {
+        let mut service = serve_two(
+            store,
+            harness,
+            fulcrum.sock.clone(),
+            &dir.0,
+            configured(&dir.0),
+            &keyring,
+        );
+        catalog::settle_instances(&mut service, log);
+        service
+    });
     let held = versions.review();
     assert_eq!(held["versions"][2]["assigned"], "interrupted", "{held}");
     assert_eq!(versions.choose(&held, &[2])["reply"], "error");
@@ -108,7 +120,7 @@ fn goal_alternatives_an_independent_thread_can_offer_its_copy_only_as_a_new_pers
 
 #[test]
 fn goal_alternatives_an_older_group_remains_available_after_nine_later_assignments() {
-    let mut versions = assigned();
+    let mut versions = assigned(&MemoryKeyring::unlocked());
     let work = &mut versions.work;
     for task in versions.group["tasks"].as_array().unwrap() {
         work.done(task["child"].as_str().unwrap(), 1);
