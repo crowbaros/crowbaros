@@ -100,7 +100,7 @@ impl Publisher {
         deadline: Instant,
         ask: impl FnOnce() -> Result<(), ProjectError>,
     ) -> Result<std::sync::MutexGuard<'_, ()>, ProjectError> {
-        let guard = self.start.retained(&self.keeper, project)?;
+        let guard = self.start.retained(&self.keeper, project, deadline)?;
         ask()?;
         self.answer
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))

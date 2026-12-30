@@ -1,16 +1,18 @@
 use super::super::entries::{changed, git_metadata};
 use super::settings::{Found, look};
+use super::stage::pinned;
 use super::{
     CopyExclusion, CopyFolder, CopySource, File, Ignores, Path, PathBuf, Progress, ProjectError, Result, below,
-    failure, files, identity,
+    failure, files, identity, open_folder,
 };
+use crowbar_fs::inotify::Inotify;
 use crowbar_protocol::lever::ProjectCopy;
 use git2::Repository;
 use rustix::fs::{AtFlags, FileType, statat};
 use rustix::io::Errno;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::sync::Arc;
 
 pub(crate) type ReadSaved = Arc<dyn Fn(&str, &CopyFolder) -> Result<SavedFiles> + Send + Sync>;
@@ -52,6 +54,78 @@ pub(crate) fn unavailable() -> ProjectError {
     failure("That recovery point is unavailable for this folder. Choose another starting point.")
 }
 
+pub(super) struct RuleWatch {
+    changes: Inotify,
+    git: BTreeSet<i32>,
+    delegated: bool,
+}
+
+impl RuleWatch {
+    pub(super) fn new(delegated: bool) -> Result<Self> {
+        Ok(Self {
+            changes: Inotify::new()?,
+            git: BTreeSet::new(),
+            delegated,
+        })
+    }
+
+    fn folder(&self, directory: &File) -> Result<i32> {
+        let mask = libc::IN_ONLYDIR
+            | libc::IN_CREATE
+            | libc::IN_DELETE
+            | libc::IN_MOVED_FROM
+            | libc::IN_MOVED_TO
+            | libc::IN_MODIFY
+            | libc::IN_ATTRIB
+            | libc::IN_DELETE_SELF
+            | libc::IN_MOVE_SELF;
+        Ok(self.changes.add_watch(&pinned(directory), mask)?)
+    }
+
+    pub(super) fn repository(&mut self, admin: &Path, common: &Path) -> Result<()> {
+        self.git.insert(self.folder(&open_folder(admin)?)?);
+        if admin != common {
+            self.git.insert(self.folder(&open_folder(common)?)?);
+        }
+        match open_folder(&common.join("info")) {
+            Ok(info) => {
+                self.git.insert(self.folder(&info)?);
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        if !matches!(admin.join("index.lock").symlink_metadata(), Err(error) if error.kind() == ErrorKind::NotFound) {
+            return Err(changed());
+        }
+        Ok(())
+    }
+
+    pub(super) fn permit<T>(self, ask: impl FnOnce() -> Result<T>) -> Result<(T, Self)> {
+        let guard = ask()?;
+        let batch = self.changes.read(64 * 1024);
+        if batch.more
+            || batch.overflowed
+            || batch.events.iter().any(|event| {
+                let name = event.name.as_deref().and_then(|name| name.to_str());
+                if event.watch_lost() || name.is_none() {
+                    return true;
+                }
+                if self.git.contains(&event.wd) {
+                    matches!(
+                        name,
+                        Some("index" | "index.lock" | "info" | "exclude" | "commondir" | "gitdir")
+                    )
+                } else {
+                    self.delegated || event.mask & libc::IN_ISDIR != 0 || matches!(name, Some(".gitignore" | ".git"))
+                }
+            })
+        {
+            return Err(changed());
+        }
+        Ok((guard, self))
+    }
+}
+
 struct Folder<'a> {
     path: &'a Path,
     current: Option<File>,
@@ -77,7 +151,15 @@ fn current(parent: Option<&File>, name: &Path, outside: &BTreeSet<String>) -> Re
     Ok(Some(dir))
 }
 
-fn selected<'a>(root: &File, saved: &'a SavedFiles, progress: &mut Progress<'_>) -> Result<Vec<(&'a Path, bool)>> {
+fn selected<'a>(
+    root: &File,
+    saved: &'a SavedFiles,
+    progress: &mut Progress<'_>,
+    watch: Option<&RuleWatch>,
+) -> Result<Vec<(&'a Path, bool)>> {
+    if let Some(watch) = watch {
+        watch.folder(root)?;
+    }
     if !progress.has_own_git && !matches!(statat(root, ".git", AtFlags::SYMLINK_NOFOLLOW), Err(Errno::NOENT)) {
         return Err(changed());
     }
@@ -123,6 +205,9 @@ fn selected<'a>(root: &File, saved: &'a SavedFiles, progress: &mut Progress<'_>)
             let name = Path::new(path.file_name().ok_or_else(unavailable)?);
             let current = current(parent.current.as_ref(), name, &saved.outside)?;
             if let Some(dir) = &current {
+                if let Some(watch) = watch {
+                    watch.folder(dir)?;
+                }
                 ignores.read(dir, path)?;
             }
             stack.push(Folder {
@@ -167,6 +252,7 @@ impl Selection<'_> {
         saved: &SavedFiles,
         stage: &File,
         progress: &mut Progress<'_>,
+        watch: &RuleWatch,
     ) -> Result<()> {
         let (paths, message) = match self {
             Self::New { paths, .. } => (*paths, "The files allowed in this copy changed. Try again."),
@@ -179,7 +265,7 @@ impl Selection<'_> {
         if git_metadata(root)? {
             return Err(changed());
         }
-        let entries = selected(root, saved, progress)?;
+        let entries = selected(root, saved, progress, Some(watch))?;
         if paths != fingerprint(&entries) {
             return Err(changed());
         }
@@ -205,7 +291,7 @@ pub(super) fn write(
         return Err(unavailable());
     }
     let saved = read(&progress.request.project, source.read())?;
-    let entries = selected(root, &saved, progress)?;
+    let entries = selected(root, &saved, progress, None)?;
     let mut stack = vec![(Path::new(""), dest.try_clone()?)];
     for &(path, folder) in &entries {
         progress.visit(path)?;
@@ -225,7 +311,7 @@ pub(super) fn write(
             progress.wrote(path, executable, size, id);
         }
     }
-    if selected(root, &saved, progress)? != entries {
+    if selected(root, &saved, progress, None)? != entries {
         return Err(changed());
     }
     progress.prepared_paths = Some(fingerprint(&entries));

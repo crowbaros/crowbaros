@@ -339,16 +339,24 @@ fn confirm_selection(
     read: Option<&ReadSaved>,
     stage: &File,
     progress: &mut Progress<'_>,
-) -> Result<()> {
-    let root = verify(source)?;
-    if let Some(branch) = selection.branch() {
-        git::saved_source(Path::new(&source.path), branch, progress)?;
-    }
+) -> Result<saved::RuleWatch> {
     let files = read.ok_or_else(unavailable)?(&progress.request.project, source)?;
-    selection.confirm(&root, &files, stage, progress)
+    progress.check()?;
+    let root = verify(source)?;
+    let mut watch = saved::RuleWatch::new(progress.task.is_some())?;
+    if let Some(branch) = selection.branch() {
+        git::saved_source(Path::new(&source.path), branch, progress, &mut watch)?;
+    }
+    selection.confirm(&root, &files, stage, progress, &watch)?;
+    Ok(watch)
 }
 
-fn confirm_saved(copy: &ProjectCopy, stage: &File, read: Option<&ReadSaved>, deadline: Instant) -> Result<()> {
+fn confirm_saved(
+    copy: &ProjectCopy,
+    stage: &File,
+    read: Option<&ReadSaved>,
+    deadline: Instant,
+) -> Result<saved::RuleWatch> {
     let request = CreateProjectCopy {
         project: copy.project.clone(),
         folder: Some(copy.source.path.clone()),
@@ -391,15 +399,14 @@ fn publish_recorded<T>(
         .ok_or_else(|| failure("Missing Lever state folder."))?;
     sync_state(open_folder(state)?)?;
     stage.publish(check_deadline, |path, directory| {
-        let recovery = matches!(copy.start, CopyStart::RecoveryPoint(_));
-        if recovery {
-            confirm_saved(copy, directory, saved, deadline)?;
-        }
+        let watch = matches!(copy.start, CopyStart::RecoveryPoint(_))
+            .then(|| confirm_saved(copy, directory, saved, deadline))
+            .transpose()?;
         if let Some(git) = &copy.git {
             git::verify_branch(path, &git.branch)?;
         }
         verify(&copy.source)?;
-        recovery.then(permit).transpose()
+        watch.map(|rules| rules.permit(permit)).transpose()
     })
 }
 
@@ -548,20 +555,29 @@ fn make<P: FnOnce() -> Result<T>, T>(
     stage.publish(
         || check(cancel, deadline),
         |_, directory| {
-            let recovery = selection.is_some();
-            if let Some(selection) = selection {
-                let mut progress = Progress::new(request, source.task.as_ref(), cancel, deadline);
-                confirm_selection(
-                    selection,
-                    source.read(),
-                    source.saved.as_ref(),
-                    directory,
-                    &mut progress,
-                )?;
+            let Some(selection) = selection else {
+                return source.verify().map(|_| None);
+            };
+            let mut progress = Progress::new(request, source.task.as_ref(), cancel, deadline);
+            let watch = confirm_selection(
+                selection,
+                source.read(),
+                source.saved.as_ref(),
+                directory,
+                &mut progress,
+            )?;
+            if source.task.is_some() {
+                let root = source.verify()?;
+                let copies = state.join("copies");
+                let settings = settings::found(&root, source, &copies, &mut progress)?;
+                progress.kept = settings.kept().cloned().collect();
+                settings::confirm(&settings, &root, source, &copies, directory, &mut progress)?;
+                giver::check_repository(source)?;
+                giver::check_folder(&root, source, directory, &progress)?;
             }
             source.verify()?;
             check(cancel, deadline)?;
-            recovery.then(permit).transpose()
+            watch.permit(permit).map(Some)
         },
     )?;
     Ok(read)

@@ -5,7 +5,8 @@ use crowbar_protocol::lever::{CopyExclusion, CopyFolder, ProjectCopy};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, MutexGuard};
+use std::sync::{Arc, MutexGuard, TryLockError};
+use std::time::{Duration, Instant};
 
 type Result<T> = std::result::Result<T, ProjectError>;
 type Counts = BTreeMap<CopyExclusion, u64>;
@@ -74,8 +75,29 @@ pub(in crate::project) fn available(state: &Path, project: &str, root: &CopyFold
 }
 
 impl SavedStart {
-    pub(crate) fn retained<'a>(&self, keeper: &'a Keeper, project: &str) -> Result<MutexGuard<'a, ()>> {
-        let guard = keeper.restoring.lock().map_err(|_| unavailable())?;
+    pub(crate) fn retained<'a>(
+        &self,
+        keeper: &'a Keeper,
+        project: &str,
+        deadline: Instant,
+    ) -> Result<MutexGuard<'a, ()>> {
+        let until = deadline.min(Instant::now() + Duration::from_secs(2));
+        let guard = loop {
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(ProjectError::Cancelled);
+            }
+            match keeper.restoring.try_lock() {
+                Ok(guard) => break guard,
+                Err(TryLockError::WouldBlock) if now < until => {
+                    std::thread::sleep((until - now).min(Duration::from_millis(10)));
+                }
+                Err(TryLockError::WouldBlock) => {
+                    return Err(lost("Lever is using recovery points. Try again shortly."));
+                }
+                Err(TryLockError::Poisoned(_)) => return Err(unavailable()),
+            }
+        };
         let book = keeper.read_only()?.ok_or_else(unavailable)?;
         let retained = book.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM points WHERE id=?1 AND project=?2 AND parent IS NULL AND NOT stopped)",

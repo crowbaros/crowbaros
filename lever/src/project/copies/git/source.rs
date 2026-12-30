@@ -26,7 +26,7 @@ const LOCK_PAUSE: Duration = Duration::from_millis(20);
 pub(super) const OWN_RULES: (&str, &str) = ("# Too large to compare: start\n", "# Too large to compare: end\n");
 
 pub(super) struct GitSource {
-    admin: PathBuf,
+    pub(super) admin: PathBuf,
     pub(super) common: PathBuf,
     pub(super) branch: Option<String>,
     pub(super) revision: Option<Oid>,

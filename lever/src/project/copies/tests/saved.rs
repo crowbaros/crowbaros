@@ -498,6 +498,102 @@ fn a_saved_copy_keeps_files_private_when_ignore_rules_change_before_publication(
 }
 
 #[test]
+fn a_saved_copy_refuses_changed_rules_during_the_inventory_read_or_publication_permit() {
+    fn exclude(root: &Path, rule: &str) {
+        if rule == ".git/index" {
+            git(root, &["rm", "--cached", "-q", "draft"]);
+        } else {
+            put(root, rule, "draft\n");
+        }
+    }
+
+    let mut published = Vec::new();
+    for retry in [false, true] {
+        for (rule, during_read) in [
+            (".git/info/exclude", true),
+            (".git/index", true),
+            (".git/info/exclude", false),
+            (".git/index", false),
+            (".gitignore", false),
+            ("notes/.gitignore", false),
+        ] {
+            let fixture = Fixture::repository();
+            let root = &fixture.source;
+            put(root, "draft", "saved");
+            put(root, "notes/draft", "saved");
+            if rule == ".git/index" {
+                git(root, &["add", "draft"]);
+                put(root, ".gitignore", "/draft\n");
+            }
+            let mut source = recorded(&fixture, false);
+            let read = source.saved.take().unwrap();
+            let recorded = Arc::new(AtomicBool::new(false));
+            let saved = Arc::clone(&recorded);
+            source.saved = Some(Arc::new(move |project, folder| {
+                let files = read(project, folder)?;
+                if during_read && saved.load(Ordering::Relaxed) {
+                    exclude(Path::new(&folder.path), rule);
+                }
+                Ok(files)
+            }));
+            let permit = || {
+                if !during_read {
+                    exclude(root, rule);
+                }
+                Ok(())
+            };
+            let deadline = Instant::now() + TIME_LIMIT;
+            let mut saved = None;
+            let first = make(
+                &earlier(),
+                &source,
+                &fixture.state,
+                (&fixture.cancel, deadline),
+                &OnceLock::new(),
+                |prepared| {
+                    let copy = prepared.copy;
+                    crate::project::recovery::integration::remember(
+                        &fixture.state,
+                        &copy,
+                        &prepared_folder(&copy)?,
+                        prepared.paths,
+                    )?;
+                    saved = Some(copy);
+                    recorded.store(true, Ordering::Relaxed);
+                    Ok(permit)
+                },
+                |state| {
+                    if retry {
+                        Err(rustix::io::Errno::IO)
+                    } else {
+                        rustix::fs::syncfs(state)
+                    }
+                },
+            );
+            let copy = saved.unwrap();
+            let result = if retry {
+                assert_eq!(first.err(), Some(ProjectError::from(rustix::io::Errno::IO)));
+                recover(&copy, deadline, source.saved.as_ref(), permit)
+            } else {
+                first.map(drop)
+            };
+            if at(&copy).exists() {
+                published.push((rule, during_read, retry));
+            } else {
+                let error = result.unwrap_err();
+                assert!(error.message().contains("changed"), "{error:?}");
+                assert_eq!(prepared_folder(&copy).unwrap().identity, copy.working.identity);
+            }
+            assert_eq!(fs::read(root.join("draft")).unwrap(), b"saved");
+        }
+    }
+    assert!(
+        published.is_empty(),
+        "published despite a change (rule, during read, retry): {published:?}"
+    );
+}
+
+#[test]
 fn a_recovery_retry_checks_access_after_the_flush_and_time_after_permission() {
     let fixture = Fixture::new();
     let source = recorded(&fixture, false);

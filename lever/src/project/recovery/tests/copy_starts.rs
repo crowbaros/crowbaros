@@ -18,6 +18,25 @@ fn start(kit: &Kit) -> SavedStart {
 }
 
 #[test]
+fn a_copy_waiting_for_a_restore_loses_permission_at_its_deadline() {
+    let kit = Kit::new();
+    kit.begin("point");
+    assert!(kit.keeper.settled());
+    let point = start(&kit);
+    let restoring = kit.keeper.restoring.lock().unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_millis(10);
+    let (sent, received) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| sent.send(point.retained(&kit.keeper, "p", deadline).map(drop)).unwrap());
+        let result = received.recv_timeout(Duration::from_secs(5));
+        drop(restoring);
+        assert_eq!(result.unwrap(), Err(ProjectError::Cancelled));
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    assert!(point.retained(&kit.keeper, "p", deadline).is_ok());
+}
+
+#[test]
 fn a_missing_saved_book_refuses_the_start_without_creating_a_database() {
     let kit = Kit::new();
     let path = Keeper::file(&kit.outer.join("state"));
