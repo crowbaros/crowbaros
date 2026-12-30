@@ -6,7 +6,7 @@ use super::{LeverSettingsView as View, PageId};
 use crate::backend::home::{Answer, Pending, Query, Source};
 use crate::backend::{BackendError, LeverBackend};
 use crowbar_protocol::lever::{DefinitionKind, FleetMachine, HomeReview, ReviewHome, definition_preview};
-use crowbar_ui::{TEXT_BODY, TEXT_SUPPORTING, UiPalette};
+use crowbar_ui::{FONT_MONO, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
 use gpui::{Context, Div, Focusable, Role, Task, Window, div, prelude::*, px, rgb};
 
 #[cfg(test)]
@@ -397,7 +397,9 @@ fn version(title: &'static str, path: String, revision: Option<&str>, text: Opti
                     .id(format!("paired-home-text-{title}"))
                     .role(Role::Label)
                     .aria_label(shown.clone())
-                    .text_size(palette.interface.px(TEXT_BODY))
+                    .font_family(FONT_MONO)
+                    .text_size(palette.mono.px(TEXT_TECHNICAL))
+                    .line_height(palette.mono.line(18.))
                     .text_color(rgb(palette.text))
                     .child(shown),
             )
