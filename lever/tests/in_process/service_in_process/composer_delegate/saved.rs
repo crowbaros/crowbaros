@@ -107,6 +107,11 @@ fn active_private_input_cannot_enter_a_role_or_an_escaped_team_field() {
     for (path, text) in [
         ("global/roles/reviewer.md", "Use example-value."),
         ("global/roles/example-value.md", "Check the figure."),
+        ("project/example-value/roles/reviewer.md", "Check the figure."),
+        (
+            "harness/example-value/teams/check.json",
+            r#"{"members":[{"role":"reviewer"}]}"#,
+        ),
         (
             "global/teams/check.json",
             r#"{"members":[{"role":"\u0065xample-value"}]}"#,

@@ -67,7 +67,7 @@ pub(crate) fn private_role_or_team(path: &DefinitionPath, text: &str, private: i
     if !matches!(path.kind(), DefinitionKind::Role | DefinitionKind::Team) {
         return false;
     }
-    if private(path.name()) || private(text) {
+    if private(&path.to_string()) || private(text) {
         return true;
     }
     if path.kind() == DefinitionKind::Team

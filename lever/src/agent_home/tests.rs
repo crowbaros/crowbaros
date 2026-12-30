@@ -860,6 +860,10 @@ fn escaped_team_fields_cannot_hide_credentials_or_private_values_in_the_agent_ho
     let saved = r#"{"members":[{"role":"\u0073k-example"}]}"#;
     let error = home.request(edit(path, None, saved)).unwrap_err();
     assert!(error.message.contains("credentials"));
+    let error = home
+        .request(edit("machine/sk-example/roles/review.md", None, "Review the report."))
+        .unwrap_err();
+    assert!(error.message.contains("credentials"));
     let private = |text: &str| text.contains("example-value");
     for text in [
         r#"{"members":[{"role":"example-value"}]}"#,
@@ -868,7 +872,13 @@ fn escaped_team_fields_cannot_hide_credentials_or_private_values_in_the_agent_ho
     ] {
         assert!(private_role_or_team(&key(path), text, private));
     }
-    for path in ["global/roles/example-value.md", "global/teams/example-value.json"] {
+    for path in [
+        "global/roles/example-value.md",
+        "global/teams/example-value.json",
+        "machine/example-value/roles/review.md",
+        "harness/example-value/teams/check.json",
+        "project/example-value/roles/review.md",
+    ] {
         assert!(private_role_or_team(&key(path), "Review the report.", private));
     }
 }
