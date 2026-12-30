@@ -147,6 +147,88 @@ fn a_recovery_point_launch_interrupted_before_the_receipt_keeps_the_published_co
 }
 
 #[test]
+fn an_unpublished_saved_copy_checks_access_on_a_create_retry() {
+    retry_saved_publication(false);
+}
+
+#[test]
+fn an_unpublished_saved_copy_checks_access_on_a_launch_retry() {
+    retry_saved_publication(true);
+}
+
+fn retry_saved_publication(launch: bool) {
+    let dir = TempDir::new();
+    let root = dir.0.join("Book");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("text"), "draft").unwrap();
+    let mut lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &root);
+    let point = record(&mut peer, &project, &root);
+    fs::write(root.join("text"), "later").unwrap();
+    let start_from = json!({"recovery-point":point});
+    let work = if launch {
+        request(
+            json!({"project":project,"request_id":"prepare","instance":"fixture","message":"Read once",
+        "workspace":{"type":"copy","start":start_from}}),
+        )
+    } else {
+        json!({"op":"create-project-copy","project":project,"key":"prepare","start":start_from})
+    };
+    let hold = dir.0.join("hold-launch-catalog");
+    if launch {
+        fs::write(&hold, "copy").unwrap();
+        fs::write(dir.0.join("record-parent"), "").unwrap();
+        write_frame(&mut peer, &work).unwrap();
+        wait_until("the copy catalog", || dir.0.join("checking-launch-catalog").exists());
+    } else {
+        let ready = call(&mut peer, work.clone());
+        assert_eq!(ready["reply"], "project-copy", "{ready}");
+    }
+    let copy = copies(&mut handshake(&lever.surface), &project)[0]["copy"].clone();
+    let path = copy_path(&copy);
+    let staged = path.with_file_name(format!(".preparing-{}", copy["id"].as_str().unwrap()));
+    lever.kill_and_wait();
+    if launch {
+        fs::remove_file(hold).unwrap();
+    }
+    fs::rename(path, &staged).unwrap();
+    fs::write(staged.join("unique"), "keep").unwrap();
+    let restarted = start(&dir.0);
+    let mut peer = handshake(&restarted.person);
+    let archive = |archived: bool| json!({"op":"archive","thread":point["thread"],"archived":archived});
+    assert_eq!(call(&mut peer, archive(true))["reply"], "archived");
+    let refused = call(&mut peer, work.clone());
+    assert_eq!(refused["reply"], "error", "{refused}");
+    assert!(refused.to_string().contains("recovery point"), "{refused}");
+    assert!(!path.exists());
+    assert_eq!(fs::read(staged.join("unique")).unwrap(), b"keep");
+    assert!(!dir.0.join("parent-prompts").exists());
+    assert_eq!(call(&mut peer, archive(false))["reply"], "archived");
+    let receipt = call(&mut peer, work.clone());
+    let id = if launch {
+        &receipt["copy_id"]
+    } else {
+        &receipt["copy"]["id"]
+    };
+    assert_eq!(id, &copy["id"], "{receipt}");
+    assert_eq!(fs::read(path.join("unique")).unwrap(), b"keep");
+    assert_eq!(fs::read(path.join("text")).unwrap(), b"draft");
+    assert_eq!(fs::read(root.join("text")).unwrap(), b"later");
+    if launch {
+        finished(&mut peer, receipt["thread_id"].as_str().unwrap());
+    }
+    assert_eq!(call(&mut peer, archive(true))["reply"], "archived");
+    let published = call(&mut peer, work);
+    let id = if launch {
+        &published["copy_id"]
+    } else {
+        &published["copy"]["id"]
+    };
+    assert_eq!(id, &copy["id"], "{published}");
+}
+
+#[test]
 fn a_recovery_point_survives_an_added_root_without_copying_newly_separate_projects() {
     let dir = TempDir::new();
     let root = dir.0.join("Book");

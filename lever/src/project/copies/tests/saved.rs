@@ -287,6 +287,58 @@ fn a_saved_delegate_explains_why_ignored_settings_cannot_come_from_live_files() 
 }
 
 #[test]
+fn tracked_links_do_not_make_an_ignored_file_part_of_a_saved_start() {
+    for ignored_when_saved in [false, true] {
+        let fixture = Fixture::repository();
+        let root = &fixture.source;
+        fs::create_dir(root.join("out")).unwrap();
+        symlink("../page", root.join("out/link")).unwrap();
+        if ignored_when_saved {
+            put(root, ".gitignore", "out/\n");
+        }
+        fixture.commit("link");
+        fs::remove_file(root.join("out/link")).unwrap();
+        put(root, "out/link", "omit this file");
+        let blob = git(root, &["hash-object", "--no-filters", "out/link"]);
+        let source = recorded(&fixture, true);
+        let saved = source.saved.as_ref().unwrap()(&earlier().project, source.read()).unwrap();
+        assert_eq!(saved.entries.contains_key(Path::new("out/link")), !ignored_when_saved);
+        drop(saved);
+        put(root, ".gitignore", "out/\n");
+        let copy = fixture.made(&earlier(), source).unwrap();
+        assert!(!at(&copy).join("out").exists());
+        let objects = git(
+            at(&copy),
+            &["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"],
+        );
+        assert!(!objects.contains(&blob));
+        assert_eq!(fs::read(root.join("out/link")).unwrap(), b"omit this file");
+    }
+}
+
+#[test]
+fn a_tracked_generated_skill_cannot_fill_a_gap_in_the_saved_delegate_limits() {
+    for free in [false, true] {
+        let fixture = Fixture::repository();
+        let skill = ".claude/skills/build/SKILL.md";
+        put(&fixture.source, skill, "generated");
+        fixture.commit("first");
+        let result = fixture.made(&earlier(), claude(&fixture, free));
+        if free {
+            assert!(!at(&result.unwrap()).join(skill).exists());
+        } else {
+            let error = result.unwrap_err();
+            assert!(
+                error.message().contains(skill) && error.message().contains("current work"),
+                "{error:?}"
+            );
+            fixture.empty();
+        }
+        assert_eq!(fs::read(fixture.source.join(skill)).unwrap(), b"generated");
+    }
+}
+
+#[test]
 fn saved_git_files_do_not_require_resolving_conflicts_in_the_original_index() {
     let fixture = Fixture::repository();
     let root = &fixture.source;

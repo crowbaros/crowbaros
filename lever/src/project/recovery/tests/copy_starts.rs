@@ -124,6 +124,9 @@ fn saved_choices_on_upgrade_work_before_a_writer_opens_the_book() {
     book.conn.execute("DROP TABLE copy_coverage", []).unwrap();
     assert_eq!(available(&state, "p", &source(&kit)).unwrap(), ["point"]);
     assert!(!book.conn.table_exists(None, "copy_coverage").unwrap());
+    let files = start(&kit).read(&kit.keeper, "p", &source(&kit)).unwrap();
+    assert_eq!(files.file(Path::new("draft")).unwrap().0, b"before");
+    assert!(!book.conn.table_exists(None, "copy_coverage").unwrap());
 }
 
 #[test]

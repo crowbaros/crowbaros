@@ -342,31 +342,25 @@ fn at(copy: &ProjectCopy) -> &Path {
     Path::new(&copy.working.path)
 }
 
-#[test]
-fn a_recovery_point_must_still_belong_to_the_same_readable_turn_at_publication() {
-    use crate::project::{history, recovery::Start};
-    use crowbar_protocol::lever::RecoveryStart;
+impl Desk {
+    fn saved_request(&mut self) -> CreateProjectCopy {
+        use crate::project::{history, recovery::Start};
+        use crowbar_protocol::lever::RecoveryStart;
 
-    for change in [
-        "UPDATE threads SET archived=1",
-        "UPDATE recovery_points SET point='another'",
-        "UPDATE threads SET project_id=NULL",
-    ] {
-        let mut desk = Desk::new();
-        desk.sql(&format!(
+        self.sql(&format!(
             "UPDATE threads SET project_id='{}',project_state='chosen',cwd='{}' WHERE id='{PARENT}';
              INSERT INTO turns(thread_id,turn_number,message,state,created_at) VALUES ('{PARENT}',1,'Read','done',1)",
-            desk.project,
-            desk.source.display(),
+            self.project,
+            self.source.display(),
         ));
-        let keeper = desk.service.recovery_keeper().unwrap();
-        let target = desk.service.recorded().change_target(PARENT, 1).unwrap().unwrap();
-        let point = desk.service.record().begin_recovery_point(&target).unwrap();
-        desk.sql("UPDATE threads SET title='<shared-clipboard>omit</shared-clipboard>'");
-        let choices = desk
+        let keeper = self.service.recovery_keeper().unwrap();
+        let target = self.service.recorded().change_target(PARENT, 1).unwrap().unwrap();
+        let point = self.service.record().begin_recovery_point(&target).unwrap();
+        self.sql("UPDATE threads SET title='<shared-clipboard>omit</shared-clipboard>'");
+        let choices = self
             .service
             .recorded()
-            .copy_choices(&desk.project, std::slice::from_ref(&point))
+            .copy_choices(&self.project, std::slice::from_ref(&point))
             .unwrap();
         assert_eq!(choices[0].title, "Untitled thread");
         let mut snapshot = history::capture(&target.scope, &[], history::TimeLimits::new(LIMIT, LIMIT));
@@ -378,12 +372,82 @@ fn a_recovery_point_must_still_belong_to_the_same_readable_turn_at_publication()
             large: snapshot.take_large(),
             snapshot: Arc::new(snapshot),
         }));
-        fs::write(desk.source.join("text"), "later").unwrap();
-        let mut request = desk.request("earlier");
+        fs::write(self.source.join("text"), "later").unwrap();
+        let mut request = self.request("earlier");
         request.start = CopyStart::RecoveryPoint(RecoveryStart {
             thread: PARENT.into(),
             turn: 1,
         });
+        request
+    }
+}
+
+#[test]
+fn registering_an_unrelated_folder_during_a_saved_copy_is_harmless() {
+    for same_project in [false, true] {
+        let mut desk = Desk::new();
+        let other = desk.dir.join("Another");
+        fs::create_dir(&other).unwrap();
+        let request = desk.saved_request();
+        desk.service.hold_pending_copies_for_test(true);
+        assert_eq!(desk.order(1, request, true, None), None);
+        until("a complete copy waiting for publication", || {
+            desk.folders().iter().any(|name| name.starts_with(".preparing-"))
+        });
+        let register = if same_project {
+            json!({"op":"add-project-folder","project":desk.project,"path":other})
+        } else {
+            json!({"op":"open-project","path":other})
+        };
+        let answer = desk.ask(&register);
+        assert_eq!(answer["reply"], "project-saved", "{answer}");
+        desk.service.hold_pending_copies_for_test(false);
+        let mut ended = Ended::new();
+        desk.settle(&mut ended);
+        let copy = ended["earlier"].as_ref().unwrap();
+        desk.holds_only(&[copy]);
+        assert_eq!(fs::read(at(copy).join("text")).unwrap(), b"original");
+        assert_eq!(fs::read(desk.source.join("text")).unwrap(), b"later");
+    }
+}
+
+#[test]
+fn a_new_project_inside_a_saved_copy_needs_a_retry_before_publication() {
+    let mut desk = Desk::new();
+    let nested = desk.source.join("Appendix");
+    fs::create_dir(&nested).unwrap();
+    fs::write(nested.join("text"), "separate").unwrap();
+    let request = desk.saved_request();
+    desk.service.hold_pending_copies_for_test(true);
+    assert_eq!(desk.order(1, request.clone(), true, None), None);
+    until("a complete copy waiting for publication", || {
+        desk.folders().iter().any(|name| name.starts_with(".preparing-"))
+    });
+    let answer = desk.ask(&json!({"op":"open-project","path":nested}));
+    assert_eq!(answer["reply"], "project-saved", "{answer}");
+    desk.service.hold_pending_copies_for_test(false);
+    let mut ended = Ended::new();
+    desk.settle(&mut ended);
+    let reason = said(&ended["earlier"]);
+    assert!(reason.contains("Try again"), "{reason}");
+    desk.holds_only(&[]);
+    assert_eq!(desk.order(1, request, true, None), None);
+    let mut retried = Ended::new();
+    desk.settle(&mut retried);
+    let copy = retried["earlier"].as_ref().unwrap();
+    assert!(!at(copy).join("Appendix").exists());
+    assert_eq!(fs::read(nested.join("text")).unwrap(), b"separate");
+}
+
+#[test]
+fn a_recovery_point_must_still_belong_to_the_same_readable_turn_at_publication() {
+    for change in [
+        "UPDATE threads SET archived=1",
+        "UPDATE recovery_points SET point='another'",
+        "UPDATE threads SET project_id=NULL",
+    ] {
+        let mut desk = Desk::new();
+        let request = desk.saved_request();
         assert_eq!(desk.order(1, request, true, None), None);
         assert_eq!(desk.order(2, desk.request("control"), false, None), None);
         desk.sql(change);
