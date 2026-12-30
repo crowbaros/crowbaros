@@ -24,7 +24,7 @@ use fulcrum_wire::protocol::{
 use super::agent_socket::ask_reply;
 
 mod app;
-pub(crate) use app::acts::{offer, revision};
+pub(crate) use app::acts::{complete_act, offer, revision};
 
 const OVERLAY: u32 = 3;
 const SHORT: Duration = Duration::from_millis(300);

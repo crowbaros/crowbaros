@@ -320,6 +320,10 @@ fn by_name<'a>(frame: &'a [Change], name: &str) -> &'a Control {
 
 actions!(tree_test, [Save, Print, Undo]);
 
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = tree_test, no_json)]
+struct Seek(u8);
+
 struct Notes {
     focus: FocusHandle,
     draft: bool,
@@ -332,6 +336,7 @@ impl Render for Notes {
                 .id("draft")
                 .size(px(48.))
                 .track_focus(&self.focus)
+                .on_action(|_: &Seek, _, _| panic!("sought"))
                 .role(Role::Button)
                 .aria_label(if self.draft { "Save" } else { "Undo" })
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, _| {
@@ -449,6 +454,7 @@ fn only_the_presented_frames_controls_and_commands_reach_the_windows_surface(cx:
     let commands = window.last_a11y_commands();
     assert!(commands.contains(&"tree_test::Save"), "{commands:?}");
     assert!(commands.contains(&"tree_test::Print"), "{commands:?}");
+    assert!(!commands.contains(&"tree_test::Seek"), "{commands:?}");
     stage(&mut adapter, first.clone(), commands.clone());
     assert!(wire.commit().is_empty());
     let frame = wire.present(&mut adapter);
@@ -475,6 +481,35 @@ fn only_the_presented_frames_controls_and_commands_reach_the_windows_surface(cx:
     assert_eq!(changed.len(), 2, "{changed:?}");
     assert_eq!(by_name(&changed, "Undo").id, save.id);
     assert!(changed.contains(&Change::Commands(commands.join("\n"))));
+}
+
+#[test]
+fn a_new_suffix_of_a_capped_label_retires_the_presented_control() {
+    let wire = Wire::version(2);
+    let mut adapter = wire.direct();
+    let prefix = "a".repeat(Limit::NameBytes as usize);
+    let frame_for = |suffix: &str| {
+        let mut button = Node::new(Role::Button);
+        button.set_label(format!("{prefix}{suffix}"));
+        button.set_bounds(Rect::new(26., 48., 146., 98.));
+        button.add_action(Action::Click);
+        tree(vec![(NodeId(3), button)])
+    };
+    stage(&mut adapter, frame_for("A"), vec![]);
+    let first = wire.present(&mut adapter);
+    let id = by_name(&first, &prefix).id;
+    let Some(Change::Offer(stamp)) = first.last() else {
+        panic!()
+    };
+    let click = wire::Action::Click.bits();
+    assert!(adapter.action(layout(), *stamp, String::new(), id, click).is_some());
+    for suffix in ["B", ""] {
+        stage(&mut adapter, frame_for(suffix), vec![]);
+        assert!(adapter.action(layout(), *stamp, String::new(), id, click).is_none());
+        let changed = wire.present(&mut adapter);
+        assert!(matches!(changed.last(), Some(Change::Offer(next)) if *next != *stamp));
+        assert!(adapter.action(layout(), *stamp, String::new(), id, click).is_none());
+    }
 }
 
 #[test]

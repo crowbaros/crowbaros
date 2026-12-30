@@ -61,6 +61,69 @@ fn receive_act(app: &mut Client, tree: u32, surface: u32, expected: (&str, u32, 
     *serial
 }
 
+pub(crate) fn complete_act(
+    app: &mut Client,
+    window: &crowbar_probe::Toplevel,
+    harness: &mut crate::common::agent_ops::LeverOpsHarness,
+    thread: &str,
+    id: &str,
+    control: bool,
+) -> u32 {
+    let tree = offer(app, window);
+    let mut reader = TreeReader::connect(&harness.sockets[thread].path).unwrap();
+    let rev = revision(&mut reader, id);
+    let ops = harness.thread(thread);
+    let (command, node, action) = if control {
+        ("", 2, action::CLICK)
+    } else {
+        ("notes::Save", 0, 0)
+    };
+    app.events.clear();
+    let op = ops.start_tree_act(id, &rev, command, node, action, 0).unwrap();
+    ops.roundtrip().unwrap();
+    let deadline = Instant::now() + WAIT;
+    while !app.events.iter().any(|event| event.name == "act") {
+        assert!(Instant::now() < deadline, "no act");
+        app.wait_for_events(Duration::from_millis(30)).unwrap();
+    }
+    let event = app.take_event(tree, "act").unwrap();
+    let Arg::Uint(serial) = event.args[1] else { panic!() };
+    app.request(tree, Request::Finished { serial, accepted: 1 }).unwrap();
+    assert!(matches!(ops.wait_op(op, WAIT).unwrap(), OpOutcome::Done { .. }));
+    serial
+}
+
+#[test]
+fn a_command_which_closes_its_window_keeps_its_reply_or_reports_an_unknown_result() {
+    use fulcrum_wire::protocol::xdg_shell::xdg_surface;
+    for finished in [true, false] {
+        let mut w = world();
+        grant(&w.compositor, &mut w.control, "use_window", &w.id);
+        w.app.listen_to_pointer().unwrap();
+        let tree = offer(&mut w.app, &w.window);
+        let rev = revision(&mut w.reader, &w.id);
+        let mut ops = ThreadOpsClient::connect(&w.socket).unwrap();
+        let op = ops.start_tree_act(&w.id, &rev, "notes::Save", 0, 0, 500).unwrap();
+        ops.roundtrip().unwrap();
+        let serial = receive_act(&mut w.app, tree, w.window.surface, ("notes::Save", 0, 0), (150, 100));
+        w.app
+            .request(w.window.toplevel, xdg_toplevel::Request::Destroy)
+            .unwrap();
+        w.app
+            .request(w.window.xdg_surface, xdg_surface::Request::Destroy)
+            .unwrap();
+        w.app.request(w.window.surface, wl_surface::Request::Destroy).unwrap();
+        w.app.roundtrip().unwrap();
+        if finished {
+            w.app.request(tree, Request::Finished { serial, accepted: 1 }).unwrap();
+            assert_eq!(ops.wait_op(op, WAIT).unwrap(), OpOutcome::Done { drawn: false });
+        } else {
+            let outcome = ops.wait_op(op, WAIT).unwrap();
+            assert_eq!(outcome.reason_str(), Some("unavailable"), "{outcome:?}");
+        }
+    }
+}
+
 #[test]
 fn a_named_command_and_a_control_reach_the_offering_window_after_the_pointer() {
     for authority in ["owned", "use_window", "use_display"] {

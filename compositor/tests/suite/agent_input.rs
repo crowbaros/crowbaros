@@ -748,6 +748,16 @@ fn input_wait_and_capture_waits_for_window_commit_and_returns_fresh_capture() {
 
 #[test]
 fn pointer_only_clipboard_isolation_human_pointer_restore_and_refused_drag_no_owner_leak() {
+    isolated_selection(None);
+}
+
+#[test]
+fn tree_acts_keep_the_persons_clipboard_separate_for_reads_and_writes() {
+    isolated_selection(Some(false));
+    isolated_selection(Some(true));
+}
+
+fn isolated_selection(tree_control: Option<bool>) {
     let compositor = Compositor::start();
     let mut agent = agent_connect(&compositor);
     compositor.with(|state| state.set_yolo_mode(true));
@@ -795,7 +805,7 @@ fn pointer_only_clipboard_isolation_human_pointer_restore_and_refused_drag_no_ow
 
     let mut app = compositor.app();
     app.listen_to_pointer().unwrap();
-    let _win = app.open_toplevel("TargetApp", "foot", (240, 180), 0xff44_5566).unwrap();
+    let win = app.open_toplevel("TargetApp", "foot", (240, 180), 0xff44_5566).unwrap();
     let seat = app.bind(fulcrum_wire::protocol::wayland::wl_seat::NAME, 5).unwrap();
     let ddm = app.bind(wl_data_device_manager::NAME, 3).unwrap();
     let dd = app.new_id(wl_data_device::NAME);
@@ -852,10 +862,20 @@ fn pointer_only_clipboard_isolation_human_pointer_restore_and_refused_drag_no_ow
     );
     while app.take_event(dd.0, "selection").is_some() {}
 
-    let click = agent.ask(&format!(
-        r#"{{"op":"input_click","thread":"t-good","id":"{win_id}","x":150,"y":120}}"#
-    ));
-    assert!(click.contains(r#""reply":"input_done""#), "{click}");
+    if let Some(control) = tree_control {
+        agent.harness.thread("t-good");
+        let serial = super::trees::complete_act(&mut app, &win, &mut agent.harness, "t-good", &win_id, control);
+        app.request(dd.0, wl_data_device::Request::SetSelection { source: None, serial })
+            .unwrap();
+        app.roundtrip().unwrap();
+        human_app.roundtrip().unwrap();
+        assert!(human_app.take_event(h_src.0, "cancelled").is_none());
+    } else {
+        let click = agent.ask(&format!(
+            r#"{{"op":"input_click","thread":"t-good","id":"{win_id}","x":150,"y":120}}"#
+        ));
+        assert!(click.contains(r#""reply":"input_done""#), "{click}");
+    }
     app.roundtrip().unwrap();
     let after_click_sel = app
         .take_event(dd.0, "selection")
