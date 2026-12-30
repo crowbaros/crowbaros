@@ -739,6 +739,7 @@ impl Service {
     }
 
     pub fn shutdown(mut self, log: &mut Log) -> Result<(), String> {
+        let _cleanup = crate::sys::cleanup_pass();
         self.stop_integrations();
         self.stop_review_updates();
         self.secret_files().stop(None);

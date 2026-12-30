@@ -2,6 +2,7 @@
 
 use super::fds::poll;
 use super::spawn::worker_children;
+use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
 use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -10,6 +11,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 #[cfg(test)]
 thread_local! {
     static PROCESS_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static CHILD_LISTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -76,21 +78,45 @@ impl ProcessTree {
             };
             let snapshot = snapshot.get_or_init(Self::read);
             let mut seen = excluded_pids(snapshot, Some(harness), keep, workers);
-            let mut next = own_children();
-            next.push(harness);
-            next.extend(snapshot.groups.get(&harness).into_iter().flatten().map(|&(pid, _)| pid));
+            let mut roots = vec![harness];
+            roots.extend(snapshot.groups.get(&harness).into_iter().flatten().map(|&(pid, _)| pid));
             let mut tree = Self::default();
-            while let Some(pid) = next.pop() {
-                if seen.insert(pid) {
-                    tree.record(pid);
-                    if let Some(children) = task_children(pid) {
-                        next.extend(children);
-                    } else if let Some(children) = snapshot.children.get(&pid) {
-                        next.extend(children);
-                    }
+            tree.refresh_branches(snapshot, &mut seen, roots);
+            let adopted = own_children()
+                .into_iter()
+                .filter(|pid| !seen.contains(pid) && tree.may_belong_to_harness(*pid, harness))
+                .collect();
+            tree.refresh_branches(snapshot, &mut seen, adopted);
+            tree
+        })
+    }
+
+    fn refresh_branches(&mut self, snapshot: &Self, seen: &mut HashSet<u32>, mut next: Vec<u32>) {
+        while let Some(pid) = next.pop() {
+            if seen.insert(pid) {
+                self.record(pid);
+                if let Some(children) = task_children(pid) {
+                    next.extend(children);
+                } else if let Some(children) = snapshot.children.get(&pid) {
+                    next.extend(children);
                 }
             }
-            tree
+        }
+    }
+
+    fn may_belong_to_harness(&self, pid: u32, harness: u32) -> bool {
+        let Some(pid) = single_process(pid).and_then(Pid::from_raw) else {
+            return false;
+        };
+        if rustix::process::getpgid(Some(pid))
+            .ok()
+            .is_none_or(|group| group.as_raw_pid() as u32 == harness)
+        {
+            return true;
+        }
+        rustix::process::getsid(Some(pid)).ok().is_none_or(|session| {
+            let session = session.as_raw_pid() as u32;
+            session == harness || self.groups.contains_key(&session)
         })
     }
 
@@ -161,6 +187,8 @@ fn own_children() -> Vec<u32> {
 }
 
 fn task_children(pid: u32) -> Option<Vec<u32>> {
+    #[cfg(test)]
+    CHILD_LISTS.set(CHILD_LISTS.get() + 1);
     let mut found = Vec::new();
     let mut saw_children_file = false;
     for task in std::fs::read_dir(format!("/proc/{pid}/task")).ok()?.flatten() {
@@ -263,15 +291,9 @@ pub struct ReapedOrphan {
     pub status: ProcessExitStatus,
 }
 
-/// Whether the kernel holds no ended child of Lever's that is still to be
-/// waited for. The children stay as they are.
-fn no_child_has_ended() -> bool {
-    use rustix::process::{WaitId, WaitIdOptions, waitid};
-    let ended = waitid(
-        WaitId::All,
-        WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
-    );
-    matches!(ended, Ok(None) | Err(rustix::io::Errno::CHILD))
+fn no_exit_pending(which: WaitId<'_>) -> bool {
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    matches!(waitid(which, options), Ok(None) | Err(rustix::io::Errno::CHILD))
 }
 
 /// Waits for each orphan of Lever's that has ended, returning metadata and
@@ -283,7 +305,7 @@ fn no_child_has_ended() -> bool {
 /// Lever's group is one Lever started, and is left for the code that started
 /// it to wait for, as are the harnesses in `keep` and the worker children.
 pub fn reap_orphans_with_info(keep: &[u32]) -> Vec<ReapedOrphan> {
-    if no_child_has_ended() {
+    if no_exit_pending(WaitId::All) {
         return Vec::new();
     }
     // Hold WORKER_CHILDREN lock across reaping so newly spawned worker children are not misclassified.
@@ -292,6 +314,11 @@ pub fn reap_orphans_with_info(keep: &[u32]) -> Vec<ReapedOrphan> {
     let mut reaped = Vec::new();
     for pid in own_children() {
         if keep.contains(&pid) || workers.contains(&pid) {
+            continue;
+        }
+        if let Some(child) = single_process(pid).and_then(Pid::from_raw)
+            && no_exit_pending(WaitId::Pid(child))
+        {
             continue;
         }
         // Snapshot /proc/<pid> before waitpid(WNOHANG) while the process is still a zombie so metadata remains readable.
@@ -838,15 +865,17 @@ pub fn has_live_in_process_group(pgid: u32, started: u64, keep_harnesses: &[u32]
         return false;
     }
     let workers: Vec<u32> = worker_children().clone();
-    ProcessTree::current(|tree| {
+    let live = |tree: &ProcessTree| {
         let excluded = excluded_pids(tree, None, keep_harnesses, &workers);
         !live_in_process_group(tree, pgid, started, &excluded).is_empty()
-    })
+    };
+    ProcessTree::current(live)
+        || CLEANUP.with_borrow(Option::is_some) && live(&ProcessTree::for_harness(pgid, keep_harnesses, &workers))
 }
 
 fn group_gone(pgid: u32) -> bool {
     single_process(pgid)
-        .and_then(rustix::process::Pid::from_raw)
+        .and_then(Pid::from_raw)
         .is_some_and(|pid| rustix::process::test_kill_process_group(pid) == Err(rustix::io::Errno::SRCH))
 }
 
@@ -1150,6 +1179,39 @@ mod tests {
     }
 
     #[test]
+    fn one_cleanup_pass_leaves_an_unrelated_session_out_of_the_harness_walk() {
+        if !in_reaper_test() {
+            return;
+        }
+        let mut running = crate::sys::spawn_harness("cat", &[], &[], &[]).unwrap();
+        let pid = running.id();
+        let started = start_time(pid).unwrap();
+        let _pass = cleanup_pass();
+        let lookups = || {
+            CHILD_LISTS.take();
+            assert_eq!(live_of_harness(pid, started, &[]), [pid]);
+            CHILD_LISTS.take()
+        };
+        let alone = lookups();
+        let mut unrelated = crate::sys::spawn_harness("cat", &[], &[], &[]).unwrap();
+        assert_eq!(lookups(), alone);
+        unrelated.wait().unwrap();
+        running.wait().unwrap();
+    }
+
+    #[test]
+    fn one_cleanup_pass_skips_child_lists_when_no_child_has_ended() {
+        if !in_reaper_test() {
+            return;
+        }
+        let mut running = crate::sys::spawn_harness("cat", &[], &[], &[]).unwrap();
+        CHILD_LISTS.take();
+        assert!(reap_orphans_with_info(&[]).is_empty());
+        assert_eq!(CHILD_LISTS.take(), 0);
+        running.wait().unwrap();
+    }
+
+    #[test]
     fn orphan_reaper_and_pgid_check_capture_start_time_and_pgrp() {
         if !in_reaper_test() {
             return;
@@ -1163,7 +1225,7 @@ mod tests {
         let expected_start = start_time(pid);
         assert!(expected_start.is_some());
         assert!(harness.wait().unwrap().success());
-        assert!(no_child_has_ended());
+        assert!(no_exit_pending(WaitId::All));
         let starting_a_child = worker_children();
         let (done, reaped) = std::sync::mpsc::channel();
         std::thread::spawn(move || done.send(reap_orphans_with_info(&[]).len()));
@@ -1174,9 +1236,9 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(process_state(pid), Some('Z'));
-        assert!(!no_child_has_ended());
+        assert!(!no_exit_pending(WaitId::All));
         let reaped = reap_orphans_with_info(&[]);
-        assert!(no_child_has_ended());
+        assert!(no_exit_pending(WaitId::All));
         let orphan = reaped
             .into_iter()
             .find(|r| r.pid == pid)

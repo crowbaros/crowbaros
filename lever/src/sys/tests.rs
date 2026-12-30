@@ -131,11 +131,16 @@ fn one_cleanup_pass_rechecks_a_harness_before_signalling_it() {
     .unwrap();
     let pid = harness.id();
     let started = start_time(pid).unwrap();
-    let mut sibling = spawn_harness("cat", &[], &[], &[]).unwrap();
-    let keep = [sibling.id()];
     take_process_scans_for_test();
     let pass = cleanup_pass();
-    assert!(has_live_in_process_group(pid, started, &keep));
+    assert!(has_live_in_process_group(pid, started, &[]));
+    let mut sibling = spawn_harness("cat", &[], &[], &[]).unwrap();
+    let keep = [sibling.id()];
+    assert!(has_live_in_process_group(
+        sibling.id(),
+        start_time(sibling.id()).unwrap(),
+        &[]
+    ));
     writeln!(harness.stdin.as_mut().unwrap(), "go").unwrap();
     let mut line = String::new();
     BufReader::new(harness.stdout.take().unwrap())
