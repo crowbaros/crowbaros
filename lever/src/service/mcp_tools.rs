@@ -1230,14 +1230,16 @@ impl Service {
                 let Some(action) = self.actions.get(other).cloned() else {
                     return mcp_error(&format!("Unknown tool: {other}"));
                 };
-                let turn =
-                    match self
-                        .recorded()
+                let caller = if matches!(action.thing.as_str(), "windows" | "workspaces") {
+                    self.record().desktop_caller(&thread_id, is_subagent, caller_session)
+                } else {
+                    self.recorded()
                         .tool_caller(&thread_id, is_subagent, caller_session, "This turn was stopped.")
-                    {
-                        Ok((turn, _)) => turn,
-                        Err(msg) => return mcp_error(&msg),
-                    };
+                };
+                let turn = match caller {
+                    Ok((turn, _)) => turn,
+                    Err(msg) => return mcp_error(&msg),
+                };
                 // Root-mutating actions gate on an interactive root ask over the Agent's surface (#566).
                 if action.needs_root && action.mutates && !action.prepared {
                     let args = match arguments {
