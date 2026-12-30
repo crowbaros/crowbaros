@@ -1548,6 +1548,7 @@ fn selective_undo_reads_scripted_codex_file_reports_and_recovers_the_group_after
     fs::write(&key, "West\n").unwrap();
     fs::write(dir.0.join("review-edits"), "").unwrap();
     let (mut lever, mut peer, parent) = super::copies::at_work(&dir.0, Vec::new(), &guide);
+    call(&mut peer, json!({"op":"models","instance":"fixture","cwd":guide}));
     let assignments = ["Update the crossing", "Correct the key"].map(|title| {
         json!({"instance":"fixture","model":"fixture","effort":"high","purpose":title,
                "brief":title,"workspace":{"type":"root"}})
@@ -1563,9 +1564,7 @@ fn selective_undo_reads_scripted_codex_file_reports_and_recovers_the_group_after
     let request = json!({"op":"preview-recovery-point","thread":parent,"scope":scope});
     wait_until("both children report their edits", || {
         let rows = tasks(&mut peer, &parent);
-        rows[0]["state"] == "done"
-            && rows[1]["state"] == "done"
-            && call(&mut peer, request.clone())["reply"] == "recovery-preview"
+        rows[0]["state"] == "done" && rows[1]["state"] == "done" && call(&mut peer, request.clone())["turns"] == 2
     });
     let edited = original.replace("dawn", "noon");
     assert_eq!(fs::read_to_string(&chapter).unwrap(), edited);
