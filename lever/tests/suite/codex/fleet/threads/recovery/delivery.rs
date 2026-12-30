@@ -234,3 +234,48 @@ fn a_restart_after_removing_trust_drops_only_the_lost_pairings_deliveries() {
     let received = move_to(&owner, &review);
     assert_eq!(list_threads(&other, None, None).0.threads[0].thread, received);
 }
+
+#[test]
+fn a_new_conversation_changes_the_last_pick_without_changing_a_move_already_underway() {
+    let a = TempDir::new();
+    let b = TempDir::new();
+    let c = TempDir::new();
+    let owner = start(&a.0);
+    let mut receiver = start(&b.0);
+    let (id, original) = pending(&owner, &receiver);
+    receiver.kill_and_wait();
+    let file = b.0.join("settings.json");
+    let settings = json!({"version":1,"instances":[
+        codex_instance("fixture","Fixture",&b.0),codex_instance("other","Other",&c.0)
+    ],"new_thread":{}});
+    std::fs::write(&file, settings.to_string()).unwrap();
+    let receiver = RunningLever::start_raw(
+        &b.0,
+        my_uid(),
+        my_uid(),
+        &["--settings".into(), file.display().to_string()],
+        &[],
+    );
+    let (_sharing, to) = share(&receiver, &original.destination.pair.reversed(), true);
+    let second = completed(&owner, "Second heading");
+    assert_eq!(proposed(&owner, &to, &second).transfer.instance, "fixture");
+    let mut person = handshake(&receiver.person);
+    let sent = call(
+        &mut person,
+        json!({"op":"send","instance":"other","cwd":"/tmp","text":"A different conversation"}),
+    );
+    assert_eq!(sent["reply"], "sent");
+    let other = sent["thread"].as_str().unwrap();
+    assert_eq!(turn_events(&mut person, other, 1).last().unwrap()["event"], "done");
+    assert_eq!(proposed(&owner, &to, &second).transfer.instance, "other");
+    let Answer::Review { review, retry: true } = ask(&owner, review_at(&to, &id)).unwrap() else {
+        panic!("missing retry")
+    };
+    assert_eq!(review.transfer, original.transfer);
+    let received = move_to(&owner, &review);
+    assert_ne!(received, other);
+    let moved = resume(&mut person, &received);
+    assert_eq!(moved["instance"], "fixture");
+    assert_eq!(moved["mode"], CHOOSE_ACCESS);
+    assert_eq!(move_to(&owner, &review), received);
+}

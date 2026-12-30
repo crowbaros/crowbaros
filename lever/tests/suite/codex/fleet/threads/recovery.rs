@@ -226,3 +226,34 @@ fn two_reviewed_destinations_cannot_both_receive_one_conversation_even_when_the_
         .unwrap();
     assert!(!retained);
 }
+
+#[test]
+fn changing_the_selected_pair_invalidates_an_otherwise_unchanged_review() {
+    let a = TempDir::new();
+    let b = TempDir::new();
+    let c = TempDir::new();
+    let owner = start(&a.0);
+    let intended = start(&b.0);
+    let other = start(&c.0);
+    let first = pair_machines(&owner, &intended);
+    let second = pair_machines(&owner, &other);
+    let (_one, to) = share(&intended, &first.reversed(), true);
+    let (_two, elsewhere) = share(&other, &second.reversed(), true);
+    let id = completed(&owner, "Choose the heading");
+    let mut review = proposed(&owner, &to, &id);
+    review.destination = elsewhere;
+    review.transfer.destination = second.peer.id;
+    review.transfer.pairing = second.pairing;
+    let result = ask(&owner, Request::Move { review });
+    let (local, departures) = list_threads(&owner, None, None);
+    assert_eq!(
+        (
+            result.is_err(),
+            local.threads[0].archived,
+            departures.len(),
+            list_threads(&other, None, None).0.threads.len()
+        ),
+        (true, false, 0, 0)
+    );
+    assert!(list_threads(&intended, None, None).0.threads.is_empty());
+}
