@@ -1633,6 +1633,53 @@ fn selective_undo_keeps_a_choice_between_turns_even_when_a_third_turn_edits_a_di
 }
 
 #[test]
+fn selective_undo_preserves_every_intervening_choice_of_a_line_before_a_separate_edit() {
+    let mut kit = Kit::new();
+    let versions = ["first", "second", "third"];
+    let cases: Vec<_> = (0usize..3usize.pow(4))
+        .map(|n| {
+            let lines: [_; 4] = std::array::from_fn(|i| versions[n / 3usize.pow(i as u32) % 3]);
+            (format!("page-{n:02}"), lines)
+        })
+        .collect();
+    let write = |version: usize, notes: &str| {
+        for (name, lines) in &cases {
+            kit.write(name, format!("{}\ngap\n{notes}\n", lines[version]));
+        }
+    };
+    write(0, "notes");
+    for (point, index) in [("point", 1), ("second", 2)] {
+        let before = kit.begin(point);
+        write(index, "notes");
+        kit.end(point, &before);
+    }
+    write(3, "notes");
+    let before = kit.begin("third");
+    write(3, "finished");
+    kit.end("third", &before);
+    kit.reported.own = cases.iter().map(|(name, _)| kit.full(name)).collect();
+    kit.restart();
+    let mut job = kit.three_turns();
+    let Recovery::Preview(seen) = job.clone().run().unwrap() else {
+        panic!()
+    };
+    job.act = Act::Restore {
+        digest: seen.digest,
+        include: BTreeSet::new(),
+    };
+    let Recovery::Done(done) = job.run().unwrap() else {
+        panic!()
+    };
+    assert!(done.left.is_empty());
+    for (name, lines @ [original, _, last, choice]) in cases {
+        let keep = if choice == last { original } else { choice };
+        let conflict = choice != last && choice != original && original != last;
+        let notes = if conflict { "finished" } else { "notes" };
+        assert_eq!(kit.text(&name), format!("{keep}\ngap\n{notes}\n"), "{lines:?}");
+    }
+}
+
+#[test]
 fn selective_undo_keeps_a_private_mode_between_turns_even_when_it_matches_an_earlier_mode() {
     let mut kit = Kit::new();
     let paths = ["person", "later", "agent"];

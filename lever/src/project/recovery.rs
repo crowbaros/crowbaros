@@ -117,10 +117,16 @@ enum Then {
 
 struct Planned {
     shown: RecoveryFile,
-    source: String,
+    source: Sources,
     now: Option<Entry>,
     group: Option<u32>,
     then: Then,
+}
+
+#[derive(Debug)]
+struct Sources {
+    latest: String,
+    earlier: Vec<String>,
 }
 
 struct Plan {
@@ -457,7 +463,10 @@ impl RecoveryJob {
             _ => ChangeKind::Modified,
         };
         Ok(Planned {
-            source: part.point.id.clone(),
+            source: Sources {
+                latest: part.point.id.clone(),
+                earlier: Vec::new(),
+            },
             shown: RecoveryFile {
                 path: file.path,
                 kind,
@@ -485,8 +494,8 @@ impl RecoveryJob {
             steps.retain(|(part, _)| part.reported.own.contains(full));
         }
         let now = places.preview(path, rules);
-        let mut steps = steps.into_iter();
-        let (part, mut file) = steps
+        let mut steps = steps.into_iter().rev();
+        let (mut part, mut file) = steps
             .next()
             .ok_or_else(|| lost("No file changes were kept for this selection."))?;
         if steps.len() == 0 {
@@ -494,16 +503,20 @@ impl RecoveryJob {
         }
         let mut selected = BTreeSet::from([part.member.thread.as_str()]);
         let mut threads = BTreeSet::new();
+        let mut earlier = Vec::with_capacity(steps.len());
         let mut blocked = self.uncertain(part, full, &file);
-        for (earlier, prior) in steps {
-            selected.insert(&earlier.member.thread);
-            threads.extend(earlier.other_threads(full));
-            blocked = blocked.or_else(|| self.uncertain(earlier, full, &prior));
-            if blocked.is_none() && !file.include_earlier(book, prior)? {
+        for (next, mut later) in steps {
+            selected.insert(&next.member.thread);
+            threads.extend(part.other_threads(full));
+            earlier.push(part.point.id.clone());
+            blocked = blocked.or_else(|| self.uncertain(next, full, &later));
+            if blocked.is_none() && !later.include_earlier(book, file)? {
                 blocked = Some(RecoveryConflict::ChangedSince);
             }
+            (part, file) = (next, later);
         }
         let mut plan = self.step(book, places, part, full, &now, file)?;
+        plan.source.earlier = earlier;
         threads.extend(plan.shown.threads);
         if let Some(conflict) = blocked {
             plan.shown.outcome = RecoveryOutcome::Conflict;
@@ -627,7 +640,7 @@ impl RecoveryJob {
         Ok(Plan { files, preview })
     }
 
-    fn wanted(&self, book: &Book, places: &Places<'_>, plan: Plan) -> Result<Vec<(String, Wanted)>, ProjectError> {
+    fn wanted(&self, book: &Book, places: &Places<'_>, plan: Plan) -> Result<Vec<(Sources, Wanted)>, ProjectError> {
         let Act::Restore { include, .. } = &self.act else {
             return Ok(Vec::new());
         };

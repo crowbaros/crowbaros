@@ -203,7 +203,7 @@ impl<'a> Selection<'a> {
         places: &Places<'_>,
         job: &RecoveryJob,
         id: &str,
-        changes: Vec<(String, Wanted)>,
+        changes: Vec<(Sources, Wanted)>,
     ) -> Result<restore::Done, ProjectError> {
         let mut folders = BTreeMap::new();
         let mut sources = BTreeMap::new();
@@ -212,9 +212,8 @@ impl<'a> Selection<'a> {
             let prefix = self.prefix(point)?;
             let files = changes
                 .iter()
-                .filter(|(source, _)| *source == point.id)
-                .map(|(_, file)| file);
-            let modes = if files.clone().any(|file| file.now.is_none()) {
+                .filter(|(source, _)| source.latest == point.id || source.earlier.contains(&point.id));
+            let modes = if files.clone().any(|(_, file)| file.now.is_none()) {
                 book.folders(&point.id).map_err(|error| storage(&error))?
             } else {
                 BTreeMap::new()
@@ -222,9 +221,12 @@ impl<'a> Selection<'a> {
             if point.parent.is_some() {
                 sources = book.sources(&point.id).map_err(|error| storage(&error))?;
             }
-            for file in files {
+            for (source, file) in files {
                 let local = Path::new(&file.path).strip_prefix(prefix).map_err(|_| missing())?;
-                if point.parent.is_none() && (point.id != self.parent || !prefix.as_os_str().is_empty()) {
+                if source.latest == point.id
+                    && point.parent.is_none()
+                    && (point.id != self.parent || !prefix.as_os_str().is_empty())
+                {
                     sources.insert(
                         file.path.clone(),
                         (point.id.clone(), local.to_string_lossy().into_owned()),
