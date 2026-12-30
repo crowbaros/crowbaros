@@ -9432,7 +9432,8 @@ an older version, incomplete coverage or a recovery in progress keeps
 the copy. A clean comparison alone gives no permission to remove it.
 Moving, archiving or deleting a thread gives none either.
 If you choose a returning teammate, Lever keeps their copy while it checks
-your message, while the message waits in the queue and while the turn runs.
+your message and captures any window or display you share. The copy stays
+while the message waits in the queue and while the turn runs.
 If the Agent asks to return to a teammate, Lever keeps their copy while
 you decide and while it prepares the assignment. After you decline or the
 work ends, the next automatic check considers the copy again, including
@@ -9555,6 +9556,10 @@ blocks with the project. Removing one may free less space than it shows.
   A dependency built in an ignored folder can have submodules of its own.
   A linked worktree there still blocks removal. An interrupted review
   update keeps the copy and the files set aside during the update.
+
+The first removal review shows the latest title of the same thread, even
+if naming finished during inspection. Renaming the thread after that
+invalidates the confirmation. Review the copy again before removing it.
 
 Show the review before sending `remove-copies` with its `confirmation`.
 That value works once and expires after five minutes or a restart. When

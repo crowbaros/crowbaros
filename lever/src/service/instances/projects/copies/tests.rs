@@ -175,6 +175,10 @@ impl Desk {
         if let Some(reply) = first.reply {
             return serde_json::to_value(reply).unwrap();
         }
+        self.wait_for_reply(request)
+    }
+
+    fn wait_for_reply(&mut self, request: &Value) -> Value {
         let end = Instant::now() + LIMIT;
         loop {
             let replies = self.service.on_wake(&mut self.log).replies;
@@ -800,6 +804,54 @@ fn retention_waits_for_a_deferred_settings_reload_before_starting_another_job() 
     desk.service.on_wake(&mut desk.log);
     assert!(desk.service.copy_retention().is_forever());
     assert!(desk.service.removal_fds().next().is_none());
+}
+
+fn copy_review_during(desk: &mut Desk, change: &str) -> Value {
+    let id = desk.rows().into_keys().next().unwrap();
+    let request = json!({"op":"review-copies","type":"copy","project":desk.project,"id":id});
+    let started = desk
+        .service
+        .handle_request_from(90, true, false, Some(desk.person), &request, &mut desk.log);
+    assert!(started.reply.is_none());
+    desk.sql(change);
+    desk.wait_for_reply(&request)
+}
+
+#[test]
+fn copy_review_shows_a_title_that_arrived_during_inspection_but_rejects_a_later_rename() {
+    let mut desk = desk_in_copy();
+    let id = desk.rows().into_keys().next().unwrap();
+    let draft = desk.copies().join(&id).join("draft");
+    fs::write(&draft, "Keep this").unwrap();
+    let review = copy_review_during(&mut desk, "UPDATE threads SET title='Book notes'");
+    assert_eq!(review["reply"], "copy-review", "{review}");
+    assert_eq!(
+        review["copies"][0]["used_by"],
+        json!({"thread":PARENT,"title":"Book notes"})
+    );
+    let confirm = |review: &Value| json!({"op":"remove-copies","confirmation":review["confirmation"]});
+    desk.sql("UPDATE threads SET title='Another chapter'");
+    assert_eq!(desk.ask(&confirm(&review))["code"], "refused");
+    let current = copy_review_during(&mut desk, "UPDATE threads SET title='Final chapter'");
+    let discard = desk.ask(&confirm(&current));
+    assert_eq!(discard["discard"], true, "{discard}");
+    assert_eq!(discard["copies"][0]["used_by"]["title"], "Final chapter");
+    desk.sql("UPDATE threads SET title='New edition'");
+    assert_eq!(desk.ask(&confirm(&discard))["code"], "refused");
+    assert_eq!(fs::read(draft).unwrap(), b"Keep this");
+}
+
+#[test]
+fn copy_review_rejects_a_new_thread_even_with_the_same_title() {
+    let mut desk = desk_in_copy();
+    let review = copy_review_during(
+        &mut desk,
+        "INSERT INTO threads(id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at)
+         SELECT 't-other',harness_instance,harness_name,mode,title,cwd,2,2 FROM threads WHERE id='t-parent';
+         UPDATE threads SET copy_id=NULL,cwd='/work/Notes' WHERE id='t-parent'",
+    );
+    assert_eq!(review["code"], "refused", "{review}");
+    assert!(review["confirmation"].is_null());
 }
 
 fn check_review_while_busy(mut desk: Desk, finish: impl FnOnce(&mut Desk)) {
@@ -2535,25 +2587,66 @@ fn retention_waits_for_the_returning_teammate_through_each_assignment_check() {
             "the unrelated copy was held during {stage}"
         );
     };
+    let checking_project = |peer, check| PendingProject {
+        publication: None,
+        moving: None,
+        evidence: false,
+        request: Some((peer, check)),
+        deadline: Instant::now() + LIMIT,
+        wake: UnixStream::pair().unwrap().0,
+        result: mpsc::channel().1,
+    };
     for (stage, check) in [
         ("message", send),
         ("folder", destination),
         ("roles", roles),
         ("assignment", ProjectCheck::Assign(pending())),
     ] {
-        desk.service.instances.projects.push(PendingProject {
-            publication: None,
-            moving: None,
-            evidence: false,
-            request: Some((Some(1), check)),
-            deadline: Instant::now() + LIMIT,
-            wake: UnixStream::pair().unwrap().0,
-            result: mpsc::channel().1,
-        });
+        desk.service.instances.projects.push(checking_project(Some(1), check));
         held(&desk, stage);
         desk.service.instances.on_peer_gone(1);
         assert!(desk.service.retention_inputs(&selected).is_some());
     }
+    let mut visual = waiting.clone();
+    visual.shares = serde_json::from_value(json!([{"kind":"window","scope":"once","target":"viewer"}])).unwrap();
+    desk.service.hold_captured_send(
+        8,
+        Box::new(crate::service::ops::CapturedSend {
+            client: SendClient {
+                from_surface: true,
+                ..client
+            },
+            thread_id: "t-source".into(),
+            request: visual,
+            attached: Default::default(),
+            refused: None,
+        }),
+    );
+    let during_capture = desk.service.retention_inputs(&selected).is_none();
+    assert!(desk.service.retention_inputs(&unrelated).is_some());
+    let captured = desk
+        .service
+        .take_captured_send(8, &mut wire::Effects::default())
+        .unwrap();
+    desk.service.hold_captured_send(8, Box::new(captured));
+    let folder = ProjectCheck::Capture {
+        id: 8,
+        thread: Some("t-source".into()),
+        copy: None,
+        cwd: "/work/Notes".into(),
+        reserved: Vec::new(),
+    };
+    desk.service.instances.projects.push(checking_project(None, folder));
+    let during_recheck = desk.service.retention_inputs(&selected).is_none();
+    assert!(desk.service.retention_inputs(&unrelated).is_some());
+    desk.service.on_peer_gone(1);
+    assert!(desk.service.retention_inputs(&selected).is_some());
+    desk.service.instances.projects.pop().unwrap();
+    assert_eq!(
+        [during_capture, during_recheck],
+        [true, true],
+        "protect the teammate through capture and folder recheck"
+    );
     desk.service.discovery.hold_send(client, "t-source", waiting);
     held(&desk, "history");
     desk.service.discovery.mark_pending_sends_stopped("t-source");

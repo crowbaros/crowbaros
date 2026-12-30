@@ -261,19 +261,9 @@ fn review_models(peer: &mut UnixStream, instance: &str, cwd: &Path) {
     assert_eq!(models["reply"], "models", "{models}");
 }
 
-fn first_copy_review(peer: &mut UnixStream, thread: &str, request: &Value) -> Value {
-    wait_until("the copy thread's title to settle", || {
-        list(peer)
-            .iter()
-            .any(|row| row["thread"] == thread && row["titling"] != true)
-    });
-    let review = call(peer, request.clone());
-    assert!(review["confirmation"].is_string(), "{review}");
-    review
-}
-
 fn protects_working_copy(peer: &mut UnixStream, thread: &str, review: Value, cwd: &Path) {
-    let before = first_copy_review(peer, thread, &review);
+    let before = call(peer, review.clone());
+    assert!(before["confirmation"].is_string(), "{before}");
     let sent = follow(peer, thread, "wait");
     assert_eq!(sent["turn"], 2, "{sent}");
     wait_for_text(peer, thread);
@@ -334,7 +324,8 @@ fn stop_and_make_independent_in_a_managed_copy_keep_one_folder_and_separate_turn
     let mut drawer = handshake(&lever.surface);
     let saved = resume(&mut peer, &parent);
     let review = json!({"op":"review-copies","type":"copy","project":project,"id":saved["copy_id"]});
-    let first_review = first_copy_review(&mut peer, &parent, &review);
+    let first_review = call(&mut peer, review.clone());
+    assert!(first_review["confirmation"].is_string(), "{first_review}");
     let remove = |review: &Value| json!({"op":"remove-copies","confirmation":review["confirmation"]});
     let attached = beside(&mut drawer, ask(&project, &saved, 1, "wait"));
     wait_for_text(&mut drawer, &attached);

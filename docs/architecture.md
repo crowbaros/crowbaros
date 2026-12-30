@@ -2997,8 +2997,9 @@ today from the deliveries that establish these guarantees.
   turn history, and a clean removal review can authorize automatic removal.
   Before inspection and again before automatic removal, Lever checks
   for a return to a teammate who uses the copy. It keeps the copy while
-  checking the message, reading roles, waiting for approval or preparing
-  the assignment. The reservation transaction checks queued messages and
+  checking the message, capturing an attached Share, rechecking the
+  folder, reading roles, waiting for approval or preparing the assignment.
+  The reservation transaction checks queued messages and
   working turns for that choice, even when the parent works elsewhere.
   A worker checks the project result and recovery files again. It holds
   the recovery lock and excludes changes to the retention period through

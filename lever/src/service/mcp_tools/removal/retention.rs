@@ -114,6 +114,7 @@ impl Service {
             || self
                 .delegates_being_checked()
                 .chain(self.pending_send_delegates())
+                .chain(self.capturing_delegates())
                 .any(|target| {
                     let SendDelegate::Saved { choice } = target else {
                         return false;

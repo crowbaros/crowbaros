@@ -45,6 +45,27 @@ pub(super) struct Pending {
     at: Instant,
 }
 
+impl Pending {
+    fn refresh_titles(&mut self, current: &Plan) {
+        for review in [&mut self.plan.review, &mut self.inspection.review] {
+            for (row, now) in review.copies.iter_mut().zip(&current.review.copies) {
+                if let (Some(user), Some(latest)) = (&mut row.used_by, &now.used_by)
+                    && user.thread == latest.thread
+                {
+                    user.title.clone_from(&latest.title);
+                }
+            }
+        }
+    }
+
+    fn check_plan(&self, current: Plan) -> Result<(), RequestOutcome> {
+        if current != self.plan {
+            return Err(refused(self.agent.is_some(), CHANGED));
+        }
+        Ok(())
+    }
+}
+
 enum Done {
     Storage(CopyStorage),
     Applications(CopyRetention, Vec<Application>),
@@ -365,7 +386,7 @@ impl Service {
         RequestOutcome::default()
     }
 
-    fn unchanged_review(&self, pending: &Pending) -> Result<(), RequestOutcome> {
+    fn current_review(&self, pending: &Pending) -> Result<Plan, RequestOutcome> {
         let bridge = pending.agent.is_some();
         if pending.at.elapsed() >= MAX_AGE {
             return Err(refused(bridge, EXPIRED));
@@ -379,17 +400,25 @@ impl Service {
         {
             return Err(refused(bridge, reason));
         }
-        if self.removal_plan(pending.plan.review.target.clone(), pending.agent.as_ref())? != pending.plan {
-            return Err(refused(bridge, CHANGED));
-        }
-        Ok(())
+        self.removal_plan(pending.plan.review.target.clone(), pending.agent.as_ref())
     }
 
-    fn offer_removal(&mut self, peer: u64, pending: Pending, log: &mut Log) -> RequestOutcome {
+    fn unchanged_review(&self, pending: &Pending) -> Result<(), RequestOutcome> {
+        pending.check_plan(self.current_review(pending)?)
+    }
+
+    fn offer_removal(&mut self, peer: u64, mut pending: Pending, log: &mut Log) -> RequestOutcome {
         if matches!(pending.plan.review.target, ReviewCopies::Project { .. }) {
             return review_reply(pending.inspection.review);
         }
-        if let Err(outcome) = self.unchanged_review(&pending) {
+        let current = match self.current_review(&pending) {
+            Ok(current) => current,
+            Err(outcome) => return outcome,
+        };
+        if !pending.inspection.review.discard {
+            pending.refresh_titles(&current);
+        }
+        if let Err(outcome) = pending.check_plan(current) {
             return outcome;
         }
         let review = &pending.inspection.review;
