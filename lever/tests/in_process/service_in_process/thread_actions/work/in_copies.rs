@@ -15,11 +15,12 @@ const SHOWS: &str = concat!(
     r#"run (d=$(mktemp -d) && trap 'rm -rf -- "$d"' EXIT && "#,
     r#"export GIT_INDEX_FILE="$d/index" && "#,
     "git read-tree lever-start $(git rev-parse -q --verify HEAD) && ",
-    r#"git ls-files -oz --exclude-standard >"$d/new" && "#,
+    "git update-index -q --refresh && ",
+    r#"git ls-files -moz --exclude-standard --exclude="${d##*/}/" >"$d/new" && "#,
     r#"export GIT_OBJECT_DIRECTORY="$d" && "#,
     r#"{ test ! -s "$d/new" || git --literal-pathspecs add --ignore-errors "#,
     r#"--pathspec-from-file="$d/new" --pathspec-file-nul; "#,
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects git diff lever-start; })",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects git diff --cached lever-start; })",
 );
 
 #[test]

@@ -294,15 +294,17 @@ For an independent inspection of a Git copy, run this in its `copy_path`.
 (d=$(mktemp -d) && trap 'rm -rf -- "$d"' EXIT &&
   export GIT_INDEX_FILE="$d/index" &&
   git read-tree lever-start $(git rev-parse -q --verify HEAD) &&
-  git ls-files -oz --exclude-standard >"$d/new" &&
+  git update-index -q --refresh &&
+  git ls-files -moz --exclude-standard --exclude="${d##*/}/" >"$d/new" &&
   export GIT_OBJECT_DIRECTORY="$d" &&
   { test ! -s "$d/new" || git --literal-pathspecs add --ignore-errors --pathspec-from-file="$d/new" --pathspec-file-nul;
-    GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects git diff lever-start; })
+    GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects git diff --cached lever-start; })
 ```
 
-An error names what Git could not read. The diff leaves out new files that Git
-ignores and nobody committed, and what changed inside another repository in
-the copy. `git diff lever-start` alone shows files that Git never tracked as deleted.
+An error names what Git could not read. A fatal error means the diff is
+incomplete. The diff leaves out new files that Git ignores and nobody
+committed, and what changed inside another repository in the copy.
+`git diff lever-start` alone shows files that Git never tracked as deleted.
 Without Git use the same copy comparison. Never delete a file here only because a copy lacks it.
 Tell the person what you brought over and what is still only in a copy.
 By default, copies stay on disk at `copy_path`. The person can set a period

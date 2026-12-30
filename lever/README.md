@@ -5282,23 +5282,25 @@ its full path. Lever doesn't see what a command of the child changes there.
 **Seeing the changes.** A delegate's Git copy has its first files as
 `refs/lever-start`, untracked ones included. Run in the copy, this shows every
 file that differs between then and now, also what the child staged or committed.
-The command adds new files to a temporary index and uses a temporary
-object store so inspecting the changes leaves the copy’s Git files alone.
+The command adds changed and new files to a temporary index and uses a
+temporary object store so inspection leaves the copy’s Git files alone.
 
 ```sh
 (d=$(mktemp -d) && trap 'rm -rf -- "$d"' EXIT &&
   export GIT_INDEX_FILE="$d/index" &&
   git read-tree lever-start $(git rev-parse -q --verify HEAD) &&
-  git ls-files -oz --exclude-standard >"$d/new" &&
+  git update-index -q --refresh &&
+  git ls-files -moz --exclude-standard --exclude="${d##*/}/" >"$d/new" &&
   export GIT_OBJECT_DIRECTORY="$d" &&
   { test ! -s "$d/new" || git --literal-pathspecs add --ignore-errors --pathspec-from-file="$d/new" --pathspec-file-nul;
-    GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects git diff lever-start; })
+    GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects git diff --cached lever-start; })
 ```
 
 An error above the diff names what Git could not read, such as a nested
-repository without a commit. The diff leaves out new files that Git ignores and
-nobody committed. Of a nested repository or a submodule it shows at most which
-commit it is at, never what changed inside. Git reads the settings in the copy's
+repository without a commit. A fatal error means the diff is incomplete.
+The diff leaves out new files that Git ignores and nobody committed.
+For a nested repository or submodule, it shows at most which commit
+it is at. Git reads the settings in the copy's
 `.git`, which can name programs to run and which the child can change. So
 trust the command as far as you trust the child, like any other command in its
 copy.

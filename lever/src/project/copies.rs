@@ -54,11 +54,12 @@ pub(crate) const SHOW_CHANGES: &str = concat!(
     r#"(d=$(mktemp -d) && trap 'rm -rf -- "$d"' EXIT && "#,
     r#"export GIT_INDEX_FILE="$d/index" && "#,
     "git read-tree lever-start $(git rev-parse -q --verify HEAD) && ",
-    r#"git ls-files -oz --exclude-standard >"$d/new" && "#,
+    "git update-index -q --refresh && ",
+    r#"git ls-files -moz --exclude-standard --exclude="${d##*/}/" >"$d/new" && "#,
     r#"export GIT_OBJECT_DIRECTORY="$d" && "#,
     r#"{ test ! -s "$d/new" || git --literal-pathspecs add --ignore-errors "#,
     r#"--pathspec-from-file="$d/new" --pathspec-file-nul; "#,
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects git diff lever-start; })",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects git diff --cached lever-start; })",
 );
 const NO_SPACE: &str =
     "There is not enough free space for this copy. Free some space and try again, or choose another place to work.";
