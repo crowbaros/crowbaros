@@ -91,6 +91,16 @@ pub(super) fn show(thread: &str, status: &GoalStatus, queue: Option<&super::Proj
             location(&wait.thread, wait.turn, false)
         );
     }
+    for group in &status.version_groups {
+        println!(
+            "Compare versions  crowbar-agent versions {} {}",
+            plain(&group.thread),
+            plain(&group.group)
+        );
+    }
+    if status.more_version_groups {
+        println!("{}", GoalStatus::MORE_VERSION_GROUPS);
+    }
     for task in &status.tasks {
         let assigned = queue.and_then(|q| q.for_goal(Some(&goal.goal)).find(|a| a.task == task.id));
         let source = location(&task.thread, task.turn, false);
@@ -166,6 +176,9 @@ pub(super) fn show(thread: &str, status: &GoalStatus, queue: Option<&super::Proj
         }
         if let Some(copy) = &task.copy {
             println!("  Copy  {}", plain(copy));
+        }
+        if let Some(version) = &task.version {
+            println!("  {}", version.label(goal));
         }
         if assigned.is_none()
             && let Some(reason) = &task.waiting

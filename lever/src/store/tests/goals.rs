@@ -81,6 +81,24 @@ fn add(text: &str) -> GoalChange {
     }
 }
 
+#[test]
+fn goal_alternatives_leave_the_database_from_before_goal_bound_choices_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let previous = dir.path().join(schema::file_name(75, schema::SCHEMA));
+    let store = Store::open(&previous, 1).unwrap();
+    let query = conversation(&store, "book", MESSAGE);
+    store
+        .change_goal(&request(&query, 1, add(MESSAGE)), true, GoalActor::Drawer, 3)
+        .unwrap();
+    store.close().unwrap();
+    let original = std::fs::read(&previous).unwrap();
+
+    let current = Store::open(&database_in(dir.path()), 4).unwrap();
+    assert!(current.list_threads().unwrap().is_empty());
+    current.close().unwrap();
+    assert!(std::fs::read(previous).unwrap() == original);
+}
+
 #[derive(Clone, Debug)]
 enum Step {
     Add,

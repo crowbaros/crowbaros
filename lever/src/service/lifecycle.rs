@@ -162,6 +162,74 @@ impl Service {
         }
     }
 
+    pub(super) fn archive_effects(
+        &mut self,
+        thread: &str,
+        archived: bool,
+        children: &[String],
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        let mut broadcasts = Vec::new();
+        if archived {
+            broadcasts.extend(self.close_private_requests(thread, None, "archived", log));
+            self.cancel_checks(Some(thread), None);
+            broadcasts.extend(self.stop_attached(children, log));
+            self.turns.stop_pending_steers(thread, None);
+            broadcasts.extend(self.drop_stopped_queue(thread, log));
+            broadcasts.extend(self.end_title_runs_for(thread, log));
+            broadcasts.extend(self.withdraw_waiting_shares(|w| w.thread_id == thread, "This thread was archived."));
+            self.cancel_terminal_reads(|r| r.thread_id == thread, "This thread was archived.", true);
+            broadcasts.extend(self.cancel_waits(|t, _, _| t == thread, "This thread was archived.", true));
+            self.waits.drop_thread(thread);
+            broadcasts.extend(self.hold_archived_waits(thread, log));
+            self.withdraw_root_asks(thread, "This thread was archived.", log);
+            let cancelled_actions = self.pending_actions.cancel_thread(thread, "This thread was archived.");
+            self.reply_later_all(cancelled_actions);
+            self.cancel_thread_captures(thread, "This thread was archived.");
+            self.pending_actions.viewed().forget_thread(thread);
+            self.cleanup_thread_shares(thread);
+            let ended = self.end_thread_processes(thread, ProcessEnd::Archive, log);
+            broadcasts.extend(ended.broadcasts);
+            self.reply_later_all(ended.replies);
+        }
+        broadcasts.push(Broadcast {
+            thread_id: thread.into(),
+            message: WireEvent::Archived {
+                thread: thread.to_string(),
+                archived,
+            }
+            .into(),
+        });
+        broadcasts
+    }
+
+    pub(super) fn check_departure(&mut self, thread: &str, log: &mut Log) -> Result<(), ProjectError> {
+        self.record().save_endings();
+        self.idle_for_move(thread, false, log)?;
+        if let Some(reason) = self.finish_blocker(thread).map_err(ProjectError::Storage)? {
+            return Err(ProjectError::Refused(reason));
+        }
+        if self.session_change_pending(thread)
+            || self.has_root_ask(thread)
+            || self.may_have_root_ask(thread)
+            || self.closings().of(thread).is_some()
+            || self
+                .recorded()
+                .attached_fleet_work(thread)
+                .map_err(ProjectError::Storage)?
+                .is_some()
+            || self
+                .recorded()
+                .in_archived_project(thread)
+                .map_err(ProjectError::Storage)?
+        {
+            return Err(ProjectError::Refused(
+                "Finish this thread’s requests and work on its own machine before moving it.",
+            ));
+        }
+        self.check_departure_windows(thread)
+    }
+
     pub(super) fn handle_lifecycle(
         &mut self,
         peer_id: u64,
@@ -190,8 +258,42 @@ impl Service {
             ThreadEnd::Archive { .. } => {
                 return error_outcome(ErrorCode::InvalidRequest, "Expected archived to be a boolean.");
             }
-            ThreadEnd::Delete => None,
+            ThreadEnd::Delete { .. } => None,
         };
+        if archive != Some(true) {
+            let unreviewed_delete = matches!(
+                end,
+                ThreadEnd::Delete {
+                    reviewed_archive: false
+                }
+            );
+            match self.recorded().departure(thread) {
+                Ok(Some(departure)) if departure.pending() => {
+                    return error_outcome(
+                        ErrorCode::Refused,
+                        "Check the move in Paired threads before changing this record.",
+                    );
+                }
+                Ok(Some(departure)) if departure.abandoned && unreviewed_delete => {
+                    let peer = departure.review.destination.pair.peer;
+                    return error_outcome(
+                        ErrorCode::ConfirmArchiveDelete,
+                        &format!(
+                            "This pairing was removed. {} ({}) may already have this thread. You can’t undo deleting the archive here.",
+                            peer.name, peer.id.0
+                        ),
+                    );
+                }
+                Ok(Some(_)) if archive == Some(false) => {
+                    return error_outcome(
+                        ErrorCode::Refused,
+                        "This thread moved. Open Paired threads to find its owner.",
+                    );
+                }
+                Err(error) => return error_outcome(error.code(), error.message()),
+                _ => (),
+            }
+        }
         let children = if archive == Some(false) {
             Vec::new()
         } else {
@@ -208,42 +310,18 @@ impl Service {
             return waits;
         }
         if let Some(archived) = archive {
+            if archived {
+                self.stop_project_actions(Some(thread), None);
+                self.cancel_chosen_integrations(thread);
+                for child in &children {
+                    self.cancel_chosen_integrations(child);
+                }
+            }
             if let Err(e) = self.record().archive(thread, archived, &children) {
                 return error_outcome(ErrorCode::StorageError, &e);
             }
             self.flush_pending_session_reset(thread);
-            let mut broadcasts = Vec::new();
-            if archived {
-                broadcasts.extend(self.close_private_requests(thread, None, "archived", log));
-                self.cancel_checks(Some(thread), None);
-                broadcasts.extend(self.stop_attached(&children, log));
-                self.turns.stop_pending_steers(thread, None);
-                broadcasts.extend(self.drop_stopped_queue(thread, log));
-                broadcasts.extend(self.end_title_runs_for(thread, log));
-                broadcasts.extend(self.withdraw_waiting_shares(|w| w.thread_id == thread, "This thread was archived."));
-                self.cancel_terminal_reads(|r| r.thread_id == thread, "This thread was archived.", true);
-                broadcasts.extend(self.cancel_waits(|t, _, _| t == thread, "This thread was archived.", true));
-                self.waits.drop_thread(thread);
-                broadcasts.extend(self.hold_archived_waits(thread, log));
-                self.withdraw_root_asks(thread, "This thread was archived.", log);
-                let cancelled_actions = self.pending_actions.cancel_thread(thread, "This thread was archived.");
-                self.reply_later_all(cancelled_actions);
-                self.cancel_thread_captures(thread, "This thread was archived.");
-                self.pending_actions.viewed().forget_thread(thread);
-                self.cleanup_thread_shares(thread);
-                // End the harness and every process in the thread's cgroup/process group.
-                let ended = self.end_thread_processes(thread, ProcessEnd::Archive, log);
-                broadcasts.extend(ended.broadcasts);
-                self.reply_later_all(ended.replies);
-            }
-            broadcasts.push(Broadcast {
-                thread_id: thread.into(),
-                message: WireEvent::Archived {
-                    thread: thread.to_string(),
-                    archived,
-                }
-                .into(),
-            });
+            let broadcasts = self.archive_effects(thread, archived, &children, log);
             let reply = if archived
                 && (self.recorded().stop_pending(Some(thread))
                     || children.iter().any(|id| self.recorded().stop_pending(Some(id))))
@@ -360,6 +438,8 @@ impl Service {
                 });
             }
         }
+        self.stop_project_actions(Some(thread), None);
+        self.cancel_chosen_integrations(thread);
         let mut ended_titles = self.close_private_requests(thread, None, "deleted", log);
         self.secret_files().delete_inputs(thread);
         ended_titles.extend(self.private_receipts(log));

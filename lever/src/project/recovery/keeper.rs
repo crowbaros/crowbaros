@@ -148,4 +148,8 @@ impl Keeper {
     pub(super) fn open(&self) -> Result<Book, ProjectError> {
         Book::open(&self.path)
     }
+
+    pub(super) fn read_only(&self) -> Result<Option<Book>, ProjectError> {
+        Book::read_only(&self.path)
+    }
 }

@@ -1,3 +1,4 @@
+mod copy_starts;
 pub(super) mod staging;
 
 use super::keep::{Book, Change, insert_file, keep};
@@ -1173,7 +1174,12 @@ fn a_file_whose_folder_moves_away_before_the_swap_is_left_alone() {
     let outside = kit.outer.join("outside");
     fs::rename(kit.root.join("part"), &outside).unwrap();
     kit.write("part/a", "after\n");
-    assert_eq!(restore.swap(&book, &places, 0, &staged[0]).ok(), Some(Swapped::Left));
+    assert_eq!(
+        restore
+            .swap(&book, &places, 0, &staged[0], &AtomicBool::new(false))
+            .ok(),
+        Some(Swapped::Left)
+    );
     assert_eq!(fs::read(outside.join("a")).unwrap(), b"after\n");
     assert_eq!(kit.text("part/a"), "after\n");
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);

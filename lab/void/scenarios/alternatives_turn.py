@@ -4,10 +4,11 @@ from pathlib import Path
 START = 'Try three endings for the guide and show each in Editor.'
 READY = 'All three endings are ready. The original guide is unchanged.'
 ORIGINAL = 'The ferry leaves at noon.\nBring a coat.\n'
+TICKETS = 'Buy tickets at the pier.'
 ENDINGS = {
     'Quiet': 'In the harbor, only the gulls are awake.',
     'Inviting': 'Meet us by the blue boat.',
-    'Practical': 'Buy tickets at the pier.',
+    'Practical': TICKETS,
 }
 REVISE = 'Mention the tide'
 REVISED = 'At low tide, only the gulls are awake.'
@@ -29,7 +30,9 @@ def respond(root, owner, sid, text, rpc):
 
     if text == START:
         assignments = [dict(instance='fixture', model='fixture', effort='high', access='parent',
-                            purpose=label, brief=ending, files=['chapter.txt']) for label, ending in ENDINGS.items()]
+                            purpose=label, brief=ending,
+                            files=['chapter.txt', 'tickets.txt'] if ending == TICKETS else ['chapter.txt'])
+                       for label, ending in ENDINGS.items()]
         receipt = call('delegate', key='endings', purpose='Try three endings', report='group',
                        alternatives=True, assignments=assignments)
         if receipt['thread'] != owner or len({t['child'] for t in receipt['tasks']}) != 3:
@@ -44,6 +47,8 @@ def respond(root, owner, sid, text, rpc):
             raise AssertionError('This is not the expected draft in its own copy')
         ending = REVISED if text == REVISE else text
         page.write_text(ORIGINAL + ending + '\n')
+        if ending == TICKETS:
+            (folder / 'tickets.txt').write_text(TICKETS + '\n')
         if text != REVISE and not call('apps_start', id=EDITOR + '.desktop', files=[str(page)])['started']:
             raise AssertionError('Editor did not open the draft')
         return ending

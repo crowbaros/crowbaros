@@ -323,6 +323,7 @@ struct ManagerConn {
     ephemeral: HashMap<u32, PathBuf>,
     /// The tree bridge's object, when Fulcrum offers it (#530).
     tree_bridge_id: Option<u32>,
+    tree_acts: bool,
     /// Watched windows, kept so a display scale change on `context` refreshes
     /// the watch's `scale_120` for the bridge.
     tree_watches: HashMap<String, Watch>,
@@ -338,6 +339,16 @@ struct ManagerConn {
 pub enum TreeBridgeEvent {
     Watch(Watch),
     Unwatch(String),
+    Prepare {
+        serial: u32,
+        window_id: String,
+        stamp: u32,
+        node: u32,
+        action: u32,
+    },
+    Invoke {
+        serial: u32,
+    },
     /// Fulcrum refused a change to this window's tree: the bridge gives the
     /// whole tree again, at once unless what was refused was the whole tree.
     Refused {
@@ -533,7 +544,15 @@ impl FulcrumWaylandManager {
             Err(WireError::MissingGlobal(_)) => None,
             Err(e) => return Err(format!("Fulcrum Wayland context bind failed: {e}")),
         };
-        let tree_bridge_id = match raw.bind_global(crowbar_agent_tree_bridge_v1::NAME, 1, deadline) {
+        let tree_acts = raw
+            .globals()
+            .iter()
+            .any(|g| g.interface == crowbar_agent_tree_bridge_v1::NAME && g.version >= 2);
+        let tree_bridge_id = match raw.bind_global(
+            crowbar_agent_tree_bridge_v1::NAME,
+            crowbar_agent_tree_bridge_v1::VERSION,
+            deadline,
+        ) {
             Ok(id) => Some(id),
             Err(WireError::MissingGlobal(_)) => None,
             Err(e) => return Err(format!("Fulcrum Wayland tree bridge bind failed: {e}")),
@@ -552,6 +571,7 @@ impl FulcrumWaylandManager {
             end_turn_deadline: None,
             ephemeral: HashMap::new(),
             tree_bridge_id,
+            tree_acts,
             tree_watches: HashMap::new(),
             tree_events: VecDeque::new(),
             tree_updates: HashMap::new(),
@@ -698,11 +718,29 @@ impl FulcrumWaylandManager {
                     conn.tree_watches.insert(window_id, watch.clone());
                     conn.tree_events.push_back(TreeBridgeEvent::Watch(watch));
                 }
+                Ok(crowbar_agent_tree_bridge_v1::Event::Prepare {
+                    serial,
+                    window_id,
+                    stamp,
+                    node,
+                    action,
+                }) if conn.tree_acts => {
+                    conn.tree_events.push_back(TreeBridgeEvent::Prepare {
+                        serial,
+                        window_id,
+                        stamp,
+                        node,
+                        action,
+                    });
+                }
+                Ok(crowbar_agent_tree_bridge_v1::Event::Invoke { serial }) if conn.tree_acts => {
+                    conn.tree_events.push_back(TreeBridgeEvent::Invoke { serial });
+                }
                 Ok(crowbar_agent_tree_bridge_v1::Event::Unwatch { window_id }) => {
                     conn.tree_watches.remove(&window_id);
                     conn.tree_events.push_back(TreeBridgeEvent::Unwatch(window_id));
                 }
-                Err(_) => {}
+                _ => {}
             }
             return;
         }
@@ -1291,6 +1329,19 @@ impl FulcrumWaylandManager {
         };
         let deadline = Instant::now() + timeout;
         let sent = match output {
+            Output::Ready { serial } => conn.raw.send(
+                bridge,
+                crowbar_agent_tree_bridge_v1::Request::Ready { serial: *serial },
+                deadline,
+            ),
+            Output::Finished { serial, accepted } => conn.raw.send(
+                bridge,
+                crowbar_agent_tree_bridge_v1::Request::Finished {
+                    serial: *serial,
+                    accepted: *accepted,
+                },
+                deadline,
+            ),
             Output::Unavailable { window_id, message } => conn.raw.send(
                 bridge,
                 crowbar_agent_tree_bridge_v1::Request::Unavailable {
@@ -1305,6 +1356,7 @@ impl FulcrumWaylandManager {
                 removes,
                 focus,
                 replace,
+                stamp,
             } => {
                 let id = conn.raw.alloc_id();
                 let sent = (|| {
@@ -1349,6 +1401,13 @@ impl FulcrumWaylandManager {
                                 width: node.width,
                                 height: node.height,
                             },
+                            deadline,
+                        )?;
+                    }
+                    if conn.tree_acts {
+                        conn.raw.send(
+                            id,
+                            crowbar_agent_tree_update_v1::Request::Offer { stamp: *stamp },
                             deadline,
                         )?;
                     }

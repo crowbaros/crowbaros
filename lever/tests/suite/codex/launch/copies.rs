@@ -1,6 +1,7 @@
 mod delegates;
 mod forks;
 mod ownership;
+mod recovery;
 mod sides;
 
 use super::*;
@@ -598,6 +599,11 @@ fn a_limited_caller_needs_permission_to_prepare_and_to_start_in_the_actual_copy(
         let mut person = handshake(&lever.surface);
         let project = open(&mut peer, &root);
         let parent = send_in_mode(&mut peer, &root, "workspace-write", "Private conversation");
+        let named = call(
+            &mut person,
+            json!({"op":"rename","thread":parent,"title":"Book review"}),
+        );
+        assert_eq!(named["reply"], "ok", "{named}");
         wait_for_project(&mut person, &parent, &project);
         let args = json!({"project":project,"workspace":{"type":"copy","branch":"proof","exclude":["draft"]},
             "message":"Read page one","request_id":"check","instance":"fixture","mode":"read-only","effort":"high"});
@@ -698,6 +704,8 @@ fn a_limited_caller_needs_permission_to_prepare_and_to_start_in_the_actual_copy(
             let record = finished(&mut person, receipt["thread_id"].as_str().unwrap());
             assert_eq!(record["turns"][0]["origin"], "launch");
             assert_eq!(record["turns"][0]["message"], args["message"]);
+            assert_eq!(record["turns"][0]["sender"]["thread"], parent);
+            assert_eq!(record["turns"][0]["sender"]["title"], "Book review");
             assert!(!record.to_string().contains("Private conversation"));
             assert_eq!(fs::read(path.join("unique")).unwrap(), b"keep");
         }

@@ -1408,6 +1408,25 @@ fn discard(store: Store) {
     std::fs::remove_dir_all(folder).unwrap();
 }
 
+#[test]
+fn sqlite_is_built_without_shared_memory_statistics_or_a_shared_page_cache() {
+    let store = store_in_temp("sqlite-build");
+    let options: Vec<String> = store
+        .conn
+        .prepare("PRAGMA compile_options")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let has = |option: &str| options.iter().any(|one| one == option);
+    assert!(
+        has("DEFAULT_MEMSTATUS=0") && !has("ENABLE_MEMORY_MANAGEMENT"),
+        "SQLite was built without .cargo/config.toml, which Cargo reads when it starts inside the repository: {options:?}"
+    );
+    discard(store);
+}
+
 const PROJECT_LIMIT: u8 = crowbar_protocol::lever::DelegationSettings::DEFAULT_PER_PROJECT;
 
 fn admission(by_person: bool, now: i64) -> Admission {

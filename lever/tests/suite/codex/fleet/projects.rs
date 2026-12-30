@@ -64,7 +64,7 @@ pub(super) fn ask(machine: &RunningLever, action: Request) -> Result<Answer, Str
     }
 }
 
-fn inspect(machine: &RunningLever, destination: &FleetDestination) -> (ProjectOffer, Vec<String>) {
+pub(super) fn inspect(machine: &RunningLever, destination: &FleetDestination) -> (ProjectOffer, Vec<String>) {
     let Answer::Inspected { offer, suggestions } = ask(
         machine,
         Request::Inspect {
@@ -78,7 +78,12 @@ fn inspect(machine: &RunningLever, destination: &FleetDestination) -> (ProjectOf
     (offer, suggestions)
 }
 
-fn link(machine: &RunningLever, local: &str, destination: &FleetDestination, offer: &ProjectOffer) -> LinkedProject {
+pub(super) fn link(
+    machine: &RunningLever,
+    local: &str,
+    destination: &FleetDestination,
+    offer: &ProjectOffer,
+) -> LinkedProject {
     let action = Request::Link {
         local: local.into(),
         destination: destination.clone(),
@@ -295,8 +300,13 @@ fn linked_receipt_survives_a_lost_answer_restart_and_colliding_thread_ids() {
         matches!(&result,ProjectReport::Accepted {target:found,turn:2,..} if found==&target),
         "{result:?}"
     );
-    wait_until("the reply to finish", || {
-        resume(&mut person, &target.thread)["turns"][1]["state"] != "working"
+    wait_until("both turns and their file comparisons to finish", || {
+        let record = resume(&mut person, &target.thread);
+        let turns = record["turns"].as_array().unwrap();
+        turns.len() == 2
+            && turns
+                .iter()
+                .all(|turn| turn["state"] == "done" && turn["changes"].is_object())
     });
     let record = resume(&mut person, &target.thread);
     assert_eq!(record["turns"].as_array().unwrap().len(), 2);
@@ -568,6 +578,12 @@ fn an_existing_thread_can_be_opened_and_answered_without_revealing_side_or_share
             [],
         )
         .unwrap();
+    connection
+        .execute(
+            "UPDATE threads SET title='Protected summary',title_by='model' WHERE id=?1",
+            [thread],
+        )
+        .unwrap();
     let (_control, destination) = share(&owner, &pair, &id);
     let (offer, _) = inspect(&visitor, &destination);
     let saved = link(&visitor, &local, &destination, &offer);
@@ -616,4 +632,113 @@ fn an_existing_thread_can_be_opened_and_answered_without_revealing_side_or_share
     let receipt = visit(&visitor, &saved, reply);
     assert!(matches!(receipt,ProjectReport::Accepted {turn:6,target:here,..} if here==target));
     assert!(threads(&visitor).is_empty());
+}
+
+fn with_linked_conversation(check: impl FnOnce(&rusqlite::Connection, &RunningLever, &LinkedProject, &OwnedThread)) {
+    let a = TempDir::new();
+    let b = TempDir::new();
+    let owner = start(&a.0);
+    let visitor = start(&b.0);
+    let pair = pair_machines(&owner, &visitor);
+    let project_id = project(&owner, &a.0.join("lever-home/Pages"), None);
+    let local = project(&visitor, &b.0.join("lever-home/Other"), None);
+    let mut person = handshake(&owner.person);
+    let launched = call(
+        &mut person,
+        json!({"op":"launch-thread","project":project_id,"message":"Choose the heading"}),
+    );
+    let id = launched["thread_id"].as_str().unwrap();
+    wait_until("the ordinary owner turn", || {
+        resume(&mut person, id)["turns"][0]["state"] == "done"
+    });
+    let (_control, destination) = share(&owner, &pair, &project_id);
+    let (offer, _) = inspect(&visitor, &destination);
+    let saved = link(&visitor, &local, &destination, &offer);
+    let target = OwnedThread {
+        place: offer.place,
+        thread: id.into(),
+    };
+    let db = rusqlite::Connection::open(owner.database()).unwrap();
+    check(&db, &visitor, &saved, &target);
+}
+
+#[test]
+fn linked_privacy_checks_the_entire_answer_before_sharing_a_turn_or_its_rewritten_title() {
+    with_linked_conversation(|db, visitor, saved, target| {
+        db.execute(
+            "INSERT INTO turns(thread_id,turn_number,message,answer,state,created_at,from_person)
+             VALUES(?1,2,'Second message','<shared-clipboard>Protected text</shared-clipboard>','done',2,1)",
+            [&target.thread],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE threads SET title='Review protected text',title_by='model' WHERE id=?1",
+            [&target.thread],
+        )
+        .unwrap();
+        for prefix in ["", &"a".repeat(8200)] {
+            db.execute(
+                "UPDATE turns SET answer=?2||answer WHERE thread_id=?1 AND turn_number=2",
+                rusqlite::params![target.thread, prefix],
+            )
+            .unwrap();
+            let ProjectReport::Threads { threads, .. } = visit(visitor, saved, search("")) else {
+                panic!("missing list")
+            };
+            let ProjectReport::Opened { thread, turns, .. } = visit(visitor, saved, opened(target)) else {
+                panic!("missing thread")
+            };
+            let ProjectReport::Threads { threads: hits, .. } = visit(visitor, saved, search("Review protected")) else {
+                panic!("missing results")
+            };
+            assert_eq!(threads.len(), 1);
+            assert_eq!(
+                (&threads[0].title[..], &thread.title[..], hits.len(), turns.len()),
+                ("", "", 0, 1)
+            );
+            assert_eq!(turns[0].message, "Choose the heading");
+            assert!(
+                matches!(visit(visitor,saved,search("Second message")),ProjectReport::Threads{threads,..} if threads.is_empty())
+            );
+        }
+    });
+}
+
+#[test]
+fn linked_privacy_reports_working_until_the_last_subagent_finishes_without_offering_to_stop_a_finished_turn() {
+    with_linked_conversation(|db, visitor, saved, target| {
+        db.execute(
+            "INSERT INTO subagents(id,thread_id,turn_number,harness_instance,harness_session_id,title,state,created_at,seq)
+             VALUES('sub',?1,1,'fixture','sub-session','Check','working',1,1)",
+            [&target.thread],
+        ).unwrap();
+        let ProjectReport::Threads { threads, .. } = visit(visitor, saved, search("")) else {
+            panic!("missing list")
+        };
+        let ProjectReport::Opened { thread, turns, .. } = visit(visitor, saved, opened(target)) else {
+            panic!("missing thread")
+        };
+        assert_eq!(threads.len(), 1);
+        assert_eq!(threads[0], *thread);
+        assert!(thread.title.is_empty() && turns.is_empty());
+        assert_eq!((thread.state.as_str(), thread.turn), ("working", None));
+        assert!(matches!(
+            visit(
+                visitor,
+                saved,
+                ProjectVisit::Stop {
+                    target: target.clone(),
+                    turn: 1
+                }
+            ),
+            ProjectReport::Unavailable { .. }
+        ));
+        db.execute("UPDATE subagents SET state='done',ended_at=2 WHERE id='sub'", [])
+            .unwrap();
+        let ProjectReport::Opened { thread, turns, .. } = visit(visitor, saved, opened(target)) else {
+            panic!("missing thread")
+        };
+        assert_eq!((thread.state.as_str(), thread.turn), ("done", Some(1)));
+        assert_eq!(turns[0].message, "Choose the heading");
+    });
 }

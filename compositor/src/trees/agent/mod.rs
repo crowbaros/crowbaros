@@ -19,6 +19,8 @@ use crate::{
     },
 };
 
+mod acts;
+
 impl State {
     /// Sets how long a read waits for the bridge and how long a window no
     /// one reads stays watched, for tests.
@@ -276,10 +278,10 @@ impl State {
             .is_some_and(|c| !c.doomed && c.conn.waiting() + bytes <= READER_BACKPRESSURE)
     }
 
-    fn wants_commands(&self, key: (ClientId, u32)) -> bool {
+    fn reader_version(&self, key: (ClientId, u32)) -> u32 {
         self.client(key.0)
             .and_then(|c| c.objects.get(&key.1))
-            .is_some_and(|object| object.version >= 3)
+            .map_or(0, |object| object.version)
     }
 
     pub(super) fn send_tree_change(&mut self, surface: SurfaceId, previous: Option<&Tree>) {
@@ -294,6 +296,7 @@ impl State {
         let mut bytes = 0;
         let mut focus_changed = false;
         let mut commands_changed = false;
+        let revision = self.trees.receiver(surface).map_or("", |_| tree.revision.as_str());
         if let Some(previous) = previous {
             removed.extend(previous.nodes.keys().copied().filter(|id| !tree.nodes.contains_key(id)));
             for id in tree.in_order() {
@@ -316,11 +319,15 @@ impl State {
                 self.refuse_reader(key, code, message);
                 continue;
             }
-            let commands = commands_changed && self.wants_commands(key);
-            if changed.is_empty() && removed.is_empty() && !focus_changed && !commands {
+            let version = self.reader_version(key);
+            let commands = commands_changed && version >= 3;
+            let send_revision = version >= 5 && previous.is_none_or(|old| old.revision != revision);
+            if changed.is_empty() && removed.is_empty() && !focus_changed && !commands && !send_revision {
                 continue;
             }
-            let size = bytes + if commands { tree.commands.len() + 16 } else { 0 };
+            let size = bytes
+                + if commands { tree.commands.len() + 16 } else { 0 }
+                + if send_revision { revision.len() + 16 } else { 0 };
             if !self.reader_has_room(key.0, size) {
                 self.refuse_reader(key, "busy", "the reader has too much waiting; read again");
                 continue;
@@ -338,6 +345,14 @@ impl State {
                         key.1,
                         Event::Commands {
                             names: tree.commands.clone(),
+                        },
+                    );
+                }
+                if send_revision {
+                    client.send(
+                        key.1,
+                        Event::Revision {
+                            revision: revision.to_owned(),
                         },
                     );
                 }
@@ -361,11 +376,14 @@ impl State {
         let Some(tree) = self.trees.current(surface).cloned() else {
             return;
         };
-        if !self.reader_has_room(key.0, tree.bytes) {
+        let version = self.reader_version(key);
+        let commands = version >= 3 && !tree.commands.is_empty();
+        let revision = version >= 5 && !tree.revision.is_empty() && self.trees.receiver(surface).is_some();
+        let size = tree.bytes + if revision { tree.revision.len() + 16 } else { 0 };
+        if !self.reader_has_room(key.0, size) {
             self.refuse_reader(key, "busy", "the reader has too much waiting; read again");
             return;
         }
-        let commands = self.wants_commands(key) && !tree.commands.is_empty();
         if let Some(client) = self.client_mut(key.0) {
             for id in tree.in_order() {
                 client.send(key.1, tree.nodes[&id].event(id));
@@ -375,6 +393,14 @@ impl State {
                     key.1,
                     crowbar_agent_tree_v1::Event::Commands {
                         names: tree.commands.clone(),
+                    },
+                );
+            }
+            if revision {
+                client.send(
+                    key.1,
+                    crowbar_agent_tree_v1::Event::Revision {
+                        revision: tree.revision.clone(),
                     },
                 );
             }

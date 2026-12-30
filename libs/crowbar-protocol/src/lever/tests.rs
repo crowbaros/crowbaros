@@ -1150,6 +1150,7 @@ fn only_a_harness_whose_sign_in_is_tracked_can_be_refused_work_for_not_being_sig
             InstanceState::Off,
             InstanceState::NotInstalled,
             InstanceState::CheckingSignIn,
+            InstanceState::SignInUnknown,
             InstanceState::NotSignedIn,
             InstanceState::SignedIn,
             InstanceState::Ready,
@@ -1656,6 +1657,7 @@ fn every_error_code_keeps_its_word_and_an_unknown_one_is_carried_through() {
         &[
             "already-exists",
             "cancelled",
+            "confirm-archive-delete",
             "error",
             "harness-error",
             "instance-off",
@@ -1692,7 +1694,7 @@ fn every_error_code_keeps_its_word_and_an_unknown_one_is_carried_through() {
             "working",
         ],
     );
-    for code in ["no-thread", "a-word-of-a-later-build"] {
+    for code in ["no-thread", "confirm-archive-delete", "a-word-of-a-later-build"] {
         frame_is_written_as_it_was_read::<Reply>(&format!(r#"{{"reply":"error","code":"{code}","message":"No."}}"#));
         frame_is_written_as_it_was_read::<Reply>(&format!(
             r#"{{"reply":"thread-refused","thread":"t-1","code":"{code}","message":"No."}}"#

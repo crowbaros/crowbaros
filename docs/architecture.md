@@ -146,6 +146,35 @@ tree through `crowbar_agent_ops_v1.read_tree`. Fulcrum checks the same
 ownership, shares and lock on both paths. A layer of the shell's is no window,
 so no share gives a thread its controls.
 
+An app or the bridge can offer acts with a tree. Fulcrum gives readers an
+opaque revision for that offer. A thread can send `act_on_tree` with the
+revision and either an exact command name or one act on a numbered control.
+Fulcrum checks the window for use, moves the Agent's pointer to the center
+of the control or window, then checks the live window, program, permission,
+point and offer again. The person's input and Stop take priority throughout.
+A new offer invalidates the old revision. Reading a tree grants no use.
+
+Only the object that offered the tree receives the act. GPUI checks the
+presented frame and dispatches through the window's own command or
+accessibility handlers. For an accessibility bus control, Lever first
+locates the exact live frame, control and toolkit act. Fulcrum checks use
+again before it tells Lever to proceed. Lever rechecks the target and asks
+that object to take the act once. A timeout leaves the outcome uncertain.
+The caller checks the result before trying again.
+
+A clipboard or primary selection write belongs to the input that requested
+it. GPUI carries that serial through a tree act and through image encoding.
+Fulcrum routes the write to that thread. After a tree act, it refuses
+ambiguous writes and writes with an obsolete serial. An accessibility
+bridge cannot carry the serial through the app. Fulcrum reserves that
+connection through the act and for 400 ms after a definite reply, or for
+up to three seconds after cancellation or an uncertain result. During
+that time even fresh input from the person can leave copy or paste
+unavailable. When the interval ends, Fulcrum restores the selections for
+the current holder. GPUI marks each live source
+with a private MIME type. Only its own connection can see or request the
+marker. Other connections receive the ordinary formats.
+
 ### Window frames
 
 Fulcrum owns the titlebar and resize edges of ordinary windows. It offers
@@ -1340,8 +1369,9 @@ ask](../compositor/README.md#identity-checks), and it is no way round one.
 An app that keeps the person's secrets may ask for them in a window of its own, where
 one click is a yes. 1Password does, before its command line gets in.
 
-- **No thread clicks, types, drags or pastes there**, whatever share or allowance it has, with
-  YOLO mode on, and in a window it opened itself. Fulcrum refuses it before it looks at
+- **Only the person uses these windows.** No thread clicks, types, drags,
+  pastes or takes a command or control act there, whatever share or allowance
+  it has, with YOLO mode on, and in a window it opened itself. Fulcrum refuses it before it looks at
   shares, for Lever's ops and for the virtual pointer and keyboard on a thread's socket, and
   the refusal leads to no ask for a share
   ([how](../compositor/README.md#apps-only-the-person-uses)).
@@ -1576,8 +1606,8 @@ facts about it: whether it changes anything, and whether it needs root.
 A [window's tree](#a-windows-tree-of-controls) also describes acts on
 controls and the app's own commands. GPUI reports registered command
 names on the frame's focus path and at app scope. These names are
-untrusted window content. Reading them grants no permission to act
-and creates no entry in the machine's action catalog.
+untrusted window content. A thread takes one through Fulcrum's window
+input rules. It creates no entry in the machine's action catalog.
 
 Three callers reach the same action:
 
@@ -2409,6 +2439,40 @@ Lever to inspect or settle a request on its service loop.
   peer may verify it, ask for a waiting question or answer the exact
   question offered. The owner checks the live turn and request again,
   then uses its usual answer path. Protected decisions stay local.
+- A [thread route](../lever/paired-threads.md) lets one peer see the
+  owner's thread list and read ordinary messages. The visitor keys
+  cached rows by pairing and local thread ID. An owner without a route
+  remains visible offline. Only a person can initiate a reviewed move
+  from the source, and the receiving route must allow it. The source
+  rechecks the thread and commits a read-only archive and pending
+  delivery before sending history. The destination commits ordinary
+  text and a receipt under a fresh local ID in one transaction. The
+  same transfer can recover the receipt after interruption. A received
+  thread starts with no project or granted access. Protected decisions,
+  local authority and harness sessions stay on the original machine.
+  Thread and project routes show status while a turn or its subagents
+  work and withhold the text until they finish. A durable mark keeps
+  turns with private files, Lever's desktop tools or root requests off
+  both routes after resolution or restart. A direct shell command can
+  use a thread's Wayland socket without notifying Lever. Shell output
+  quoted in an ordinary answer is free text.
+  Lever applies the same Share and image filters to whole messages
+  and answers before projecting titles, search results or excerpts.
+  The Model's title records the last turn in the history used for its
+  prompt. A changed harness title covers all turns known when it is
+  saved. A repeated title keeps its source. A title with unknown inputs
+  or a withheld turn in that range stays local. An Agent's title for a
+  new thread and a newly discovered session's title have unknown inputs,
+  even when the thread has no turns. Rewriting a title with unknown
+  inputs or a Share keeps it local. A person's own title keeps the
+  first-turn check.
+  Pairing removal checks the reviewed set of pending moves and discards
+  those deliveries. Their archives stay read only and can be deleted
+  locally. On startup Lever checks both the caches and pending moves
+  against the saved pairings in case removal stopped between saving
+  the trust record and updating the database.
+  The saved departure changes the meaning of an archived thread. A
+  build without that rule must open a [different database](../lever/README.md#which-databases-lever-opens).
 - A [project route](../lever/linked-projects.md) serves the chosen
   project's primary folder. A person using the terminal or drawer can
   inspect it, explicitly associate it with a local project and visit it
@@ -2882,9 +2946,14 @@ today from the deliveries that establish these guarantees.
   files use copy-on-write where available. Git copies have independent
   worktrees, indexes and filtered object stores. Preparation leaves
   source refs and worktree registrations alone and runs no project code.
-  A copy has what is committed, whatever its name, and never an edit to a
-  file with a sensitive name. It holds one moment of the source: a file
-  that changed while others were read starts the copy over.
+  For current work and Git revisions the copy has what is committed,
+  whatever its name, and never an edit to a file with a sensitive name.
+  A change during a read of current work starts the copy over.
+  A recovery start reads one saved pre-turn snapshot of the selected
+  folder. It keeps the snapshot's exclusions, checks current ignore
+  rules and leaves out Git history. Its private Git root commit holds
+  only the recovered files. The service rechecks access to the source
+  thread and the identity of the point and project before publication.
   The service records the project, request key, starting choices and
   both folder identities before the worker publishes by a rename that
   cannot replace another entry. Until it is complete, a copy's folder has a
@@ -3521,11 +3590,41 @@ from what [Lever supports today](../lever/README.md#delegate).
   and its starting point with its task, including after a revision.
   Visits change no ownership or permissions. The [comparison](../lever/README.md#versions)
   keeps assigned outcomes separate from later work. A successful revision
-  of interrupted work can be chosen while the group remains on hold. The
-  hold still prevents removal. Comparison stops at a promoted child.
+  of interrupted work can be chosen and compared for a goal while the
+  group remains on hold. The hold still prevents removal. A promoted
+  child keeps its original assignment in the record. The person can
+  select its copy independently. Its former choice gives no authority
+  over later work in that thread.
   Verify ownership, outcomes and working files again before saving a
   choice. Save the entire selection together, naming the exact turn and
-  revision of each version. An older event cannot reverse the decision.
+  revision of each version. For a goal, bind the review and the choice
+  to the current instructions. Keep the original assignment revision
+  with the group. An older event cannot reverse the decision.
+  When bringing back alternatives for that goal, require the whole
+  saved choice for each group in the comparison. Bind the change IDs
+  and preview to every group's decision, even if only one group
+  contributes changes. While applying, hold those decisions until the
+  worker finishes. Check for an active application when recording the
+  choice, including when the review started earlier. Recheck the attached
+  turns and working files after a restart and before each write. Read
+  the chosen files in full before the first write. For later writes in
+  that application, walk each copy again and check its Git state and
+  ignore rules. Reuse a file digest only at the same path in the same
+  copy with the same device, inode, size, mode, modification time and
+  change time. Read the selected inputs and destination again for each
+  write. Check the chosen copies on both sides of the last request for
+  permission to write. A copy can change while the worker waits for
+  the reply. Stop, a goal revision or a closed connection can withdraw
+  permission even after the service grants it. Withdraw it when a
+  chosen child starts another turn, becomes independent, is archived
+  with or without its parent, or is deleted. On shutdown withdraw all
+  grants before closing connections or waiting for workers. Check for
+  withdrawal after reading the staged file and the destination, just
+  before each forward rename. The worker can still put a displaced
+  original back and clean up its temporary files.
+  Keep the decision with each contributing source in the receipt.
+  A correction, a new choice or a change to a chosen version
+  invalidates the earlier selection.
   Selecting grants no authority to integrate or discard. Use the existing
   review and confirmation for removal, including a separate decision for
   unique work.
@@ -4472,6 +4571,13 @@ person's decision at the pull request ([`AGENTS.md`](../AGENTS.md#checks)).
 - **Dependency bans, licenses, and advisories**: [`deny.toml`](../deny.toml) and
   [`compositor/deny.toml`](../compositor/deny.toml) enforce `cargo deny check`.
 - **Unused dependencies**: `cargo machete` runs on both workspaces.
+- **How SQLite is built**: [`.cargo/config.toml`](../.cargo/config.toml) turns
+  off SQLite's memory statistics and the page-cache pool all its connections
+  share. Nothing here uses either, and each makes every connection in a process
+  take turns at one lock. Lever's tests open many stores at once and would
+  spend most of their time waiting for it. Cargo reads the file when it starts
+  inside the repository, so the Base build and `crowbar_dev.py` name it with
+  `--config`. A Lever test fails when SQLite was built without it.
 - **One pin for each outside crate**: a crate from outside that two members
   of a workspace use is named once, in that workspace's
   `[workspace.dependencies]`, with its version and the features every user
@@ -4841,7 +4947,8 @@ its one reader of Rust source ([`xtask/src/source.rs`](../xtask/src/source.rs)).
   against: the settings bridge, the root helper's ask channel, the unlock
   authority's channel, the shell's control channel, the names of the shell's
   layers and the two app IDs Fulcrum treats apart, the limits on the text of a
-  node in a window's tree, the request Ctrl+Alt+Del sends the root helper,
+  node in a window's tree, offers and acts on that tree, the request
+  Ctrl+Alt+Del sends the root helper,
   the frame format, and the control group file that names a thread.
 
 | Fixtures | What they hold | The root workspace's readers |
@@ -4853,6 +4960,7 @@ its one reader of Rust source ([`xtask/src/source.rs`](../xtask/src/source.rs)).
 | [`shell-layers/`](../compositor/tests/fixtures/shell-layers/README.md) | The names of the layers Fulcrum treats apart | The shell |
 | [`app-ids/`](../compositor/tests/fixtures/app-ids/README.md) | The two app IDs Fulcrum treats apart | The shell, Lever Settings |
 | [`tree-limits/`](../compositor/tests/fixtures/tree-limits/README.md) | The limits on the text of a node in a window's tree | `crowbar-lever` |
+| [`tree-acts/`](../compositor/tests/fixtures/tree-acts/README.md) | Offers, revisions, commands, control acts and answers on the app and Agent wires | `crowbar-lever`, `crowbar-ui` |
 | [`ctrl-alt-del/`](../compositor/tests/fixtures/ctrl-alt-del/README.md) | The one line Ctrl+Alt+Del sends | `crowbar-helpers` |
 | [`frames/`](../compositor/tests/fixtures/frames/README.md) | The bytes of two frames | `crowbar-ipc` |
 | [`thread-cgroup/`](../compositor/tests/fixtures/thread-cgroup/README.md) | What `/proc/<pid>/cgroup` can hold, and the thread each names | `crowbar-ipc` |

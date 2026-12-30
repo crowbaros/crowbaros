@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::controller::{PairedAction as Pick, PairedForm, PairedStep};
+use crate::agent::controller::{PairedForm, PairedGoalAction as Pick, PairedStep};
 use crate::drawer::focus::reveal_group;
 use crowbar_protocol::lever::{FleetTaskState, FleetWork, GoalTask, LinkedProject, LinkedTarget, PairedGoalTask};
 

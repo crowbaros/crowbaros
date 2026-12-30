@@ -34,6 +34,7 @@ fn plan(copies: &[&ProjectCopy]) -> Plan {
         users: vec![vec![]; copies.len()],
         parents: vec![],
         used: vec![false; copies.len()],
+        prepared_only: Default::default(),
     }
 }
 

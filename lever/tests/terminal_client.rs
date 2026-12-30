@@ -4470,6 +4470,64 @@ impl GivesCopies {
 }
 
 #[test]
+fn the_terminal_lists_the_same_recovery_point_for_a_launch_and_a_delegate() {
+    let fixture = GivesCopies::new();
+    let before = format!("before={}:1", fixture.thread);
+    let shown = format!("Before turn 1 in {}", fixture.thread);
+    wait_for("the terminal to list the recovery point", || {
+        fixture
+            .run(&["copies", "Book"])
+            .out
+            .contains(&format!("--copy {before}"))
+    });
+    fs::write(fixture.book.join("text"), "later").unwrap();
+    let launched = fixture.run(&[
+        "launch",
+        "Book",
+        "--copy",
+        &before,
+        "--exclude",
+        "private",
+        "Read this draft",
+    ]);
+    assert_eq!(launched.status, 0, "{launched:?}");
+    assert!(launched.err.contains(&format!("Starts from  {shown}")), "{launched:?}");
+    let path = launched
+        .err
+        .lines()
+        .find_map(|line| line.strip_prefix("Separate copy  "))
+        .unwrap();
+    let given = Ran::of(run(fixture.delegate(&["--copy", &before, "--exclude", "private"]), ""));
+    assert_eq!(given.status, 0, "{given:?}");
+    assert!(given.out.contains(&shown), "{given:?}");
+    let other = given
+        .out
+        .lines()
+        .find_map(|line| line.split_once(", branch "))
+        .unwrap()
+        .0;
+    assert_ne!(path, other);
+    for copy in [path, other] {
+        let copy = Path::new(copy);
+        assert_eq!(fs::read(copy.join("text")).unwrap(), b"current");
+        assert!(!copy.join(".env").exists() && !copy.join("private").exists());
+    }
+    fs::write(fixture.lab.directory.join("go"), "").unwrap();
+    wait_for("the child in the second copy", || {
+        fixture.tasks().contains(" · done · ")
+    });
+    assert!(fixture.tasks().contains(&shown));
+    let wrong = fixture.run(&["launch", "Book", "--copy", "before=t-gone:1", "Do not send"]);
+    assert_eq!(wrong.status, 1, "{wrong:?}");
+    assert!(
+        wrong.err.contains("recovery point") && wrong.err.contains("Nothing was sent"),
+        "{wrong:?}"
+    );
+    assert_eq!(fixture.copies(), 2);
+    assert_eq!(fs::read(fixture.book.join("text")).unwrap(), b"later");
+}
+
+#[test]
 fn selective_undo_in_the_terminal_previews_conflicts_rechecks_and_takes_back_an_undo() {
     let gives = GivesCopies::new();
     let text = gives.book.join("text");

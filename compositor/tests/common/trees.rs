@@ -33,6 +33,16 @@ pub(crate) enum BridgeEvent {
         geometry: (i32, i32, i32, i32),
         surface: (i32, i32),
     },
+    Prepare {
+        serial: u32,
+        window_id: String,
+        stamp: u32,
+        node: u32,
+        action: u32,
+    },
+    Invoke {
+        serial: u32,
+    },
     Unwatch {
         window_id: String,
     },
@@ -98,6 +108,7 @@ pub(crate) enum TreeEvent {
     Node(TreeNode),
     Removed(u32),
     Commands(String),
+    Revision(String),
     Done(u32),
     Refused(u32, String),
 }
@@ -197,6 +208,7 @@ impl TreeReader {
             }),
             crowbar_agent_tree_v1::Event::Removed { id } => TreeEvent::Removed(id),
             crowbar_agent_tree_v1::Event::Commands { names } => TreeEvent::Commands(names),
+            crowbar_agent_tree_v1::Event::Revision { revision } => TreeEvent::Revision(revision),
             crowbar_agent_tree_v1::Event::Done { focus } => TreeEvent::Done(focus),
             crowbar_agent_tree_v1::Event::Refused { reason, message } => TreeEvent::Refused(reason, message),
         });

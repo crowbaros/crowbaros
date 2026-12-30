@@ -17,7 +17,7 @@ use super::protocol::{
 };
 use super::transport::{SCRUBBED_CLAUDE_ENV, prepare_spawn_env, probe_args, write_private_mcp_config};
 use crate::actions::ActionPermission;
-use crate::harness::PromptImage;
+use crate::harness::{AccountRequest, PromptImage};
 use crate::mcp::{McpServerSpec, needs_no_second_ask};
 use proptest::prelude::*;
 use serde_json::json;
@@ -1052,6 +1052,7 @@ fn initialize_error_and_version_floor_clear_pending_state_without_retry() {
             h.pending_controls.insert(
                 "req_init".into(),
                 PendingControl::InitializeThread {
+                    request: AccountRequest::start(),
                     thread_id: "t-init".into(),
                     turn: 1,
                     session_id: new_uuid_v4(),
@@ -1060,8 +1061,10 @@ fn initialize_error_and_version_floor_clear_pending_state_without_retry() {
                 },
             );
         } else {
-            h.pending_controls
-                .insert("req_init".into(), PendingControl::InitializeProbe);
+            h.pending_controls.insert(
+                "req_init".into(),
+                PendingControl::InitializeProbe(AccountRequest::start()),
+            );
         }
         h
     };
@@ -1162,6 +1165,7 @@ fn a_startup_refusal_during_the_settings_check_neither_resumes_afresh_nor_finish
     harness.pending_controls.insert(
         "init".into(),
         PendingControl::InitializeThread {
+            request: AccountRequest::start(),
             thread_id: "thread".into(),
             turn: 4,
             session_id: new_uuid_v4(),
@@ -1424,6 +1428,42 @@ fn private_mcp_config_refuses_symlinks_and_sweeps_dead_pid_orphans() {
 }
 
 #[test]
+fn probe_and_thread_account_replies_keep_the_order_of_their_initialize_requests() {
+    use super::{ClaudeHarness, PendingControl};
+    use crate::harness::{HarnessEvent, HarnessLaunchOptions};
+
+    for thread in [false, true] {
+        let options = HarnessLaunchOptions {
+            thread_id: Some("thread".into()),
+            ..Default::default()
+        };
+        let mut harness = ClaudeHarness::spawn_with_options(&claude_thread_config(), options).unwrap();
+        let request = AccountRequest::start();
+        let pending = if thread {
+            PendingControl::InitializeThread {
+                request,
+                thread_id: "thread".into(),
+                turn: 1,
+                session_id: new_uuid_v4(),
+                afresh: false,
+                requested_hooks: false,
+            }
+        } else {
+            PendingControl::InitializeProbe(request)
+        };
+        harness.pending_controls.insert("init".into(), pending);
+        let later = AccountRequest::start();
+        let response = json!({"type":"control_response","response":{
+            "request_id":"init","subtype":"success","response":{"account":{"tokenSource":"none"}}
+        }});
+        assert!(heard(&mut harness, response).iter().any(|event| matches!(
+            event, HarnessEvent::AccountChecked { request: original, authenticated:false, .. }
+            if *original == request && *original < later
+        )));
+    }
+}
+
+#[test]
 fn probe_claude_account_parses_response_delivered_with_immediate_eof() {
     use super::probe::probe_claude_account;
     use std::time::Duration;
@@ -1445,8 +1485,9 @@ printf '%s\n' '{"type":"control_response","response":{"subtype":"success","reque
 
     let got = probe_claude_account(&script, &super::builtin_instance(), &[], Duration::from_secs(3))
         .expect("should parse response even on immediate EOF");
-    assert!(got.authenticated);
-    assert_eq!(got.signed_in_as.as_deref(), Some("fast@example.org"));
+    let account = got.answer.unwrap();
+    assert!(account.authenticated);
+    assert_eq!(account.signed_in_as.as_deref(), Some("fast@example.org"));
     assert_eq!(got.version.as_deref(), Some("2.1.337"));
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -1988,6 +2029,7 @@ fn target_discovery_only_waits_while_a_session_is_opening() {
     harness.pending_controls.insert(
         "start".into(),
         PendingControl::InitializeThread {
+            request: AccountRequest::start(),
             thread_id: "parent".into(),
             turn: 1,
             session_id: "session".into(),

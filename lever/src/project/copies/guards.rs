@@ -107,6 +107,14 @@ impl Walk<'_, '_> {
             device: dir.metadata()?.dev(),
             hidden,
         };
+        if let Some(watch) = &mut self.progress.watch {
+            watch.ignores(dir)?;
+            if let Some(name) = only.first() {
+                watch.named(dir, name)?;
+            } else {
+                watch.all(dir)?;
+            }
+        }
         let previous = self.ignores.stack.len();
         if self.progress.knows_tracked {
             self.ignores.read(dir, at)?;
@@ -116,9 +124,17 @@ impl Walk<'_, '_> {
             None => (names_in(dir)?, only),
         };
         for name in names {
-            let path = at.join(name);
+            let path = at.join(&name);
             self.progress.visit(&path)?;
-            match find(self.progress, &self.ignores, dir, &path, within)? {
+            let mut entry = find(self.progress, &self.ignores, dir, &path, within)?;
+            if only.is_empty()
+                && matches!(entry, Found::Unusable(CopyExclusion::Link))
+                && let Some(watch) = &mut self.progress.watch
+            {
+                watch.named(dir, &name)?;
+                entry = find(self.progress, &self.ignores, dir, &path, within)?;
+            }
+            match entry {
                 Found::Gone => {}
                 Found::Named(why) | Found::Unusable(why) => self.found.push(Taken {
                     path,

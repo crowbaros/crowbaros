@@ -1565,6 +1565,26 @@ fn releasing_a_builtin_listed_by_the_destination_remembers_its_name() -> Checked
 }
 
 #[test]
+fn keeping_the_builtin_after_undoing_the_first_theme_preserves_the_preview() -> Checked {
+    use Act::{Keep, Theme, Undo};
+    let mut window = Window::new(true);
+    for act in [Theme(0), Undo, Theme(4)] {
+        assert!(!window.act(&act)?);
+    }
+    let shown = window.builtin().unwrap();
+    assert!(!window.act(&Keep)?);
+    assert_eq!(window.builtin(), Some(shown));
+    window.settle()?;
+    assert_eq!(window.state.error, None);
+    let saved = window.disk().unwrap();
+    assert_eq!(saved.choice().theme_id(), "zenith");
+    assert!(saved.choice().wallpaper().keep);
+    assert_eq!(saved.wallpaper_source(), None);
+    assert_eq!(window.builtin(), Some(shown));
+    Ok(())
+}
+
+#[test]
 fn keeping_a_builtin_only_records_changes_to_the_picture() -> Checked {
     use Act::{Background, Follow, Keep, LockFollows, Theme, Undo, Write};
     for (tail, intermediate) in [

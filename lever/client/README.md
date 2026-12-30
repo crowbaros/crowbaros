@@ -52,7 +52,7 @@ crowbar-agent integration PROJECT POINT [--for-goal GOAL --expect N]
 crowbar-agent remove-copy PROJECT COPY
 crowbar-agent remove-copy --group GROUP
 crowbar-agent launch PROJECT|--no-project [--folder DIR]
-              [--copy current|last-commit|remote-default|branch=NAME|commit=SHA|none]
+              [--copy current|last-commit|remote-default|branch=NAME|commit=SHA|before=THREAD:TURN|none]
               [--exclude PATH]... [--branch NAME] [--use-copy ID]
               [--harness ID] [--model M]
               [--effort E] [--switch NAME=on|off]... [--mode MODE]
@@ -99,7 +99,7 @@ crowbar-agent targets THREAD [--harness ID]
                                        # would have
 crowbar-agent delegate THREAD TURN --harness ID --model MODEL --effort LEVEL
               [--key KEY] [--purpose TEXT] [--access ACCESS] [--child ID]
-              [--copy current|last-commit|remote-default|branch=NAME|commit=SHA|none]
+              [--copy current|last-commit|remote-default|branch=NAME|commit=SHA|before=THREAD:TURN|none]
               [--exclude PATH]... [--branch NAME] [--compare-with COMMIT]
               [--context TEXT] [--file PATH]... [--done-when TEXT]
               [--stop-when TEXT] BRIEF # give a task to another thread
@@ -387,6 +387,7 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   ```sh
   crowbar-agent copies Book
   crowbar-agent launch Book --copy current --exclude notes/private "Try a shorter ending"
+  crowbar-agent launch Book --copy before=t-book:3 "Try another ending from this draft"
   ```
 
   `--copy current` starts from the files as they are, with edits that are
@@ -397,6 +398,13 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   in a copy that `copies` shows as available, even while the project's primary
   folder is missing. `--copy none` works in the folder itself when a project
   starts in copies.
+
+  `copies` lists the recovery points for that folder. Use
+  `--copy before=THREAD:TURN` for the files saved before a turn, even
+  after a restart. Sensitive and generated names, links and Git history
+  stay out. The copy keeps saved edits, including work deleted since.
+  Later edits stay in the original. If the point is incomplete or
+  unavailable, choose another start.
 
   If the copy can't be made, or you press Ctrl-C meanwhile, nothing is sent
   and nothing runs in the original. If the launch is refused afterwards, the
@@ -539,8 +547,10 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   projects match, none supplies starting choices.
 - **Harness instances.** `crowbar-agent harnesses` lists every configured
   harness instance with its kind, state (`off`, `not-installed`, `checking-sign-in`,
-  `not-signed-in`, `signed-in`, `ready`, `locked`, or `unsupported-version`), and
+  `sign-in-unknown`, `not-signed-in`, `signed-in`, `ready`, `locked`, or `unsupported-version`), and
   version. While Lever checks sign-in, wait a moment and ask again.
+  If the check ends with `sign-in-unknown`, Lever got no answer.
+  Run `crowbar-agent harnesses check [ID]` to try again.
   `--harness ID` starts a new thread on that named instance, moves an idle
   existing thread when paired with `--resume ID` (with `--model M` or a
   request), or queries `models`, `modes`, `efforts`, `commands`, or `free-models` for
@@ -785,6 +795,10 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
     --copy current --compare-with "$(git merge-base main HEAD)" 'Review the change and run its tests.'
   ```
 
+  For a saved draft, use `--copy before=t-example:1` without
+  `--compare-with`. The recovery point must be for the folder the parent
+  would copy. The receipt names the chosen thread and turn.
+
   Standard error says `Preparing a copy of /work/Book. Ctrl-C cancels.` while
   Lever copies. Ctrl-C then leaves no task and no copy, and the same `--key`
   works again. The reply's first line ends in `own copy`. Below are its path and
@@ -833,7 +847,8 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   `node_modules` folders in ordinary copies. A later ignore rule can’t
   hide changes to files present at the start. If work was interrupted,
   you can choose a successful later pass in that child while the group
-  stays on hold.
+  stays on hold. You can compare its changes for the goal. Resolve the
+  group before removing the copy.
 
   ```sh
   crowbar-agent versions t-book g-endings
@@ -851,10 +866,32 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
 
   This saves the choice for later. The project and every copy stay as
   they are. With a fresh review, use `--clear` in place of all the
-  `--choose` options to clear the choice. If any version or the saved
-  choice changes, run `versions` again before deciding. To discard a
-  finished alternative, run `crowbar-agent remove-copy PROJECT COPY`
-  and review the files. Unique work needs a separate confirmation.
+  `--choose` options to clear the choice.
+
+  For a goal, `crowbar-agent project Book --status` gives the
+  `versions` command for up to eight groups, separately from the latest
+  tasks. Find earlier groups in the project conversation. Check the
+  current goal revision and each copy’s latest turn. After a correction
+  or a change to a chosen copy, run `versions` again and choose the
+  whole set for the current instructions. A failed or unavailable version
+  stays unselected. After Stop or Finish the recorded choice still shows
+  the turn and goal revision you chose. Visiting a workspace needs a display.
+  Reading a thread, revising it, choosing and combining files all work in
+  the terminal.
+
+  **Compare chosen changes** prints the
+  [integration command](#keeping-changes-from-copies) with those copy
+  IDs, the goal and the expected revision. **Version** shows the first
+  12 characters of the full revision in **Chosen files**. Add `--keep`
+  for each change to preview. Stop there to keep the project untouched.
+  After applying, use `integration` to check the result in the project
+  and `project Book --status` to see the evidence at the goal.
+
+  For a thread you made independent, select its copy separately with
+  `crowbar-agent integrate Book COPY --for-goal GOAL --expect REV`.
+  To discard a finished alternative, run
+  `crowbar-agent remove-copy PROJECT COPY` and review the files.
+  Unique work needs a separate confirmation.
 - **[Move a parent](../README.md#moving-a-parent).** While a child works,
   wait for the parent to finish its turn. Use
   `crowbar-agent --resume PARENT --model MODEL` for another Model on the
@@ -1167,6 +1204,18 @@ the parent can propose one brief at a time. Review each one in the parent
 before sending. The open route follows results and Stop. Reopening it
 checks existing work without resending a brief. Use `fleet decide` for
 an ordinary question. Protected decisions stay on the owning machine.
+
+For [paired threads](../paired-threads.md), use `fleet share-threads ID
+IP:PORT` on the owner and `fleet connect ID IP:PORT` on the visitor.
+`fleet all` includes every paired machine, offline rows and No project.
+`fleet read ID THREAD` reads on the owner. To move a local thread, open
+the destination route with `--accept-moves`, then run `fleet move THREAD
+ID` here. Check the IDs and type `yes` at the prompt. After a disconnect
+check `fleet all` here. Repeat the same move to recover its receipt.
+`fleet remove ID` lists any pending moves to that peer before asking to
+discard their deliveries. The destination may already have the threads.
+After removal, `--delete THREAD` asks separately before deleting an
+unconfirmed move's read-only archive here.
 
 For [linked projects](../linked-projects.md), the owner opens
 `crowbar-agent fleet share-project ID PROJECT IP:PORT`. On the visitor,

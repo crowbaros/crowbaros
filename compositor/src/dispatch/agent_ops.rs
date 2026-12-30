@@ -10,7 +10,7 @@ use crate::{
     agent_input::AgentWindowOp,
     agent_ops::protocol_button_to_evdev,
     client::{ObjectKind, ProtocolError},
-    model::ids::ClientId,
+    model::{ids::ClientId, trees::TreeAct},
     shares::AskedRecording,
 };
 
@@ -316,6 +316,40 @@ impl State {
                     microphone: [microphone, microphone_name, microphone_description],
                 };
                 self.thread_asks_to_record(client_id, id, version, asked)?;
+            }
+            crowbar_agent_ops_v1::Request::ActOnTree {
+                id,
+                window_id,
+                revision,
+                command,
+                node,
+                action,
+                wait_ms,
+            } => {
+                let reply = self.create_agent_op_object(client_id, object_id, id)?;
+                let Some(thread) = thread else {
+                    self.finish_agent_op(reply, Err(("unavailable", "thread socket is closed")));
+                    return Ok(());
+                };
+                if self.check_wayland_op_budget(reply, &thread, false) {
+                    let op = AgentWindowOp {
+                        reply,
+                        thread: &thread,
+                        window_id: &window_id,
+                        wait_ms: wait_ms.into(),
+                    };
+                    if let Err((code, message)) = self.agent_tree_act(
+                        op,
+                        TreeAct {
+                            revision,
+                            command,
+                            node,
+                            action,
+                        },
+                    ) {
+                        self.finish_agent_op(reply, Err((code, &message)));
+                    }
+                }
             }
             crowbar_agent_ops_v1::Request::ReadTree { id, window_id } => {
                 let version = self

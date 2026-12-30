@@ -328,6 +328,11 @@ fn empty_thread_notice(state: &agent::AgentState) -> Option<(&'static str, Strin
             "No harness is on",
             "You can keep editing. Turn on a harness in Lever Settings to send.".into(),
         ))
+    } else if state.sign_in_unknown() {
+        Some((
+            "Lever couldn’t check sign-in",
+            "Choose Check harnesses in Lever Settings to try again.".into(),
+        ))
     } else if let Some(harness) = state.no_harness_signed_in() {
         Some((
             "No harness is signed in",
@@ -849,7 +854,8 @@ impl Render for AgentSurface {
                         .title()
                         .map(str::to_string)
                         .filter(|_| controller.delete_target.is_none())
-                });
+                })
+                .or_else(|| controller.delete_target.clone());
             let in_front = controller.delete_target.is_none();
             body = body
                 .child(
@@ -869,6 +875,11 @@ impl Render for AgentSurface {
                             .child(title),
                     )
                 })
+                .when(controller.deleting_moved_archive, |body| body.child(card()
+                    .text_size(p.interface.px(style::BODY))
+                    .line_height(p.interface.line(style::BODY_LINE))
+                    .text_color(rgb(p.text))
+                    .child("The destination may already have this thread. Deletion removes only the archive here.")))
                 .child(
                     card()
                         .text_size(p.interface.px(style::BODY))
@@ -903,10 +914,16 @@ impl Render for AgentSurface {
             body = body.child(thread_progress(status, p));
         } else if needs_choice {
             let sign_in = state.no_harness_signed_in();
+            let unknown = state.sign_in_unknown();
             let (title, says) = if state.no_harness() {
                 (
                     "No harness is on",
                     "Switch a harness on in Lever Settings to start a thread.".to_owned(),
+                )
+            } else if unknown {
+                (
+                    "Lever couldn’t check sign-in",
+                    "Choose Check harnesses in Lever Settings to try again.".to_owned(),
                 )
             } else if let Some(harness) = sign_in {
                 (
@@ -919,66 +936,73 @@ impl Render for AgentSurface {
                     "Set up a harness in Lever Settings to start a thread.".to_owned(),
                 )
             };
+            let sign_in = sign_in.map(|harness| {
+                let label = if unknown {
+                    format!("Sign in to {}", harness.config.name)
+                } else {
+                    "Sign in".to_owned()
+                };
+                self.primary_button(
+                    "agent-sign-in",
+                    "",
+                    ThreadAction::SignIn(Some(harness.config.id.clone())),
+                    true,
+                    p,
+                    cx,
+                )
+                .aria_label(label.clone())
+                .min_w_0()
+                .max_w_full()
+                .child(div().min_w_0().text_ellipsis().child(label))
+            });
             let settings = ThreadAction::OpenSettings {
                 page: Some("harnesses".into()),
             };
-            body =
-                body.child(
-                    div().pt(px(16.)).w_full().child(
-                        card()
-                            .p(px(18.))
-                            .rounded(px(style::RADIUS_L))
-                            .bg(rgb(style::block_fill(p)))
-                            .flex()
-                            .flex_col()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .text_size(p.interface.px(style::HEADING))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(p.text))
-                                    .child(title),
-                            )
-                            .child(
-                                div()
-                                    .text_size(p.interface.px(style::UI))
-                                    .line_height(p.interface.line(20.))
-                                    .text_color(rgb(p.muted))
-                                    .child(format!("{says} {}", state.setup_modes())),
-                            )
-                            .child(
-                                div().pt(px(6.)).flex().items_center().flex_wrap().gap(px(8.)).map(
-                                    |row| match sign_in {
-                                        Some(harness) => row
-                                            .child(self.primary_button(
-                                                "agent-sign-in",
-                                                "Sign in",
-                                                ThreadAction::SignIn(Some(harness.config.id.clone())),
-                                                true,
-                                                p,
-                                                cx,
-                                            ))
-                                            .child(self.button(
-                                                "agent-open-settings",
-                                                "Open Lever Settings",
-                                                settings,
-                                                true,
-                                                p,
-                                                cx,
-                                            )),
-                                        None => row.child(self.primary_button(
-                                            "agent-open-settings",
-                                            "Open Lever Settings",
-                                            settings,
-                                            true,
-                                            p,
-                                            cx,
-                                        )),
-                                    },
-                                ),
-                            ),
-                    ),
-                );
+            body = body.child(
+                div().pt(px(16.)).w_full().child(
+                    card()
+                        .p(px(18.))
+                        .rounded(px(style::RADIUS_L))
+                        .bg(rgb(style::block_fill(p)))
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(p.interface.px(style::HEADING))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.text))
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(p.interface.px(style::UI))
+                                .line_height(p.interface.line(20.))
+                                .text_color(rgb(p.muted))
+                                .child(format!("{says} {}", state.setup_modes())),
+                        )
+                        .child(div().pt(px(6.)).flex().items_center().flex_wrap().gap(px(8.)).map(
+                            |row| match sign_in {
+                                Some(button) => row.child(button).child(self.button(
+                                    "agent-open-settings",
+                                    "Open Lever Settings",
+                                    settings,
+                                    true,
+                                    p,
+                                    cx,
+                                )),
+                                None => row.child(self.primary_button(
+                                    "agent-open-settings",
+                                    "Open Lever Settings",
+                                    settings,
+                                    true,
+                                    p,
+                                    cx,
+                                )),
+                            },
+                        )),
+                ),
+            );
         } else if state.list_view() {
             if split {
                 let free = state.may_leave() && !controller.project.saving;
@@ -1125,7 +1149,11 @@ impl Render for AgentSurface {
                 },
             );
         } else if let Some((title, says)) = empty_thread_notice(state) {
-            let settings = if state.in_side() || !state.connected() || state.no_harness_signed_in().is_some() {
+            let settings = if state.in_side() || !state.connected() {
+                None
+            } else if state.sign_in_unknown() {
+                Some("empty-open-settings")
+            } else if state.no_harness_signed_in().is_some() {
                 None
             } else if state.no_harness() {
                 (!state.thread_options_available()).then_some("empty-open-settings")
@@ -1811,6 +1839,17 @@ impl Render for AgentSurface {
                     return;
                 }
                 if !form_open
+                    && key == "t"
+                    && *modifiers == Modifiers::alt()
+                    && !event.is_held
+                    && !this.picker_open
+                    && this.renaming.is_none()
+                {
+                    cx.stop_propagation();
+                    this.action(ThreadAction::PairedThreads, w, cx);
+                    return;
+                }
+                if !form_open
                     && key == "p"
                     && modifiers.control
                     && !modifiers.platform
@@ -1842,6 +1881,12 @@ impl Render for AgentSurface {
                         ThreadAction::AddProject
                     };
                     this.action(action, w, cx);
+                    return;
+                }
+                if form_open && this.model.read(cx).agent.project().paired().is_some() {
+                    if this.paired_key(event, w, cx) {
+                        cx.stop_propagation();
+                    }
                     return;
                 }
                 if form_open && this.model.read(cx).agent.project().linked.view.is_some() {

@@ -350,7 +350,7 @@ impl State {
             (wl_pointer::axis::VERTICAL_SCROLL, vertical * sign),
         ] {
             if value != 0.0 {
-                self.send_pointer(surface, |_, _| wl_pointer::Event::Axis {
+                self.send_pointer_update(surface, || wl_pointer::Event::Axis {
                     time,
                     axis,
                     value: Fixed::from_f64(value),

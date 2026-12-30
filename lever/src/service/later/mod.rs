@@ -34,6 +34,7 @@ use schedule::{
 pub(super) use schedule::{LaterWaits, parse_wait_note, wait_note};
 
 use super::Service;
+use super::instance_resolve::InstanceUse;
 use super::machine_events::{format_machine_event_json, project_path};
 use super::waits::{EventMatcher, format_process_event_json, format_window_event_json};
 use super::wire::{
@@ -194,12 +195,19 @@ impl Service {
     }
 
     pub(super) fn refresh_report_harnesses(&mut self) -> Result<(), String> {
-        let runnable = self
-            .enabled_instances()
-            .filter(|inst| self.resolve_send_instance(&inst.id, true, None).is_ok())
-            .map(|inst| inst.id.clone())
-            .collect::<Vec<_>>();
-        self.record().set_report_harnesses(&runnable)
+        let mut runnable = Vec::new();
+        let mut active_only = Vec::new();
+        for inst in self.enabled_instances() {
+            if self.resolve_send_instance(&inst.id, true, None).is_ok() {
+                runnable.push(inst.id.clone());
+            } else if self
+                .resolve_instance(&inst.id, true, None, InstanceUse::ActiveTurn)
+                .is_ok()
+            {
+                active_only.push(inst.id.clone());
+            }
+        }
+        self.record().set_report_harnesses(&runnable, &active_only)
     }
 
     /// Re-arms pending waits and queued messages for every non-archived thread

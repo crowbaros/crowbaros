@@ -956,6 +956,7 @@ impl ProjectResult {
 }
 
 pub(super) struct PendingProject {
+    publication: Option<copies::Publication>,
     moving: Option<String>,
     evidence: bool,
     request: Option<(Option<u64>, ProjectCheck)>,
@@ -1899,6 +1900,17 @@ impl Service {
             ProjectCheck::Launch { source, copy, .. } => (source.take(), copy.take()),
             _ => (None, None),
         };
+        let reopening = match &job {
+            Some(FolderJob::ReopenCopy(copy)) => Some(copy.clone()),
+            _ => other_working_folders.as_ref().and(copy.as_ref()).cloned(),
+        };
+        let (publication, retry) = reopening
+            .as_deref()
+            .and_then(|copy| self.saved_publication(copy, source.as_ref().map(|s| s.thread.as_str())))
+            .unzip();
+        if publication.is_some() && wake.set_nonblocking(true).is_err() {
+            return failed();
+        }
         let require_real = matches!(
             check,
             ProjectCheck::Launch { .. }
@@ -1958,20 +1970,21 @@ impl Service {
             .spawn(move || {
                 let home = PathBuf::from(super::super::wire::default_cwd());
                 let instances = binding_check.map_or_else(Vec::new, |check| check());
-                let folders_result = job.map(|job| job.run(&home, deadline));
+                let publication = reopening
+                    .as_deref()
+                    .map_or(Ok(()), |copy| copies::recover(copy, retry, &signal, deadline));
+                let folders_result = job.map(|job| publication.clone().and_then(|()| job.run(&home)));
                 let actions = actions.and_then(|(job, check_settings)| job.verify(&home, check_settings));
                 let prepared =
                     target.map(|(target, reserved, maker, copies)| target.prepare(&home, &reserved, maker, &copies));
                 let observation = observed
                     .as_deref()
                     .map(|path| Observation::take(path, settings.as_deref(), super::super::wire::unix_now()));
-                let unclaimed = other_working_folders.as_ref().and(copy.as_deref());
-                let mut resolved =
-                    if evidence || unclaimed.is_some_and(|c| crate::project::copies::recover(c, deadline).is_err()) {
-                        None
-                    } else {
-                        resolve(cwd, &folders, require_real, process_cwd)
-                    };
+                let mut resolved = if evidence || publication.is_err() {
+                    None
+                } else {
+                    resolve(cwd, &folders, require_real, process_cwd)
+                };
                 let image_matches = image_folders.and_then(|paths| {
                     let verified = resolved.as_ref()?.folder.as_ref()?;
                     if paths.is_empty() {
@@ -1986,6 +1999,7 @@ impl Service {
                 });
                 let checked_copy = destination_copy.or_else(|| copy.map(|copy| (copy, true)));
                 let destination = match &launch_roots {
+                    Some(_) if let Err(error) = publication => Some(Err(error)),
                     Some(roots) => resolved
                         .as_mut()
                         .and_then(|check| check.launch_folders(&home, roots, checked_copy.as_ref(), &folders))
@@ -2069,6 +2083,7 @@ impl Service {
             return failed();
         }
         self.instances.projects.push(PendingProject {
+            publication,
             moving,
             evidence,
             request: Some((peer, check)),
@@ -2087,6 +2102,12 @@ impl Service {
         self.instances.projects.iter().map(|p| p.wake.as_raw_fd())
     }
 
+    pub(in super::super) fn reopening_copy(&self, id: &str) -> bool {
+        self.instances.projects.iter().any(|job| {
+            matches!(&job.request, Some((_, ProjectCheck::Folders(FolderJob::ReopenCopy(copy)))) if copy.id == id)
+        })
+    }
+
     pub(in super::super) fn next_project_check(&self) -> Option<Duration> {
         self.instances
             .projects
@@ -2101,6 +2122,11 @@ impl Service {
         let mut ready = Vec::new();
         let now = Instant::now();
         let mut replies = Vec::new();
+        for job in &self.instances.projects {
+            if let Some(publication) = &job.publication {
+                publication.answer(self, &job.wake, job.request.is_some() && now < job.deadline);
+            }
+        }
         self.instances
             .projects
             .retain_mut(|job| job.poll(now, &mut ready, &mut replies));
@@ -2121,6 +2147,7 @@ mod tests {
                 .collect(),
         );
         let mut jobs = [PendingProject {
+            publication: None,
             moving: None,
             evidence: false,
             request: Some((None, ProjectCheck::Folders(folders.clone()))),
@@ -2134,8 +2161,7 @@ mod tests {
                 Some(BTreeSet::from(["a-slow".into()]))
             );
         }
-        let CheckedFolders::Availability(changes) = folders.run(Path::new("/home/person"), jobs[0].deadline).unwrap()
-        else {
+        let CheckedFolders::Availability(changes) = folders.run(Path::new("/home/person")).unwrap() else {
             panic!()
         };
         assert_eq!(changes.keys().collect::<Vec<_>>(), ["a-slow"]);
@@ -2148,6 +2174,7 @@ mod tests {
         let (tx, result) = mpsc::channel();
         let folders = FolderJob::Match(vec!["/work/slow".into(), "/work/local".into()].into());
         let pending = PendingProject {
+            publication: None,
             moving: None,
             evidence: false,
             request: Some((None, ProjectCheck::Folders(folders.clone()))),
@@ -2166,7 +2193,7 @@ mod tests {
         assert!(jobs[0].deadline().is_none());
         assert!(PendingProject::next_matches(&mut jobs, &mut scheduled, now).is_none());
         tx.send(ProjectResult {
-            folders: Some(folders.run(Path::new("/home/person"), now)),
+            folders: Some(folders.run(Path::new("/home/person"))),
             ..Default::default()
         })
         .unwrap();
@@ -2201,6 +2228,7 @@ mod tests {
             },
         };
         let mut job = PendingProject {
+            publication: None,
             moving: Some(request.thread.clone()),
             evidence: false,
             request: Some((Some(12), ProjectCheck::Make(Box::new(request)))),
@@ -2240,6 +2268,7 @@ mod tests {
         let now = Instant::now();
         let mut jobs = (0..3)
             .map(|i| PendingProject {
+                publication: None,
                 moving: None,
                 evidence: false,
                 request: Some((
@@ -2268,6 +2297,7 @@ mod tests {
             let (tx, result) = mpsc::channel();
             let now = Instant::now();
             let mut job = PendingProject {
+                publication: None,
                 moving: None,
                 evidence: false,
                 request: Some((
@@ -2317,6 +2347,7 @@ mod tests {
     #[test]
     fn task_evidence_checks_have_a_separate_share_of_the_worker_limit() {
         let job = |peer, evidence| PendingProject {
+            publication: None,
             moving: None,
             evidence,
             request: Some((

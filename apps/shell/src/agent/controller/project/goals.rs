@@ -6,7 +6,7 @@ pub(crate) use paired::{PairedForm, PairedStep};
 
 use super::ProjectFormState;
 use crate::agent::controller::{
-    AgentEffect, FocusTarget, GoalAction, GoalPasteErrors, GoalPlace, GoalTarget, GoalWords, PairedAction,
+    AgentEffect, FocusTarget, GoalAction, GoalPasteErrors, GoalPlace, GoalTarget, GoalWords, PairedGoalAction,
 };
 use crate::agent::state::AgentState;
 use crate::agent::types::{AgentCommand, CopyResponse, GoalsEvent, next_history_request};
@@ -648,8 +648,8 @@ impl GoalsPanel {
         match action {
             GoalAction::Paired(pick) => {
                 let (goal, task) = match pick {
-                    PairedAction::SendTo(goal) => (goal, None),
-                    PairedAction::Reconnect(goal, task) => (goal, Some(task)),
+                    PairedGoalAction::SendTo(goal) => (goal, None),
+                    PairedGoalAction::Reconnect(goal, task) => (goal, Some(task)),
                     _ => return self.paired_action(pick, key, effects),
                 };
                 let Some(current) = self.current().filter(|row| goal.matches(row)) else {

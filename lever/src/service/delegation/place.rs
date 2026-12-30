@@ -498,12 +498,19 @@ mod tests {
             copy(None),
             copy(Some(CopyStart::Revision("HEAD".into()))),
             copy(Some(CopyStart::Branch("draft".into()))),
+            copy(Some(CopyStart::RecoveryPoint(crowbar_protocol::lever::RecoveryStart {
+                thread: "t-book".into(),
+                turn: 1,
+            }))),
         ];
+        let choices = kinds.len();
         assert_eq!(elsewhere(&[], |_| Some(ROOT.into())), None);
         for count in 1..=3_u32 {
-            for case in 0..4_usize.pow(count) {
+            for case in 0..choices.pow(count) {
                 for unable in 0..=count as usize {
-                    let places: Vec<_> = (0..count).map(|at| kinds[case / 4_usize.pow(at) % 4].clone()).collect();
+                    let places: Vec<_> = (0..count)
+                        .map(|at| kinds[case / choices.pow(at) % choices].clone())
+                        .collect();
                     let can = |at: usize| (at != unable).then(|| ROOT.to_owned());
                     let moved = elsewhere(&places, can);
                     let shares = |place: &Place| *place == Place::Folder;

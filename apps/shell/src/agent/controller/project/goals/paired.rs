@@ -1,6 +1,6 @@
 use super::{AgentCommand, AgentEffect, GoalState, GoalTarget, GoalsPanel, next_history_request, show};
-use crate::agent::controller::{PairedAction, PasteFailure};
-use crate::agent::types::PairedAnswer;
+use crate::agent::controller::{PairedGoalAction, PasteFailure};
+use crate::agent::types::PairedGoalAnswer;
 use crowbar_protocol::lever::{
     DelegateAccess, DelegateCapacity, FleetAssignment, FleetGoal, FleetTaskReport, FleetTaskState, FleetWork,
     LinkedGoalTask, LinkedProject, LinkedProjectRequest as Request, LinkedTarget, MAX_PAIRED_BRIEF_BYTES,
@@ -252,11 +252,11 @@ impl GoalsPanel {
 
     pub(super) fn paired_action(
         &mut self,
-        pick: PairedAction,
+        pick: PairedGoalAction,
         key: impl FnOnce() -> Option<String>,
         effects: &mut Vec<AgentEffect>,
     ) -> bool {
-        use PairedAction::*;
+        use PairedGoalAction::*;
         if matches!(pick, RetryContact) && !self.paired.as_ref().is_some_and(|form| form.can_retry_contact(self)) {
             return false;
         }
@@ -360,7 +360,7 @@ impl GoalsPanel {
     pub(super) fn paired_answer(
         &mut self,
         serial: u64,
-        result: Result<PairedAnswer, String>,
+        result: Result<PairedGoalAnswer, String>,
         effects: &mut Vec<AgentEffect>,
     ) -> bool {
         let Some(form) = self.paired.as_mut().filter(|f| f.pending == Some(serial)) else {
@@ -368,17 +368,17 @@ impl GoalsPanel {
         };
         form.pending = None;
         match result {
-            Ok(PairedAnswer::Links(links)) if matches!(form.step, PairedStep::Machines(_)) => {
+            Ok(PairedGoalAnswer::Links(links)) if matches!(form.step, PairedStep::Machines(_)) => {
                 form.step = PairedStep::Machines(links);
             }
-            Ok(PairedAnswer::Targets(report)) => {
+            Ok(PairedGoalAnswer::Targets(report)) => {
                 if form.review(*report) {
                     show(effects);
                 } else {
                     self.error = Some("The destination changed. Check the saved link.".into());
                 }
             }
-            Ok(PairedAnswer::Saved { task, contact }) => {
+            Ok(PairedGoalAnswer::Saved { task, contact }) => {
                 self.paired = None;
                 self.error = contact
                     .err()

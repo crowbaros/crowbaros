@@ -5,12 +5,12 @@ use super::{Service, Slot};
 use crate::log::{Event, Log};
 use crate::observation::Observation;
 use crate::project::ProjectError;
-use crate::project::copies::{self, CopySource, SetAside};
-use crate::project::recovery::integration;
+use crate::project::copies::{self, CopySource, SetAside, unavailable};
+use crate::project::recovery::{Keeper, copy::SavedStart, integration};
 use crate::service::wire::{PeerReply, RequestOutcome, error_outcome, error_reply, store_failed};
 use crate::store::CopyLaunch;
 use crate::sys::WakePipe;
-use crowbar_protocol::lever::{CopyFolder, CreateProjectCopy, ErrorCode, LaunchThread, ProjectCopy, Reply};
+use crowbar_protocol::lever::{CopyFolder, CopyStart, CreateProjectCopy, ErrorCode, LaunchThread, ProjectCopy, Reply};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
@@ -29,8 +29,104 @@ enum Step {
     Updated(Arc<copies::Review>),
     Settled,
     Prepared(Box<ProjectCopy>, mpsc::Sender<Result<(), ProjectError>>),
+    Publishing,
     Finished(Result<Option<Observation>, ProjectError>),
     Discarded(ProjectError, Result<SetAside, ProjectError>),
+}
+
+struct SavedAccess {
+    start: Arc<SavedStart>,
+    root: CopyFolder,
+    caller: Option<String>,
+    permit: mpsc::Sender<Result<(), ProjectError>>,
+}
+
+impl SavedAccess {
+    fn new(start: SavedStart, root: &CopyFolder, caller: Option<&str>, keeper: Keeper) -> (Self, Publisher) {
+        let start = Arc::new(start);
+        let (permit, answer) = mpsc::channel();
+        let access = Self {
+            start: Arc::clone(&start),
+            root: root.clone(),
+            caller: caller.map(str::to_owned),
+            permit,
+        };
+        (access, Publisher { start, keeper, answer })
+    }
+
+    fn check(&self, service: &Service, copy: &ProjectCopy) -> Result<(), ProjectError> {
+        let current = service.saved_start(&copy.project, &copy.start, self.caller.as_deref())?;
+        self.start.confirm(&current, &self.root)
+    }
+
+    fn answer(&self, service: &Service, copy: Option<&ProjectCopy>, active: bool) {
+        let decision = copy.filter(|_| active).ok_or(ProjectError::Cancelled).and_then(|copy| {
+            if service.recorded().managed_copy(&copy.project, &copy.id)?.as_ref() != copy {
+                return Err(unavailable());
+            }
+            self.check(service, copy)
+        });
+        let _ = self.permit.send(decision);
+    }
+}
+
+pub(super) struct Publication {
+    access: SavedAccess,
+    copy: Box<ProjectCopy>,
+}
+
+impl Publication {
+    pub(super) fn answer(&self, service: &Service, mut wake: &UnixStream, active: bool) {
+        if let Ok(1) = wake.read(&mut [0]) {
+            self.access.answer(service, Some(&self.copy), active);
+        }
+    }
+}
+
+pub(super) struct Publisher {
+    start: Arc<SavedStart>,
+    keeper: Keeper,
+    answer: mpsc::Receiver<Result<(), ProjectError>>,
+}
+
+impl Publisher {
+    fn reader(&self) -> copies::ReadSaved {
+        Arc::clone(&self.start).reader(self.keeper.clone())
+    }
+
+    fn permit(
+        &self,
+        project: &str,
+        deadline: Instant,
+        ask: impl FnOnce() -> Result<(), ProjectError>,
+    ) -> Result<std::sync::MutexGuard<'_, ()>, ProjectError> {
+        let guard = self.start.retained(&self.keeper, project, deadline)?;
+        ask()?;
+        self.answer
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|_| ProjectError::Cancelled)??;
+        if Instant::now() >= deadline {
+            return Err(ProjectError::Cancelled);
+        }
+        Ok(guard)
+    }
+}
+
+pub(super) fn recover(
+    copy: &ProjectCopy,
+    publisher: Option<Publisher>,
+    mut signal: &UnixStream,
+    deadline: Instant,
+) -> Result<(), ProjectError> {
+    let read = publisher.as_ref().map(Publisher::reader);
+    copies::recover(copy, deadline, read.as_ref(), || {
+        publisher
+            .as_ref()
+            .ok_or_else(unavailable)?
+            .permit(&copy.project, deadline, || {
+                signal.write_all(&[1]).map_err(|_| ProjectError::Cancelled)
+            })
+    })
 }
 
 pub(in crate::service) enum CopyCompletion {
@@ -118,6 +214,7 @@ struct Reservation {
 }
 
 struct Waiting {
+    publisher: Option<Publisher>,
     update: Option<(String, Box<ProjectCopy>)>,
     source: CopySource,
     state: PathBuf,
@@ -141,6 +238,7 @@ pub(in crate::service::instances) struct PendingCopy {
     waiting: Option<Waiting>,
     reservation: Option<Reservation>,
     worker: Option<Worker>,
+    access: Option<SavedAccess>,
     saved: Option<Box<ProjectCopy>>,
     read: Option<Observation>,
 }
@@ -204,6 +302,12 @@ impl PendingCopy {
         self.worker.as_ref()?.discarding.as_ref().map(|(error, _)| error)
     }
 
+    fn wanted(&self, service: &Service) -> bool {
+        self.task
+            .as_ref()
+            .is_none_or(|task| service.saved_copy_is_wanted(&task.parent, &self.request.key))
+    }
+
     fn awaited(&self) -> bool {
         match &self.task {
             Some(task) => !task.answered,
@@ -224,11 +328,17 @@ impl PendingCopy {
     }
 
     fn start(&mut self) -> Result<(), ProjectError> {
-        let Some(Waiting { source, state, update }) = self.waiting.take() else {
+        let Some(Waiting {
+            source,
+            state,
+            update,
+            publisher,
+        }) = self.waiting.take()
+        else {
             return Ok(());
         };
         let failed = |_: std::io::Error| ProjectError::Filesystem("Lever could not start the copy.".into());
-        let (wake, mut signal) = UnixStream::pair().map_err(failed)?;
+        let (wake, signal) = UnixStream::pair().map_err(failed)?;
         wake.set_nonblocking(true).map_err(failed)?;
         let (tx, steps) = mpsc::channel();
         let limit = Instant::now() + copies::TIME_LIMIT;
@@ -240,9 +350,12 @@ impl PendingCopy {
         );
         let handle = std::thread::Builder::new()
             .spawn(move || {
-                let mut ask = |step: Step, answer: mpsc::Receiver<Result<(), ProjectError>>| {
+                let send = |step| {
                     tx.send(step).map_err(|_| ProjectError::Cancelled)?;
-                    signal.write_all(&[1]).map_err(|_| ProjectError::Cancelled)?;
+                    (&signal).write_all(&[1]).map_err(|_| ProjectError::Cancelled)
+                };
+                let ask = |step, answer: mpsc::Receiver<Result<(), ProjectError>>| {
+                    send(step)?;
                     answer.recv().unwrap_or(Err(ProjectError::Cancelled))
                 };
                 let (permit, answer) = mpsc::channel();
@@ -253,15 +366,14 @@ impl PendingCopy {
                     match result {
                         Ok(prepared) => {
                             let (review, journal) = prepared;
-                            let step = match integration::remember(&state, &review.copy, &review.copy.working) {
+                            let step = match integration::remember(&state, &review.copy, &review.copy.working, None) {
                                 Ok(()) => Step::Updated(Arc::new(review)),
                                 Err(error) => {
                                     drop(review);
                                     Step::Finished(Err(error))
                                 }
                             };
-                            let _ = tx.send(step);
-                            let _ = signal.write_all(&[1]);
+                            let _ = send(step);
                             journal.finish();
                             let _ = tx.send(Step::Settled);
                         }
@@ -270,9 +382,16 @@ impl PendingCopy {
                         }
                     }
                 } else {
-                    let result = copies::create(&request, source, &state, &cancel, deadline, &changed, |copy| {
-                        integration::remember(&state, &copy, &copies::prepared_folder(&copy)?)?;
-                        ask(Step::Prepared(copy, permit), answer)
+                    let result = copies::create(&request, source, &state, &cancel, deadline, &changed, |prepared| {
+                        let copy = prepared.copy;
+                        integration::remember(&state, &copy, &copies::prepared_folder(&copy)?, prepared.paths)?;
+                        ask(Step::Prepared(copy, permit), answer)?;
+                        Ok(|| {
+                            publisher
+                                .as_ref()
+                                .ok_or_else(unavailable)?
+                                .permit(&request.project, deadline, || send(Step::Publishing))
+                        })
                     });
                     let _ = tx.send(Step::Finished(result));
                 }
@@ -509,16 +628,80 @@ impl Service {
         }
     }
 
+    fn saved_start(&self, project: &str, choice: &CopyStart, caller: Option<&str>) -> Result<SavedStart, ProjectError> {
+        let CopyStart::RecoveryPoint(start) = choice else {
+            return Err(unavailable());
+        };
+        let record = self.recorded();
+        if !start.valid()
+            || !record.ordinary_thread(&start.thread)
+            || caller.is_some_and(|caller| record.agent_history_access(caller, &start.thread).is_none())
+        {
+            return Err(unavailable());
+        }
+        let target = record
+            .change_target(&start.thread, start.turn)?
+            .filter(|target| target.project == project)
+            .ok_or_else(unavailable)?;
+        let (_, point) = record
+            .turn_point(&start.thread, start.turn, project)?
+            .filter(|(id, _)| *id == target.id)
+            .ok_or_else(unavailable)?;
+        Ok(SavedStart {
+            point,
+            scope: target.scope,
+            registered: record.registered_identities()?.ok_or_else(unavailable)?,
+        })
+    }
+
+    pub(super) fn saved_publication(
+        &mut self,
+        copy: &ProjectCopy,
+        caller: Option<&str>,
+    ) -> Option<(Publication, Publisher)> {
+        let start = self.saved_start(&copy.project, &copy.start, caller).ok()?;
+        let (access, publisher) = SavedAccess::new(start, &copy.source, caller, self.recovery_keeper()?);
+        let publication = Publication {
+            access,
+            copy: Box::new(copy.clone()),
+        };
+        Some((publication, publisher))
+    }
+
     pub(in crate::service) fn start_copy(&mut self, peer: Option<u64>, order: CopyOrder) -> RequestOutcome {
         let CopyOrder {
             request,
-            source,
+            mut source,
             state,
             launch,
             update,
             until,
         } = order;
         let refused = |error: ProjectError| error_outcome(error.code(), error.message());
+        let (access, publisher) = if matches!(request.start, CopyStart::RecoveryPoint(_)) {
+            if update.is_some() {
+                return refused(ProjectError::Invalid(
+                    "Start a new copy to use a recovery point.".into(),
+                ));
+            }
+            let caller = source
+                .task
+                .as_ref()
+                .map(|task| task.parent.as_str())
+                .or_else(|| launch.as_ref()?.caller.as_deref());
+            let start = match self.saved_start(&request.project, &request.start, caller) {
+                Ok(start) => start,
+                Err(error) => return refused(error),
+            };
+            let Some(keeper) = self.recovery_keeper() else {
+                return refused(unavailable());
+            };
+            let (access, publisher) = SavedAccess::new(start, source.read(), caller, keeper);
+            source.saved = Some(publisher.reader());
+            (Some(access), Some(publisher))
+        } else {
+            (None, None)
+        };
         if let Some((child, _)) = &update
             && self.updating_review(child)
         {
@@ -562,8 +745,14 @@ impl Service {
                 id: copy.id.clone(),
                 key: copy.key.clone(),
             }),
-            waiting: Some(Waiting { source, state, update }),
+            waiting: Some(Waiting {
+                source,
+                state,
+                update,
+                publisher,
+            }),
             worker: None,
+            access,
             saved: None,
             read: None,
         };
@@ -691,17 +880,34 @@ impl Service {
             }
             Ok(Step::Settled) => return false,
             Ok(Step::Prepared(copy, permit)) => {
-                let decision = if job.cancelled() {
+                let parent = job.task.as_ref().map(|task| task.parent.as_str());
+                let allowed = if job.cancelled() {
                     Err(ProjectError::Cancelled)
+                } else if let Some(access) = &job.access {
+                    access
+                        .check(self, &copy)
+                        .and_then(|()| job.wanted(self).then_some(()).ok_or(ProjectError::Cancelled))
                 } else {
-                    let parent = job.task.as_ref().map(|task| task.parent.as_str());
+                    Ok(())
+                };
+                let decision = allowed.and_then(|()| {
                     self.record()
                         .save_copy(&job.request, &copy, job.launch.as_ref(), parent)
-                };
+                });
                 if decision.is_ok() {
                     job.saved = Some(copy);
                 }
                 let _ = permit.send(decision);
+                return true;
+            }
+            Ok(Step::Publishing) => {
+                if let Some(access) = &job.access {
+                    let active = !job.cancelled()
+                        && job.awaited()
+                        && job.wanted(self)
+                        && job.deadline().is_some_and(|end| Instant::now() < end);
+                    access.answer(self, job.saved.as_deref(), active);
+                }
                 return true;
             }
             Ok(Step::Finished(result)) => {

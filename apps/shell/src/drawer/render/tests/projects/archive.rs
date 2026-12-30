@@ -278,3 +278,53 @@ fn finished_is_named_searchable_and_reversible_without_sending_work(cx: &mut Tes
         )
     );
 }
+
+#[gpui::test]
+fn a_moved_archive_opens_the_owner_list_without_offering_to_restore_the_thread(cx: &mut TestAppContext) {
+    let (view, win, rx) = drawer(cx);
+    deliver(
+        &view,
+        win,
+        json!({"event":"threads","threads":[
+            {"thread":"t","title":"Footnotes","turns":1,"state":"done","archived":true,"moved_away":true}
+        ]}),
+    );
+    win.simulate_keystrokes("ctrl-p up enter");
+    assert!(control_bounds(&view, win, "archived-thread:t").is_some());
+    assert!(has(
+        win,
+        Role::Button,
+        "Footnotes, Read only · Check move in Paired threads"
+    ));
+    win.simulate_keystrokes("enter");
+    deliver_event(
+        &view,
+        win,
+        AgentEvent::Transcript {
+            thread: "t".into(),
+            markdown: "# Footnotes\n\nSaved notes".into(),
+        },
+    );
+    assert!(has(win, Role::Dialog, "Footnotes"));
+    assert!(control_bounds(&view, win, "restore-thread:t").is_none());
+    assert!(control_bounds(&view, win, "paired-threads").is_some());
+    win.simulate_keystrokes("enter");
+    assert!(has(win, Role::Dialog, "Paired threads"));
+    let mut listed = false;
+    for command in rx.try_iter() {
+        match command {
+            AgentCommand::PairedThreads { job, .. } => {
+                assert!(matches!(
+                    *job,
+                    crate::agent::types::PairedJob::Call(crowbar_protocol::lever::PairedThreadsRequest::Owners {})
+                ));
+                listed = true;
+            }
+            AgentCommand::RestoreThread(_) | AgentCommand::Send { .. } | AgentCommand::Launch(_) => {
+                panic!("Unexpected {command:?}")
+            }
+            _ => (),
+        }
+    }
+    assert!(listed);
+}

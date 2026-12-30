@@ -923,6 +923,15 @@ impl Service {
         self.store.instance_provider_models_seen(instance_id).unwrap_or(false)
     }
 
+    fn forget_catalogs(&mut self, instance: &str, log: &mut Log) {
+        self.catalog.forget_version(instance);
+        self.forget_instance_offers(instance, log);
+    }
+
+    fn forget_instance_offers(&mut self, instance: &str, log: &mut Log) {
+        self.catalog.forget_instance_offers(&self.store, instance, log);
+    }
+
     /// Whether a thread has an act as root waiting on the person.
     fn has_root_ask(&self, thread_id: &str) -> bool {
         self.root_asks.has_work_for_thread(thread_id)
@@ -1622,6 +1631,15 @@ impl Service {
         key: &str,
         f: impl FnOnce(&Path) -> Result<T, fulcrum::FulcrumError>,
     ) -> Result<T, fulcrum::FulcrumError> {
+        self.on_thread_socket(thread_id, key, |_, path| f(path))
+    }
+
+    pub(super) fn on_thread_socket<T>(
+        &mut self,
+        thread_id: &str,
+        key: &str,
+        f: impl FnOnce(&mut Self, &Path) -> Result<T, fulcrum::FulcrumError>,
+    ) -> Result<T, fulcrum::FulcrumError> {
         let (path, ephemeral_id) = if key == thread_id {
             let Some(res) = self.operation_socket(thread_id, fulcrum::SNAPSHOT_TIMEOUT) else {
                 return Err(fulcrum::FulcrumError::Unavailable(
@@ -1639,7 +1657,7 @@ impl Service {
             (p, Some(id))
         };
         self.sync_fulcrum_wayland_generation();
-        let res = f(&path);
+        let res = f(self, &path);
         if let Some(id) = ephemeral_id {
             self.fulcrum.destroy_ephemeral_socket(id);
             self.sync_fulcrum_wayland_generation();

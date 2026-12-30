@@ -1,5 +1,5 @@
 use super::{ClientRequest, INIT_DEADLINE, Instant, LOOK_DEADLINE, OFFLINE, ProjectActions, Reply, exchange};
-use crate::agent::types::PairedAnswer;
+use crate::agent::types::PairedGoalAnswer;
 use crowbar_protocol::lever::{
     FleetReply, FleetReport, FleetTaskCall, FleetTaskReport, FleetTaskState, LinkedGoalTask, LinkedProjectReply,
     LinkedProjectRequest as Request,
@@ -58,7 +58,7 @@ impl ProjectActions {
         &self,
         request: Request,
         send_to: Option<SocketAddr>,
-    ) -> Result<PairedAnswer, String> {
+    ) -> Result<PairedGoalAnswer, String> {
         let operation = match request {
             Request::Links { local: Some(local) } => {
                 let answer = self.linked(Box::new(Request::Links {
@@ -72,7 +72,7 @@ impl ProjectActions {
                         && link.place.owner == link.destination.pair.peer.id
                         && pairs.contains(&link.destination.pair)
                 });
-                return Ok(PairedAnswer::Links(links));
+                return Ok(PairedGoalAnswer::Links(links));
             }
             Request::GoalTask { operation } => operation,
             _ => return Err(CHANGED.into()),
@@ -96,7 +96,7 @@ impl ProjectActions {
                 {
                     return Err(CHANGED.into());
                 }
-                Ok(PairedAnswer::Targets(report))
+                Ok(PairedGoalAnswer::Targets(report))
             }
             LinkedGoalTask::Assign { thread, turn, key, .. } => {
                 let address = send_to.ok_or(CHANGED)?;
@@ -115,7 +115,7 @@ impl ProjectActions {
                     return Err(CHANGED.into());
                 }
                 let task = tasks.remove(0);
-                Ok(PairedAnswer::Saved {
+                Ok(PairedGoalAnswer::Saved {
                     contact: self.check_member(&LinkedGoalTask::Sync {
                         thread: thread.clone(),
                         task: task.clone(),
@@ -124,7 +124,7 @@ impl ProjectActions {
                     task,
                 })
             }
-            LinkedGoalTask::Status { task, .. } | LinkedGoalTask::Sync { task, .. } => Ok(PairedAnswer::Saved {
+            LinkedGoalTask::Status { task, .. } | LinkedGoalTask::Sync { task, .. } => Ok(PairedGoalAnswer::Saved {
                 task: task.clone(),
                 contact: self.check_member(&operation),
             }),

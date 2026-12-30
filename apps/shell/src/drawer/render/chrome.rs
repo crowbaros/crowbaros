@@ -531,6 +531,21 @@ impl AgentSurface {
             .flex()
             .items_center()
             .gap(px(4.))
+            .child({
+                let enabled = self.model.read(cx).agent.can_open_project_panel();
+                let button = style::icon_button("paired-threads", "link", "Paired threads (Alt+T)", enabled, p)
+                    .aria_keyshortcuts("Alt+T")
+                    .aria_disabled(!enabled)
+                    .tab_stop(enabled)
+                    .child(tracked(&self.frame, "paired-threads".into(), false));
+                button.when(enabled, |button| {
+                    crate::drawer::focus::activate_button(
+                        button,
+                        |this, w, cx| this.action(ThreadAction::PairedThreads, w, cx),
+                        cx,
+                    )
+                })
+            })
             .child(crate::drawer::focus::activate_button(
                 style::icon_button("open-search", "search", "Find work or a command (Ctrl+K)", true, p)
                     .aria_keyshortcuts("Control+K")

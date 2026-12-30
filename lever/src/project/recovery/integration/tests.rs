@@ -1,3 +1,4 @@
+mod alternatives;
 mod checks;
 mod finished;
 mod goals;
@@ -88,17 +89,19 @@ impl Kit {
                 &AtomicBool::new(false),
                 Instant::now() + copies::TIME_LIMIT,
                 &OnceLock::new(),
-                |copy| {
-                    remember(&state, &copy, &copies::prepared_folder(&copy)?)?;
+                |prepared| {
+                    let copy = prepared.copy;
+                    remember(&state, &copy, &copies::prepared_folder(&copy)?, prepared.paths)?;
                     sources.push(Source {
                         copy: *copy,
+                        version: None,
                         thread: Some(format!("t-{index}")),
                         first_turn: None,
                         assignment: None,
                         other_acts: 0,
                         turn_watermark: 0,
                     });
-                    Ok(())
+                    Ok(|| Ok(()))
                 },
             )
             .unwrap();
@@ -155,6 +158,7 @@ impl Kit {
         Job {
             keeper: self.keeper.clone(),
             settlement: Default::default(),
+            cancelled: Default::default(),
             plan: self.plan.clone(),
             reports,
             action,

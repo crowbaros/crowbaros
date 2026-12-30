@@ -47,7 +47,7 @@ def gtk():
 
     def activate(app):
         window("Tree Notes", (400, 300), "Save big", pressed)
-        window("Tree Notes", (300, 220), "Save small")
+        window("Tree Notes", (300, 220), "Save small", lambda win, button: button.set_label("Saved small"))
         window("Tree Other", (420, 320), "Other")
 
     app.connect("activate", activate)
@@ -63,7 +63,11 @@ def qt():
     layout = QVBoxLayout(win)
     layout.setContentsMargins(30, 40, 30, 10)
     button = QPushButton("Qt Press")
-    button.clicked.connect(lambda: win.setWindowTitle("Tree Qt pressed"))
+
+    def toggle_title():
+        win.setWindowTitle("Tree Qt" if win.windowTitle() == "Tree Qt pressed" else "Tree Qt pressed")
+
+    button.clicked.connect(toggle_title)
     layout.addWidget(button)
     layout.addWidget(QLineEdit("qt text"))
     check = QCheckBox("Qt check")

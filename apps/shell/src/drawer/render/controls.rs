@@ -155,6 +155,7 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
                     match choice {
                         Copy(id) => format!("compare-copy:{id}"),
                         Compare => "compare-copies".into(),
+                        Chosen(_) => "compare-chosen".into(),
                         Keep(id) => format!("keep-change:{id}"),
                         Preview => "preview-selection".into(),
                         Reselect => "edit-selection".into(),
@@ -184,12 +185,16 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
                 FolderAction::Show | FolderAction::ShowFork => "work-folder".into(),
                 FolderAction::More => "copy-more".into(),
                 FolderAction::Branches => "copy-branches".into(),
+                FolderAction::RecoveryPoints => "copy-points".into(),
                 FolderAction::Root(folder) => format!("work-root:{folder}"),
                 FolderAction::Folder => "work-in-folder".into(),
                 FolderAction::Create(CopyStart::Current) => "copy-new:current".into(),
                 FolderAction::Create(CopyStart::Revision(_)) => "copy-new:commit".into(),
                 FolderAction::Create(CopyStart::RemoteDefault) => "copy-new:remote".into(),
                 FolderAction::Create(CopyStart::Branch(name)) => format!("copy-new:branch:{name}"),
+                FolderAction::Create(CopyStart::RecoveryPoint(point)) => {
+                    format!("copy-new:before:{}:{}", point.thread, point.turn)
+                }
                 FolderAction::Choose(id) => format!("copy:{id}"),
                 FolderAction::Cancel => "copy-cancel".into(),
                 FolderAction::Retry => "copy-retry".into(),
@@ -211,6 +216,7 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::PreviewProjectArchive(id) => format!("archive-project:{id}"),
         ThreadAction::ConfirmProjectArchive { project, .. } => format!("confirm-project-archive:{project}"),
         ThreadAction::RestoreProject { project, .. } => format!("restore-project:{project}"),
+        ThreadAction::PairedThreads => "paired-threads".into(),
         ThreadAction::Archived => "archived".into(),
         ThreadAction::ArchivedProject(id) => format!("archived-project:{id}"),
         ThreadAction::ArchivedThread(id) => format!("archived-thread:{id}"),

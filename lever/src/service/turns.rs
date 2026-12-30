@@ -2340,6 +2340,7 @@ impl Service {
         {
             return Vec::new();
         }
+        self.cancel_chosen_integrations(thread);
         let Some(turn) = self
             .record()
             .idle_compaction(thread, &session, unix_now())
@@ -3886,7 +3887,7 @@ impl Service {
         });
         if !valid {
             Err(self.record().hold_goal_dispatch(thread_id, turn, "goal-folder"))
-        } else if continuation && !self.is_thread_instance_runnable(thread_id) {
+        } else if continuation && !self.can_continue_turn(thread_id) {
             Err(self.record().hold_goal_dispatch(thread_id, turn, "goal-access"))
         } else {
             self.record().begin_goal_dispatch(thread_id, turn)
@@ -4589,6 +4590,7 @@ impl Service {
         };
         let thread_stopped = self.turns.stop_held(thread_id);
         let held = thread_stopped || origin.is_some_and(|turn| self.recorded().goal_closed(thread_id, turn));
+        self.cancel_chosen_integrations(thread_id);
         let Ok(turn) = self
             .record()
             .harness_turn_opened(thread_id, held || separate, message, origin, unix_now(), log)

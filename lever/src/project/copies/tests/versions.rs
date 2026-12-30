@@ -53,16 +53,37 @@ proptest! {
         let mut edited = contents.clone();
         edited[index % contents.len()] ^= 1;
         let path = next.root().join("a/b");
+        let mut recheck = version::Recheck::new(&next.copy, &next.start.paths, &before);
+        prop_assert!(recheck.current());
         fs::write(&path, edited).unwrap();
         prop_assert_ne!(&next.revision(), &before);
+        prop_assert!(!recheck.current());
         fs::write(&path, &contents).unwrap();
         prop_assert_eq!(&next.revision(), &before);
+        prop_assert!(recheck.current());
         let permissions = fs::metadata(&path).unwrap().permissions();
         fs::set_permissions(&path, fs::Permissions::from_mode(permissions.mode() ^ 0o100)).unwrap();
         prop_assert_ne!(&next.revision(), &before);
+        prop_assert!(!recheck.current());
         prop_assert_eq!(first.revision(), before);
         prop_assert_eq!(fs::read(fixture.source.join("a/b")).unwrap(), contents);
     }
+}
+
+#[test]
+fn version_rechecks_notice_an_immediate_same_length_rewrite_with_the_original_modification_time() {
+    let fixture = Fixture::new();
+    let copy = made(&fixture, "edits");
+    let path = copy.root().join("latest");
+    fs::write(&path, "one").unwrap();
+    let original = fs::metadata(&path).unwrap().modified().unwrap();
+    let before = copy.revision();
+    let mut recheck = version::Recheck::new(&copy.copy, &copy.start.paths, &before);
+    assert!(recheck.current());
+    fs::write(&path, "two").unwrap();
+    File::open(&path).unwrap().set_modified(original).unwrap();
+    assert_ne!(copy.revision(), before);
+    assert!(!recheck.current());
 }
 
 #[test]
@@ -174,12 +195,16 @@ fn version_review_respects_nested_ignore_exceptions_and_the_copys_own_exclusions
     put(root, ".git/info/exclude", "*.tmp\n");
     put(root, "chapter/.gitignore", "!draft.tmp\n");
     let before = copy.revision();
+    let mut recheck = version::Recheck::new(&copy.copy, &copy.start.paths, &before);
+    assert!(recheck.current());
     put(root, "chapter/out.tmp", "ignored");
     symlink(&fixture.source, root.join("other.tmp")).unwrap();
     assert_eq!(copy.revision(), before);
+    assert!(recheck.current());
     put(root, "chapter/draft.tmp", "keep this");
     let with_draft = copy.revision();
     assert_ne!(with_draft, before);
+    assert!(!recheck.current());
     put(root, "chapter/draft.tmp", "revised");
     assert_ne!(copy.revision(), with_draft);
     fs::remove_file(root.join("chapter/.gitignore")).unwrap();
@@ -219,7 +244,11 @@ fn a_git_start_compares_the_staged_version_even_when_the_working_files_are_the_s
     );
     assert_eq!(basis(&first), basis(&second));
     assert_eq!(basis(&first), second.revision());
+    let expected = second.revision();
+    let mut recheck = version::Recheck::new(&second.copy, &second.start.paths, &expected);
+    assert!(recheck.current());
     git(second.root(), &["add", "page"]);
+    assert!(!recheck.current());
     assert_ne!(basis(&first), basis(&second));
     assert_eq!(
         fs::read(first.root().join("page")).unwrap(),

@@ -255,10 +255,12 @@ impl ClaudeHarness {
         if !unsaved {
             request["request"]["hooks"] = super::caller::hooks();
         }
+        let account_request = crate::harness::AccountRequest::start();
         transport.send_json(&request);
         self.pending_controls.insert(
             req_id,
             PendingControl::InitializeThread {
+                request: account_request,
                 thread_id: spawn.thread_id.clone(),
                 turn: spawn.turn,
                 session_id,

@@ -461,6 +461,7 @@ pub(super) fn start_with_stream_clone(
             }
             let op = match &cmd {
                 AgentCommand::Fork(_) => "fork-thread",
+                AgentCommand::PairedThreads { .. } => "paired-threads",
                 AgentCommand::PairedGoal { .. } | AgentCommand::LinkedProject { .. } => "linked-project",
                 AgentCommand::Launch(_) => "launch-thread",
                 AgentCommand::Integrate { .. } | AgentCommand::CancelIntegration(_) => "integrate-copies",
@@ -501,7 +502,7 @@ pub(super) fn start_with_stream_clone(
                 | AgentCommand::ReadAnswer { .. }
                 | AgentCommand::ReadThought { .. }
                 | AgentCommand::ReadAct { .. } => "read-text",
-                AgentCommand::Lifecycle { .. } => "lifecycle",
+                AgentCommand::Lifecycle { .. } | AgentCommand::DeleteMovedArchive(_) => "lifecycle",
                 AgentCommand::AnswerClosing { .. } => "answer-closing",
                 AgentCommand::Rename { .. } => "rename",
                 AgentCommand::RegenerateTitle { .. } => "regenerate-title",
@@ -560,6 +561,15 @@ pub(super) fn start_with_stream_clone(
             };
             let request = match cmd {
                 AgentCommand::Fork(request) => ClientRequest::ForkThread(request),
+                AgentCommand::PairedThreads { serial, job } => {
+                    let projects = launch_projects.clone();
+                    let events = events_for_cmds.clone();
+                    std::thread::spawn(move || {
+                        let outcome = projects.paired(*job);
+                        let _ = events.send(AgentEvent::PairedThreads { serial, outcome });
+                    });
+                    continue;
+                }
                 AgentCommand::PairedGoal {
                     serial,
                     request,
@@ -801,9 +811,16 @@ pub(super) fn start_with_stream_clone(
                     thread,
                     conversation: Some(project),
                 },
+                AgentCommand::DeleteMovedArchive(thread) => ClientRequest::Delete {
+                    thread,
+                    reviewed_archive: true,
+                },
                 AgentCommand::Lifecycle { thread, delete } => {
                     if delete {
-                        ClientRequest::Delete { thread }
+                        ClientRequest::Delete {
+                            thread,
+                            reviewed_archive: false,
+                        }
                     } else {
                         ClientRequest::Archive { thread, archived: None }
                     }

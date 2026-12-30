@@ -3,10 +3,11 @@ mod versions;
 
 use super::*;
 use crate::agent::controller::{DraftPlace, FolderAction, FolderPicker, StartsIn, WorkPlace, left_out};
-use crate::drawer::focus::{reveal_picker_row, track_picker_focus_with};
-use crowbar_protocol::lever::{CopyStart, GitStarts, ProjectCopy, ProjectCopyStatus, ReviewCopies};
+use crate::drawer::focus::{reveal_on_focus, reveal_picker_row, track_picker_focus_with};
+use crowbar_protocol::lever::{CopyStart, GitStarts, ProjectCopyStatus, ReviewCopies};
 
 const SHOWN_BRANCHES: usize = 5;
+const SHOWN_POINTS: usize = 3;
 
 struct Choice {
     id: SharedString,
@@ -55,10 +56,6 @@ fn unchecked(reason: &str, checking: bool) -> String {
     } else {
         format!("Lever can’t tell who else works here. {reason}")
     }
-}
-
-fn copy_leaves_out(copy: &ProjectCopy) -> String {
-    left_out(&copy.left_out().collect::<Vec<_>>())
 }
 
 fn what_a_copy_takes(plain_folder: bool) -> &'static str {
@@ -133,7 +130,7 @@ fn saved_copy(row: &ProjectCopyStatus, chosen: bool, home: Option<&str>) -> Choi
     if let Some(git) = &copy.git {
         choice = choice.detail(format!("New branch {}", git.branch));
     }
-    choice = choice.detail(copy_leaves_out(copy));
+    choice = choice.detail(left_out(copy));
     choice.chosen = chosen;
     choice.held = row.unavailable().filter(|_| !chosen);
     choice
@@ -530,6 +527,55 @@ impl AgentSurface {
                     .child(kept),
             ),
         );
+        if let Some(points) = picker
+            .folder
+            .as_ref()
+            .map(|folder| &folder.recovery_points)
+            .filter(|points| !points.is_empty())
+        {
+            let mut earlier = section("New copy from a recovery point", p);
+            let note = if git.is_some() {
+                "Only saved files, without Git history. Sensitive and generated files stay out, even if committed."
+            } else {
+                "Only saved files. Sensitive and generated files and links stay out."
+            };
+            earlier = earlier.child(
+                div()
+                    .id("copy-point-note")
+                    .role(Role::Label)
+                    .aria_label(note)
+                    .px(px(8.))
+                    .pb(px(4.))
+                    .child(note),
+            );
+            let most = if picker.all_points { points.len() } else { SHOWN_POINTS };
+            for (index, item) in points.iter().take(most).enumerate() {
+                let point = &item.point;
+                let mut choice = Choice::new(
+                    format!("copy-new:before:{}:{}", point.thread, point.turn),
+                    format!("Before turn {} · {}", point.turn, item.title),
+                    FolderAction::Create(CopyStart::RecoveryPoint(point.clone())),
+                )
+                .detail(point.thread.clone());
+                if index == SHOWN_POINTS {
+                    choice.focus = Some(self.more_recovery_points().clone());
+                }
+                earlier = earlier.child(self.choice_row(choice, connected, p, window, cx));
+            }
+            if points.len() > most {
+                let more = self.button(
+                    "copy-points",
+                    format!("Show all {} recovery points", points.len()),
+                    ThreadAction::WorkFolder(FolderAction::RecoveryPoints),
+                    connected,
+                    p,
+                    cx,
+                );
+                let more = reveal_on_focus(more, &[self.project_review_scroll()], window, cx);
+                earlier = earlier.child(div().flex().child(more));
+            }
+            list = list.child(earlier);
+        }
         let saved: Vec<_> = picker
             .copies
             .iter()
@@ -843,7 +889,10 @@ impl AgentSurface {
             DraftPlace::Copy(copy) => {
                 glyph = icon("copy", p.muted, 14.);
                 let path = display_folder_path(&copy.working.path, controller.project.browse_home.as_deref());
-                let mut about = copy_leaves_out(copy);
+                let mut about = left_out(copy);
+                if let CopyStart::RecoveryPoint(point) = &copy.start {
+                    about = format!("{}. {about}", point.describe());
+                }
                 if short {
                     whole_place = Some(format!("Works in a separate copy of {folder}, in {path}"));
                 } else {

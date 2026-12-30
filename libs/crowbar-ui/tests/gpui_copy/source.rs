@@ -19,6 +19,31 @@ fn source(path: &str) -> String {
     read(&library().join("../../third_party/gpui/gpui-source").join(path))
 }
 
+#[test]
+fn a_tree_act_supplies_a_selection_serial_only_during_dispatch() {
+    let client = source("gpui_linux/src/linux/wayland/client.rs");
+    let act = between(&client, "wire::Event::Act {", "trees.finished(");
+    let start = act.find("tree_serial.replace(serial)").unwrap();
+    let dispatch = act.find("handle_tree_action(").unwrap();
+    let restore = act.find("tree_serial = previous").unwrap();
+    assert!(start < dispatch && dispatch < restore);
+    let selection = between(&client, "fn selection_serial(", "\n    }");
+    assert!(selection.contains("super::clipboard::selection_serial("));
+    assert!(selection.contains("self.tree_serial,"));
+    assert!(selection.contains("self.serial_tracker.selection_serial()"));
+    assert!(client.contains("self.write_to_clipboard_with_local_data(item, None);"));
+    for kind in ["primary", "clipboard_with_local_data"] {
+        let write = between(&client, &format!("fn write_to_{kind}("), "\n    }");
+        assert!(write.contains("state.selection_serial()"));
+    }
+    let writer = between(&client, "fn clipboard_writer(", "\n    }");
+    assert!(writer.contains("super::clipboard::clipboard_writer("));
+    assert!(writer.contains("WaylandClientState::selection_serial,"));
+    assert!(writer.contains("state.offer_clipboard(serial, item, None)"));
+    assert!(source("gpui/src/app.rs").contains("self.platform.clone().clipboard_writer()"));
+    assert!(source("gpui_linux/src/linux/platform.rs").contains("return connection.clipboard_writer();"));
+}
+
 /// The text between `start` and the next `end` after it.
 fn between<'a>(text: &'a str, start: &str, end: &str) -> &'a str {
     let (_, after) = text
@@ -69,16 +94,23 @@ fn a_stretched_layer_axis_is_asked_for_at_zero_again() {
 #[test]
 fn wayland_image_clipboard_routes_offers_and_transfers_through_the_tested_selector() {
     let client = source("gpui_linux/src/linux/wayland/client.rs");
-    let write = between(
-        &client,
-        "    pub(crate) fn write_to_clipboard(",
-        "    pub(crate) fn read_from_primary(",
-    );
-    assert!(write.contains("for mime_type in state.clipboard.mime_types()"));
-    assert!(write.contains("data_source.offer(state.clipboard.self_mime())"));
+    let write = between(&client, "    fn offer_clipboard(", "\n    }");
+    assert!(write.contains("self.clipboard.set(item, data)"));
+    assert!(write.contains("DataSourceKind::Clipboard(source.clone())"));
+    assert!(write.contains("for mime_type in self.clipboard.mime_types(&source)"));
+    assert!(write.contains("data_source.offer(source)"));
+    assert!(write.contains("device.set_selection(Some(&data_source), serial)"));
+    let primary = between(&client, "    pub(crate) fn write_to_primary(", "\n    }");
+    assert!(primary.contains("manager.create_source(&state.globals.qh, source.clone())"));
+    assert!(primary.contains("data_source.offer(source)"));
+    assert!(primary.contains("device.set_selection(Some(&data_source), serial)"));
+    for suffix in ["", "_primary"] {
+        assert!(client.contains(&format!("state.clipboard.send{suffix}(source, mime_type, fd);")));
+        assert!(client.contains(&format!("state.clipboard.cancel{suffix}(source);")));
+    }
     let clipboard = source("gpui_linux/src/linux/wayland/clipboard.rs");
-    assert!(clipboard.contains("data::mime_types(contents.entries())"));
-    assert!(clipboard.contains("data::bytes_for_mime(contents.entries(), &mime_type, &self.self_mime)"));
+    assert!(clipboard.contains("data::mime_types(contents.item.entries())"));
+    assert!(clipboard.contains("data::bytes_for_mime(contents.item.entries(), &mime_type, source)"));
     assert!(clipboard.contains("self.send_bytes(fd, bytes)"));
 }
 
@@ -96,7 +128,7 @@ fn files_clipboard_and_drag_reach_the_app() {
     let clipboard = source("gpui_linux/src/linux/wayland/clipboard.rs");
     let set = between(
         &clipboard,
-        "    pub fn set(&mut self, item: ClipboardItem) {",
+        "    pub fn set(&mut self, item: ClipboardItem, data:",
         "\n    }\n",
     );
     assert!(set.contains("self.revision += 1;"));
@@ -574,7 +606,9 @@ fn a_wayland_dialog_holds_its_imported_parent_until_close() {
 #[test]
 fn app_trees_share_the_wayland_connection_and_only_leave_with_a_rendered_frame() {
     let client = source("gpui_linux/src/linux/wayland/client.rs");
-    assert!(client.contains("app_trees: globals.bind(&qh, 1..=1, ()).ok().map("));
+    assert!(client.contains("app_trees: globals.bind(&qh, 1..=2, ()).ok().map("));
+    let act = between(&client, "super::app_tree::wire::Event::Act {", "\n            }");
+    assert!(act.contains("w.handle_tree_action(stamp, command, node, action)"));
     let window = source("gpui_linux/src/linux/wayland/window.rs");
     let draw = between(&window, "fn draw(&self, scene: &Scene) {", "fn schedule_frame(");
     assert!(draw.contains("renderer.draw_with_before_present(scene, ||"));

@@ -1,0 +1,814 @@
+--- a/gpui/src/app.rs
++++ b/gpui/src/app.rs
+@@ -2047,6 +2047,29 @@
+         self.platform.write_to_clipboard(item)
+     }
+
++    #[doc = "Refreshes this app's windows when the Wayland clipboard offer changes."]
++    pub fn refresh_on_clipboard_change(&self) {
++        let cx = self.to_async();
++        self.platform.on_clipboard_change(Box::new(move || {
++            cx.spawn(async |cx| cx.refresh()).detach();
++        }));
++    }
++
++    #[doc = "Offers an item with source-specific state that stays in this app on Wayland."]
++    pub fn write_to_clipboard_with_local_data<T: Any>(&self, item: ClipboardItem, data: Rc<T>) {
++        self.platform.write_to_clipboard_with_local_data(item, data);
++    }
++
++    #[doc = "Returns local state only for the clipboard source currently offered back to this app."]
++    pub fn local_clipboard_data<T: Any>(&self) -> Option<Rc<T>> {
++        self.platform.local_clipboard_data()?.downcast().ok()
++    }
++
++    #[doc = "Captures the clipboard destination for one delayed write. The writer reports whether it submitted the write."]
++    pub fn clipboard_writer(&self) -> Box<dyn FnOnce(ClipboardItem) -> bool> {
++        self.platform.clone().clipboard_writer()
++    }
++
+     /// Reads data from the primary selection buffer.
+     /// Only available on Linux.
+     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+--- a/gpui/src/app/test_context.rs
++++ b/gpui/src/app/test_context.rs
+@@ -399,6 +399,22 @@
+     /// Simulates writing to the platform clipboard
+     pub fn write_to_clipboard(&self, item: ClipboardItem) {
+         self.test_platform.write_to_clipboard(item)
++    }
++
++    #[doc = "Restores the current test clipboard offer when called, as on a focus change."]
++    pub fn clipboard_restore(&self) -> impl Fn() + 'static + use<> {
++        let platform = self.test_platform.clone();
++        let item = platform.read_from_clipboard().unwrap();
++        let data = platform.local_clipboard_data();
++        move || match &data {
++            Some(data) => platform.write_to_clipboard_with_local_data(item.clone(), data.clone()),
++            None => platform.write_to_clipboard(item.clone()),
++        }
++    }
++
++    #[doc = "Controls whether a clipboard write can start with the current simulated input."]
++    pub fn set_clipboard_input(&self, allowed: bool) {
++        self.test_platform.clipboard_input.set(allowed);
+     }
+
+     /// Simulates reading from the platform clipboard.
+--- a/gpui/src/platform.rs
++++ b/gpui/src/platform.rs
+@@ -633,6 +633,24 @@
+     fn read_from_clipboard(&self) -> Option<ClipboardItem>;
+     fn write_to_clipboard(&self, item: ClipboardItem);
+
++    fn on_clipboard_change(&self, _callback: Box<dyn Fn()>) {}
++
++    fn write_to_clipboard_with_local_data(&self, item: ClipboardItem, _data: Rc<dyn std::any::Any>) {
++        self.write_to_clipboard(item);
++    }
++
++    fn local_clipboard_data(&self) -> Option<Rc<dyn std::any::Any>> {
++        None
++    }
++
++    #[doc = "Captures the input that initiated a clipboard write before the item is ready."]
++    fn clipboard_writer(self: Rc<Self>) -> Box<dyn FnOnce(ClipboardItem) -> bool> {
++        Box::new(move |item| {
++            self.write_to_clipboard(item);
++            true
++        })
++    }
++
+     /// CrowbarOS: identifies the current clipboard selection until its
+     /// owner or offer changes.
+     fn clipboard_revision(&self) -> u64 {
+--- a/gpui/src/platform/test/platform.rs
++++ b/gpui/src/platform/test/platform.rs
+@@ -36,6 +36,10 @@
+     displays_changed_callback: RefCell<Option<Box<dyn FnMut()>>>,
+     active_cursor: Mutex<CursorStyle>,
+     current_clipboard_item: Mutex<Option<ClipboardItem>>,
++    clipboard_revision: Cell<u64>,
++    clipboard_change: RefCell<Option<Box<dyn Fn()>>>,
++    clipboard_data: RefCell<Option<Rc<dyn std::any::Any>>>,
++    pub(crate) clipboard_input: Cell<bool>,
+     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+     current_primary_item: Mutex<Option<ClipboardItem>>,
+     #[cfg(target_os = "macos")]
+@@ -124,6 +128,15 @@
+ }
+
+ impl TestPlatform {
++    fn offer_clipboard(&self, item: ClipboardItem, data: Option<Rc<dyn std::any::Any>>) {
++        self.clipboard_revision.set(self.clipboard_revision.get().wrapping_add(1));
++        self.clipboard_data.replace(data);
++        *self.current_clipboard_item.lock() = Some(item);
++        if let Some(callback) = self.clipboard_change.borrow().as_ref() {
++            callback();
++        }
++    }
++
+     #[cfg(test)]
+     pub(crate) fn cursor_style(&self) -> CursorStyle {
+         *self.active_cursor.lock()
+@@ -267,6 +280,10 @@
+             active_window: Default::default(),
+             expect_restart: Default::default(),
+             current_clipboard_item: Mutex::new(None),
++            clipboard_revision: Cell::new(0),
++            clipboard_change: RefCell::new(None),
++            clipboard_data: RefCell::new(None),
++            clipboard_input: Cell::new(true),
+             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+             current_primary_item: Mutex::new(None),
+             #[cfg(target_os = "macos")]
+@@ -810,7 +827,50 @@
+     }
+
+     fn write_to_clipboard(&self, item: ClipboardItem) {
+-        *self.current_clipboard_item.lock() = Some(item);
++        if self.clipboard_input.get() {
++            self.offer_clipboard(item, None);
++        }
++    }
++
++    fn on_clipboard_change(&self, callback: Box<dyn Fn()>) {
++        self.clipboard_change.replace(Some(callback));
++    }
++
++    fn write_to_clipboard_with_local_data(&self, item: ClipboardItem, data: Rc<dyn std::any::Any>) {
++        if self.clipboard_input.get() {
++            self.offer_clipboard(item, Some(data));
++        }
++    }
++
++    fn local_clipboard_data(&self) -> Option<Rc<dyn std::any::Any>> {
++        self.clipboard_data.borrow().clone()
++    }
++
++    fn clipboard_writer(self: Rc<Self>) -> Box<dyn FnOnce(ClipboardItem) -> bool> {
++        let allowed = self.clipboard_input.get();
++        Box::new(move |item| {
++            if allowed {
++                self.offer_clipboard(item, None);
++            }
++            allowed
++        })
++    }
++
++    fn clipboard_revision(&self) -> u64 {
++        self.clipboard_revision.get()
++    }
++
++    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
++    fn open_clipboard_mime(&self, mime: &str) -> Option<(bool, Box<dyn std::io::Read + Send>)> {
++        self.current_clipboard_item.lock().as_ref()?.entries().iter().find_map(|entry| {
++            if let crate::ClipboardEntry::Mime(name, bytes) = entry
++                && *name == mime
++            {
++                Some((true, Box::new(std::io::Cursor::new(bytes.clone())) as Box<dyn std::io::Read + Send>))
++            } else {
++                None
++            }
++        })
+     }
+
+     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+--- a/gpui_linux/Cargo.toml
++++ b/gpui_linux/Cargo.toml
+@@ -61,6 +61,7 @@
+     "xkbcommon/wayland",
+     "open",
+     "gpui/wayland",
++    "uuid/v4",
+     "uuid/v5",
+ ]
+ x11 = [
+--- a/gpui_linux/src/gpui_linux.rs
++++ b/gpui_linux/src/gpui_linux.rs
+@@ -2,6 +2,6 @@
+ mod linux;
+
+ #[cfg(all(feature = "wayland", feature = "test-support"))]
+-pub use linux::wayland::app_tree;
++pub use linux::wayland::{app_tree, clipboard};
+
+ pub use linux::{current_platform, linux_platform};
+--- a/gpui_linux/src/linux/platform.rs
++++ b/gpui_linux/src/linux/platform.rs
+@@ -1172,6 +1172,44 @@
+
+     fn write_to_clipboard(&self, item: ClipboardItem) {
+         self.connection.borrow().write_to_clipboard(item)
++    }
++
++    fn on_clipboard_change(&self, callback: Box<dyn Fn()>) {
++        #[cfg(feature = "wayland")]
++        if let DisplayConnection::Wayland(connection) = &*self.connection.borrow() {
++            connection.on_clipboard_change(callback);
++        }
++    }
++
++    fn write_to_clipboard_with_local_data(&self, item: ClipboardItem, data: Rc<dyn std::any::Any>) {
++        #[cfg(feature = "wayland")]
++        if let DisplayConnection::Wayland(connection) = &*self.connection.borrow() {
++            return connection.write_to_clipboard_with_local_data(item, Some(data));
++        }
++        self.write_to_clipboard(item);
++    }
++
++    fn local_clipboard_data(&self) -> Option<Rc<dyn std::any::Any>> {
++        #[cfg(feature = "wayland")]
++        if let DisplayConnection::Wayland(connection) = &*self.connection.borrow() {
++            return connection.local_clipboard_data();
++        }
++        None
++    }
++
++    fn clipboard_writer(self: Rc<Self>) -> Box<dyn FnOnce(ClipboardItem) -> bool> {
++        #[cfg(feature = "wayland")]
++        if let DisplayConnection::Wayland(connection) = &*self.connection.borrow() {
++            return connection.clipboard_writer();
++        }
++        Box::new(move |_item| {
++            #[cfg(feature = "x11")]
++            if let DisplayConnection::X11(connection) = &*self.connection.borrow() {
++                connection.write_to_clipboard(_item);
++                return true;
++            }
++            false
++        })
+     }
+
+     fn read_from_primary(&self) -> Option<ClipboardItem> {
+--- a/gpui_linux/src/linux/wayland.rs
++++ b/gpui_linux/src/linux/wayland.rs
+@@ -1,7 +1,7 @@
+ pub mod app_tree;
+ mod axis;
+ mod client;
+-mod clipboard;
++pub mod clipboard;
+ mod composition;
+ mod cursor;
+ mod dispatch;
+--- a/gpui_linux/src/linux/wayland/client.rs
++++ b/gpui_linux/src/linux/wayland/client.rs
+@@ -527,9 +527,8 @@
+     }
+ }
+
+-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub(crate) enum DataSourceKind {
+-    Clipboard,
++    Clipboard(String),
+     Drag,
+ }
+
+@@ -576,9 +575,34 @@
+
+ impl WaylandClientState {
+     fn selection_serial(&self) -> Option<u32> {
+-        self.tree_serial.or_else(|| {
+-            self.serial_tracker.selection_serial().map(|serial| serial.as_raw())
+-        })
++        super::clipboard::selection_serial(
++            self.tree_serial,
++            self.mouse_focused_window.is_some() || self.keyboard_focused_window.is_some(),
++            self.serial_tracker.selection_serial().map(|serial| serial.as_raw()),
++        )
++    }
++
++    fn offer_clipboard(
++        &mut self,
++        serial: u32,
++        item: gpui::ClipboardItem,
++        data: Option<Rc<dyn std::any::Any>>,
++    ) -> bool {
++        let (Some(manager), Some(device)) = (&self.globals.data_device_manager, &self.data_device)
++        else {
++            return false;
++        };
++        let Some(source) = self.clipboard.set(item, data) else {
++            return false;
++        };
++        let data_source =
++            manager.create_data_source(&self.globals.qh, DataSourceKind::Clipboard(source.clone()));
++        for mime_type in self.clipboard.mime_types(&source) {
++            data_source.offer(mime_type.to_string());
++        }
++        data_source.offer(source);
++        device.set_selection(Some(&data_source), serial);
++        true
+     }
+
+     fn consume_startup_activation_token(&mut self, surface: &wl_surface::WlSurface) {
+@@ -1512,59 +1536,53 @@
+
+     pub(crate) fn write_to_primary(&self, item: gpui::ClipboardItem) {
+         let mut state = self.0.borrow_mut();
+-        let (Some(primary_selection_manager), Some(primary_selection)) = (
++        let (Some(manager), Some(device), Some(serial)) = (
+             state.globals.primary_selection_manager.clone(),
+             state.primary_selection.clone(),
++            state.selection_serial(),
+         ) else {
+             return;
+         };
+-        if state.tree_serial.is_some()
+-            || state.mouse_focused_window.is_some()
+-            || state.keyboard_focused_window.is_some()
+-        {
+-            state.clipboard.set_primary(item);
+-            let Some(serial) = state.selection_serial() else {
+-                log::warn!(
+-                    "Skipping Wayland primary selection ownership request because no keyboard or pointer press serial has been received"
+-                );
+-                return;
+-            };
+-            let data_source = primary_selection_manager.create_source(&state.globals.qh, ());
+-            for mime_type in TEXT_MIME_TYPES {
+-                data_source.offer(mime_type.to_string());
+-            }
+-            data_source.offer(state.clipboard.self_mime());
+-            primary_selection.set_selection(Some(&data_source), serial);
+-        }
+-    }
+-
+-    pub(crate) fn write_to_clipboard(&self, item: gpui::ClipboardItem) {
+-        let mut state = self.0.borrow_mut();
+-        let (Some(data_device_manager), Some(data_device)) = (
+-            state.globals.data_device_manager.clone(),
+-            state.data_device.clone(),
+-        ) else {
++        let Some(source) = state.clipboard.set_primary(item) else {
+             return;
+         };
+-        if state.tree_serial.is_some()
+-            || state.mouse_focused_window.is_some()
+-            || state.keyboard_focused_window.is_some()
+-        {
+-            state.clipboard.set(item);
+-            let Some(serial) = state.selection_serial() else {
+-                log::warn!(
+-                    "Skipping Wayland clipboard ownership request because no keyboard or pointer press serial has been received"
+-                );
+-                return;
+-            };
+-            let data_source = data_device_manager
+-                .create_data_source(&state.globals.qh, DataSourceKind::Clipboard);
+-            for mime_type in state.clipboard.mime_types() {
+-                data_source.offer(mime_type.to_string());
+-            }
+-            data_source.offer(state.clipboard.self_mime());
+-            data_device.set_selection(Some(&data_source), serial);
+-        }
++        let data_source = manager.create_source(&state.globals.qh, source.clone());
++        for mime_type in TEXT_MIME_TYPES {
++            data_source.offer(mime_type.to_string());
++        }
++        data_source.offer(source);
++        device.set_selection(Some(&data_source), serial);
++    }
++
++    pub(crate) fn write_to_clipboard(&self, item: gpui::ClipboardItem) {
++        self.write_to_clipboard_with_local_data(item, None);
++    }
++
++    pub(crate) fn write_to_clipboard_with_local_data(
++        &self,
++        item: gpui::ClipboardItem,
++        data: Option<Rc<dyn std::any::Any>>,
++    ) {
++        let mut state = self.0.borrow_mut();
++        if let Some(serial) = state.selection_serial() {
++            state.offer_clipboard(serial, item, data);
++        }
++    }
++
++    pub(crate) fn on_clipboard_change(&self, callback: Box<dyn Fn()>) {
++        self.0.borrow_mut().clipboard.on_change(callback);
++    }
++
++    pub(crate) fn local_clipboard_data(&self) -> Option<Rc<dyn std::any::Any>> {
++        self.0.borrow().clipboard.local_data()
++    }
++
++    pub(crate) fn clipboard_writer(&self) -> Box<dyn FnOnce(gpui::ClipboardItem) -> bool> {
++        super::clipboard::clipboard_writer(
++            &self.0,
++            WaylandClientState::selection_serial,
++            |state, serial, item| state.offer_clipboard(serial, item, None),
++        )
+     }
+
+     pub(crate) fn read_from_primary(&self) -> Option<gpui::ClipboardItem> {
+@@ -3199,10 +3217,11 @@
+         let mut state = client.borrow_mut();
+
+         match (kind, event) {
+-            (DataSourceKind::Clipboard, wl_data_source::Event::Send { mime_type, fd }) => {
+-                state.clipboard.send(mime_type, fd);
+-            }
+-            (DataSourceKind::Clipboard, wl_data_source::Event::Cancelled) => {
++            (DataSourceKind::Clipboard(source), wl_data_source::Event::Send { mime_type, fd }) => {
++                state.clipboard.send(source, mime_type, fd);
++            }
++            (DataSourceKind::Clipboard(source), wl_data_source::Event::Cancelled) => {
++                state.clipboard.cancel(source);
+                 data_source.destroy();
+             }
+             (DataSourceKind::Drag, wl_data_source::Event::Send { fd, .. }) => {
+@@ -3314,25 +3333,26 @@
+     }
+ }
+
+-impl Dispatch<zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1, ()>
++impl Dispatch<zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1, String>
+     for WaylandClientStatePtr
+ {
+     fn event(
+         this: &mut Self,
+         selection_source: &zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1,
+         event: zwp_primary_selection_source_v1::Event,
+-        _: &(),
++        source: &String,
+         _: &Connection,
+         _: &QueueHandle<Self>,
+     ) {
+         let client = this.get_client();
+-        let state = client.borrow_mut();
++        let mut state = client.borrow_mut();
+
+         match event {
+             zwp_primary_selection_source_v1::Event::Send { mime_type, fd } => {
+-                state.clipboard.send_primary(mime_type, fd);
++                state.clipboard.send_primary(source, mime_type, fd);
+             }
+             zwp_primary_selection_source_v1::Event::Cancelled => {
++                state.clipboard.cancel_primary(source);
+                 selection_source.destroy();
+             }
+             _ => {}
+--- a/gpui_linux/src/linux/wayland/clipboard.rs
++++ b/gpui_linux/src/linux/wayland/clipboard.rs
+@@ -1,12 +1,16 @@
+ use std::{
++    cell::RefCell,
++    collections::HashMap,
+     fs::File,
+     io::{ErrorKind, Write},
+     os::fd::{AsRawFd, BorrowedFd, OwnedFd},
++    rc::Rc,
+ };
+
+ use calloop::{LoopHandle, PostAction};
+ use filedescriptor::Pipe;
+ use strum::IntoEnumIterator;
++use uuid::Uuid;
+ use wayland_client::{Connection, protocol::wl_data_offer::WlDataOffer};
+ use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1;
+
+@@ -21,26 +25,39 @@
+ /// Text mime types that we'll accept from other programs.
+ pub(crate) const ALLOWED_TEXT_MIME_TYPES: [&str; 2] = ["text/plain;charset=utf-8", "UTF8_STRING"];
+
+-pub(crate) struct Clipboard {
++pub const MAX_LIVE_SOURCES: usize = 128;
++
++struct Contents {
++    item: ClipboardItem,
++    data: Option<Rc<dyn std::any::Any>>,
++}
++
++pub struct Clipboard {
+     connection: Connection,
+     loop_handle: LoopHandle<'static, ()>,
+-    self_mime: String,
++    source_prefix: String,
+
+     // Internal clipboard
+-    contents: Option<ClipboardItem>,
+-    primary_contents: Option<ClipboardItem>,
++    contents: HashMap<String, Contents>,
++    primary_contents: HashMap<String, ClipboardItem>,
+
+     // CrowbarOS: counts each change of the clipboard's owner or offer.
+     pub(super) revision: u64,
+
+     // External clipboard
+     cached_read: Option<ClipboardItem>,
+-    current_offer: Option<DataOffer<WlDataOffer>>,
++    current_offer: Option<Selection<WlDataOffer>>,
++    change: Option<Box<dyn Fn()>>,
+     cached_primary_read: Option<ClipboardItem>,
+-    current_primary_offer: Option<DataOffer<ZwpPrimarySelectionOfferV1>>,
+-}
+-
+-pub(crate) trait ReceiveData {
++    current_primary_offer: Option<Selection<ZwpPrimarySelectionOfferV1>>,
++}
++
++enum Selection<T: ReceiveData> {
++    Local(String),
++    External(DataOffer<T>),
++}
++
++pub trait ReceiveData {
+     fn receive_data(&self, mime_type: String, fd: BorrowedFd<'_>);
+ }
+
+@@ -58,7 +75,7 @@
+
+ #[derive(Clone, Debug)]
+ /// Wrapper for `WlDataOffer` and `ZwpPrimarySelectionOfferV1`, used to help track mime types.
+-pub(crate) struct DataOffer<T: ReceiveData> {
++pub struct DataOffer<T: ReceiveData> {
+     pub inner: T,
+     mime_types: Vec<String>,
+ }
+@@ -73,6 +90,23 @@
+
+     pub fn add_mime_type(&mut self, mime_type: String) {
+         self.mime_types.push(mime_type)
++    }
++
++    fn selection(
++        self,
++        prefix: &str,
++        formats: impl FnOnce(&str) -> Vec<&'static str>,
++    ) -> Option<Selection<T>> {
++        let Some(source) = self.mime_types.iter().find(|mime| mime.starts_with(prefix)) else {
++            return Some(Selection::External(self));
++        };
++        let expected = formats(source);
++        if self.mime_types.len() != expected.len() + 1
++            || !expected.iter().all(|mime| self.has_mime_type(mime))
++        {
++            return None;
++        }
++        Some(Selection::Local(source.clone()))
+     }
+
+     fn has_mime_type(&self, mime_type: &str) -> bool {
+@@ -143,89 +177,120 @@
+         Self {
+             connection,
+             loop_handle,
+-            self_mime: format!("pid/{}", std::process::id()),
+-
+-            contents: None,
+-            primary_contents: None,
++            source_prefix: format!("application/x-gpui-{}-", Uuid::new_v4().simple()),
++
++            contents: HashMap::new(),
++            primary_contents: HashMap::new(),
+
+             revision: 0,
+
+             cached_read: None,
+             current_offer: None,
++            change: None,
+             cached_primary_read: None,
+             current_primary_offer: None,
+         }
+     }
+
+-    pub fn set(&mut self, item: ClipboardItem) {
++    fn register<T>(prefix: &str, sources: &mut HashMap<String, T>, item: T) -> Option<String> {
++        if sources.len() >= MAX_LIVE_SOURCES {
++            return None;
++        }
++        let source = format!("{prefix}{}", Uuid::new_v4().simple());
++        sources.insert(source.clone(), item);
++        Some(source)
++    }
++
++    pub fn on_change(&mut self, callback: Box<dyn Fn()>) {
++        self.change = Some(callback);
++    }
++
++    pub fn local_data(&self) -> Option<Rc<dyn std::any::Any>> {
++        let Selection::Local(source) = self.current_offer.as_ref()? else {
++            return None;
++        };
++        self.contents.get(source)?.data.clone()
++    }
++
++    pub fn set(&mut self, item: ClipboardItem, data: Option<Rc<dyn std::any::Any>>) -> Option<String> {
++        let source = Self::register(&self.source_prefix, &mut self.contents, Contents { item, data })?;
+         self.revision += 1;
+-        self.contents = Some(item);
+-    }
+-
+-    pub fn set_primary(&mut self, item: ClipboardItem) {
+-        self.primary_contents = Some(item);
++        Some(source)
++    }
++
++    pub fn set_primary(&mut self, item: ClipboardItem) -> Option<String> {
++        Self::register(&self.source_prefix, &mut self.primary_contents, item)
++    }
++
++    pub fn cancel(&mut self, source: &str) {
++        self.contents.remove(source);
++        if matches!(&self.current_offer, Some(Selection::Local(id)) if id == source) {
++            self.set_offer(None);
++        }
++    }
++
++    pub fn cancel_primary(&mut self, source: &str) {
++        self.primary_contents.remove(source);
++        if matches!(&self.current_primary_offer, Some(Selection::Local(id)) if id == source) {
++            self.set_primary_offer(None);
++        }
+     }
+
+     pub fn set_offer(&mut self, data_offer: Option<DataOffer<WlDataOffer>>) {
+         self.revision += 1;
+         self.cached_read = None;
+-        self.current_offer = data_offer;
++        self.current_offer = data_offer.and_then(|offer| {
++            offer.selection(&self.source_prefix, |source| self.mime_types(source))
++        });
++        if let Some(change) = &self.change {
++            change();
++        }
+     }
+
+     pub fn set_primary_offer(&mut self, data_offer: Option<DataOffer<ZwpPrimarySelectionOfferV1>>) {
+         self.cached_primary_read = None;
+-        self.current_primary_offer = data_offer;
+-    }
+-
+-    pub fn self_mime(&self) -> String {
+-        self.self_mime.clone()
++        self.current_primary_offer = data_offer.and_then(|offer| {
++            offer.selection(&self.source_prefix, |_| TEXT_MIME_TYPES.to_vec())
++        });
+     }
+
+     /// What the clipboard offers other programs: each entry's own formats.
+-    pub fn mime_types(&self) -> Vec<&'static str> {
++    pub fn mime_types(&self, source: &str) -> Vec<&'static str> {
+         self.contents
+-            .as_ref()
+-            .map(|contents| data::mime_types(contents.entries()))
++            .get(source)
++            .map(|contents| data::mime_types(contents.item.entries()))
+             .unwrap_or_default()
+     }
+
+-    pub fn send(&self, mime_type: String, fd: OwnedFd) {
+-        if let Some(bytes) = self.contents.as_ref().and_then(|contents| {
+-            data::bytes_for_mime(contents.entries(), &mime_type, &self.self_mime)
+-        }) {
++    pub fn send(&self, source: &str, mime_type: String, fd: OwnedFd) {
++        if let Some(contents) = self.contents.get(source)
++            && let Some(bytes) = data::bytes_for_mime(contents.item.entries(), &mime_type, source)
++        {
+             self.send_bytes(fd, bytes);
+         }
+     }
+
+-    pub fn send_primary(&self, _mime_type: String, fd: OwnedFd) {
+-        if let Some(text) = self
+-            .primary_contents
+-            .as_ref()
+-            .and_then(|contents| contents.text())
++    pub fn send_primary(&self, source: &str, mime_type: String, fd: OwnedFd) {
++        if (TEXT_MIME_TYPES.contains(&mime_type.as_str()) || mime_type == source)
++            && let Some(contents) = self.primary_contents.get(source)
++            && let Some(bytes) = data::bytes_for_mime(contents.entries(), &mime_type, source)
+         {
+-            self.send_bytes(fd, text.as_bytes().to_owned());
++            self.send_bytes(fd, bytes);
+         }
+     }
+
+     /// CrowbarOS: MIME types advertised by the current selection offer without
+     /// initiating a Wayland data transfer.
+     pub fn offer_mime_types(&self) -> Vec<String> {
+-        let Some(offer) = self.current_offer.as_ref() else {
+-            return Vec::new();
+-        };
+-        if offer.has_mime_type(&self.self_mime) {
+-            return self
+-                .contents
+-                .as_ref()
+-                .map(|contents| {
+-                    data::mime_types(contents.entries())
+-                        .into_iter()
+-                        .map(str::to_string)
+-                        .collect()
+-                })
+-                .unwrap_or_default();
+-        }
+-        offer.mime_types.clone()
++        match &self.current_offer {
++            Some(Selection::Local(source)) => self
++                .mime_types(source)
++                .into_iter()
++                .map(str::to_string)
++                .collect(),
++            Some(Selection::External(offer)) => offer.mime_types.clone(),
++            None => Vec::new(),
++        }
+     }
+
+     /// CrowbarOS: one format of the current selection, as (owned by this
+@@ -235,14 +300,16 @@
+         use std::os::fd::AsFd;
+         use std::os::unix::net::UnixStream;
+
+-        let offer = self.current_offer.as_ref()?;
++        let offer = match self.current_offer.as_ref()? {
++            Selection::Local(source) => {
++                let item = &self.contents.get(source)?.item;
++                let bytes = data::bytes_for_mime(item.entries(), mime, source)?;
++                return Some((true, Box::new(std::io::Cursor::new(bytes))));
++            }
++            Selection::External(offer) => offer,
++        };
+         if !offer.has_mime_type(mime) {
+             return None;
+-        }
+-        if offer.has_mime_type(&self.self_mime) {
+-            let bytes =
+-                data::bytes_for_mime(self.contents.as_ref()?.entries(), mime, &self.self_mime)?;
+-            return Some((true, Box::new(std::io::Cursor::new(bytes))));
+         }
+         let (reader, writer) = UnixStream::pair().ok()?;
+         reader
+@@ -254,13 +321,12 @@
+     }
+
+     pub fn read(&mut self) -> Option<ClipboardItem> {
+-        let offer = self.current_offer.as_ref()?;
++        let offer = match self.current_offer.as_ref()? {
++            Selection::Local(source) => return self.contents.get(source).map(|c| c.item.clone()),
++            Selection::External(offer) => offer,
++        };
+         if let Some(cached) = self.cached_read.clone() {
+             return Some(cached);
+-        }
+-
+-        if offer.has_mime_type(&self.self_mime) {
+-            return self.contents.clone();
+         }
+
+         let item = offer
+@@ -272,13 +338,12 @@
+     }
+
+     pub fn read_primary(&mut self) -> Option<ClipboardItem> {
+-        let offer = self.current_primary_offer.as_ref()?;
++        let offer = match self.current_primary_offer.as_ref()? {
++            Selection::Local(source) => return self.primary_contents.get(source).cloned(),
++            Selection::External(offer) => offer,
++        };
+         if let Some(cached) = self.cached_primary_read.clone() {
+             return Some(cached);
+-        }
+-
+-        if offer.has_mime_type(&self.self_mime) {
+-            return self.primary_contents.clone();
+         }
+
+         let item = offer
+@@ -329,3 +394,22 @@
+             .unwrap();
+     }
+ }
++
++pub fn clipboard_writer<C: 'static>(
++    client: &Rc<RefCell<C>>,
++    selection_serial: fn(&C) -> Option<u32>,
++    offer: fn(&mut C, u32, ClipboardItem) -> bool,
++) -> Box<dyn FnOnce(ClipboardItem) -> bool> {
++    let serial = selection_serial(&client.borrow());
++    let client = Rc::downgrade(client);
++    Box::new(move |item| {
++        let (Some(serial), Some(client)) = (serial, client.upgrade()) else {
++            return false;
++        };
++        offer(&mut client.borrow_mut(), serial, item)
++    })
++}
++
++pub fn selection_serial(tree: Option<u32>, focused: bool, press: Option<u32>) -> Option<u32> {
++    tree.or(press.filter(|_| focused))
++}
+--- a/gpui_linux/src/linux/wayland/clipboard/data.rs
++++ b/gpui_linux/src/linux/wayland/clipboard/data.rs
+@@ -63,7 +63,9 @@
+                 }
+             }
+         }
+-        return bytes;
++        if bytes.is_some() {
++            return bytes;
++        }
+     }
+
+     entries.iter().find_map(|entry| match entry {

@@ -3,6 +3,7 @@ mod limits;
 pub(super) mod removal;
 pub(super) mod repository;
 mod review;
+mod saved;
 mod versions;
 
 use super::*;
@@ -70,10 +71,11 @@ impl Fixture {
             &self.cancel,
             Instant::now() + TIME_LIMIT,
             &OnceLock::new(),
-            |copy| {
+            |prepared| {
+                let copy = prepared.copy;
                 save(copy.clone())?;
                 recorded = Some(copy);
-                Ok(())
+                Ok(|| Ok(()))
             },
         );
         if let (Err(_), Some(copy)) = (&result, recorded)
@@ -136,9 +138,9 @@ fn a_saved_copy_stays_hidden_if_flushing_its_record_fails() {
         &fixture.state,
         (&fixture.cancel, Instant::now() + TIME_LIMIT),
         &OnceLock::new(),
-        |copy| {
-            saved.set(copy).unwrap();
-            Ok(())
+        |prepared| {
+            saved.set(prepared.copy).unwrap();
+            Ok(|| Ok(()))
         },
         |state| {
             let copy = saved.get().unwrap();
@@ -166,10 +168,10 @@ fn interrupted_copy(fixture: &Fixture) -> Box<ProjectCopy> {
         &fixture.cancel,
         Instant::now() + TIME_LIMIT,
         &OnceLock::new(),
-        |copy| {
-            saved = Some(copy);
+        |prepared| {
+            saved = Some(prepared.copy);
             fixture.cancel.store(true, Ordering::Relaxed);
-            Ok(())
+            Ok(|| Ok(()))
         },
     );
     assert_eq!(result.err(), Some(ProjectError::Cancelled));
@@ -182,7 +184,7 @@ fn a_removal_marker_must_reach_disk_before_a_copy_can_be_forgotten() {
         let fixture = Fixture::new();
         let copy = interrupted_copy(&fixture);
         if published {
-            recover(&copy, Instant::now() + TIME_LIMIT).unwrap();
+            recover(&copy, Instant::now() + TIME_LIMIT, None, || Ok(())).unwrap();
         }
         let copies = fixture.state.join("copies");
         let removing = copies.join(format!(".removing-{}", copy.id));
@@ -227,7 +229,10 @@ fn a_retry_cannot_publish_without_flushing_the_record() {
     let copy = interrupted_copy(&fixture);
     let failed = publish_recorded(
         &copy,
-        || false,
+        Instant::now() + TIME_LIMIT,
+        None,
+        || Ok(()),
+        Instant::now,
         |state| {
             assert_eq!(identity(&state).unwrap(), folder(&fixture.state).identity);
             Err(rustix::io::Errno::IO)
@@ -236,7 +241,7 @@ fn a_retry_cannot_publish_without_flushing_the_record() {
     assert_eq!(failed, Err(ProjectError::from(rustix::io::Errno::IO)));
     assert!(prepared_folder(&copy).is_ok());
     assert!(!Path::new(&copy.working.path).exists());
-    recover(&copy, Instant::now() + TIME_LIMIT).unwrap();
+    recover(&copy, Instant::now() + TIME_LIMIT, None, || Ok(())).unwrap();
     verify_launch(&copy).unwrap();
 }
 
@@ -244,11 +249,11 @@ fn a_retry_cannot_publish_without_flushing_the_record() {
 fn a_retry_cannot_publish_after_the_folder_check_deadline() {
     let fixture = Fixture::new();
     let copy = interrupted_copy(&fixture);
-    let failed = recover(&copy, Instant::now());
+    let failed = recover(&copy, Instant::now(), None, || Ok(()));
     assert_eq!(failed, Err(failure(crate::project::FOLDER_TIMEOUT)));
     assert!(prepared_folder(&copy).is_ok());
     assert!(!Path::new(&copy.working.path).exists());
-    recover(&copy, Instant::now() + TIME_LIMIT).unwrap();
+    recover(&copy, Instant::now() + TIME_LIMIT, None, || Ok(())).unwrap();
     assert_eq!(
         fs::read(Path::new(&copy.working.path).join("page")).unwrap(),
         b"original"
@@ -259,16 +264,20 @@ fn a_retry_cannot_publish_after_the_folder_check_deadline() {
 fn a_retry_whose_deadline_expires_during_the_record_flush_stays_prepared() {
     let fixture = Fixture::new();
     let copy = interrupted_copy(&fixture);
-    let expired = std::cell::Cell::new(false);
+    let deadline = Instant::now() + TIME_LIMIT;
+    let now = std::cell::Cell::new(Instant::now());
     let failed = publish_recorded(
         &copy,
-        || expired.get(),
+        deadline,
+        None,
+        || Ok(()),
+        || now.get(),
         |_| {
-            expired.set(true);
+            now.set(deadline);
             Ok(())
         },
     );
-    assert!(expired.get());
+    assert_eq!(now.get(), deadline);
     assert_eq!(failed, Err(failure(crate::project::FOLDER_TIMEOUT)));
     assert_eq!(prepared_folder(&copy).unwrap().identity, copy.working.identity);
     assert!(!Path::new(&copy.working.path).exists());
@@ -284,9 +293,9 @@ fn a_worker_stopped_while_flushing_the_record_never_publishes() {
         &fixture.state,
         (&fixture.cancel, Instant::now() + TIME_LIMIT),
         &OnceLock::new(),
-        |copy| {
-            saved = Some(copy);
-            Ok(())
+        |prepared| {
+            saved = Some(prepared.copy);
+            Ok(|| Ok(()))
         },
         |_| {
             fixture.cancel.store(true, Ordering::Relaxed);
@@ -310,13 +319,14 @@ fn the_worker_checks_for_stop_and_timeout_after_the_last_directory_wait() {
         let deadline = std::cell::Cell::new(Instant::now() + TIME_LIMIT);
         let result = stage.publish(
             || check(&fixture.cancel, deadline.get()),
-            |prepared| {
+            |prepared, _| {
                 assert_eq!(prepared, path);
                 assert!(path.is_dir() && !target.exists());
                 fixture.cancel.store(stopped, Ordering::Relaxed);
                 deadline.set(Instant::now());
                 Ok(())
             },
+            |_| panic!("a stopped or late copy"),
         );
         let error = if stopped {
             ProjectError::Cancelled

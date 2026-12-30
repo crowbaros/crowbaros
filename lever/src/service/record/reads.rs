@@ -1,11 +1,13 @@
 mod decisions;
 mod links;
+mod paired;
 mod search;
 
 use super::super::turns::ThreadRead;
 use super::super::wire::{Broadcast, request_event, store_failed};
 use super::{ReadScope, Recorded, Recorder};
 use crate::log::Log;
+use crate::project::ProjectError;
 use crate::store::{NoteReplay, RequestRecord, ThreadPlace, WaitedTurn};
 use crate::thread_read::UNAVAILABLE;
 use crowbar_protocol::lever::{ThreadChoice, ThreadRequest, ThreadState, thread_link};
@@ -27,6 +29,20 @@ impl Recorded<'_> {
             && self
                 .side_origin(thread)
                 .is_ok_and(|side| side.is_none_or(|side| side.independent))
+    }
+
+    pub(in crate::service) fn copy_choices(
+        &self,
+        project: &str,
+        points: &[String],
+    ) -> Result<Vec<crowbar_protocol::lever::RecoveryChoice>, ProjectError> {
+        let mut choices = self.store.copy_choices(project, points)?;
+        choices.retain(|choice| choice.point.valid() && self.ordinary_thread(&choice.point.thread));
+        for choice in &mut choices {
+            let title = crate::fulcrum::strip_share_fences(&choice.title);
+            choice.title = crowbar_protocol::lever::MessageSender::title_line(&title);
+        }
+        Ok(choices)
     }
 
     pub(in crate::service) fn may_ask_the_person(&self, thread: &str, turn: u64) -> bool {

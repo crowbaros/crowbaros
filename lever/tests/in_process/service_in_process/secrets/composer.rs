@@ -390,3 +390,13 @@ fn cleaned_attachment_names_cannot_contain_a_private_value() {
     assert_eq!(s.resume()["turns"].as_array().unwrap().len(), 1);
     s.check_storage();
 }
+
+#[test]
+fn paired_privacy_survives_a_private_file_being_erased() {
+    let mut s = Session::start("ask-first", attachment());
+    let resumed = s.resume();
+    check_file(&s, resumed["turns"][0]["message"].as_str().unwrap());
+    s.finish();
+    s.service.shutdown(&mut s.log).unwrap();
+    crate::service_in_process::paired_privacy::check_after_restart(&s.dir, &s.thread);
+}

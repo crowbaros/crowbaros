@@ -160,7 +160,7 @@ pub(super) struct ThreadsInHand {
     pub(super) before_visit: Option<Visit>,
     pub(super) before_list: Option<Origin>,
     pub(super) covered: bool,
-    delete_target: Option<String>,
+    delete_target: Option<(String, bool)>,
     /// The threads the person asked to copy, whose Markdown has yet to come.
     copying: HashSet<String>,
     /// The thread in front that the person marked unread: it stays so while
@@ -258,7 +258,11 @@ impl ThreadsInHand {
     }
 
     pub(super) fn delete_target(&self) -> Option<&String> {
-        self.delete_target.as_ref()
+        self.delete_target.as_ref().map(|(id, _)| id)
+    }
+
+    pub(super) fn deleting_moved_archive(&self) -> bool {
+        self.delete_target.as_ref().is_some_and(|(_, moved)| *moved)
     }
 
     pub(super) fn on_event(&mut self, event: &AgentEvent, effects: &mut Vec<AgentEffect>) {
@@ -273,7 +277,7 @@ impl ThreadsInHand {
             }
             _ => false,
         };
-        if self.delete_target.as_ref().is_some_and(left) {
+        if self.delete_target().is_some_and(left) {
             self.cancel_delete();
         }
         self.copying.retain(|thread| !left(thread));
@@ -578,12 +582,8 @@ impl ThreadsInHand {
         self.opened = None;
     }
 
-    pub(super) fn ask_delete(&mut self, target: String) {
-        self.delete_target = Some(target);
-    }
-
-    pub(super) fn take_delete_target(&mut self) -> Option<String> {
-        self.delete_target.take()
+    pub(super) fn ask_delete(&mut self, target: String, moved_archive: bool) {
+        self.delete_target = Some((target, moved_archive));
     }
 
     pub(super) fn keep_unread(&mut self, thread: String) {

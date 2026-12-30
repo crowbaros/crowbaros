@@ -34,7 +34,7 @@ fn status(free_hosted_models: bool, models_chosen: bool) -> StatusInfo {
         harness_started: true,
         harnesses: vec!["opencode".into()],
         harness_ids: vec!["opencode".into()],
-        pending_sign_in: Vec::new(),
+        sign_in: Default::default(),
         free_hosted_models,
         models_chosen,
         default_mode: Some("ask-first".into()),
@@ -70,7 +70,7 @@ fn a_sign_in_check_that_could_finish_before_watch_gets_one_fresh_status() {
         initial.harness_ids = vec!["work".into()];
         initial.harness_started = false;
         if checking {
-            initial.pending_sign_in.push("work".into());
+            initial.sign_in.pending.push("work".into());
         }
         let effects = ctrl.handle_event(AgentEvent::Connected {
             status: initial.clone(),
@@ -83,7 +83,7 @@ fn a_sign_in_check_that_could_finish_before_watch_gets_one_fresh_status() {
         }
         assert_eq!(refreshes(&effects), usize::from(checking));
         assert_eq!(refreshes(&ctrl.handle_event(AgentEvent::Status(initial.clone()))), 0);
-        initial.pending_sign_in.clear();
+        initial.sign_in.pending.clear();
         initial.models_chosen = true;
         assert_eq!(refreshes(&ctrl.handle_event(AgentEvent::Status(initial))), 0);
         assert!(ctrl.not_ready().is_none());
@@ -309,7 +309,7 @@ fn slash_menu_fetch_guards_retry_on_catalog_epoch_and_model_pick_chains_into_eff
             harness_started: false,
             harnesses: vec!["opencode".into()],
             harness_ids: vec!["opencode".into()],
-            pending_sign_in: Vec::new(),
+            sign_in: Default::default(),
             free_hosted_models: true,
             models_chosen: true,
             default_mode: Some("ask-first".into()),
@@ -646,6 +646,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
                 queued: false,
                 subagents: 0,
                 archived: false,
+                moved_away: false,
                 unread: false,
                 titling: false,
                 closing: None,
@@ -681,6 +682,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
                 queued: false,
                 subagents: 0,
                 archived: false,
+                moved_away: false,
                 unread: false,
                 titling: false,
                 closing: None,
@@ -4455,7 +4457,7 @@ fn first_run_card_shows_when_unready_or_no_harness_is_on() {
             harness_started: false,
             harnesses: vec!["OpenCode".into()],
             harness_ids: vec!["opencode".into()],
-            pending_sign_in: Vec::new(),
+            sign_in: Default::default(),
             free_hosted_models: false,
             models_chosen: false,
             default_mode: None,
@@ -4475,7 +4477,7 @@ fn first_run_card_shows_when_unready_or_no_harness_is_on() {
         harness_started: false,
         harnesses: Vec::new(),
         harness_ids: Vec::new(),
-        pending_sign_in: Vec::new(),
+        sign_in: Default::default(),
         free_hosted_models: false,
         models_chosen: false,
         default_mode: None,
@@ -4827,7 +4829,7 @@ fn no_harness_first_run_card_focuses_surface_and_moves_focus_to_composer_when_en
             harness_started: false,
             harnesses: Vec::new(),
             harness_ids: Vec::new(),
-            pending_sign_in: Vec::new(),
+            sign_in: Default::default(),
             free_hosted_models: false,
             models_chosen: false,
             default_mode: None,
@@ -4848,7 +4850,7 @@ fn no_harness_first_run_card_focuses_surface_and_moves_focus_to_composer_when_en
         harness_started: true,
         harnesses: vec!["OpenCode".into()],
         harness_ids: vec!["opencode".into()],
-        pending_sign_in: Vec::new(),
+        sign_in: Default::default(),
         free_hosted_models: true,
         models_chosen: true,
         default_mode: None,
@@ -5042,7 +5044,7 @@ fn empty_offer_on_unready_instance_does_not_block_when_another_instance_is_ready
             harness_started: true,
             harnesses: vec!["OpenCode".into(), "Claude Code".into()],
             harness_ids: vec!["opencode".into(), "claude".into()],
-            pending_sign_in: Vec::new(),
+            sign_in: Default::default(),
             free_hosted_models: false,
             models_chosen: true,
             default_mode: None,
@@ -5155,7 +5157,7 @@ fn live_instances_broadcast_dismisses_first_run_card_and_focuses_composer() {
             harness_started: false,
             harnesses: Vec::new(),
             harness_ids: Vec::new(),
-            pending_sign_in: Vec::new(),
+            sign_in: Default::default(),
             free_hosted_models: false,
             models_chosen: false,
             default_mode: None,
@@ -6599,6 +6601,7 @@ fn listed_thread(id: &str, title: &str, cwd: &str) -> ThreadSummary {
         queued: false,
         subagents: 0,
         archived: false,
+        moved_away: false,
         unread: false,
         titling: false,
         closing: None,

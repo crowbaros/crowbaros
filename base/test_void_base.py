@@ -716,6 +716,8 @@ class Desktop(BuildFixture):
             'CARGO_TARGET_DIR=/target/compositor \\\n'
             '      cargo build --release --locked --offline --manifest-path /src/compositor/Cargo.toml \\\n'
             '        ' + ' '.join(f'--bin {name}' for name in image.compositor_programs()) + '\n', script)
+        self.assertIn('--config /src/.cargo/config.toml --manifest-path /src/Cargo.toml', script)
+        self.assertTrue((rootfs.ROOT / '.cargo/config.toml').is_file())
         for name, path in image.binaries().items():
             target = 'compositor/release' if name in image.compositor_programs() else 'release'
             self.assertEqual(path, image.TARGET / target / name)
@@ -1257,6 +1259,8 @@ class Desktop(BuildFixture):
             checking = next((part for part in told.split('\n\n') if '`checking-sign-in`' in part), '')
             self.assertIn('ask again', ' '.join(checking.split()))
             self.assertIn('`message`', checking)
+            unknown = next((part for part in told.split('\n\n') if '`sign-in-unknown`' in part), '')
+            self.assertIn('Check harnesses', ' '.join(unknown.split()))
             unread = next(part for part in told.split('\n\n') if '`catalog-unknown`' in part)
             self.assertIn('`list_harnesses`', unread)
             self.assertIn('ask again', ' '.join(unread.split()))

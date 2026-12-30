@@ -42,7 +42,7 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
 ```
 
 Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-missing`, `viewed-reply`, `viewed-image`, `viewed-images`, `viewed-image-removed`, `viewed-image-full`, `viewed-images-subagent`, `video`, `video-no-still`, `video-long-name`, `video-failed`, `follow-up`, `follow-up-taken`, `follow-up-runs-on`, `follow-up-list`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quote-comment`, `quote-structure`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-warning`, `request-question`, `request-question-multi`, `request-question-answered`, `request-question-long`, `request-question-several`, `request-question-skipped`, `request-plan`, `request-thread`, `request-thread-chosen`, `request-thread-read`, `request-note`, `request-note-long`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `project-activity`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `list-guidance`, `list-guidance-all`, `list-guidance-off`, `empty`, `first-run`, `first-run-signed-out`, `first-run-no-harness`, `commands`,
-`models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `subagent-work`, `subagent-work-open`, `subagent-work-folded`, `subagent-prompt`, `subagent-prompt-whole`, `failed`, `failed-ask`, `failed-queued`, `failed-sign-in`, `failed-limit`, `failed-limit-held`, `failed-limit-jobs`, `signed-out`, `offline`, `project`, `project-name`, `project-folder`, `project-clone`, `project-clone-parent`, `notes`, `notes-empty`, `note-changed`, `draft-folder`, `draft-writers`, `draft-unchecked`, `draft-copying`, `draft-copy-failed`, `draft-copy`, `folder-picker`, `folder-picker-plain`, `project-actions`, `action-review`, `action-running`, `action-failed`, `action-notice`, `delete`, `long`,
+`models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `subagent-work`, `subagent-work-open`, `subagent-work-folded`, `subagent-prompt`, `subagent-prompt-whole`, `failed`, `failed-ask`, `failed-queued`, `failed-sign-in`, `failed-limit`, `failed-limit-held`, `failed-limit-jobs`, `signed-out`, `offline`, `project`, `project-name`, `project-folder`, `project-clone`, `project-clone-parent`, `notes`, `notes-empty`, `note-changed`, `draft-folder`, `draft-writers`, `draft-unchecked`, `draft-copying`, `draft-copy-failed`, `draft-copy`, `draft-recovery`, `folder-picker`, `folder-picker-plain`, `project-actions`, `action-review`, `action-running`, `action-failed`, `action-notice`, `delete`, `long`,
 `delegates`, `delegates-done`, `delegates-failed`, `delegates-retrying`, `delegates-retry-spent`, `delegates-waiting`, `delegates-project-queue`, the [assignment recovery scenes](#assignment-recovery-scenes),
 `delegate-child`, `delegate-brief`, `delegate-brief-whole`, `delegate-child-retrying`, `delegate-question`,
 `delegate-finding`, `delegate-stale`, `delegate-proof`, `delegate-recheck`,
@@ -1234,9 +1234,12 @@ exercise the choices and verify which prompts reach the harness.
   **Lever Settings** link when fixable there, or replaces the picker with a
   compact **Open Lever Settings** button when no harness is on. Beside
   `Codex (Not signed in)` the link is **Sign in**, which opens that harness's
-  own sign-in in a terminal. When no harness that is on can answer and one of
-  them can be signed in to, a new thread says **No harness is signed in**. If
-  the chip names a different harness, the link says which one, as in
+  own sign-in in a terminal. When no enabled harness can answer, a new
+  thread offers sign-in for one that needs it. If a check ended without
+  an answer, the heading says **Lever couldn’t check sign-in** and
+  **Open Lever Settings** leads to **Check harnesses**. With sign-out
+  confirmed, the heading says **No harness is signed in**. When the heading
+  or chip leaves the choice unclear, the button names the harness, as in
   **Sign in to Codex**. The person can write the message
   first. The draft stays through the sign-in, and `crowbar-agent login` has
   Lever check again as it ends. The picker
@@ -1713,6 +1716,18 @@ exercise the choices and verify which prompts reach the harness.
   takes you back to the parent. **Visit** and **Back** on the assignment
   let you try its windows while keeping your place in the parent.
 
+  From the project conversation press Ctrl+Shift+G and choose the goal.
+  Tab to **Visit workspace** to try a version and use **Back to workspace**
+  to return. **Compare versions** opens the group for that goal. Press A
+  when there’s one group, or Tab to the group you want. The goal lists
+  up to eight groups, separately from its latest tasks. For older
+  groups, open the assignment in the project conversation.
+  **Open thread** lets you revise just that copy. Alt+Left takes you
+  back to the same goal and draft. Focus returns to the task link.
+  If only the group is still listed, focus returns to its
+  **Compare versions** link.
+  If a window closes, the thread and copy stay available.
+
   Use Tab and Shift+Tab to reach each version. Press Space or Enter on
   **Select** or **Deselect**, then choose **Save choice**. To clear a
   choice, deselect every version and choose **Clear choice**. Escape
@@ -1722,6 +1737,21 @@ exercise the choices and verify which prompts reach the harness.
   applies files or removes copies. **Review removal** checks a single
   copy. **Keep** leaves it alone. Discarding unique work takes a separate
   decision.
+
+  **Earlier choice** keeps the old turn on record. If one chosen version
+  changes, review the whole set, including the unchanged versions. For
+  an open goal, check the current instructions before choosing. A change
+  to the goal also requires a new choice. After Finish or
+  Stop, **Recorded choice** shows the turn and goal revision you chose.
+  If you made a thread independent, press P on the open goal to
+  select its copy separately.
+
+  **Compare changes** opens the copies in the saved choice. Match
+  **Version** to the files you chose. Use **Keep** for the parts you
+  want, then **Preview**. Escape before **Apply selection** leaves
+  the project alone. After applying, choose **Review result** and run
+  the agreed project check in the destination. Escape returns to the
+  goal with the result and the versions that contributed to it.
 
   When the child gave work to others, the line below says **2 delegates
   working**, or **Waiting for 2 delegates** once its turn has ended. With only
@@ -2142,6 +2172,9 @@ exercise the choices and verify which prompts reach the harness.
   ready starts across the project. A refused task never joins the queue.
   Use Page Down to read **Other work in this project** and Page Up to
   return. You can still ask a question while every place is in use.
+- For alternatives, press `A` for **Compare versions** when the open
+  goal has one group. For several groups, Tab to the one you want.
+  **Save choice** keeps the versions for **Compare changes**.
 - Press `P` for **Compare copies** on an open goal. Select copies,
   choose edits and review the combined proposal. **Apply selection**
   saves a recovery point and brings back just those changes. Press
@@ -2690,6 +2723,14 @@ exercise the choices and verify which prompts reach the harness.
   additional folder, the result names it. Press Tab to open that folder
   in Files or choose the primary folder. If several folders match,
   the result gives the count and Tab shows their paths.
+- Press Alt+T or choose **Paired threads** beside the thread filter.
+  [Connect to the owner](../../lever/paired-threads.md) and search by
+  thread, project or machine, including **No project**. Offline rows
+  show the last saved list. **Read** leaves the thread on its owner.
+  **Move…** on a local row lets you review both machines and confirm
+  the move. Choose access on the destination before continuing there.
+  Tab steps through the controls. Escape goes back to the list and
+  then to the original draft.
 - In a project's menu, press Alt+M or choose the **Paired machines**
   link button. [Link an existing folder](../../lever/linked-projects.md)
   after checking the machine and both paths. Choose **New thread here**
@@ -3061,8 +3102,13 @@ with Escape.
 - **Work in the folder itself** shares it with whoever works there.
 - **New separate copy** starts from **Current work**, with edits that are not
   committed. A Git folder also offers the last commit, the default branch of
-  `origin` as it was last fetched and the other local branches. An earlier
-  recovery point isn't offered, because Lever keeps none yet.
+  `origin` as it was last fetched and the other local branches.
+- **New copy from a recovery point** shows the turn and thread for
+  each available start. Choose **Show all** for older points. The copy
+  has the files saved before that turn in the chosen folder. Sensitive
+  and generated names stay out even when committed. The draft shows
+  the point and exclusions before you send. If the point has expired,
+  choose another start with **Change**.
 - **Saved copies** shows each copy's folder, its new branch and what it
   leaves out. One that another thread uses, or whose folder is missing, says
   so and can't be chosen.

@@ -11,7 +11,7 @@ use std::os::unix::fs::MetadataExt;
 const LISTINGS: usize = 5;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Stamp {
+pub(super) struct Stamp {
     place: (u64, u64, u32),
     size: u64,
     changed: (i64, i64),

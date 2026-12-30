@@ -1,5 +1,7 @@
 #[path = "fleet/projects.rs"]
 mod projects;
+#[path = "fleet/threads.rs"]
+mod threads;
 
 use super::{Lab, Ran, Running, read_framed, screen_until, terminal, uid, write_framed};
 use serde_json::json;
@@ -357,6 +359,7 @@ fn a_confirmed_independent_child_refuses_stop_but_remains_readable() {
     for (command, status, label) in [
         ("sync", "available", "available"),
         ("sync", "checking-sign-in", "checking sign-in"),
+        ("sync", "sign-in-unknown", "sign-in unknown"),
         ("stop", "available", "available"),
     ] {
         let client = lab

@@ -233,6 +233,18 @@ fn show_folder(folder: &WorkFolder) {
         starts.extend(git.branches.iter().map(|name| format!("branch={name}")));
         println!("Copy from  {}", plain(&starts.join("  ")));
     }
+    for choice in &folder.recovery_points {
+        let point = &choice.point;
+        println!(
+            "Copy from  --copy before={}:{}  {}",
+            plain(&point.thread),
+            point.turn,
+            plain(&choice.title)
+        );
+    }
+    if !folder.recovery_points.is_empty() {
+        println!("Recovery points leave out sensitive and generated files, links and Git history.");
+    }
 }
 
 pub(crate) fn copies(lever: &mut Connection, request: &CheckWorkFolder) -> Result<Ended> {

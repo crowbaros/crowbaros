@@ -18,7 +18,7 @@ const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const QUICK_LIMIT: Duration = Duration::from_secs(5);
 const SLOW_LIMIT: Duration = PAIR_LIMIT.saturating_add(CONNECT_LIMIT);
 
-type Connect = Box<dyn Fn(Duration) -> zbus::Result<Connection> + Send>;
+type Connect = Box<dyn Fn(Duration, Option<Agent>) -> zbus::Result<Connection> + Send>;
 
 /// BlueZ on the system bus, which is reached at the first call. Calls that
 /// answer at once share one connection, which also holds a scan. Pairing and
@@ -31,8 +31,12 @@ pub struct Bus {
     agent_limit: Duration,
 }
 
-fn system(limit: Duration) -> zbus::Result<Connection> {
-    Builder::system()?.method_timeout(limit).build()
+fn open(builder: Builder<'_>, limit: Duration, agent: Option<Agent>) -> zbus::Result<Connection> {
+    let builder = builder.method_timeout(limit);
+    match agent {
+        Some(agent) => builder.serve_at(AGENT_PATH, agent)?.build(),
+        None => builder.build(),
+    }
 }
 
 fn call(
@@ -78,7 +82,7 @@ fn object(path: &str) -> Result<ObjectPath<'_>, Fault> {
 
 impl Bus {
     pub(super) fn new() -> Self {
-        Self::over(Box::new(system))
+        Self::over(Box::new(|limit, agent| open(Builder::system()?, limit, agent)))
     }
 
     fn over(connect: Connect) -> Self {
@@ -109,7 +113,7 @@ fn opened(kept: &mut Option<Connection>, connect: &Connect, limit: Duration) -> 
     if let Some(connection) = kept {
         return Ok(connection.clone());
     }
-    Ok(kept.insert(connect(limit)?).clone())
+    Ok(kept.insert(connect(limit, None)?).clone())
 }
 
 impl BluezPort for Bus {
@@ -149,11 +153,11 @@ impl BluezPort for Bus {
     }
 
     fn register_agent(&mut self, device: &str) -> Result<(), Fault> {
-        let slow = self.slow()?;
         let agent = Agent {
             device: device.to_owned(),
         };
-        slow.object_server().at(AGENT_PATH, agent)?;
+        let slow = (self.connect)(SLOW_LIMIT, Some(agent))?;
+        self.slow = Some(slow.clone());
         let answer = call_apart(
             slow,
             bluez::AGENT_MANAGER_PATH.to_owned(),

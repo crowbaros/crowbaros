@@ -161,8 +161,7 @@ fn the_text_replaces_files_copied_or_cut_before(cx: &mut TestAppContext) {
         after.assert_visible(Role::Status, "Copied the full path of “notes.txt”");
         assert_eq!(description(win, "notes.txt"), None);
         app.update(win, |app, _| {
-            assert!(app.controller.clipboard.is_empty());
-            assert!(app.controller.start_paste(0).is_none());
+            assert!(app.controller.visible_clipboard().is_empty());
         });
         win.simulate_keystrokes("home enter");
         win.run_until_parked();
@@ -228,7 +227,7 @@ fn a_name_that_is_not_utf_8_is_refused_and_leaves_the_clipboard_alone(cx: &mut T
         assert_window_tree(win).assert_visible(Role::Alert, reason);
         assert_eq!(copied(win), before);
         app.read_with(win, |app, _| {
-            let [cut] = app.controller.clipboard.as_slice() else {
+            let [cut] = app.controller.visible_clipboard() else {
                 panic!("the cut file is kept");
             };
             assert!(cut.op == ClipboardOp::Cut && cut.path.ends_with("notes.txt"));

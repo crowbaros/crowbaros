@@ -2,10 +2,15 @@ use super::*;
 use crowbar_protocol::lever::ProjectArchivePreview;
 
 fn thread_item(thread: &ThreadSummary, proj: &ProjectFormState) -> ProjectItem {
+    let place = if thread.moved_away {
+        "Read only · Check move in Paired threads".to_owned()
+    } else {
+        display_folder_path(&thread.cwd, proj.browse_home.as_deref())
+    };
     action(
         "reply",
         &rows::row_title_or_untitled(&thread.title),
-        &display_folder_path(&thread.cwd, proj.browse_home.as_deref()),
+        &place,
         ThreadAction::ArchivedThread(thread.thread.clone()),
     )
 }
@@ -80,6 +85,16 @@ pub(super) fn items(proj: &ProjectFormState, threads: &[ThreadSummary]) -> Vec<P
                     .map(|t| thread_item(t, proj)),
             )
             .collect(),
+        ProjectPanel::ArchivedThread { thread, .. }
+            if threads.iter().any(|row| row.thread == *thread && row.moved_away) =>
+        {
+            vec![action(
+                "link",
+                "Paired threads",
+                "This archive is read only. Check whether the move finished.",
+                ThreadAction::PairedThreads,
+            )]
+        }
         ProjectPanel::ArchivedThread { project: Some(id), .. } => restore(proj, id).into_iter().collect(),
         ProjectPanel::ArchivedThread { thread, .. }
             if threads

@@ -35,13 +35,13 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 pub use crowbar_protocol::lever::{
-    MCP_SERVER_NAME, TOOL_CANCEL_TASK, TOOL_CAPTURE, TOOL_CAPTURE_DISPLAY, TOOL_CAPTURE_WINDOW, TOOL_CLICK,
-    TOOL_DELEGATE, TOOL_DELEGATE_TARGETS, TOOL_DESKTOP_CONTEXT, TOOL_DOUBLE_CLICK, TOOL_DRAG, TOOL_END_WAIT,
-    TOOL_FIND_NOTES, TOOL_GENERATE_IMAGE, TOOL_INTEGRATE_TASK, TOOL_KEEP_NOTE, TOOL_KEY, TOOL_LAUNCH_THREAD,
-    TOOL_LIST_HARNESSES, TOOL_LIST_PROJECTS, TOOL_LIST_THREADS, TOOL_LIST_WAITS, TOOL_MAKE_PROJECT, TOOL_PROJECT_GOAL,
-    TOOL_READ_CLIPBOARD, TOOL_READ_PERSONAL_SKILL, TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_THREAD,
-    TOOL_READ_TREE, TOOL_REMOVE_TASK_COPIES, TOOL_REQUEST_SECRET, TOOL_REQUEST_THREAD, TOOL_RUN_AS_ROOT,
-    TOOL_RUN_AS_ROOT_IN_ORDER, TOOL_RUN_PROJECT_SCRIPT, TOOL_SCROLL, TOOL_SEND_THREAD, TOOL_SET_WAIT,
+    MCP_SERVER_NAME, TOOL_ACT_ON_TREE, TOOL_CANCEL_TASK, TOOL_CAPTURE, TOOL_CAPTURE_DISPLAY, TOOL_CAPTURE_WINDOW,
+    TOOL_CLICK, TOOL_DELEGATE, TOOL_DELEGATE_TARGETS, TOOL_DESKTOP_CONTEXT, TOOL_DOUBLE_CLICK, TOOL_DRAG,
+    TOOL_END_WAIT, TOOL_FIND_NOTES, TOOL_GENERATE_IMAGE, TOOL_INTEGRATE_TASK, TOOL_KEEP_NOTE, TOOL_KEY,
+    TOOL_LAUNCH_THREAD, TOOL_LIST_HARNESSES, TOOL_LIST_PROJECTS, TOOL_LIST_THREADS, TOOL_LIST_WAITS, TOOL_MAKE_PROJECT,
+    TOOL_PROJECT_GOAL, TOOL_READ_CLIPBOARD, TOOL_READ_PERSONAL_SKILL, TOOL_READ_SELECTION, TOOL_READ_TERMINAL,
+    TOOL_READ_THREAD, TOOL_READ_TREE, TOOL_REMOVE_TASK_COPIES, TOOL_REQUEST_SECRET, TOOL_REQUEST_THREAD,
+    TOOL_RUN_AS_ROOT, TOOL_RUN_AS_ROOT_IN_ORDER, TOOL_RUN_PROJECT_SCRIPT, TOOL_SCROLL, TOOL_SEND_THREAD, TOOL_SET_WAIT,
     TOOL_START_RECORDING, TOOL_STOP_RECORDING, TOOL_STOP_THREAD, TOOL_TASK_MESSAGE, TOOL_TASK_MESSAGES,
     TOOL_TASK_RESULT, TOOL_TASK_WORKSPACE, TOOL_TYPE, TOOL_UPDATE_PROJECT, TOOL_WAIT, TOOL_WAIT_THREAD, TOOL_ZOOM,
 };
@@ -60,6 +60,7 @@ pub(crate) const AUTO_ALLOWED_BUILTIN_TOOLS: &[&str] = &[
     TOOL_CAPTURE,
     TOOL_START_RECORDING,
     TOOL_STOP_RECORDING,
+    TOOL_ACT_ON_TREE,
     TOOL_CLICK,
     TOOL_DOUBLE_CLICK,
     TOOL_DRAG,
@@ -235,6 +236,7 @@ fn call_timeout(tool: &str) -> Duration {
             | TOOL_ZOOM
             | TOOL_READ_TERMINAL
             | TOOL_READ_TREE
+            | TOOL_ACT_ON_TREE
             | TOOL_WAIT
             | TOOL_WAIT_THREAD
             | TOOL_LIST_THREADS
@@ -336,6 +338,7 @@ pub(crate) fn copy_start_label(start: &CopyStart) -> String {
         CopyStart::Revision(id) => format!("Clean revision {id}"),
         CopyStart::Branch(name) => format!("Clean local branch {name}"),
         CopyStart::RemoteDefault => "Last locally fetched origin default branch".into(),
+        CopyStart::RecoveryPoint(point) => point.describe(),
     }
 }
 
@@ -439,7 +442,12 @@ fn copy_start_schema() -> Value {
     json!({"anyOf":[
         {"type":"string","enum":["current","remote-default"]},
         {"type":"object","additionalProperties":false,"properties":{"revision":choice},"required":["revision"]},
-        {"type":"object","additionalProperties":false,"properties":{"branch":choice},"required":["branch"]}
+        {"type":"object","additionalProperties":false,"properties":{"branch":choice},"required":["branch"]},
+        {"type":"object","additionalProperties":false,"required":["recovery-point"],"properties":{
+            "recovery-point":{"type":"object","additionalProperties":false,"required":["thread","turn"],
+                "description":"Files saved before a turn in this project folder. Use the thread ID and turn number. No Git history or comparison commit.",
+                "properties":{"thread":choice,"turn":{"type":"integer","minimum":1}}}
+        }}
     ]})
 }
 
@@ -447,11 +455,11 @@ fn delegate_workspace_schema() -> Value {
     let choice = json!({"type":"string","minLength":1});
     let mut start = copy_start_schema();
     start["description"] = json!(
-        "Omit for current files including uncommitted and untracked work. revision takes HEAD or a full commit ID, branch a local name, remote-default the last fetched default."
+        "Omit for current files including uncommitted and untracked work. revision takes HEAD or a full commit ID, branch a local name, remote-default the last fetched default. recovery-point takes a thread ID and turn number for files saved here before that turn."
     );
     json!({
         "type":"object","additionalProperties":false,"required":["type"],
-        "description":"Use root to share this folder. Only writable delegates can use copy to isolate builds, tests, competing versions or overlapping edits. First builds can take longer. Default is root unless the project prefers copies or another thread may edit the same files. A change and its dependent check share root by default. If only the check asks for a copy, the change stays here. With after, copies include root edits at task start and exclude edits in other copies.",
+        "description":"Use root to share this folder. Only writable delegates can use copy to isolate builds, tests, competing versions or overlapping edits. First builds can take longer. Default is root unless the project prefers copies or another thread may edit the same files. A change and its dependent check share root by default. If only the check asks for a copy, the change stays here. With after, copies of current work include root edits at task start and exclude edits in other copies.",
         "properties":{
             "type":{"type":"string","enum":["root","copy"]},
             "start":start,
@@ -812,7 +820,7 @@ fn task_tools(unread_target: &str, paired: bool) -> Vec<Value> {
     let mut tools = vec![
         json!({
             "name": TOOL_DELEGATE_TARGETS,
-            "description":format!("List who can take a task from this thread, in this folder.{offers} {TASK_TURNS} access, mode and allows give each target’s default. Omit access to keep the person’s limit. why explains differences from your access. read_only lists reduced access and its Models. messages indicates support for exchanging messages. copies says whether writers can have a project copy. In a copy, copies.source names the original folder where Git looks up compare_with. Use the exact instance, Model and effort. For checking-sign-in or a message that Lever is checking sign-in, wait briefly and ask again once. {unread_target} If no target is available, give the person only the message. capacity.available counts what this thread can give within its own places and those of the originating thread. capacity.project gives the shared start limit, active tasks and queued tasks. Checking reserves nothing. Ask before replacing a target the person chose. For a project goal, report a failed choice and wait before changing harnesses. For other tasks you chose yourself, another available target can take the work within the same access, privacy and cost limits."),
+            "description":format!("List who can take a task from this thread, in this folder.{offers} {TASK_TURNS} access, mode and allows give each target’s default. Omit access to keep the person’s limit. why explains differences from your access. read_only lists reduced access and its Models. messages indicates support for exchanging messages. copies says whether writers can have a project copy. In a copy, copies.source names the original folder where Git looks up compare_with. Use the exact instance, Model and effort. For checking-sign-in or a message that Lever is checking sign-in, wait briefly and ask again once. For sign-in-unknown, tell the person to choose Check harnesses in Lever Settings. {unread_target} If no target is available, give the person only the message. capacity.available counts what this thread can give within its own places and those of the originating thread. capacity.project gives the shared start limit, active tasks and queued tasks. Checking reserves nothing. Ask before replacing a target the person chose. For a project goal, report a failed choice and wait before changing harnesses. For other tasks you chose yourself, another available target can take the work within the same access, privacy and cost limits."),
             "inputSchema":{"type":"object","properties":{"instance":name},"additionalProperties":false},
             "annotations":read
         }),
@@ -1085,6 +1093,33 @@ fn set_wait_definition() -> Value {
             "destructiveHint": false,
             "idempotentHint": false,
             "openWorldHint": false
+        }
+    })
+}
+
+fn tree_action_definition() -> Value {
+    json!({
+        "name": TOOL_ACT_ON_TREE,
+        "description": "Take one command or control action offered by read_tree. Use the same window and revision. Accessibility bus trees expire after 30 seconds without a reader. A personal window needs a use share. Check the result before repeating an action.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "id": { "type": "string", "description": "Window ID from read_tree." },
+                "revision": { "type": "string", "description": "Revision from that tree." },
+                "command": { "type": "string", "description": "Exact window command name. Omit node and action." },
+                "node": { "type": "integer", "minimum": 1, "maximum": u32::MAX, "description": "Control ID. Give action too and omit command." },
+                "action": { "type": "string", "enum": crate::tree::vocab::action_names(crate::tree::vocab::INVOKABLE) },
+                "wait_ms": { "type": "integer", "minimum": 0, "maximum": 5000, "description": "How long to wait for a draw." },
+                "capture": { "type": "boolean", "description": "Return a capture after the action." }
+            },
+            "required": ["id", "revision"],
+            "additionalProperties": false
+        },
+        "annotations": {
+            "readOnlyHint": false,
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": true
         }
     })
 }
@@ -1585,7 +1620,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_READ_TREE,
-            "description": "Inspect up to 600 controls and their capture coordinates in a window. The person's windows need a capture or use share. Use read_terminal for foot.",
+            "description": "Inspect window commands and up to 600 controls with capture coordinates. A revision marks a tree usable with act_on_tree. The person's windows need a capture or use share. Use read_terminal for foot.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1775,6 +1810,7 @@ pub fn tool_definitions() -> Value {
         secret::definition()
     ]);
     if let Some(tools) = tools.as_array_mut() {
+        tools.push(tree_action_definition());
         tools.extend(notes::definitions());
     }
     tools
@@ -2103,6 +2139,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn one_guarded_tool_takes_revisions_and_lists_only_direct_actions() {
+        let definitions = tool_definitions();
+        let tools: Vec<_> = definitions
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|tool| tool["name"] == TOOL_ACT_ON_TREE)
+            .collect();
+        let [act] = tools.as_slice() else { panic!() };
+        assert_eq!(act["annotations"]["readOnlyHint"], false);
+        assert_eq!(act["annotations"]["idempotentHint"], false);
+        assert_eq!(act["annotations"]["destructiveHint"], true);
+        assert!(AUTO_ALLOWED_BUILTIN_TOOLS.contains(&TOOL_ACT_ON_TREE));
+        assert!(!LIMITED_TASK_TOOLS.contains(&TOOL_ACT_ON_TREE));
+        let schema = &act["inputSchema"];
+        assert_eq!(schema["required"], json!(["id", "revision"]));
+        let choices = schema["properties"]["action"]["enum"].as_array().unwrap();
+        assert!(choices.contains(&json!("click")));
+        assert!(
+            choices
+                .iter()
+                .all(|choice| choice.as_str().and_then(crate::tree::vocab::action_bit).is_some())
+        );
+        assert!(!choices.contains(&json!("set_value")));
+    }
+
+    #[test]
     fn levers_own_tools_fit_the_tool_budget() -> Result<(), String> {
         let mut extra = task_tool_definitions();
         extra.extend(discussion_tool_definitions());
@@ -2227,6 +2290,9 @@ mod tests {
             json!({"plain_talk":true,"message":"Go","no_default_switches":true}),
             json!({"plain_talk":true,"cwd":"/work/Book"}),
             json!({"project":"Book","workspace":{"type":"copy","start":null}}),
+            json!({"project":"Book","workspace":{"type":"copy","start":{"recovery-point":{"thread":"t-book","turn":0}}}}),
+            json!({"project":"Book","workspace":{"type":"copy","start":{"recovery-point":{"thread":"t-book\nMode","turn":1}}}}),
+            json!({"project":"Book","workspace":{"type":"copy","start":{"recovery-point":{"thread":"t-book","turn":1}},"compare_with":"0".repeat(40)}}),
             json!({"project":"Book","workspace":{"type":"copy","base_ref":"HEAD","start_from_origin":true}}),
             json!({"project":"Book","workspace":{"type":"copy","folder":"/work/Book\nMode    Fake"}}),
             json!({"project":"Book","workspace":{"type":"copy","branch":"draft\u{202e}"}}),
@@ -2256,6 +2322,9 @@ mod tests {
         let detail =
             launch_request_detail(&json!({"project":"Book","workspace":{"type":"existing_copy","id":"c-proof"}}));
         assert!(detail.contains("Existing copy    c-proof"), "{detail}");
+        let earlier = launch_request_detail(&json!({"project":"Book","workspace":{"type":"copy",
+            "start":{"recovery-point":{"thread":"t-book","turn":3}}}}));
+        assert!(earlier.contains("Start    Before turn 3 in t-book"), "{earlier}");
         let detail = launch_request_detail(&json!({"project":"Book","cwd":"/work/Art"}));
         assert!(
             detail.contains("Project    Book\nFolder    /work/Art\n") && !detail.contains("Workspace"),
@@ -2519,6 +2588,8 @@ mod tests {
             }
             if tool["name"] == TOOL_DELEGATE_TARGETS {
                 assert!(description.contains("checking-sign-in"));
+                assert!(description.contains("sign-in-unknown"));
+                assert!(description.contains("Check harnesses"));
                 assert!(description.contains("ask again once"));
             }
             if tool["name"] == TOOL_DELEGATE {

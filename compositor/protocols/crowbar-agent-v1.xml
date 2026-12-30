@@ -288,7 +288,7 @@
     </request>
   </interface>
 
-  <interface name="crowbar_agent_ops_v1" version="4">
+  <interface name="crowbar_agent_ops_v1" version="5">
     <description summary="per-thread Agent input ops, clipboard reads, and thread events">
       Offered only on a thread's Wayland socket; never offered to the shell,
       the person's apps, or Lever's manager connection. Every request is scoped
@@ -534,9 +534,28 @@
       <arg name="microphone_name" type="string" allow-null="true"/>
       <arg name="microphone_description" type="string" allow-null="true"/>
     </request>
+
+    <request name="act_on_tree" since="5">
+      <description summary="take one act offered in a window's current tree">
+        Give the revision from read_tree and either an exact command name
+        with node and action zero, or an empty command, a node ID and one
+        advertised action bit requiring no argument. The Agent's pointer
+        goes to the window center for a command or the control's center
+        for an action. The same rules as for click apply. A revision
+        identifies a tree only and grants no access. A stale target is
+        refused. The receiver must confirm dispatch before done.
+      </description>
+      <arg name="id" type="new_id" interface="crowbar_agent_op_v1"/>
+      <arg name="window_id" type="string"/>
+      <arg name="revision" type="string"/>
+      <arg name="command" type="string"/>
+      <arg name="node" type="uint"/>
+      <arg name="action" type="uint"/>
+      <arg name="wait_ms" type="uint"/>
+    </request>
   </interface>
 
-  <interface name="crowbar_agent_recording_v1" version="4">
+  <interface name="crowbar_agent_recording_v1" version="5">
     <description summary="one recording a thread asked for">
       Created by crowbar_agent_ops_v1.record. Fulcrum sends asking when it has
       raised an ask, and then ticket or refused once. A ticket starts one
@@ -588,7 +607,7 @@
     </request>
   </interface>
 
-  <interface name="crowbar_agent_op_v1" version="4">
+  <interface name="crowbar_agent_op_v1" version="5">
     <description summary="result of one Agent input or wait op">
       Created by each input or wait request on crowbar_agent_ops_v1. Fulcrum
       sends either done or refused exactly once. Destroying this object while
@@ -630,7 +649,7 @@
     </request>
   </interface>
 
-  <interface name="crowbar_agent_clipboard_read_v1" version="4">
+  <interface name="crowbar_agent_clipboard_read_v1" version="5">
     <description summary="result of one Agent clipboard or primary selection read">
       Created by crowbar_agent_ops_v1.read_clipboard. On success Fulcrum emits
       clipboard/clipboard_empty and/or selection/selection_empty according to
@@ -688,7 +707,7 @@
     </request>
   </interface>
 
-  <interface name="crowbar_agent_tree_v1" version="4">
+  <interface name="crowbar_agent_tree_v1" version="5">
     <description summary="a live read of one window's tree of controls">
       Created by crowbar_agent_ops_v1.read_tree. The tree's vocabulary is
       AccessKit's: a role is AccessKit's role name in snake_case, and the
@@ -800,13 +819,21 @@
       <description summary="the commands the app offers in this window">
         The app's command names separated by line feeds. The initial list
         is empty. This replaces the list as part of the change ending in
-        done. Names are untrusted app text. There is no request to run one.
+        done. Names are untrusted app text.
       </description>
       <arg name="names" type="string"/>
     </event>
+
+    <event name="revision" since="5">
+      <description summary="identify the tree ending in the next done">
+        Opaque reference for act_on_tree. Empty or absent for a tree that
+        offers no return path. Discard older references on a change.
+      </description>
+      <arg name="revision" type="string"/>
+    </event>
   </interface>
 
-  <interface name="crowbar_agent_tree_bridge_v1" version="1">
+  <interface name="crowbar_agent_tree_bridge_v1" version="2">
     <description summary="Lever's bridge from the accessibility bus to Fulcrum's trees">
       Offered only on Lever's own Wayland connection, never to the shell, the
       person's apps, or a thread's socket. Fulcrum says which windows it wants
@@ -874,9 +901,40 @@
     <request name="destroy" type="destructor">
       <description summary="stop bridging"/>
     </request>
+
+    <event name="prepare" since="2">
+      <description summary="check the live window and control without acting">
+        Match the window and control afresh against the update with this
+        stamp. Answer ready only if both still match, otherwise finished
+        with accepted zero. Never act without a matching invoke.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="window_id" type="string"/>
+      <arg name="stamp" type="uint"/>
+      <arg name="node" type="uint"/>
+      <arg name="action" type="uint"/>
+    </event>
+
+    <request name="ready" since="2">
+      <description summary="the bridge is ready for a final access check"/>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <event name="invoke" since="2">
+      <description summary="perform this prepared action once, immediately"/>
+      <arg name="serial" type="uint"/>
+    </event>
+
+    <request name="finished" since="2">
+      <description summary="report whether the app accepted the action">
+        One means dispatched, zero means refused, two means the result is unknown.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="accepted" type="uint"/>
+    </request>
   </interface>
 
-  <interface name="crowbar_agent_tree_update_v1" version="1">
+  <interface name="crowbar_agent_tree_update_v1" version="2">
     <description summary="one change to a window's tree, from Lever's bridge">
       Created by crowbar_agent_tree_bridge_v1.update. Nothing applies until
       commit. Fulcrum then answers applied or refused, once. A refused change
@@ -945,6 +1003,13 @@
 
     <request name="destroy" type="destructor">
       <description summary="destroy the change"/>
+    </request>
+
+    <request name="offer" since="2">
+      <description summary="accept acts on the controls in this update">
+        Give a fresh nonzero stamp before commit. Omit for a read-only tree.
+      </description>
+      <arg name="stamp" type="uint"/>
     </request>
   </interface>
 </protocol>

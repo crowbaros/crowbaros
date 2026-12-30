@@ -7,7 +7,9 @@ mod notes;
 pub(crate) use drafts::{
     DraftArchive, DraftPlace, DraftWorkspace, LinkedDraft, LinkedSubmission, RecheckDraft, SecretLabel, Submission,
 };
-pub(crate) use goals::{GoalAction, GoalPasteErrors, GoalPlace, GoalTarget, GoalWords, PairedAction, StagedGoal};
+pub(crate) use goals::{
+    GoalAction, GoalCopies, GoalPasteErrors, GoalPlace, GoalTarget, GoalWords, PairedGoalAction, StagedGoal,
+};
 pub(super) use navigation::ProjectOrder;
 pub(crate) use navigation::{DrawerHistory, Selection};
 pub(crate) use notes::NoteAction;
@@ -193,6 +195,7 @@ pub(crate) enum TaskPlace {
 pub(crate) enum IntegrationChoice {
     Copy(String),
     Compare,
+    Chosen(String),
     Keep(String),
     Preview,
     Reselect,
@@ -225,6 +228,7 @@ pub(crate) enum FolderAction {
     ShowFork,
     More,
     Branches,
+    RecoveryPoints,
     Root(String),
     Folder,
     Create(crowbar_protocol::lever::CopyStart),
@@ -365,6 +369,7 @@ pub(crate) enum ThreadAction {
         finished: bool,
     },
     RestoreThread(String),
+    PairedThreads,
     Archived,
     ArchivedProject(String),
     ArchivedThread(String),
@@ -1200,6 +1205,7 @@ pub(crate) enum FocusTarget {
     ProjectParent,
     ProjectFolder,
     Branches,
+    RecoveryPoints,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1253,6 +1259,24 @@ pub(crate) enum LinkedAction {
     Revise,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PairedAction {
+    Refresh,
+    Back,
+    Address(String),
+    Input(String),
+    Connect,
+    Local(String),
+    DeleteArchive(String),
+    Read { pairing: String, thread: String },
+    Earlier,
+    Latest,
+    Choose(String),
+    Review(String),
+    Confirm(u64),
+    More(Option<String>),
+}
+
 /// All intents from the person or shell handled by [`AgentController`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AgentIntent {
@@ -1277,6 +1301,7 @@ pub(crate) enum AgentIntent {
         caret: Option<usize>,
     },
     AcceptSuggestion(String),
+    Paired(PairedAction),
     Linked(LinkedAction),
     ProjectNameChanged(String),
     ProjectRemoteChanged(String),

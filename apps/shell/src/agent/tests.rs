@@ -87,7 +87,7 @@ fn sample_status(harnesses: Vec<&str>) -> StatusInfo {
         harness_started: false,
         harnesses: harnesses.into_iter().map(str::to_string).collect(),
         harness_ids: Vec::new(),
-        pending_sign_in: Vec::new(),
+        sign_in: Default::default(),
         free_hosted_models: false,
         models_chosen: true,
         default_mode: Some("ask-first".into()),
@@ -114,7 +114,7 @@ fn parses_every_lever_surface_message() {
             harness_started: true,
             harnesses: vec!["OpenCode".into()],
             harness_ids: vec!["harness-1".into()],
-            pending_sign_in: Vec::new(),
+            sign_in: Default::default(),
             free_hosted_models: true,
             models_chosen: true,
             default_mode: Some("full-access".into()),
@@ -156,6 +156,7 @@ fn parses_every_lever_surface_message() {
                 project_choices: Vec::new(),
                 parent: None,
                 archived: false,
+                moved_away: false,
                 thread: "t-123".into(),
                 title: "Check disk".into(),
                 cwd: "/home/crowbar".into(),
@@ -3164,6 +3165,7 @@ fn summary(id: &str, cwd: &str, working: bool) -> ThreadSummary {
         project_choices: Vec::new(),
         parent: None,
         archived: false,
+        moved_away: false,
         thread: id.into(),
         title: id.into(),
         cwd: cwd.into(),
@@ -5037,6 +5039,7 @@ fn threads_snapshot_keeps_optimistic_model_and_status_or_error_bumps_catalog_epo
                 state: "working".into(),
                 turns: 1,
                 archived: false,
+                moved_away: false,
                 working: true,
                 waiting: false,
                 pending: Vec::new(),
@@ -5063,7 +5066,7 @@ fn threads_snapshot_keeps_optimistic_model_and_status_or_error_bumps_catalog_epo
             harness_started: true,
             harnesses: vec!["OpenCode".into()],
             harness_ids: vec!["opencode".into()],
-            pending_sign_in: Vec::new(),
+            sign_in: Default::default(),
             free_hosted_models: true,
             models_chosen: true,
             default_mode: Some("ask-first".into()),
@@ -5341,7 +5344,7 @@ fn first_summon_choice_blocks_sending_until_free_models_or_sign_in_catalog_arriv
                 harness_started: false,
                 harnesses: vec!["OpenCode".into()],
                 harness_ids: vec!["opencode".into()],
-                pending_sign_in: Vec::new(),
+                sign_in: Default::default(),
                 free_hosted_models: false,
                 models_chosen: false,
                 default_mode: Some("ask-first".into()),
@@ -7976,6 +7979,12 @@ fn instance_unusable_covers_all_seven_states_and_precedence() {
             },
         ),
         (
+            InstanceState::SignInUnknown,
+            InstanceUnusable::SignInUnknown {
+                name: "Claude Work".into(),
+            },
+        ),
+        (
             InstanceState::NotSignedIn,
             InstanceUnusable::NotSignedIn {
                 name: "Claude Work".into(),
@@ -8046,6 +8055,55 @@ fn instance_unusable_covers_all_seven_states_and_precedence() {
     state.apply(AgentEvent::Offer(cw_offer), true);
     assert_eq!(state.instance_unusable(), None);
     assert!(state.can_send());
+}
+
+#[test]
+fn an_unanswered_sign_in_check_allows_steering_only_for_the_active_turn() {
+    use crowbar_protocol::lever::{HarnessKind, InstanceState};
+
+    let status = |state| {
+        AgentEvent::Instances(instances_snapshot(vec![instance_status(
+            "work",
+            HarnessKind::Codex,
+            "Work",
+            "#8B7CF6",
+            true,
+            state,
+            false,
+        )]))
+    };
+    for steering in [false, true] {
+        let mut state = connected_state(true);
+        state.set_thread_for_test(Some("t-1".into()));
+        state.set_thread_instance_for_test(Some("work".into()));
+        state.apply(status(InstanceState::CheckingSignIn), true);
+        let mut models = offer();
+        models.instance = Some("work".into());
+        models.steering = steering;
+        state.apply(AgentEvent::Offer(models), true);
+        state.apply(
+            lever_event(serde_json::json!({"event":"message","thread":"t-1","turn":1,"text":"Look"})),
+            true,
+        );
+        assert!(state.can_send());
+        state.apply(status(InstanceState::SignInUnknown), true);
+        assert_eq!(state.instance_unusable().is_none(), steering);
+        assert_eq!(state.can_send(), steering);
+        for queued in ["queued", "removed"] {
+            state.apply(
+                lever_event(serde_json::json!({
+                    "event":"queued","thread":"t-1","turn":1,"queued":"q-1","text":"Wait","state":queued
+                })),
+                true,
+            );
+            assert_eq!(state.can_send(), steering && queued == "removed");
+        }
+        state.apply(
+            lever_event(serde_json::json!({"event":"done","thread":"t-1","turn":1})),
+            true,
+        );
+        assert!(!state.can_send());
+    }
 }
 
 #[test]
@@ -8277,7 +8335,7 @@ fn a_free_models_change_invalidates_only_its_own_offer_and_efforts() {
             let status = StatusInfo {
                 free_hosted_models: true,
                 harness_ids: vec!["work".into(), "other".into()],
-                pending_sign_in: Vec::new(),
+                sign_in: Default::default(),
                 new_thread: snapshot.new_thread.clone(),
                 ..sample_status(vec!["Work", "Other"])
             };

@@ -734,7 +734,22 @@ Harness instances are never passed on Lever's command line.
   or Claude Code, `status` and updates to subscribers say
   `checking-sign-in` during the first account check. This can also
   happen after unlocking the keyring. A routine refresh keeps the last
-  answer until the new one arrives. The settled states are `off`,
+  answer while it runs. If the check returns no answer, Lever keeps the
+  last answer the harness gave for the same launch settings and set of
+  keys, including an explicit sign-out. Starting a session or reading
+  Models can give Lever a fresh account answer. Changing the permission
+  mode cannot restore an earlier sign-in. A local file cannot replace a
+  name the harness reported or supply one it left out. If Lever relies on
+  local credentials alone, it looks for them again on each check.
+  Changing how the instance starts, adding or removing a key in the keyring,
+  or replacing a keyring value in Lever Settings calls for a fresh check.
+  An older session cannot answer it.
+  Without a known sign-in or local evidence of one, a check that gets no
+  answer gives `sign-in-unknown`. Choose **Check harnesses** in Lever
+  Settings to ask again. Lever holds off on new work for this instance.
+  You can still read thread history, change Codex access and steer a turn
+  already under way if its harness supports steering.
+  The other settled states are `off`,
   `not-installed`, `not-signed-in`, `signed-in`, `ready` (for generic ACP
   commands, and Antigravity while its
   sign-in is not known), `locked`, or `unsupported-version` (with the
@@ -761,8 +776,7 @@ Harness instances are never passed on Lever's command line.
   ownership and collection lock changes (and Fulcrum desktop unlocks) so a
   locked instance recovers automatically at unlock without restarting Lever.
   Lever then asks Antigravity for its sign-in. It also checks Codex
-  and Claude Code instances whose private variables became available
-  when it still has no sign-in for them.
+  and Claude Code instances whose private variables became available.
   Removing a sensitive variable, removing an instance, or resetting a built-in
   instance removes its values from the keyring.
 - **Per-thread instance, moves, and refusals.** Each thread records its target
@@ -2084,6 +2098,7 @@ ACP today:
   exact `foot` window asked (and blocks `key` from sending the two pipe chords
   while a read is in flight); times out cleanly after 2 s when a full-screen
   program ignores `pipe-scrollback` or bindings changed); and Fulcrum-gated window-use input tools
+  `act_on_tree(id, revision, command?, node?, action?, wait_ms?, capture?)`,
   `click(id, x, y, button?, wait_ms?, capture?)`,
   `double_click(id, x, y, button?, wait_ms?, capture?)`,
   `drag(id, from_x, from_y, to_x, to_y, button?, wait_ms?, capture?)`,
@@ -2254,7 +2269,7 @@ ACP today:
   `crowbar_read_clipboard`, `crowbar_read_selection`, `crowbar_capture_window`,
   `crowbar_capture_display`, `crowbar_capture`, `crowbar_zoom`, `crowbar_start_recording`,
   `crowbar_stop_recording`, `crowbar_read_terminal`, `crowbar_read_tree`,
-  `crowbar_click`, `crowbar_double_click`, `crowbar_drag`, `crowbar_scroll`, `crowbar_type`,
+  `crowbar_act_on_tree`, `crowbar_click`, `crowbar_double_click`, `crowbar_drag`, `crowbar_scroll`, `crowbar_type`,
   `crowbar_key`, `crowbar_wait`, `crowbar_run_as_root`, and
   `crowbar_run_as_root_in_order`
   by default (Fulcrum enforces human-verified shares and allowances) unless the person's OpenCode rules say otherwise (top-level rules
@@ -3202,20 +3217,62 @@ lock rules apply whichever way the window gives its tree.
   at 160 characters, and gives at most 600 controls and 48 KiB, saying what it
   left out. A version 3 read also gives the window's available GPUI
   commands by name. Lever fences these names with the rest of the app's
-  words as untrusted (`<shared-tree>`). The tool takes no act: to press or type, the Agent uses its pointer at the place
-  the tree gives. A window the thread opened is its own: it is read with no
+  words as untrusted (`<shared-tree>`). A version 5 read includes the revision
+  when the app or bridge offers acts. Lever numbers the controls that offer
+  an act without arguments. A window the thread opened is its own: it is read with no
   share, and while the desktop is locked. A read is a take, as a capture is (Fulcrum draws the brief
   outline and tells the thread), and a one-time share allows one. A window's
   places follow it when it was resized since its last capture. The thread's
   record keeps the share's metadata (`text/plain;tree;controls=N`) and none
   of the controls' text: any `<shared-…>` block in a tool's output is left
   out of the record, whatever the harness titled the call.
+- **`act_on_tree`** (#1675) takes `id` and `revision` from the same read.
+  Give either one exact `command`, such as `calc::Scientific`, or the
+  `node` number and an `action` listed on that control, such as `click`.
+  The optional `wait_ms` and `capture` work as for a click. Fulcrum moves
+  the Agent's pointer first and checks use and the target again on arrival.
+  A thread may use a window it opened or one shared for use. A view share
+  alone never suffices. The person's input, Stop, lock, shell surfaces and
+  apps only the person uses have the same protection as for a click. A
+  refusal ends the request. A changed offer calls for a fresh read. If
+  delivery is uncertain, check the result before another act. Lever never
+  replays a tree act on another socket or after a share card.
+  GPUI keeps the initiating serial so a delayed copy goes to the
+  requesting thread. An accessibility bridge cannot pass that serial
+  to the app. While it acts, Fulcrum holds the thread's selection
+  changes until the reply. It refuses other Agent input on that app
+  connection through the reply and for another 400 ms to cover the
+  delayed clicks of GTK and Qt buttons. Cancellation after dispatch
+  or an uncertain result keeps the connection reserved for up to three
+  seconds. A definite late reply starts the 400 ms interval. Closing
+  the window or refusing the act discards held changes.
+  An accepted act can reuse the thread's latest pointer enter, press
+  or release, or supply no serial while the thread holds the selection.
+  A slow copy can still arrive outside the guard interval. Fulcrum
+  cannot distinguish two copies that reuse the same event. A copy by
+  the person or a paste can be unavailable during the interval. A
+  delayed paste cannot take the person's or a sibling thread's
+  selection while the connection is reserved. When the interval ends,
+  Fulcrum offers the current holder's selections again. Check the
+  clipboard before pasting.
+- **Acts on the bus** use the toolkit's `org.a11y.atspi.Action.DoAction`.
+  Lever reads the machine names by index with `NActions` and `GetName`.
+  The labels in `GetActions` are localized and may be empty. Lever keeps
+  the original names and order with the offer. For
+  `prepare` it matches the live process and frame, then follows the exact
+  path of children on the same bus connection and checks their identities,
+  visibility and contents, including the control's box and state. Exactly
+  one toolkit act must match. Only Fulcrum's `invoke` on that serial can
+  spend the preparation, within 250 ms. Lever rechecks the live path and
+  action index before the call. A changed or ambiguous target refuses.
 - **`crowbar-tree-driver <fulcrum-agent-socket> <listen-socket>`**
   (`src/bin/tree_driver/`) runs the bridge alone, for the lab's compositor
   check, holding Lever's connection to Fulcrum, and reads a window's tree when
   asked (`socket THREAD`, `read THREAD WINDOW`, `context`, one JSON line
   each). `key-read THREAD WINDOW KEY` sends an input op, waits for a draw
-  and reads once. The reply includes `drawn` and whether the bridge has
+  and reads once. `act THREAD WINDOW REVISION COMMAND` and
+  `act THREAD WINDOW REVISION NODE ACTION` send one tree act. The read
+  after a key includes `drawn` and whether the bridge has
   ever received a `watch` for that window. Base installs the driver only in an image
   built with the lab account: `crowbar-lever` has no such command, and a
   person's image has no tree driver. Fulcrum takes one connection of Lever's
@@ -3639,7 +3696,8 @@ The person socket also carries [fleet requests](fleet.md). A person can
 pair two machines and open a direct route for questions from one local
 thread or [share one project](linked-projects.md) with a selected peer.
 A person using the surface or person socket can inspect and visit a
-linked project and [send read-only work from its goal](fleet-tasks.md#send-part-of-a-project-goal)
+linked project, [browse paired threads or move one](paired-threads.md)
+and [send read-only work from its goal](fleet-tasks.md#send-part-of-a-project-goal)
 to a thread offered for assignments. The project conversation keeps
 the goal and revision. The assigned machine owns the child and any
 checks it runs. Peers use a separate authenticated protocol with a narrow
@@ -4997,6 +5055,7 @@ edits and builds reach nobody else. For example, an assignment can hold
 | --- | --- |
 | `{"type":"root"}` | In the parent's folder, also where Lever would choose a copy |
 | `{"type":"copy"}` | In a new copy of the project folder that holds the parent's folder, with its files as they are now, uncommitted and untracked ones included. `start`, `base_ref`, `start_from_origin`, `branch` and `exclude` mean what they do for a [launch](#launch-thread). `compare_with` adds [a commit to compare with](#create-project-copy-project-copies-cancel-project-copy) |
+| `{"type":"copy","start":{"recovery-point":{"thread":"t-book","turn":3}}}` | In a new copy of the files saved before turn 3 of `t-book`. The point must belong to the folder the parent would copy. The child receives the saved files only if the harness settings and the files that enforce its limits still match. |
 | Left out | In the parent's folder, or in a copy that Lever chooses |
 
 **When Lever chooses.** A fresh delegate that can write, and for which nobody
@@ -5133,15 +5192,16 @@ always helps. The last column says what else does.
 | `compare_with` is in neither the folder nor its project | Fetch the commit |
 | The files keep changing, something in the folder [can't be copied](#create-project-copy-project-copies-cancel-project-copy), or no space or time is left | Try again, or use `exclude` |
 
-- **Settings come from the folder.** A copy gets the settings files that can
-  limit its harness as they are in the parent's folder now, whatever `start`
-  says and also when Git ignores them. With another `start`, the other files the
-  harness loads by itself, in `.claude`, `.codex` or `.opencode` and
-  `.mcp.json`, must be the same in both. For a parent with Full access that
-  counts only in a folder whose settings name hooks or plugins, or that has
-  plugins or tools of its own.
-  The scripts and plugins that those settings name come along the same way,
-  also when Git ignores them.
+- **The same limits apply.** With current work or a Git revision, a copy
+  gets the settings that can limit its harness from the parent's folder
+  even when Git ignores them. That includes the scripts and plugins the
+  settings name. A recovery point must already contain those files, with
+  the same contents and permissions to run. Lever refuses a point that
+  lacks one, even when Git ignored it. Choose current work in that case.
+  With an earlier start, other files the harness follows in `.claude`,
+  `.codex` or `.opencode` and `.mcp.json` must match too. For a parent
+  with Full access that counts only in a folder whose settings name hooks
+  or plugins, or that has plugins or tools of its own.
 - **What Lever can't find.** Paths are found when a rule spells them out, or
   begins with `~/` or `$HOME`. Lever doesn't find a pattern for a folder above
   the project, a path through another link or a full path in Codex's own rules.
@@ -6569,6 +6629,11 @@ Ask for targets again shortly. Other targets stay available. If no target can
 take work yet, the Agent gets an empty list with the same advice. Tasks already
 waiting to start keep waiting for the check.
 
+`sign-in-unknown` means the account check ended without an answer.
+Lever offers no Models for delegation to that harness. Check the harness
+again in Lever Settings before assigning work to it. Other targets remain
+available.
+
 `catalog-unknown` means that no thread or list has read the harness's Models in
 this folder yet. Asking who can take work starts no harness, so it stays that
 way until the Agent calls [`list_harnesses`](#list_harnesses) with that instance
@@ -6890,9 +6955,17 @@ and detected version before reusing it. If a version check times out,
 saved choices wait for a successful check. A settings file that cannot
 be read leaves the saved catalogs intact. Changing those settings, rotating
 a secret through Lever, disabling the instance or removing it discards
-its saved offers. A `models` refresh with a `cwd` replaces that folder's
+its saved offers. For Codex and Claude Code, a change in the keys present
+in the keyring also discards saved offers. When Lever starts with the
+keyring locked, the first unlock establishes which keys are present and
+keeps those offers.
+A `models` refresh with a `cwd` replaces that folder's
 offers. A refresh without a `cwd` clears every folder for the instance,
 for example after sign-in.
+
+While sign-in is unknown, `models` can still return a saved offer for the
+folder. You can remember an access mode from that offer. Lever refuses a
+refresh or a request that needs a new probe until it can check sign-in.
 
 A probe or a live session updates Models, modes, efforts and switches. Claude Code
 and Codex can report efforts for all Models together. ACP reports the
@@ -7234,6 +7307,13 @@ Replies and events:
 
 The `deleted` event carries the reply's `warning` when there is one, and
 leaves it out otherwise.
+
+A [paired move](paired-threads.md#when-a-move-stops-partway) leaves an
+archive that cannot be restored. A pending delivery blocks deletion.
+If the pairing was removed before confirmation, `delete` returns
+`confirm-archive-delete` with the thread and a warning naming the other
+machine. Show the warning and ask the person. Only after confirmation
+repeat `delete` for the same thread with `"reviewed_archive":true`.
 
 ##### Windows that are still open
 
@@ -7868,6 +7948,10 @@ leave the saved state and revision history unchanged.
 - `wait` gives an event and its source. `tasks` holds up to eight
   assignments, active ones first, with group and parent IDs, a child
   turn and copy when available, and a reason for a delayed start.
+  For [alternatives](#versions), `version` gives the assignment’s
+  `assigned_revision`, the group’s `decision` and any saved `chosen`
+  turn. That record survives later work. Use `versions` to check the
+  files and the current instructions before choosing.
   For a finished assignment in a copy, `changed_files` counts files
   with content changes when one complete turn covers the assignment.
   Zero requires a complete comparison of the same copy, including its
@@ -7877,7 +7961,11 @@ leave the saved state and revision history unchanged.
   for review. Active and queued tasks show their current state.
   `more_tasks` means earlier assignments and their copies may have
   changes outside this list.
-  `more_tasks` points to further work in the conversation.
+- `version_groups` lists up to eight groups of alternatives with the
+  parent `thread`, `turn` and `group` for each. Later assignments can
+  fill `tasks` without displacing those links. When
+  `more_version_groups` is true, open earlier assignments in the
+  conversation to compare the other groups.
 - `instruction_turn` names the latest ended turn the person addressed
   to this goal after its source. `decisions` links up to four recent
   answered requests. Their questions and answers stay in the owning
@@ -8552,6 +8640,41 @@ folder if the source or copy has moved or been replaced.
 | `{"revision":"HEAD"}` | A clean copy of the current commit. A full local SHA-1 in place of `HEAD` selects an earlier commit. |
 | `{"branch":"main"}` | A clean copy of the named local branch tip. |
 | `"remote-default"` | A clean copy of the last locally fetched tip named by `origin/HEAD`. Lever never fetches. Update that reference first if freshness matters. |
+| `{"recovery-point":{"thread":"t-book","turn":3}}` | The files Lever saved in this folder just before turn 3 of `t-book`, including uncommitted and untracked work. |
+
+For a [recovery point](#preview-recovery-point-and-restore-recovery-point),
+choose a `point` from [`check-work-folder`](#check-work-folder). Give it as
+`start.recovery-point` here or in the `workspace` of a [launch](#launch-thread)
+or [assignment](#where-a-delegate-works).
+
+```json
+{"op":"create-project-copy","project":"p-book","key":"ending-2","start":{"recovery-point":{"thread":"t-book","turn":3}},"exclude":["notes/private"]}
+```
+
+Only the chosen root comes along. Adding a project folder leaves earlier
+points available for the same root. Nested folders that belonged to a
+separate root then or do now stay out. A file deleted since then reappears
+in the copy. A later edit or addition stays in the original. Lever checks
+the project, folder identities and access to the source thread again
+before publishing. A point in another project, another copy or an
+archived thread is unavailable. If the point expired, the scan stopped
+early or a needed file is missing or damaged, choose another start.
+Lever never fills gaps from the live folder or restores anything there.
+
+If Lever stops before the copy is ready, repeat the request with the same
+key. Lever checks the point and the permitted files again. If those files
+changed, use a new request key. The unfinished copy stays private. You
+can [review and remove it](#review-copies-remove-copies) without starting
+a thread. Discarding unique work takes a separate confirmation. A retry
+after publication returns the existing copy with its edits intact.
+
+Recovery points leave out sensitive and generated names even when Git
+tracks them, as well as links, special files and nested projects. Lever
+also checks current ignore rules and `exclude`. The reply counts
+omissions without retaining sensitive names. `not-kept` counts other
+items outside the saved point. A Git copy has one new commit containing
+only the recovered working files. The original history, index and branch
+stay in the source. Omit `compare_with` for this start.
 
 Only a Git working root offers revision and branch choices. Set the
 top-level `branch` to name the **new** branch, or let Lever choose
@@ -8611,8 +8734,9 @@ counted but never shown, and a refusal then says `A committed file` or similar
 instead of the name. Lever
 skips Git metadata, submodules, links, special files, other devices,
 common sensitive names such as `.env`, `.ssh` and `*.pem`, and generated
-paths such as `build`, `target` and `node_modules`. What is committed comes
-along whatever its name. A generated name leaves out only files that Git
+paths such as `build`, `target` and `node_modules`. For current work and
+Git revisions, what is committed comes along whatever its name.
+A generated name leaves out only files that Git
 doesn't track. A committed file with a sensitive name, or in a folder with
 one, comes as it was committed. To compare it to the commit, Lever reads
 the working file up to 64 KiB at a time. An edit stays out of the working
@@ -8739,9 +8863,7 @@ than what it holds is damaged, so Lever refuses the copy before it reads that
 file. If preparation fails, reduce the scope or choose another starting point.
 A disk without room for the copy says so and Lever removes what it had copied.
 If Lever itself ends while it copies, its next start removes that folder. No
-operation falls back to working in the original. A copy can't start from an
-earlier [recovery point](../docs/development/lever-issues.md#7-room-to-experiment)
-yet, since Lever keeps none.
+operation falls back to working in the original.
 
 #### `versions`
 
@@ -8768,13 +8890,22 @@ start still counts, even if a later rule ignores a whole folder. Lever
 checks the ignore rules themselves too. Rebuilding ignored output leaves
 a choice current.
 
+When the group belongs to a goal, the reply’s `goal` identifies the
+project conversation, the goal and the `revision` that gave the work.
+`current_revision`, the instructions and the stopping point describe
+the goal as it is when reviewed. Only an open goal accepts a new
+choice. Saving records `goal_revision` in each chosen version. A later
+correction leaves the old choice readable and requires a fresh review.
+After Finish or Stop the recorded choice still names the turn and
+goal revision the person chose.
+
 Only successful work in a verified, idle copy can be chosen. If an
 assignment stops while waiting for another thread, its finished turn
 doesn’t make it successful. Ask for a revision in the same child. A
 successful later revision can be chosen and the assignment keeps its
 original outcome. If the assignment was interrupted, choosing that
-revision leaves the group on hold. Resolve the group before removing
-the interrupted copy.
+revision leaves the group on hold. You can still compare its changes
+for the goal. Resolve the group before removing the interrupted copy.
 
 A `blocked` row explains what needs attention. Comparing and saving each
 allow 20 seconds per version. Check the folder for new
@@ -8782,8 +8913,10 @@ links, mounted folders, special files or output beyond the
 [copy limits](#what-refuses-a-copy) if Lever cannot verify all the files.
 Wait for writes to finish before checking again. A failure or interruption
 keeps its explanation in `error` and leaves the work available to inspect or
-revise. A thread made independent keeps its later work private to that
-thread. A removed copy keeps its assignment’s record.
+revise. A thread made independent keeps its later work out of the
+group’s comparison. The person can select its copy separately with
+[`integrate-copies`](#integrate-copies). A removed copy keeps its
+assignment’s record.
 
 Send the returned `review` and the complete list of task IDs to save the
 choice. Use `"selected":[]` to clear it.
@@ -8833,6 +8966,28 @@ revision or selection needs a new preview. Normal access rules apply.
 When assignments for two revisions of one goal use the same copy,
 only the person can choose its changes. Name the current revision
 even when the latest assignment used it.
+
+To bring back [alternatives](#versions) for a goal, compare all the
+copies chosen from that group. Changing the set takes a new saved
+choice. The person can keep individual changes from any of those copies.
+On comparison, preview and application Lever checks the goal and the
+decisions for all the groups compared. It rechecks each chosen turn
+and its working files before each write, including copies whose
+changes you left out. Even clearing and choosing the same versions
+invalidates an earlier preview. While Lever applies changes from a
+group, it refuses to replace or clear that group’s choice. Read the
+versions again when the application finishes.
+
+Starting another turn in a chosen child withdraws permission to write,
+even if the files stay the same. Making it independent, archiving it or
+its parent, or deleting it also withdraws permission. If Lever stops or
+the connection closes, check the saved result when you reconnect. The
+receipt lists the files already written and those left to apply.
+Only copies contributing changes appear as sources in the receipt.
+Each selected source keeps a `version` with its group, original task,
+shared starting point, decision and chosen turn and file revision.
+The goal’s saved result can identify those versions after a copy goes
+away. Verification still requires a check at the destination.
 
 | Action type and fields | Result |
 | --- | --- |
@@ -9058,6 +9213,8 @@ blocks with the project. Removing one may free less space than it shows.
   those commits from revisions the project still has. Lever
   records a delegate’s own starting snapshot in `git.start_revision` when
   it differs from the base. It protects the files in that snapshot too.
+  A recovery point’s starting commit is both the base and the snapshot.
+  The review names files unique to the copy and skips that commit itself.
   An older copy without that record can show the snapshot as a unique commit.
 - `missing` lets the person clear the record when the folder is already gone.
   `unchecked` means Lever could not check the work safely. A `blocked` row
@@ -9099,6 +9256,7 @@ nothing.
 ```json
 {
   "reply":"work-folder","project":"p-book","folder":"/work/Book",
+  "recovery_points":[{"point":{"thread":"t-01a2b3c4d5e6","turn":3},"title":"Fix the ending"}],
   "writers":[{"thread":"t-01a2b3c4d5e6","title":"Fix the ending","files":["chapters/two.md"],"count":1}]
 }
 ```
@@ -9111,6 +9269,11 @@ its folders. A folder that is missing or was replaced gives `project-error`.
   It lists what a
   [copy](#create-project-copy-project-copies-cancel-project-copy) can start
   from, with up to 256 local branches. Lever doesn't fetch.
+- `recovery_points` lists saved starts for this folder, newest first.
+  Each holds the thread's `title` and a `point` such as
+  `{"thread":"t-book","turn":3}`. An empty list is omitted. The drawer
+  and `crowbar-agent copies PROJECT` show these choices. A point may
+  expire between listing it and asking for a copy.
 - `writers` lists the threads at work now that can change files here. They
   work in the folder, in a subfolder or in a folder that contains it, which
   sets `around` to `true`. Threads in Plan or read-only access are left out.
@@ -9203,6 +9366,9 @@ Use the [copy options](#create-project-copy-project-copies-cancel-project-copy)
 `start`, `branch`, `exclude` and `compare_with` inside `workspace`. For example,
 `{"type":"copy","folder":"/work/Notes","start":{"branch":"edition"},"branch":"proof"}`
 starts a clean copy of a local branch on a new branch named `proof`.
+Use `{"type":"copy","start":{"recovery-point":{"thread":"t-book","turn":3}}}`
+to start with the folder as saved before that turn. The receipt names
+the point in `copy_start` and the thread and task name it in `copy_recovery`.
 
 For a clean Git start, `base_ref` also accepts `HEAD`, a full local SHA-1
 or a local branch name. `"start_from_origin":true` selects the last
@@ -9342,6 +9508,10 @@ or a declined final approval. Repeat the launch to finish publication
 and reuse the same copy, including any edits. To change the choices,
 the same caller can select that `existing_copy` with a new request ID.
 Once that launch succeeds, the original request ID is retired.
+If Lever stopped before publishing a recovery copy, the person can
+[review and remove it](#review-copies-remove-copies) while no launch
+or setup is using it. Removing it retires the request ID and releases
+the branch name.
 Deleting the calling thread also retires its pending launch keys and
 releases its reservations. A published copy keeps its branch and files
 and can be selected with a fresh request.
@@ -10322,6 +10492,9 @@ restart. It covers what a [comparison](#read-changes) looks at, with the same
 limits, for every thread in a project. That includes a thread the person
 started in a managed copy. From a [terminal](client/README.md) it is
 `crowbar-agent files-before THREAD TURN`.
+To try earlier work in a [separate copy](#create-project-copy-project-copies-cancel-project-copy),
+use `crowbar-agent launch PROJECT --copy before=THREAD:TURN`. The original
+and the turn's recovery point stay as they were.
 
 The drawer offers **Preview undo** under **Changes**. Both clients name
 the same selection in the preview and the restore. Leave out `scope` to
@@ -11589,7 +11762,7 @@ once they no longer need the Lever that made it.
 
 [Linked goal assignments](fleet-tasks.md#send-part-of-a-project-goal)
 add the goal, destination folder and copy to the saved fleet binding
-and a remote check to the receipt. Version 76 also records which
+and a remote check to the receipt. Version 77 also records which
 turns finished and which requests the person had declined when they
 assigned the work. A proposal can name its own goal. Earlier links,
 assignments, Agent handoffs and pending Stops stay in the database
@@ -11613,6 +11786,11 @@ Unfinished work can still need attention.
   can still be running on its owner. Pairings live outside the database.
   The assignment, receipt and any pending Stop stay in the database that
   recorded them. Check the owner before sending the same work again.
+
+- **A [move between paired machines](paired-threads.md#when-a-move-stops-partway)**
+  keeps the pending delivery and receipt in the databases that began it.
+  Finish the move with those builds on both machines before changing
+  versions. A new database cannot check that receipt or retry delivery.
 
 - **A Provider's key that was waiting for removal** stays in the keyring, and
   Lever no longer reports it. With the keyring unlocked, the person can remove

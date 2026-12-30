@@ -6,7 +6,9 @@ use super::{
     AgentEvent, ClientRequest, FramedStream, INIT_DEADLINE, MAX_FRAME, Reply, SURFACE_VERSION, Sender,
     read_message_before, read_reply,
 };
-use crate::agent::types::{CopyResponse, FileRequest, FileResult, LaunchOutcome, RunFailure, SavedAction};
+use crate::agent::types::{
+    CopyResponse, FileRequest, FileResult, LaunchOutcome, PairedAnswer, PairedJob, RunFailure, SavedAction,
+};
 use crowbar_protocol::lever::{
     CancelProjectCopy, CancelProjectScript, CheckWorkFolder, CreateProjectCopy, ErrorCode, LaunchThread, ListProjects,
     MAX_PROJECT_ACTION_COMMAND_BYTES, MAX_PROJECT_ACTIONS, ProjectCopies, ProjectCopy, ProjectScriptRun, RemoveCopies,
@@ -224,6 +226,27 @@ impl ProjectActions {
             }
             std::thread::sleep(CANCEL_AGAIN);
         }
+    }
+
+    pub(super) fn paired(&self, job: PairedJob) -> Result<Box<PairedAnswer>, String> {
+        use crowbar_protocol::lever::{PairedThreadsRequest, ThreadListing};
+        let request = |action: PairedThreadsRequest| {
+            let moving = matches!(action, PairedThreadsRequest::Move { .. });
+            let deadline = Instant::now() + if moving { COPY_DEADLINE } else { LOOK_DEADLINE };
+            let mut stream = self.connect(Instant::now() + INIT_DEADLINE).ok_or(OFFLINE)?;
+            match exchange(&mut stream, &ClientRequest::PairedThreads(Box::new(action)), deadline) {
+                Some(Reply::PairedThreads(answer)) => Ok(*answer),
+                Some(Reply::Error { message, .. }) => Err(message),
+                _ if moving => Err("Move not confirmed. Refresh Paired threads to check the original owner.".into()),
+                _ => Err("Lever did not confirm the request. Check the owner and try again.".into()),
+            }
+        };
+        let answer = match job {
+            PairedJob::List(owner) => PairedAnswer::List(ThreadListing::load(owner, request)?),
+            PairedJob::Connect(destination) => PairedAnswer::List(ThreadListing::refresh(destination, request)?),
+            PairedJob::Call(action) => PairedAnswer::Reply(request(action)?),
+        };
+        Ok(Box::new(answer))
     }
 
     pub(super) fn linked(

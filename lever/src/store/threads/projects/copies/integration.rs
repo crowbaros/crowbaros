@@ -109,6 +109,7 @@ impl Store {
         }
         Ok(Source {
             copy: copy.clone(),
+            version: None,
             thread,
             first_turn,
             assignment,

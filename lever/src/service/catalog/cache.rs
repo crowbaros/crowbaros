@@ -68,6 +68,13 @@ pub(in super::super) struct Verification {
 }
 
 impl CatalogState {
+    pub(in super::super) fn forget_instance_offers(&mut self, store: &Store, instance: &str, log: &mut Log) {
+        self.clear_instance_offers(instance);
+        if let Err(err) = store.catalogs().forget(instance, None) {
+            store_failed(log, &err);
+        }
+    }
+
     pub(in super::super) fn forget_session_folder(&mut self, thread: &str) {
         self.session_folders.remove(thread);
     }
@@ -117,7 +124,7 @@ impl CatalogState {
         }
         let changed = slot.fingerprint.or(slot.suspended).is_some_and(|old| old != key);
         if changed {
-            self.clear_instance_catalog(instance);
+            self.clear_instance_offers(instance);
         }
         let slot = self.instance_mut(instance);
         slot.suspended = None;
@@ -341,13 +348,6 @@ impl Service {
 
     pub(in super::super) fn confirm_session_folder(&mut self, thread: &str, folder: FolderFingerprint) {
         self.catalog.session_folders.entry(thread.to_owned()).or_insert(folder);
-    }
-
-    pub(in super::super) fn forget_catalogs(&mut self, instance: &str, log: &mut Log) {
-        self.catalog.clear_instance_catalog(instance);
-        if let Err(err) = self.store.catalogs().forget(instance, None) {
-            store_failed(log, &err);
-        }
     }
 
     pub(super) fn forget_offers(&mut self, instance: &str, dir: Option<&str>, log: &mut Log) {

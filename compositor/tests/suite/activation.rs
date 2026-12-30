@@ -719,7 +719,14 @@ fn a_slow_window_opens_for_the_person_who_stays_in_the_app() {
 
 #[test]
 fn a_window_that_may_be_from_the_agents_own_press_stays_in_its_agents_workspace() {
-    let presses: [Act; 3] = [
+    let presses: [Act; 4] = [
+        |desk| {
+            let other = window(&windows(&mut desk.control), "Other")
+                .field("id")
+                .text()
+                .to_string();
+            super::trees::complete_act(&mut desk.agents, &desk.other, &mut desk.lever, "t-agent", &other, false);
+        },
         |desk| {
             let other = window(&windows(&mut desk.control), "Other")
                 .field("id")

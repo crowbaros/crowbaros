@@ -344,6 +344,18 @@ impl<'a> Recorded<'a> {
         self.store.copy_goals(copy)
     }
 
+    pub(super) fn version_goal(&self, project: &str, group: &str) -> Result<Option<IntegrationGoal>, ProjectError> {
+        let goal = self.store.version_goal(project, group)?;
+        if let Some(goal) = &goal {
+            self.check_goal_owner(project, &goal.thread)?;
+        }
+        Ok(goal)
+    }
+
+    pub(super) fn goal_alternative(&self, copy: &str) -> Result<Option<(String, String)>, ProjectError> {
+        self.store.goal_alternative(copy)
+    }
+
     pub(super) fn integration_turn(&self, thread: &str, turn: u64) -> Result<Option<GoalWork>, ProjectError> {
         self.store.integration_turn(thread, turn)
     }
@@ -2079,6 +2091,10 @@ impl<'a> Recorded<'a> {
         self.store.thread_title(thread_id)
     }
 
+    pub(super) fn title_source_known(&self, thread: &str) -> Result<bool, String> {
+        self.store.title_source_known(thread)
+    }
+
     pub(super) fn history_for_handoff(&self, thread: &str) -> Result<Option<ThreadRecord>, String> {
         self.store.history_for_handoff(thread)
     }
@@ -2408,6 +2424,26 @@ impl<'a> Recorded<'a> {
 }
 
 impl<'a> Recorder<'a> {
+    pub(super) fn keep_turn_private(&self, thread: &str, turn: u64) -> Result<(), String> {
+        self.store.keep_turn_private(thread, turn)
+    }
+
+    pub(super) fn desktop_caller(
+        &self,
+        thread: &str,
+        is_subagent: bool,
+        session: Option<&str>,
+    ) -> Result<(u64, Option<String>), String> {
+        let caller = Recorded::new(self.store, self.journal, self.turns).tool_caller(
+            thread,
+            is_subagent,
+            session,
+            "This turn was stopped.",
+        )?;
+        self.keep_turn_private(thread, caller.0)?;
+        Ok(caller)
+    }
+
     pub(super) fn expire_goal_applications(&self, points: &[String], log: &mut Log) -> Vec<Broadcast> {
         self.store
             .expire_goal_applications(points)
@@ -2573,12 +2609,19 @@ impl<'a> Recorder<'a> {
         &self,
         review: &crowbar_protocol::lever::VersionReview,
     ) -> Result<Vec<Broadcast>, String> {
-        Ok(self
+        let mut events: Vec<_> = self
             .store
             .save_versions(review)?
             .into_iter()
             .map(|task| task_event(review.thread.clone(), task))
-            .collect())
+            .collect();
+        if let (Some(goal), Some(first)) = (&review.goal, review.versions.first()) {
+            events.push(super::wire::goals_changed(
+                first.alternative.project.clone(),
+                goal.thread.clone(),
+            ));
+        }
+        Ok(events)
     }
 
     pub(super) fn settle_removals(
@@ -3150,8 +3193,8 @@ impl<'a> Recorder<'a> {
         self.store.update_report_hold(thread, group, revision, folder, check)
     }
 
-    pub(super) fn set_report_harnesses(&mut self, runnable: &[String]) -> Result<(), String> {
-        self.store.set_report_harnesses(runnable)
+    pub(super) fn set_report_harnesses(&mut self, runnable: &[String], active_only: &[String]) -> Result<(), String> {
+        self.store.set_report_harnesses(runnable, active_only)
     }
 
     pub(super) fn begin_recovery(
@@ -4433,6 +4476,15 @@ impl<'a> Recorder<'a> {
     /// harness's, and a thread that is gone takes none.
     pub(super) fn title(&mut self, thread_id: &str, title: &str, by: TitleBy) -> Result<bool, String> {
         self.store.set_thread_title(thread_id, title, by, unix_now())
+    }
+
+    pub(super) fn model_title(
+        &mut self,
+        thread_id: &str,
+        title: &str,
+        through_turn: Option<u64>,
+    ) -> Result<bool, String> {
+        self.store.set_model_title(thread_id, title, through_turn, unix_now())
     }
 
     /// Writes what is left of a turn's answer once the turn is over, and of

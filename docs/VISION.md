@@ -455,6 +455,12 @@ person sees what Lever observed in the folder or copy separately
 from the Agent's answer. If delivery is uncertain, the person can
 inspect the exact turn and decide what remains.
 
+For competing answers the person can try each version in its workspace,
+revise one alone and return to the goal and draft. They can choose
+several versions and keep parts of each. Saving the choice leaves every
+copy and the project alone. A change to the goal or the chosen work
+calls for a fresh choice.
+
 For work proposed in copies, the person can choose which changes to
 bring back and see what reached the project. The drawer and terminal
 show the recovery point and which check passed in the destination for

@@ -49,7 +49,7 @@ pub(crate) use launch::LaunchNotice;
 use organization::Undo;
 pub(crate) use project::{CloneStep, ProjectFormState, ProjectPanel, display_folder_path, validate_project_form};
 pub(crate) use project::{GoalEdit, GoalsPanel, PairedForm, PairedStep, goal_conversation, goal_message};
-pub(crate) use project::{LinkedPage, LinkedView, PeerThreads};
+pub(crate) use project::{LinkedPage, LinkedView, OwnerList, PairedPage, PairedView, PeerThreads};
 pub(crate) use project::{NoteDrafts, NoteEdit, NotesPanel, notes_project};
 #[cfg(test)]
 pub(crate) use project::{browse_start_path, join_project_place};
@@ -418,6 +418,11 @@ impl AgentController {
             not_ready("Lever is offline", Some(DRAFT))
         } else if self.state.no_harness() {
             not_ready("No harness is on", Some("Open the Agent’s surface for setup"))
+        } else if self.state.sign_in_unknown() {
+            not_ready(
+                "Lever couldn’t check sign-in. Choose Check harnesses in Lever Settings",
+                None,
+            )
         } else if self.state.new_thread_needs_setup() {
             not_ready(
                 self.state

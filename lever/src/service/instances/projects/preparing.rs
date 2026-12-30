@@ -131,6 +131,12 @@ impl Preparing {
         (gone, self.slots.into_values())
     }
 
+    fn ordered(&self, key: &str) -> bool {
+        self.slots
+            .values()
+            .any(|slot| matches!(slot, Slot::Ordered(ordered) if ordered == key))
+    }
+
     fn settled(&self) -> bool {
         !self.slots.values().any(|slot| matches!(slot, Slot::Ordered(_)))
     }
@@ -228,13 +234,21 @@ impl Service {
     }
 
     pub(super) fn update_is_wanted(&self, key: &str) -> bool {
-        self.instances.preparing.iter().any(|entry| {
-            entry
-                .slots
-                .values()
-                .any(|slot| matches!(slot, Slot::Ordered(ordered) if ordered == key))
-                && !self.preparing_is_over(entry)
-        })
+        self.instances
+            .preparing
+            .iter()
+            .any(|entry| entry.ordered(key) && !self.preparing_is_over(entry))
+    }
+
+    pub(super) fn saved_copy_is_wanted(&self, parent: &str, key: &str) -> bool {
+        self.instances
+            .preparing
+            .iter()
+            .any(|entry| entry.request.thread == parent && entry.ordered(key) && !self.preparing_is_over(entry))
+            || self.instances.start_copies.iter().any(|start| {
+                matches!(&start.slot, Slot::Ordered(ordered) if ordered == key)
+                    && matches!(self.recorded().due_task(&start.task), Ok(Some(task)) if task.parent == parent)
+            })
     }
 
     pub(super) fn made_for_tasks(&self) -> impl Iterator<Item = &ProjectCopy> {

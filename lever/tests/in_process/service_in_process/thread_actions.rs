@@ -2419,6 +2419,7 @@ impl crowbar_lever::probe::InstanceProber for GatedProber {
             InstanceState::NotSignedIn
         };
         crowbar_lever::probe::ProbeResult {
+            confirmed_by: None,
             account: None,
             installed: true,
             state,
@@ -2444,6 +2445,7 @@ impl crowbar_lever::probe::InstanceProber for GatedProber {
             InstanceState::Off
         } else {
             match instance.id.as_str() {
+                "fake" if final_state == InstanceState::SignInUnknown => InstanceState::SignedIn,
                 "locked" => InstanceState::Locked,
                 "missing" => InstanceState::NotInstalled,
                 "unsupported" => InstanceState::UnsupportedVersion,
@@ -2451,6 +2453,9 @@ impl crowbar_lever::probe::InstanceProber for GatedProber {
             }
         };
         crowbar_lever::probe::ProbeResult {
+            confirmed_by: (instance.id != "local-only"
+                && matches!(state, InstanceState::SignedIn | InstanceState::NotSignedIn))
+            .then(crowbar_lever::harness::AccountRequest::start),
             account: None,
             installed: state != InstanceState::NotInstalled,
             state,

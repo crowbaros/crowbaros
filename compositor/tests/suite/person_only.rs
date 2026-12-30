@@ -1249,6 +1249,45 @@ pub(super) fn assert_program_messages(contract: &mut Contract, compositor: &Comp
 }
 
 #[test]
+fn a_live_offer_and_any_prior_authority_cannot_act_on_a_secret_keeper() {
+    for authority in [
+        Authority::UseAlways,
+        Authority::UseDisplay,
+        Authority::Yolo,
+        Authority::Opened,
+    ] {
+        let mut desk = Desk::new(authority, Told::AnotherProgram);
+        super::trees::offer(&mut desk.keeper, &desk.keeper_window);
+        let mut reader = TreeReader::connect(&desk.harness.sockets[THREAD].path).unwrap();
+        let rev = super::trees::revision(&mut reader, &desk.keeper_id);
+        desk.compositor.with(|state| state.hold_agent_pace_for_tests(true));
+        let underway = desk
+            .harness
+            .thread(THREAD)
+            .start_tree_act(&desk.keeper_id, &rev, "", 2, 1, 0)
+            .unwrap();
+        desk.harness.thread(THREAD).roundtrip().unwrap();
+        desk.becomes_person_only();
+        desk.compositor.with(|state| state.hold_agent_pace_for_tests(false));
+        assert_eq!(
+            desk.outcome(underway).reason_str(),
+            Some("person_only"),
+            "{authority:?}"
+        );
+        for (command, node, action) in [("notes::Save", 0, 0), ("", 2, 1)] {
+            let op = desk
+                .harness
+                .thread(THREAD)
+                .start_tree_act(&desk.keeper_id, &rev, command, node, action, 0)
+                .unwrap();
+            assert_eq!(desk.outcome(op).reason_str(), Some("person_only"), "{authority:?}");
+        }
+        desk.keeper.roundtrip().unwrap();
+        assert!(!desk.keeper.events.iter().any(|event| event.name == "act"));
+    }
+}
+
+#[test]
 fn workspace_previews_exclude_person_only_and_unidentified_programs_even_after_a_grant() {
     use super::workspace_preview::{check_pixels, frame, open, press, refused};
     for told in [Told::AtItsFirstWindow, Told::Never, Told::AnotherProgram] {

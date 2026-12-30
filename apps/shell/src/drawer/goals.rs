@@ -1,7 +1,8 @@
 use super::{AgentSurface, ThreadAction};
 use crate::agent::AgentIntent;
 use crate::agent::controller::{
-    GoalAction, GoalPasteErrors, GoalPlace, GoalTarget, GoalWords, GoalsPanel, PairedAction, PasteFailure,
+    GoalAction, GoalCopies, GoalPasteErrors, GoalPlace, GoalTarget, GoalWords, GoalsPanel, PairedGoalAction,
+    PasteFailure,
 };
 use crate::composer::Composer;
 use crate::theme::Palette;
@@ -165,11 +166,15 @@ fn list_key(panel: &GoalsPanel, key: &str) -> Option<GoalAction> {
     match key {
         "enter" if current.state == GoalState::Open => Some(GoalAction::Edit(target)),
         "m" if current.state == GoalState::Open => Some(GoalAction::Message(target)),
-        "p" if current.state == GoalState::Open => Some(GoalAction::Copies(target, None)),
-        "l" if current.state == GoalState::Open => Some(GoalAction::Paired(PairedAction::SendTo(target))),
+        "a" if current.state == GoalState::Open => Some(GoalAction::Copies(
+            target,
+            GoalCopies::versions(panel.status.get(&current.goal)?.single_version_group()?),
+        )),
+        "p" if current.state == GoalState::Open => Some(GoalAction::Copies(target, GoalCopies::Project)),
+        "l" if current.state == GoalState::Open => Some(GoalAction::Paired(PairedGoalAction::SendTo(target))),
         "v" => Some(GoalAction::Copies(
             target,
-            Some(panel.status.get(&current.goal)?.integration.as_ref()?.point.clone()),
+            GoalCopies::Result(panel.status.get(&current.goal)?.integration.as_ref()?.point.clone()),
         )),
         "c" if current.state == GoalState::Open => Some(GoalAction::Correct(target)),
         "h" => Some(GoalAction::History(target)),
@@ -212,6 +217,7 @@ fn read_link(panel: &GoalsPanel, key: &str, offset: Pixels) -> Option<GoalAction
         target: row.into(),
         history: panel.history.is_some(),
         link,
+        version_group: None,
         offset: f32::from(offset).round() as i32,
         selection: None,
     })))
@@ -228,7 +234,7 @@ impl AgentSurface {
             let text = field.text();
             let error = field.unresolved_paste();
             if form.brief != text || form.paste_error != error {
-                let update = ThreadAction::Goal(GoalAction::Paired(PairedAction::Brief(text, error)));
+                let update = ThreadAction::Goal(GoalAction::Paired(PairedGoalAction::Brief(text, error)));
                 self.update_project_field(AgentIntent::Action(update), cx);
             }
             cx.notify();
@@ -283,7 +289,7 @@ impl AgentSurface {
                 if self.composing_search(cx) {
                     return true;
                 }
-                GoalAction::Paired(PairedAction::Check)
+                GoalAction::Paired(PairedGoalAction::Check)
             } else if form.writing() && writing && !field.read(cx).is_composing() && !field.read(cx).has_context_menu()
             {
                 if plain {
@@ -295,7 +301,7 @@ impl AgentSurface {
                 if modifiers != Modifiers::control() {
                     return false;
                 }
-                GoalAction::Paired(PairedAction::Send)
+                GoalAction::Paired(PairedGoalAction::Send)
             } else {
                 return false;
             }

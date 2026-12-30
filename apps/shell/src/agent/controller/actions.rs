@@ -299,7 +299,7 @@ impl AgentController {
                 self.state.clear_error();
                 effects.push(AgentEffect::SendLeverCommand(AgentCommand::UpdateProject(*change)));
             }
-            ThreadAction::Goal(GoalAction::Copies(target, point)) => {
+            ThreadAction::Goal(GoalAction::Copies(target, choice)) => {
                 let Some((project, thread)) = goal_conversation(&self.state, &self.project) else {
                     return false;
                 };
@@ -318,16 +318,22 @@ impl AgentController {
                 if !self.state.connected() || self.composer.folder_picker(&self.state).is_some() {
                     return false;
                 }
-                if let Some(point) = &point {
-                    if panel
-                        .status
-                        .get(&target.id)
+                let status = panel.status.get(&target.id);
+                if let GoalCopies::Result(point) = &choice {
+                    if status
                         .and_then(|status| status.integration.as_ref())
                         .is_none_or(|saved| saved.point != *point)
                     {
                         return false;
                     }
-                } else if row.state != crowbar_protocol::lever::GoalState::Open {
+                } else if row.state != crowbar_protocol::lever::GoalState::Open
+                    || matches!(&choice, GoalCopies::Versions { .. })
+                        && status.is_none_or(|s| {
+                            !s.version_groups
+                                .iter()
+                                .any(|group| GoalCopies::versions(group) == choice)
+                        })
+                {
                     return false;
                 }
                 let scope = StagedGoal {
@@ -338,7 +344,7 @@ impl AgentController {
                     },
                     title: row.text.clone(),
                 };
-                self.composer.goal_copies(thread.to_owned(), scope, point, effects);
+                self.composer.goal_copies(thread.to_owned(), scope, choice, effects);
                 self.project.close();
                 self.state.clear_error();
             }
@@ -443,11 +449,9 @@ impl AgentController {
             ThreadAction::RestoreThread(thread) => {
                 if !self.state.connected()
                     || self.project.saving
-                    || !self
-                        .state
-                        .threads()
-                        .iter()
-                        .any(|row| row.thread == thread && row.archived && !self.project.thread_in_archive(row))
+                    || !self.state.threads().iter().any(|row| {
+                        row.thread == thread && row.archived && !row.moved_away && !self.project.thread_in_archive(row)
+                    })
                 {
                     return false;
                 }
@@ -621,13 +625,18 @@ impl AgentController {
                 self.in_hand.forks.begin(request, Some(text), &self.state, effects);
             }
             ThreadAction::WorkFolder(FolderAction::OpenVersion { review, task }) => {
-                let Some(versions) = self
+                let Some(picker) = self
                     .composer
                     .folder_picker(&self.state)
-                    .filter(|picker| !picker.busy())
-                    .and_then(|picker| picker.versions.as_ref())
+                    .filter(|picker| !picker.busy() && self.state.connected() && !self.state.in_side())
+                else {
+                    return false;
+                };
+                let Some(versions) = picker
+                    .versions
+                    .as_ref()
                     .and_then(|versions| versions.review.as_ref())
-                    .filter(|r| r.review == review && self.state.thread() == Some(&r.thread) && !self.state.in_side())
+                    .filter(|r| r.review == review)
                 else {
                     return false;
                 };
@@ -639,15 +648,61 @@ impl AgentController {
                     return false;
                 };
                 let Some(child) = &row.child else { return false };
-                if !self.state.tasks().any(|current| {
-                    current.id == task
-                        && !current.independent
-                        && current.child == row.child
-                        && current.copy.as_ref().and_then(|copy| copy.made.as_ref()) == Some(&row.copy)
-                }) {
+                if let (Some(scope), Some(goal)) = (&picker.goal, &versions.goal) {
+                    if self.state.thread() != Some(&goal.thread)
+                        || scope.work != goal.work()
+                        || !self.state.threads().iter().any(|current| {
+                            current.thread == child.thread
+                                && !current.archived
+                                && current.closing.is_none()
+                                && current.project.as_ref() == Some(&scope.project)
+                                && current.copy.as_deref() == Some(&row.copy)
+                                && current
+                                    .parent
+                                    .as_ref()
+                                    .is_some_and(|parent| !parent.independent && parent.thread == versions.thread)
+                        })
+                    {
+                        self.composer.version_unavailable(&self.state);
+                        effects.push(AgentEffect::NotifyDrawer);
+                        return false;
+                    }
+                    let destination = ThreadAction::OpenConversation {
+                        project: scope.project.clone(),
+                        thread: goal.thread.clone(),
+                    };
+                    let place = GoalPlace {
+                        target: GoalTarget {
+                            id: goal.goal.clone(),
+                            revision: goal.current_revision,
+                        },
+                        history: false,
+                        link: crowbar_protocol::lever::GoalLink {
+                            thread: child.thread.clone(),
+                            turn: child.turn,
+                            target: crowbar_protocol::lever::GoalDestination::Task { id: task },
+                        },
+                        version_group: Some(versions.group.clone()),
+                        offset: 0,
+                        selection: None,
+                    };
+                    let thread = child.thread.clone();
+                    self.composer.leave_versions(goal.thread.clone());
+                    let visit = self.goal_visit(destination, Box::new(place), false);
+                    self.open_thread(thread, effects);
+                    self.in_hand.before_visit = Some(visit);
+                } else if self.state.thread() == Some(&versions.thread)
+                    && self.state.tasks().any(|current| {
+                        current.id == task
+                            && !current.independent
+                            && current.child == row.child
+                            && current.copy.as_ref().and_then(|copy| copy.made.as_ref()) == Some(&row.copy)
+                    })
+                {
+                    return self.apply_action(ThreadAction::Open(child.thread.clone()), effects);
+                } else {
                     return false;
                 }
-                return self.apply_action(ThreadAction::Open(child.thread.clone()), effects);
             }
             ThreadAction::WorkFolder(action) => return self.folder_action(action, effects),
             ThreadAction::List => {
@@ -1003,6 +1058,7 @@ impl AgentController {
             }
             ThreadAction::AddProject
             | ThreadAction::HiddenProjects
+            | ThreadAction::PairedThreads
             | ThreadAction::Archived
             | ThreadAction::ArchivedProject(_)
             | ThreadAction::ArchivedThread(_)
@@ -1022,6 +1078,7 @@ impl AgentController {
                     ThreadAction::HiddenProjects if self.project.hidden.iter().any(|p| p.archive.is_none()) => {
                         ProjectPanel::Hidden
                     }
+                    ThreadAction::PairedThreads => self.project.start_paired(effects),
                     ThreadAction::Archived => ProjectPanel::Archived,
                     ThreadAction::ArchivedProject(id) if self.project.archived(&id).is_some() => {
                         ProjectPanel::ArchivedProject(id)
@@ -1198,14 +1255,12 @@ impl AgentController {
                 let Some(thread) = self.state.thread() else {
                     return false;
                 };
-                self.project.close();
-                self.in_hand.ask_delete(thread.into());
+                self.review_delete(thread.into());
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
             ThreadAction::AskDeleteThread(thread) => {
-                self.project.close();
+                self.review_delete(thread);
                 self.shares.close_share_menu_keeping_its_target();
-                self.in_hand.ask_delete(thread);
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
             ThreadAction::CancelDelete => {
@@ -1219,10 +1274,11 @@ impl AgentController {
                 }
             }
             ThreadAction::Delete => {
-                let Some(thread) = self.in_hand.take_delete_target() else {
+                let Some(thread) = self.in_hand.delete_target().cloned() else {
                     return false;
                 };
                 self.end_thread(thread, true, effects);
+                self.in_hand.cancel_delete();
                 effects.push(AgentEffect::Focus(self.resting_focus()));
             }
             ThreadAction::ArchiveThread(thread) => self.end_thread(thread, false, effects),
@@ -2675,6 +2731,21 @@ impl AgentController {
         }
     }
 
+    fn review_delete(&mut self, thread: String) {
+        let moved = self
+            .state
+            .threads()
+            .iter()
+            .any(|row| row.thread == thread && row.moved_away)
+            || self
+                .project
+                .paired()
+                .and_then(|view| view.here())
+                .is_some_and(|list| list.departure(&thread).is_some());
+        self.project.close();
+        self.in_hand.ask_delete(thread, moved);
+    }
+
     fn end_thread(&mut self, thread: String, delete: bool, effects: &mut Vec<AgentEffect>) {
         let in_front = self.state.thread() == Some(thread.as_str());
         if !self.state.configured() || (delete && in_front && self.state.can_stop()) {
@@ -2687,10 +2758,12 @@ impl AgentController {
             self.state.clear_error();
         }
         self.in_hand.organization.dismiss();
-        effects.push(AgentEffect::SendLeverCommand(AgentCommand::Lifecycle {
-            thread,
-            delete,
-        }));
+        let command = if delete && self.in_hand.deleting_moved_archive() {
+            AgentCommand::DeleteMovedArchive(thread)
+        } else {
+            AgentCommand::Lifecycle { thread, delete }
+        };
+        effects.push(AgentEffect::SendLeverCommand(command));
     }
 
     fn undo_organization(&mut self, effects: &mut Vec<AgentEffect>) {

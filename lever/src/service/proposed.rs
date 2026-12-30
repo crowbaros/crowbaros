@@ -54,6 +54,7 @@ pub(super) fn made_from(start: &CopyStart) -> String {
         CopyStart::Revision(id) => format!("commit {id}"),
         CopyStart::Branch(name) => format!("branch {name}"),
         CopyStart::RemoteDefault => "the default branch of origin, as last fetched".into(),
+        CopyStart::RecoveryPoint(point) => format!("the files saved before turn {} in {}", point.turn, point.thread),
     }
 }
 

@@ -336,6 +336,30 @@ fn described(win: &mut VisualTestContext, name: &str) -> Option<String> {
 }
 
 #[gpui::test]
+fn a_recovered_child_names_the_start_once_and_distinguishes_saved_files_from_current_work(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 360.);
+    let point = json!({"thread":"t-book","turn":2});
+    let mut row = joined(json!({"project":"tide","cwd":COPY}), &made(COPY));
+    row["copy_recovery"] = point.clone();
+    open_child(
+        &mut drawer,
+        &row,
+        &json!([{"turn":1,"message":"Check the ending","state":"working"}]),
+    );
+    let place =
+        "Works in its own copy of /work/tide.\n/state/copies/c-one\nBefore turn 2 in t-book\nBranch lever/c-one";
+    assert_eq!(described(drawer.win, "Own copy").as_deref(), Some(place));
+    let copy = json!({"id":"c-one","project":"tide","key":"k","start":{"recovery-point":point},
+        "created_at":1,"files":3,"bytes":9,"source":{"path":PROJECT,"identity":"1:2"},
+        "working":{"path":COPY,"identity":"1:3"},"exclusions":[]});
+    drawer.happens(AgentEvent::CopyFound(serde_json::from_value(copy).unwrap()));
+    assert_eq!(
+        described(drawer.win, "Own copy"),
+        Some(format!("{place}\nAll saved files were copied."))
+    );
+}
+
+#[gpui::test]
 fn the_header_of_an_open_child_names_the_copy_it_works_in(cx: &mut TestAppContext) {
     let mut drawer = Drawer::open(cx, 360.);
     let working = json!([{"turn":1,"message":"Fix it","state":"working"}]);

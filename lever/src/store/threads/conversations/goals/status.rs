@@ -4,15 +4,17 @@ mod evidence;
 mod paired;
 
 use super::{GoalRequest, GoalRevision, GoalState, ProjectError};
-use crate::store::threads::{ATTACHED_BRANCH, single_line_preview};
+use crate::store::threads::{ATTACHED_BRANCH, from_json, single_line_preview};
 use crowbar_protocol::lever::{
     ActState, GoalApplication, GoalAttention, GoalChanges, GoalCheck, GoalDesktopAsk, GoalResult, GoalStatus, GoalTask,
-    GoalWait, RequestLink, StartNeed, TaskChild, TaskState, TurnState, note_hides_text, task_start_status,
+    GoalVersionGroup, GoalWait, RequestLink, StartNeed, TaskChild, TaskState, TurnState, note_hides_text,
+    task_start_status,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet};
 
 const TASKS: usize = 8;
+const VERSION_GROUPS: usize = 8;
 const VISIBLE: &str = "WITH visible AS (
     SELECT w.id,w.goal,w.revision,w.thread,w.turn,w.assignment,w.completed,w.latest_application
     FROM goal_turns w JOIN threads h ON h.id=w.thread
@@ -21,6 +23,15 @@ const VISIBLE: &str = "WITH visible AS (
       AND (h.project_id=?2 AND h.project_state IN ('chosen','matched') OR h.project_id IS NULL AND EXISTS (
         SELECT 1 FROM tasks a WHERE a.id=w.assignment AND a.child_thread=w.thread AND a.limited_to<>'parent'))
       AND w.thread NOT IN (SELECT value FROM json_each(?3)))";
+const VISIBLE_TASKS: &str = "WHERE w.goal=?1
+    AND (EXISTS (SELECT 1 FROM visible v WHERE v.thread=g.parent_thread AND v.turn=g.parent_turn)
+        OR EXISTS (SELECT 1 FROM goal_routes r JOIN project_goals p ON p.id=r.goal
+            WHERE r.group_id=g.id AND p.thread=g.parent_thread AND p.project=?2
+            AND p.thread NOT IN (SELECT value FROM json_each(?3))))
+    AND NOT EXISTS (SELECT 1 FROM fleet_inbox f WHERE f.task=t.id)
+    AND NOT EXISTS (SELECT 1 FROM promotions p WHERE p.child_thread=t.child_thread)
+    AND NOT EXISTS (SELECT 1 FROM fleet_outbox f WHERE f.task=t.id
+        AND f.binding->'$.goal' IS NULL AND f.summary->>'$.independent')";
 
 pub(super) struct Activity<'a> {
     db: &'a Connection,
@@ -168,6 +179,8 @@ impl<'a> Activity<'a> {
             earlier_evidence: false,
             tasks: Vec::new(),
             more_tasks: false,
+            version_groups: Vec::new(),
+            more_version_groups: false,
         };
         let mut closed = 0;
         let mut later_failure = false;
@@ -231,6 +244,9 @@ impl<'a> Activity<'a> {
             status.tasks = self.tasks(&goal.goal, closed)?;
             status.more_tasks = status.tasks.len() > TASKS;
             status.tasks.truncate(TASKS);
+            status.version_groups = self.version_groups(&goal.goal, &status)?;
+            status.more_version_groups = status.version_groups.len() > VERSION_GROUPS;
+            status.version_groups.truncate(VERSION_GROUPS);
             if let Some(queue) = queue {
                 for task in status.tasks.iter_mut().filter(|task| task.paired.is_none()) {
                     if let Some(live) = queue.for_goal(Some(&goal.goal)).find(|a| a.task == task.id) {
@@ -339,6 +355,41 @@ impl<'a> Activity<'a> {
             .optional()
     }
 
+    fn version_groups(&self, goal: &str, status: &GoalStatus) -> rusqlite::Result<Vec<GoalVersionGroup>> {
+        if !status.more_tasks {
+            let mut seen = BTreeSet::new();
+            return Ok(status
+                .tasks
+                .iter()
+                .filter(|task| task.version.is_some() && seen.insert(&task.group))
+                .map(|task| GoalVersionGroup {
+                    group: task.group.clone(),
+                    thread: task.thread.clone(),
+                    turn: task.turn,
+                })
+                .collect());
+        }
+        self.db
+            .prepare_cached(&format!(
+                "{VISIBLE} SELECT g.id,g.parent_thread,g.parent_turn
+             FROM goal_group_origins w JOIN task_groups g ON g.id=w.group_id
+             JOIN tasks t ON t.group_id=g.id
+             {VISIBLE_TASKS} AND t.copy->>'$.alternative.decision' IS NOT NULL
+             GROUP BY g.id ORDER BY g.seq DESC LIMIT ?4"
+            ))?
+            .query_map(
+                params![goal, self.project, self.unavailable, VERSION_GROUPS as i64 + 1],
+                |row| {
+                    Ok(GoalVersionGroup {
+                        group: row.get(0)?,
+                        thread: row.get(1)?,
+                        turn: row.get::<_, i64>(2)? as u64,
+                    })
+                },
+            )?
+            .collect()
+    }
+
     fn tasks(&self, goal: &str, closed: u64) -> rusqlite::Result<Vec<GoalTask>> {
         self.db
             .prepare_cached(&format!(
@@ -366,8 +417,9 @@ impl<'a> Activity<'a> {
                                 OR later.assignment IS NULL OR later.assignment=t.id)
                      )
                      THEN edits.file_count END,
+                w.revision,t.copy->>'$.alternative.decision',t.copy->>'$.alternative.chosen' AS chosen,
                 f.summary AS fleet,f.pair AS pairing,link.link AS saved_link,substr(f.answer,1,512) AS excerpt,
-                w.revision,t.instance,t.model,t.effort,t.limited_to,
+                t.instance,t.model,t.effort,t.limited_to,
                 t.ended_at IS NULL AND t.stop_scope IS NOT NULL AS stopping,
                 CASE WHEN g.delivery='held' AND w.revision>?4 AND f.binding->'$.goal' IS NOT NULL
                      AND t.ended_at IS NOT NULL THEN coalesce((SELECT held FROM goal_wakes WHERE group_id=g.id),'') END AS held_report
@@ -381,13 +433,7 @@ impl<'a> Activity<'a> {
              LEFT JOIN turns child ON child.thread_id=c.thread AND child.turn_number=c.turn
              LEFT JOIN turn_changes edits ON edits.turn_id=child.id AND edits.project=?2
              LEFT JOIN start_needs n ON n.task=t.id
-             WHERE w.goal=?1 AND (EXISTS (SELECT 1 FROM visible v WHERE v.thread=g.parent_thread AND v.turn=g.parent_turn)
-                   OR EXISTS (SELECT 1 FROM goal_routes r JOIN project_goals p ON p.id=r.goal
-                       WHERE r.group_id=g.id AND p.thread=g.parent_thread AND p.project=?2
-                       AND p.thread NOT IN (SELECT value FROM json_each(?3))))
-               AND NOT EXISTS (SELECT 1 FROM fleet_inbox f WHERE f.task=t.id)
-               AND NOT EXISTS (SELECT 1 FROM promotions p WHERE p.child_thread=t.child_thread)
-               AND (f.binding->'$.goal' IS NOT NULL OR NOT coalesce(f.summary->>'$.independent',0))
+             {VISIBLE_TASKS}
              ORDER BY f.task IS NOT NULL AND t.ended_at IS NULL AND NOT (f.summary->>'$.independent')
                       AND (t.stop_scope IS NOT NULL OR f.summary->>'$.state' IN ('local-decision','question')) DESC,
                       f.binding->'$.goal' IS NOT NULL AND t.ended_at IS NULL AND NOT (f.summary->>'$.independent') DESC,
@@ -422,10 +468,22 @@ impl<'a> Activity<'a> {
                         }),
                         None => None,
                     };
+                    let version = match row.get::<_, Option<i64>>(15)? {
+                        Some(decision) => Some(Box::new(crowbar_protocol::lever::GoalVersion {
+                            assigned_revision: row.get::<_, i64>(14)? as u64,
+                            decision: decision as u64,
+                            chosen: row
+                                .get::<_, Option<String>>("chosen")?
+                                .map(|data| from_json(row, "chosen", &data))
+                                .transpose()?,
+                        })),
+                        None => None,
+                    };
                     Ok(GoalTask {
                         paired,
                         id: row.get(0)?,
                         group,
+                        version,
                         thread,
                         turn: row.get::<_, i64>(3)? as u64,
                         state,

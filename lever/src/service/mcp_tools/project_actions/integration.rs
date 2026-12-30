@@ -11,13 +11,14 @@ use crate::service::requests::task_scope;
 use crate::service::unix_now;
 use crowbar_protocol::lever::{
     INTEGRATION_STALE, IntegrateCopies, IntegrationAction, IntegrationNotice, IntegrationResult, IntegrationState,
-    ReviewCopies, RunProjectScript,
+    ReviewCopies, RunProjectScript, SelectedVersion,
 };
 use serde::Deserialize;
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
@@ -129,9 +130,11 @@ pub(super) fn prepare(
                 id: id.clone(),
             },
         };
-        let available = service
-            .available_copies(target, parent.as_deref())
-            .map_err(|error| if parent.is_some() { refused(PERSON) } else { error })?;
+        let available = match service.available_copies(target, parent.as_deref()) {
+            Ok(plan) => plan,
+            Err(_) if parent.is_some() => return Err(refused(PERSON)),
+            Err(error) => service.revised_goal_copy(id).ok_or(error)?,
+        };
         let ([row], [users]) = (available.review.copies.as_slice(), available.users.as_slice()) else {
             return Err(refused(INTEGRATION_STALE));
         };
@@ -151,6 +154,12 @@ pub(super) fn prepare(
         sources.push(source);
     }
     let goal = goals::selection(service, &project.id, request, &sources, caller)?;
+    if let Some(goal) = goal.as_deref() {
+        service.bind_goal_versions(&mut sources, goal).map_err(refused)?;
+        if parent.is_some() && sources.iter().any(|source| source.version.is_some()) {
+            return Err(refused(PERSON));
+        }
+    }
     let goal_points = match (&request.action, &goal) {
         (IntegrationAction::Inspect { .. }, Some(link)) => record
             .goal_application_points(Some(&link.goal))
@@ -175,7 +184,7 @@ enum Update {
 
 struct Running {
     peer: Option<u64>,
-    cancelled: bool,
+    cancelled: Arc<AtomicBool>,
     may_have_written: bool,
     settlement: Arc<Settlement>,
     pending: PendingProjectAction,
@@ -186,6 +195,22 @@ struct Running {
 }
 
 impl Running {
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+
+    fn applies_choice(&self, matches: impl Fn(&str, &SelectedVersion) -> bool) -> bool {
+        let (Operation::Integrate(request, _), Plan::Integrate(plan)) = (&self.pending.operation, &self.pending.plan)
+        else {
+            return false;
+        };
+        request.action.changes_files()
+            && plan.sources.iter().any(|source| {
+                matches!((&source.thread, &source.version), (Some(child), Some(version))
+                    if matches(child, &version.selection))
+            })
+    }
+
     fn authorize(&mut self, service: &mut Service, point: Option<&str>) -> bool {
         if !self.current(service) {
             return false;
@@ -206,7 +231,9 @@ impl Running {
     }
 
     fn current(&mut self, service: &Service) -> bool {
-        self.peer.is_some() && !self.cancelled && self.pending.integration_current(service, &self.folders)
+        self.peer.is_some()
+            && !self.cancelled.load(Ordering::Acquire)
+            && self.pending.integration_current(service, &self.folders)
     }
 
     fn answer(&mut self, service: &mut Service, result: Result<Completed, ProjectError>) -> RequestOutcome {
@@ -271,6 +298,8 @@ struct Inspection {
 pub(in crate::service::mcp_tools) struct Integrations {
     running: Vec<Running>,
     waiting: VecDeque<Inspection>,
+    #[cfg(feature = "test-support")]
+    release_on_shutdown: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl Integrations {
@@ -283,12 +312,13 @@ impl Integrations {
         for job in &mut self.running {
             if job.peer == Some(peer) {
                 job.peer = None;
+                job.cancel();
             }
         }
     }
 
-    pub(super) fn cancel(&mut self, thread: Option<&str>, turn: Option<u64>) {
-        for job in &mut self.running {
+    pub(super) fn cancel(&self, thread: Option<&str>, turn: Option<u64>) {
+        for job in &self.running {
             if thread.is_none()
                 || matches!(&job.pending.caller, Caller::Main(main)
                 if thread == Some(main.thread.as_str()) && turn.is_none_or(|turn| turn == main.caller.turn))
@@ -296,19 +326,7 @@ impl Integrations {
                     && matches!(&job.pending.plan, Plan::Integrate(plan)
                     if plan.goal.as_ref().is_some_and(|goal| Some(goal.thread.as_str()) == thread))
             {
-                job.cancelled = true;
-            }
-        }
-    }
-
-    pub(super) fn cancel_goal(&mut self, thread: &str, goal: &str) {
-        for job in &mut self.running {
-            if job
-                .pending
-                .writing_goal()
-                .is_some_and(|link| link.thread == thread && link.goal == goal)
-            {
-                job.cancelled = true;
+                job.cancel();
             }
         }
     }
@@ -324,7 +342,7 @@ impl Integrations {
     pub(super) fn writing_goals(&self) -> impl Iterator<Item = &crowbar_protocol::lever::IntegrationGoal> {
         self.running
             .iter()
-            .filter(|job| !job.cancelled)
+            .filter(|job| !job.cancelled.load(Ordering::Acquire))
             .filter_map(|job| job.pending.writing_goal())
     }
 
@@ -341,6 +359,12 @@ impl Integrations {
             matches!(&job.pending.plan, Plan::Integrate(plan)
             if plan.sources.iter().any(|source| source.copy.id == copy))
         })
+    }
+
+    pub(in crate::service::mcp_tools) fn applying_choice(&self, group: &str) -> bool {
+        self.running
+            .iter()
+            .any(|job| job.applies_choice(|_, version| version.group == group))
     }
 }
 
@@ -365,6 +389,26 @@ impl PendingProjectAction {
 }
 
 impl Service {
+    pub(in crate::service) fn cancel_chosen_integrations(&self, thread: &str) {
+        for job in &self.mcp.integrations.running {
+            if job.applies_choice(|child, _| child == thread) {
+                job.cancel();
+            }
+        }
+    }
+
+    pub(in crate::service) fn cancel_goal_integrations(&self, thread: &str, goal: &str) {
+        for job in &self.mcp.integrations.running {
+            if job
+                .pending
+                .writing_goal()
+                .is_some_and(|link| link.thread == thread && link.goal == goal)
+            {
+                job.cancel();
+            }
+        }
+    }
+
     pub(in crate::service) fn integrate_copies(
         &mut self,
         peer: u64,
@@ -467,6 +511,7 @@ impl Service {
         let job = Job {
             keeper: self.recovery_keeper().ok_or_else(|| refused(BUSY))?,
             settlement: Default::default(),
+            cancelled: Default::default(),
             reports: plan
                 .sources
                 .iter()
@@ -481,6 +526,7 @@ impl Service {
             at: unix_now(),
         };
         let settlement = job.settlement.clone();
+        let cancelled = job.cancelled.clone();
         let (wake, mut signal) = UnixStream::pair().map_err(|_| refused(BUSY))?;
         wake.set_nonblocking(true).map_err(|_| refused(BUSY))?;
         let (tx, updates) = mpsc::channel();
@@ -505,7 +551,7 @@ impl Service {
             peer: Some(peer),
             pending,
             folders: checked.clone(),
-            cancelled: false,
+            cancelled,
             may_have_written: false,
             settlement,
             worker,
@@ -518,8 +564,17 @@ impl Service {
         })
     }
 
+    pub(crate) fn cancel_integrations(&self) {
+        self.mcp.integrations.cancel(None, None);
+    }
+
     pub(in crate::service) fn stop_integrations(&mut self) {
+        self.cancel_integrations();
         self.mcp.integrations.waiting.clear();
+        #[cfg(feature = "test-support")]
+        if let Some(release) = self.mcp.integrations.release_on_shutdown.take() {
+            release();
+        }
         let workers: Vec<_> = self.mcp.integrations.running.drain(..).map(|job| job.worker).collect();
         for worker in workers {
             let _ = worker.join();
@@ -528,6 +583,24 @@ impl Service {
 
     pub(in crate::service) fn integration_fds(&self) -> impl Iterator<Item = RawFd> {
         self.mcp.integrations.running.iter().map(|job| job.wake.as_raw_fd())
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn release_on_shutdown_for_test(&mut self, release: impl FnOnce() + Send + 'static) {
+        self.mcp.integrations.release_on_shutdown = Some(Box::new(release));
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn hold_write_authorization_for_test(&mut self) -> impl FnOnce() + use<> {
+        let mut running = std::mem::take(&mut self.mcp.integrations.running);
+        let [job] = running.as_mut_slice() else { panic!() };
+        let Ok(Update::Authorize(None, send)) = job.updates.try_recv() else {
+            panic!("Expected a request to write")
+        };
+        let granted = job.authorize(self, None);
+        self.mcp.integrations.running = running;
+        assert!(granted);
+        move || assert!(send.send(granted).is_ok(), "The worker stopped waiting for permission")
     }
 
     pub(in crate::service) fn advance_integrations(&mut self) -> Vec<(u64, RequestOutcome)> {

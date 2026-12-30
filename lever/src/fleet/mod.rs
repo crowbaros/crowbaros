@@ -4,9 +4,20 @@ mod trust;
 mod worker;
 
 pub(crate) use hub::{Fleet, MAX_CONNECTIONS, Update};
-pub(crate) use worker::{ProjectContact, ProjectJob, Route};
+pub(crate) use worker::{ProjectContact, ProjectJob, Route, Transfer};
 
-use crowbar_protocol::lever::{ErrorCode, FleetCopy, FleetPair, ProjectPlace};
+use crowbar_protocol::lever::{ErrorCode, FleetCopy, FleetMachine, FleetPair, FleetReply, ProjectPlace};
+
+pub(crate) fn saved_pairs(state: &std::path::Path) -> Option<(FleetMachine, Vec<FleetPair>)> {
+    let trust = trust::Trust::new(state.to_owned());
+    match trust.list().ok()? {
+        FleetReply::List {
+            local: Some(local),
+            pairs,
+        } => Some((local, pairs)),
+        _ => None,
+    }
+}
 
 type Result<T> = std::result::Result<T, Failure>;
 

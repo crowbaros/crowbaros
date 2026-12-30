@@ -639,6 +639,7 @@ impl ThreadAtWork {
 
 #[derive(Clone)]
 pub(crate) struct FolderVisit {
+    pub(crate) state: Option<PathBuf>,
     pub(crate) project: String,
     pub(crate) folder: CopyFolder,
     pub(crate) copy_by_default: bool,
@@ -655,6 +656,7 @@ impl FolderVisit {
         let mut paths = RealPaths::new();
         Ok(WorkFolder {
             git: copies::starts(path).unwrap_or_default(),
+            recovery_points: Vec::new(),
             writers: self
                 .at_work
                 .iter()
@@ -711,7 +713,7 @@ pub(crate) enum CheckedFolders {
         before: Option<String>,
     },
     ReopenedCopy(Box<ProjectCopy>),
-    Visited(Box<WorkFolder>),
+    Visited(Box<WorkFolder>, Vec<String>),
     Recovery(Recovery),
     ForkCopy(Box<ForkChoice>, Vec<Folder>),
     Listing(DirListing),
@@ -734,7 +736,7 @@ impl FolderJob {
         Self::Availability(ids.into(), projects)
     }
 
-    pub(crate) fn run(self, home: &Path, deadline: Instant) -> Result<CheckedFolders, ProjectError> {
+    pub(crate) fn run(self, home: &Path) -> Result<CheckedFolders, ProjectError> {
         Ok(match self {
             Self::Recover(request, reserved, paths) => {
                 let folder = Folder::recover(&request, home, reserved)?;
@@ -789,7 +791,14 @@ impl FolderJob {
                     .map(|folders| FolderFingerprint::checked(&folders));
                 CheckedFolders::Move(request, CheckedMove { folders, origin }, returning)
             }
-            Self::Visit(visit) => CheckedFolders::Visited(Box::new(visit.check(home)?)),
+            Self::Visit(visit) => {
+                let points = visit
+                    .state
+                    .as_deref()
+                    .and_then(|state| super::recovery::copy::available(state, &visit.project, &visit.folder).ok())
+                    .unwrap_or_default();
+                CheckedFolders::Visited(Box::new(visit.check(home)?), points)
+            }
             Self::Recovery(job) => CheckedFolders::Recovery(job.run()?),
             Self::InspectCopies(page, uses) => CheckedFolders::Copies {
                 copies: page
@@ -805,7 +814,6 @@ impl FolderJob {
                 CheckedFolders::ForkCopy(choice, folders)
             }
             Self::ReopenCopy(copy) => {
-                copies::recover(&copy, deadline)?;
                 copies::verify_launch(&copy)?;
                 CheckedFolders::ReopenedCopy(copy)
             }

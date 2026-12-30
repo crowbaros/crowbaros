@@ -4,7 +4,7 @@ use crate::format::escape_prompt_json;
 use crate::project::ProjectError;
 use crate::project::copies::SHOW_CHANGES;
 use crate::store::{TaskResult, left_out};
-use crowbar_protocol::lever::{CopyExclusion, CopyExclusions, ProjectCopy};
+use crowbar_protocol::lever::{CopyExclusion, CopyExclusions, CopyStart, ProjectCopy};
 use std::path::Path;
 
 const NOT_SHOWN: &str = "An error names what Git could not read. The diff leaves out new files that Git ignores and nobody committed, \
@@ -75,9 +75,16 @@ impl OwnCopy<'_> {
         }
         if let Some(git) = &copy.git {
             if self.writes {
+                let start = match copy.start {
+                    CopyStart::RecoveryPoint(_) => {
+                        "The starting commit contains the saved working files, including uncommitted edits."
+                    }
+                    _ => {
+                        "Don’t use git diff lever-start alone: it shows files the parent never added to Git as deleted."
+                    }
+                };
                 lines.push(format!(
-                    "To see what you changed, run {SHOW_CHANGES} here. {NOT_SHOWN} \
-                     Don’t use git diff lever-start alone: it shows files the parent never added to Git as deleted."
+                    "To see what you changed, run {SHOW_CHANGES} here. {NOT_SHOWN} {start}"
                 ));
             }
             if git.previous_revision.is_some() {
@@ -211,7 +218,7 @@ impl Service {
             guidance_on_copies(above.map(String::as_str))
         };
         if versions {
-            guidance.push_str(" Keep the alternative versions in their own copies. Compare their evidence and tell the person where to inspect each version. Choosing saves a preference only. Leave the project and all versions alone until the person asks for a separate action.");
+            guidance.push_str(" Keep the alternatives in their own copies. Compare the evidence for each, including any failed or unavailable version. The person can open Compare versions from the goal or the assignment. Choosing saves a preference only. Leave selection, preview and application to the person. A check in a copy does not verify the project.");
         }
         Ok(guidance)
     }
@@ -302,6 +309,19 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_delegate_knows_which_turn_its_copy_precedes_and_which_files_the_starting_commit_holds() {
+        let mut copy = copy(true);
+        copy.start = CopyStart::RecoveryPoint(crowbar_protocol::lever::RecoveryStart {
+            thread: "t-book".into(),
+            turn: 3,
+        });
+        let text = told(&copy);
+        assert!(text.contains("made from the files saved before turn 3 in t-book."));
+        assert!(text.contains("The starting commit contains the saved working files"));
+        assert!(!text.contains("files the parent never added"));
     }
 
     #[test]

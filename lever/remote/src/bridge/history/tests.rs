@@ -72,6 +72,10 @@ fn a_delete_is_asked_once_and_only_its_own_thread_counts_as_deleted() {
             "Stop this thread.",
         ),
         (
+            json!({"reply":"error","code":"confirm-archive-delete","message":"Review the archive here."}),
+            "Review the archive here.",
+        ),
+        (
             json!({"reply":"deleted","thread":"other"}),
             "Lever could not complete this request.",
         ),

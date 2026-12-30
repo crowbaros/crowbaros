@@ -3,7 +3,7 @@ mod details;
 mod paired;
 
 use super::*;
-use crate::agent::controller::{GoalAction, GoalEdit, GoalTarget, GoalsPanel};
+use crate::agent::controller::{GoalAction, GoalCopies, GoalEdit, GoalTarget, GoalsPanel};
 use crate::drawer::focus::{reveal_chosen_row, reveal_on_focus};
 use crate::drawer::render::forks::relation;
 use crate::drawer::render::notes::{field_box, line};
@@ -61,6 +61,14 @@ pub(super) fn shortcuts(goals: &GoalsPanel) -> &'static [&'static str] {
         &["↑↓ revision", "I source", "PgUp/Dn read", "Esc back"]
     } else if goals.latest.is_none() {
         &["Esc close"]
+    } else if goals.current().is_some_and(|row| {
+        row.state == GoalState::Open
+            && goals
+                .status
+                .get(&row.goal)
+                .is_some_and(|status| status.single_version_group().is_some())
+    }) {
+        &["↑↓ move", "A versions", "Tab links", "H history", "Esc close"]
     } else if goals.current().is_some_and(|row| goals.status.contains_key(&row.goal)) {
         &["↑↓ move", "O open", "I source", "Tab links", "H history", "Esc close"]
     } else {
@@ -201,7 +209,7 @@ fn revision_actions(
                     "goal-review-result",
                     "Review result",
                     "V",
-                    GoalAction::Copies(target.clone(), Some(saved.point.clone())),
+                    GoalAction::Copies(target.clone(), GoalCopies::Result(saved.point.clone())),
                     true,
                 )
                 .aria_description("Inspect the destination, its last project check and recovery choices."),
@@ -212,7 +220,7 @@ fn revision_actions(
                 "goal-machine",
                 "Send to machine",
                 "L",
-                GoalAction::Paired(crate::agent::controller::PairedAction::SendTo(target.clone())),
+                GoalAction::Paired(crate::agent::controller::PairedGoalAction::SendTo(target.clone())),
                 true,
             ));
             actions = actions.child(
@@ -220,7 +228,7 @@ fn revision_actions(
                     "goal-copies",
                     "Compare copies",
                     "P",
-                    GoalAction::Copies(target.clone(), None),
+                    GoalAction::Copies(target.clone(), GoalCopies::Project),
                     true,
                 )
                 .aria_description("Choose changes for this goal. The project stays unchanged until you apply them."),

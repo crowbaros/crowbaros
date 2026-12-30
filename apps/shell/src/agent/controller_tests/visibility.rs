@@ -56,6 +56,63 @@ fn new_from_threads(ctrl: &mut AgentController) {
     assert_eq!(fetches(&effects), 0);
 }
 
+#[test]
+fn returning_to_a_running_thread_after_a_sign_in_timeout_checks_its_steering_offer() {
+    let mut ctrl = connected_controller();
+    let instances = |state: &str| {
+        AgentEvent::Instances(serde_json::from_value(json!({"instances":[
+            {"id":"work","name":"Work","kind":"codex","enabled":true,"program":"example","state":state},
+            {"id":"other","name":"Other","kind":"claude-code","enabled":true,"program":"example","state":"signed-in"}
+        ]})).unwrap())
+    };
+    let open = |ctrl: &mut AgentController, id: &str, working: bool| {
+        let mut effects = act(ctrl, ThreadAction::Open(id.into()));
+        effects.extend(
+            ctrl.handle_event(
+                parse_agent_event(&json!({
+                    "reply":"resumed","thread":id,"instance":id,"working":working,"cwd":"/tmp",
+                    "turns":[{"turn":1,"message":"Read","state":if working {"working"} else {"done"}}]
+                }))
+                .unwrap(),
+            ),
+        );
+        effects
+    };
+    let receive = |ctrl: &mut AgentController, id: &str, steering: bool| {
+        ctrl.handle_event(AgentEvent::Catalog {
+            scope: ctrl.state().catalog_scope(),
+            instance: Some(id.into()),
+            reply: Box::new(
+                parse_agent_event(&json!({
+                    "reply":"models","instance":id,"supported":true,"steering":steering,
+                    "default":"reader","models":[{"id":"reader","name":"Reader"}]
+                }))
+                .unwrap(),
+            ),
+        });
+    };
+    ctrl.handle_event(instances("checking-sign-in"));
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    open(&mut ctrl, "work", true);
+    receive(&mut ctrl, "work", true);
+    ctrl.handle_event(instances("sign-in-unknown"));
+    assert!(ctrl.state().can_send());
+    open(&mut ctrl, "other", false);
+    receive(&mut ctrl, "other", false);
+    let effects = open(&mut ctrl, "work", true);
+    assert!(has_command(&effects, |cmd| matches!(cmd,
+        AgentCommand::FetchModes {instance: Some(id), refresh: false, ..} if id == "work"
+    )));
+    assert!(!ctrl.state().can_send());
+    receive(&mut ctrl, "work", true);
+    assert!(ctrl.state().can_send());
+    ctrl.handle_event(AgentEvent::Done {
+        thread: "work".into(),
+        turn: 1,
+    });
+    assert!(!ctrl.state().can_send());
+}
+
 fn cold_composer() -> AgentController {
     let mut ctrl = connected_controller();
     ctrl.handle_event(AgentEvent::Status(StatusInfo {

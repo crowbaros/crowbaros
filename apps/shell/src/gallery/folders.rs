@@ -6,16 +6,17 @@ use crate::agent::types::unix_now;
 use crate::agent::{AgentEvent, AgentIntent, ThreadAction};
 use crowbar_protocol::lever::{
     CheckWorkFolder, CopyExclusion, CopyExclusions, CopyFolder, CopyGit, CopyStart, CopyUser, FolderWriter, GitStarts,
-    ProjectCopy, ProjectCopyStatus, WorkFolder,
+    ProjectCopy, ProjectCopyStatus, RecoveryChoice, RecoveryStart, WorkFolder,
 };
 
-const SCENES: [&str; 8] = [
+const SCENES: [&str; 9] = [
     "draft-folder",
     "draft-writers",
     "draft-unchecked",
     "draft-copying",
     "draft-copy-failed",
     "draft-copy",
+    "draft-recovery",
     "folder-picker",
     "folder-picker-plain",
 ];
@@ -81,12 +82,26 @@ fn look(found: Result<Box<WorkFolder>, String>) -> AgentEvent {
     }
 }
 
+fn point(turn: u64) -> RecoveryStart {
+    RecoveryStart {
+        thread: "t-ending".into(),
+        turn,
+    }
+}
+
 fn folder(git: bool, busy: bool) -> AgentEvent {
     look(Ok(Box::new(WorkFolder {
         project: PROJECT.into(),
         folder: FOLDER.into(),
         copy_by_default: false,
         earlier: None,
+        recovery_points: (1..=5)
+            .rev()
+            .map(|turn| RecoveryChoice {
+                point: point(turn),
+                title: "Rewrite the ending".into(),
+            })
+            .collect(),
         git: git.then(|| GitStarts {
             branch: Some("main".into()),
             committed: true,
@@ -149,6 +164,17 @@ pub(super) fn scene(name: &str) -> Option<Scene> {
             act(FolderAction::Create(CopyStart::Current)),
             made(Ok(Box::new(copy("c-41f0", CopyStart::Current, git, left_out())))),
         ]),
+        "draft-recovery" => {
+            let start = CopyStart::RecoveryPoint(point(3));
+            let mut omitted = left_out();
+            for reason in &mut omitted {
+                reason.examples.clear();
+            }
+            then.extend([
+                act(FolderAction::Create(start.clone())),
+                made(Ok(Box::new(copy("c-41f0", start, git, omitted)))),
+            ]);
+        }
         "folder-picker" | "folder-picker-plain" => {
             let mut copies = vec![ProjectCopyStatus {
                 copy: copy("c-41f0", CopyStart::Current, git, left_out()),

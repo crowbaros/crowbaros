@@ -30,6 +30,15 @@ CREATE TABLE IF NOT EXISTS points (
     interrupted INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS points_by_parent ON points(parent);
+CREATE TABLE IF NOT EXISTS copy_coverage (
+    point TEXT PRIMARY KEY REFERENCES points(id) ON DELETE CASCADE,
+    partial INTEGER NOT NULL,
+    omissions TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS prepared_copies (
+    point TEXT PRIMARY KEY REFERENCES points(id) ON DELETE CASCADE,
+    paths BLOB NOT NULL
+);
 CREATE TABLE IF NOT EXISTS turn_ends (
     point TEXT PRIMARY KEY REFERENCES points(id) ON DELETE CASCADE,
     through INTEGER NOT NULL
@@ -329,12 +338,29 @@ impl Book {
                 "Could not open the saved recovery points: {error}"
             )));
         }
-        Ok(Self {
-            conn: connect(path).map_err(|error| storage(&error))?,
+        Ok(Self::from_connection(
+            path,
+            connect(path).map_err(|error| storage(&error))?,
+        ))
+    }
+
+    pub(super) fn read_only(path: &Path) -> Result<Option<Self>, ProjectError> {
+        if !path.try_exists()? {
+            return Ok(None);
+        }
+        let conn =
+            Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|error| storage(&error))?;
+        conn.busy_timeout(BUSY_TIME).map_err(|error| storage(&error))?;
+        Ok(Some(Self::from_connection(path, conn)))
+    }
+
+    fn from_connection(path: &Path, conn: Connection) -> Self {
+        Self {
+            conn,
             expired_integrations: Vec::new(),
             free: free_space,
             folder: path.parent().unwrap_or(Path::new(".")).to_owned(),
-        })
+        }
     }
 
     pub(super) fn has(&self, digest: &Digest) -> rusqlite::Result<bool> {
@@ -342,6 +368,10 @@ impl Book {
     }
 
     pub(super) fn save_start(&mut self, start: &Start) -> Result<(), ProjectError> {
+        self.save_start_with_paths(start, None)
+    }
+
+    pub(super) fn save_start_with_paths(&mut self, start: &Start, paths: Option<Digest>) -> Result<(), ProjectError> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -384,6 +414,20 @@ impl Book {
                 stopped: snapshot.is_stopped(),
             }
             .insert(&tx)?;
+            if let Some(paths) = paths {
+                tx.execute(
+                    "INSERT INTO prepared_copies(point,paths) VALUES (?1,?2)",
+                    params![start.point, paths],
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO copy_coverage(point,partial,omissions) VALUES (?1,?2,?3)",
+                params![
+                    start.point,
+                    snapshot.is_partial(),
+                    serde_json::json!(snapshot.omissions).to_string()
+                ],
+            )?;
             for (path, mode) in &snapshot.folders {
                 if let Some(path) = path.to_str() {
                     keep_folder(&tx, &start.point, path, *mode)?;

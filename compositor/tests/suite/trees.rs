@@ -24,6 +24,7 @@ use fulcrum_wire::protocol::{
 use super::agent_socket::ask_reply;
 
 mod app;
+pub(crate) use app::acts::{complete_act, offer, revision};
 
 const OVERLAY: u32 = 3;
 const SHORT: Duration = Duration::from_millis(300);
@@ -165,7 +166,7 @@ fn watched(events: &[BridgeEvent]) -> Vec<&str> {
         .iter()
         .filter_map(|e| match e {
             BridgeEvent::Watch { window_id, .. } => Some(window_id.as_str()),
-            BridgeEvent::Unwatch { .. } => None,
+            _ => None,
         })
         .collect()
 }
@@ -175,7 +176,7 @@ fn unwatched(events: &[BridgeEvent]) -> Vec<&str> {
         .iter()
         .filter_map(|e| match e {
             BridgeEvent::Unwatch { window_id } => Some(window_id.as_str()),
-            BridgeEvent::Watch { .. } => None,
+            _ => None,
         })
         .collect()
 }
@@ -411,7 +412,7 @@ fn the_bridge_hears_each_windows_process_title_and_geometry_and_their_changes() 
                 geometry,
                 ..
             } => Some((window_id.clone(), *pid, title.clone(), *alike, *geometry)),
-            BridgeEvent::Unwatch { .. } => None,
+            _ => None,
         })
         .collect();
     assert_eq!(

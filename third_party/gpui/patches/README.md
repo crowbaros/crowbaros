@@ -110,11 +110,11 @@ neither ask for nor receive its PNG (#362).
 
 The clipboard now offers each image's own MIME type and sends its encoded bytes
 when that type is asked for. It still offers the three text aliases for text,
-joins text entries as before, and keeps the process-local MIME marker GPUI uses
-to keep clipboard metadata. Mixed items offer both kinds, without duplicate
-types. Paths offer their text, as GPUI does. The primary selection keeps its
-text behavior. Nothing is encoded or decoded in the clipboard callback. The
-choice is in `gpui_linux/src/linux/wayland/clipboard/data.rs`, which
+joins text entries as before, and keeps clipboard metadata local to GPUI.
+Mixed items offer both kinds, without duplicate types. Paths offer their
+text, as GPUI does. The primary selection keeps its text behavior.
+Nothing is encoded or decoded in the clipboard callback. The choice is in
+`gpui_linux/src/linux/wayland/clipboard/data.rs`, which
 `libs/crowbar-ui/tests/gpui_copy/clipboard.rs` compiles.
 
 ### file-clipboard: file selections on Wayland
@@ -305,6 +305,25 @@ bus fallback, and render a test window whose controls and commands change.
 The [compositor check](../../../lab/void/README.md) reads Calculator after
 an input op waits for its frame.
 
+### tree-acts
+
+Version 2 of the app tree protocol lets GPUI offer a presented tree for
+acts (#1675). Each change has a fresh stamp. GPUI redraws a dirty window
+before the Wayland adapter resolves the request. A hover repaint can leave
+the controls unchanged. A changed tree, size or scale, a different surface
+or stamp, or a blocked or removed window refuses the act. GPUI builds a
+named command without arguments and checks it on the current dispatch
+path or among the app listeners. A control act
+goes to the original AccessKit node through GPUI's accessibility dispatch.
+For a button with an ordinary click listener, GPUI calls that listener
+directly. Another element covering its center cannot receive the click.
+
+Keep the callback synchronous so the answer goes with the dispatch. The
+[adapter tests](../../../libs/crowbar-ui/tests/gpui_copy/app_tree.rs)
+check the version 2 wire against Fulcrum's fixtures and dispatch a command
+and a button in a rendered window. The compositor check exercises both
+in Calculator.
+
 ### layer-margin
 
 A layer's margins were fixed when its window opened, so the shell could not
@@ -386,6 +405,40 @@ press without treating a focus report or a key release as a press. Num Lock
 can leave GPUI's modifier state unchanged, and Caps Lock can turn off on
 release. Only the press wakes the card. The usual modifier reports still
 drive the Caps Lock indicator.
+
+### clipboard-sources
+
+A person and several Agent threads can each have a copy from the same
+Wayland connection. Each clipboard or primary selection source carries a
+fresh random MIME marker. Fulcrum offers the marker only to the connection
+that created it. It begins with `application/x-gpui-`, followed by the
+connection and source IDs, each 32 lowercase hexadecimal digits, with a
+hyphen between them. GPUI uses that marker to find the original item when
+Wayland asks it to send a format or offers the item back to the app.
+A local offer must match the source's formats. Cancelling a source releases
+its item. A connection can hold 128 live sources of each kind, enough for
+the person, all 64 threads and pending replacements. At the limit GPUI
+refuses a new copy until a source is cancelled.
+
+`App::write_to_clipboard_with_local_data` keeps app state alongside the
+source. Only `App::local_clipboard_data` on that source's own offer can
+retrieve it. Files uses it to track which cuts have been used or dismissed,
+even when two cuts contain the same files. For its own cuts, Files takes
+the paths and file identities from the current source's local state.
+For cuts from another Files client, it reads them from the offered bytes.
+`App::refresh_on_clipboard_change` keeps the cut marks and an open Paste
+menu current when the offer changes.
+
+For a write that will finish later, call `App::clipboard_writer` during
+the input and use its writer once the bytes are ready. Files uses this
+writer to clear a completed cut if the clipboard revision still matches.
+The writer keeps the initiating Wayland serial and a weak reference
+to the connection. The writer reports whether it submitted the request.
+Only the compositor knows whether it accepted it.
+
+The [clipboard tests](../../../libs/crowbar-ui/tests/gpui_copy/clipboard.rs)
+use socket pairs for delayed sends, restored offers and cancellation.
+They also check a delayed write across a change of input.
 
 ### named-inputs
 

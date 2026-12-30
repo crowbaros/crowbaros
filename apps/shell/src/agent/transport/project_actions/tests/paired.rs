@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::types::PairedAnswer;
+use crate::agent::types::PairedGoalAnswer;
 use crowbar_protocol::lever::{
     DelegateStatus, FleetLimits, FleetReply, FleetReport, FleetTaskReceipt, FleetTaskReport, FleetTaskState,
     LinkedGoalTask, LinkedProjectRequest,
@@ -66,7 +66,7 @@ fn an_unconfirmed_receipt_is_not_a_confirmed_contact() {
         response: FleetReport::Task(Box::new(FleetTaskReport::Receipt(Box::new(receipt)))),
     }));
     peer.write_all(&encode_frame(&reply)).unwrap();
-    let PairedAnswer::Saved { contact, task } = waiting.join().unwrap().unwrap() else {
+    let PairedGoalAnswer::Saved { contact, task } = waiting.join().unwrap().unwrap() else {
         panic!()
     };
     assert_eq!(task, "member");

@@ -2,7 +2,7 @@ use super::{Connection, Ended, identity, io, plain, refused, show};
 use crowbar_protocol::lever::{
     ClientRequest, FleetDestination, FleetPair, FleetReply, FleetRequest, LinkedProject, LinkedProjectReply as Answer,
     LinkedProjectRequest as Request, LinkedThread, MachineId, OwnedThread, ProjectOffer, ProjectPlace, ProjectReport,
-    ProjectStart, ProjectVisit, Reply,
+    ProjectStart, ProjectVisit, Reply, ThreadState,
 };
 use std::net::SocketAddr;
 
@@ -423,6 +423,11 @@ fn run(lever: &mut Connection, link: &LinkedProject, action: &Visit) -> io::Resu
     match report {
         ProjectReport::Opened { thread, turns, before } => {
             summary(&thread);
+            if thread.state == ThreadState::Working {
+                println!("Shared messages appear when work ends.");
+            } else if turns.is_empty() {
+                println!("No messages are available to share. Check this thread on its machine.");
+            }
             for turn in turns {
                 println!(
                     "Turn {}  {}\nYou    {}\nAgent  {}",

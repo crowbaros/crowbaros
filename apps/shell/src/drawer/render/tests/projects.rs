@@ -11,6 +11,7 @@ mod menu;
 mod moves;
 mod new_folder;
 mod organization;
+mod paired;
 mod search;
 
 use super::{click_drawer_control, drawer_test_model, new_thread_before_inventory};
@@ -340,7 +341,7 @@ fn connected_before_first_model() -> AgentEvent {
             harness_started: false,
             harnesses: Vec::new(),
             harness_ids: Vec::new(),
-            pending_sign_in: Vec::new(),
+            sign_in: Default::default(),
             free_hosted_models: false,
             models_chosen: false,
             default_mode: None,
@@ -403,6 +404,14 @@ fn the_first_status_and_refresh_show_sign_in_without_an_instances_reply(cx: &mut
             assert_eq!(m.agent.render_snapshot().send_blocker(), Some("Checking sign-in…"));
         });
     }
+    deliver(&view, win, status("sign-in-unknown"));
+    model.read_with(win, |m, _| {
+        assert!(m.agent.not_ready().unwrap().why.contains("Check harnesses"));
+        assert_eq!(
+            m.agent.render_snapshot().send_blocker(),
+            Some("Choose Check harnesses in Lever Settings")
+        );
+    });
     let settled = json!({"event":"instances","instances":[{
         "id":"work","kind":"codex","name":"Work","program":"codex","enabled":true,"state":"not-signed-in"
     }]});
@@ -452,7 +461,7 @@ fn the_first_run_card_waits_for_sign_in_before_suggesting_setup(cx: &mut TestApp
             "id":"work","kind":"codex","name":"Work","program":"codex","enabled":true,"state":state
         }]})
     };
-    for answer in ["not-signed-in", "signed-in"] {
+    for answer in ["sign-in-unknown", "not-signed-in", "signed-in"] {
         deliver(&view, win, instance("checking-sign-in"));
         assert!(!has(win, Role::Button, "Open Lever Settings"));
         assert!(!has(win, Role::Button, "Sign in"));
@@ -465,9 +474,32 @@ fn the_first_run_card_waits_for_sign_in_before_suggesting_setup(cx: &mut TestApp
         assert!(!has(win, Role::Status, "Checking sign-in…"));
         assert_eq!(has(win, Role::Button, "Sign in"), answer == "not-signed-in");
         model.read_with(win, |m, _| {
-            assert_eq!(m.agent.state().needs_first_run_card(), answer == "not-signed-in");
+            assert_eq!(m.agent.state().needs_first_run_card(), answer != "signed-in");
         });
+        if answer == "sign-in-unknown" {
+            assert!(has(win, Role::Button, "Open Lever Settings"));
+        }
     }
+}
+
+#[gpui::test]
+fn the_first_run_card_names_the_harness_to_sign_in_to_when_another_check_failed(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = before_first_model(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 320., false, cx));
+    win.simulate_resize(size(px(320.), px(720.)));
+    deliver(
+        &view,
+        win,
+        json!({"reply":"instances","instances":[
+            {"id":"work","kind":"claude-code","name":"Work","program":"claude","enabled":true,"state":"sign-in-unknown"},
+            {"id":"codex","kind":"codex","name":"Codex","program":"codex","enabled":true,"state":"not-signed-in"}
+        ]}),
+    );
+    assert!(has(win, Role::Button, "Sign in to Codex"));
+    assert!(!has(win, Role::Button, "Sign in"));
+    assert!(has(win, Role::Button, "Open Lever Settings"));
 }
 
 #[gpui::test]

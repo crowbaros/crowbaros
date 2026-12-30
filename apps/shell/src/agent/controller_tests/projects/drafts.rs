@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 mod conversations;
 mod linked;
+mod paired;
 mod secrets;
 mod work_folder;
 

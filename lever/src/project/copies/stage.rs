@@ -132,22 +132,24 @@ impl Stage {
         self.discard_on_failure = false;
     }
 
-    pub(super) fn publish(
+    pub(super) fn publish<T>(
         &mut self,
         permit: impl Fn() -> Result<()>,
-        verify_source: impl FnOnce(&Path) -> Result<()>,
+        verify_source: impl FnOnce(&Path, &File) -> Result<T>,
+        confirm: impl FnOnce(&T) -> Result<()>,
     ) -> Result<()> {
         permit()?;
         let path = Path::new(&self.working.path);
         let target = path.file_name().ok_or_else(|| failure("Missing copy name."))?;
         self.directory.sync_all()?;
         let staging_path = self.staging_path();
-        verify_source(&staging_path)?;
+        let guard = verify_source(&staging_path, &self.directory)?;
         verify(&CopyFolder {
             path: staging_path.to_string_lossy().into_owned(),
             identity: self.working.identity.clone(),
         })?;
         permit()?;
+        confirm(&guard)?;
         renameat_with(
             &self.parent,
             self.name.as_str(),
@@ -162,6 +164,7 @@ impl Stage {
                 ProjectError::from(err)
             }
         })?;
+        drop(guard);
         let _ = self.parent.sync_all();
         Ok(())
     }

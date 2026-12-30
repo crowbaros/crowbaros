@@ -13,7 +13,7 @@ use crate::{
     limits::CLIENT_TREE_UPDATES,
     model::{
         ids::{ClientId, parse_window_id},
-        trees::{Node, Staged, Tree, TreeState},
+        trees::{Node, Receiver, Staged, Tree, TreeState},
     },
 };
 
@@ -96,6 +96,12 @@ impl State {
                 if self.trees.bridge() == Some((client_id, object_id)) {
                     self.tree_bridge_gone();
                 }
+            }
+            crowbar_agent_tree_bridge_v1::Request::Ready { serial } => {
+                self.tree_act_reply(Receiver::Bridge(client_id, object_id), serial, None);
+            }
+            crowbar_agent_tree_bridge_v1::Request::Finished { serial, accepted } => {
+                self.tree_act_reply(Receiver::Bridge(client_id, object_id), serial, Some(accepted));
             }
         }
         Ok(())
@@ -192,6 +198,11 @@ impl State {
                     staged.replace = true;
                 }
             }
+            Request::Offer { stamp } => {
+                if let Some(staged) = self.trees.staged_mut(key) {
+                    staged.stamp = stamp;
+                }
+            }
             Request::Commit { focus } => {
                 let Some(staged) = self.trees.take_staged(key) else {
                     return;
@@ -247,6 +258,7 @@ impl State {
         }
         next.nodes.extend(staged.nodes);
         next.focus = focus;
+        next.stamp = staged.stamp;
         next.finish()?;
         let count = next.nodes.len() as u32;
         let Some(tree) = self.trees.tree_mut(surface) else {
@@ -325,6 +337,13 @@ impl State {
                 && tree.told != watch
             {
                 tree.told = watch.clone();
+                let previous = tree.contents.clone();
+                if tree.contents.stamp != 0 {
+                    let contents = Rc::make_mut(&mut tree.contents);
+                    contents.stamp = 0;
+                    contents.revision.clear();
+                    self.send_tree_change(surface, Some(&previous));
+                }
                 self.send_watch(surface, &watch);
             }
         }

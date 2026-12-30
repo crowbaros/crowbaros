@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import desktop_check
-from scenarios import alternatives as route, alternatives_turn as script
+from scenarios import alternatives as route, alternatives_turn as script, goal_versions
 
 
 def example():
@@ -31,6 +31,40 @@ def example():
 
 
 class Alternatives(unittest.TestCase):
+    def test_only_the_exact_pair_of_turns_on_the_current_goal_can_support_the_result(self):
+        _, review, _ = example()
+        work = dict(goal='guide', expected_revision=2)
+        review['goal'] = dict(goal='guide', current_revision=2, state='open')
+        sources = []
+        copies = []
+        for index, turn in [(0, 2), (2, 1)]:
+            row = review['versions'][index]
+            choice = dict(goal_revision=2, turn=turn, outcome='done', revision=row['revision'])
+            row['alternative'].update(chosen=choice, decision=3)
+            copies.append(row['copy']['copy_id'])
+            sources.append(dict(copy=copies[-1], thread=row['child']['thread'],
+                                version=dict(group=review['group'], task=row['task'], basis='common',
+                                             decision=3, chosen=deepcopy(choice))))
+        self.assertTrue(goal_versions.pair(review, work))
+        self.assertTrue(goal_versions.same_choice(sources, review))
+        for key, value in [('goal_revision', 1), ('turn', 4), ('outcome', 'failed'), ('revision', 'new')]:
+            other = deepcopy(review)
+            other['versions'][0]['alternative']['chosen'][key] = value
+            self.assertFalse(goal_versions.pair(other, work))
+            self.assertFalse(goal_versions.same_choice(sources, other))
+        for key in ('task', 'group', 'basis', 'decision'):
+            changed = deepcopy(sources)
+            changed[1]['version'][key] = 'wrong'
+            self.assertFalse(goal_versions.same_choice(changed, review))
+        self.assertFalse(goal_versions.same_choice(sources[:1], review))
+        changes = [dict(id='first', copy=copies[0], path='chapter.txt'),
+                   dict(id='competing', copy=copies[1], path='chapter.txt'),
+                   dict(id='third', copy=copies[1], path='tickets.txt')]
+        self.assertEqual(goal_versions.selection(changes, copies), ['first', 'third'])
+        for bad in [changes[:2], changes + changes[:1], changes[:2] + [dict(changes[2], blocked='Missing')]]:
+            with self.assertRaises(AssertionError):
+                goal_versions.selection(bad, copies)
+
     def test_the_desktop_scenario_prepares_the_chapter_the_assignments_expect(self):
         session = Mock()
         env = dict(PATH=os.environ['PATH'], GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
@@ -143,7 +177,8 @@ class Alternatives(unittest.TestCase):
             pages = []
             for task, assignment in zip(receipt['tasks'], group['assignments'], strict=True):
                 self.assertEqual(assignment['access'], 'parent')
-                self.assertEqual(assignment['files'], ['chapter.txt'])
+                expected = ['chapter.txt', 'tickets.txt'] if assignment['brief'] == script.TICKETS else ['chapter.txt']
+                self.assertEqual(assignment['files'], expected)
                 child = task['child']
                 cwd = root / f'{child}.cwd'
                 cwd.write_text(str(root))
@@ -160,6 +195,8 @@ class Alternatives(unittest.TestCase):
                 self.assertEqual(calls[-1]['arguments'], dict(id=script.EDITOR + '.desktop', files=[str(page)]))
             expected = [script.ORIGINAL + ending + '\n' for ending in script.ENDINGS.values()]
             self.assertEqual([p.read_text() for p in pages], expected)
+            self.assertEqual([p.with_name('tickets.txt').is_file() for p in pages], [False, False, True])
+            self.assertEqual(pages[2].with_name('tickets.txt').read_text(), script.TICKETS + '\n')
             script.respond(root, 'child-0', 'child-0', script.REVISE, rpc)
             expected[0] = script.ORIGINAL + script.REVISED + '\n'
             self.assertEqual([p.read_text() for p in pages], expected)

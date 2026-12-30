@@ -487,7 +487,7 @@ impl Service {
                 Ok(changes) => effects.broadcasts.extend(changes),
                 Err(_) => {
                     effects.push_outcome(Some(peer),wire::error_outcome(ErrorCode::StorageError,
-                        "Pairing removed. Lever could not refresh the open assignments. Check their status on the destination."));
+                        "Pairing removed. Lever could not update the saved threads and assignments. Check their status on the destination."));
                     return;
                 }
             },

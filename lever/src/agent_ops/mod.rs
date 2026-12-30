@@ -9,7 +9,7 @@ mod input;
 pub(crate) use clipboard::decode_and_bound_png;
 pub(crate) use clipboard::{read_clipboard_on_socket, read_selection_on_socket};
 pub(crate) use input::PendingDrawWait;
-pub use input::{ThreadInputOp, send_input_op_on_socket};
+pub use input::{ThreadInputOp, send_input_op_on_socket, send_input_op_with_pump};
 
 use crate::{
     fulcrum::FulcrumError,
@@ -261,7 +261,7 @@ mod tests {
     }
 
     #[test]
-    fn thread_ops_roundtrip_input_and_descriptor_clipboard_png() {
+    fn earlier_ops_versions_handle_clicks_and_the_clipboard_but_receive_no_tree_acts() {
         use fulcrum_wire::protocol::wayland::{wl_callback, wl_display, wl_registry};
         use rustix::pipe::pipe;
         use std::{io::Write, os::unix::net::UnixListener};
@@ -274,7 +274,7 @@ mod tests {
         let png_for_server = valid_png.clone();
 
         let server = std::thread::spawn(move || {
-            for turn in 0..2 {
+            for turn in 0..3 {
                 let (stream, _) = listener.accept().unwrap();
                 let mut conn = fulcrum_wire::Connection::new(stream).unwrap();
                 let mut reg_id = 0u32;
@@ -291,7 +291,7 @@ mod tests {
                                     wl_registry::Event::Global {
                                         name: 1,
                                         interface: crowbar_agent_ops_v1::NAME.into(),
-                                        version: 1,
+                                        version: if turn == 2 { 4 } else { 1 },
                                     },
                                 );
                             }
@@ -362,6 +362,18 @@ mod tests {
             other => panic!("expected image payload, got {other:?}"),
         }
 
+        let tree = ThreadInputOp::Tree {
+            window_id: "0x1",
+            revision: "0123456789abcdef0123456789abcdef",
+            command: "notes::Save",
+            node: 0,
+            action: 0,
+            wait_ms: 0,
+        };
+        assert!(matches!(
+            send_input_op_on_socket(&sock, &tree, Duration::from_secs(20)),
+            Err(FulcrumError::Unavailable(message)) if message.contains("does not support")
+        ));
         server.join().unwrap();
         let _ = std::fs::remove_file(&sock);
     }

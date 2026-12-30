@@ -1,3 +1,4 @@
+pub(super) mod acts;
 use super::*;
 use crate::common::agent_ops::{OpOutcome, ThreadOpsClient};
 use crowbar_probe::Client;

@@ -1351,6 +1351,8 @@ pub struct ThreadSummary {
     #[serde(default)]
     pub archived: bool,
     #[serde(default, skip_serializing_if = "is_false")]
+    pub moved_away: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
     pub finished: bool,
     pub thread: String,
     #[serde(default)]
@@ -2742,6 +2744,7 @@ mod proofs {
                 made: Some(ThreadCopy {
                     copy_id: String::new(),
                     copy_path: String::new(),
+                    copy_recovery: None,
                     copy_source: String::new(),
                     copy_branch: None,
                     copy_removed,

@@ -32,6 +32,29 @@ struct Working {
     child: String,
 }
 
+struct Keyed(std::sync::Arc<crowbar_lever::keyring::MemoryKeyring>);
+
+impl crowbar_lever::probe::InstanceProber for Keyed {
+    fn probe(&self, instance: &crowbar_protocol::lever::HarnessInstanceConfig) -> crowbar_lever::probe::ProbeResult {
+        use crowbar_lever::keyring::{Keyring, KeyringStatus};
+        use crowbar_protocol::lever::InstanceState;
+        let mut probe = catalog::Version("9.0.0").probe(instance);
+        if instance.name == "Signed out" {
+            probe.state = InstanceState::NotSignedIn;
+        }
+        if !instance.sensitive_env.is_empty() {
+            match self.0.status(&instance.id, &instance.sensitive_env) {
+                KeyringStatus::Unlocked { set } => probe.sensitive_env_set = set,
+                KeyringStatus::Locked(_) => {
+                    probe.keyring_locked = true;
+                    probe.state = InstanceState::Locked;
+                }
+            }
+        }
+        probe
+    }
+}
+
 fn person(pair: &mut Pair, request: &Value) -> Value {
     pair.service
         .handle_request(PERSON, false, false, request, &mut pair.log)
@@ -479,6 +502,7 @@ fn delegate_targets_distinguishes_the_first_sign_in_check_from_a_signed_out_harn
     for (answer, expected) in [
         (InstanceState::SignedIn, "signed-in"),
         (InstanceState::NotSignedIn, "not-signed-in"),
+        (InstanceState::SignInUnknown, "sign-in-unknown"),
     ] {
         let extra = vec![json!({"id":"slow","name":"Slow","kind":"codex","program":"example"})];
         let (mut pair, gate) = Pair::during_startup_check("full-access", answer, extra);
@@ -504,11 +528,183 @@ fn delegate_targets_distinguishes_the_first_sign_in_check_from_a_signed_out_harn
         let expected_target = if answer == InstanceState::SignedIn {
             "catalog-unknown"
         } else {
-            "not-signed-in"
+            expected
         };
         assert_eq!(target["status"], expected_target, "{settled}");
+        if answer == InstanceState::SignInUnknown {
+            let only = targets(&mut pair, json!({"instance":"slow"}));
+            assert_eq!(only["targets"], json!([]), "{only}");
+            assert_eq!(only["message"], target["detail"]);
+            assert!(only["message"].as_str().unwrap().contains("Check harnesses"), "{only}");
+            assert!(target.get("access").is_none(), "{settled}");
+            assert_eq!(settled["targets"][0]["status"], "available");
+        }
         pair.start_gated_probe(&gate, answer);
         assert_eq!(status(&mut pair), expected);
+    }
+}
+
+#[test]
+fn a_live_session_confirming_sign_in_after_a_timeout_restarts_a_waiting_queue() {
+    use crowbar_protocol::lever::InstanceState;
+    let extra = vec![json!({"id":"work","name":"Work","kind":"claude-code","program":"example"})];
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::SignInUnknown, extra);
+    let start = json!({"op":"send","instance":"work","text":"Read the index","mode":"ask-first","cwd":pair.project});
+    let first = person(&mut pair, &start);
+    let thread = first["thread"].as_str().unwrap();
+    drive_init_and_session(
+        &mut pair.service,
+        &pair.harness,
+        &mut pair.log,
+        thread,
+        "first",
+        "ask-first",
+    );
+    wait_for_project_prompt(&mut pair.service, &pair.harness, &mut pair.log, thread, 1);
+    pair.harness.set_decline_steer(true);
+    let follow = json!({"op":"send","thread":thread,"text":"Now read the chapter."});
+    assert_eq!(person(&mut pair, &follow)["reply"], "queued");
+    let late = person(&mut pair, &start);
+    let other = late["thread"].as_str().unwrap();
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    let status = |pair: &mut Pair| person(pair, &json!({"op":"status"}))["harnesses"][1]["state"].clone();
+    assert_eq!(status(&mut pair), "sign-in-unknown");
+    finish_turn(&mut pair.service, &pair.harness, &mut pair.log, thread, 1);
+    pair.service.on_wake(&mut pair.log);
+    assert_eq!(pair.count("queued WHERE state='queued'"), 1);
+    pair.harness.confirm_account("person@example.org");
+    drive_init_and_session(
+        &mut pair.service,
+        &pair.harness,
+        &mut pair.log,
+        other,
+        "second",
+        "ask-first",
+    );
+    assert_eq!(status(&mut pair), "signed-in");
+    wait_for_project_prompt(&mut pair.service, &pair.harness, &mut pair.log, thread, 2);
+    assert_eq!(pair.count("queued WHERE state='queued'"), 0);
+}
+
+fn codex_offer_before_timeout() -> Pair {
+    use crowbar_protocol::lever::InstanceState;
+    let extra = vec![json!({"id":"work","name":"Work","kind":"codex","program":"example"})];
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::SignInUnknown, extra);
+    let models = json!({"op":"models","instance":"work","cwd":pair.project});
+    assert!(
+        pair.service
+            .handle_request(PERSON, false, false, &models, &mut pair.log)
+            .reply
+            .is_none()
+    );
+    pair.wait_for(|c| matches!(c, RecordedCall::Spawn { .. }));
+    pair.selected(HarnessEvent::Initialized);
+    pair.wait_for(|c| matches!(c, RecordedCall::ProbeModels { .. }));
+    let offered = pair.catalog_for(PERSON, MODEL, &["read-only"]);
+    assert_eq!(offered["reply"], "models");
+    assert_eq!(offered["steering"], true);
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    let status = person(&mut pair, &json!({"op":"status"}));
+    assert_eq!(status["harnesses"][1]["state"], "sign-in-unknown");
+    pair.harness.take_calls();
+    pair
+}
+
+#[test]
+fn an_unanswered_sign_in_check_keeps_the_saved_steering_offer_without_probing() {
+    let mut pair = codex_offer_before_timeout();
+    let mut models = json!({"op":"models","instance":"work","cwd":pair.project});
+    let cached = person(&mut pair, &models);
+    assert_eq!(cached["reply"], "models", "{}", cached["code"]);
+    assert_eq!(cached["steering"], true);
+    assert_eq!(cached["models"][0]["id"], MODEL);
+    models["refresh"] = json!(true);
+    assert_eq!(person(&mut pair, &models)["code"], "refused");
+    let miss = json!({"op":"models","instance":"work"});
+    assert_eq!(person(&mut pair, &miss)["code"], "refused");
+    assert!(pair.harness.take_calls().is_empty());
+}
+
+#[test]
+fn an_unanswered_sign_in_check_allows_remembering_only_an_offered_mode() {
+    let mut pair = codex_offer_before_timeout();
+    let mut request =
+        json!({"op":"remember-mode","instance":"work","cwd":pair.project,"model":MODEL,"mode":"read-only"});
+    let answer = person(&mut pair, &request);
+    assert_eq!(answer["reply"], "ok", "{}", answer["code"]);
+    request["mode"] = json!("workspace-write");
+    assert_eq!(person(&mut pair, &request)["code"], "invalid-mode");
+    assert_eq!(
+        pair.service.settings_snapshot().new_thread.remembered_modes["work"],
+        "read-only"
+    );
+    assert!(pair.harness.take_calls().is_empty());
+}
+
+#[test]
+fn an_unanswered_sign_in_check_keeps_an_active_turns_access_choice_open() {
+    use crowbar_protocol::lever::InstanceState;
+    let extra = vec![json!({"id":"work","name":"Work","kind":"claude-code","program":"example"})];
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::SignInUnknown, extra);
+    let send = json!({"op":"send","instance":"work","text":"Read the index","mode":"auto","cwd":pair.project});
+    let sent = person(&mut pair, &send);
+    assert_eq!(sent["reply"], "sent");
+    let thread = sent["thread"].as_str().unwrap();
+    drive_init_and_session(
+        &mut pair.service,
+        &pair.harness,
+        &mut pair.log,
+        thread,
+        "held",
+        "ask-first",
+    );
+    pair.selected(HarnessEvent::ModeSetFailed {
+        thread_id: thread.into(),
+        turn: Some(1),
+        message: "Auto disabled.".into(),
+    });
+    let record = person(&mut pair, &json!({"op":"resume","thread":thread}));
+    let choice = &record["turns"][0]["requests"][0];
+    assert_eq!(choice["kind"], "choose-access");
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    let status = person(&mut pair, &json!({"op":"status"}));
+    assert_eq!(status["harnesses"][1]["state"], "sign-in-unknown");
+    let answer = json!({"op":"answer","thread":thread,"request":choice["request"],"answer":"ask-first"});
+    assert_eq!(person(&mut pair, &answer)["reply"], "ok");
+    wait_for_project_prompt(&mut pair.service, &pair.harness, &mut pair.log, thread, 1);
+}
+
+#[test]
+fn an_unanswered_refresh_preserves_the_account_until_a_real_sign_out() {
+    use crowbar_protocol::lever::InstanceState;
+    let extra = vec![json!({"id":"slow","name":"Slow","kind":"codex","program":"example"})];
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::SignedIn, extra);
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    let account = |pair: &mut Pair| {
+        pair.service
+            .handle_request(PERSON, true, false, &json!({"op":"instances"}), &mut pair.log)
+            .reply
+            .unwrap()["instances"][1]
+            .clone()
+    };
+    let signed_in = account(&mut pair);
+    assert_eq!(signed_in["state"], "signed-in");
+    assert_eq!(signed_in["signed_in_as"], "person@example.org");
+    for answer in [InstanceState::SignInUnknown, InstanceState::NotSignedIn] {
+        pair.start_gated_probe(&gate, answer);
+        gate.release();
+        catalog::settle_instances(&mut pair.service, &mut pair.log);
+        let current = account(&mut pair);
+        if answer == InstanceState::SignInUnknown {
+            assert_eq!(current, signed_in);
+        } else {
+            assert_eq!(current["state"], "not-signed-in", "{current}");
+            assert!(current["signed_in_as"].is_null());
+        }
     }
 }
 

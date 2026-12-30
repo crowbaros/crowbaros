@@ -34,7 +34,11 @@ fn the_tasks_drawer_never_offers_to_send_a_linked_brief_as_a_receipt_check() {
 fn inspect(d: &mut Drawer<'_>) -> u64 {
     d.keys("l");
     let (serial, _, None) = next(d) else { panic!() };
-    deliver_event(&d.view, d.win, response(serial, Ok(PairedAnswer::Links(vec![link()]))));
+    deliver_event(
+        &d.view,
+        d.win,
+        response(serial, Ok(PairedGoalAnswer::Links(vec![link()]))),
+    );
     d.click("goal-machine:pair");
     d.win.simulate_input("127.0.0.1:4567");
     d.keys("enter");
@@ -288,9 +292,17 @@ fn disconnecting_during_lookup_lets_the_person_fetch_linked_machines_again(cx: &
         panic!()
     };
     assert_ne!(initial, fresh);
-    deliver_event(&d.view, d.win, response(initial, Ok(PairedAnswer::Links(vec![link()]))));
+    deliver_event(
+        &d.view,
+        d.win,
+        response(initial, Ok(PairedGoalAnswer::Links(vec![link()]))),
+    );
     assert!(!has(d.win, Role::Button, "Choose Writer"));
-    deliver_event(&d.view, d.win, response(fresh, Ok(PairedAnswer::Links(vec![link()]))));
+    deliver_event(
+        &d.view,
+        d.win,
+        response(fresh, Ok(PairedGoalAnswer::Links(vec![link()]))),
+    );
     assert!(has(d.win, Role::Button, "Choose Writer"));
 }
 
@@ -330,7 +342,11 @@ fn a_failed_machine_lookup_returns_to_the_goal_for_a_fresh_attempt(cx: &mut Test
         panic!()
     };
     assert_ne!(serial, retry);
-    deliver_event(&d.view, d.win, response(retry, Ok(PairedAnswer::Links(vec![link()]))));
+    deliver_event(
+        &d.view,
+        d.win,
+        response(retry, Ok(PairedGoalAnswer::Links(vec![link()]))),
+    );
     assert!(!has(d.win, Role::Alert, message));
     assert!(has(d.win, Role::Button, "Choose Writer"));
 }

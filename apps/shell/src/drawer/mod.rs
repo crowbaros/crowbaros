@@ -62,8 +62,8 @@ use crate::{
     agent::{
         self, AgentEffect, AgentIntent, FocusTarget, ThreadAction,
         controller::{
-            GoalAction, GoalsPanel, LinkedAction, LinkedPage, LinkedView, NoteAction, PairedAction, PendingIntake,
-            QuoteAt, QuoteInput,
+            GoalAction, GoalsPanel, LinkedAction, LinkedPage, LinkedView, NoteAction, PairedAction, PairedGoalAction,
+            PairedPage, PairedView, PendingIntake, QuoteAt, QuoteInput,
         },
         quote_place::QuotePlace,
     },
@@ -442,6 +442,9 @@ impl ProjectCursor {
 }
 
 fn project_search_hint(project: &agent::controller::ProjectFormState) -> &'static str {
+    if let Some((hint, _)) = project.paired().and_then(PairedView::input) {
+        return hint;
+    }
     if project
         .goals()
         .and_then(|goals| goals.paired.as_ref())
@@ -790,6 +793,14 @@ impl AgentSurface {
         let project_search_sub = cx.subscribe(&project_search, |this, search, event, cx| {
             if *event == crowbar_ui::TextInputEvent::Changed {
                 this.project_row.reset();
+                if let Some(view) = this.model.read(cx).agent.project().paired() {
+                    let input = search.read(cx).text();
+                    if view.input().is_some_and(|(_, current)| current != input) {
+                        this.project_review_scroll().set_offset(Point::default());
+                        this.update_project_field(AgentIntent::Paired(PairedAction::Input(input.to_owned())), cx);
+                    }
+                    return;
+                }
                 if let Some(view) = &this.model.read(cx).agent.project().linked.view {
                     let input = search.read(cx).text();
                     if view.input().is_some_and(|(_, current)| current != input) {
@@ -804,7 +815,7 @@ impl AgentSurface {
                 {
                     let text = search.read(cx).text();
                     if form.address != text {
-                        let update = ThreadAction::Goal(GoalAction::Paired(PairedAction::Address(text.to_owned())));
+                        let update = ThreadAction::Goal(GoalAction::Paired(PairedGoalAction::Address(text.to_owned())));
                         this.update_project_field(AgentIntent::Action(update), cx);
                     }
                     return;
@@ -1747,7 +1758,17 @@ impl AgentSurface {
             }
         } else if self.model.read(cx).agent.project_form_open() {
             match self.project_step {
-                ProjectStep::Sources if self.model.read(cx).agent.project().picking_destination() => {
+                ProjectStep::Sources
+                    if self.model.read(cx).agent.project().picking_destination()
+                        || self
+                            .model
+                            .read(cx)
+                            .agent
+                            .project()
+                            .paired()
+                            .and_then(PairedView::input)
+                            .is_some() =>
+                {
                     window.focus(&self.project_search.focus_handle(cx), cx);
                 }
                 ProjectStep::Sources => window.focus(&self.focus, cx),
@@ -2242,6 +2263,10 @@ impl AgentSurface {
         &self.project_folder_input.branches
     }
 
+    fn more_recovery_points(&self) -> &FocusHandle {
+        &self.project_folder_input.recovery_points
+    }
+
     fn work_place_focus(&self) -> &FocusHandle {
         &self.project_folder_input.work_place
     }
@@ -2266,6 +2291,44 @@ impl AgentSurface {
             self.update_project_field(AgentIntent::Linked(LinkedAction::Edit(text)), cx);
         }
         cx.notify();
+    }
+
+    fn paired_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let key = event.keystroke.key.as_str();
+        let plain = !event.keystroke.modifiers.modified();
+        let field = self.project_search.focus_handle(cx).is_focused(window);
+        if field && self.composing_search(cx) {
+            return matches!(key, "enter" | "escape");
+        }
+        match key {
+            "escape" if plain => {
+                self.dispatch_intent(AgentIntent::Paired(PairedAction::Back), window, cx);
+            }
+            "pageup" | "pagedown" if plain => return self.scroll_project_review(key, cx),
+            "up" | "down" if plain => {
+                if key == "down" {
+                    window.focus_next(cx);
+                } else {
+                    window.focus_prev(cx);
+                }
+            }
+            "enter"
+                if field
+                    && plain
+                    && !event.is_held
+                    && self
+                        .model
+                        .read(cx)
+                        .agent
+                        .project()
+                        .paired()
+                        .is_some_and(|view| matches!(view.page, PairedPage::Address { .. })) =>
+            {
+                self.dispatch_intent(AgentIntent::Paired(PairedAction::Connect), window, cx);
+            }
+            _ => return false,
+        }
+        true
     }
 
     fn linked_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -2476,11 +2539,15 @@ impl AgentSurface {
                             window.focus(&self.project_folder_input.parent.focus_handle(cx), cx);
                         }
                         FocusTarget::Branches => window.focus(&self.project_folder_input.branches, cx),
+                        FocusTarget::RecoveryPoints => window.focus(&self.project_folder_input.recovery_points, cx),
                         // Only focus project_name_input where a new folder is named; earlier steps focus the popup search.
                         FocusTarget::ProjectName
                             if matches!(self.project_step, ProjectStep::Name | ProjectStep::Clone) =>
                         {
                             window.focus(&self.project_name_input.focus_handle(cx), cx);
+                        }
+                        FocusTarget::ProjectName if self.model.read(cx).agent.project().paired().is_some() => {
+                            self.focus_composer(window, cx);
                         }
                         FocusTarget::ProjectName | FocusTarget::ProjectFolder
                             if self.project_step == ProjectStep::Sources
@@ -2522,10 +2589,14 @@ impl AgentSurface {
                 let project = self.model.read(cx).agent.project();
                 let hint = project_search_hint(project);
                 let linked = &project.linked;
-                let typed = linked.view.as_deref().and_then(LinkedView::input).map_or_else(
-                    || project.notes().map_or_default(|notes| notes.search.clone()),
-                    |(_, text)| text.to_owned(),
-                );
+                let typed = project
+                    .paired()
+                    .and_then(PairedView::input)
+                    .or_else(|| linked.view.as_deref().and_then(LinkedView::input))
+                    .map_or_else(
+                        || project.notes().map_or_default(|notes| notes.search.clone()),
+                        |(_, text)| text.to_owned(),
+                    );
                 let message = linked
                     .view
                     .as_deref()
@@ -2616,7 +2687,7 @@ impl AgentSurface {
             let input = self.input.read(cx);
             place.selection = Some((gpui::hash(&input.text()), input.selection()));
         }
-        if let ThreadAction::Goal(GoalAction::Paired(PairedAction::Send)) = &action
+        if let ThreadAction::Goal(GoalAction::Paired(PairedGoalAction::Send)) = &action
             && !self
                 .goals_panel(cx)
                 .and_then(|g| g.paired.as_deref())
@@ -2825,6 +2896,10 @@ impl AgentSurface {
     pub(crate) fn project_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use agent::controller::{CloneStep, ProjectPanel};
         let project = self.model.read(cx).agent.project();
+        if project.paired().is_some() {
+            self.dispatch_intent(AgentIntent::Paired(PairedAction::Back), window, cx);
+            return;
+        }
         if project.linked.view.is_some() {
             self.dispatch_intent(AgentIntent::Linked(LinkedAction::Back), window, cx);
             return;
@@ -5093,7 +5168,7 @@ mod tests {
             harness_started: true,
             harnesses: vec!["opencode".into()],
             harness_ids: vec!["opencode".into()],
-            pending_sign_in: Vec::new(),
+            sign_in: Default::default(),
             free_hosted_models,
             models_chosen: true,
             default_mode: Some("ask-first".into()),

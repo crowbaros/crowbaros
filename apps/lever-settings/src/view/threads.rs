@@ -355,6 +355,7 @@ fn project_limits(
                 || matches!(
                     instance.state,
                     InstanceState::CheckingSignIn
+                        | InstanceState::SignInUnknown
                         | InstanceState::NotSignedIn
                         | InstanceState::Locked
                         | InstanceState::UnsupportedVersion

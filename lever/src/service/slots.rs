@@ -3,6 +3,7 @@
 mod processes;
 
 use super::compaction::{Candidate, LiveContext, shows_usage};
+use super::instance_resolve::LaunchSecrets;
 use super::wire::PeerReply;
 use super::{HarnessKey, HarnessPollFd, Service};
 use crate::departing::Ending;
@@ -231,13 +232,9 @@ impl HarnessSlots {
         self.slots.get(key).map(|s| s.instance_id.as_str())
     }
 
-    /// What a slot's harness says of itself: whether it can take a message
-    /// into a turn under way, and who is signed in to it.
-    pub(super) fn steering_and_sign_in(&self, key: &HarnessKey) -> Option<(bool, Option<String>)> {
-        let slot = self.slots.get(key).filter(|s| s.limited.is_none())?;
-        let steering = slot.harness.capabilities().supports_steering;
-        let who = slot.harness.signed_in_as().map(str::to_string);
-        Some((steering, who))
+    pub(super) fn current_harness(&self, key: &HarnessKey) -> Option<(&str, &dyn Harness)> {
+        let slot = self.slots.get(key).filter(|s| s.limited.is_none() && !s.env_stale)?;
+        Some((&slot.instance_id, slot.harness.as_ref()))
     }
 
     /// Whether a slot's harness started before a change of its settings, of
@@ -2016,6 +2013,21 @@ impl Service {
         self.harnesses.next_timeout()
     }
 
+    pub(super) fn resolve_launch_config(
+        &mut self,
+        id: &str,
+        secrets: Option<LaunchSecrets>,
+        log: &mut Log,
+    ) -> Result<HarnessConfig, crate::keyring::KeyringError> {
+        let (config, keys_changed) = self.read_launch_config(id, secrets)?;
+        if keys_changed {
+            self.forget_instance_offers(id, log);
+            self.mark_instance_slots_stale(id, log);
+            self.defer_broadcasts([self.instances_broadcast()]);
+        }
+        Ok(config)
+    }
+
     pub(super) fn ensure_harness(&mut self, key: HarnessKey, instance_id: &str, log: &mut Log) -> Result<(), Failure> {
         self.ensure_harness_with_config(key, instance_id, None, log)
     }
@@ -2128,7 +2140,7 @@ impl Service {
         let mut cfg = match pre_resolved {
             Some(cfg) => cfg,
             None => self
-                .resolve_harness_config(instance_id)
+                .resolve_launch_config(instance_id, None, log)
                 .map_err(|err| err.message().to_string())?,
         };
         if key.thread_id().is_some() {

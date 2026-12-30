@@ -26,7 +26,7 @@ const LOCK_PAUSE: Duration = Duration::from_millis(20);
 pub(super) const OWN_RULES: (&str, &str) = ("# Too large to compare: start\n", "# Too large to compare: end\n");
 
 pub(super) struct GitSource {
-    admin: PathBuf,
+    pub(super) admin: PathBuf,
     pub(super) common: PathBuf,
     pub(super) branch: Option<String>,
     pub(super) revision: Option<Oid>,
@@ -196,6 +196,7 @@ pub(super) fn reference(common: &Path, name: &str) -> Result<Option<Oid>> {
 
 pub(super) fn selection(admin: &Path, common: &Path, start: &CopyStart) -> Result<(Option<String>, Option<Oid>)> {
     let (branch, id) = match start {
+        CopyStart::RecoveryPoint(_) => return Ok((None, None)),
         CopyStart::Revision(id) if id != "HEAD" => (None, Some(oid(id)?)),
         CopyStart::Current | CopyStart::Revision(_) => {
             let head = line(&admin.join("HEAD"))?;
@@ -359,7 +360,7 @@ impl GitSource {
                 "This repository uses an external Git object store. Choose a self-contained repository.",
             ));
         }
-        let index = if *start == CopyStart::Current {
+        let index = if matches!(start, CopyStart::Current | CopyStart::RecoveryPoint(_)) {
             wait_for_lock(&admin, progress)?;
             file_at(&admin.join("index"), MAX_INDEX)?
                 .map(|file| file.metadata())
@@ -417,7 +418,7 @@ impl GitSource {
         if let Some(rules) = &progress.info_exclude {
             progress.ignores.add(Path::new(""), rules)?;
         }
-        self.read_index()
+        self.read_index(&progress.request.start)
     }
 
     pub(super) fn follow_index(&self, progress: &mut Progress<'_>, wanted: impl Fn(&Path) -> bool) -> Result<()> {
@@ -444,7 +445,7 @@ impl GitSource {
         Ok(())
     }
 
-    fn read_index(&self) -> Result<Option<Index>> {
+    fn read_index(&self, start: &CopyStart) -> Result<Option<Index>> {
         let Some(file) = file_at(&self.admin.join("index"), MAX_INDEX)? else {
             if self.revision.is_some() || self.index.is_some() {
                 return Err(failure(
@@ -457,7 +458,7 @@ impl GitSource {
             return Err(changed());
         }
         let index = Index::open(&pinned(&file))?;
-        if index.has_conflicts() {
+        if index.has_conflicts() && !matches!(start, CopyStart::RecoveryPoint(_)) {
             return Err(failure("Resolve the Git conflicts or choose a clean revision."));
         }
         Ok(Some(index))
@@ -481,7 +482,7 @@ impl GitSource {
         }
         if self.index.as_ref().map(index_stamp) != current.index.as_ref().map(index_stamp)
             && !current
-                .read_index()
+                .read_index(&progress.request.start)
                 .is_ok_and(|now| entries(now.as_ref()) == entries(index))
         {
             return Err(changed());

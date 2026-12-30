@@ -30,6 +30,7 @@ use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const MAX_FILE: u64 = 16 << 20;
 const UNCONFIRMED: &str = "Lever couldn’t confirm the files. Review the saved result before retrying.";
@@ -841,6 +842,7 @@ impl Restore<'_> {
         places: &Places<'_>,
         index: usize,
         place: &Place,
+        cancelled: &AtomicBool,
     ) -> Result<Swapped, Trouble> {
         let file = &self.wanted[index];
         let temporary = OsString::from(self.temporary(index));
@@ -854,10 +856,13 @@ impl Restore<'_> {
         if !place.read(&temporary).matches(then) || progress::at(place, &temporary)? != place.progress.created {
             return Ok(Swapped::Beside);
         }
+        #[cfg(test)]
+        super::tests::staging::read_staged_file();
         if !places.still_holds(&place.folder, &file.path)
             || !places.look(&file.path).matches_file(file.now.as_ref())
             || progress::at(place, &place.name)? != place.progress.original
             || places.integration && !places.keeps_layout(file, &self.wanted)
+            || cancelled.load(Ordering::Acquire)
             || move_file(place, from, to, flags).is_err()
         {
             return place.discard(&temporary, then);
@@ -898,7 +903,7 @@ impl Restore<'_> {
         places: &Places<'_>,
         journal: Option<&Journal<'_>>,
     ) -> Result<Done, ProjectError> {
-        self.run_checked(book, places, journal, |_, _| true)
+        self.run_checked(book, places, journal, &AtomicBool::new(false), |_, _| true)
     }
 
     pub(super) fn run_checked(
@@ -906,6 +911,7 @@ impl Restore<'_> {
         book: &mut Book,
         places: &Places<'_>,
         journal: Option<&Journal<'_>>,
+        cancelled: &AtomicBool,
         mut current: impl FnMut(&str, bool) -> bool,
     ) -> Result<Done, ProjectError> {
         self.record(book, journal).map_err(|error| storage(&error))?;
@@ -938,10 +944,11 @@ impl Restore<'_> {
         let (mut done, mut beside_kept) = (Done::default(), Vec::new());
         for (index, place) in staged.iter().enumerate() {
             let path = self.wanted[index].path.clone();
-            let swapped = if current(&path, done.left.is_empty() && beside_kept.is_empty())
+            let swapped = if !cancelled.load(Ordering::Acquire)
+                && current(&path, done.left.is_empty() && beside_kept.is_empty())
                 && places.ready(self, &staged, &done.restored, &made)
             {
-                self.swap(book, places, index, place)
+                self.swap(book, places, index, place, cancelled)
             } else {
                 let temporary = self.temporary(index);
                 let then = self.wanted[index].then.as_ref().map(|file| file.entry);

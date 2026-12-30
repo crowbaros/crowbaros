@@ -342,6 +342,7 @@ pub(super) struct Version(pub(super) &'static str);
 impl InstanceProber for Version {
     fn quick_probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {
         ProbeResult {
+            confirmed_by: None,
             account: None,
             installed: true,
             state: if !instance.enabled {

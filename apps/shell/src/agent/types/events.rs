@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 pub(crate) use crate::launcher_client::git::{CloneJob, ClonePlan};
 use crowbar_protocol::lever::{
-    DirectoryIdentity, IntegrationNotice, ProjectSummary, RequestLink, RetryOffer, SendRetry, Switches, TaskParent,
-    TaskSummary, TurnFailure, TurnOrigin,
+    DirectoryIdentity, InstanceState, IntegrationNotice, ProjectSummary, RequestLink, RetryOffer, SendRetry, Switches,
+    TaskParent, TaskSummary, TurnFailure, TurnOrigin,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -15,6 +15,28 @@ use super::{
     ThreadMoveWire, ThreadSummary, TurnDelegate, WaitWire,
 };
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SignInChecks {
+    pub(crate) pending: Vec<String>,
+    pub(crate) unknown: Vec<String>,
+    pub(crate) ready: bool,
+}
+
+impl<'a> FromIterator<(&'a str, InstanceState)> for SignInChecks {
+    fn from_iter<T: IntoIterator<Item = (&'a str, InstanceState)>>(instances: T) -> Self {
+        let mut checks = Self::default();
+        for (id, state) in instances {
+            match state {
+                InstanceState::CheckingSignIn => checks.pending.push(id.to_owned()),
+                InstanceState::SignInUnknown => checks.unknown.push(id.to_owned()),
+                InstanceState::SignedIn | InstanceState::Ready => checks.ready = true,
+                _ => {}
+            }
+        }
+        checks
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct StatusInfo {
     pub(crate) lever_version: String,
@@ -22,7 +44,7 @@ pub(crate) struct StatusInfo {
     pub(crate) harnesses: Vec<String>,
     /// Enabled harness instance IDs, matching `harnesses` order when supplied.
     pub(crate) harness_ids: Vec<String>,
-    pub(crate) pending_sign_in: Vec<String>,
+    pub(crate) sign_in: SignInChecks,
     pub(crate) free_hosted_models: bool,
     /// Whether the person has chosen a Model source (free hosted Models or a
     /// signed-in/configured provider).
@@ -137,10 +159,27 @@ pub(crate) enum CopyResponse {
     Removed(Vec<String>),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PairedJob {
+    List(Option<crowbar_protocol::lever::PairedOwner>),
+    Connect(crowbar_protocol::lever::FleetDestination),
+    Call(crowbar_protocol::lever::PairedThreadsRequest),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PairedAnswer {
+    List(crowbar_protocol::lever::ThreadListing),
+    Reply(crowbar_protocol::lever::PairedThreadsReply),
+}
+
 /// Events sent from the surface-socket client to the shell's UI loop
 /// (carried inside `Event::Agent(Box<AgentEvent>)`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AgentEvent {
+    PairedThreads {
+        serial: u64,
+        outcome: Result<Box<PairedAnswer>, String>,
+    },
     LinkedProject {
         serial: u64,
         outcome: Result<Box<crowbar_protocol::lever::LinkedProjectReply>, String>,
@@ -633,6 +672,10 @@ pub(crate) enum AgentCommand {
         parent: String,
     },
     Fork(crowbar_protocol::lever::ForkThread),
+    PairedThreads {
+        serial: u64,
+        job: Box<PairedJob>,
+    },
     PairedGoal {
         serial: u64,
         request: Box<crowbar_protocol::lever::LinkedProjectRequest>,
@@ -766,6 +809,7 @@ pub(crate) enum AgentCommand {
         thread: String,
         delete: bool,
     },
+    DeleteMovedArchive(String),
     AnswerClosing {
         thread: String,
         revision: String,
@@ -1026,7 +1070,7 @@ impl AgentEvent {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum PairedAnswer {
+pub(crate) enum PairedGoalAnswer {
     Links(Vec<crowbar_protocol::lever::LinkedProject>),
     Targets(Box<crowbar_protocol::lever::FleetTaskReport>),
     Saved { task: String, contact: Result<(), String> },
@@ -1036,7 +1080,7 @@ pub(crate) enum PairedAnswer {
 pub(crate) enum GoalsEvent {
     Paired {
         serial: u64,
-        result: Result<PairedAnswer, String>,
+        result: Result<PairedGoalAnswer, String>,
     },
     Page(Box<crowbar_protocol::lever::GoalPage>),
     Saved(Box<crowbar_protocol::lever::GoalChanged>),

@@ -877,6 +877,7 @@ pub struct ThreadSummary {
     pub parent: Option<TaskParent>,
     pub side: Option<crowbar_protocol::lever::SideOrigin>,
     pub archived: bool,
+    pub moved_away: bool,
     pub finished: bool,
     pub id: String,
     pub title: String,
@@ -940,6 +941,7 @@ pub(crate) enum GoalDelivery {
 /// Why a thread's next fresh harness session must receive a `<thread-history>` handoff.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandoffKind {
+    Paired,
     Fork,
     Project,
     Harness,
@@ -951,6 +953,7 @@ pub enum HandoffKind {
 impl HandoffKind {
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Paired => "paired",
             Self::Fork => "fork",
             Self::Project => "project",
             Self::Harness => "harness",
@@ -962,6 +965,7 @@ impl HandoffKind {
 
     pub fn from_column(value: Option<&str>) -> Option<Self> {
         match value {
+            Some("paired") => Some(Self::Paired),
             Some("fork") => Some(Self::Fork),
             Some("project") => Some(Self::Project),
             Some("harness") => Some(Self::Harness),
@@ -974,6 +978,7 @@ impl HandoffKind {
 
     pub const fn combine(self, other: Self) -> Self {
         match (self, other) {
+            (Self::Paired, _) | (_, Self::Paired) => Self::Paired,
             (Self::Fork, _) | (_, Self::Fork) => Self::Fork,
             (Self::Side, _) | (_, Self::Side) => Self::Side,
             (Self::Tasks, kind) | (kind, Self::Tasks) => kind,

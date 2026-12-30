@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
-    io::Read,
+    io::{Read, Write},
     os::unix::net::UnixStream,
     rc::Rc,
     sync::{
@@ -24,7 +24,7 @@ use gpui_linux::app_tree::{
 };
 use proptest::prelude::{ProptestConfig, any, prop, proptest};
 use wayland_client::{
-    Connection, Proxy,
+    Connection, Dispatch, Proxy, QueueHandle,
     backend::WaylandError,
     delegate_noop,
     protocol::{
@@ -34,11 +34,105 @@ use wayland_client::{
     },
 };
 
+fn layout() -> (Bounds<gpui::Pixels>, f32) {
+    (Bounds::new(point(px(3.), px(4.)), size(px(400.), px(300.))), 2.)
+}
+
 struct Client;
 delegate_noop!(Client: ignore WlRegistry);
 delegate_noop!(Client: ignore WlCompositor);
 delegate_noop!(Client: ignore WlSurface);
 delegate_noop!(Client: ignore CrowbarAppTreeV1);
+
+#[derive(Default)]
+struct ActClient(Vec<(String, u32, u32)>);
+delegate_noop!(ActClient: ignore WlRegistry);
+delegate_noop!(ActClient: ignore WlCompositor);
+delegate_noop!(ActClient: ignore WlSurface);
+
+impl Dispatch<CrowbarAppTreeV1, ()> for ActClient {
+    fn event(
+        this: &mut Self,
+        proxy: &CrowbarAppTreeV1,
+        event: wire::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let wire::Event::Act {
+            surface,
+            serial,
+            stamp,
+            command,
+            node,
+            action,
+        } = event
+        else {
+            panic!("expected a tree act")
+        };
+        assert_eq!((surface.id().protocol_id(), serial, stamp), (5, 42, 41));
+        this.0.push((command, node, action));
+        proxy.finished(serial, 1);
+    }
+}
+
+#[test]
+fn gpuis_wayland_client_reads_and_answers_fulcrums_tree_act_messages() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../compositor/tests/fixtures/tree-acts/");
+    let fixture = |name: &str| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        Ok(std::fs::read_to_string(dir.join(format!("app-{name}.hex")))?
+            .split_whitespace()
+            .map(|s| u8::from_str_radix(s, 16))
+            .collect::<Result<Vec<_>, _>>()?)
+    };
+    let (client, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let connection = Connection::from_socket(client)?;
+    let mut queue = connection.new_event_queue::<ActClient>();
+    let qh = queue.handle();
+    let registry = connection.display().get_registry(&qh, ());
+    let compositor: WlCompositor = registry.bind(1, 1, &qh, ());
+    let tree: CrowbarAppTreeV1 = registry.bind(2, 2, &qh, ());
+    let surface = compositor.create_surface(&qh, ());
+    assert_eq!((tree.id().protocol_id(), surface.id().protocol_id()), (4, 5));
+    tree.offer(&surface, 41);
+    connection.flush()?;
+    loop {
+        let mut header = [0u8; 8];
+        peer.read_exact(&mut header)?;
+        let mut fields = header.as_slice();
+        let object = word(&mut fields);
+        let mut data = header.to_vec();
+        data.resize((word(&mut fields) >> 16) as usize, 0);
+        peer.read_exact(&mut data[8..])?;
+        if object == 4 {
+            assert_eq!(data, fixture("offer")?);
+            break;
+        }
+    }
+    let mut state = ActClient::default();
+    for name in ["command", "control"] {
+        peer.write_all(&fixture(name)?)?;
+        connection
+            .prepare_read()
+            .ok_or("a tree event is already queued")?
+            .read()?;
+        assert_eq!(queue.dispatch_pending(&mut state)?, 1);
+        connection.flush()?;
+        let expected = fixture("finished")?;
+        let mut reply = vec![0; expected.len()];
+        peer.read_exact(&mut reply)?;
+        assert_eq!(reply, expected);
+    }
+    assert_eq!(
+        state.0,
+        [
+            ("notes::Save".into(), 0, 0),
+            (String::new(), 17, wire::Action::Click.bits())
+        ]
+    );
+    Ok(())
+}
 
 #[derive(Debug, PartialEq)]
 struct Control {
@@ -55,6 +149,7 @@ struct Control {
 
 #[derive(Debug, PartialEq)]
 enum Change {
+    Offer(u32),
     Node(Control),
     Removed(u32),
     Focus(u32),
@@ -96,6 +191,7 @@ fn change(opcode: u16, mut body: &[u8], surface: u32) -> Change {
         wire::REQ_REMOVE_OPCODE => Change::Removed(word(&mut body)),
         wire::REQ_FOCUS_OPCODE => Change::Focus(word(&mut body)),
         wire::REQ_COMMANDS_OPCODE => Change::Commands(string(&mut body)),
+        wire::REQ_OFFER_OPCODE => Change::Offer(word(&mut body)),
         _ => panic!("unexpected tree request {opcode}"),
     };
     assert!(body.is_empty());
@@ -111,13 +207,17 @@ struct Wire {
 
 impl Wire {
     fn new() -> Self {
+        Self::version(1)
+    }
+
+    fn version(version: u32) -> Self {
         let (client, mut peer) = UnixStream::pair().unwrap_or_else(|e| panic!("Wayland socket pair: {e}"));
         let connection = Connection::from_socket(client).unwrap_or_else(|e| panic!("connecting the test client: {e}"));
         let queue = connection.new_event_queue::<Client>();
         let qh = queue.handle();
         let registry = connection.display().get_registry(&qh, ());
         let compositor: WlCompositor = registry.bind(1, 1, &qh, ());
-        let tree: CrowbarAppTreeV1 = registry.bind(2, 1, &qh, ());
+        let tree: CrowbarAppTreeV1 = registry.bind(2, version, &qh, ());
         let surface = compositor.create_surface(&qh, ());
         let proxy = tree.id().protocol_id();
         let id = surface.id().protocol_id();
@@ -168,11 +268,8 @@ impl Wire {
     }
 
     fn present(&self, adapter: &mut Adapter<()>) -> Vec<Change> {
-        adapter.before_present(
-            &self.surface,
-            Bounds::new(point(px(3.), px(4.)), size(px(400.), px(300.))),
-            2.,
-        );
+        let (geometry, scale) = layout();
+        adapter.before_present(&self.surface, geometry, scale);
         self.commit()
     }
 
@@ -223,24 +320,125 @@ fn by_name<'a>(frame: &'a [Change], name: &str) -> &'a Control {
 
 actions!(tree_test, [Save, Print, Undo]);
 
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = tree_test, no_json)]
+struct Seek(u8);
+
 struct Notes {
     focus: FocusHandle,
     draft: bool,
 }
 
 impl Render for Notes {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div().on_action(|_: &Print, _, _| panic!("printed")).child(
             div()
                 .id("draft")
+                .size(px(48.))
                 .track_focus(&self.focus)
+                .on_action(|_: &Seek, _, _| panic!("sought"))
                 .role(Role::Button)
                 .aria_label(if self.draft { "Save" } else { "Undo" })
-                .on_click(|_, _, _| panic!("clicked"))
-                .when(self.draft, |d| d.on_action(|_: &Save, _, _| panic!("saved")))
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, _| {
+                    panic!("a tree act injected a pointer press")
+                })
+                .on_click(cx.listener(|notes, _, _, cx| {
+                    notes.draft = !notes.draft;
+                    cx.notify();
+                }))
+                .when(self.draft, |d| {
+                    d.on_action(cx.listener(|notes, _: &Save, _, cx| {
+                        notes.draft = false;
+                        cx.notify();
+                    }))
+                })
                 .when(!self.draft, |d| d.on_action(|_: &Undo, _, _| panic!("undid"))),
         )
     }
+}
+
+#[gpui::test]
+fn the_presented_command_and_control_reach_the_same_window_and_stale_acts_do_not(cx: &mut TestAppContext) {
+    let wire = Wire::version(2);
+    let mut adapter = wire.direct();
+    let (notes, window) = cx.add_window_view(|window, cx| {
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        Notes { focus, draft: true }
+    });
+    let first = window.activate_a11y().unwrap();
+    stage(&mut adapter, first.clone(), window.last_a11y_commands());
+    let frame = wire.present(&mut adapter);
+    let save = by_name(&frame, "Save");
+    let Some(Change::Offer(stamp)) = frame.last() else {
+        panic!("no offer")
+    };
+    let click = wire::Action::Click.bits();
+    assert!(
+        adapter
+            .action(layout(), *stamp, "tree_test::Undo".into(), 0, 0)
+            .is_none()
+    );
+    assert!(
+        adapter
+            .action(layout(), *stamp, String::new(), save.id, wire::Action::Expand.bits())
+            .is_none()
+    );
+    assert!(
+        adapter
+            .action(
+                layout(),
+                *stamp,
+                String::new(),
+                save.id,
+                click | wire::Action::Focus.bits()
+            )
+            .is_none()
+    );
+    let (geometry, _) = layout();
+    assert!(
+        adapter
+            .action((geometry, 1.), *stamp, "tree_test::Save".into(), 0, 0)
+            .is_none()
+    );
+    stage(&mut adapter, first, window.last_a11y_commands());
+    assert!(window.update(|w, cx| {
+        w.refresh();
+        w.dispatch_tree_action(|| adapter.action(layout(), *stamp, "tree_test::Save".into(), 0, 0), cx)
+    }));
+    window.run_until_parked();
+    assert!(!notes.read_with(window, |notes, _| notes.draft));
+    stage(
+        &mut adapter,
+        window.last_a11y_tree_update().unwrap(),
+        window.last_a11y_commands(),
+    );
+    assert!(
+        adapter
+            .action(layout(), *stamp, String::new(), save.id, click)
+            .is_none()
+    );
+    let next = wire.present(&mut adapter);
+    let Some(Change::Offer(updated)) = next.last() else {
+        panic!("no new offer")
+    };
+    assert_ne!(stamp, updated);
+    assert!(
+        adapter
+            .action(layout(), *stamp, String::new(), save.id, click)
+            .is_none()
+    );
+    assert!(
+        adapter
+            .action(layout(), *updated, "tree_test::Save".into(), 0, 0)
+            .is_none()
+    );
+    let undo = by_name(&next, "Undo").id;
+    assert!(window.update(|w, cx| {
+        w.dispatch_tree_action(|| adapter.action(layout(), *updated, String::new(), undo, click), cx)
+    }));
+    window.run_until_parked();
+    assert!(notes.read_with(window, |notes, _| notes.draft));
 }
 
 #[gpui::test]
@@ -256,6 +454,7 @@ fn only_the_presented_frames_controls_and_commands_reach_the_windows_surface(cx:
     let commands = window.last_a11y_commands();
     assert!(commands.contains(&"tree_test::Save"), "{commands:?}");
     assert!(commands.contains(&"tree_test::Print"), "{commands:?}");
+    assert!(!commands.contains(&"tree_test::Seek"), "{commands:?}");
     stage(&mut adapter, first.clone(), commands.clone());
     assert!(wire.commit().is_empty());
     let frame = wire.present(&mut adapter);
@@ -282,6 +481,84 @@ fn only_the_presented_frames_controls_and_commands_reach_the_windows_surface(cx:
     assert_eq!(changed.len(), 2, "{changed:?}");
     assert_eq!(by_name(&changed, "Undo").id, save.id);
     assert!(changed.contains(&Change::Commands(commands.join("\n"))));
+}
+
+#[test]
+fn the_label_budget_preserves_readable_descendants_and_withholds_unverified_controls() {
+    let wire = Wire::version(2);
+    let mut adapter = wire.direct();
+    let mut first = Node::new(Role::Group);
+    first.set_label("a".repeat(300 * 1024));
+    let mut second = Node::new(Role::Group);
+    second.set_label("b".repeat(300 * 1024));
+    second.add_action(Action::Expand);
+    second.set_children([NodeId(3)]);
+    let mut row = Node::new(Role::Group);
+    row.set_label("Row");
+    row.add_child_action(Action::Focus);
+    row.set_children([NodeId(4)]);
+    let mut button = Node::new(Role::Button);
+    button.set_label("Keep readable");
+    button.set_bounds(Rect::new(26., 48., 146., 98.));
+    button.add_action(Action::Click);
+    let mut sibling = button.clone();
+    sibling.set_label("Independent");
+    let mut update = tree(vec![(NodeId(1), first), (NodeId(2), second), (NodeId(5), sibling)]);
+    update.nodes.extend([(NodeId(3), row), (NodeId(4), button)]);
+    stage(&mut adapter, update, vec![]);
+    let frame = wire.present(&mut adapter);
+    let child = by_name(&frame, "Keep readable");
+    let row = by_name(&frame, "Row");
+    let parent = by_name(&frame, &"b".repeat(Limit::NameBytes as usize));
+    assert_eq!(child.parent, row.id);
+    assert_eq!(row.parent, parent.id);
+    assert!(parent.actions.is_empty());
+    assert!(child.states.contains(State::Focusable));
+    assert!(child.actions.is_empty());
+    let Some(Change::Offer(stamp)) = frame.last() else {
+        panic!()
+    };
+    let click = wire::Action::Click.bits();
+    assert!(
+        adapter
+            .action(layout(), *stamp, String::new(), child.id, click)
+            .is_none()
+    );
+    let sibling = by_name(&frame, "Independent");
+    assert!(
+        adapter
+            .action(layout(), *stamp, String::new(), sibling.id, click)
+            .is_some()
+    );
+}
+
+#[test]
+fn a_new_suffix_of_a_capped_label_retires_the_presented_control() {
+    let wire = Wire::version(2);
+    let mut adapter = wire.direct();
+    let prefix = "a".repeat(Limit::NameBytes as usize);
+    let frame_for = |suffix: &str| {
+        let mut button = Node::new(Role::Button);
+        button.set_label(format!("{prefix}{suffix}"));
+        button.set_bounds(Rect::new(26., 48., 146., 98.));
+        button.add_action(Action::Click);
+        tree(vec![(NodeId(3), button)])
+    };
+    stage(&mut adapter, frame_for("A"), vec![]);
+    let first = wire.present(&mut adapter);
+    let id = by_name(&first, &prefix).id;
+    let Some(Change::Offer(stamp)) = first.last() else {
+        panic!()
+    };
+    let click = wire::Action::Click.bits();
+    assert!(adapter.action(layout(), *stamp, String::new(), id, click).is_some());
+    for suffix in ["B", ""] {
+        stage(&mut adapter, frame_for(suffix), vec![]);
+        assert!(adapter.action(layout(), *stamp, String::new(), id, click).is_none());
+        let changed = wire.present(&mut adapter);
+        assert!(matches!(changed.last(), Some(Change::Offer(next)) if *next != *stamp));
+        assert!(adapter.action(layout(), *stamp, String::new(), id, click).is_none());
+    }
 }
 
 #[test]
@@ -500,7 +777,7 @@ proptest! {
                         assert_ne!(focus, id);
                         focus = id;
                     }
-                    Change::Commands(_) => panic!("no commands"),
+                    Change::Commands(_) | Change::Offer(_) => panic!("no commands or offers"),
                 }
             }
             let root = current.values().find(|n| n.parent == 0).unwrap();
@@ -548,7 +825,7 @@ fn updates_fit_even_when_the_tree_is_full_and_replacements_shrink_after_their_ne
             match change {
                 Change::Node(node) => assert!(ids.insert(node.id)),
                 Change::Commands(_) | Change::Focus(_) => assert_eq!(count, 16),
-                Change::Removed(_) => panic!("growing the tree removed a control"),
+                Change::Removed(_) | Change::Offer(_) => panic!("unexpected removal or offer"),
             }
         }
         full.extend(additions);

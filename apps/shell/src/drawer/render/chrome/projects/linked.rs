@@ -42,22 +42,22 @@ fn choices(start: &ProjectStart) -> String {
     settings
 }
 
-fn group() -> Div {
+pub(super) fn group() -> Div {
     div().w_full().flex_none().flex().flex_col().gap(px(6.))
 }
 
-fn actions() -> Div {
+pub(super) fn actions() -> Div {
     div().w_full().flex_none().flex().flex_wrap().gap(px(6.))
 }
 
-fn heading(label: impl Into<SharedString>, p: Palette) -> Div {
+pub(super) fn heading(label: impl Into<SharedString>, p: Palette) -> Div {
     line(label, p.text, p)
         .text_size(p.interface.px(style::BODY))
         .line_height(p.interface.line(20.))
         .font_weight(FontWeight::SEMIBOLD)
 }
 
-fn machine(pair: &FleetPair, p: Palette) -> Div {
+pub(super) fn machine(pair: &FleetPair, p: Palette) -> Div {
     group()
         .child(heading(pair.peer.name.clone(), p))
         .child(line(pair.peer.id.0.clone(), p.muted, p).font(literal_font(p.mono)))
@@ -424,12 +424,18 @@ impl Panel<'_, '_> {
         if record.before.is_some() {
             body = body.child(actions().child(self.button("earlier", "Earlier turns", Pick::Earlier)));
         }
-        if record.turns.is_empty() {
-            body = body.child(line(
-                "No messages are available to share. Check this thread on its machine.",
-                p.muted,
-                p,
-            ));
+        if thread.state == ThreadState::Working || record.turns.is_empty() {
+            let status = if thread.state == ThreadState::Working {
+                "Shared messages appear when work ends."
+            } else {
+                "No messages are available to share. Check this thread on its machine."
+            };
+            body = body.child(
+                line(status, p.muted, p)
+                    .id("linked-messages")
+                    .role(Role::Status)
+                    .aria_label(status),
+            );
         }
         for turn in &record.turns {
             let mut row = group()

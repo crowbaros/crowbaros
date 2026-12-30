@@ -149,6 +149,7 @@ wire_word! {
     ErrorCode {
         AlreadyExists => "already-exists",
         Cancelled => "cancelled",
+        ConfirmArchiveDelete => "confirm-archive-delete",
         /// What a refusal that names no code is read as.
         Error => "error",
         HarnessError => "harness-error",
@@ -498,6 +499,11 @@ impl TaskState {
     pub fn is_active(&self) -> bool {
         matches!(self, Self::Starting | Self::Working)
     }
+}
+
+pub(super) fn valid_thread_id(id: &str) -> bool {
+    id.strip_prefix("t-")
+        .is_some_and(|key| !key.is_empty() && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()))
 }
 
 pub(super) fn on_one_line(text: &str) -> String {

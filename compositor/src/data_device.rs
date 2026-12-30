@@ -21,6 +21,7 @@ use crate::{
     client::{ObjectKind, ProtocolError},
     drag::{DragStart, EVERY_ACTION},
     model::{
+        agent_input::{FocusHolder, Selection},
         data_device::DataSource,
         drag::{AgentDrag, Drag, DragOffer},
         ids::{ClientId, OfferId, SourceId},
@@ -174,15 +175,27 @@ impl State {
                     }
                     None => None,
                 };
-                if !self.client(client_id).is_some() {
-                    if let Some(new) = new {
-                        self.cancel_source(new);
+                if let Some(bridge) = self.pending_bridge_write(client_id, serial) {
+                    if let Some((_, Some(old))) = bridge.clipboard.replace((serial, new))
+                        && Some(old) != new
+                    {
+                        self.cancel_source(old);
                     }
                     return Ok(());
                 }
-                if let Some(thread) = self.agent_thread_for_selection(client_id, serial) {
-                    self.set_agent_clipboard(&thread, new);
-                    return Ok(());
+                match self.selection_writer(client_id, serial, Selection::Clipboard) {
+                    Some(FocusHolder::Agent(thread)) => {
+                        self.set_agent_clipboard(&thread, new);
+                        return Ok(());
+                    }
+                    None => {
+                        if let Some(source) = new {
+                            self.cancel_source(source);
+                        }
+                        self.restore_clipboard_offer(client_id);
+                        return Ok(());
+                    }
+                    Some(FocusHolder::Human) => {}
                 }
                 let old = self.data.replace_selection(new);
                 if let Some(old) = old.filter(|old| Some(*old) != new) {
@@ -264,7 +277,9 @@ impl State {
                 let Some(data) = self.data.source(offer.source) else {
                     return Ok(());
                 };
-                if !data.mime_types.contains(&mime_type) {
+                if !crate::selection::visible_type(data.client, offer.client, &mime_type)
+                    || !data.mime_types.contains(&mime_type)
+                {
                     return Ok(());
                 }
                 let (client_id, source_object) = (data.client, data.object);

@@ -21,7 +21,7 @@ use crate::{
     layout::{self, PaneScroll, PaneSpot},
     photo::PhotoOutcome,
     root_key_context,
-    state::{FolderChoices, Location, MenuAnchor, OpenWith, Overlay, PromptMode, SavedState, ViewMode},
+    state::{FileSelection, FolderChoices, Location, MenuAnchor, OpenWith, Overlay, PromptMode, SavedState, ViewMode},
     transfer,
 };
 use crowbar_actions::open_with::FileApp;
@@ -86,6 +86,8 @@ impl FilesApp {
         if picker.is_some() {
             controller.saved.show_inspector = false;
             controller.pane_mut().select_first_on_load = false;
+        } else {
+            cx.refresh_on_clipboard_change();
         }
 
         let focus = cx.focus_handle();
@@ -376,13 +378,16 @@ impl FilesApp {
     }
 
     pub(crate) fn spawn_mutation(&mut self, job: controller::MutationJob, cx: &mut Context<Self>) {
+        let clear = job.may_clear_clipboard().then(|| cx.clipboard_writer());
         self.run_bg(
             move || job.run(),
-            |this, result, cx| {
+            move |this, result, cx| {
                 let reload = match result {
                     Ok(result) => {
-                        if result.spent_selection == Some(cx.clipboard_revision()) {
-                            cx.write_to_clipboard(gpui::ClipboardItem { entries: Vec::new() });
+                        if let Some(clear) = clear
+                            && result.spent_selection == Some(cx.clipboard_revision())
+                        {
+                            clear(gpui::ClipboardItem { entries: Vec::new() });
                         }
                         this.controller.apply_mutation_result(result)
                     }
@@ -710,8 +715,15 @@ impl FilesApp {
         }
     }
 
+    fn can_paste(cx: &App) -> bool {
+        if let Some(selection) = cx.local_clipboard_data::<FileSelection>() {
+            return selection.can_paste();
+        }
+        transfer::files_offered(cx.clipboard_mime_types(), || cx.read_from_clipboard())
+    }
+
     fn open_folder_menu(&mut self, anchor: MenuAnchor, cx: &mut Context<Self>) {
-        let can_paste = transfer::files_offered(cx.clipboard_mime_types(), || cx.read_from_clipboard());
+        let can_paste = Self::can_paste(cx);
         self.controller.show_folder_menu(anchor, can_paste);
         cx.notify();
     }
@@ -1099,33 +1111,40 @@ impl FilesApp {
     }
 
     pub(crate) fn paste_into_active(&mut self, cx: &mut Context<Self>) {
+        let revision = cx.clipboard_revision();
+        let job = if let Some(cut) = cx.local_clipboard_data::<FileSelection>().filter(|s| s.is_cut()) {
+            self.controller.start_local_cut(cut, revision)
+        } else if let Some(offer) = Self::clipboard_offer(cx) {
+            self.controller.start_clipboard_read(offer, revision)
+        } else {
+            self.controller.error = Some("The clipboard contains no files.".into());
+            None
+        };
+        if let Some(job) = job {
+            self.spawn_mutation(job, cx);
+        }
+        cx.notify();
+    }
+
+    fn clipboard_offer(cx: &App) -> Option<transfer::ClipboardOffer> {
         for mime in transfer::PASTED {
             if let Some((owned, reader)) = cx.open_clipboard_mime(mime) {
-                let job = if owned && mime == transfer::FILES_CUT {
-                    // A completed or dismissed local cut is spent even while we still own the selection.
-                    self.controller.start_paste(cx.clipboard_revision())
-                } else {
-                    let kde_marker = if mime == transfer::URI_LIST {
-                        cx.open_clipboard_mime(transfer::KDE_CUT).map(|(_, reader)| reader)
-                    } else {
-                        None
-                    };
-                    let offer = transfer::ClipboardOffer {
-                        mime,
-                        data: reader,
-                        kde_marker,
-                    };
-                    self.controller.start_clipboard_read(offer, cx.clipboard_revision())
-                };
-                if let Some(job) = job {
-                    self.spawn_mutation(job, cx);
+                if owned && mime == transfer::FILES_CUT {
+                    return None;
                 }
-                cx.notify();
-                return;
+                let kde_marker = if mime == transfer::URI_LIST {
+                    cx.open_clipboard_mime(transfer::KDE_CUT).map(|(_, reader)| reader)
+                } else {
+                    None
+                };
+                return Some(transfer::ClipboardOffer {
+                    mime,
+                    data: reader,
+                    kde_marker,
+                });
             }
         }
-        self.controller.error = Some("The clipboard contains no files.".into());
-        cx.notify();
+        None
     }
 
     pub(crate) fn open_quick_preview(&mut self, cx: &mut Context<Self>) {
@@ -1169,6 +1188,7 @@ impl FilesApp {
     }
 
     pub(crate) fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
+        self.controller.clipboard = cx.local_clipboard_data();
         self.controller.dismiss_notice();
         cx.notify();
     }
@@ -1354,7 +1374,9 @@ impl FilesApp {
     }
 
     fn publish_clipboard(&self, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(transfer::offer(&self.controller.clipboard));
+        if let Some(selection) = &self.controller.clipboard {
+            cx.write_to_clipboard_with_local_data(transfer::offer(selection.items()), selection.clone());
+        }
         cx.notify();
     }
 
@@ -1511,7 +1533,9 @@ impl FilesApp {
             self.navigate_active(Location::Directory(root), None, window, cx);
         } else if self.picker.is_some() {
             self.cancel_picker(window, cx);
-        } else if !self.controller.clipboard.is_empty()
+        } else if cx
+            .local_clipboard_data::<FileSelection>()
+            .is_some_and(|s| !s.visible().is_empty())
             || self.controller.status.is_some()
             || self.controller.error.is_some()
         {
@@ -1532,6 +1556,10 @@ impl FilesApp {
     }
 
     pub(crate) fn prepare_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> UiPalette {
+        self.controller.clipboard = cx.local_clipboard_data();
+        if let Some(Overlay::FolderMenu(menu)) = &mut self.controller.overlay {
+            menu.can_paste = Self::can_paste(cx);
+        }
         if self.save_form.as_ref().is_some_and(|form| form.focused(window, cx)) {
             self.controller.cancel_prompt();
         } else if self.controller.active_pane != self.controller.prompt_pane {

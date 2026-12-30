@@ -1,4 +1,4 @@
-use super::{File, Path, ProjectError, Result, failure, shown};
+use super::{File, Path, ProjectError, Result, RuleWatch, failure, shown};
 use rustix::fs::OFlags;
 use std::ffi::OsStr;
 use std::fs::{Metadata, OpenOptions};
@@ -60,11 +60,14 @@ impl PathRules {
         })
     }
 
-    pub(super) fn check_at(&self, path: &Path) -> Result<()> {
-        self.check_within(path, MAX_FOLDERS)
+    pub(super) fn check_at(&self, path: &Path, watch: Option<&mut RuleWatch>) -> Result<()> {
+        self.check_within(path, MAX_FOLDERS, watch)
     }
 
-    fn check_within(&self, path: &Path, folders: usize) -> Result<()> {
+    fn check_within(&self, path: &Path, folders: usize, mut watch: Option<&mut RuleWatch>) -> Result<()> {
+        if let Some(watch) = watch.as_deref_mut() {
+            watch.target(path)?;
+        }
         let failed = |_| unreadable(path);
         let opened = OpenOptions::new()
             .read(true)
@@ -79,9 +82,14 @@ impl PathRules {
         }
         let folders = folders.checked_sub(1).ok_or_else(|| unreadable(path))?;
         for entry in path.read_dir().map_err(failed)? {
-            let path = entry.map_err(failed)?.path();
+            let entry = entry.map_err(failed)?;
+            let path = entry.path();
             if Self::reads(&path) || path.is_dir() {
-                self.check_within(&path, folders)?;
+                self.check_within(&path, folders, watch.as_deref_mut())?;
+            } else if let Some(watch) = watch.as_deref_mut()
+                && entry.file_type().map_err(failed)?.is_symlink()
+            {
+                watch.skipped_link(&path)?;
             }
         }
         Ok(())

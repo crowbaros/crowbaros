@@ -1,5 +1,5 @@
-use super::{AgentCommand, AgentEffect, Composer, FocusTarget, FolderPicker, Owner, ReviewCopies};
-use crate::agent::controller::{IntegrationChoice as Choice, StagedGoal};
+use super::{AgentCommand, AgentEffect, Composer, FocusTarget, FolderPicker, Owner, ReviewCopies, VersionPicker};
+use crate::agent::controller::{GoalCopies, IntegrationChoice as Choice, StagedGoal};
 use crowbar_protocol::lever::{
     CopyComparison, GoalState, GoalWork, IntegrateCopies, IntegrationAction as Action, IntegrationGoal,
     IntegrationNotice, IntegrationReceipt, IntegrationResult as View, ProjectScriptRun, ProjectScriptStatus,
@@ -210,6 +210,9 @@ impl FolderPicker {
         {
             return None;
         }
+        if let Some(versions) = &self.versions {
+            return versions.chosen()?.goal.as_ref().map(|goal| goal.work());
+        }
         self.goal.as_ref().map(|scope| scope.work.clone()).or_else(|| {
             match self.integration.view.as_deref()? {
                 View::Compared(view) => view.goal.as_deref(),
@@ -260,6 +263,15 @@ impl FolderPicker {
         let copies = self.integration.copies.clone();
         let selected = self.integration.selected.clone();
         Some(match choice {
+            Choice::Chosen(digest) => {
+                let review = self.versions.as_ref()?.chosen()?;
+                if review.review != digest || view.is_some() {
+                    return None;
+                }
+                Action::Compare {
+                    copies: review.chosen_copies()?,
+                }
+            }
             Choice::Compare => {
                 let review = self.review.as_ref()?;
                 let copies = if matches!(review.target, ReviewCopies::Project { .. }) {
@@ -380,15 +392,21 @@ impl Composer {
         &mut self,
         thread: String,
         scope: StagedGoal,
-        point: Option<String>,
+        choice: GoalCopies,
         effects: &mut Vec<AgentEffect>,
     ) {
         let project = scope.project.clone();
         let mut picker = FolderPicker::new(Owner::Thread(thread), project.clone(), None, None);
         self.folders.next_review = self.folders.next_review.wrapping_add(1);
         let key = self.folders.next_review.to_string();
-        let command = match point {
-            Some(point) => AgentCommand::Integrate {
+        let command = match choice {
+            GoalCopies::Versions { thread, group } => {
+                let versions = VersionPicker::new(thread, group);
+                let request = versions.read();
+                picker.versions = Some(versions);
+                AgentCommand::Versions { key, request }
+            }
+            GoalCopies::Result(point) => AgentCommand::Integrate {
                 key,
                 request: Box::new(IntegrateCopies {
                     project,
@@ -396,7 +414,7 @@ impl Composer {
                     action: Action::Review { point },
                 }),
             },
-            None => AgentCommand::ManageCopies {
+            GoalCopies::Project => AgentCommand::ManageCopies {
                 key,
                 target: ReviewCopies::Project { project, before: None },
                 confirmation: None,

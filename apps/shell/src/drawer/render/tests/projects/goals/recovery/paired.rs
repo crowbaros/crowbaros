@@ -1,8 +1,8 @@
 mod contact;
 
 use super::*;
-use crate::agent::controller::PairedAction as Pick;
-use crate::agent::types::{GoalsEvent, PairedAnswer};
+use crate::agent::controller::PairedGoalAction as Pick;
+use crate::agent::types::{GoalsEvent, PairedGoalAnswer};
 use crowbar_protocol::lever::{
     DelegateAccess, DelegateCapacity, DelegateModel, FleetCopy, FleetDestination, FleetMachine, FleetPair, FleetTarget,
     FleetTaskReport, LinkedGoalTask, LinkedProject, LinkedProjectRequest as Request, LinkedTarget, MachineId,
@@ -35,8 +35,8 @@ fn link() -> LinkedProject {
     }
 }
 
-fn offer() -> PairedAnswer {
-    PairedAnswer::Targets(Box::new(FleetTaskReport::Targets {
+fn offer() -> PairedGoalAnswer {
+    PairedGoalAnswer::Targets(Box::new(FleetTaskReport::Targets {
         linked: Some(Box::new(LinkedTarget {
             id: "b".repeat(64),
             place: link().place,
@@ -66,7 +66,7 @@ fn offer() -> PairedAnswer {
     }))
 }
 
-fn response(serial: u64, result: Result<PairedAnswer, String>) -> AgentEvent {
+fn response(serial: u64, result: Result<PairedGoalAnswer, String>) -> AgentEvent {
     AgentEvent::Goals(GoalsEvent::Paired { serial, result })
 }
 
@@ -100,7 +100,7 @@ fn reviewed() -> AgentController {
             local: Some("one".into())
         }
     );
-    agent.handle_event(response(serial, Ok(PairedAnswer::Links(vec![link()]))));
+    agent.handle_event(response(serial, Ok(PairedGoalAnswer::Links(vec![link()]))));
     assert!(sent(paired(&mut agent, Pick::Machine("pair".into()))).is_none());
     paired(&mut agent, Pick::Address("127.0.0.1:4567".into()));
     let (serial, request, None) = sent(paired(&mut agent, Pick::Check)).unwrap() else {
@@ -130,7 +130,7 @@ fn a_late_offer_cannot_replace_the_reviewed_choice_or_start_a_new_assignment() {
     let query = read(act(&mut agent, GoalAction::Back));
     agent.handle_event(response(
         again,
-        Ok(PairedAnswer::Saved {
+        Ok(PairedGoalAnswer::Saved {
             task: "sent".into(),
             contact: Err("Unavailable".into()),
         }),
@@ -181,7 +181,11 @@ fn the_drawer_reviews_a_copy_and_keeps_the_conversation_draft_and_focus_during_u
     let mut d = Drawer::open(cx);
     d.keys("l");
     let (serial, _, None) = next(&d) else { panic!() };
-    deliver_event(&d.view, d.win, response(serial, Ok(PairedAnswer::Links(vec![link()]))));
+    deliver_event(
+        &d.view,
+        d.win,
+        response(serial, Ok(PairedGoalAnswer::Links(vec![link()]))),
+    );
     d.click("goal-machine:pair");
     d.win.simulate_input("127.0.0.1:4567");
     d.keys("enter");
@@ -225,7 +229,7 @@ fn the_drawer_reviews_a_copy_and_keeps_the_conversation_draft_and_focus_during_u
         d.win,
         response(
             serial,
-            Ok(PairedAnswer::Saved {
+            Ok(PairedGoalAnswer::Saved {
                 task: "remote".into(),
                 contact: Err("No confirmation.".into()),
             }),
@@ -273,14 +277,18 @@ fn the_linked_machine_and_limits_can_be_chosen_by_keyboard_at_large_text_in_both
         });
         d.keys("l");
         let (serial, _, None) = next(&d) else { panic!() };
-        deliver_event(&d.view, d.win, response(serial, Ok(PairedAnswer::Links(vec![link()]))));
+        deliver_event(
+            &d.view,
+            d.win,
+            response(serial, Ok(PairedGoalAnswer::Links(vec![link()]))),
+        );
         tab_to(&mut d, "goal-machine:pair", "Choose Writer");
         d.keys("enter");
         d.win.simulate_input("127.0.0.1:4567");
         d.keys("enter");
         let (serial, _, None) = next(&d) else { panic!() };
         let mut remote = offer();
-        let PairedAnswer::Targets(report) = &mut remote else {
+        let PairedGoalAnswer::Targets(report) = &mut remote else {
             panic!()
         };
         let FleetTaskReport::Targets {
@@ -405,7 +413,7 @@ fn a_long_linked_folder_keeps_the_address_in_view_and_the_first_keystroke_in_its
     deliver_event(
         &d.view,
         d.win,
-        response(serial, Ok(PairedAnswer::Links(vec![selected.clone()]))),
+        response(serial, Ok(PairedGoalAnswer::Links(vec![selected.clone()]))),
     );
     assert!(control_bounds(&d.view, d.win, "goal-machine:pair").is_none());
     tab_to(&mut d, "goal-machine:pair", "Choose Writer");

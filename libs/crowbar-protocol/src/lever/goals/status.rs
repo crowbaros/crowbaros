@@ -1,8 +1,8 @@
 mod evidence;
 pub use evidence::*;
 
-use super::GoalRevision;
-use crate::lever::{ActState, RequestLink, TaskChild, TaskState, TurnState};
+use super::{GoalRevision, GoalState};
+use crate::lever::{ActState, ChosenVersion, RequestLink, TaskChild, TaskState, TurnState};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -65,6 +65,17 @@ pub struct GoalStatus {
     pub tasks: Vec<GoalTask>,
     #[serde(default, skip_serializing_if = "super::super::serde_helpers::is_false")]
     pub more_tasks: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub version_groups: Vec<GoalVersionGroup>,
+    #[serde(default, skip_serializing_if = "super::super::serde_helpers::is_false")]
+    pub more_version_groups: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalVersionGroup {
+    pub group: String,
+    pub thread: String,
+    pub turn: u64,
 }
 
 /// The newest recovery point for this goal. Inspect the destination before relying on its checks.
@@ -75,6 +86,15 @@ pub struct GoalApplication {
 }
 
 impl GoalStatus {
+    pub fn single_version_group(&self) -> Option<&GoalVersionGroup> {
+        match self.version_groups.as_slice() {
+            [group] if !self.more_version_groups => Some(group),
+            _ => None,
+        }
+    }
+
+    pub const MORE_VERSION_GROUPS: &str =
+        "Open an earlier assignment in the project conversation to compare its versions.";
     pub const MORE_TASKS: &str = "More tasks in the project conversation. Check earlier copies for other changes.";
 
     pub fn request_count(&self) -> usize {
@@ -120,11 +140,40 @@ impl GoalResult {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalVersion {
+    pub assigned_revision: u64,
+    pub decision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen: Option<ChosenVersion>,
+}
+
+impl GoalVersion {
+    pub fn label(&self, goal: &GoalRevision) -> String {
+        let Some(choice) = &self.chosen else {
+            return format!("Alternative · assigned at revision {}", self.assigned_revision);
+        };
+        let Some(saved) = choice.goal_revision else {
+            return format!("Recorded choice · turn {} · goal revision unavailable", choice.turn);
+        };
+        let status = if goal.state != GoalState::Open {
+            "Recorded choice"
+        } else if saved == goal.revision {
+            "Saved choice"
+        } else {
+            "Earlier choice · review again"
+        };
+        format!("{status} · turn {} · goal revision {saved}", choice.turn)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GoalTask {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paired: Option<Box<super::PairedGoalTask>>,
     pub id: String,
     pub group: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<Box<GoalVersion>>,
     pub thread: String,
     pub turn: u64,
     pub state: TaskState,

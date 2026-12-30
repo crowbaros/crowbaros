@@ -19,6 +19,15 @@ use std::time::{Duration, Instant};
 /// A parsed input or zoom tool call stored while waiting on an inline Share card.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in super::super) enum PendingInputOp {
+    Tree {
+        id: String,
+        revision: String,
+        command: String,
+        node: u32,
+        action: u32,
+        wait_ms: Option<u64>,
+        capture: bool,
+    },
     Click {
         id: String,
         x: i32,
@@ -80,7 +89,8 @@ pub(in super::super) enum PendingInputOp {
 impl PendingInputOp {
     pub(in super::super) fn window_id(&self) -> &str {
         match self {
-            Self::Click { id, .. }
+            Self::Tree { id, .. }
+            | Self::Click { id, .. }
             | Self::Drag { id, .. }
             | Self::Scroll { id, .. }
             | Self::Type { id, .. }
@@ -100,7 +110,8 @@ impl PendingInputOp {
 
     pub(in super::super) fn wants_capture(&self) -> bool {
         match self {
-            Self::Click { capture, .. }
+            Self::Tree { capture, .. }
+            | Self::Click { capture, .. }
             | Self::Drag { capture, .. }
             | Self::Scroll { capture, .. }
             | Self::Type { capture, .. }
@@ -604,6 +615,22 @@ impl Service {
         }
 
         let wire_op = match op {
+            PendingInputOp::Tree {
+                id,
+                revision,
+                command,
+                node,
+                action,
+                wait_ms,
+                capture,
+            } => crate::agent_ops::ThreadInputOp::Tree {
+                window_id: id,
+                revision,
+                command,
+                node: *node,
+                action: *action,
+                wait_ms: effective_wait_ms(*wait_ms, *capture, false),
+            },
             PendingInputOp::Click {
                 id,
                 x,
@@ -695,7 +722,8 @@ impl Service {
             PendingInputOp::Zoom { .. } | PendingInputOp::ReadTerminal { .. } => unreachable!(),
         };
         let (wait_ms, capture) = match op {
-            PendingInputOp::Click { wait_ms, capture, .. }
+            PendingInputOp::Tree { wait_ms, capture, .. }
+            | PendingInputOp::Click { wait_ms, capture, .. }
             | PendingInputOp::Drag { wait_ms, capture, .. }
             | PendingInputOp::Scroll { wait_ms, capture, .. }
             | PendingInputOp::Type { wait_ms, capture, .. }
@@ -710,6 +738,7 @@ impl Service {
         ));
         let pacing_budget_ms = match op {
             PendingInputOp::Type { text, .. } => ((text.chars().count() as u64).saturating_mul(30)).min(12_000),
+            PendingInputOp::Tree { .. } => 7_800,
             PendingInputOp::Drag { .. } => 1_200,
             PendingInputOp::Click { .. } | PendingInputOp::Scroll { .. } => 800,
             PendingInputOp::Key { .. }
@@ -719,6 +748,29 @@ impl Service {
         };
         let timeout = Duration::from_millis(effective_ms.max(500) + pacing_budget_ms + 4000);
 
+        if let PendingInputOp::Tree { id, .. } = op {
+            let key = if let Some(pending) = alias.as_deref() {
+                let probe = crate::agent_ops::ThreadInputOp::Wait {
+                    window_id: id,
+                    wait_ms: 0,
+                };
+                match self.with_thread_wayland_socket(thread_id, thread_id, |path| {
+                    crate::agent_ops::send_input_op_on_socket(path, &probe, Duration::from_secs(4))
+                }) {
+                    Ok(_) => thread_id,
+                    Err(FulcrumError::NotShared) => pending,
+                    Err(error) => return Err(error),
+                }
+            } else {
+                thread_id
+            };
+            return self.on_thread_socket(thread_id, key, |service, path| {
+                crate::agent_ops::send_input_op_with_pump(path, &wire_op, timeout, || {
+                    service.fulcrum.drain_events();
+                    service.pump_tree_bridge();
+                })
+            });
+        }
         match self.with_thread_wayland_socket(thread_id, thread_id, |path| {
             crate::agent_ops::send_input_op_on_socket(path, &wire_op, timeout)
         }) {
@@ -758,8 +810,6 @@ impl Service {
         )
     }
 
-    /// Handles MCP `click`, `double_click`, `drag`, `scroll`, `type`, `key`,
-    /// `wait`, and `zoom` tool calls.
     pub(in super::super) fn handle_mcp_input_tool(
         &mut self,
         peer_id: u64,
@@ -844,7 +894,7 @@ impl Service {
                     broadcasts,
                 }
             }
-            Err(FulcrumError::NotShared) => {
+            Err(FulcrumError::NotShared) if !matches!(op, PendingInputOp::Tree { .. }) => {
                 if !self.peers.has_surface() {
                     let msg = format_input_refusal(&FulcrumError::NotShared, kind, false);
                     let broadcasts =
@@ -891,7 +941,11 @@ impl Service {
                 }
             }
             Err(err) => {
-                let msg = format_input_refusal(&err, kind, true);
+                let msg = match (&op, &err) {
+                    (PendingInputOp::Tree { .. }, FulcrumError::InvalidRequest(message)) => message.clone(),
+                    (PendingInputOp::Tree { .. }, FulcrumError::NotShared) => "This window needs a use share. Check the result and read its tree again after the person shares it.".into(),
+                    _ => format_input_refusal(&err, kind, true),
+                };
                 let broadcasts = self.record_input_act(thread_id, turn, subagent_id.as_deref(), &op, false, Some(&msg));
                 RequestOutcome {
                     reply: Some(mcp_result(false, msg, None)),
@@ -906,6 +960,13 @@ impl Service {
 pub(in super::super) fn describe_input_done(op: &PendingInputOp, drawn: bool) -> String {
     let drawn_suffix = if drawn { " (window updated)" } else { "" };
     match op {
+        PendingInputOp::Tree { id, node, .. } => {
+            if *node == 0 {
+                format!("The app accepted the command in window {id}{drawn_suffix}.")
+            } else {
+                format!("The app accepted the action on node {node} in window {id}{drawn_suffix}.")
+            }
+        }
         PendingInputOp::Click {
             id,
             x,
@@ -957,6 +1018,8 @@ pub(in super::super) fn format_input_act_record(
     error_text: Option<&str>,
 ) -> (String, Option<String>) {
     let title = match op {
+        PendingInputOp::Tree { node: 0, .. } => format!("Ran a command in {win_label}"),
+        PendingInputOp::Tree { .. } => format!("Used a control in {win_label}"),
         PendingInputOp::Click {
             x, y, button, count, ..
         } => {
@@ -1014,6 +1077,9 @@ pub(in super::super) fn format_input_refusal(err: &FulcrumError, kind: &str, sur
             "That window is no longer open or cannot be targeted. Call desktop_context to see the current windows.".to_string()
         }
         FulcrumError::PersonOnly(msg) => msg.clone(),
+        FulcrumError::InUse(message) if message == "another action is using this app" => {
+            "An action is still using this app. Wait briefly and check the result before acting again.".to_string()
+        }
         FulcrumError::InUse(_) => {
             "Another thread is currently using that window. Wait until the other thread finishes before acting there.".to_string()
         }
@@ -1083,6 +1149,23 @@ mod tests {
         assert!(!is_foot_pipe_chord("Super+Control+Print"));
         assert!(!is_foot_pipe_chord("Ctrl+c"));
         assert!(!is_foot_pipe_chord(""));
+    }
+
+    #[test]
+    fn format_input_refusal_distinguishes_a_pending_action_from_another_window_owner() {
+        let pending = format_input_refusal(
+            &FulcrumError::InUse("another action is using this app".into()),
+            "use_window",
+            true,
+        );
+        assert!(pending.contains("action"), "{pending}");
+        assert!(!pending.contains("thread"), "{pending}");
+        let owned = format_input_refusal(
+            &FulcrumError::InUse("another thread is currently using this window".into()),
+            "use_window",
+            true,
+        );
+        assert!(owned.contains("Another thread"), "{owned}");
     }
 
     #[test]

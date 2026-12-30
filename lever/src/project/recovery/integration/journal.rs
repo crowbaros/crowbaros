@@ -328,6 +328,7 @@ impl Job {
         let places = Places::for_integration(&root, &self.plan.registered)?;
         if !permit(None)
             || !self.reports_current()
+            || !self.plan.choices_current()
             || !selection.matches(&self.plan)
             || !unchanged(&selection.expected, &places)
         {
@@ -377,10 +378,14 @@ impl Job {
             folders: BTreeMap::new(),
             wanted: std::mem::take(&mut selection.wanted),
         };
-        let result = restore.run_checked(book, &places, None, |path, clear| {
+        let mut chosen = self.plan.chosen_versions();
+        let has_choices = !chosen.is_empty();
+        let mut choices_current = || chosen.iter_mut().all(copies::version::Recheck::current);
+        let result = restore.run_checked(book, &places, None, &self.cancelled, |path, clear| {
             clear
                 && permit(None)
                 && self.reports_current()
+                && (!has_choices || choices_current() && permit(None) && choices_current())
                 && selection.matches(&self.plan)
                 && unchanged(&selection.expected, &places)
                 && advance_expected(&mut selection.expected, &restore, &places, path)
@@ -558,7 +563,7 @@ impl Job {
             wanted,
         };
         let places = places.reviewed(std::mem::take(&mut remaining.targets));
-        let done = restore.run_checked(book, &places, None, |path, clear| {
+        let done = restore.run_checked(book, &places, None, &self.cancelled, |path, clear| {
             clear
                 && permit()
                 && compare::head(&receipt.destination).is_ok_and(|current| current == head)

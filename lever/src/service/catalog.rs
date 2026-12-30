@@ -304,13 +304,18 @@ impl CatalogState {
         })
     }
 
-    fn clear_instance_catalog(&mut self, instance_id: &str) {
+    pub(super) fn forget_version(&mut self, instance_id: &str) {
+        if let Some(cat) = self.by_instance.get_mut(instance_id) {
+            cat.fingerprint = None;
+            cat.suspended = None;
+        }
+    }
+
+    fn clear_instance_offers(&mut self, instance_id: &str) {
         if let Some(cat) = self.by_instance.get_mut(instance_id) {
             cat.offers.clear();
             cat.unverified.clear();
             cat.forget_lookups();
-            cat.fingerprint = None;
-            cat.suspended = None;
             cat.probed_defaults.clear();
             cat.refreshed.clear();
             cat.commands = None;
@@ -1025,14 +1030,25 @@ impl Service {
         refresh: bool,
         log: &mut Log,
     ) -> RequestOutcome {
-        let inst = match self.resolve_query_instance(requested_instance.or(query.project_start.instance.as_deref())) {
-            Ok(inst) => inst,
+        let instance_id = match self.query_instance_id(requested_instance.or(query.project_start.instance.as_deref())) {
+            Ok(id) => id,
             Err(outcome) => return outcome,
         };
-        let instance_id = inst.id.clone();
         let folders = destination.session();
         let cwd = destination.cwd;
         let dir = self.models_dir(&instance_id, cwd);
+        let cached = self.matching_model_catalog(&instance_id, &dir, folders);
+        let empty_cached = cached.is_some_and(|c| c.supported && c.models.is_empty());
+        let saved = cached.filter(|_| !refresh && !empty_cached);
+        let resolved = if saved.is_some() {
+            self.resolve_saved_offer(&instance_id)
+        } else {
+            self.resolve_runnable_instance(&instance_id, false, None)
+        };
+        let inst = match resolved {
+            Ok(inst) => inst,
+            Err(outcome) => return outcome,
+        };
 
         if self.any_free_models_stale_for(&instance_id) {
             return error_outcome(
@@ -1040,12 +1056,7 @@ impl Service {
                 "Lever is restarting the harness after its settings changed; try again when active turns finish.",
             );
         }
-        let cached = self.matching_model_catalog(&instance_id, &dir, folders);
-        let empty_cached = cached.is_some_and(|c| c.supported && c.models.is_empty());
-        if !refresh
-            && !empty_cached
-            && let Some(catalog) = cached
-        {
+        if let Some(catalog) = saved {
             let models = self.customized_models_for(&instance_id, catalog, query.include_hidden);
             let free = self.free_hosted_models_for(&instance_id);
             let steering = self.catalog.steering(&instance_id);
@@ -2447,13 +2458,7 @@ impl Service {
         }
     }
 
-    /// Whether `mode` is one Lever offers for `instance_id`.
-    pub(super) fn check_mode(
-        &self,
-        instance_id: Option<&str>,
-        cwd: Option<&str>,
-        mode: &str,
-    ) -> Result<(), RequestOutcome> {
+    pub(super) fn check_mode_kind(&self, instance_id: Option<&str>, mode: &str) -> Result<(), RequestOutcome> {
         if !harness::is_mode(mode) {
             return Err(error_outcome(
                 ErrorCode::InvalidMode,
@@ -2470,6 +2475,17 @@ impl Service {
                 "Choose a mode offered by this harness.",
             ));
         }
+        Ok(())
+    }
+
+    /// Whether `mode` is one Lever offers for `instance_id`.
+    pub(super) fn check_mode(
+        &self,
+        instance_id: Option<&str>,
+        cwd: Option<&str>,
+        mode: &str,
+    ) -> Result<(), RequestOutcome> {
+        self.check_mode_kind(instance_id, mode)?;
         if let Some(catalog) = instance_id.and_then(|id| self.model_catalog(id, &self.models_dir(id, cwd)))
             && !catalog.modes.is_empty()
             && !catalog.modes.iter().any(|m| m == mode)

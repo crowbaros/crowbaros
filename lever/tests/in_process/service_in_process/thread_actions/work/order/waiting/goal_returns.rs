@@ -1,3 +1,4 @@
+mod alternatives;
 mod integration;
 
 use super::*;
@@ -326,6 +327,48 @@ fn a_goal_reminder_keeps_its_access_choice_and_folder_checks_after_restart() {
             );
             done_once(&mut work, &thread);
         }
+    }
+}
+
+#[test]
+fn an_unanswered_sign_in_check_after_a_goal_claim_lets_the_turn_finish() {
+    for (id, initial, expected) in [
+        ("local-only", InstanceState::SignedIn, "sign-in-unknown"),
+        ("work", InstanceState::NotSignedIn, "not-signed-in"),
+    ] {
+        let extra = vec![json!({"id":id,"name":"Work","kind":"claude-code","program":"example"})];
+        let (mut pair, gate) = Pair::during_startup_check(FULL, initial, extra);
+        gate.release();
+        catalog::settle_instances(&mut pair.service, &mut pair.log);
+        pair.harness.send_models_to_the_asker();
+        offer_model(&mut pair, id, MODEL);
+        let working = Working {
+            parent: pair.caller.clone(),
+            child: pair.caller.clone(),
+            pair,
+        };
+        let (mut work, thread) = start_linked(working, id);
+        let reply = work.calls_tool(
+            &thread,
+            "set_wait",
+            json!({"on":"file_changed","path":"proof.txt","note":"Read the proof."}),
+        );
+        assert_eq!(reply["ok"], true);
+        work.finishes(&thread, 2);
+        work.pair.harness.mark_exited(&thread);
+        work.pair.service.on_wake(&mut work.pair.log);
+        std::fs::write(work.pair.project.join("proof.txt"), "Printed.").unwrap();
+        work.rows_until(|w| w.pair.count("goal_turns WHERE wake_wait IS NOT NULL") == 1);
+        work.pair.start_gated_probe(&gate, InstanceState::SignInUnknown);
+        gate.release();
+        catalog::settle_instances(&mut work.pair.service, &mut work.pair.log);
+        let status = person(&mut work.pair, &json!({"op":"status"}));
+        assert_eq!(status["harnesses"][1]["state"], expected);
+        open_on(&mut work, &thread, &thread, FULL, MODEL);
+        let prompt = work.prompt_in(&thread, 3);
+        assert_eq!(work.pair.count("goal_turns WHERE wake_hold='goal-access'"), 0);
+        assert!(prompt.unwrap().contains("proof.txt"));
+        done_once(&mut work, &thread);
     }
 }
 

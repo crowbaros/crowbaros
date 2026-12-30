@@ -207,6 +207,17 @@ pub struct ReapedOrphan {
     pub status: ProcessExitStatus,
 }
 
+/// Whether the kernel holds no ended child of Lever's that is still to be
+/// waited for. The children stay as they are.
+fn no_child_has_ended() -> bool {
+    use rustix::process::{WaitId, WaitIdOptions, waitid};
+    let ended = waitid(
+        WaitId::All,
+        WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+    );
+    matches!(ended, Ok(None) | Err(rustix::io::Errno::CHILD))
+}
+
 /// Waits for each orphan of Lever's that has ended, returning metadata and
 /// exit status for every one reaped.
 ///
@@ -216,6 +227,9 @@ pub struct ReapedOrphan {
 /// Lever's group is one Lever started, and is left for the code that started
 /// it to wait for, as are the harnesses in `keep` and the worker children.
 pub fn reap_orphans_with_info(keep: &[u32]) -> Vec<ReapedOrphan> {
+    if no_child_has_ended() {
+        return Vec::new();
+    }
     // Hold WORKER_CHILDREN lock across reaping so newly spawned worker children are not misclassified.
     let workers = worker_children();
     let own_group = process_group(std::process::id());
@@ -1068,7 +1082,7 @@ mod tests {
         }
         become_subreaper().unwrap();
         let mut harness =
-            crate::sys::spawn_harness("sh", &["-c".into(), "(sleep 0.3; exit 9) & echo $!".into()], &[], &[]).unwrap();
+            crate::sys::spawn_harness("sh", &["-c".into(), "(sleep 2; exit 9) & echo $!".into()], &[], &[]).unwrap();
         let harness_pid = harness.id();
         let mut line = String::new();
         std::io::BufRead::read_line(&mut std::io::BufReader::new(harness.stdout.take().unwrap()), &mut line).unwrap();
@@ -1076,12 +1090,20 @@ mod tests {
         let expected_start = start_time(pid);
         assert!(expected_start.is_some());
         assert!(harness.wait().unwrap().success());
+        assert!(no_child_has_ended());
+        let starting_a_child = worker_children();
+        let (done, reaped) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(reap_orphans_with_info(&[]).len()));
+        assert_eq!(reaped.recv_timeout(Duration::from_secs(5)), Ok(0));
+        drop(starting_a_child);
         let deadline = Instant::now() + Duration::from_secs(5);
         while process_state(pid) != Some('Z') && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(process_state(pid), Some('Z'));
+        assert!(!no_child_has_ended());
         let reaped = reap_orphans_with_info(&[]);
+        assert!(no_child_has_ended());
         let orphan = reaped
             .into_iter()
             .find(|r| r.pid == pid)

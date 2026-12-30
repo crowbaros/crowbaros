@@ -5,6 +5,7 @@ use super::super::turns::WorkingTurn;
 use super::super::wire::ReplyFrame;
 use super::{Approval, McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp, mcp_result};
 use crate::log::Log;
+use crate::probe::SIGN_IN_UNKNOWN;
 use crate::store::{CheckedFolder, DelegateGroup, GroupStop, TaskEvidence, TaskResult, TaskResultPage, TaskStop};
 use crowbar_protocol::lever::{
     DelegateOutcome, DelegateStatus, DelegateTarget, ErrorCode, FleetTaskState, FleetTaskView, FleetWork, TaskState,
@@ -125,6 +126,11 @@ fn unavailable_message<'a>(targets: &'a [DelegateTarget], models_unread: &'stati
         .any(|target| target.status == DelegateStatus::CatalogUnknown)
     {
         models_unread
+    } else if targets
+        .iter()
+        .any(|target| target.status == DelegateStatus::SignInUnknown)
+    {
+        SIGN_IN_UNKNOWN
     } else {
         NO_ELIGIBLE_HARNESS
     }
@@ -239,6 +245,8 @@ impl Service {
                         self.models_unread(&receipt.thread).clone_into(refusal);
                     } else if refusal == DelegateStatus::CheckingSignIn.label() {
                         CHECKING_SIGN_IN.clone_into(refusal);
+                    } else if refusal == DelegateStatus::SignInUnknown.label() {
+                        SIGN_IN_UNKNOWN.clone_into(refusal);
                     }
                 }
             }
@@ -274,6 +282,7 @@ impl Service {
             {
                 match status {
                     DelegateStatus::CheckingSignIn => *detail = Some(CHECKING_SIGN_IN.to_owned()),
+                    DelegateStatus::SignInUnknown => *detail = Some(SIGN_IN_UNKNOWN.to_owned()),
                     DelegateStatus::CatalogUnknown => *detail = Some(models_unread.to_owned()),
                     _ => {}
                 }

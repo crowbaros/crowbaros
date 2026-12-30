@@ -33,13 +33,14 @@ Their [build](../../base/README.md#what-the-host-needs) replaces
 | [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 51 `projects-*.png` frames, project conversations and goals in both clients, quote destinations, window actions and a refused share |
 | [Project capacity](#review-project-capacity) | `lab/void/desktop_check.py --only project-capacity` | Six `drawer-capacity-*.png` frames, two goals sharing one place with another parent, Stop, correction and terminal status |
 | [A goal on a paired machine](#review-a-linked-goal) | `lab/void/desktop_check.py --only linked-goals` | Seven `drawer-linked-goal-*.png` frames, remote check, receipt, retry, unconfirmed Stop and reconnect |
-| [Linked projects on paired machines](#review-linked-projects) | `lab/void/desktop_check.py --only linked-projects` | Eight `drawer-linked-*.png` frames, owner, search, incomplete results and the original draft |
+| [Paired threads](#review-paired-threads) | `lab/void/desktop_check.py --only paired-threads` | Seven `drawer-paired-*.png` frames covering read, review, move, offline rows and return focus |
+| [Linked projects on paired machines](#review-linked-projects) | `lab/void/desktop_check.py --only linked-projects` | Nine `drawer-linked-*.png` frames, working and finished turns, search, incomplete results and the original draft |
 | [Independent threads by project name](#review-a-project-launch) | `lab/void/desktop_check.py --only project-launch` | Six `drawer-launch-*.png` frames, destination choices, the new thread link and Back |
 | [Project preferences](#review-project-preferences) | `lab/void/desktop_check.py --only project-preferences` | 13 frames of the drawer and Lever Settings, choice sources, reset, refusal and retry |
 | [Stop a task group](#review-stopping-a-task-group) | `lab/void/desktop_check.py --only group-stop` | Seven `drawer-group-*.png` frames, sibling groups, a restart and an independent thread |
 | [Delegates in copies](#review-delegates-in-copies) | `lab/void/desktop_check.py --only delegate-copies` | The `drawer-copies-*.png` frames cover keyboard selection, cancellation, the applied result, a combined check, recovery, removal, a refused copy and Stop |
 | [Visiting an assigned child](#visit-a-childs-workspace) | `lab/void/desktop_check.py --only task-workspace` | Six `drawer-workspace-*.png` frames, two live previews, a workspace visit, a return and **Bring here** |
-| [Comparing versions](#compare-versions) | `lab/void/desktop_check.py --only alternatives` | Nine `drawer-alternatives-*.png` frames, three visits, a revision, a saved choice, a restart and a separate decision about unique work |
+| [Comparing versions](#compare-versions) | `lab/void/desktop_check.py --only alternatives` | Twenty-four `drawer-alternatives-*.png` frames, three visits, a revision, restart, correction, a choice of two and a check in the project |
 | [Task messages](#review-task-messages) | `lab/void/desktop_check.py --only task-messages` | Four `drawer-messages-*.png` frames, a group discussion, a decision in the child and Back to the parent |
 | [Ask in Side](#review-side) | `lab/void/desktop_check.py --only side` | 13 `drawer-side-*.png` frames, quoted text, parent and Side, Stop, promotion, search, a refused start and a shared copy |
 | [Project organization](#review-project-organization) | `lab/void/desktop_check.py --only project-organization` | 12 `organize-*.png` frames, project menus, ordering, search, paging, restart and a request elsewhere |
@@ -225,6 +226,20 @@ Run `lab/void/desktop_check.py --only windows`. Read the numbered
 | 13–16 | At 300% check the default, guide, picker and app controls for readable labels, visible focus and separation from the footer. |
 | 17–18 | After restarting the shell, restarting Fulcrum and rebooting, Editor uses the same fractions on a second display at 100% and 125%. |
 
+### Review paired threads
+
+Run `lab/void/desktop_check.py --only paired-threads` with a fresh
+disposable guest. The two scripted Lever processes talk over loopback.
+The check refuses a guest with an existing fleet identity. Open
+`drawer-paired-*.png` in order.
+
+| Frames | What to check |
+| --- | --- |
+| 01–02 | Alt+T opens the list. Connecting shows the other owner and local threads, including No project. |
+| 03 | Read shows the other machine and a read-only conversation. |
+| 04–05 | Review names the owner and destination. Cancel leaves the thread here. Confirming a fresh review returns a different local ID on the destination. |
+| 06–07 | With the route closed, the saved row says Offline. Escape returns focus to the original draft and typing continues there. |
+
 ### Review linked projects
 
 Run `lab/void/desktop_check.py --only linked-projects` in a fresh disposable
@@ -235,7 +250,7 @@ is fetched. Inspect `drawer-linked-*.png` in order.
 | Input | Frames | What to check |
 | --- | --- | --- |
 | Type in the local thread, press Ctrl+Shift+P and Alt+M, choose Writer and enter its address | 01–02 | Both folders and the Git suggestion appear for review. The machine list keeps the destinations distinct. |
-| Open Writer, type in New thread and press Ctrl+Enter | 03–04 | The folder, harness and access belong to Writer. The local draft stays in place. |
+| Open Writer, type in New thread and press Ctrl+Enter | 03–04 | The folder, harness and access belong to Writer. While the turn works, Stop is available and a message explains why the text waits. Refresh shows the finished turn. The local draft stays in place. |
 | Reply with the pointer, return to search and press Enter | 05–06 | The second turn belongs to the same thread. The match names Writer. |
 | Close the route, search again, unlink and return | 07–08 | Results are incomplete. The local thread and its draft remain, with no new local work. |
 
@@ -1023,14 +1038,21 @@ order.
 | Press Tab twice and Enter. Send **Mention the tide**. | 05 | The first child answers in its own thread. Escape returns to the parent and its draft. |
 | Compare again. Press Tab and Space. | 06 | The first version has a second turn. **Deselect** and **Save choice** are available. The choice is still local to the drawer. |
 | Choose **Save choice**. | 07 | Check the saved turn number and the message that the files are unchanged. |
-| Visit the chosen ending and return. Restart Lever and read `crowbar-agent versions`. Compare again. Tab six times and press Enter to review the second copy, then review unique work. | 08 | The terminal and drawer agree. The warning names the second copy’s unique work. **Keep** and **Discard and remove** are separate. |
+| Visit the chosen ending and return. Close the second Editor. Restart Lever and read `crowbar-agent versions`. Compare again. Tab six times and press Enter to review the second copy, then review unique work. | 08 | The terminal and drawer agree. The warning names the second copy’s unique work. **Keep** and **Discard and remove** are separate. |
 | Press Escape. Repeat that review and confirm discard. Switch to light colors and 20 px text, compare again and press Tab. | 09 | The second copy is gone. Its assignment stays readable. The first choice remains. Check that focus, wrapping and controls fit. |
+| Correct the goal in the terminal. Press Ctrl+Shift+G, then A. Open the first thread and press Alt+Left. | 10–11 | The earlier choice is visible. The new instructions need another choice. Back returns to the same goal and draft. |
+| Press A and choose the first and third versions. Save, compare and keep the tide ending and the separate ticket note. | 12–14 | Both turns and their copies are identifiable. The competing ending stays out. The preview leaves the guide untouched. |
+| Apply the selection, review the saved result and run **Check the guide**. Press Escape. | 15–18 | The applied result starts unverified. The successful check names the original folder and the corrected goal. Back shows the evidence at that goal. |
+| Narrow the drawer to 360 pixels. Reopen the choice, Tab to the first thread, open it and widen the drawer. | 19–23 | The choice fits at the narrow width. The thread stays open at 744, 792, 984 and 1,032 pixels. |
+| Press Alt+Left and Escape. Press Ctrl+O, Ctrl+Shift+G and A. Tab to the first version. Dock the window and type in the draft. | 24 | The same choice opens in the Agent window. The first key reaches the parent’s draft after returning. |
 
 The route checks the window IDs, workspace owners, starting points, draft,
 grants, recorded turns and file contents. An edit in one version leaves
 both siblings and the original intact. Closing the discard question keeps
-every copy. The final check compares the surviving files with the versions
-that were reviewed.
+every copy. Closing one Editor changes no choice. The
+[goal check](scenarios/goal_versions.py) compares the surviving files
+with the versions that were reviewed and checks both selected changes
+in the original folder.
 
 ### Check Auto across harnesses
 
@@ -1733,7 +1755,9 @@ seatd, debug logging, and no systemd. The evidence log names the commit, and
 says when the build had changes that were not committed. It drives the guest
 from outside: keys and the pointer through QEMU, and a second monitor plugged
 into QEMU's second virtio-gpu connector. Use it to check changes in how
-the compositor serves clients.
+the compositor serves clients. For a window tree change, run
+`lab/void/compositor_check.py --trees` to start the disposable desktop
+and run just the tree checks below.
 
 Void’s `grim` captures the output and a region as the lab account. The check
 compares the probe window’s known color and every pixel of the crop, then
@@ -1765,20 +1789,27 @@ the session bus, in the apps' environment that tells Qt and Chromium to offer
 a tree; starts `tree_apps.py`'s GTK 4 and Qt 6 apps, the person's Chromium,
 and a probe window whose app is not on the bus, each as the launcher starts
 an app; and starts `crowbar-tree-driver`, which only an image built with the
-lab account holds, as Lever's connection. It
-checks that a read is refused before the person shares a window; that GTK 4's
-and Qt 6's trees come with AccessKit's roles, states, text, and acts; that of
-one process's two windows titled alike, each read is that window's tree; that
-the person's Chromium gives its window and no controls; that the probe's
-window is refused as having no tree, with the reason; that a click through
-QEMU at the place a tree gives presses the control; that the bridge gives the
-change it makes; and that a read is refused once its share ends and while the
-desktop is locked.
+lab account holds, as Lever's connection. The check verifies that Fulcrum
+refuses a read before the person shares a window. GTK 4 and Qt 6 supply
+trees with AccessKit's roles, states, text and acts. When one process has
+two windows with the same title, each read must give the right window's tree.
+The larger GTK window has a view share. The thread cannot click **Save big**.
+The smaller has a use share. Taking its **Save small** click through the
+bridge changes that label alone to **Saved small**. The person's Chromium
+gives its window and no controls. The probe's window has no tree, and the
+refusal says why. A click through QEMU at the place a tree gives must
+press the control, and the bridge must report the change. Fulcrum refuses
+a read once the share ends and while the desktop is locked.
 
 Calculator exercises the app protocol (#544). The check verifies the
 Calculator and tree driver binaries against the build. It reads one
 Standard tree with a clickable Scientific button and the named Calculator
-commands, with no bus watch. It sends Alt+2 and Alt+1 through a thread's
+commands, with no bus watch. In both a Calculator shared for use and one
+the thread opens, it takes `calc::Scientific` by name, checks that the
+earlier revision refuses, then takes the **7** button's advertised click
+and checks the expression and result. Captures 11, 12 and 13 show Standard,
+Scientific and the result in the shared window. It also sends Alt+2 and
+Alt+1 through a thread's
 input ops. Each op must report a draw. The first read after each draw
 must show the change in the `sin(` button, first present and then absent,
 without retrying. It clicks the reported center of **7**, types **2** and checks
@@ -1793,7 +1824,9 @@ running Chromium and loses the flag; that Base's wrapper, given the thread's
 ID as Lever sets it, starts Chromium as a process of its own with the
 thread's profile and `--force-renderer-accessibility`, its window the
 thread's in its Agent's workspace; that the thread reads the page's
-document, heading, and button in its tree with no share; that the thread's
+document, heading, and button in its tree with no share. It uses the
+advertised click on **Agent Page button** and checks that its label becomes
+**Accepted**. It checks that the thread's
 second start goes to its own Chromium; and that the person's Chromium has no
 flag before a thread starts one and after, running and started anew. The lab image carries what these apps need (`gtk4`,
 `python3-gobject`, PyQt6, and Qt's Wayland client).

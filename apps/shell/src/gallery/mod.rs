@@ -262,6 +262,7 @@ pub(crate) const SCENES: &[&str] = &[
     "draft-copying",
     "draft-copy-failed",
     "draft-copy",
+    "draft-recovery",
     "folder-picker",
     "folder-picker-plain",
     "notes",
@@ -1650,7 +1651,7 @@ mod tests {
                     assert!(controller.project_form_open(), "{name}");
                 }
                 "draft-folder" | "draft-writers" | "draft-unchecked" | "draft-copying" | "draft-copy-failed"
-                | "draft-copy" => {
+                | "draft-copy" | "draft-recovery" => {
                     use crate::agent::controller::DraftPlace;
                     let work = controller.render_snapshot().work_place.unwrap();
                     let reached = match work.workspace.place {
@@ -1658,6 +1659,11 @@ mod tests {
                         DraftPlace::Folder => ["draft-folder", "draft-writers"][usize::from(work.others.is_some())],
                         DraftPlace::Copying(_) => "draft-copying",
                         DraftPlace::Failed { .. } => "draft-copy-failed",
+                        DraftPlace::Copy(copy)
+                            if matches!(copy.start, crowbar_protocol::lever::CopyStart::RecoveryPoint(_)) =>
+                        {
+                            "draft-recovery"
+                        }
                         DraftPlace::Copy(_) => "draft-copy",
                     };
                     assert_eq!(reached, name);
