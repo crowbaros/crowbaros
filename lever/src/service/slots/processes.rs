@@ -13,6 +13,10 @@ mod terminals;
 use connection::Connections;
 use scan::{Child, Families, Listener, Process, ProcessId};
 
+pub(super) fn has_commands(pids: Vec<u32>) -> bool {
+    !scan::commands(pids, &[], &HashSet::new()).is_empty()
+}
+
 #[cfg(test)]
 fn children(pids: Vec<u32>, terminal_helper: &[&str]) -> Vec<Child> {
     scan::children(pids, terminal_helper, &HashSet::new())

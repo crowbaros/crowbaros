@@ -954,8 +954,7 @@ impl Service {
             return Vec::new();
         };
         // Remove run before querying active_harness_pids so kill_tree spares all other running harnesses.
-        let keep = self.active_harness_pids(None);
-        run.harness.kill_tree(&keep);
+        self.kill_ephemeral_harness(run.harness);
         let mut broadcasts = match run.outcome {
             _ if run.unwanted => Vec::new(),
             Some(Ok(answer)) => self.title_written(&run.ask, &answer, run.prompt.through_turn, log),
@@ -1105,14 +1104,18 @@ impl Service {
         broadcasts
     }
 
+    pub(super) fn kill_ephemeral_harness(&mut self, harness: Box<dyn Harness>) {
+        let mut keep = self.active_harness_pids(None);
+        self.kill_harness(harness, false, &mut keep);
+    }
+
     /// Ends every run at once, as Lever stops.
     pub(super) fn stop_title_runs(&mut self) {
         self.stop_image_gen_runs();
         self.titles.waiting.clear();
         // Pop one run at a time so active_harness_pids spares the remaining runs during kill_tree.
         while let Some((_, run)) = self.titles.runs.pop_first() {
-            let keep = self.active_harness_pids(None);
-            run.harness.kill_tree(&keep);
+            self.kill_ephemeral_harness(run.harness);
         }
     }
 }

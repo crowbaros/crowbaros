@@ -124,13 +124,18 @@ fn one_cleanup_pass_can_find_stop_and_reap_a_non_utf8_process() {
     }
     let mut child = spawn_harness(
         "sh",
-        &["-c".into(), r#"printf 'x)\377' > /proc/self/comm; echo ready; read line"#.into()],
+        &[
+            "-c".into(),
+            r#"printf 'x)\377' > /proc/self/comm; echo ready; read line"#.into(),
+        ],
         &[],
         &[],
     )
     .unwrap();
     let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
     assert_eq!(line.trim(), "ready");
     let pid = child.id();
     assert!(std::fs::read(format!("/proc/{pid}/comm")).unwrap().contains(&255));

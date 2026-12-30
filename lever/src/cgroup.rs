@@ -206,6 +206,25 @@ impl CgroupManager {
         self.retired_groups.iter()
     }
 
+    pub(crate) fn clear_retired(&mut self, thread: &str) {
+        self.retired_groups.remove(thread);
+    }
+
+    pub(crate) fn retired_pids(&self, thread: &str, active: Option<(u32, u64)>, keep: &[u32]) -> Vec<u32> {
+        let mut pids = self.thread_child_pids(thread, active.map(|(pid, _)| pid), keep);
+        if !pids.is_empty() {
+            let mut other = Vec::new();
+            if let Some(dir) = self.thread_dir(thread) {
+                collect_cgroup_pids(&dir.join("project-action"), &mut other);
+            }
+            if let Some((pid, started)) = active {
+                other.extend(sys::live_of_harness(pid, started, keep));
+            }
+            pids.retain(|pid| !other.contains(pid));
+        }
+        pids
+    }
+
     /// Removes `threads/<thread_id>` if it is empty (best-effort after a
     /// graceful idle stop, leaving the group in place if a background process
     /// of the thread still runs in it).

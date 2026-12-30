@@ -7,6 +7,7 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::time::{Duration, Instant};
 
 #[cfg(test)]
 thread_local! {
@@ -40,15 +41,24 @@ pub fn descendants(pid: u32) -> Vec<u32> {
 }
 
 thread_local! {
-    static CLEANUP: RefCell<Option<OnceCell<ProcessTree>>> = const { RefCell::new(None) };
+    static CLEANUP: RefCell<Option<Cleanup>> = const { RefCell::new(None) };
+}
+
+struct Cleanup {
+    began: Instant,
+    snapshot: OnceCell<ProcessTree>,
+    missing_lists: OnceCell<bool>,
 }
 
 #[must_use]
-pub(crate) struct CleanupPass(bool);
+pub(crate) struct CleanupPass {
+    pub(crate) began: Instant,
+    owner: bool,
+}
 
 impl Drop for CleanupPass {
     fn drop(&mut self) {
-        if self.0 {
+        if self.owner {
             CLEANUP.take();
         }
     }
@@ -56,11 +66,33 @@ impl Drop for CleanupPass {
 
 pub(crate) fn cleanup_pass() -> CleanupPass {
     CLEANUP.with_borrow_mut(|slot| {
-        if slot.is_some() {
-            return CleanupPass(false);
+        if let Some(pass) = slot {
+            return CleanupPass {
+                began: pass.began,
+                owner: false,
+            };
         }
-        *slot = Some(OnceCell::new());
-        CleanupPass(true)
+        let began = Instant::now();
+        *slot = Some(Cleanup {
+            began,
+            snapshot: OnceCell::new(),
+            missing_lists: OnceCell::new(),
+        });
+        CleanupPass { began, owner: true }
+    })
+}
+
+pub(crate) fn needs_fresh_scan() -> bool {
+    CLEANUP.with_borrow(|pass| {
+        pass.as_ref().is_some_and(|pass| {
+            *pass.missing_lists.get_or_init(|| {
+                #[cfg(test)]
+                if NO_CHILD_LISTS.get() {
+                    return true;
+                }
+                std::fs::File::open("/proc/thread-self/children").is_err()
+            })
+        })
     })
 }
 
@@ -73,17 +105,17 @@ struct ProcessTree {
 impl ProcessTree {
     fn current<R>(inspect: impl FnOnce(&Self) -> R) -> R {
         CLEANUP.with_borrow(|pass| match pass {
-            Some(snapshot) => inspect(snapshot.get_or_init(Self::read)),
+            Some(pass) => inspect(pass.snapshot.get_or_init(Self::read)),
             None => inspect(&Self::read()),
         })
     }
 
     fn for_harness(harness: u32, keep: &[u32], workers: &[u32]) -> Self {
         CLEANUP.with_borrow(|pass| {
-            let Some(snapshot) = pass else {
+            let Some(pass) = pass else {
                 return Self::read();
             };
-            let snapshot = snapshot.get_or_init(Self::read);
+            let snapshot = pass.snapshot.get_or_init(Self::read);
             let mut seen = excluded_pids(snapshot, Some(harness), keep, workers);
             let mut roots = vec![harness];
             roots.extend(snapshot.groups.get(&harness).into_iter().flatten().map(|&(pid, _)| pid));
@@ -971,6 +1003,68 @@ pub fn live_of_harness(harness: u32, started: u64, keep_harnesses: &[u32]) -> Ve
     found.sort_unstable();
     found.dedup();
     found
+}
+
+pub(crate) struct HeldTree {
+    pub(crate) root: u32,
+    pub(crate) started: u64,
+    pub(crate) next: Instant,
+    deadline: Instant,
+    delay: Duration,
+    held: HashSet<(u32, u64)>,
+}
+
+impl HeldTree {
+    pub(crate) fn begin(root: u32, started: u64, keep: &[u32]) -> Option<Self> {
+        if !needs_fresh_scan() || !original_group_remains(root, started, keep) {
+            return None;
+        }
+        let now = Instant::now();
+        let mut tree = Self {
+            root,
+            started,
+            next: now,
+            deadline: now + Duration::from_millis(200),
+            delay: Duration::from_millis(10),
+            held: HashSet::new(),
+        };
+        tree.hold_new(keep);
+        Some(tree)
+    }
+
+    pub(crate) fn ready(&mut self, keep: &[u32]) -> bool {
+        let workers = worker_children().clone();
+        let excluded = ProcessTree::current(|tree| excluded_pids(tree, None, keep, &workers));
+        self.held.retain(|(pid, _)| !excluded.contains(pid));
+        let new = self.hold_new(keep);
+        Instant::now() >= self.deadline || !new
+    }
+
+    fn hold_new(&mut self, keep: &[u32]) -> bool {
+        let mut changed = false;
+        for pid in live_of_harness(self.root, self.started, keep) {
+            let Some(birth) = start_time(pid) else { continue };
+            if self.held.insert((pid, birth)) {
+                signal_pid(pid, libc::SIGSTOP);
+                changed = true;
+            } else if !matches!(process_state(pid), None | Some('T' | 't' | 'Z' | 'X')) {
+                changed = true;
+            }
+        }
+        self.next = (Instant::now() + self.delay).min(self.deadline);
+        self.delay *= 2;
+        changed
+    }
+}
+
+impl Drop for HeldTree {
+    fn drop(&mut self) {
+        for &(pid, started) in &self.held {
+            if start_time(pid) == Some(started) {
+                signal_pid(pid, libc::SIGKILL);
+            }
+        }
+    }
 }
 
 fn hold_and_kill(mut find_live: impl FnMut() -> Vec<u32>) {

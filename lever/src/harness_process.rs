@@ -356,6 +356,17 @@ impl HarnessProcess {
             keep_said(&self.said, &self.read_buf);
         }
         let pid = self.child.id();
+        if sys::needs_fresh_scan() {
+            for member in sys::live_of_harness(pid, self.started, keep_pids) {
+                sys::signal_pid(member, libc::SIGKILL);
+            }
+            if !self.exited {
+                let _ = self.child.kill();
+                let _ = self.child.try_wait();
+            }
+            sys::reap_orphans(keep_pids);
+            return;
+        }
         sys::kill_all_of_harness(pid, self.started, keep_pids);
         self.stdin.take();
         if self.exited_at.is_none() {

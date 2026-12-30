@@ -619,12 +619,11 @@ impl Service {
     }
 
     fn record_reaped_orphan(&mut self, orphan: ReapedOrphan) {
-        if sys::is_mcp_bridge_process(orphan.pid, orphan.command.as_deref()) {
-            return;
-        }
         if let Some(tid) = self.cgroups.thread_id_for_orphan(&orphan) {
-            self.waits
-                .record_process_exit(&tid, orphan.pid, orphan.start_time, orphan.command, orphan.status);
+            if !sys::is_mcp_bridge_process(orphan.pid, orphan.command.as_deref()) {
+                self.waits
+                    .record_process_exit(&tid, orphan.pid, orphan.start_time, orphan.command, orphan.status);
+            }
             self.retired_child_exited(&tid);
         }
     }
