@@ -6,9 +6,9 @@
 use crate::connection::plain;
 use crate::links::AnswerLinks;
 use crowbar_protocol::lever::{
-    ActState, ActWire, DelegateAccess, ErrorCode, Event, FleetTaskView, MessageSender, NoteWire, PendingMoveWire,
-    QueuedState, QueuedWire, RESULT_WAITS, RecoveryState, Reply, RequestState, RequestWire, RetryOffer,
-    SubagentEventWire, SubagentState, SubagentWire, Switches, TAKE_BACK, TOOL_KEEP_NOTE, TOOL_READ_THREAD,
+    ActState, ActWire, DelegateAccess, ErrorCode, Event, FleetTaskState, FleetTaskView, MessageSender, NoteWire,
+    PendingMoveWire, QueuedState, QueuedWire, RESULT_WAITS, RecoveryState, Reply, RequestState, RequestWire,
+    RetryOffer, SubagentEventWire, SubagentState, SubagentWire, Switches, TAKE_BACK, TOOL_KEEP_NOTE, TOOL_READ_THREAD,
     TOOL_REQUEST_THREAD, TaskCopy, TaskDiscussion, TaskOverlap, TaskParent, TaskState, TaskSummary, ThreadMoveWire,
     TurnDelegate, TurnFailure, TurnOrigin, TurnState, TurnWire, canonical_mode_name, is_instance_sign_in_hint,
     mode_can_write, steer_offset,
@@ -156,6 +156,22 @@ pub(crate) fn access_name(access: DelegateAccess, mode: &str) -> String {
         "Access unknown".to_owned()
     } else {
         mode_name(mode)
+    }
+}
+
+pub(crate) fn handoff_advice(view: &FleetTaskView) -> Option<&'static str> {
+    let FleetTaskView::Outgoing {
+        handoff: true, child, ..
+    } = view
+    else {
+        return None;
+    };
+    match view.status()? {
+        FleetTaskState::Stopping => Some("Keep handoffs open or use fleet sync to check Stop."),
+        FleetTaskState::Unconfirmed if child.is_none() => {
+            Some("Check the owner first. If the brief never arrived, fleet sync can send it.")
+        }
+        _ => None,
     }
 }
 

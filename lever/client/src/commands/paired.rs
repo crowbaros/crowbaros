@@ -1,5 +1,5 @@
 use crate::connection::{Connection, plain};
-use crate::render::goal_delivery_advice;
+use crate::render::{goal_delivery_advice, handoff_advice};
 use crowbar_protocol::lever::{
     ClientRequest, FleetTaskState, FleetTaskView, GOAL_VERSION, GoalState, ProjectGoals, Reply, TaskSummary,
 };
@@ -63,7 +63,6 @@ impl Actions {
         let Some(
             view @ FleetTaskView::Outgoing {
                 goal,
-                handoff,
                 child,
                 independent,
                 unconfirmed,
@@ -79,14 +78,8 @@ impl Actions {
         let parent = plain(thread);
         let id = plain(&task.id);
         let attached = !*independent && !task.independent && !task.group_stopped;
-        if *handoff {
-            match state {
-                Stopping => println!("    Keep handoffs open or use fleet sync to check Stop."),
-                Unconfirmed if child.is_none() => {
-                    println!("    Check the owner first. If the brief never arrived, fleet sync can send it.");
-                }
-                _ => (),
-            }
+        if let Some(advice) = handoff_advice(view) {
+            println!("    {advice}");
         }
         let command = match (goal, state) {
             (_, Stopping) => Some("sync"),

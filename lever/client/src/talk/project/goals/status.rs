@@ -121,6 +121,9 @@ pub(super) fn show(thread: &str, status: &GoalStatus, queue: Option<&super::Proj
                         continue;
                     }
                 }
+                if let Some(advice) = crate::render::handoff_advice(&paired.view) {
+                    println!("  {advice}");
+                }
                 let linked = paired.can_contact(goal.revision);
                 if linked && state == FleetTaskState::Unconfirmed && !paired.check_only(goal.revision) {
                     println!("{}", crate::render::goal_delivery_advice(&task.thread, &task.id));
