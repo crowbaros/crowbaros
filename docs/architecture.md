@@ -2422,10 +2422,17 @@ Lever to inspect or settle a request on its service loop.
   local authority and harness sessions stay on the original machine.
   Thread and project routes show status while a turn or its subagents
   work and withhold the text until they finish. A durable mark keeps
-  turns with private files, desktop interactions or root requests off
-  both routes after resolution or restart. A title records the last
-  turn it could summarize. A withheld turn in that range also hides
-  the title. A person's own title keeps the first-turn check.
+  turns with private files, Lever's desktop tools or root requests off
+  both routes after resolution or restart. A direct shell command can
+  use a thread's Wayland socket without notifying Lever. Shell output
+  quoted in an ordinary answer is free text.
+  Lever applies the same Share and image filters to whole messages
+  and answers before projecting titles, search results or excerpts.
+  The Model's title records the last turn in the history used for its
+  prompt. A changed harness title covers all turns known when it is
+  saved. A repeated title keeps its source. A title with unknown inputs
+  or a withheld turn in that range stays local. A person's own title
+  keeps the first-turn check.
   Pairing removal checks the reviewed set of pending moves and discards
   those deliveries. Their archives stay read only and can be deleted
   locally. On startup Lever checks both the caches and pending moves

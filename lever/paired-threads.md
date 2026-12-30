@@ -48,23 +48,30 @@ stops during removal, it finishes discarding them the next time it
 starts and can read the pairing record. A new pairing has a new binding
 even if both public IDs are unchanged.
 
-A local title stays visible here. Lever withholds titles from a peer
-where needed. Read attached work, Side, forks and sessions awaiting history on
-their own machine. Other reads show up to eight turns at a time. A long
-message can be shortened for reading. While a turn or one of its
-subagents works, the visitor sees the status. The message and answer
-wait until that work ends.
+Read attached work, Side, forks and sessions awaiting history on their
+own machine. Other reads show up to eight turns at a time. While a turn
+or one of its subagents works, the visitor sees the status. The message
+and answer wait until that work ends.
 
 Turns with attachments, Shares, steering, requests, private inputs,
-goal notes or another sender stay on the owner. This includes private
-files, desktop interactions such as listing windows or switching
-workspaces, and root requests even after the file is erased, the
-request is answered or Lever restarts. A read with missing turns says so.
+goal notes or another sender stay on the owner. The same applies to
+private files, root requests and Lever's desktop tools, including the
+tools to list windows and switch workspaces. This holds after a file
+is erased, a request is answered or Lever restarts. Lever checks the
+whole message and answer for Share blocks and encoded images before
+shortening them for reading. A read with missing turns says so.
 
-The owner withholds the title if the first turn is withheld. A title
-written by a Model or harness also stays on the owner if it could
-summarize any other withheld turn. With an ordinary first turn you can
-name the thread yourself to give it a title the visitor can see.
+Shell commands can reach the desktop directly. If an Agent quotes shell
+output in an ordinary answer, including window titles from
+`crowbar windows list`, that text can be read or moved with the thread.
+Review the conversation before sharing it.
+
+A local title stays visible here. The visitor cannot see it if the first
+turn is withheld. A title written by a Model or harness also stays on
+the owner if it could summarize another withheld turn. An earlier
+ordinary title stays visible when later work is private. With an
+ordinary first turn you can name the thread yourself to give it a title
+the visitor can see.
 
 ## Move an existing thread
 
