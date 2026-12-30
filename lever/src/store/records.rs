@@ -196,6 +196,7 @@ pub(crate) enum TaskEvidence<'a> {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct StandingChoice {
     pub task: String,
+    pub retried: bool,
     pub target: TurnDelegate,
     pub remote: Option<Box<FleetTaskView>>,
 }
@@ -205,8 +206,13 @@ impl StandingChoice {
         self.remote.as_ref().map(|view| &view.machine().id)
     }
 
+    fn role(&self) -> Option<&str> {
+        Some(&self.target.saved.as_ref()?.members.first()?.role)
+    }
+
     pub(super) fn same_target(&self, other: &Self) -> bool {
         self.machine() == other.machine()
+            && self.role().zip(other.role()).is_none_or(|(one, two)| one == two)
             && self
                 .target
                 .matches_assignment(&other.target.instance, &other.target.model, &other.target.effort)
@@ -242,8 +248,30 @@ pub(crate) enum FleetGroup {
     },
 }
 
+pub(crate) const DIFFERENT_MEMBER: &str =
+    "This teammate needs the same parent, project, role, harness, Model and effort. Start fresh to change them.";
+
+pub(crate) enum PreviousRole {
+    Ordinary,
+    Same(Box<crowbar_protocol::lever::TaskRole>),
+    Different,
+}
+
+pub(crate) struct ResolvedRole {
+    pub context: crowbar_protocol::lever::DefinitionContext,
+    pub offer: crowbar_protocol::lever::RoleOffer,
+    pub revision: Option<String>,
+    pub text: String,
+}
+
 #[derive(serde::Serialize)]
 pub(crate) struct DelegateGroup {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
+    #[serde(skip)]
+    pub team_offer: Option<crowbar_protocol::lever::TeamOffer>,
+    #[serde(skip)]
+    pub roles: Vec<ResolvedRole>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub goal: Option<crowbar_protocol::lever::GoalWork>,
     #[serde(skip)]
@@ -269,12 +297,17 @@ pub(crate) struct DelegateGroup {
     pub assignments: Vec<Assignment>,
     #[serde(skip)]
     pub replaces: Vec<String>,
+    #[serde(skip)]
+    pub retries: Vec<String>,
 }
 
 impl From<DelegateRequest> for DelegateGroup {
     fn from(request: DelegateRequest) -> Self {
         Self {
             goal: None,
+            team: request.team,
+            team_offer: None,
+            roles: Vec::new(),
             inherited_goal: false,
             allow_unreviewed: None,
             fleet: None,
@@ -289,6 +322,7 @@ impl From<DelegateRequest> for DelegateGroup {
             report: request.report,
             assignments: request.assignments,
             replaces: Vec::new(),
+            retries: Vec::new(),
         }
     }
 }
@@ -324,6 +358,7 @@ impl DelegateGroup {
         fleet: FleetGroup,
     ) -> Self {
         let choice = |work: &FleetWork| Assignment {
+            role: None,
             instance: work.instance.clone(),
             model: work.model.clone(),
             effort: work.effort.clone(),
@@ -360,6 +395,9 @@ impl DelegateGroup {
             purpose,
             assignments,
             goal,
+            team: None,
+            team_offer: None,
+            roles: Vec::new(),
             inherited_goal: false,
             allow_unreviewed: None,
             fleet: Some(fleet),
@@ -369,6 +407,7 @@ impl DelegateGroup {
             alternatives: false,
             history: None,
             replaces: Vec::new(),
+            retries: Vec::new(),
         }
     }
 
@@ -433,8 +472,38 @@ impl DelegateGroup {
             })
     }
 
+    pub(crate) fn role(&self, choice: &Assignment) -> Option<&ResolvedRole> {
+        let name = choice.role.as_ref()?;
+        self.roles
+            .iter()
+            .find(|role| &role.offer.name == name && role.context.harness.as_ref() == Some(&choice.instance))
+    }
+
+    pub(crate) fn expanded<'a>(&self, choice: &'a Assignment) -> Cow<'a, Assignment> {
+        let Some(role) = self.role(choice) else {
+            return Cow::Borrowed(choice);
+        };
+        let mut expanded = choice.clone();
+        let data = crate::format::escape_prompt_json(
+            &serde_json::json!({
+                "role": role.offer.name,
+                "source": role.offer.source_label(),
+                "instructions": role.text,
+            })
+            .to_string(),
+        );
+        expanded.brief = format!(
+            "Follow this role for this assignment only. Project rules and your actual access take precedence.\n{data}\n\nAssignment\n{}",
+            choice.brief
+        );
+        Cow::Owned(expanded)
+    }
+
     pub(crate) fn prompt<'a>(&self, choice: &'a Assignment) -> Cow<'a, str> {
-        assignment_prompt(choice, self.history.as_deref())
+        match self.expanded(choice) {
+            Cow::Borrowed(choice) => assignment_prompt(choice, self.history.as_deref()),
+            Cow::Owned(choice) => Cow::Owned(assignment_prompt(&choice, self.history.as_deref()).into_owned()),
+        }
     }
 
     pub(crate) fn digest(&self) -> Result<String, String> {
@@ -575,6 +644,7 @@ pub(crate) enum DelegatePlan {
     },
     Refused {
         access: DelegateAccess,
+        chosen_mode: Option<String>,
         reason: String,
     },
 }
@@ -1464,6 +1534,16 @@ pub enum ThreadProject {
     NoProject,
     Chosen(String),
     Matched(Vec<String>),
+}
+
+impl ThreadProject {
+    pub(crate) fn single(&self) -> Option<&str> {
+        match self {
+            Self::Chosen(id) => Some(id),
+            Self::Matched(ids) if ids.len() == 1 => Some(&ids[0]),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

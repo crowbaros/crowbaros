@@ -202,11 +202,55 @@ impl Tray<'_, '_> {
         let p = self.palette;
         let full = delegate.label();
         let access = delegate.access;
+        let mut kind = "Delegate";
+        let mut title = delegate.harness_label().to_owned();
+        let mut effort = delegate.effort.clone();
+        let mut model = delegate.model.clone();
+        let mut tools = access.label().to_owned();
+        let mut description = access.description().to_owned();
+        if let Some(choice) = &delegate.saved {
+            description = choice.details();
+            if let Some(team) = &choice.team {
+                kind = "Team";
+                title.clone_from(team);
+                effort = match choice.members.len() {
+                    1 => "1 role".into(),
+                    n => format!("{n} roles"),
+                };
+                model = choice
+                    .members
+                    .iter()
+                    .map(|member| member.role.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                tools = if let Some(first) = choice.members.first()
+                    && choice
+                        .members
+                        .iter()
+                        .all(|member| member.access == first.access && member.mode == first.mode)
+                {
+                    format!("{} · /team to change", first.access_label())
+                } else {
+                    "Different access · /team to review".into()
+                };
+            } else if let Some(member) = choice.members.first() {
+                kind = if member.continue_child.is_some() {
+                    "Return"
+                } else {
+                    "Role"
+                };
+                title = format!("{} · {title}", member.role);
+                tools = member.access_label();
+                if choice.messages {
+                    tools.push_str("\nMessages on");
+                }
+            }
+        }
         div()
             .id("staged-delegate")
             .role(Role::Group)
             .aria_label(format!("Delegation target: {full}"))
-            .aria_description(access.description())
+            .aria_description(description.clone())
             .flex_none()
             .w_full()
             .min_w_0()
@@ -242,26 +286,27 @@ impl Tray<'_, '_> {
                                     .flex_none()
                                     .text_color(rgb(p.focus))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Delegate"),
+                                    .child(kind),
                             )
-                            .child(div().flex_1().min_w_0().truncate().text_ellipsis_middle().child(
-                                style::clipped_text(
-                                    delegate.harness_label().to_string().into(),
-                                    full.clone().into(),
-                                    p,
-                                ),
-                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_ellipsis_middle()
+                                    .child(style::clipped_text(title.into(), full.clone().into(), p)),
+                            )
                             .child(
                                 div()
                                     .id("delegate-effort")
                                     .role(Role::Label)
-                                    .aria_label(delegate.effort.clone())
+                                    .aria_label(effort.clone())
                                     .max_w(relative(0.28))
                                     .flex_none()
                                     .truncate()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(p.text))
-                                    .child(delegate.effort.clone()),
+                                    .child(effort),
                             ),
                     )
                     .child(
@@ -269,31 +314,35 @@ impl Tray<'_, '_> {
                             .id("delegate-model")
                             .debug_selector(|| "staged-delegate-model".into())
                             .role(Role::Label)
-                            .aria_label(delegate.model.clone())
+                            .aria_label(model.clone())
                             .w_full()
                             .truncate()
                             .text_ellipsis_middle()
                             .text_size(p.interface.px(style::SMALL))
                             .line_height(p.interface.line(16.))
                             .text_color(rgb(p.text))
-                            .child(style::clipped_text(delegate.model.clone().into(), full.into(), p)),
+                            .child(style::clipped_text(model.into(), description.clone().into(), p)),
                     )
                     .child(
                         div()
                             .id("delegate-tools")
                             .role(Role::Label)
-                            .aria_label(access.description())
+                            .aria_label(description.clone())
                             .w_full()
                             .text_size(p.interface.px(style::META))
                             .line_height(p.interface.line(16.))
                             .text_color(rgb(p.muted))
-                            .child(access.label())
-                            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(access.description(), p)).into()),
+                            .child(tools)
+                            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(description.clone(), p)).into()),
                     ),
             )
             .child(self.remove(
                 "remove-staged-delegate".into(),
-                "Remove delegate target".into(),
+                if kind == "Delegate" {
+                    "Remove delegate target".into()
+                } else {
+                    format!("Remove {full}")
+                },
                 AgentIntent::RemoveStagedDelegate,
             ))
     }

@@ -2,6 +2,7 @@
 mod copies;
 mod nested;
 mod paired;
+mod teams;
 
 use super::fixtures::*;
 use super::{Scene, Then, videos, viewed};
@@ -51,11 +52,11 @@ pub(super) fn scene(name: &str) -> Scene {
         then: Vec::new(),
     };
     match name {
-        "delegate-picker" | "delegate-empty" => {
+        "delegate-picker" | "delegate-empty" | "role-picker" | "team-picker" | "team-manage" | "team-return" => {
             use crowbar_protocol::lever::{
                 DelegateAccess, DelegateCapacity, DelegateModel, DelegateStatus, DelegateTarget,
             };
-            let thread = resumed(
+            let mut thread = resumed(
                 "t-review",
                 "Check the retry limit",
                 "/home/crowbar/checkouts/tide",
@@ -67,14 +68,21 @@ pub(super) fn scene(name: &str) -> Scene {
                     (90, 80),
                 )],
             );
+            if name == "role-picker" {
+                thread.instance = Some("claude-code".into());
+                thread.session_instance.clone_from(&thread.instance);
+                thread.harness_name = Some("Claude Code".into());
+                thread.mode = Some("auto".into());
+            }
             let key = crate::agent::types::DelegateTargetsKey {
+                project: None,
                 thread: Some(thread.thread.clone()),
                 cwd: Some(thread.cwd.clone()),
                 parent_instance: thread.instance.clone(),
                 parent_mode: thread.mode.clone(),
             };
-            let available = name == "delegate-picker";
-            let targets = if available {
+            let available = name != "delegate-empty";
+            let mut targets: Vec<_> = if available {
                 [
                     ("opencode", "OpenCode", "Astra", DelegateAccess::Parent),
                     ("codex", "Codex", "GPT-5.4", DelegateAccess::Commands),
@@ -121,24 +129,39 @@ pub(super) fn scene(name: &str) -> Scene {
             } else {
                 Vec::new()
             };
+            if name == "role-picker" {
+                targets[0].mode = Some("full-access".into());
+                targets[0].why =
+                    Some("This harness has no Auto mode. Nothing will review this delegate’s work.".into());
+            }
+            if !name.starts_with("delegate-") {
+                teams::readers(&mut targets);
+            }
+            let mut then = match name {
+                "role-picker" => vec![Then::Draft("Check @\"/work/reviewer\" @reviewer")],
+                "team-picker" => vec![Then::Draft("Check the retry tests @second-look")],
+                "team-return" => vec![Then::Draft("Check the revised figures @return")],
+                "team-manage" => teams::manage(&targets),
+                _ => vec![Then::Draft("Check the retry tests with @")],
+            };
+            let saved = (!name.starts_with("delegate-")).then(|| teams::saved(&targets));
+            then.push(Then::Event(Box::new(AgentEvent::DelegateTargets {
+                saved,
+                parent_mode: thread.mode.clone().unwrap_or_default(),
+                key,
+                targets,
+                capacity: available.then_some(DelegateCapacity {
+                    limit: 3,
+                    active: 1,
+                    available: 2,
+                    branch: None,
+                    project: None,
+                    depth: None,
+                }),
+            })));
             Scene {
                 events: with(thread),
-                then: vec![
-                    Then::Draft("Check the retry tests with @"),
-                    Then::Event(Box::new(AgentEvent::DelegateTargets {
-                        parent_mode: "ask-first".into(),
-                        key,
-                        targets,
-                        capacity: available.then_some(DelegateCapacity {
-                            limit: 3,
-                            active: 1,
-                            available: 2,
-                            branch: None,
-                            project: None,
-                            depth: None,
-                        }),
-                    })),
-                ],
+                then,
             }
         }
         "thread" => Scene {
@@ -2578,6 +2601,7 @@ fn delegates(name: &str) -> Scene {
         });
         let waits = retry.as_ref().is_some_and(|retry| retry.state == RetryState::Waiting);
         let mut task = TaskSummary {
+            role: None,
             fleet: parent.fleet.clone(),
             access,
             mode: row.mode.clone().unwrap_or_default(),
@@ -3092,6 +3116,7 @@ fn waiting_delegates(name: &str) -> Scene {
             threads.push(row.clone());
         }
         TaskSummary {
+            role: None,
             fleet: None,
             access,
             mode: row.mode.unwrap_or_default(),

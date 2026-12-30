@@ -265,9 +265,15 @@ fn an_explicit_home_revision_carries_project_definitions_but_never_command_trust
     assert_eq!(request(&owner, &setup)["reply"], "project-updated");
     let instruction = format!("project/{there}/instructions/style.md");
     let skill = format!("project/{there}/skills/check/SKILL.md");
+    let role = format!("project/{there}/roles/reviewer.md");
+    let team = format!("project/{there}/teams/proof.json");
+    let instructions = "Check each reference against the bibliography.";
+    let members = r#"{"members":[{"role":"reviewer"},{"role":"researcher"}]}"#;
     let profile = format!("project/{there}/project.json");
     for (path, text) in [
         (&instruction, "Use short headings."),
+        (&role, instructions),
+        (&team, members),
         (
             &skill,
             "---\nname: check\ndescription: Check the text.\n---\nRead the last page.\n",
@@ -283,7 +289,7 @@ fn an_explicit_home_revision_carries_project_definitions_but_never_command_trust
         0
     );
     works(&owner, &["fleet", "save-project", &there, "--action", "check"]);
-    for path in [&instruction, &skill, &profile] {
+    for path in [&instruction, &skill, &role, &team, &profile] {
         let text = works(&owner, &["home", "read", path]);
         assert!(!text.contains("private") && !text.contains("run_on_copy_create") && !text.contains("Manuscript"));
         let saved = visitor.run(&["home", "edit", path], &text);
@@ -308,6 +314,12 @@ fn an_explicit_home_revision_carries_project_definitions_but_never_command_trust
     let resolved = works(&visitor, &["home", "resolve", "--project", &here]);
     assert!(resolved.contains(&format!("project/{here}/instructions/style.md")));
     assert!(resolved.contains(&format!("project/{here}/skills/check/SKILL.md")));
+    for (suffix, contents) in [("roles/reviewer.md", instructions), ("teams/proof.json", members)] {
+        let path = format!("project/{here}/{suffix}");
+        assert!(resolved.contains(&path));
+        assert_eq!(works(&visitor, &["home", "read", &path]).trim_end(), contents);
+    }
+    assert_eq!(request(&visitor, &json!({"op":"list"}))["threads"], json!([]));
     assert!(visitor.rpc_messages().is_empty() && owner.rpc_messages().is_empty());
     sharing.child.kill().unwrap();
     sharing.ended();

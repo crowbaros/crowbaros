@@ -387,6 +387,49 @@ impl AgentController {
                     return;
                 }
             }
+            Run::ManageTeam(query) => {
+                source.finish(self, effects);
+                let current = self
+                    .composer
+                    .current_delegate(&self.state)
+                    .and_then(|delegate| delegate.saved);
+                self.slash_menu.team_step(
+                    slash::TeamStep::Manage { query, current },
+                    &self.composer.current_draft,
+                    &self.state,
+                );
+                self.state.clear_error();
+                effects.push(AgentEffect::Focus(FocusTarget::Composer));
+            }
+            Run::TeamStep(step) => {
+                self.slash_menu
+                    .team_step(*step, &self.composer.current_draft, &self.state);
+                self.state.clear_error();
+                effects.push(AgentEffect::Focus(FocusTarget::Composer));
+            }
+            Run::TeamBack => {
+                self.slash_menu.team_back();
+                self.state.clear_error();
+                effects.push(AgentEffect::Focus(FocusTarget::Composer));
+            }
+            Run::RemoveTeam => {
+                self.slash_menu.input_changed();
+                self.composer.remove_staged_delegate(&self.state);
+                self.state.clear_error();
+                effects.push(AgentEffect::Focus(FocusTarget::Composer));
+            }
+            Run::TeamSettings => {
+                self.slash_menu.input_changed();
+                self.reconcile_ui(effects);
+                if self.apply_action(
+                    ThreadAction::OpenSettings {
+                        page: Some("threads".into()),
+                    },
+                    effects,
+                ) {
+                    return;
+                }
+            }
             Run::ReferenceFiles { prefix } => {
                 self.state.clear_error();
                 self.set_composer_text(prefix, effects);
@@ -396,9 +439,11 @@ impl AgentController {
                 return;
             }
             Run::PickDelegate { prefix, delegate } => {
+                self.slash_menu.input_changed();
                 self.state.clear_error();
                 self.composer.set_delegate(&self.state, delegate);
                 self.set_composer_text(prefix, effects);
+                effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
         }
         self.reconcile_ui(effects);
@@ -856,12 +901,7 @@ impl AgentController {
 
         let send_delegate = staged_delegate
             .as_ref()
-            .map(|r| crowbar_protocol::lever::SendDelegate::Exact {
-                access: r.access,
-                instance: r.instance.clone(),
-                model: r.model.clone(),
-                effort: r.effort.clone(),
-            });
+            .map(crowbar_protocol::lever::TurnDelegate::request);
         let submission = Submission {
             key: draft_key.clone(),
             owner: key,

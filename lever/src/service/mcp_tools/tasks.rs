@@ -1,6 +1,7 @@
 use super::super::decode::MainCaller;
-use super::super::delegation::{CHECKING_SIGN_IN, NO_ELIGIBLE_HARNESS, Proposal, TargetsQuery, takes_work};
+use super::super::delegation::{CHECKING_SIGN_IN, NO_ELIGIBLE_HARNESS, Proposal, TargetsQuery, has_delegate_choice};
 use super::super::instances::ProjectCheck;
+use super::super::proposed::RoleCall;
 use super::super::turns::WorkingTurn;
 use super::super::wire::ReplyFrame;
 use super::{Approval, McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp, mcp_result};
@@ -82,6 +83,7 @@ fn stop_reply(mut outcome: RequestOutcome, thread: &str, tasks: Result<Vec<TaskS
 }
 
 pub(super) enum TaskTool {
+    ReadRoles(Box<DelegateGroup>, Box<RoleCall>),
     Targets {
         instance: Option<String>,
     },
@@ -272,7 +274,13 @@ impl Service {
         else {
             return task_reply(outcome);
         };
-        let WireReply::DelegateTargets { capacity, targets, .. } = &mut choices else {
+        let WireReply::DelegateTargets {
+            capacity,
+            targets,
+            saved,
+            ..
+        } = &mut choices
+        else {
             return task_reply(outcome);
         };
         for target in &mut *targets {
@@ -289,19 +297,20 @@ impl Service {
             }
         }
         outcome.subscribe = None;
+        let local = has_delegate_choice(targets, saved.as_deref());
         let paired = if include_paired {
             self.paired_targets(thread)
         } else {
             Vec::new()
         };
         outcome.reply = Some(if !paired.is_empty() && capacity.is_some() {
-            if !targets.iter().any(takes_work) {
+            if !local {
                 targets.clear();
             }
             let mut reply = serde_json::json!(choices);
             reply["paired"] = serde_json::json!(paired);
             tool_json(&reply)
-        } else if !targets.iter().any(takes_work) {
+        } else if !local {
             let message = unavailable_message(targets, models_unread);
             tool_json(&serde_json::json!({"targets": [], "message": message}))
         } else if capacity.is_some() {
@@ -317,10 +326,15 @@ impl Service {
         thread: &str,
         call: &McpCall<'_>,
         approval: Option<Approval>,
+        resumed: Option<(&MainCaller, &crate::agent_home::Roster)>,
     ) -> Result<(Box<MainCaller>, TaskTool), RequestOutcome> {
         let confirmed = approval.as_ref().map(|approval| approval.turn);
-        let Some(mut caller) = self.claim_main_call(thread, call, confirmed) else {
-            return Err(self.not_main(thread, STALE_CALLER));
+        let mut caller = match resumed {
+            Some((caller, _)) if caller.valid(self, thread) => Box::new(caller.clone()),
+            Some(_) => return Err(stale_caller()),
+            None => self
+                .claim_main_call(thread, call, confirmed)
+                .ok_or_else(|| self.not_main(thread, STALE_CALLER))?,
         };
         if let Some(approval) = &approval {
             caller.arrived = approval.arrived;
@@ -397,19 +411,39 @@ impl Service {
                 };
                 request.inherited_goal = inherited && goal.is_some();
                 request.goal = goal;
-                let (allowed, replaces) = approval.map_or_default(|approval| (approval.work, approval.replaces));
-                request.replaces = replaces;
+                request.replaces = approval.as_ref().map_or_default(|approval| approval.replaces.clone());
                 super::super::decode::validate_group(&request)?;
                 let parent = self.admit_group(&request, false)?;
                 if !super::super::requests::task_scope(self.secret_files(), thread, call.arguments) {
                     return Err(bad_request("Keep private input and shares out of assignments."));
                 }
+                if request.assignments.iter().any(|choice| choice.role.is_some()) {
+                    if self.restricted_bridge(thread) {
+                        return Err(bad_request("A read-only assignment cannot give out personal roles."));
+                    }
+                    let Some((_, roster)) = resumed else {
+                        return Ok((
+                            caller,
+                            TaskTool::ReadRoles(
+                                Box::new(request),
+                                Box::new(RoleCall {
+                                    arguments: call.arguments.clone(),
+                                    meta: call.meta_session.map(str::to_owned),
+                                    work: approval.and_then(|approval| approval.work),
+                                }),
+                            ),
+                        ));
+                    };
+                    self.apply_roles(&mut request, roster)?;
+                }
+                let allowed = approval.and_then(|approval| approval.work);
                 self.add_earlier_turns(&mut request)?;
                 let shown = allowed.as_ref().map(|allowed| allowed.members.as_slice());
                 let mut proposal = self.proposal(parent, request, shown)?;
                 if let Some(allowed) = allowed {
                     if allowed.goal != proposal.request.goal
                         || allowed.text != proposal.work
+                        || allowed.definition_blobs != proposal.definition_blobs()
                         || allowed.members != proposal.members
                     {
                         return Err(error_outcome(ErrorCode::Refused, CHANGED_SINCE));
@@ -645,6 +679,52 @@ impl Service {
         })
     }
 
+    pub(in crate::service) fn checked_roles(
+        &mut self,
+        peer: u64,
+        mut request: DelegateGroup,
+        bridge: Option<(Box<MainCaller>, Box<RoleCall>)>,
+        result: &super::super::instances::ProjectResult,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        let roster = match &result.roster {
+            Some(Ok(roster)) => roster,
+            failed => {
+                let reason = match failed {
+                    Some(Err(error)) => &error.message,
+                    _ => "Lever couldn’t check saved roles. Try again.",
+                };
+                let outcome = error_outcome(ErrorCode::Refused, reason);
+                return if bridge.is_some() { task_reply(outcome) } else { outcome };
+            }
+        };
+        if let Some((caller, call)) = bridge {
+            return self.process_bridge_call(
+                peer,
+                McpCall {
+                    auth: &caller.auth,
+                    session: &caller.token,
+                    meta_session: call.meta.as_deref(),
+                    tool: mcp::TOOL_DELEGATE,
+                    arguments: &call.arguments,
+                },
+                call.work.map(|work| Approval {
+                    turn: caller.turn,
+                    arrived: caller.arrived,
+                    work: Some(work),
+                    workspace: None,
+                    replaces: request.replaces,
+                }),
+                Some((&caller, roster)),
+                log,
+            );
+        }
+        if let Err(outcome) = self.apply_roles(&mut request, roster) {
+            return outcome;
+        }
+        self.give_persons_work(peer, request)
+    }
+
     pub(super) fn run_task_tool(
         &mut self,
         peer: u64,
@@ -654,11 +734,13 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         let outcome = match tool {
+            TaskTool::ReadRoles(request, call) => self.read_roles(peer, *request, Some((caller, call))),
             TaskTool::Targets { instance } => {
                 let outcome = self.handle_targets(
                     peer,
                     TargetsQuery {
                         thread: Some(thread),
+                        project: None,
                         cwd: None,
                         parent_instance: None,
                         parent_mode: None,

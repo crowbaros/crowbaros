@@ -20,6 +20,7 @@ Their [build](../../base/README.md#what-the-host-needs) replaces
 | Launcher handoff to the Agent | `lab/void/desktop_check.py --only launcher-agent` | `launcher-agent-*.png`, local scripted replies, the unsent draft, completed threads and a saved project action |
 | [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 60 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns, terminal starts, waiting requests and private input |
 | [Project list](#review-the-project-list-in-both-themes) | `lab/void/project_gallery.py` | 60 frames of project navigation, drafts and keyboard focus in both themes |
+| [Roles and teams](#review-roles-and-teams) | `lab/void/project_gallery.py --teams` | Choose, change and remove members by keyboard, return to a teammate and keep the draft |
 | [Delegates](#review-delegated-work) | `lab/void/project_gallery.py --delegates` | Failures, evidence, the access each delegate has and keyboard selection in both themes |
 | [Subagents](#review-subagents) | `lab/void/project_gallery.py --subagent-controls` | Workflow readers, Stop, messages and unavailable controls with the keyboard in both themes |
 | [Open delegate](#review-an-open-delegate) | `lab/void/project_gallery.py --open-delegate` | Overlapping edits from each child, Stop, fixed access and keyboard mode choices in both themes |
@@ -663,6 +664,26 @@ view and 1024 px window at large text.
    Check **Allow once** and **Decline**.
 6. The last frame should direct the person to answer on the assigned
    machine, without offering local answers. Stop should remain available.
+
+### Review roles and teams
+
+Run `lab/void/project_gallery.py --teams` with the
+[project gallery prerequisites](#review-the-project-list-in-both-themes).
+The scenes use fixed data with no Lever or account. Inspect each set of
+fifteen captures in order, at 360 px with default and large text in Dark
+and Light.
+
+- A file called `reviewer` stays in the draft as you select a role with the
+  same name. Check the role, Model, effort and access. OpenCode offers
+  Full access with a warning that it cannot match Auto.
+- Enter chooses a team and its first member. Escape from the second member
+  returns to the first. Choose a different target for the reviewer and
+  type in the draft. The team should show both roles and mixed access.
+- In the current team list, check each role’s Model, effort and access.
+  Change the reviewer, go Back, then remove the team. Check focus and
+  the draft after each step.
+- A returning reviewer should be distinct from a new role, both in the
+  list and on the draft. Check that it keeps messages on.
 
 ### Review delegated work
 

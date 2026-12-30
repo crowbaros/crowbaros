@@ -1,7 +1,9 @@
 mod definition;
+mod prose;
 
 use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
 pub(crate) use definition::in_definition;
+pub(crate) use prose::credential_in_prose;
 
 fn credential(word: &str) -> bool {
     let stem = ["file", "value", "path", "env", "variable", "hash", "data", "raw"]
@@ -126,19 +128,23 @@ fn explicit_marker(lower: &str) -> bool {
         || lower.contains("-----begin ")
 }
 
+fn opaque(part: &str) -> bool {
+    part.len() >= 32 && part.bytes().any(|b| b.is_ascii_digit())
+}
+
 pub(crate) fn credential_marker(lower: &str) -> bool {
-    explicit_marker(lower)
-        || lower.contains("bearer ")
-        || lower
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .any(|part| part.len() >= 32 && part.bytes().any(|b| b.is_ascii_digit()))
+    explicit_marker(lower) || lower.contains("bearer ") || lower.split(|c: char| !c.is_ascii_alphanumeric()).any(opaque)
+}
+
+fn decode_basic(value: &str) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+    STANDARD_NO_PAD
+        .decode(value.trim().trim_end_matches('='))
+        .ok()
+        .map(zeroize::Zeroizing::new)
 }
 
 pub(crate) fn basic_auth(scheme: &str, value: &str) -> bool {
-    scheme.eq_ignore_ascii_case("basic")
-        && STANDARD_NO_PAD
-            .decode(value.trim().trim_end_matches('='))
-            .is_ok_and(|decoded| zeroize::Zeroizing::new(decoded).contains(&b':'))
+    scheme.eq_ignore_ascii_case("basic") && decode_basic(value).is_some_and(|decoded| decoded.contains(&b':'))
 }
 
 pub(crate) fn user_option(arg: &str, next: Option<&str>) -> bool {

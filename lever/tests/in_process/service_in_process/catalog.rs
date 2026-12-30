@@ -112,7 +112,7 @@ fn finish_checks(svc: &mut Service, log: &mut Log, idle: usize) {
     }
 }
 
-fn project_replies(svc: &mut Service, log: &mut Log, count: usize) -> Vec<PeerReply> {
+pub(super) fn project_replies(svc: &mut Service, log: &mut Log, count: usize) -> Vec<PeerReply> {
     let deadline = Instant::now() + LIMIT;
     let mut replies = svc.on_harness_readable(log).replies;
     while replies.len() < count {

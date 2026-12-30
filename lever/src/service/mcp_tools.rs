@@ -24,7 +24,7 @@ mod thread_search;
 use super::decode::McpCall;
 use super::delegation::Card;
 use super::instances::{ProjectCaller, ProjectCheck};
-use super::proposed::Proposed;
+use super::proposed::AllowedWork;
 use super::record::ReadScope;
 use super::secrets::boottime;
 use super::shares::{CaptureSite, PendingInputOp};
@@ -71,14 +71,6 @@ impl Confirmation {
             Self::Removal(_) | Self::Action(_) | Self::Image(_) | Self::Launch(_) | Self::Project(_) => None,
         }
     }
-}
-
-struct AllowedWork {
-    inherited_goal: bool,
-    goal: Option<crowbar_protocol::lever::GoalWork>,
-    text: String,
-    members: Vec<Proposed>,
-    elsewhere: Option<Vec<Proposed>>,
 }
 
 struct Approval {
@@ -726,6 +718,17 @@ impl Service {
         approval: Option<Approval>,
         log: &mut Log,
     ) -> RequestOutcome {
+        self.process_bridge_call(peer_id, call, approval, None, log)
+    }
+
+    fn process_bridge_call(
+        &mut self,
+        peer_id: u64,
+        call: McpCall<'_>,
+        approval: Option<Approval>,
+        resumed: Option<(&super::decode::MainCaller, &crate::agent_home::Roster)>,
+        log: &mut Log,
+    ) -> RequestOutcome {
         let confirmed = approval.as_ref().map(|approval| approval.turn);
         let McpCall {
             auth,
@@ -807,7 +810,7 @@ impl Service {
             return self.thread_action(peer_id, &owner_tid, &call);
         }
         let task = if mcp::is_task_tool(tool) {
-            match self.task_call(&owner_tid, &call, approval) {
+            match self.task_call(&owner_tid, &call, approval, resumed) {
                 Ok(task) => Some(task),
                 Err(err) => return self.receipt_reply(peer_id, err),
             }
@@ -958,6 +961,7 @@ impl Service {
                     goal: proposal.request.goal.clone(),
                     inherited_goal: proposal.request.inherited_goal,
                     text: proposal.work.clone(),
+                    definition_blobs: proposal.definition_blobs(),
                     members: proposal.members.clone(),
                     elsewhere: elsewhere.map(|elsewhere| elsewhere.members),
                 });

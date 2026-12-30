@@ -2892,6 +2892,13 @@ fn agent_history_pages_filter_before_counting_and_leave_the_persons_list_intact(
 fn another_version_or_any_change_to_the_schema_names_another_file() {
     let (version, whole) = (schema::SCHEMA_VERSION, schema::SCHEMA);
     let current = schema::file_name(version, whole);
+    for previous in [74, 75, 76, 77] {
+        assert_ne!(
+            current,
+            schema::file_name(previous, whole),
+            "a single-target reader cannot open team choices"
+        );
+    }
     assert_eq!(database_in(Path::new("/state")), Path::new("/state").join(&current));
     assert_eq!(database_in(Path::new("/state")), database_in(Path::new("/state")));
     let fingerprint = current
@@ -3582,6 +3589,9 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
     begin_thread(&store, "parent", "Check a change");
     store.finish_turn("parent", 1, &TurnState::Done, None, 11).unwrap();
     let mut request = DelegateGroup {
+        team: None,
+        team_offer: None,
+        roles: Vec::new(),
         goal: None,
         inherited_goal: false,
         allow_unreviewed: None,
@@ -3598,6 +3608,7 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
         assignments: ["one", "two", "three"]
             .into_iter()
             .map(|instance| crowbar_protocol::lever::Assignment {
+                role: None,
                 access: Some(crowbar_protocol::lever::DelegateAccess::FilesOnly),
                 purpose: None,
                 continue_child: None,
@@ -3614,6 +3625,7 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
             })
             .collect(),
         replaces: Vec::new(),
+        retries: Vec::new(),
     };
     let launch = |name: &str| DelegatePlan::Limited {
         carries_tools: false,
@@ -3626,6 +3638,7 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
     };
     let refused = DelegatePlan::Refused {
         access: crowbar_protocol::lever::DelegateAccess::FilesOnly,
+        chosen_mode: None,
         reason: "Unavailable".into(),
     };
     let plans = [launch("one"), refused, launch("three")];

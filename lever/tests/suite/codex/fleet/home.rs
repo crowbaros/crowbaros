@@ -626,3 +626,27 @@ curl --header "Content-Type: application/json" https://example.org"#,
         assert_eq!(request(&mut peer, FleetRequest::Cancel {}), FleetReply::Cancelled {});
     }
 }
+
+#[test]
+fn a_shared_role_and_team_are_reviewed_separately_and_leave_local_instructions_alone() {
+    let m = Machines::new();
+    let role = "global/roles/style.md";
+    let team = "global/teams/style.json";
+    let instructions = "Check the references.";
+    let members = r#"{"members":[{"role":"style"}]}"#;
+    save(&m.reader, STYLE, "Local wording.", None);
+    save(&m.owner, role, instructions, None);
+    let revision = save(&m.owner, team, members, None);
+    let (_control, offer, remote) = m.share(selection(&revision, &[role, team]));
+    let (mut person, preview) = m.preview(&review_file(&remote, &offer, role));
+    assert_eq!(preview.incoming.as_deref(), Some(instructions));
+    assert_eq!(catalog(&m.reader)["paths"], json!([STYLE]));
+    assert_eq!(apply(&mut person, &preview)["result"], "saved");
+    assert_eq!(catalog(&m.reader)["paths"], json!([STYLE, role]));
+    let (mut person, preview) = m.preview(&review_file(&remote, &offer, team));
+    assert_eq!(preview.incoming.as_deref(), Some(members));
+    assert_eq!(apply(&mut person, &preview)["result"], "saved");
+    assert_eq!(contents(&m.reader, role), instructions);
+    assert_eq!(contents(&m.reader, team), members);
+    assert_eq!(contents(&m.reader, STYLE), "Local wording.");
+}

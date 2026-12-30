@@ -34,14 +34,29 @@ impl Service {
             .settings()
             .enabled_instances()
             .filter(|inst| self.delegate_permission(&inst.id, Some(&[])).is_ok())
-            .filter_map(|inst| match target {
-                SendDelegate::Exact {
-                    instance,
-                    model,
-                    effort,
-                    ..
-                } => (*instance == inst.id).then(|| CatalogChoice::new(&inst.id, cwd, Some(model), Some(effort), None)),
-                SendDelegate::Named { .. } => Some(CatalogChoice::new(&inst.id, cwd, None, None, None)),
+            .flat_map(|inst| {
+                let exact =
+                    |model: &str, effort: &str| CatalogChoice::new(&inst.id, cwd, Some(model), Some(effort), None);
+                match target {
+                    SendDelegate::Exact {
+                        instance,
+                        model,
+                        effort,
+                        ..
+                    } if *instance == inst.id => vec![exact(model, effort)],
+                    SendDelegate::Exact { .. } => Vec::new(),
+                    SendDelegate::Named { .. } => vec![CatalogChoice::new(&inst.id, cwd, None, None, None)],
+                    SendDelegate::Saved { choice } => choice
+                        .members
+                        .iter()
+                        .map(|member| &member.target)
+                        .filter(|target| target.instance == inst.id)
+                        .map(|target| (&target.model, &target.effort))
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .into_iter()
+                        .map(|(model, effort)| exact(model, effort))
+                        .collect(),
+                }
             })
             .filter(|choice| choice.needed(self, Some(folders)).is_ok_and(|probe| probe.is_some()))
             .collect()

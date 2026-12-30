@@ -314,6 +314,10 @@ pub(crate) fn task_line_in(task: &TaskSummary, group_status: Option<RecoveryStat
         Some(e) => format!("{} · {}", plain(&task.model), plain(e)),
         None => plain(&task.model).into_owned(),
     };
+    let target = match &task.role {
+        Some(role) => format!("{target} · {}", plain(&role.description())),
+        None => target,
+    };
     let fleet = task.fleet.as_deref();
     let remote = fleet.and_then(FleetTaskView::status);
     let result = match &task.child {
@@ -1357,7 +1361,10 @@ fn sender_label(sender: &MessageSender) -> String {
 }
 
 fn delegate_label(delegate: &TurnDelegate) -> String {
-    format!("{} · {}", plain(&delegate.label()), delegate.access.label())
+    match &delegate.saved {
+        Some(choice) => plain(&choice.details()).into_owned(),
+        None => format!("{} · {}", plain(&delegate.label()), delegate.access.label()),
+    }
 }
 
 /// Prints a queued message's state change to standard error.
@@ -2433,6 +2440,7 @@ mod tests {
         let mut activity = ThreadActivity::default();
         let mut answer = Answer::new();
         let base = TaskSummary {
+            role: None,
             fleet: None,
             access: crowbar_protocol::lever::DelegateAccess::Commands,
             mode: "read-only+never".into(),

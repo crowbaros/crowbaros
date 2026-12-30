@@ -1,7 +1,10 @@
 mod checkout;
 mod history;
 mod instructions;
+mod roster;
 pub(crate) mod sharing;
+
+pub(crate) use roster::{RoleRead, Roster};
 
 #[cfg(test)]
 mod tests;
@@ -61,6 +64,28 @@ impl From<git2::Error> for Error {
     }
 }
 
+pub(crate) fn private_role_or_team(path: &DefinitionPath, text: &str, private: impl Fn(&str) -> bool) -> bool {
+    if !matches!(path.kind(), DefinitionKind::Role | DefinitionKind::Team) {
+        return false;
+    }
+    if private(&path.to_string()) || private(text) {
+        return true;
+    }
+    if path.kind() == DefinitionKind::Team
+        && text.len() <= MAX_DEFINITION_BYTES
+        && text.contains('\\')
+        && let Ok(team) = crowbar_protocol::lever::TeamDefinition::read(text)
+    {
+        return team.members.iter().any(|member| {
+            private(&member.role)
+                || member.target.as_ref().is_some_and(|target| {
+                    private(&target.instance) || private(&target.model) || private(&target.effort)
+                })
+        });
+    }
+    false
+}
+
 fn validate(path: &DefinitionPath, text: &str) -> Result<()> {
     if text.len() > MAX_DEFINITION_BYTES
         || text.trim().is_empty()
@@ -70,6 +95,24 @@ fn validate(path: &DefinitionPath, text: &str) -> Result<()> {
         return Err(invalid(
             "Use a nonempty definition of up to 64 KiB without control characters.",
         ));
+    }
+    let credentials = |value: &str| {
+        let lower = value.to_ascii_lowercase();
+        crate::credentials::credential_marker(&lower) || crate::credentials::credential_in_prose(value)
+    };
+    let private = if path.kind() == DefinitionKind::Role {
+        credentials(&path.to_string()) || crate::credentials::credential_in_prose(text)
+    } else {
+        private_role_or_team(path, text, credentials)
+    };
+    if private {
+        return Err(invalid("Keep credentials out of roles and teams."));
+    }
+    if path.kind() == DefinitionKind::Role {
+        crowbar_protocol::lever::RoleRequirement::read(text).map_err(invalid)?;
+    }
+    if path.kind() == DefinitionKind::Team {
+        crowbar_protocol::lever::TeamDefinition::read(text).map_err(invalid)?;
     }
     if path.kind() == DefinitionKind::Project {
         crowbar_protocol::lever::ProjectPreferences::read(text).map_err(invalid)?;

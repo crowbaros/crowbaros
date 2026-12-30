@@ -1,4 +1,5 @@
 mod fleet;
+mod members;
 
 use super::returns::{Arrival, CHOICE_CAN_STAND, HOLD_RETURNS, STILL_REPORTS, TO_REPORT};
 use super::{
@@ -65,6 +66,7 @@ fn standing_choices_of(columns: &str) -> String {
 
 fn task_target(row: &rusqlite::Row<'_>) -> rusqlite::Result<TurnDelegate> {
     Ok(TurnDelegate {
+        saved: None,
         access: limited_to(row)?,
         instance: row.get("instance")?,
         name: String::new(),
@@ -520,13 +522,21 @@ impl Store {
             .conn
             .prepare(&standing_choices_of(
                 "t.id,t.instance,t.model,t.effort,t.limited_to AS limited_to,
-                 (SELECT summary FROM fleet_outbox WHERE task=t.id) AS remote",
+                 (SELECT summary FROM fleet_outbox WHERE task=t.id) AS remote,
+                 (SELECT value->>'$.choice' FROM meta WHERE key='task_role:'||t.id) AS choice,
+                 t.replaced_turn IS NOT NULL OR EXISTS (SELECT 1 FROM meta WHERE key='task_retry:'||t.id) AS retried",
             ))
             .map_err(failed)?
             .query_map(params![thread, turn as i64], |row| {
+                let mut target = task_target(row)?;
+                target.saved = row
+                    .get::<_, Option<String>>("choice")?
+                    .map(|value| from_json(row, "choice", &value))
+                    .transpose()?;
                 Ok(StandingChoice {
                     task: row.get(0)?,
-                    target: task_target(row)?,
+                    retried: row.get("retried")?,
+                    target,
                     remote: row
                         .get::<_, Option<String>>("remote")?
                         .map(|value| from_json(row, "remote", &value))
@@ -548,6 +558,14 @@ impl Store {
         }
         for (choice, access) in chosen.iter_mut().zip(limits) {
             choice.target.access = access;
+            if let Some(saved) = &mut choice.target.saved {
+                for member in &mut saved.members {
+                    member.access = access;
+                    if access.limited() {
+                        member.mode = None;
+                    }
+                }
+            }
         }
         Ok(chosen)
     }
@@ -588,7 +606,7 @@ impl Store {
             && let Some(target) = self.turn_delegate(thread, source)?
         {
             limits.retain(|other| !target.matches_assignment(&other.instance, &other.model, &other.effort));
-            if target.access.limited() {
+            if target.has_limited_member() {
                 limits.push(target);
             }
         }
@@ -970,6 +988,22 @@ impl Store {
             .map_err(|e| format!("could not check the child's session: {e}"))
     }
 
+    fn record_retry(&self, prior: &str, retry: &str) -> Result<(), String> {
+        let recorded = self
+            .conn
+            .execute(
+                "INSERT INTO meta (key,value)
+                 SELECT 'task_retry:'||id,?2 FROM tasks WHERE id=?1 AND replaced_turn IS NULL
+                 ON CONFLICT(key) DO NOTHING",
+                params![prior, retry],
+            )
+            .map_err(|e| format!("could not record the retry: {e}"))?;
+        if recorded != 1 {
+            return Err("That assignment already has a retry or replacement. Check the task again.".into());
+        }
+        Ok(())
+    }
+
     pub(super) fn record_task_start<T>(
         &self,
         what: &str,
@@ -1117,6 +1151,15 @@ impl Store {
                         *free = free.saturating_sub(1);
                     }
                 }
+                let prior = if matches!(plan, DelegatePlan::Refused { .. }) {
+                    None
+                } else {
+                    match self.previous_role(request, choice)? {
+                        crate::store::PreviousRole::Ordinary => None,
+                        crate::store::PreviousRole::Same(role) => Some(role),
+                        crate::store::PreviousRole::Different => return Err(crate::store::DIFFERENT_MEMBER.into()),
+                    }
+                };
                 self.check_continued(request, folder, choice, plan, now)?;
                 let (child, turn) = self
                     .begin_child(&request.thread, cwd, choice, &request.prompt(choice), plan, now)?
@@ -1150,7 +1193,7 @@ impl Store {
                             turn,
                             ended,
                             error,
-                            choice.purpose,
+                            choice.purpose.as_ref().or(choice.role.as_ref()),
                             task_at as i64,
                             task_seq,
                             person_chose,
@@ -1160,6 +1203,16 @@ impl Store {
                         ],
                     )
                     .map_err(|e| format!("could not save the task: {e}"))?;
+                if let Some(role) = request.role(choice) {
+                    let data = members::assigned_role(request, choice, role, prior.as_deref(), person_chose.then_some(plan))?;
+                    self.conn.execute(
+                        "INSERT INTO meta (key,value) VALUES ('task_role:'||?1,?2)",
+                        params![id, data],
+                    ).map_err(|e| format!("could not save the task’s role: {e}"))?;
+                }
+                if let Some(prior) = request.retries.get(index) {
+                    self.record_retry(prior, &id)?;
+                }
                 if let Some(fleet) = &request.fleet {
                     self.bind_fleet_task(fleet, &request.thread, request.turn, &group, &id, index)?;
                 }
@@ -1169,7 +1222,7 @@ impl Store {
                 }
                 self.save_own_mode(&request.thread, &id, choice, plan)?;
                 if let DelegatePlan::Waits { allowed, copy, .. } = plan {
-                    self.save_waiting(&id, choice, (*allowed, copy.as_deref()), &given)?;
+                    self.save_waiting(&id, &request.expanded(choice), (*allowed, copy.as_deref()), &given)?;
                     if choice.after.is_empty() {
                         self.note_project_wait(&id, project_limit)?;
                     }

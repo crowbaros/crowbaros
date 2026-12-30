@@ -643,6 +643,7 @@ fn a_verified_offer_is_local_to_one_parent_and_cannot_carry_implicit_context_or_
         ("turn", json!(1)),
         ("messages", json!(true)),
         ("earlier_turns", json!(true)),
+        ("team", json!("second-look")),
         ("address", json!(address)),
         ("paired", json!(pair)),
         ("assignments", json!([])),
@@ -662,6 +663,7 @@ fn a_verified_offer_is_local_to_one_parent_and_cannot_carry_implicit_context_or_
         ("model", json!("different")),
         ("effort", json!("different")),
         ("context", json!("earlier conversation")),
+        ("role", json!("reviewer")),
         ("files", json!(["report"])),
         ("workspace", json!({"type":"copy"})),
         ("continue_child", json!("other")),
@@ -695,6 +697,68 @@ fn a_verified_offer_is_local_to_one_parent_and_cannot_carry_implicit_context_or_
     assert!(replies["replies"][1]["error"].is_string());
     assert!(owner.tasks().is_empty());
     assert!(origin.tasks().is_empty());
+}
+
+#[test]
+fn a_paired_offer_cannot_silently_replace_a_local_role_or_team_on_the_same_model() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_accepted, address) = owner.route(&pair);
+    let _control = open(&origin, &owner, &pair, address);
+    let catalog = origin.ask_agent(json!([targets()]));
+    let offer = catalog[0]["paired"][0]["offer"].as_str().unwrap();
+    let saved = &catalog[0]["saved"];
+    assert!(
+        saved["roles"]["fixture"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|role| role["name"] == "reviewer")
+    );
+    assert!(
+        saved["teams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|team| team["name"] == "second-look")
+    );
+    let pick = |role: &str| {
+        json!({
+            "role":role,"access":"commands","target":{"instance":"fixture","model":"fixture","effort":"high"}
+        })
+    };
+    for (choice, requested) in [
+        (json!({"members":[pick("reviewer")]}), "Requested: Role reviewer"),
+        (
+            json!({"team":"second-look","members":[pick("researcher"),pick("reviewer")]}),
+            "Requested: Team second-look",
+        ),
+    ] {
+        let calls = json!([give(offer, "Check the citations.")]);
+        std::fs::write(origin.directory.0.join("tool-calls"), calls.to_string()).unwrap();
+        let send = json!({"op":"send","thread":origin.thread,"text":"Use the review tools",
+            "delegate":{"kind":"saved","choice":choice}});
+        let sent = call(&mut origin.person, send);
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        let card = origin.handoff_card();
+        let detail = card["detail"].as_str().unwrap();
+        assert!(
+            detail.contains(requested) && detail.contains("Check the citations."),
+            "{detail}"
+        );
+        let replies = origin.respond(sent["turn"].as_u64().unwrap(), &card, "no");
+        assert!(replies[0]["error"].is_string(), "{replies}");
+        assert!(origin.tasks().is_empty());
+        assert!(owner.tasks().is_empty());
+    }
+    let mut local = bridge_assignment("local", "Review the figures.");
+    local["arguments"]["assignments"][0]["role"] = json!("reviewer");
+    let reply = origin.ask_agent(json!([local]));
+    let task = &reply[0]["tasks"][0];
+    assert!(task["child"].is_string() && task.get("fleet").is_none(), "{reply}");
+    assert_eq!(origin.tasks()[0]["role"]["name"], "reviewer");
+    assert!(owner.tasks().is_empty());
 }
 
 #[test]

@@ -228,6 +228,11 @@ impl Service {
         self.listened_to().flat_map(|entry| &entry.shared).map(String::as_str)
     }
 
+    pub(super) fn preparing_groups(&self) -> impl Iterator<Item = &DelegateGroup> {
+        self.listened_to()
+            .filter_map(|entry| entry.check.as_ref().map(|check| check.request.as_ref()))
+    }
+
     pub(in crate::service) fn prepares_another(&self, thread: &str, turn: u64, key: &str) -> bool {
         self.listened_to()
             .any(|Preparing { request, .. }| request.thread == thread && request.turn == turn && request.key != key)
@@ -358,20 +363,16 @@ impl Service {
 
     pub(in crate::service) fn cancel_goal_checks(&mut self, thread: &str, goal: &str) {
         self.end_preparing(|_, entry| entry.request.thread == thread && entry.goal.as_deref() == Some(goal));
-        let mut replies = Vec::new();
-        for pending in &mut self.instances.projects {
-            if let Some((Some(peer), ProjectCheck::Assign(check))) = &pending.request
-                && check.request.thread == thread
-                && check.request.goal.as_ref().is_some_and(|work| work.goal == goal)
-            {
-                replies.push(PeerReply {
-                    peer_id: *peer,
-                    message: mcp_result(false, STOPPED.into(), None),
-                    subscribe: None,
-                });
-                pending.request = None;
-            }
-        }
+        let replies = self
+            .instances
+            .projects
+            .iter_mut()
+            .filter_map(|pending| {
+                pending.cancel_assignment(STOPPED, |request| {
+                    request.thread == thread && request.goal.as_ref().is_some_and(|work| work.goal == goal)
+                })
+            })
+            .collect::<Vec<_>>();
         self.reply_later_all(replies);
     }
 

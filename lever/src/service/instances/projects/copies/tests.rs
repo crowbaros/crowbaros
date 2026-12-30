@@ -2199,6 +2199,9 @@ fn listed_projects_show_a_whole_page_of_copies_whatever_delegates_are_given() {
 
 fn group(key: &str) -> DelegateGroup {
     DelegateGroup {
+        team: None,
+        team_offer: None,
+        roles: Vec::new(),
         goal: None,
         inherited_goal: false,
         allow_unreviewed: None,
@@ -2214,6 +2217,7 @@ fn group(key: &str) -> DelegateGroup {
         report: crowbar_protocol::lever::TaskReport::Each,
         assignments: Vec::new(),
         replaces: Vec::new(),
+        retries: Vec::new(),
     }
 }
 
@@ -2297,6 +2301,28 @@ fn a_late_copy_of_an_ended_request_never_goes_to_the_next_one_with_the_same_key(
     desk.service.advance_preparing(&mut desk.log);
     assert_eq!(desk.service.next_preparing(), None);
     desk.holds_only(&[]);
+}
+
+#[test]
+fn a_pending_retry_only_holds_the_failed_member_it_uses() {
+    let mut desk = Desk::new();
+    let mut pending = checking("work");
+    pending.request.retries.push("reviewer-task".into());
+    let digest = pending.request.digest().unwrap();
+    let slots = [(0, ordered("one"))].into_iter().collect();
+    desk.service
+        .prepare(Preparing::new(1, pending, digest, (1, Vec::new()), slots));
+    let mut separate = group("another");
+    separate.retries.push("researcher-task".into());
+    assert!(!desk.service.has_pending_retry(&separate));
+    separate.retries.push("reviewer-task".into());
+    assert!(desk.service.has_pending_retry(&separate));
+    separate.key = "work".into();
+    assert!(!desk.service.has_pending_retry(&separate));
+    separate.turn += 1;
+    assert!(desk.service.has_pending_retry(&separate));
+    desk.service.instances.on_peer_gone(1);
+    assert!(!desk.service.has_pending_retry(&separate));
 }
 
 #[test]

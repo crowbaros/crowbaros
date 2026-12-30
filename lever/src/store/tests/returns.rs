@@ -275,6 +275,54 @@ fn the_chosen_limit_covers_each_return_from_the_report_even_after_an_early_read_
 }
 
 #[test]
+fn a_report_keeps_each_members_chosen_limit_after_a_one_time_wider_grant() {
+    for shared in [false, true] {
+        for limited in [0, 1] {
+            in_parent("report-team", |store| {
+                let mut pick =
+                    serde_json::json!({"instance":"work","model":"example","effort":"high","access":"parent"});
+                let mut members = ["researcher", "reviewer"].map(|role| {
+                    serde_json::json!({
+                        "role":role,"target":{"instance":"work","model":"example","effort":"high"},"access":"parent"
+                    })
+                });
+                if !shared {
+                    members[1]["target"]["instance"] = serde_json::json!("other");
+                }
+                members[limited]["access"] = serde_json::json!("files-only");
+                pick["access"] = members[0]["access"].clone();
+                pick["saved"] = serde_json::json!({"team":"second-look","members":members});
+                store.set_turn_delegate("parent", 1, &pick.to_string()).unwrap();
+                let mut request = task();
+                request.turn = begins_verified_report(store);
+                let plan = super::limits::ordinary("child", "full-access");
+                let folder = CheckedFolder {
+                    cwd: "/tmp".into(),
+                    identity: "folder".into(),
+                };
+                store
+                    .begin_group(&request, &folder, &[plan], admission(true, 12))
+                    .unwrap();
+                let turn = report(store, &end(store, "child", &TurnState::Done).unwrap());
+                let limits = store.report_limits("parent", turn).unwrap();
+                for (index, member) in members.iter().enumerate() {
+                    let mut assignment = request.assignments[0].clone();
+                    assignment.role = Some(member["role"].as_str().unwrap().into());
+                    assignment.instance = member["target"]["instance"].as_str().unwrap().into();
+                    assert_eq!(
+                        limits
+                            .iter()
+                            .any(|choice| choice.chosen_access(&assignment) == Some(DelegateAccess::FilesOnly)),
+                        index == limited,
+                        "{limits:?}"
+                    );
+                }
+            });
+        }
+    }
+}
+
+#[test]
 fn each_report_keeps_the_persons_choice_independently_of_what_one_assignment_got() {
     for chosen in DelegateAccess::ALL {
         for actual in DelegateAccess::ALL {

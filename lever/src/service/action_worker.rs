@@ -153,6 +153,10 @@ impl PendingActions {
         self.definitions.start(peer, request, self.wake_tx.as_ref())
     }
 
+    pub(super) fn definition_home(&self) -> Option<std::path::PathBuf> {
+        self.definitions.home().cloned()
+    }
+
     pub(super) fn person_home(&self) -> Option<PathBuf> {
         self.definitions.person_home()
     }

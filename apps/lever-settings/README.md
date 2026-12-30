@@ -208,6 +208,24 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   Lowering a limit stops nothing already working. Under **Titles**, choose which harness and
   Model write a thread's title. Use the thread's own harness or one
   instance for every thread.
+  Under **Manage roles**, edit an example or enter a name for a new role.
+  A name saves a global role. For one project, enter a path such as
+  `project/p-a/roles/reviewer.md`. A project role wins over one for the
+  delegate’s harness, then the machine and then the global role.
+  **Save** or Ctrl+S records a version in the [Agent’s home](../../lever/README.md#personal-instructions-and-skills).
+  **Back to roles** keeps drafts. Clear edits with **Discard** and use
+  **Remove** to delete a saved role or team. Saving an empty field leaves
+  the saved version intact. **History** can restore a saved version,
+  even after removal if you reopen the same path. Editing a role starts no work.
+
+  Under **Manage teams**, open **second-look** or enter a name such as
+  `review`. A name saves a file under `global/teams`. Use
+  `project/p-a/teams/review.json` to make a choice for just one project.
+  A team lists one to three different roles in order. Include an exact
+  `target` only for a member whose harness, Model and effort you want to
+  keep. **Save** records the revision. Closing or switching between
+  roles and teams protects a draft as it does for instructions. See the
+  [team format and example](../../lever/README.md#named-teams).
 - **Projects** shows the folder and where each starting choice comes from.
   Open the project menu in the drawer and choose **Project settings** to
   go straight to that folder. The project selector has the keyboard.
@@ -268,7 +286,10 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   Enter the address from `fleet share-home`, check the machine ID and
   choose **Inspect**. Compare one path at a time. **Skip** or Escape
   leaves that version alone. A save or removal keeps the earlier version
-  in local history. Applying project preferences is a separate step.
+  in local history. Review each role and team separately. If a saved
+  definition changes while you have a draft open in **Threads**, your
+  text stays in the editor. **Discard** loads the saved version.
+  Applying project preferences is a separate step.
 - **Actions** under **Projects** names the commands this project can run,
   such as **Build PDF** or **Run tests**. Choose **Add action** and give it
   a name and one line of shell. If the project has several folders, choose

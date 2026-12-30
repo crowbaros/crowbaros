@@ -259,9 +259,11 @@ impl Service {
                     }
                 }
                 Update::Transfer { peer, transfer } => self.transfer_thread(peer, *transfer, log, &mut effects),
-                Update::CheckHome { offer, text, reply } => {
+                Update::CheckHome { offer, file, reply } => {
                     let result = if self.can_send_to_peer(&offer) {
-                        Ok(self.public_definition(text.as_deref()))
+                        Ok(file
+                            .as_ref()
+                            .is_none_or(|(path, text)| self.secret_files().public_definition(path, text)))
                     } else {
                         Err(Failure::HomePrivate)
                     };

@@ -747,3 +747,613 @@ proptest! {
         prop_assert_eq!(given.summary.sources.last().unwrap().state, InstructionState::Applies);
     }
 }
+
+#[test]
+fn roles_are_separate_from_instructions_and_skills_and_keep_local_edits() {
+    let home = Home::new();
+    let role = "global/roles/style.md";
+    let saved = home.save(role, None, "Review references.");
+    home.save(STYLE, None, "Keep the headings.");
+    home.save(SKILL, None, CHECK);
+    let Answer::Resolved { definitions, .. } = home
+        .request(Request::Resolve {
+            context: DefinitionContext::default(),
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(definitions.len(), 3);
+    let text = instructions(&home.0, &DefinitionContext::default())
+        .unwrap()
+        .text
+        .unwrap();
+    assert!(!text.contains("Review references."));
+    assert_eq!(home.read(role, Some(&saved)), "Review references.");
+    assert!(home.request(edit(role, None, "Replace.")).is_err());
+    assert!(
+        home.request(edit(role, Some(&saved), "Requires: root\nInspect."))
+            .is_err()
+    );
+    assert!(
+        home.request(edit(role, Some(&saved), "Authorization: Bearer example"))
+            .is_err()
+    );
+    fs::write(home.root().join(role), "In progress.").unwrap();
+    assert!(home.request(edit(role, Some(&saved), "Replace.")).is_err());
+    assert_eq!(fs::read_to_string(home.root().join(role)).unwrap(), "In progress.");
+    assert_eq!(home.read(SKILL, None), CHECK);
+}
+
+#[test]
+fn a_role_follows_its_receiving_harness_and_project_without_loading_other_instructions() {
+    let home = Home::new();
+    for scope in ["global", "machine/desk", "harness/one", "project/p-a", "project/p-b"] {
+        home.save(&format!("{scope}/roles/reviewer.md"), None, scope);
+    }
+    home.save("global/instructions/reviewer.md", None, "Separate guidance.");
+    let mut context = everywhere();
+    for expected in ["project/p-a", "harness/one", "machine/desk", "global"] {
+        let role = RoleRead {
+            context: context.clone(),
+            name: "reviewer".into(),
+        };
+        let discovery = Roster::read(Some(&home.0), None).unwrap();
+        assert!(discovery.resolve(&role).is_err());
+        let roster = Roster::read(Some(&home.0), Some(std::slice::from_ref(&role))).unwrap();
+        let (offer, text) = roster.resolve(&role).unwrap();
+        assert_eq!(text, expected);
+        assert_eq!(offer.source_label(), format!("{expected}/roles/reviewer.md"));
+        let source = offer.source.unwrap();
+        assert!(
+            source
+                .shadowed
+                .iter()
+                .all(|other| other.conflict && other.path.kind() == DefinitionKind::Role)
+        );
+        match expected {
+            "project/p-a" => context.project = None,
+            "harness/one" => context.harness = None,
+            _ => context.machine = None,
+        }
+    }
+}
+
+#[test]
+fn selected_roles_use_one_revision_and_a_bad_override_does_not_reveal_the_example() {
+    let home = Home::new();
+    let path = "global/roles/reviewer.md";
+    let revision = home.save(path, None, "One.");
+    let role = RoleRead {
+        context: everywhere(),
+        name: "reviewer".into(),
+    };
+    let read = || Roster::read(Some(&home.0), Some(std::slice::from_ref(&role))).unwrap();
+    let roster = read();
+    home.save(path, Some(&revision), "Two.");
+    assert_eq!(roster.resolve(&role).unwrap().1, "One.");
+    assert_eq!(read().resolve(&role).unwrap().1, "Two.");
+    let repo = home.repo();
+    fs::write(home.root().join(path), "Requires: unsupported\n\nThree.").unwrap();
+    let mut index = repo.index().unwrap();
+    index.add_path(Path::new(path)).unwrap();
+    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+    let parent = repo.head().unwrap().peel_to_commit().unwrap();
+    let author = parent.author();
+    repo.commit(Some("HEAD"), &author, &author, "Manual edit", &tree, &[&parent])
+        .unwrap();
+    let roster = read();
+    assert!(roster.resolve(&role).unwrap_err().message.contains(path));
+    assert!(
+        roster
+            .offers(&role.context)
+            .unwrap()
+            .iter()
+            .any(|item| item.name == "reviewer" && item.problem.is_some())
+    );
+}
+
+#[test]
+fn role_prose_allows_discussing_bearer_tokens_and_citing_a_commit() {
+    let path = "global/roles/reviewer.md";
+    let instructions = [
+        "Check that bearer tokens never reach a log.",
+        "Check bearer auth before release.",
+        "Check bearer token expiry in 2026.",
+        "Compare https://example.org/@reviewer with the earlier report.",
+        "Explain the bearer header and bearer scheme.",
+        "Compare https://example.org/commit/1234567890abcdef1234567890abcdef12345678.",
+        "Compare the changes with commit 1234567890abcdef1234567890abcdef12345678.",
+    ];
+    let errors = instructions.map(|text| Home::new().request(edit(path, None, text)).err());
+    assert!(errors.iter().all(Option::is_none), "{errors:?}");
+    for text in [
+        "Use Bearer example123token456.",
+        "Use Bearer token-123.",
+        "Use Bearer token_123.",
+        "Use Bearer token.123.",
+        "Authorization: Bearer abcdefghijklmnop",
+        "Authorization:  Bearer\texample",
+        "Use bearer token abcdefghijklmnopqrstuvwxyz.",
+        "Use bearer token-123.",
+        "Use https://example@example.org/",
+        "Use sk-example.",
+        "Use 123456789012345678901234567890xyz.",
+        "token=1234567890abcdef1234567890abcdef12345678",
+        "Bearer 1234567890abcdef1234567890abcdef12345678",
+    ] {
+        assert!(Home::new().request(edit(path, None, text)).is_err());
+    }
+}
+
+#[test]
+fn a_bearer_value_or_url_password_cannot_use_the_commit_exception() {
+    let path = "global/roles/reviewer.md";
+    let refused = [
+        "Use bearer token example123token456.",
+        "Use bearer tokens abcdef0123.",
+        "Use https://user:1234567890abcdef1234567890abcdef12345678@example.org/private.",
+        "Use https://user:short@example.org/private.",
+    ]
+    .map(|text| Home::new().request(edit(path, None, text)).is_err());
+    assert_eq!(refused, [true; 4]);
+}
+
+#[test]
+fn role_prose_never_saves_labeled_credentials_as_instructions() {
+    let path = "global/roles/reviewer.md";
+    for prose in [
+        "Explain Basic authentication to the reviewer.",
+        "Check why the password field is required.",
+        "Review notes about tokens, expiry dates and key=value syntax.",
+        "Check whether token == expected after a refresh.",
+    ] {
+        Home::new().request(edit(path, None, prose)).unwrap();
+    }
+    let refused = [
+        "Authorization: Basic ZXhhbXBsZTpleGFtcGxl",
+        "Use the header Authorization:  Basic\tZXhhbXBsZTpleGFtcGxl.",
+        "Use `password=example123` for this check.",
+        "Set API_KEY=example123 for this check.",
+        "Visit https://example.org/?token=example123.",
+    ]
+    .map(|text| {
+        Home::new()
+            .request(edit(path, None, text))
+            .is_err_and(|error| error.message.contains("credentials"))
+    });
+    assert_eq!(refused, [true; 5]);
+}
+
+#[test]
+fn role_instructions_can_discuss_authorization_and_token_limits() {
+    let path = "global/roles/reviewer.md";
+    for text in [
+        "Flag calls with max_tokens=4096.",
+        "Check authorization, basic input handling and errors.",
+        "Check these headers: Content-Security-Policy and Content-Type.",
+        "Check the header: Content-Security-Policy must block inline scripts.",
+        "Check --max-tokens=4096, token_limit=1000 and max_output_tokens: 512.",
+        "Reject requests without a bearer token.\n\n## 2. Report findings",
+        "Reject requests without a bearer token.\n\nResponsibilities:",
+        "Check the design tokens: apps/shell/src/theme.rs",
+        "Check the password: lever/src/service/auth.rs",
+        "Check authorization: return 401 for missing sessions.",
+        "Reject requests without a bearer token.\n    Responsibilities:",
+        "Verify each bearer token\n\n    2. Check expiry.",
+        "Verify each bearer token\n## 2. Report findings",
+        "Check the password: reject empty values.",
+        "Check authorization: reject requests without a valid session.",
+        "Check authorization: deny anonymous requests.",
+        "Check authorization: reject missing sessions.",
+        "Check authorization: lever/src/service",
+        "Check the api_key: read it from the keyring.",
+        "Check authorization: see #1067 for the rules.",
+        "- **Authorization:** see #1067 for the rules.",
+        "Authorization: see #1067 for the rules.",
+        "Check `require_authorization: false` on public routes.",
+        "Ensure `authorization: required` is set on admin routes.",
+        "Reject `skip_authorization: true` outside health checks.",
+        "Use `check_authorization: fn(&Request)` in handlers.",
+        "Check each bearer token:\n\nResponsibilities:",
+        "Check each bearer token:\n\n401 responses must not include stack traces.",
+        "Review requests with a bearer token:\n\nOAuth2 scopes must match the route.",
+        "Check the bearer token:\n\nlever/src/service/auth.rs enforces expiry.",
+        "Check each bearer token:\n```\n```\nResponsibilities:",
+        "Check each bearer token:\n```\n```\nResponsibilities",
+        "Check each bearer token:\n\nResponsibilities",
+        "Reject requests without an `Authorization:` header.",
+        "- `Authorization:` confirm each route checks the caller.",
+        "`Authorization: none` must be rejected.",
+        "Check the bearer token:\n```\npython3 -m pytest tests/auth\n```",
+        "Validate the bearer token:\n```\nauthenticate_session(token)\n```",
+        "Rules for each bearer token:\n\n401 responses must not name the account.",
+        "Rules for each bearer token:\n\nResponsibilities:",
+        "- **Authorization:** return 401.",
+        "Check authorization: basic auth must be disabled.",
+        "- **Authorization:** token checks must verify expiry.",
+        "Check the api_key: `None` must be rejected.",
+        "**Password:** `null` must be rejected.",
+        "Token: see #1067 for the expiry rules.",
+        "- **Password:** see #1067 for the rules.",
+        "- **Authorization:** return 401 for missing sessions.",
+        "Check authorization: token expiry must be verified.",
+        "Check authorization: basic authentication is disabled.",
+        "Check authorization: bearer tokens should expire.",
+        "- **Authorization:** confirm each route checks the caller.",
+        "Password: reject empty values.",
+        "Token: check expiry.",
+        "On each pass:\n    1. Read the diff.",
+        "Check these tokens:\n    1. Expiry",
+        "Review authorization:\n    - Confirm each route checks the caller.",
+        "On each pass:\n1. Read the diff.",
+        "Check these tokens:\n1. Expiry",
+        "Check authorization: lever/src/service/requests.rs",
+        "Keep budget_tokens: 10000",
+        "Use max_completion_tokens=4096.",
+    ] {
+        let result = Home::new().request(edit(path, None, text));
+        assert!(result.is_ok(), "{text:?}: {:?}", result.err());
+    }
+}
+
+#[test]
+fn role_instructions_can_describe_validation_without_setting_header_values() {
+    let path = "global/roles/reviewer.md";
+    for text in [
+        "Keep it basic. Only report bugs that break a build.",
+        "Keep comments basic. Open the diff before you comment.",
+        "Check basic OpenAPI validation.",
+        "## Basic Overview",
+        "## Basic Options",
+        "Check basic OpenCode configuration.",
+        "Check basic OpenAPI routes.",
+        "Reject HTTP Basic. Only allow bearer tokens.",
+        "Disable HTTP Basic. Open an issue if any endpoint accepts it.",
+        "Keep checks basic.\nOmit style nits.",
+        "Check basic (Optional) fields.",
+        "## Basic\n\nOnly read the diff.",
+        "Check `password: null` is rejected.",
+        "Check `token: string` in the interface.",
+        "Confirm `secret: true` marks the field.",
+        "Set \"token: none\" for guests.",
+        "Check the bearer token\n\n    tests/auth/session_expiry.rs",
+        "Explain bearer\n\n    authenticate_session",
+        "Explain bearer:\n```\nauthenticate_session\n```",
+        "Check the bearer token:\n```\ntests/auth/session_expiry.rs\n```",
+        "Check `\"Authorization:\"` header handling.",
+        "Check HTTP Basic Only when the service permits it.",
+        "Check authorization: basic OpenAPI checks must pass.",
+    ] {
+        let result = Home::new().request(edit(path, None, text));
+        assert!(result.is_ok(), "{text:?}: {:?}", result.err());
+    }
+}
+
+#[test]
+fn role_validation_rejects_credentials_in_inline_commands_and_prose() {
+    let path = "global/roles/reviewer.md";
+    for text in [
+        "Run `curl -H \"Authorization: Bearer opensesame\" https://example.org` to test.",
+        "Run `curl -H \"Authorization: Token opensesame\" https://example.org` to test.",
+        "Run `curl -H 'Authorization: Bearer opensesame' https://example.org` to test.",
+        "Run `curl -H 'Proxy-Authorization: token opensesame' https://example.org`.",
+        "Send `password: opensesame` to the service.",
+        "Send Authorization:Basic YTpi with each request.",
+        "Send Proxy-Authorization: bAsIc OnBhc3M= with each request.",
+        "Use Basic dXNlcjpwYXNz for this check.",
+        "Send `Basic YTpi` with each request.",
+        "Use BeArEr ToKeN\n```\nabcdefghijklmnop\n```",
+    ] {
+        let result = Home::new().request(edit(path, None, text));
+        assert!(result.is_err_and(|err| err.message.contains("credentials")), "{text:?}");
+    }
+}
+
+#[test]
+fn role_examples_can_refer_to_parameters_and_types() {
+    let path = "global/roles/reviewer.md";
+    for text in [
+        "Run `curl -H \"Authorization: Bearer $TOKEN\" https://example.org` to test.",
+        "Run `curl -H \"Authorization: Bearer ${TOKEN}\" https://example.org` to test.",
+        "Run `curl -H \"Authorization: Bearer <token>\" https://example.org` to test.",
+        "Run `curl -H \"Authorization: token $GH\" https://example.org` to test.",
+        "curl -H \"Authorization: Bearer $TOKEN\" https://example.org",
+        "```sh\ncurl -H \"Authorization: Bearer $TOKEN\" https://example.org\n```",
+        "Review `fn login(token: &str)` first.",
+        "Check `token: str` in the interface.",
+        "Check `password: undefined` is rejected.",
+        "Check `password: required` in the schema.",
+        "Check `secret: bool` in the schema.",
+        "Check `token: number` in the interface.",
+        "Check `password: optional` in the schema.",
+        "Check `password: empty` is rejected.",
+        "Check `token: Option<String>` in the schema.",
+        "Check `token: int` in the interface.",
+        "Use `Authorization: Bearer $REVIEW_TOKEN_2026`.",
+        "Use `Authorization: Bearer ${REVIEW_SERVICE_TOKEN}`.",
+        "Run `curl -H \"Authorization: Bearer <your-token>\" https://example.org` to test.",
+        "Run `curl -H \"Authorization: Bearer <access-token>\" https://example.org` to test.",
+        "Run `curl -H \"X-API-Key: <api-key>\" https://example.org` to test.",
+        "Keep checks basic. #1506 covers the rest.",
+        "Keep the checks basic; #1786 covers the rest.",
+        "## Basic\n\n1486 lines at most.",
+        "Keep checks basic (#1506).",
+        "```rust\nstruct Login {\n    token: String,\n}\n```",
+        "```ts\npassword: string;\n```",
+        "```yaml\npassword: null\n```",
+        "Check `api_key: string` in the schema.",
+    ] {
+        let result = Home::new().request(edit(path, None, text));
+        assert!(result.is_ok(), "{text:?}: {:?}", result.err());
+    }
+}
+
+#[test]
+fn typed_fields_in_role_examples_distinguish_empty_defaults_from_literal_credentials() {
+    let path = "global/roles/reviewer.md";
+    for text in [
+        r#"token: string = """#,
+        "token: str = None",
+        r#"let api_key: Option<SecretString> = Some("");"#,
+    ] {
+        let result = Home::new().request(edit(path, None, text));
+        assert!(result.is_ok(), "{text:?}: {:?}", result.err());
+    }
+    for text in [
+        r#"let api_key: Option<SecretString> = Some("opensesame");"#,
+        r#"const password: string = "hunter2";"#,
+        r#"TOKEN: Option<&str> = Some("test-token")"#,
+        "const password: string='example';",
+    ] {
+        let result = Home::new().request(edit(path, None, text));
+        assert!(result.is_err_and(|err| err.message.contains("credentials")), "{text:?}");
+    }
+}
+
+#[test]
+fn roles_cannot_embed_credentials_in_code_examples() {
+    let path = "global/roles/reviewer.md";
+    for text in [
+        "Send the header (Basic dXNlcjpwYXNz) with each request.",
+        "client.auth(\"Basic dXNlcjpwYXNz\")",
+        "[\"Basic dXNlcjpwYXNz\"]",
+        "Use Basic: dXNlcjpwYXNz for this check.",
+        "header=Basic dXNlcjpwYXNz",
+        "Use Basic:\n```\ndXNlcjpwYXNz\n```",
+        "Use Basic:\n```text\ndXNlcjpwYXNz\n```",
+        "Use `Authorization: Bearer ${TOKEN}suffix`.",
+        "Use `Authorization: Bearer <token>-suffix`.",
+        "Use `password: <token>suffix`.",
+        "Use `password: ex<ample>123`.",
+    ] {
+        let result = Home::new().request(edit(path, None, text));
+        assert!(
+            result.is_err_and(|error| error.message.contains("credentials")),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn a_role_cannot_save_headers_or_quoted_credentials() {
+    let path = "global/roles/reviewer.md";
+    for text in [
+        "password: example123",
+        "X-API-Key: example123",
+        "Send `X-API-Key: opensesame` with each request.",
+        "X-API-Key: opensesame # staging",
+        "X-API-Key: opensesame",
+        "API_KEY: opensesame",
+        "Authorization: Token example123",
+        "Authorization: ApiKey example123",
+        "Proxy-Authorization: Custom example",
+        "Authorization: Custom example123",
+        "Use password: example/123.abc",
+        "Password:\n    example123",
+        "Use Bearer\n    example123token456",
+        "Use Bearer\nexample123token456",
+        "Authorization: Custom 401",
+        "Use Bearer\n```\nexample123token456\n```",
+        "Use Bearer\n\n    example123token456",
+        "Authorization: Custom #1067",
+        "Authorization: Token #1067",
+        "Check authorization: see #1067abc for the rules.",
+        "Send `Authorization: Custom example123` to the service.",
+        "curl -H \"Authorization: Basic dXNlcjpwYXNz\" https://example.org",
+        "curl -H \"Authorization: Token opensesame\" https://example.org",
+        "curl -H \"Authorization: Bearer opensesame\" https://example.org",
+        "```sh\ncurl -H \"Authorization: Bearer opensesame\" https://example.org\n```",
+        "Send Authorization: Basic dXNlcjpwYXNz with each request.",
+        "curl -H 'Authorization: Token opensesame' https://example.org",
+        "Send Authorization: Basic YTpi with each request.",
+        "Send this bearer token:\n```\nexample123token456\n```",
+        "Send this bearer token:\n\n    example123token456",
+        "Send this bearer token:\n```text\n1234567890abcdef1234567890abcdef12345678\n```",
+        "Use this bearer:\n~~~text\nexample123token456\n~~~",
+        "Read these bearer tokens:\n\n    example123token456",
+        "Send `Authorization: Token opensesame` to the service.",
+        "Password:\n    opensesame",
+        "**Password:**\n    example123",
+        "Authorization:\n    ApiKey example123",
+        "X-API-Key:\n    opensesame",
+        "Authorization: Bearer\n    example",
+        "Use bearer token\n    example123token456",
+        "**Password:** example123",
+        "`X-API-Key`: example123",
+        "__Password:__ example123",
+        r#"{"password":"example123"}"#,
+        "Use the header value Bearer abcdefghijklmnop",
+        "'client_secret': 'example123'",
+        "authorization = token example123",
+    ] {
+        let result = Home::new().request(edit(path, None, text));
+        assert!(
+            result.is_err_and(|error| error.message.contains("credentials")),
+            "{text:?}"
+        );
+    }
+}
+
+proptest! {
+    #[test]
+    fn authorization_examples_distinguish_complete_references_from_literal_headers(
+        tail in "[A-Z0-9_]{1,32}",
+        quote in prop::sample::select(vec!["'", "\""]),
+        scheme in prop::sample::select(vec!["Bearer", "Token"]),
+    ) {
+        let path = key("global/roles/reviewer.md");
+        let command = |value: &str| {
+            format!("Run `curl -H {quote}Authorization: {scheme} {value}{quote} https://example.org`.")
+        };
+        let name = format!("ROLE_{tail}");
+        for variable in [format!("${name}"), format!("${{{name}}}"), format!("<{name}>"), format!("<role-{tail}>")] {
+            prop_assert!(validate(&path, &command(&variable)).is_ok());
+            let literal = command(&format!("{variable}-suffix"));
+            prop_assert!(validate(&path, &literal).is_err_and(|err| err.message.contains("credentials")));
+        }
+    }
+
+    #[test]
+    fn role_validation_recognizes_basic_values_in_their_original_case(
+        name in "[a-zA-Z]{1,8}",
+        quote in prop::sample::select(vec!["", "'", "\"", "`"]),
+    ) {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let path = key("global/roles/reviewer.md");
+        let encoded = STANDARD.encode(format!("{name}:x"));
+        let header = format!("Send {quote}Authorization: Basic {encoded}{quote} with each request.");
+        let result = validate(&path, &header);
+        prop_assert!(result.is_err_and(|err| err.message.contains("credentials")));
+        let pair = format!("Send {quote}Basic {encoded}{quote} with each request.");
+        prop_assert!(validate(&path, &pair).is_err_and(|err| err.message.contains("credentials")));
+        let assignment = format!("header=Basic {encoded}");
+        prop_assert!(validate(&path, &assignment).is_err_and(|err| err.message.contains("credentials")));
+        let reference = format!("Reject requests without an {quote}Authorization:{quote} header.");
+        prop_assert!(validate(&path, &reference).is_ok());
+    }
+
+    #[test]
+    fn role_validation_distinguishes_issue_and_status_numbers_from_credential_values(
+        issue in 1_u32..=u32::MAX,
+        status in 100_u16..600,
+    ) {
+        let path = key("global/roles/reviewer.md");
+        for text in [
+            format!("Keep checks basic. #{issue} covers the rest."),
+            format!("## Basic\n\n{issue} lines at most."),
+            format!("Token: see #{issue} for the rules."),
+            format!("Check authorization: see #{issue} for the rules."),
+            format!("- **Authorization:** see #{issue} for the rules."),
+            format!("- **Password:** see #{issue} for the rules."),
+            format!("- **Authorization:** return {status} for this request."),
+            format!("Check authorization: return {status}."),
+            format!("- **Authorization:** return {status}."),
+        ] {
+            prop_assert!(validate(&path, &text).is_ok(), "{}", text);
+        }
+        for text in [
+            format!("Authorization: Custom {status}"),
+            format!("Send this bearer token:\n\n    example{issue}"),
+            format!("Send this bearer token:\n```text\nexample{issue}\n```"),
+            format!("Use Bearer\n\n    example{issue}"),
+            format!("Use bearer token\n~~~text\nexample{issue}\n~~~"),
+        ] {
+            let result = validate(&path, &text);
+            prop_assert!(result.is_err_and(|err| err.message.contains("credentials")));
+        }
+    }
+}
+
+#[test]
+fn team_targets_cannot_save_credentials_in_plain_or_escaped_fields() {
+    let path = "global/teams/check.json";
+    let refused = [
+        "https://example:example@example.org/",
+        "https://example.org/?token=example123",
+        "Authorization: Basic ZXhhbXBsZTpleGFtcGxl",
+        "password=example123",
+        r"api_key\u003dexample123",
+        r"x-api-key\u003aexample123",
+        "password:example123",
+    ]
+    .map(|model| {
+        let text = format!(
+            r#"{{"members":[{{"role":"reviewer","target":{{"instance":"work","model":"{model}","effort":"high"}}}}]}}"#
+        );
+        Home::new()
+            .request(edit(path, None, &text))
+            .is_err_and(|error| error.message.contains("credentials"))
+    });
+    assert_eq!(refused, [true; 7]);
+}
+
+#[test]
+fn escaped_team_fields_cannot_hide_credentials_or_private_values_in_the_agent_home() {
+    let home = Home::new();
+    let path = "global/teams/check.json";
+    let saved = r#"{"members":[{"role":"\u0073k-example"}]}"#;
+    let error = home.request(edit(path, None, saved)).unwrap_err();
+    assert!(error.message.contains("credentials"));
+    let error = home
+        .request(edit("machine/sk-example/roles/review.md", None, "Review the report."))
+        .unwrap_err();
+    assert!(error.message.contains("credentials"));
+    let private = |text: &str| text.contains("example-value");
+    for text in [
+        r#"{"members":[{"role":"example-value"}]}"#,
+        r#"{"members":[{"role":"\u0065xample-value"}]}"#,
+        r#"{"members":[{"role":"tester","target":{"instance":"work","model":"test","effort":"\u0065xample-value"}}]}"#,
+    ] {
+        assert!(private_role_or_team(&key(path), text, private));
+    }
+    for path in [
+        "global/roles/example-value.md",
+        "global/teams/example-value.json",
+        "machine/example-value/roles/review.md",
+        "harness/example-value/teams/check.json",
+        "project/example-value/roles/review.md",
+    ] {
+        assert!(private_role_or_team(&key(path), "Review the report.", private));
+    }
+}
+
+#[test]
+fn a_named_team_revises_explicitly_without_touching_a_role_or_skill_of_the_same_name() {
+    let home = Home::new();
+    let path = "global/teams/style.json";
+    let first = r#"{"members":[{"role":"style"}]}"#;
+    let second = r#"{"members":[{"role":"style"},{"role":"reviewer"}]}"#;
+    home.save(SKILL, None, CHECK);
+    home.save("global/roles/style.md", None, "Use the house style.");
+    let original = home.save(path, None, first);
+    let revised = home.save(path, Some(&original), second);
+    assert!(home.request(edit(path, Some(&original), first)).is_err());
+    assert_eq!(home.read(path, None), second);
+    assert_eq!(home.read(path, Some(&original)), first);
+    assert!(
+        home.request(edit(
+            path,
+            Some(&revised),
+            r#"{"members":[{"role":"style","history":[]}]}"#
+        ))
+        .is_err()
+    );
+    let scoped = "project/p-a/teams/style.json";
+    home.save(scoped, None, first);
+    let saved = Roster::read(Some(&home.0), None).unwrap();
+    for (context, selected, count) in [(everywhere(), scoped, 1), (DefinitionContext::default(), path, 2)] {
+        let teams = saved.teams(&context).unwrap();
+        let team = teams.iter().find(|team| team.name == "style").unwrap();
+        assert_eq!(team.source_label(), selected);
+        assert_eq!(team.members.len(), count);
+    }
+    assert_eq!(home.read(SKILL, None), CHECK);
+    assert_eq!(home.read("global/roles/style.md", None), "Use the house style.");
+    fs::write(home.root().join(path), "An unfinished edit.").unwrap();
+    assert!(home.request(recover(path, Some(&revised), &original)).is_err());
+    assert_eq!(
+        fs::read_to_string(home.root().join(path)).unwrap(),
+        "An unfinished edit."
+    );
+}

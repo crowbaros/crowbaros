@@ -12,8 +12,8 @@ use super::{
 };
 use crate::store::{ChosenCopy, CopyRoot, DelegateGroup};
 use crowbar_protocol::lever::{
-    Assignment, DelegateAccess, DelegateModel, HarnessInstanceConfig, ProjectDelegation, TurnDelegate, mode_can_write,
-    same_access,
+    Assignment, DelegateAccess, DelegateModel, HarnessInstanceConfig, ProjectDelegation, Teammate, TurnDelegate,
+    mode_can_write, same_access,
 };
 
 pub(super) const UNREVIEWED: &str = "This harness has no Auto mode. Nothing will review this delegate’s work.";
@@ -33,6 +33,23 @@ pub(in crate::service) enum DelegatePlans {
     CheckBindings,
     Copies(CopyOrders, usize),
     Ready(Vec<DelegatePlan>, Option<FolderFingerprint>, u8),
+}
+
+fn chosen_access(targets: &[TurnDelegate], choice: &Assignment) -> Option<DelegateAccess> {
+    let same_role = |target: &TurnDelegate| {
+        target.saved.as_ref().is_some_and(|saved| {
+            saved.members.iter().any(|member| {
+                choice.role.as_ref() == Some(&member.role)
+                    && member.target.matches(&choice.instance, &choice.model, &choice.effort)
+            })
+        })
+    };
+    let named = targets.iter().any(same_role);
+    targets
+        .iter()
+        .filter(|target| !named || target.saved.is_none() || same_role(target))
+        .filter_map(|target| target.chosen_access(choice))
+        .reduce(|one, other| if one.exceeds(other) { other } else { one })
 }
 
 fn takes_files(choice: &Assignment, can_write: bool) -> Result<(), Refusal> {
@@ -100,7 +117,7 @@ fn starting(
             Proposed::Refused { .. } => {}
         }
     }
-    if count > 0 && (!request.alternatives || count == request.assignments.len()) {
+    if count > 0 && ((!request.alternatives && request.team.is_none()) || count == request.assignments.len()) {
         return Ok(count);
     }
     let denials = denials.join("\n");
@@ -135,6 +152,9 @@ impl Service {
         request: &DelegateGroup,
         shown: Option<&[Proposed]>,
     ) -> Result<Vec<Proposed>, RequestOutcome> {
+        if request.team.is_some() && request.team_offer.is_none() {
+            return Err(refused("Check the team before giving it work."));
+        }
         let needed = request.assignments.len();
         if request.alternatives
             && let Some(budget) = self.project_budget(&request.thread)?
@@ -162,11 +182,7 @@ impl Service {
             .enumerate()
             .map(|(index, choice)| {
                 let place = shown.and_then(|shown| shown.get(index)?.place());
-                let chosen = chosen
-                    .iter()
-                    .filter(|target| target.matches_assignment(&choice.instance, &choice.model, &choice.effort))
-                    .map(|target| target.access)
-                    .reduce(|one, other| if one.exceeds(other) { other } else { one });
+                let chosen = chosen_access(&chosen, choice);
                 match self.propose_one(&giving, parent, request, (index, place), chosen) {
                     Ok(Proposed::Start {
                         given: Given::Limited(access, Some(why)),
@@ -208,6 +224,39 @@ impl Service {
         Ok(limits)
     }
 
+    fn return_mode(
+        &self,
+        child: &str,
+        giving: &Giving<'_>,
+        inst: &HarnessInstanceConfig,
+        needed: Option<&str>,
+        forbidden: &[String],
+    ) -> Result<String, Refusal> {
+        let mut link = self.child_link(child)?;
+        if factory::is_auto(&giving.mode)
+            && factory::auto_mode(inst.kind).is_none()
+            && super::super::thread_access::acts_freely(&link.own_mode)
+            && link.instance == inst.id
+        {
+            link.parent_allows_unreviewed = true;
+        }
+        let held = self.held_mode(&link, &self.troubles_above(&link))?;
+        let mode = continued_mode(&link.own_mode, held, needed).map_err(denied)?;
+        if forbidden.contains(&mode) {
+            return Err(denied(FORBIDS_CHILD));
+        }
+        Ok(mode)
+    }
+
+    fn check_model_mode(&self, instance: &str, cwd: &str, model: &str, mode: &str) -> Result<(), Refusal> {
+        if factory::is_auto(mode)
+            && let Some(reason) = self.auto_unavailable(instance, cwd, Some(model))
+        {
+            return Err(Refusal::Access(reason.to_owned()));
+        }
+        Ok(())
+    }
+
     fn propose_one(
         &self,
         giving: &Giving<'_>,
@@ -227,7 +276,13 @@ impl Service {
         }
         let earlier = match &choice.continue_child {
             Some(child) if self.review_reserved(child, self.slot(request, member)) => return Err(denied(BUSY)),
-            Some(child) => Some((child, self.idle_child(&request.thread, child)?)),
+            Some(child) => {
+                let access = self.idle_child(&request.thread, child)?;
+                if !self.recorded().same_member(request, choice).map_err(storage)? {
+                    return Err(denied(crate::store::DIFFERENT_MEMBER));
+                }
+                Some((child, access))
+            }
             None => None,
         };
         let asked = match earlier {
@@ -272,37 +327,32 @@ impl Service {
                 }
                 let mode = match earlier {
                     Some((child, _)) => {
-                        let mut link = self.child_link(child)?;
-                        if factory::is_auto(&giving.mode)
-                            && factory::auto_mode(inst.kind).is_none()
-                            && super::super::thread_access::acts_freely(&link.own_mode)
-                            && link.instance == inst.id
-                        {
-                            link.parent_allows_unreviewed = true;
-                        }
                         let needed = (choice.access == Some(DelegateAccess::Parent)).then_some(mode.as_str());
-                        let mode = continued_mode(
-                            &link.own_mode,
-                            self.held_mode(&link, &self.troubles_above(&link))?,
-                            needed,
-                        )
-                        .map_err(denied)?;
-                        if forbidden.contains(&mode) {
-                            return Err(denied(FORBIDS_CHILD));
-                        }
-                        mode
+                        self.return_mode(child, giving, inst, needed, &forbidden)?
                     }
                     None => mode,
                 };
-                if factory::is_auto(&mode)
-                    && let Some(reason) = self.auto_unavailable(&inst.id, &parent.cwd, Some(&choice.model))
-                {
-                    return Err(Refusal::Access(reason.to_owned()));
-                }
+                self.check_model_mode(&inst.id, &parent.cwd, &choice.model, &mode)?;
                 takes_files(choice, mode_can_write(&mode))?;
                 Given::Parent(mode)
             }
         };
+        if choice.role.is_some() {
+            let role = request
+                .role(choice)
+                .ok_or_else(|| denied("Check the saved role and try again."))?;
+            let project = self.recorded().delegation_project(&request.thread).map_err(storage)?;
+            if self.definition_context(&choice.instance, project) != role.context {
+                return Err(denied("The project or role scope changed. Choose the role again."));
+            }
+            let mode = match &given {
+                Given::Parent(mode) => mode.as_str(),
+                Given::Limited(..) => "",
+            };
+            if let Some(reason) = role.offer.requires.refusal(given.access(), mode) {
+                return Err(denied(format!("{}. {reason}", role.offer.name)));
+            }
+        }
         let writes = given.writes();
         let copied = || {
             let copied = self.copied_folder(&request.thread, parent, &giving.mode, None)?;
@@ -490,8 +540,16 @@ impl Service {
                 }
             }
             if let Proposed::Refused { access, reason, .. } = member {
+                let chosen_mode = match &check.proposed[index] {
+                    Proposed::Start {
+                        given: Given::Parent(mode),
+                        ..
+                    } if !access.limited() => Some(mode.clone()),
+                    _ => None,
+                };
                 plans.push(DelegatePlan::Refused {
                     access: *access,
+                    chosen_mode,
                     reason: reason.clone(),
                 });
             }
@@ -564,6 +622,20 @@ impl Service {
                 || verification.is_some() && choice.continue_child.is_none())
     }
 
+    fn check_ordinary_model(
+        &self,
+        inst: &HarnessInstanceConfig,
+        directory: CatalogDirectory<'_>,
+        limits: Option<&[&ProjectDelegation]>,
+        model: &str,
+        effort: &str,
+        mode: &str,
+    ) -> Result<(), Refusal> {
+        self.check_model_mode(&inst.id, directory.cwd.unwrap_or_default(), model, mode)?;
+        let (status, models) = self.ordinary_models(inst, directory, limits);
+        offers(status, None, &models, model, effort)
+    }
+
     pub(super) fn plan_delegate(
         &self,
         planning: &Planning<'_>,
@@ -603,17 +675,14 @@ impl Service {
                 })
             }
             Given::Parent(mode) => {
-                if factory::is_auto(mode)
-                    && let Some(reason) = self.auto_unavailable(
-                        &inst.id,
-                        planning.directory.cwd.unwrap_or_default(),
-                        Some(&choice.model),
-                    )
-                {
-                    return Err(Refusal::Access(reason.to_owned()));
-                }
-                let (status, models) = self.ordinary_models(inst, planning.directory, Some(&planning.limits));
-                offers(status, None, &models, &choice.model, &choice.effort)?;
+                self.check_ordinary_model(
+                    inst,
+                    planning.directory,
+                    Some(&planning.limits),
+                    &choice.model,
+                    &choice.effort,
+                    mode,
+                )?;
                 if let Some(child) = &choice.continue_child {
                     return self.continue_ordinary(planning, choice, child, mode, name);
                 }
@@ -665,7 +734,7 @@ impl Service {
             })
     }
 
-    fn idle_child(&self, parent: &str, child: &str) -> Result<DelegateAccess, Refusal> {
+    pub(super) fn idle_child(&self, parent: &str, child: &str) -> Result<DelegateAccess, Refusal> {
         let record = self.recorded();
         if child == parent
             || record
@@ -700,6 +769,65 @@ impl Service {
             && !self.session_disputed(instance, session)
     }
 
+    pub(super) fn returning_teammate(
+        &self,
+        parent: &str,
+        directory: CatalogDirectory<'_>,
+        limits: Option<&[&ProjectDelegation]>,
+        giving: &Giving<'_>,
+        mut member: Teammate,
+    ) -> Option<Teammate> {
+        let cwd = directory.cwd?;
+        let child = &member.child;
+        if self.idle_child(parent, child).ok()? != member.access {
+            return None;
+        }
+        self.own_place(child).ok()?;
+        let inst = self.instance_config(&member.target.instance)?;
+        let meta = self.recorded().meta(child).ok()??;
+        if meta.has_pending_move() || !self.session_free(&inst.id, child, meta.harness_session_id.as_deref()?) {
+            return None;
+        }
+        if member.access.limited() {
+            if member.messages && !factory::can_collaborate(inst.kind)
+                || !self.can_resume_limited(inst, meta.session_continuation_key.as_deref()?)
+            {
+                return None;
+            }
+        } else {
+            give(
+                Some(&giving.giver()),
+                same_harness(giving.instance, inst),
+                inst.kind,
+                Some(member.access),
+                self.read_only_offer(inst, cwd),
+                &[],
+            )
+            .ok()?;
+            let forbidden = self.delegate_policy(giving, inst, cwd);
+            let mode = self.return_mode(child, giving, inst, None, &forbidden).ok()?;
+            self.check_ordinary_model(
+                inst,
+                directory,
+                limits,
+                &member.target.model,
+                &member.target.effort,
+                &mode,
+            )
+            .ok()?;
+            member.mode = Some(mode);
+        }
+        Some(member)
+    }
+
+    fn can_resume_limited(&self, inst: &HarnessInstanceConfig, saved: &str) -> bool {
+        !saved.is_empty()
+            && (factory::limited_verification(inst.kind) == Some(factory::LimitedVerification::Store)
+                || self
+                    .continuation_key_for_instance(&inst.id)
+                    .is_some_and(|configured| factory::can_resume_limited(inst.kind, &configured, saved)))
+    }
+
     fn continue_limited(
         &self,
         planning: &Planning<'_>,
@@ -716,17 +844,12 @@ impl Service {
             .map_err(storage)?
             .filter(|meta| !meta.has_pending_move())
             .and_then(|meta| meta.session_continuation_key)
-            .filter(|key| !key.is_empty())
+            .filter(|key| self.can_resume_limited(inst, key))
             .ok_or_else(unavailable)?;
-        if factory::limited_verification(inst.kind) == Some(factory::LimitedVerification::Store) {
-            if planning.bindings_checked {
-                self.confirm_child_binding(child, &inst.id, Some(&continuation_key), planning.result)?;
-            }
-        } else {
-            let configured = self.continuation_key_for_instance(&inst.id).ok_or_else(unavailable)?;
-            if !factory::can_resume_limited(inst.kind, &configured, &continuation_key) {
-                return Err(unavailable());
-            }
+        if factory::limited_verification(inst.kind) == Some(factory::LimitedVerification::Store)
+            && planning.bindings_checked
+        {
+            self.confirm_child_binding(child, &inst.id, Some(&continuation_key), planning.result)?;
         }
         let request = planning.request.ok_or_else(unavailable)?;
         let session_id = record

@@ -104,6 +104,7 @@ pub(crate) struct LeverSettingsView {
     access: Option<harnesses::AccessEditor>,
     project_images: Option<tasks::ImageEditor>,
     instructions: Entity<instructions::Instructions>,
+    saved_delegates: Entity<instructions::Instructions>,
     paired_home: Option<paired_home::Session>,
     home_address: Entity<TextInput>,
     image_folder_input: Entity<TextInput>,
@@ -369,7 +370,8 @@ impl LeverSettingsView {
                     let ok = this.update(cx, |this, cx| {
                         match event {
                             LiveEvent::Connected { status, snapshot } => {
-                                this.instructions.update(cx, |page, _| page.reload());
+                                this.instructions.update(cx, instructions::Instructions::reload);
+                                this.saved_delegates.update(cx, instructions::Instructions::reload);
                                 let diff = this.state.apply_connected(*status, *snapshot);
                                 if diff.selected_offer_stale && this.state.page != PageId::Projects {
                                     this.spawn_preload_selected_models(cx);
@@ -446,7 +448,10 @@ impl LeverSettingsView {
         }
 
         let instructions = cx.new(|cx| instructions::Instructions::new(Arc::clone(&backend), palette, window, cx));
+        let saved_delegates =
+            cx.new(|cx| instructions::Instructions::library(Arc::clone(&backend), palette, window, cx));
         let view = Self {
+            saved_delegates,
             state: initial_state,
             providers,
             projects: Projects::new(project),
@@ -516,6 +521,8 @@ impl LeverSettingsView {
         sync_component_theme(palette, cx);
         self.sync_input_palettes(cx);
         self.instructions.update(cx, |page, cx| page.set_palette(palette, cx));
+        self.saved_delegates
+            .update(cx, |page, cx| page.set_palette(palette, cx));
         cx.notify();
     }
 
@@ -674,7 +681,7 @@ impl LeverSettingsView {
     }
 
     fn guard_instructions_close(&mut self, cx: &gpui::App) -> bool {
-        let unsaved = self.instructions.read(cx).has_unsaved(cx);
+        let unsaved = self.instructions.read(cx).has_unsaved(cx) || self.saved_delegates.read(cx).has_unsaved(cx);
         if unsaved {
             self.state.confirm = Some(PendingConfirm::DiscardUnsavedClose);
         }
@@ -1171,6 +1178,8 @@ impl LeverSettingsView {
                                 "instruction",
                             ),
                             (self.instructions.read(cx).unsaved(DefinitionKind::Skill, cx), "skill"),
+                            (self.saved_delegates.read(cx).unsaved(DefinitionKind::Role, cx), "role"),
+                            (self.saved_delegates.read(cx).unsaved(DefinitionKind::Team, cx), "team"),
                             (self.projects.actions.dirty(), "project action"),
                         ];
                         let names: Vec<_> = unsaved
@@ -1217,6 +1226,7 @@ impl LeverSettingsView {
                         || self.providers.draft_is_dirty()
                         || self.projects.actions.dirty()
                         || self.instructions.read(cx).has_unsaved(cx)
+                        || self.saved_delegates.read(cx).has_unsaved(cx)
                     {
                         format!("{name} is still installing. Closing stops it and discards your unsaved edits.")
                     } else {

@@ -916,9 +916,10 @@ exercise the choices and verify which prompts reach the harness.
   and keeps the draft. With just the command in the box, Enter takes the
   highlighted row.
   In a sentence, Enter sends the message unless you moved through the list
-  with Up or Down. Hovering over a command leaves Enter free to send.
+  with Up or Down or typed the complete `/team` command at the cursor.
+  Hovering over a command leaves Enter free to send.
   The drawer lists its own commands first, including `/model`, `/effort`,
-  `/mode`, `/default-mode`, `/settings`, `/new`, `/launch`, `/threads` and, where they
+  `/mode`, `/default-mode`, `/settings`, `/new`, `/launch`, `/team`, `/threads` and, where they
   apply, `/free-models`, `/sign-in`, `/project`, `/stop`, `/archive` and
   `/delete`. Mentioning `/stop`, `/delete` or `/model` in prose leaves the
   thread alone. Pick a drawer command there to use it and keep the words
@@ -930,8 +931,11 @@ exercise the choices and verify which prompts reach the harness.
   stays disabled. Edit the command, switch providers or reopen the list
   to see the current order.
 - Type `@` to reference files or name a delegate. **Reference files**
-  stays beside the message box while the delegates load. Down moves
-  from it to the first delegate. Each choice shows its effort and the
+  stays beside the message box while the choices load. Use Down and Enter
+  to choose a **Role**, a **Team**, **Return** to an idle teammate or
+  pick an individual delegate. Type part of a name to narrow the list.
+  A role and a file with the same name can both go on the message.
+  Each Model choice shows its effort and the
   [access a delegate would have](../../lever/README.md#access-of-a-delegate),
   such as **Full access**. Where that is less than this thread has, the
   choice says why, as in **Read-only commands · Can’t match Ask first**. The
@@ -946,6 +950,17 @@ exercise the choices and verify which prompts reach the harness.
   keep the highlighted choice as results arrive. If it disappears or
   the list is empty, Enter leaves the draft alone. Press Escape to close
   the list, then Enter to send what you typed.
+- With `@reviewer`, choose **Role** for a fresh review. With `@second-look`,
+  choose **Team**, then a Model and access for each member in order.
+  **Back** or Escape returns one step and keeps the draft. **Return**
+  continues a teammate in the same parent and project. It keeps that
+  child's earlier conversation. The other choices start fresh.
+  See [named teams](../../lever/README.md#named-teams).
+- Type `/team` and press Enter to choose a team, change one member for
+  this message or remove the choice. **Edit saved teams…** opens **Threads**
+  in Lever Settings. A saved choice of harness, Model and effort stays fixed
+  until you revise that definition. Remove the role or team with its own
+  button to keep files, skills and text on the message.
 - The message box (and the quote comment fields that share it) keeps plain
   Markdown in its buffer while assisting with multi-line prompts:
   - `Shift+Enter` continues ordered (`1. `, `1) `), bullet (`- `, `* `, `+ `),

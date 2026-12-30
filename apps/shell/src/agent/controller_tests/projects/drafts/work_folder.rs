@@ -105,9 +105,11 @@ fn a_draft_offers_the_same_delegates_in_the_project_folder_and_in_a_copy() {
         ));
         let key = ctrl.state().delegate_targets_key();
         assert_eq!((&key.thread, key.cwd.as_deref()), (&None, Some("/work/Books")));
+        assert_eq!(key.project.as_deref(), Some("one"));
         let target = json!({"instance":"opencode","name":"OpenCode","status":"available","access":"parent",
             "mode":"full-access","models":[{"id":"zen/big-pickle","efforts":["high"]}]});
         ctrl.handle_event(AgentEvent::DelegateTargets {
+            saved: None,
             key: key.clone(),
             parent_mode: "full-access".into(),
             capacity: None,

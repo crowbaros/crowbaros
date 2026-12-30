@@ -19,6 +19,7 @@ mod orders;
 mod overlaps;
 mod places;
 mod removal;
+mod roles;
 mod starts;
 mod undo;
 mod versions;

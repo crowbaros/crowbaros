@@ -81,6 +81,15 @@ impl Desk {
     }
 
     fn answer_models(&mut self, peer: u64, model: Option<&str>) -> (Vec<String>, Value) {
+        let catalog = model.map(|model| {
+            let mut catalog = one_model_catalog(model);
+            catalog.efforts.insert(model.into(), vec![high()]);
+            catalog
+        });
+        self.answer_catalog(peer, catalog)
+    }
+
+    fn answer_catalog(&mut self, peer: u64, catalog: Option<ModelCatalog>) -> (Vec<String>, Value) {
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut told = 0;
         let mut read = Vec::new();
@@ -92,20 +101,15 @@ impl Desk {
                     RecordedCall::Spawn { .. } => self.harness.push_event(HarnessEvent::Initialized),
                     RecordedCall::ProbeModels { cwd } => {
                         read.push(cwd.clone());
-                        let result = model.ok_or_else(|| "no answer".to_owned()).map(|model| {
-                            let mut catalog = one_model_catalog(model);
-                            let high = EffortOption {
-                                id: "high".into(),
-                                name: "High".into(),
-                            };
-                            catalog.efforts.insert(model.into(), vec![high]);
-                            catalog
-                        });
                         self.harness.push_event(HarnessEvent::ModelsProbed {
                             cwd: cwd.clone(),
-                            result,
+                            result: catalog.clone().ok_or_else(|| "no answer".to_owned()),
                         });
                     }
+                    RecordedCall::ProbeEfforts { cwd, model } => self.harness.push_event(HarnessEvent::EffortsProbed {
+                        target: EffortTarget::new(cwd.clone(), model.clone()),
+                        result: Ok(vec![high()]),
+                    }),
                     _ => {}
                 }
             }
@@ -350,6 +354,13 @@ fn limits_on_the_original_folder_hold_in_its_copy() {
     }
 }
 
+fn high() -> EffortOption {
+    EffortOption {
+        id: "high".into(),
+        name: "High".into(),
+    }
+}
+
 fn codex(access: &str) -> Value {
     json!({"kind":"exact","access":access,"instance":"review-codex","model":"gpt-5.4","effort":"high"})
 }
@@ -475,6 +486,145 @@ fn a_first_message_in_a_copy_waits_for_the_models_its_delegate_offers_there() {
         let given = given.unwrap_or_else(|| project_reply(&mut desk.svc, &mut desk.log, 4));
         assert_eq!(given["reply"], "delegated", "{given}");
         assert!(given["tasks"][0]["child"].is_string(), "{given}");
+    }
+}
+
+#[test]
+fn a_shared_folder_lists_the_chosen_projects_role_for_the_first_message() {
+    let mut desk = Desk::new();
+    let folder = desk.folder("Book");
+    let other = desk.folder("Magazine");
+    let project = desk.open(&folder);
+    let second = desk.open(&other);
+    let added = desk.call(&json!({"op":"add-project-folder","project":second,"path":folder}));
+    assert_eq!(added["reply"], "project-saved", "{added}");
+    desk.add_codex();
+    let home = TempDir::new();
+    desk.svc.use_agent_home_for_test(home.0.clone());
+    let path = format!("project/{project}/roles/reviewer.md");
+    let request = json!({"op":"agent-home","action":"edit","path":path,"text":"Review the ending."});
+    let saved = desk
+        .svc
+        .handle_request(1, true, false, &request, &mut desk.log)
+        .reply
+        .unwrap_or_else(|| project_reply(&mut desk.svc, &mut desk.log, 1));
+    assert_eq!(saved["result"], "saved", "{saved}");
+    desk.offer("review-codex", folder.to_str().unwrap(), "first");
+    let mut query = json!({"op":"delegate-targets","cwd":folder,"instance":"review-codex",
+        "parent_instance":"review-codex","parent_mode":"unrestricted"});
+    let selected = |reply: &Value| {
+        assert_eq!(reply["reply"], "delegate-targets", "{reply}");
+        reply["saved"]["roles"]["review-codex"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|role| role["name"] == "reviewer")
+            .unwrap()
+            .clone()
+    };
+    assert!(selected(&desk.call(&query))["source"].is_null());
+    query["project"] = json!(project);
+    let listed = desk.call(&query);
+    let role = selected(&listed);
+    assert_eq!(role["source"]["selected"], path);
+    query["project"] = json!(second);
+    assert!(selected(&desk.call(&query))["source"].is_null());
+    query["project"] = json!(project);
+    query["cwd"] = json!(other);
+    assert_eq!(desk.call(&query)["code"], "project-error");
+    query["thread"] = json!("existing");
+    assert_eq!(desk.call(&query)["code"], "invalid-request");
+    let mut request = first(&project, &folder, json!({"type":"root","folder":folder}));
+    request["instance"] = json!("review-codex");
+    request["mode"] = json!("unrestricted");
+    request["delegate"] = json!({"kind":"saved","choice":{"members":[{
+        "role":"reviewer","source":path,"blob":role["blob"],"access":"commands",
+        "target":{"instance":"review-codex","model":"first","effort":"high"}
+    }]}});
+    let sent = desk.call(&request);
+    assert_eq!(sent["reply"], "sent", "{sent}");
+}
+
+#[test]
+fn a_team_in_a_new_copy_uses_the_project_role_and_checks_effort_for_every_selected_model() {
+    let mut desk = Desk::new();
+    let folder = desk.folder("Book");
+    let project = desk.open(&folder);
+    desk.add_codex();
+    let home = TempDir::new();
+    desk.svc.use_agent_home_for_test(home.0.clone());
+    let path = format!("project/{project}/roles/reviewer.md");
+    let mut save = |path: &str, text: &str| {
+        let request = json!({"op":"agent-home","action":"edit","path":path,"text":text});
+        let saved = desk
+            .svc
+            .handle_request(1, true, false, &request, &mut desk.log)
+            .reply
+            .unwrap_or_else(|| project_reply(&mut desk.svc, &mut desk.log, 1));
+        assert_eq!(saved["result"], "saved", "{saved}");
+        saved["revision"].clone()
+    };
+    save("global/roles/reviewer.md", "Review the figures.");
+    let revision = save(&path, "Review the ending.");
+    let copy = desk.copy(json!({"project":project,"key":"draft"}));
+    let working = copy["working"]["path"].as_str().unwrap();
+    let mut request = first(&project, &folder, json!({"type":"existing_copy","id":copy["id"]}));
+    request["instance"] = json!("review-codex");
+    request["mode"] = json!("unrestricted");
+    let pick = |role: &str, model: &str| {
+        json!({
+            "role": role, "access":"commands",
+            "target":{"instance":"review-codex","model":model,"effort":"high"}
+        })
+    };
+    let mut reviewer = pick("reviewer", "second");
+    reviewer["source"] = json!(path);
+    let listed = desk.call(&json!({"op":"delegate-targets","cwd":working,"instance":"review-codex",
+        "parent_instance":"review-codex","parent_mode":"unrestricted"}));
+    reviewer["blob"] = listed["saved"]["roles"]["review-codex"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|role| role["name"] == "reviewer")
+        .unwrap()["blob"]
+        .clone();
+    request["delegate"] = json!({"kind":"saved","choice":{"team":"second-look",
+        "members":[pick("researcher","first"),reviewer]}});
+    let mut catalog = one_model_catalog("first");
+    catalog.models.extend(one_model_catalog("second").models);
+    desk.harness.take_calls();
+    assert!(desk.ask(1, &request).is_none());
+    let (_, sent) = desk.answer_catalog(1, Some(catalog));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let mut probed = desk
+        .harness
+        .calls()
+        .into_iter()
+        .filter_map(|call| {
+            if let RecordedCall::ProbeEfforts { cwd, model } = call {
+                assert_eq!(cwd, working);
+                Some(model)
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    probed.sort();
+    assert_eq!(probed, ["first", "second"]);
+    let chapter = desk.folder("Book/Chapter");
+    for cwd in [working, folder.to_str().unwrap(), chapter.to_str().unwrap()] {
+        let choices = desk.call(&json!({"op":"delegate-targets","cwd":cwd,"instance":"review-codex",
+            "parent_instance":"review-codex","parent_mode":"unrestricted"}));
+        let saved = &choices["saved"];
+        assert_eq!(saved["revision"], revision, "{choices}");
+        let offer = saved["roles"]["review-codex"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|role| role["name"] == "reviewer")
+            .unwrap();
+        assert_eq!(offer["source"]["selected"], path);
+        assert_eq!(offer["source"]["shadowed"][0]["path"], "global/roles/reviewer.md");
     }
 }
 

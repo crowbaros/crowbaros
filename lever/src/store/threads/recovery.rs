@@ -409,6 +409,9 @@ impl Store {
                 if updated != 1 {
                     return Err(changed.into());
                 }
+                self.conn
+                    .execute("DELETE FROM meta WHERE key='task_retry:'||?1", [&saved.task])
+                    .map_err(|e| format!("could not renew the resumed task’s retry: {e}"))?;
                 self.bind_assignment_goal(&saved.task)?;
             }
             self.group_tasks(&request.thread, &request.group)

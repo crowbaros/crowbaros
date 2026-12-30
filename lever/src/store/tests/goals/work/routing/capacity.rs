@@ -166,6 +166,7 @@ fn the_project_counts_admitted_work_once_and_only_ranks_ready_starts() {
     group.assignments[1].after = vec![1];
     let refused = DelegatePlan::Refused {
         access: DelegateAccess::Parent,
+        chosen_mode: None,
         reason: "Unavailable".into(),
     };
     let (_, tasks) = tree

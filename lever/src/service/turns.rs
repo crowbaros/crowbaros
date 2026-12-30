@@ -4825,6 +4825,35 @@ fn changes_event(thread: &str, turn: u64, summary: Option<ChangeSummary>) -> Bro
 }
 
 fn delegation_target_prompt(target: &TurnDelegate) -> Option<String> {
+    if let Some(choice) = &target.saved {
+        let mut assignments = Vec::new();
+        for member in &choice.members {
+            let mut assignment = serde_json::to_value(&member.target).ok()?;
+            assignment["role"] = member.role.as_str().into();
+            if member.access.limited() {
+                assignment["access"] = member.access.id().into();
+            }
+            if let Some(child) = &member.continue_child {
+                assignment["continue_child"] = child.as_str().into();
+            }
+            assignments.push(assignment);
+        }
+        let mut payload = serde_json::json!({"assignments": assignments});
+        if choice.members.iter().any(|member| member.continue_child.is_some()) {
+            payload["messages"] = choice.messages.into();
+        }
+        if let Some(team) = &choice.team {
+            payload["team"] = team.as_str().into();
+        }
+        let escaped = crate::format::escape_prompt_json(&payload.to_string());
+        return Some(format!(
+            "<delegation-target>\n\
+             The person chose these assignments for this message: {escaped}\n\
+             Give each member its own brief. Use `delegate` once with a new key and the exact fields above, in order. Leave out `access` and `continue_child` where absent.\n\
+             Keep the usual project rules, access limits and confirmation. Ask the person before replacing a choice.\n\
+             </delegation-target>"
+        ));
+    }
     let mut payload = serde_json::to_value(target).ok()?;
     if !DelegateAccess::LIMITS.contains(&target.access) {
         payload.as_object_mut()?.remove("access");

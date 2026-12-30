@@ -1813,6 +1813,25 @@ impl<'a> Recorded<'a> {
         Ok(below.into_iter().filter_map(|task| task.child).collect())
     }
 
+    pub(super) fn same_member(
+        &self,
+        request: &crate::store::DelegateGroup,
+        choice: &crowbar_protocol::lever::Assignment,
+    ) -> Result<bool, String> {
+        Ok(!matches!(
+            self.store.previous_role(request, choice)?,
+            crate::store::PreviousRole::Different
+        ))
+    }
+
+    pub(super) fn teammates(
+        &self,
+        parent: &str,
+        project: &str,
+    ) -> Result<Vec<crowbar_protocol::lever::Teammate>, String> {
+        self.store.teammates(parent, project)
+    }
+
     pub(super) fn task_for_child(&self, thread: &str) -> Result<Option<(String, TaskSummary)>, String> {
         self.store.task_for_child(thread)
     }

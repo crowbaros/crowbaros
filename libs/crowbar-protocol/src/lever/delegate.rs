@@ -1,7 +1,16 @@
 // SPDX-License-Identifier: MIT
 
+mod assignment;
+mod roles;
+mod saved;
+mod teams;
+
 use super::harness::{DelegateModel, DelegateStatus};
+pub use assignment::Assignment;
+pub use roles::*;
+pub use saved::*;
 use serde::{Deserialize, Serialize};
+pub use teams::*;
 
 pub const MAX_ACTIVE_DELEGATES: usize = 3;
 pub const MAX_DELEGATE_NAME_BYTES: usize = 256;
@@ -114,7 +123,10 @@ pub struct DelegateTarget {
 impl DelegateTarget {
     /// Why this harness is or is not available.
     pub fn reason(&self) -> &str {
-        self.detail.as_deref().unwrap_or_else(|| self.status.label())
+        self.detail.as_deref().unwrap_or_else(|| match self.status {
+            DelegateStatus::SignInUnknown => "sign-in unknown. Choose Check harnesses in Lever Settings.",
+            _ => self.status.label(),
+        })
     }
 }
 
@@ -140,7 +152,7 @@ impl ReadOnlyTarget {
     }
 }
 
-/// Delegation target requested by the person on a `send` message for one assignment.
+/// Delegation choice requested by the person on a `send` message.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum SendDelegate {
@@ -152,13 +164,20 @@ pub enum SendDelegate {
         effort: String,
     },
     /// A name typed by the person, resolved by Lever against the live targets.
-    Named { name: String },
+    Named {
+        name: String,
+    },
+    Saved {
+        choice: Box<SavedChoice>,
+    },
 }
 
-/// Resolved delegate target persisted with a person's message for one assignment.
+/// Resolved delegation choice persisted with a person's message.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TurnDelegate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved: Option<Box<SavedChoice>>,
     pub access: DelegateAccess,
     pub instance: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -168,6 +187,54 @@ pub struct TurnDelegate {
 }
 
 impl TurnDelegate {
+    pub fn request(&self) -> SendDelegate {
+        match &self.saved {
+            Some(choice) => SendDelegate::Saved { choice: choice.clone() },
+            None => SendDelegate::Exact {
+                access: self.access,
+                instance: self.instance.clone(),
+                model: self.model.clone(),
+                effort: self.effort.clone(),
+            },
+        }
+    }
+
+    pub fn instances(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.instance.as_str()).chain(
+            self.saved
+                .iter()
+                .flat_map(|saved| saved.members.iter().skip(1))
+                .map(|member| member.target.instance.as_str()),
+        )
+    }
+
+    pub fn has_limited_member(&self) -> bool {
+        self.access.limited()
+            || self
+                .saved
+                .as_ref()
+                .is_some_and(|choice| choice.members.iter().any(|member| member.access.limited()))
+    }
+
+    pub fn chosen_access(&self, assignment: &Assignment) -> Option<DelegateAccess> {
+        if let Some(saved) = &self.saved {
+            let matching = saved.members.iter().filter(|member| {
+                member
+                    .target
+                    .matches(&assignment.instance, &assignment.model, &assignment.effort)
+            });
+            if let Some(chosen) = matching
+                .clone()
+                .find(|member| assignment.role.as_ref() == Some(&member.role))
+            {
+                return Some(chosen.access);
+            }
+            return matching.map(|member| member.access).min_by_key(|access| access.rank());
+        }
+        self.matches_assignment(&assignment.instance, &assignment.model, &assignment.effort)
+            .then_some(self.access)
+    }
+
     /// Display name for the harness instance, falling back to its ID.
     pub fn harness_label(&self) -> &str {
         if self.name.trim().is_empty() {
@@ -179,12 +246,21 @@ impl TurnDelegate {
 
     /// Human-readable target summary shared by the drawer and terminal client.
     pub fn label(&self) -> String {
+        if let Some(saved) = &self.saved {
+            return saved.label();
+        }
         format!("{} · {} · {}", self.harness_label(), self.model, self.effort)
     }
 
-    /// Whether a `delegate` assignment targets this exact instance, Model and effort.
+    /// Whether a `delegate` assignment targets a selected instance, Model and effort.
     pub fn matches_assignment(&self, instance: &str, model: &str, effort: &str) -> bool {
         self.instance == instance && self.model == model && self.effort == effort
+            || self.saved.as_ref().is_some_and(|saved| {
+                saved
+                    .members
+                    .iter()
+                    .any(|member| member.target.matches(instance, model, effort))
+            })
     }
 
     /// Whether all required fields are non-empty and free of control characters.
@@ -193,6 +269,12 @@ impl TurnDelegate {
             && valid_token(&self.model)
             && valid_token(&self.effort)
             && !self.name.chars().any(char::is_control)
+            && self.saved.as_ref().is_none_or(|saved| {
+                saved.is_valid()
+                    && saved.members.first().is_some_and(|member| {
+                        member.target.matches(&self.instance, &self.model, &self.effort) && member.access == self.access
+                    })
+            })
     }
 }
 
@@ -389,6 +471,7 @@ pub fn resolve_delegate_target(targets: &[DelegateTarget], request: &SendDelegat
                 ));
             }
             Ok(TurnDelegate {
+                saved: None,
                 access,
                 instance: target.instance.clone(),
                 name: target_display(target).to_string(),
@@ -397,6 +480,20 @@ pub fn resolve_delegate_target(targets: &[DelegateTarget], request: &SendDelegat
             })
         }
         SendDelegate::Named { name } => resolve_named_target(targets, name),
+        SendDelegate::Saved { choice } => {
+            if !choice.is_valid() {
+                return Err("Choose a saved role or a complete team.".into());
+            }
+            let mut first = None;
+            for member in &choice.members {
+                let resolved = resolve_delegate_target(targets, &member.target.request(member.access))
+                    .map_err(|reason| format!("{}. {reason}", member.role))?;
+                first.get_or_insert(resolved);
+            }
+            let mut delegate = first.ok_or(CHOOSE_TARGET)?;
+            delegate.saved = Some(choice.clone());
+            Ok(delegate)
+        }
     }
 }
 
@@ -446,6 +543,7 @@ fn resolve_named_target(targets: &[DelegateTarget], raw_name: &str) -> Result<Tu
             push_unique(
                 &mut matches,
                 TurnDelegate {
+                    saved: None,
                     access,
                     instance: target.instance.clone(),
                     name: target_display(target).to_string(),
@@ -577,6 +675,184 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_choices_can_pin_a_mode_and_must_pin_it_for_a_return() {
+        for access in DelegateAccess::ALL {
+            for child in [None, Some("t-one")] {
+                for mode in [
+                    None,
+                    Some("plan"),
+                    Some("workspace-write"),
+                    Some("full-access"),
+                    Some("auto"),
+                    Some("unknown"),
+                    Some(""),
+                ] {
+                    let member = json!({
+                        "role":"reviewer", "target":{"instance":"work", "model":"one", "effort":"high"},
+                        "access":access, "continue_child":child, "mode":mode
+                    });
+                    let pick: SavedChoice = serde_json::from_value(json!({"members":[member]})).unwrap();
+                    let expected = match (access, child) {
+                        (DelegateAccess::Parent, None) => {
+                            matches!(mode, None | Some("plan" | "workspace-write" | "full-access" | "auto"))
+                        }
+                        (DelegateAccess::Parent, Some(_)) => {
+                            matches!(mode, Some("plan" | "workspace-write" | "full-access" | "auto"))
+                        }
+                        _ => mode.is_none(),
+                    };
+                    assert_eq!(pick.is_valid(), expected, "{pick:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_saved_choice_requires_every_exact_target_and_keeps_the_access_for_each_role() {
+        use crate::lever::{
+            MemberTarget, RoleOffer, RoleRequirement, SavedDelegates, TEAM_EXAMPLES, TeamDefinition, TeamOffer,
+        };
+        let mut offered = target("one", "One", DelegateStatus::Available, &[("m", &["high"])]);
+        offered.access = Some(DelegateAccess::Parent);
+        let targets = [offered];
+        let (name, text) = TEAM_EXAMPLES[0];
+        let members = TeamDefinition::read(text).unwrap().members;
+        let mut catalog = SavedDelegates::default();
+        catalog.roles.insert(
+            "one".into(),
+            members
+                .iter()
+                .map(|member| RoleOffer {
+                    name: member.role.clone(),
+                    source: None,
+                    blob: None,
+                    requires: RoleRequirement::None,
+                    problem: None,
+                })
+                .collect(),
+        );
+        catalog.teams.push(TeamOffer {
+            name: name.into(),
+            source: None,
+            blob: None,
+            problem: None,
+            members: members.clone(),
+        });
+        let mut picks = SavedChoice {
+            team: Some(name.into()),
+            team_source: None,
+            team_blob: None,
+            messages: false,
+            members: members
+                .iter()
+                .map(|member| SavedMember {
+                    role: member.role.clone(),
+                    source: None,
+                    blob: None,
+                    continue_child: None,
+                    mode: None,
+                    access: DelegateAccess::Parent,
+                    target: MemberTarget {
+                        instance: "one".into(),
+                        model: "m".into(),
+                        effort: "high".into(),
+                    },
+                })
+                .collect(),
+        };
+        for first in DelegateAccess::ALL {
+            for second in DelegateAccess::ALL {
+                picks.members[0].access = first;
+                picks.members[1].access = second;
+                let allowed = [first, second]
+                    .iter()
+                    .all(|access| matches!(access, DelegateAccess::Parent | DelegateAccess::FilesOnly));
+                let send = SendDelegate::Saved {
+                    choice: Box::new(picks.clone()),
+                };
+                let choice = resolve_delegate_target(&targets, &send);
+                assert_eq!(choice.is_ok(), allowed);
+                assert_eq!(catalog.resolve_choice(&picks, &targets).is_ok(), allowed);
+                if let Ok(turn) = choice {
+                    assert!(turn.is_valid());
+                    assert_eq!(turn.request(), send);
+                    assert_eq!(turn.has_limited_member(), first.limited() || second.limited());
+                    let unnamed =
+                        serde_json::from_value(json!({"instance":"one","model":"m","effort":"high","brief":"Check."}))
+                            .unwrap();
+                    assert_eq!(
+                        turn.chosen_access(&unnamed),
+                        Some(if first.exceeds(second) { second } else { first })
+                    );
+                    for member in &picks.members {
+                        let assignment = serde_json::from_value(
+                            json!({"instance":"one","model":"m","effort":"high","brief":"Check.","role":member.role}),
+                        )
+                        .unwrap();
+                        assert_eq!(turn.chosen_access(&assignment), Some(member.access));
+                    }
+                }
+            }
+        }
+        let mut pinned = picks.clone();
+        for member in &mut pinned.members {
+            member.access = DelegateAccess::Parent;
+            member.mode = Some("plan".into());
+        }
+        let mut offered = targets.clone();
+        offered[0].mode = Some("plan".into());
+        let resolved = catalog.resolve_choice(&pinned, &offered).unwrap();
+        assert_eq!(resolved.saved.as_deref(), Some(&pinned));
+        offered[0].mode = Some("full-access".into());
+        assert!(catalog.resolve_choice(&pinned, &offered).is_err());
+        for member in &mut picks.members {
+            member.access = DelegateAccess::FilesOnly;
+        }
+        assert!(catalog.resolve_choice(&picks, &targets).is_ok());
+        let mut stale = picks.clone();
+        stale.members[1].continue_child = Some("t-missing".into());
+        assert!(catalog.resolve_choice(&stale, &targets).is_err());
+        for field in ["instance", "model", "effort"] {
+            let mut data = serde_json::to_value(&picks).unwrap();
+            data["members"][1]["target"][field] = json!("other");
+            let old = serde_json::from_value(data).unwrap();
+            assert!(catalog.resolve_choice(&old, &targets).is_err());
+        }
+        picks.members[1].role = picks.members[0].role.clone();
+        assert!(!picks.is_valid());
+        picks.members.clear();
+        assert!(!picks.is_valid());
+    }
+
+    #[test]
+    fn a_saved_reviewer_reports_an_unknown_sign_in_before_comparing_access() {
+        let saved: SavedDelegates = serde_json::from_value(json!({
+            "roles":{"work":[{"name":"reviewer","requires":"none"}]}
+        }))
+        .unwrap();
+        let choice: SavedChoice = serde_json::from_value(json!({"members":[{
+            "role":"reviewer", "access":"parent", "mode":"plan",
+            "target":{"instance":"work","model":"one","effort":"high"}
+        }]}))
+        .unwrap();
+        let mut work = target("work", "Work", DelegateStatus::Available, &[("one", &["high"])]);
+        work.access = Some(DelegateAccess::Parent);
+        work.mode = Some("plan".into());
+        let other = target("other", "Other", DelegateStatus::Available, &[("one", &["high"])]);
+        let mut targets = [work, other];
+        assert!(saved.resolve_choice(&choice, &targets).is_ok());
+        targets[0].mode = Some("full-access".into());
+        let changed = saved.resolve_choice(&choice, &targets).unwrap_err();
+        assert!(changed.contains("access for reviewer changed"), "{changed}");
+        targets[0] = target("work", "Work", DelegateStatus::SignInUnknown, &[]);
+        let reason = saved.resolve_choice(&choice, &targets).unwrap_err();
+        assert!(
+            reason.contains("Work") && reason.contains("sign-in unknown") && reason.contains("Check harnesses"),
+            "{reason}"
+        );
+    }
+
+    #[test]
     fn exact_resolution_succeeds_only_for_available_listed_triples() {
         let targets = vec![
             target(
@@ -601,6 +877,7 @@ mod tests {
         assert_eq!(
             ok,
             TurnDelegate {
+                saved: None,
                 access: DelegateAccess::FilesOnly,
                 instance: "claude-code".into(),
                 name: "Claude Code".into(),
@@ -1006,6 +1283,7 @@ mod tests {
     #[test]
     fn wire_frames_roundtrip_delegate_and_stay_backwards_compatible() {
         let delegate = TurnDelegate {
+            saved: None,
             access: DelegateAccess::FilesOnly,
             instance: "claude-code".into(),
             name: "Claude Code".into(),

@@ -4497,6 +4497,79 @@ fn an_unreadable_saved_skill_never_hides_its_unsaved_draft(cx: &mut TestAppConte
     assert!(window.update(|_, cx| view.update(cx, |view, cx| view.request_close(cx))));
 }
 
+#[gpui::test]
+fn closing_names_each_unsaved_skill_role_and_team_without_mixing_their_drafts(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("project-instructions", cx);
+    press(window, "Open project/release/skills/check/SKILL.md");
+    window.simulate_keystrokes("ctrl-a");
+    window.simulate_input("Keep the skill draft.");
+    press(window, "Threads");
+    press(window, "Manage roles");
+    window.simulate_input("check");
+    press(window, "Open or create");
+    window.simulate_input("Keep the role draft.");
+    press(window, "Back to roles");
+    press(window, "Manage teams");
+    window.simulate_input("check");
+    press(window, "Open or create");
+    window.simulate_input(r#"{"members":[{"role":"check"}]}"#);
+    assert!(!window.update(|_, cx| view.update(cx, |view, cx| view.request_close(cx))));
+    window.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+    let notice = "You have unsaved skill, role and team edits.";
+    assert!(assert_window_tree(window).find(Role::Status, notice).is_some());
+    window.simulate_keystrokes("escape");
+    assert!(field_text(window, "Team in global/teams/check.json").contains("members"));
+    press(window, "Back to teams");
+    press(window, "Manage roles");
+    press(window, "Edit global/roles/check.md");
+    assert_eq!(
+        field_text(window, "Role in global/roles/check.md"),
+        "Keep the role draft."
+    );
+    press(window, "Projects");
+    assert_eq!(
+        field_text(window, "Skill in project/release/skills/check/SKILL.md"),
+        "Keep the skill draft."
+    );
+}
+
+#[test]
+fn the_project_skill_list_stays_separate_from_saved_roles_and_teams() {
+    use crate::backend::LeverBackend;
+    use crowbar_protocol::lever::DefinitionPath;
+
+    let (backend, _) = GalleryBackend::for_scene("project-instructions");
+    let sources = || {
+        backend
+            .project_guidance("release")
+            .unwrap()
+            .harnesses
+            .into_iter()
+            .map(|harness| harness.instructions.sources)
+            .collect::<Vec<_>>()
+    };
+    let before = sources();
+    assert!(
+        before
+            .iter()
+            .flatten()
+            .any(|source| source.path.to_string() == "project/release/skills/check/SKILL.md")
+    );
+    for (file, text) in [
+        ("project/release/roles/check.md", "Check every footnote."),
+        ("project/release/teams/check.json", r#"{"members":[{"role":"check"}]}"#),
+    ] {
+        let reply = backend.agent_home(AgentHomeRequest::Edit {
+            path: DefinitionPath::try_from(file.to_owned()).unwrap(),
+            expected: None,
+            text: text.into(),
+        });
+        assert!(matches!(reply, Ok(AgentHomeReply::Saved { .. })));
+    }
+    assert_eq!(sources(), before);
+}
+
 #[test]
 fn a_skill_draft_appears_once_and_only_in_its_project() {
     use crate::backend::LeverBackend;
@@ -4850,4 +4923,108 @@ fn codex_access_can_be_changed_by_keyboard_beside_levers_own_choice(cx: &mut Tes
         }
         window.update(|w, _| w.remove_window());
     }
+}
+
+#[gpui::test]
+fn the_keyboard_edits_a_scoped_role_without_losing_a_draft_or_replacing_a_personal_file(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("threads", cx);
+    press(window, "Manage roles");
+    assert_eq!(focus_name(window), "Role name or scoped path");
+    let file = "project/release/roles/reviewer.md";
+    window.simulate_input(file);
+    press(window, "Open or create");
+    let field = format!("Role in {file}");
+    assert_eq!(focus_name(window), field);
+    window.simulate_input("Check references.");
+    press(window, "Back to roles");
+    press(window, &format!("Edit {file}"));
+    assert_eq!(field_text(window, &field), "Check references.");
+    let path = crowbar_protocol::lever::DefinitionPath::try_from(file.to_owned()).unwrap();
+    let request = |window: &mut VisualTestContext, request| {
+        view.read_with(window, |view, _| view.backend.agent_home(request).unwrap())
+    };
+    request(
+        window,
+        AgentHomeRequest::Edit {
+            path: path.clone(),
+            expected: None,
+            text: "Personal.".into(),
+        },
+    );
+    let saved = |window: &mut VisualTestContext| {
+        let AgentHomeReply::Read { text, .. } = request(
+            window,
+            AgentHomeRequest::Read {
+                path: path.clone(),
+                at: None,
+            },
+        ) else {
+            panic!()
+        };
+        text
+    };
+    window.simulate_keystrokes("ctrl-s");
+    window.run_until_parked();
+    assert_eq!(saved(window), "Personal.");
+    assert_eq!(field_text(window, &field), "Check references.");
+    window.simulate_keystrokes("ctrl-s");
+    window.run_until_parked();
+    assert_eq!(saved(window), "Check references.");
+    press(window, "History");
+    press(window, "Restore the version from 1 day ago");
+    assert_eq!(saved(window), "Personal.");
+}
+
+#[gpui::test]
+fn a_team_can_be_revised_explicitly_and_its_earlier_members_restored(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("threads", cx);
+    press(window, "Manage teams");
+    assert_eq!(focus_name(window), "Team name or scoped path");
+    let file = "global/teams/second-look.json";
+    let field = format!("Team in {file}");
+    let edit = format!("Edit {file}");
+    press(window, &edit);
+    assert_eq!(focus_name(window), field);
+    let example = field_text(window, &field);
+    assert!(example.contains("researcher") && example.contains("reviewer"));
+    press(window, "Save team");
+    press(window, "Back to teams");
+    press(window, &edit);
+    window.simulate_keystrokes("ctrl-a");
+    let revision = r#"{"members":[{"role":"reviewer"},{"role":"tester"}]}"#;
+    window.simulate_input(revision);
+    press(window, "Back to teams");
+    press(window, "Manage roles");
+    press(window, "Manage teams");
+    press(window, &edit);
+    assert_eq!(field_text(window, &field), revision);
+    let path = crowbar_protocol::lever::DefinitionPath::try_from(file.to_owned()).unwrap();
+    let saved = |window: &mut VisualTestContext| {
+        let AgentHomeReply::Read { text, .. } = view.read_with(window, |view, _| {
+            view.backend
+                .agent_home(AgentHomeRequest::Read {
+                    path: path.clone(),
+                    at: None,
+                })
+                .unwrap()
+        }) else {
+            panic!()
+        };
+        text
+    };
+    assert_eq!(saved(window), example);
+    window.simulate_keystrokes("ctrl-s");
+    window.run_until_parked();
+    assert_eq!(saved(window), revision);
+    window.simulate_keystrokes("ctrl-a backspace ctrl-s");
+    window.run_until_parked();
+    assert_eq!(field_text(window, &field), "");
+    assert_eq!(saved(window), revision);
+    press(window, "Discard");
+    assert_eq!(field_text(window, &field), revision);
+    press(window, "History");
+    press(window, "Restore the version from 1 day ago");
+    assert_eq!(saved(window), example);
 }

@@ -206,6 +206,7 @@ fn a_refused_member_keeps_the_access_it_asked_for() {
         request.assignments.extend(task().assignments);
         plans.push(DelegatePlan::Refused {
             access,
+            chosen_mode: None,
             reason: "Not here.".into(),
         });
     }

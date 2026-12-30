@@ -155,7 +155,8 @@ separately. Linking does not transfer files or sync the repository.
    relative paths in the primary folder. Check for private arguments.
    Git retains old versions.
 2. Use [a separate definition route](fleet-home.md) to offer
-   `project/LOCAL/project.json` and any project instructions or skills.
+   `project/LOCAL/project.json` and any project instructions, skills,
+   [roles or teams](README.md#named-teams).
    Choose **Projects** in Lever Settings on the receiving machine or
    run `crowbar-agent fleet sync-home ID IP:PORT --project LOCAL` with
    **its** local project ID. Review each mapped path and version.
@@ -169,7 +170,7 @@ separately. Linking does not transfer files or sync the repository.
 If you brought reviewed files into the Agent's home under their source
 project ID yourself, use `crowbar-agent fleet use-project LOCAL ID REV`
 without `--from-local`. The saved link identifies the source project.
-This also copies missing project instructions and skills to the local
+This also copies missing project instructions, skills, roles and teams to the local
 scope. Different definitions or actions with the same name or ID require
 review. A storage failure can leave some edits saved. Check the current
 revision before continuing.
@@ -178,8 +179,10 @@ The definition carries the name, icon, pin, preferred instance, Model,
 effort, switches and selected action definitions. Access stays local.
 New actions have no folder override, automatic copy setup or trusted
 command. The receiving Lever verifies its own harness choices and
-project revision. It scopes the reviewed instructions and skills to
-the receiving project. Use `crowbar-agent home resolve --project LOCAL`
+project revision. It scopes the reviewed instructions, skills, roles and
+teams to the receiving project. A team carries no thread or result.
+Check each saved harness, Model and effort against local targets before
+giving work. Use `crowbar-agent home resolve --project LOCAL`
 to check the result.
 
 An example of the portable file follows.

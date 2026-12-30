@@ -307,6 +307,7 @@ impl Service {
         effects.broadcasts.extend(self.advance_changes(log));
         let mut starts = Vec::new();
         let mut delegate_drains = Vec::new();
+        let mut role_reads = Vec::new();
         for (peer_id, check, result) in self.checked_projects() {
             let resolved = result.matches();
             use super::instances::ProjectCheck;
@@ -446,6 +447,11 @@ impl Service {
                         }
                     }
                 }
+                ProjectCheck::ReadRoles { request, bridge, .. } => {
+                    let Some(peer) = peer_id else { continue };
+                    role_reads.push((peer, request, bridge, result));
+                    continue;
+                }
                 ProjectCheck::Assign(check) => {
                     let Some(peer) = peer_id else { continue };
                     let Some(outcome) = self.checked_assignment(peer, check, &result, log) else {
@@ -500,6 +506,7 @@ impl Service {
                 }
                 ProjectCheck::Targets {
                     thread,
+                    project,
                     parent_instance,
                     parent_mode,
                     instance,
@@ -511,6 +518,7 @@ impl Service {
                         self.checked_targets(
                             &super::delegation::TargetsQuery {
                                 thread: thread.as_deref(),
+                                project: project.as_deref(),
                                 cwd: Some(&cwd),
                                 parent_instance: parent_instance.as_deref(),
                                 parent_mode: parent_mode.as_deref(),
@@ -574,6 +582,10 @@ impl Service {
                 } => self.save_project_delegation(revision, expected, projects, resolved.is_some(), log),
             };
             effects.push_outcome(peer_id, outcome);
+        }
+        for (peer, request, bridge, result) in role_reads {
+            let outcome = self.checked_roles(peer, *request, bridge, &result, log);
+            effects.push_outcome(Some(peer), outcome);
         }
         self.advance_thread_searches(&mut effects);
         self.advance_catalog_searches(log, &mut effects.replies);

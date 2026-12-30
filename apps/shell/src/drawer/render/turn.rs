@@ -3317,7 +3317,10 @@ impl AgentSurface {
 
     fn delegate_chip_row(id: &str, delegate: &crowbar_protocol::lever::TurnDelegate, p: Palette) -> Div {
         let label = delegate.label();
-        let access = delegate.access;
+        let description = delegate
+            .saved
+            .as_ref()
+            .map_or_else(|| delegate.access.description().to_owned(), |choice| choice.details());
         let bg = style::mix(p.surface, p.focus, 0.12);
         let border = style::mix(p.line, p.focus, 0.45);
         div().w_full().flex().justify_end().child(
@@ -3325,8 +3328,8 @@ impl AgentSurface {
                 .id(SharedString::from(id.to_owned()))
                 .role(Role::Label)
                 .aria_label(format!("Delegation target: {label}"))
-                .aria_description(access.description())
-                .tooltip(move |_, cx| cx.new(|_| style::Tip::new(access.description(), p)).into())
+                .aria_description(description.clone())
+                .tooltip(move |_, cx| cx.new(|_| style::Tip::new(description.clone(), p)).into())
                 .h(p.grow(26.))
                 .px(px(10.))
                 .rounded(px(style::RADIUS_S))
@@ -3343,7 +3346,7 @@ impl AgentSurface {
                         .text_size(p.interface.px(style::META))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.focus))
-                        .child("Delegate"),
+                        .child(if delegate.saved.is_some() { "Chosen" } else { "Delegate" }),
                 )
                 .child(
                     div()

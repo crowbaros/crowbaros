@@ -1596,6 +1596,7 @@ fn copies_lines(offer: &CopyOffer) -> Vec<String> {
 pub(crate) fn targets(lever: &mut Connection, thread: &str, instance: Option<&str>) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::DelegateTargets {
         thread: Some(thread.into()),
+        project: None,
         cwd: None,
         parent_instance: None,
         parent_mode: None,
@@ -1607,6 +1608,7 @@ pub(crate) fn targets(lever: &mut Connection, thread: &str, instance: Option<&st
         delegation,
         capacity,
         copies,
+        saved,
         targets,
     } = reply
     else {
@@ -1646,6 +1648,63 @@ pub(crate) fn targets(lever: &mut Connection, thread: &str, instance: Option<&st
         println!("No harness instances are configured.");
     }
     targets.iter().for_each(show_target);
+    if let Some(saved) = saved {
+        for member in saved.members {
+            let access = if member.access.limited() {
+                let messages = if member.messages { " --messages on" } else { "" };
+                format!(" --access {}{messages}", member.access.id())
+            } else {
+                String::new()
+            };
+            let mode = member
+                .mode
+                .as_deref()
+                .map_or_else(String::new, |mode| format!(" · {}", mode_name(mode)));
+            println!(
+                "Return · {} · {} · {} · {} · {}{mode} · --role {} --child {}{access}",
+                plain(&member.role),
+                plain(&member.target.instance),
+                plain(&member.target.model),
+                plain(&member.target.effort),
+                plain(&member.task),
+                plain(&member.role),
+                plain(&member.child),
+            );
+        }
+        for team in saved.teams {
+            let members = team
+                .members
+                .iter()
+                .map(|member| match &member.target {
+                    Some(target) => format!(
+                        "{} ({} · {} · {})",
+                        member.role, target.instance, target.model, target.effort
+                    ),
+                    None => member.role.clone(),
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            println!(
+                "Team · {} · {} · {}",
+                plain(&team.name),
+                plain(&team.source_label()),
+                plain(&members)
+            );
+            if let Some(reason) = team.problem {
+                println!("  {}", plain(&reason));
+            }
+        }
+        for (instance, roles) in saved.roles {
+            for role in roles {
+                println!(
+                    "Role · {} · {} · {}",
+                    plain(&instance),
+                    plain(&role.name),
+                    plain(&role.details())
+                );
+            }
+        }
+    }
     Ok(Ended::Done)
 }
 

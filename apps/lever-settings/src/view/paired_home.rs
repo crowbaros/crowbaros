@@ -172,7 +172,11 @@ impl View {
             }) => {
                 let action = if removed { "Removed" } else { "Saved" };
                 session.feedback = Some((format!("{action} {path} at {revision}."), false));
-                self.instructions.update(cx, |page, _| page.reload());
+                let editor = match path.kind() {
+                    DefinitionKind::Role | DefinitionKind::Team => &self.saved_delegates,
+                    _ => &self.instructions,
+                };
+                editor.update(cx, super::instructions::Instructions::reload);
             }
         }
         if saving {

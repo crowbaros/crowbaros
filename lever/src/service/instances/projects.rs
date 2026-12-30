@@ -12,7 +12,7 @@ pub(in crate::service) use preparing::{Preparing, RequestKey, Slot, StartCopy};
 
 use super::super::decode::{DiscussionCall, MainCaller, SendRequest, first_copy};
 use super::super::proposed::Proposed;
-use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply};
+use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply, mcp_result};
 use super::super::{SendClient, Service};
 use crate::observation::Observation;
 use crate::project::copies::{CopyLimits, version};
@@ -303,6 +303,14 @@ pub(in super::super) struct RecoveryCheck {
 }
 
 pub(in super::super) enum ProjectCheck {
+    ReadRoles {
+        reads: Vec<crate::agent_home::RoleRead>,
+        request: Box<DelegateGroup>,
+        bridge: Option<(
+            Box<super::super::decode::MainCaller>,
+            Box<super::super::proposed::RoleCall>,
+        )>,
+    },
     Handoff {
         folders: FolderRules,
         caller: Box<MainCaller>,
@@ -330,6 +338,7 @@ pub(in super::super) enum ProjectCheck {
         queued_id: String,
         person_retry: bool,
         needs_checked_folder: bool,
+        saved: bool,
         folders: FolderRules,
     },
     ReportFolder {
@@ -421,6 +430,7 @@ pub(in super::super) enum ProjectCheck {
     Targets {
         caller: Option<Box<MainCaller>>,
         thread: Option<String>,
+        project: Option<String>,
         parent_instance: Option<String>,
         parent_mode: Option<String>,
         instance: Option<String>,
@@ -535,7 +545,8 @@ impl ProjectCheck {
             Self::Automatic { start, .. } if start.copy == Some(AutomaticCopy::Direct) => {
                 (Some(PathBuf::from(&start.cwd)), Vec::new())
             }
-            Self::Destination { .. }
+            Self::ReadRoles { .. }
+            | Self::Destination { .. }
             | Self::Automatic { .. }
             | Self::ReportFolder { .. }
             | Self::Capture { .. }
@@ -831,6 +842,7 @@ struct CheckedInstance {
 
 #[derive(Default)]
 pub(in super::super) struct ProjectResult {
+    pub(in super::super) roster: Option<Result<crate::agent_home::Roster, crate::agent_home::Error>>,
     /// The check did not finish in time, or its worker ended without a result.
     pub(in super::super) unanswered: bool,
     instances: Vec<CheckedInstance>,
@@ -1051,6 +1063,37 @@ impl PendingProject {
         }
     }
 
+    fn cancel_assignment(&mut self, reason: &str, matches: impl FnOnce(&DelegateGroup) -> bool) -> Option<PeerReply> {
+        let (Some(peer), check) = self.request.as_ref()? else {
+            return None;
+        };
+        let (request, incoming, tool) = match check {
+            ProjectCheck::ReadRoles { request, bridge, .. } => (request, None, bridge.is_some()),
+            ProjectCheck::Assign(check) => (&check.request, check.incoming.as_ref(), check.caller.is_some()),
+            _ => return None,
+        };
+        if !matches(request) {
+            return None;
+        }
+        let reply = if let Some(incoming) = incoming {
+            let _ = incoming.reply.send(crowbar_protocol::lever::FleetReport::Stale {});
+            None
+        } else {
+            let message = if tool {
+                mcp_result(false, reason.into(), None)
+            } else {
+                error_reply(ErrorCode::Refused, reason)
+            };
+            Some(PeerReply {
+                peer_id: *peer,
+                message,
+                subscribe: None,
+            })
+        };
+        self.request = None;
+        reply
+    }
+
     fn poll(
         &mut self,
         now: Instant,
@@ -1188,6 +1231,21 @@ impl Service {
         self.instances.projects.iter().find_map(|job| match &job.request {
             Some((_, ProjectCheck::StartTask(check))) if check.task == task => Some(check),
             _ => None,
+        })
+    }
+
+    pub(in super::super) fn has_pending_retry(&self, request: &DelegateGroup) -> bool {
+        let checking = self.instances.projects.iter().filter_map(|job| match &job.request {
+            Some((_, ProjectCheck::Assign(check))) => Some(check.request.as_ref()),
+            _ => None,
+        });
+        checking.chain(self.preparing_groups()).any(|pending| {
+            pending.thread == request.thread
+                && (pending.turn != request.turn || pending.key != request.key)
+                && request
+                    .retries
+                    .iter()
+                    .any(|id| pending.retries.contains(id) || pending.replaces.contains(id))
         })
     }
 
@@ -1468,23 +1526,29 @@ impl Service {
                 pending.request = None;
                 continue;
             }
-            if let Some((Some(peer), ProjectCheck::Assign(check))) = &pending.request
-                && thread.is_none_or(|id| id == check.request.thread)
-                && turn.is_none_or(|n| n == check.request.turn && !check.request.is_from_peer())
-            {
-                if let Some(incoming) = &check.incoming {
-                    let _ = incoming.reply.send(crowbar_protocol::lever::FleetReport::Stale {});
-                } else {
-                    replies.push(PeerReply {
-                        peer_id: *peer,
-                        message: error_reply(ErrorCode::Refused, "The task was stopped before it began."),
-                        subscribe: None,
-                    });
-                }
-                pending.request = None;
-            }
+            replies.extend(
+                pending.cancel_assignment("The task was stopped before it began.", |request| {
+                    thread.is_none_or(|id| id == request.thread)
+                        && turn.is_none_or(|n| n == request.turn && !request.is_from_peer())
+                }),
+            );
         }
         self.reply_later_all(replies);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_role_read_held_for_test(&mut self, peer: u64, work: impl FnOnce(&mut Self)) {
+        let reads: Vec<_> = self
+            .instances
+            .projects
+            .extract_if(
+                ..,
+                |job| matches!(job.request, Some((Some(id), ProjectCheck::ReadRoles { .. })) if id == peer),
+            )
+            .collect();
+        assert_eq!(reads.len(), 1);
+        work(self);
+        self.instances.projects.splice(..0, reads);
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -1960,6 +2024,20 @@ impl Service {
             },
             _ => None,
         };
+        let role_read = match &mut check {
+            ProjectCheck::Targets { .. } | ProjectCheck::DrainDelegate { saved: true, .. } => Some(None),
+            ProjectCheck::SendDelegate { request, .. }
+                if matches!(request.as_ref(),
+                    ClientRequest::Send { delegate: Some(delegate), .. }
+                        if matches!(delegate.as_ref(), crowbar_protocol::lever::SendDelegate::Saved { .. })
+                ) =>
+            {
+                Some(None)
+            }
+            ProjectCheck::ReadRoles { reads, .. } => Some(Some(std::mem::take(reads))),
+            _ => None,
+        }
+        .map(|reads| (self.pending_actions().definition_home(), reads));
         let paired = matches!(
             &check,
             ProjectCheck::Fleet { .. } | ProjectCheck::Assign(AssignmentCheck { incoming: Some(_), .. })
@@ -2056,6 +2134,8 @@ impl Service {
                     .filter(|_| paired)
                     .map_or_default(|(copy, _)| Folder::ancestors(&copy.source.path));
                 let _ = tx.send(ProjectResult {
+                    roster: role_read
+                        .map(|(home, reads)| crate::agent_home::Roster::read(home.as_deref(), reads.as_deref())),
                     unanswered: false,
                     instances,
                     actions,

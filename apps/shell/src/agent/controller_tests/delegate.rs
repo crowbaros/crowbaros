@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+mod saved;
+
 use super::*;
 use crate::agent::controller::DraftArchive;
 use crate::agent::slash::{self, MenuKind, Run};
@@ -199,6 +201,7 @@ fn delegate_search_finds_the_display_name_before_a_partial_match_in_another_name
                 targets.reverse();
             }
             ctrl.handle_event(AgentEvent::DelegateTargets {
+                saved: None,
                 parent_mode: "full-access".into(),
                 capacity: None,
                 key: ctrl.state().delegate_targets_key(),
@@ -225,6 +228,7 @@ fn same_named_delegates_remain_distinct_in_the_list_and_on_the_unsent_message() 
         let mut other = target.clone();
         other.instance = "work".into();
         ctrl.handle_event(AgentEvent::DelegateTargets {
+            saved: None,
             parent_mode: "full-access".into(),
             capacity: None,
             key: ctrl.state().delegate_targets_key(),
@@ -263,6 +267,7 @@ fn blocked_delegates_give_a_short_reason_and_explain_it_without_changing_access(
         );
         targets[1].detail = explained.then(|| detail.into());
         ctrl.handle_event(AgentEvent::DelegateTargets {
+            saved: None,
             parent_mode: "full-access".into(),
             capacity: None,
             key: ctrl.state().delegate_targets_key(),
@@ -309,6 +314,7 @@ fn typing_at_offers_delegate_targets_beside_file_references_and_ignores_paths_an
     assert!(loading_menu.items.iter().any(|item| item.id == "target:files"));
 
     let _ = ctrl.handle_event(AgentEvent::DelegateTargets {
+        saved: None,
         parent_mode: "full-access".into(),
         capacity: None,
         key: expected_key,
@@ -347,6 +353,7 @@ fn picking_delegate_stages_removable_target_keeps_parent_settings_and_sends_with
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("Check @\"/tmp/a.rs\" @cod".into()));
     let key = ctrl.render_snapshot().state.delegate_targets_key();
     let _ = ctrl.handle_event(AgentEvent::DelegateTargets {
+        saved: None,
         parent_mode: "full-access".into(),
         capacity: None,
         key,
@@ -363,6 +370,7 @@ fn picking_delegate_stages_removable_target_keeps_parent_settings_and_sends_with
     let snap = ctrl.render_snapshot();
     assert_eq!(snap.draft, "Check @\"/tmp/a.rs\" ");
     let expected = TurnDelegate {
+        saved: None,
         access: DelegateAccess::Parent,
         instance: "codex".into(),
         name: "Codex".into(),
@@ -451,6 +459,7 @@ fn stale_delegate_targets_reply_is_discarded_after_mode_or_draft_change() {
     assert_ne!(old_key, new_key);
 
     let _ = ctrl.handle_event(AgentEvent::DelegateTargets {
+        saved: None,
         parent_mode: "full-access".into(),
         capacity: None,
         key: old_key,
@@ -462,6 +471,7 @@ fn stale_delegate_targets_reply_is_discarded_after_mode_or_draft_change() {
     );
 
     let _ = ctrl.handle_event(AgentEvent::DelegateTargets {
+        saved: None,
         parent_mode: "full-access".into(),
         capacity: None,
         key: new_key,
@@ -483,6 +493,7 @@ fn stale_delegate_targets_reply_is_discarded_after_mode_or_draft_change() {
         ..draft_key.clone()
     };
     let _ = ctrl.handle_event(AgentEvent::DelegateTargets {
+        saved: None,
         parent_mode: "full-access".into(),
         capacity: None,
         key: wrong_folder_key,
@@ -506,6 +517,7 @@ fn draft_archive_roundtrips_staged_delegate_and_deleting_thread_clears_it() {
     let _ = ctrl.handle_intent(AgentIntent::Pick(Run::New));
 
     let expected = TurnDelegate {
+        saved: None,
         access: DelegateAccess::Parent,
         instance: "codex".into(),
         name: "Codex".into(),
@@ -578,6 +590,7 @@ fn draft_archive_roundtrips_staged_delegate_and_deleting_thread_clears_it() {
 fn queued_message_preserves_delegate_in_state() {
     let mut ctrl = connected_parent_controller();
     let expected = TurnDelegate {
+        saved: None,
         access: DelegateAccess::Parent,
         instance: "codex".into(),
         name: "Codex".into(),
@@ -621,6 +634,7 @@ fn instances_update_while_at_menu_is_open_refetches_targets_and_errors_stay_scop
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("@".into()));
     let key = ctrl.render_snapshot().state.delegate_targets_key();
     let _ = ctrl.handle_event(AgentEvent::DelegateTargets {
+        saved: None,
         parent_mode: "full-access".into(),
         capacity: None,
         key: key.clone(),
@@ -656,6 +670,7 @@ fn instances_update_while_at_menu_is_open_refetches_targets_and_errors_stay_scop
         ("Recovered", AgentEvent::Recovered(resumed_parent())),
     ] {
         let _ = ctrl.handle_event(AgentEvent::DelegateTargets {
+            saved: None,
             parent_mode: "full-access".into(),
             capacity: None,
             key: key.clone(),
@@ -709,6 +724,7 @@ fn arriving_choices_keep_reference_files_under_the_same_key_and_pointer() {
         ctrl.handle_intent(AgentIntent::DraftChanged("Inspect @".into()));
         assert_eq!(ctrl.menu().unwrap().items[0].id, "target:files");
         ctrl.handle_event(AgentEvent::DelegateTargets {
+            saved: None,
             parent_mode: "full-access".into(),
             capacity: None,
             key: ctrl.state().delegate_targets_key(),
@@ -738,6 +754,7 @@ fn open_delegate_picker_refreshes_capacity_only_when_a_place_changes() {
     });
     ctrl.handle_intent(AgentIntent::DraftChanged("Check @cod".into()));
     let capacity = |active| AgentEvent::DelegateTargets {
+        saved: None,
         parent_mode: "full-access".into(),
         key: ctrl.state().delegate_targets_key(),
         capacity: Some(DelegateCapacity {
@@ -802,6 +819,7 @@ fn the_picker_warns_that_new_tasks_will_wait_before_any_work_is_given() {
         (1, 0, "Delegates · 3 of 3 free"),
     ] {
         ctrl.handle_event(AgentEvent::DelegateTargets {
+            saved: None,
             parent_mode: "full-access".into(),
             key: ctrl.state().delegate_targets_key(),
             capacity: Some(
@@ -827,6 +845,7 @@ fn refreshing_an_open_picker_cannot_change_the_access_under_the_highlight() {
         let mut targets = sample_delegate_targets();
         targets[0].access = Some(access);
         ctrl.handle_event(AgentEvent::DelegateTargets {
+            saved: None,
             parent_mode: "full-access".into(),
             key: ctrl.state().delegate_targets_key(),
             capacity: None,
@@ -890,6 +909,7 @@ fn each_choice_says_what_a_delegate_could_do_and_why_that_is_less() {
         targets[0].mode = Some(mode.into());
         targets[0].why = why.map(str::to_owned);
         ctrl.handle_event(AgentEvent::DelegateTargets {
+            saved: None,
             parent_mode: parent.into(),
             capacity: None,
             key: ctrl.state().delegate_targets_key(),
@@ -914,6 +934,7 @@ fn arriving_choices_cannot_exchange_a_delegate_or_its_effort() {
         let key = ctrl.state().delegate_targets_key();
         let mut targets = sample_delegate_targets();
         ctrl.handle_event(AgentEvent::DelegateTargets {
+            saved: None,
             parent_mode: "full-access".into(),
             capacity: None,
             key: key.clone(),
@@ -935,6 +956,7 @@ fn arriving_choices_cannot_exchange_a_delegate_or_its_effort() {
             choices.reverse();
         }
         ctrl.handle_event(AgentEvent::DelegateTargets {
+            saved: None,
             parent_mode: "full-access".into(),
             capacity: None,
             key,
@@ -970,6 +992,7 @@ fn enter_in_an_empty_mention_list_keeps_the_draft_until_escape() {
         match state {
             "none" => {
                 ctrl.handle_event(AgentEvent::DelegateTargets {
+                    saved: None,
                     parent_mode: "full-access".into(),
                     capacity: None,
                     key,

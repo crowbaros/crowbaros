@@ -162,6 +162,52 @@ fn replacing_a_linked_skill_keeps_the_unfinished_local_draft(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn a_paired_save_updates_the_open_role_list_without_asking_for_a_refresh(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (_view, window) = open("threads", cx);
+    press(window, "Manage roles");
+    let edit = "Edit global/roles/style.md";
+    assert!(assert_window_tree(window).find(Role::Button, edit).is_none());
+    press(window, "General");
+    inspect(window);
+    press(window, "Review global/roles/style.md");
+    press(window, "Save here");
+    press(window, "Threads");
+    press(window, edit);
+    assert_eq!(
+        field_text(window, "Role in global/roles/style.md"),
+        "Check the references."
+    );
+}
+
+#[gpui::test]
+fn a_paired_role_or_team_save_keeps_the_draft_and_shows_the_new_definition_on_discard(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    for (kind, path, incoming) in [
+        ("Role", "global/roles/style.md", "Check the references."),
+        ("Team", "global/teams/style.json", r#"{"members":[{"role":"style"}]}"#),
+    ] {
+        let (_view, window) = open("threads", cx);
+        press(window, &format!("Manage {}s", kind.to_lowercase()));
+        window.simulate_input("style");
+        press(window, "Open or create");
+        let field = format!("{kind} in {path}");
+        window.simulate_input("Unfinished draft.");
+        press(window, "General");
+        inspect(window);
+        press(window, &format!("Review {path}"));
+        press(window, "Save here");
+        press(window, "Threads");
+        assert_eq!(field_text(window, &field), "Unfinished draft.");
+        let warning = "This file changed elsewhere. Discard to read it or save again to replace it.";
+        assert!(assert_window_tree(window).find(Role::Status, warning).is_some());
+        press(window, "Discard");
+        assert_eq!(field_text(window, &field), incoming);
+        window.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
 fn general_reviews_only_non_project_definitions_and_a_page_change_dismisses_the_review(cx: &mut TestAppContext) {
     cx.update(crate::bind_settings_keys);
     for theme in builtin_themes().into_iter().take(2) {

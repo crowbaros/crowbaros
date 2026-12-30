@@ -93,6 +93,7 @@ pub(super) fn look_up(call: Call, cursor: Cursor, pool: &Pool) {
 fn delegate_targets(side: &Side, thread: String, cursor: Cursor) -> io::Result<Reply> {
     let request = Local::DelegateTargets {
         thread: Some(thread.clone()),
+        project: None,
         cwd: None,
         parent_instance: None,
         parent_mode: None,

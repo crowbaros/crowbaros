@@ -107,7 +107,7 @@ fn models_answered(pair: &mut Pair, model: &str, forbidden: &[&str]) -> Effects 
     answer_catalog(pair, model, forbidden, false)
 }
 
-fn answer_catalog(pair: &mut Pair, model: &str, forbidden: &[&str], auto_unavailable: bool) -> Effects {
+pub(super) fn answer_catalog(pair: &mut Pair, model: &str, forbidden: &[&str], auto_unavailable: bool) -> Effects {
     let first = pair.wait_for(|c| matches!(c, RecordedCall::Spawn { .. } | RecordedCall::ProbeModels { .. }));
     let probe = match first {
         RecordedCall::Spawn { .. } => {
@@ -146,7 +146,7 @@ fn answer_catalog(pair: &mut Pair, model: &str, forbidden: &[&str], auto_unavail
     pair.service.on_harness_readable(&mut pair.log)
 }
 
-fn until_told(pair: &mut Pair, mut effects: Effects, peer: u64) {
+pub(super) fn until_told(pair: &mut Pair, mut effects: Effects, peer: u64) {
     let deadline = Instant::now() + LIMIT;
     while !effects.replies.iter().any(|reply| reply.peer_id == peer) {
         assert!(Instant::now() < deadline, "{peer} got no answer");
@@ -220,7 +220,7 @@ pub(super) fn receipt(reply: &Value) -> Value {
     receipt
 }
 
-fn tasks(pair: &Pair) -> i64 {
+pub(super) fn tasks(pair: &Pair) -> i64 {
     let count = "SELECT count(*) FROM tasks";
     pair.db.query_row(count, [], |row| row.get(0)).unwrap()
 }
@@ -899,7 +899,7 @@ impl Working {
         self.auto_receipt(key)
     }
 
-    fn auto_receipt(&mut self, key: &str) -> Value {
+    pub(super) fn auto_receipt(&mut self, key: &str) -> Value {
         let pair = &mut self.pair;
         let children = |pair: &Pair| {
             pair.db
@@ -924,6 +924,7 @@ impl Working {
         let mut result = None;
         let mut collect = |effects: Effects| {
             for reply in effects.replies.into_iter().filter(|r| r.peer_id == TOOL) {
+                assert_eq!(reply.message["ok"], true, "{key}: {}", reply.message);
                 assert!(result.replace(reply.message).is_none());
             }
             assert!(!effects.broadcasts.iter().any(|b| b.message["event"] == "request"));

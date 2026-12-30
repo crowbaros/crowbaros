@@ -378,7 +378,8 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     (SELECT CAST(value AS INTEGER) FROM meta WHERE key='task_queue:'||t.id) AS project_limit,
                     coalesce((SELECT summary FROM fleet_outbox WHERE task=t.id),
                              (SELECT summary FROM fleet_inbox WHERE task=t.id)) AS fleet,
-                    t.stop_scope IS NOT NULL AS stopping,t.used_goal_notes";
+                    t.stop_scope IS NOT NULL AS stopping,t.used_goal_notes,
+                    (SELECT value FROM meta WHERE key='task_role:'||t.id) AS task_role";
 
 pub(in crate::store::threads) const CHILD_MODE: &str =
     "coalesce((SELECT mode FROM main.threads WHERE id=child_thread),'') AS child_mode";
@@ -513,7 +514,20 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         }
     }
     let used_goal_notes: bool = r.get("used_goal_notes")?;
+    let mut role: Option<Box<crowbar_protocol::lever::TaskRole>> = r
+        .get::<_, Option<String>>("task_role")?
+        .map(|data| from_json(r, "task_role", &data))
+        .transpose()?;
+    if let Some(role) = &mut role {
+        role.supplied = match state {
+            TaskState::Done => Some(true),
+            TaskState::Starting | TaskState::Refused => Some(false),
+            _ if maybe_sent == Some(false) || r.get::<_, bool>("never_sent")? => Some(false),
+            _ => None,
+        };
+    }
     Ok(TaskSummary {
+        role,
         fleet,
         access: limited_to(r)?,
         mode: r.get("mode")?,

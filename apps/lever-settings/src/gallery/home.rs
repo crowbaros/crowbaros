@@ -50,6 +50,8 @@ impl GalleryBackend {
                 let mut definitions = Vec::new();
                 for (raw, removed) in [
                     ("global/instructions/style.md", false),
+                    ("global/roles/style.md", false),
+                    ("global/teams/style.json", false),
                     ("project/tide/instructions/project.md", false),
                     ("project/tide/instructions/check.md", false),
                     ("project/tide/instructions/old.md", true),
@@ -85,6 +87,10 @@ impl GalleryBackend {
                         "Check the release notes before publishing.\r\nUse the literal text \"\\r\" in examples."
                             .into(),
                     ),
+                    "style" if target.kind() == DefinitionKind::Role => Some("Check the references.".into()),
+                    "style" if target.kind() == DefinitionKind::Team => {
+                        Some(r#"{"members":[{"role":"style"}]}"#.into())
+                    }
                     "style" => Some("Keep each paragraph short.".into()),
                     _ => None,
                 };

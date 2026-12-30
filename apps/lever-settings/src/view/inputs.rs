@@ -50,7 +50,7 @@ fn field_palette(mut palette: UiPalette) -> UiPalette {
     palette
 }
 
-fn styled_input(mut input: TextInput, mono: bool, palette: UiPalette) -> TextInput {
+pub(super) fn styled_input(mut input: TextInput, mono: bool, palette: UiPalette) -> TextInput {
     input.set_monospace(mono);
     input.set_palette(field_palette(palette));
     input

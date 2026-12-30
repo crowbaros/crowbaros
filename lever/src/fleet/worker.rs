@@ -33,7 +33,7 @@ pub(super) enum News {
     Continue(FleetReply),
     CheckHome {
         offer: Box<HomeOffer>,
-        text: Option<String>,
+        file: Option<(DefinitionPath, String)>,
         reply: mpsc::Sender<Result<bool>>,
     },
     ApplyHome(Box<crowbar_protocol::lever::HomeReview>),
@@ -269,7 +269,7 @@ impl Worker {
         let (reply, result) = mpsc::channel();
         self.notify(News::CheckHome {
             offer: Box::new(offer.clone()),
-            text: file.map(|(_, text)| text.to_owned()),
+            file: file.map(|(path, text)| (path.clone(), text.to_owned())),
             reply,
         })?;
         let public = result.recv().map_err(|_| Failure::Cancelled)??;

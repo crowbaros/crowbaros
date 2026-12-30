@@ -1246,7 +1246,7 @@ person or applicable instructions ask for them. The
 [council check](../docs/development/lever-council-2026-12-13.md)
 records what ran with OpenCode and Codex parents. The
 [Lever plan](../docs/development/lever-plan.md) distinguishes these
-reviews from planned work such as reusable teams and assignments in
+reviews from [named teams](#named-teams) and assignments in
 [separate copies](#create-project-copy-project-copies-cancel-project-copy).
 
 Lever links skills from `/usr/share/crowbaros/skills/` into the shared
@@ -1273,7 +1273,13 @@ Use [`crowbar-agent home`](client/README.md#personal-instructions-and-skills)
 to manage the Agent's home. Lever makes `~/.crowbar-agent` a private Git
 repository on the first save. Each tracked file holds one definition.
 A path starts with `global`, `machine/ID`, `harness/ID` or `project/ID`.
-Instructions use `instructions/NAME.md` and skills use `skills/NAME/SKILL.md`.
+Instructions use `instructions/NAME.md`, skills use `skills/NAME/SKILL.md`
+and roles use `roles/NAME.md`. A role holds Markdown instructions for one
+assignment. An optional first line of `Requires: edits` or
+`Requires: commands` rules out a delegate without that ability. A role
+cannot grant it. A role and a skill with the same name are separate files.
+Saving a role leaves personal instructions and shipped skills alone.
+[Teams](#named-teams) use `teams/NAME.json` in the same scopes.
 A project can also have [reviewed preferences](linked-projects.md#carry-reviewed-definitions)
 at `project/ID/project.json`. Use a label
 of your choice for a machine, the harness instance ID and the project ID.
@@ -4872,6 +4878,7 @@ belongs to one assignment:
 
 | Field | What it asks for | Without it |
 | --- | --- | --- |
+| `role` | A role name from `saved.roles[instance]` in the target list | The brief needs no saved instructions |
 | `access` | `files-only`, `commands` or `commands-with-scratch` for [less access](#access-of-a-delegate), or `parent` when nothing less will do | The parent's access, or read-only with a reason where Lever can't match the two harnesses |
 | `continue_child` | The next step in an idle child of this parent | A fresh child |
 | `context` | Text to go with the brief | The brief alone |
@@ -4885,6 +4892,7 @@ These belong to the whole request:
 
 | Field | What it asks for | Without it |
 | --- | --- | --- |
+| `team` | A name in `saved.teams`, with one assignment per member in order | No team, even for a single role |
 | `purpose` | A label for the group | The group's ID |
 | `messages` | `true` lets the delegates and the parent [exchange messages](#task-messages) | They work independently |
 | `earlier_turns` | `true` gives them the parent's earlier turns. Only with `messages` | No history |
@@ -4940,6 +4948,100 @@ uses no notes. Other assignments in the group can still start.
 Lever checks the notes before making a copy or starting a child, including
 when work has waited to start. It checks again before retrying a start and
 before sending the brief to the harness.
+
+**Saved roles.** Ask the Agent to give the work to a reviewer, or use
+`"role":"reviewer"` in one assignment. The person and the Agent can
+both ask for targets. The Agent calls `delegate_targets` before `delegate`.
+It gets names, source paths and requirements. A read-only assignment
+cannot discover or give out personal roles. The receiving harness instance
+and the originating project determine which version applies. Project wins
+over harness, then machine, then global. Personal files take precedence
+over the four examples, including when a file needs repair.
+
+Lever reads the selected instructions at one saved revision. It checks
+access, project rules, Model and effort as for any brief. A role can rule
+out a choice, never grant permission. Its text counts towards the same
+64 KiB limit. Approving a request after the role changes requires another
+review. A waiting task keeps its approved instructions. The task reports
+the selected source, shadowed sources and revision. A returning teammate
+keeps the original `team_revision` when called individually. Its role
+has a separate `revision` for the instructions supplied on this task.
+Delivery can remain
+unconfirmed after interruption. Even when Lever supplied instructions,
+whether a Model followed them is unknown.
+
+<a id="named-teams"></a>
+
+**Named teams.** In Lever Settings, open **Threads** and **Manage teams**.
+The example `second-look` pairs a researcher and a reviewer. Both can use
+one eligible Model on a single harness. There is no required subscription.
+A team belongs to the giving harness's scope. A member's role comes from
+the receiving harness's scope. Both use the same project and machine.
+
+Save this as `global/teams/second-look.json` to make it your own.
+
+```json
+{
+  "members": [
+    {"role": "researcher"},
+    {"role": "reviewer"}
+  ]
+}
+```
+
+To keep a particular choice, add a `target` to that member, for example
+`{"role":"reviewer","target":{"instance":"work","model":"work/one","effort":"high"}}`.
+Only those three fields belong in a target. Save a revision to change one,
+or remove `target` to choose at assignment time. Team files contain no
+access, thread IDs, transcripts or task results.
+
+Ask the Agent to use second-look to check a claim. A skill can ask for the
+same work. The Agent reads `saved.teams` in `delegate_targets`, checks for
+a `problem`, and calls `delegate` with the team name, one brief per role in
+order and exact, available choices. For example, the tool arguments can be
+
+```json
+{"key":"check-claim","team":"second-look","assignments":[
+  {"role":"researcher","instance":"work","model":"work/one","effort":"high","brief":"Find primary sources for the claim."},
+  {"role":"reviewer","instance":"work","model":"work/one","effort":"high","brief":"Check the claim against the cited sources."}
+]}
+```
+
+A missing role, partial team, wrong choice or project restriction prevents
+the entire team from starting. A later runtime failure still belongs to
+its own task. Use a new key to give new work. Omitting `team` keeps the
+ordinary single assignment and group paths available.
+
+**Return to a teammate.** Ask to return to the reviewer from this thread.
+`delegate_targets` lists the latest idle teammate for each team and role
+under `saved.members`, including the earlier task, child thread and exact
+choice. An individual role can also have an idle teammate. Pass that
+`child` as `continue_child` with the same `role`, instance, Model and effort.
+Copy the teammate’s `messages` value to the group request. For a read-only
+teammate, repeat its `access` as well. When the listing says `parent`,
+leave `access` out. The child can have a narrower mode than the parent.
+Requesting `access: "parent"` would require the full extent of the
+parent’s current access. A single returning member needs no `team`. The task still
+records the team it came from. Lever checks the current role and project
+rules again. The child resumes its own session even after Lever restarts.
+Use `task_result` with either task ID to inspect that assignment.
+
+A different parent, even in the same project, gets a fresh child. A
+different project, role, harness, Model or effort also requires a fresh
+start. Omit `continue_child` for that, or whenever a review should be
+independent. A promoted, busy or deleted child cannot take a follow-up.
+Return also requires a usable session in the same folder or its available
+managed copy. Removing the copy leaves the earlier result readable.
+Deleting the latest child does not bring an older one back into the list.
+Personal roles and teams carry no record of any of these assignments.
+
+**Database compatibility.** A turn or queued message can store several
+chosen members, each with its own access and optional earlier child. A
+waiting assignment can store a role with its approved instructions.
+These saved values require a [new database version](#which-databases-lever-opens).
+On first use Lever opens an empty database. The old database, working
+folders and definitions in the Agent's home stay where they are. A
+teammate can resume only from a task in the open database.
 
 The receipt confirms that Lever saved the assignments together with the
 first turn of each child starting right away. Follow [tasks](#tasks) to see how they end. A failed launch ends
@@ -6334,14 +6436,24 @@ cannot make the thread into a project. See the [caller checks](../docs/developme
 1. Call `delegate_targets` with `{}` or an `instance` to see who can take a
    task from this thread. The targets have the same fields as
    [`delegate-targets`](#delegate-targets). Use an instance, Model and effort
-   exactly as listed.
+   exactly as listed. Where Lever can offer [saved roles and teams](#named-teams),
+   `saved.roles` lists roles by receiving instance, `saved.teams` lists
+   teams for the parent and `saved.members` lists teammates you can ask
+   to resume. A `problem` explains why a choice cannot take work.
+   Discovery returns the sources and requirements. The instructions go
+   only to the assigned child and the person reviewing the request.
+
+   A teammate can return even when the harness cannot take a fresh
+   assignment. Check `saved.members` for the teammate’s exact mode.
 
    With no instance filter an ordinary main session also sees `paired`
    when the person has [offered a destination](fleet-tasks.md#let-the-agent-hand-off-a-task)
    to this parent. Each entry gives a temporary `offer`, the machine's
    name and public ID, the destination `thread`, its last checked
    `capacity` and read-only `targets`. Reopening gives a new offer.
-   A pairing or linked project alone adds no targets.
+   A pairing or linked project alone adds no targets. Saved roles,
+   teams and returning teammates belong to local assignments. A
+   handoff takes a single read-only brief without any of them.
 
    If no choice is available, including after an instance filter, the
    bridge returns just an empty `targets` list and a `message` for the
@@ -6629,6 +6741,9 @@ When `thread` is given, Lever uses the parent thread's recorded folder and
 mode. A client composing a first message before a thread exists may omit
 `thread` and pass optional `cwd` (defaulting to Lever's home folder),
 `parent_instance` and `parent_mode` to list the exact choices for that folder.
+Include `project` with `cwd` when the person chose a project. Lever checks
+that the folder belongs to it, so two projects that share the same folder
+can offer different roles and teams.
 
 ```json
 {"op":"delegate-targets","thread":"t-01a2b3c4d5e6"}
@@ -6639,11 +6754,61 @@ mode. A client composing a first message before a thread exists may omit
   {"instance":"work","name":"Work","status":"available","access":"parent","mode":"ask-first","allows":"Can change files and run commands with network access. The harness can contact its provider.","messages":true,"models":[{"id":"work/one","efforts":["low","high"]}],"read_only":{"status":"available","access":["files-only","commands-with-scratch"],"messages":false,"models":[{"id":"work/one","efforts":["low","high"]}]}},
   {"instance":"example","name":"Example","status":"available","access":"files-only","mode":"read-only+never","allows":"Can read files. Cannot run commands or edit the project. The harness can contact its provider. Free hosted Models only.","why":"Lever can’t match this harness to the parent’s access, so this delegate can only read.","messages":true,"models":[{"id":"opencode/example-free","efforts":["high"]}],"read_only":{"status":"available","access":["files-only"],"messages":true,"models":[{"id":"opencode/example-free","efforts":["high"]}]}},
   {"instance":"other","name":"Other","status":"unsupported-version","detail":"Read-only delegates need Antigravity 1.5.30 or newer.","messages":false,"models":[]}
-]}
+],"saved":{
+  "revision":null,
+  "roles":{
+    "work":[
+      {"name":"implementer","source":null,"requires":"edits"},
+      {"name":"researcher","source":null,"requires":"none"},
+      {"name":"reviewer","source":null,"requires":"none"},
+      {"name":"tester","source":null,"requires":"commands"}
+    ],
+    "example":[
+      {"name":"implementer","source":null,"requires":"edits"},
+      {"name":"researcher","source":null,"requires":"none"},
+      {"name":"reviewer","source":null,"requires":"none"},
+      {"name":"tester","source":null,"requires":"commands"}
+    ],
+    "other":[
+      {"name":"implementer","source":null,"requires":"edits"},
+      {"name":"researcher","source":null,"requires":"none"},
+      {"name":"reviewer","source":null,"requires":"none"},
+      {"name":"tester","source":null,"requires":"commands"}
+    ]
+  },
+  "teams":[{"name":"second-look","source":null,"members":[{"role":"researcher"},{"role":"reviewer"}]}],
+  "members":[{
+    "team":"second-look","role":"reviewer","child":"t-review","task":"task-review",
+    "messages":true,"access":"files-only",
+    "target":{"instance":"example","model":"opencode/example-free","effort":"high"}
+  },{
+    "team":null,"role":"researcher","child":"t-read","task":"task-read",
+    "messages":false,"access":"parent","mode":"plan",
+    "target":{"instance":"work","model":"work/one","effort":"high"}
+  }]
+}}
 ```
 
 `parent_mode` is the access the parent has now. A parent that plans reports its
 planning access, whatever mode the person chose for it.
+
+`saved` is present when the parent can use [roles and teams](#named-teams).
+`roles` lists the definitions in scope for each receiving instance, even
+one that is unavailable. Check `requires` against the target's access.
+A null `source` identifies an example. A personal definition names the
+`selected` file and the files it `shadowed`. Its `blob` identifies the
+selected file's contents. The catalogue's `revision` identifies the
+whole Agent home and is null for an empty home. An optional `problem`
+explains why a role or team cannot be chosen. `members` appears when
+this parent has a teammate it can resume. A teammate with `access` set to
+`parent` includes its own effective `mode`. Lever checks that mode against
+the current role, harness policy and parent before offering the return.
+A reviewer in Plan can return even if its Model cannot take fresh work
+in Auto. The same Model and effort must still be available in this
+project. A read-only teammate keeps its `access` and `messages` setting.
+Filtering by harness narrows
+targets, roles and returning teammates. A team’s availability still
+takes all its members’ harnesses into account.
 
 `copies` says whether a delegate that can change files could have [its own
 copy](#where-a-delegate-works), as `"available":true`, or `false` with a `why`.
@@ -9864,7 +10029,7 @@ Request:
   `full-access`, or `plan`). A new thread without one starts in the starting
   mode. One that changes an existing thread's mode comes with a
   `thread-updated` event before the turn's `message`.
-- `delegate`: optional single delegation target attached by the person from the
+- `delegate`: optional delegation choice attached by the person from the
   composer (`{"kind":"exact","instance":"...","model":"...","effort":"...","access":"files-only"}`)
   or terminal client (`{"kind":"named","name":"..."}`). Lever resolves it
   against the same live [`delegate-targets`](#delegate-targets) list, access, folder limit and
@@ -9875,9 +10040,33 @@ Request:
   `message`, `queued` and `resume`. A selection keeps the `access` the person
   saw through the queue and the assignment. If the target can't give exactly
   that any more, Lever refuses the message and asks the person to pick again. An
-  exact target without `access` is refused. If the parent later calls
-  `delegate` with another target, more access or more than one assignment on
-  that turn, Lever asks the person to confirm first.
+  exact target without `access` is refused.
+- The drawer also sends `{"kind":"saved","choice":{...}}` for a [role,
+  team or returning teammate](#named-teams). The `choice` has one `members`
+  entry per role in order. Each entry gives a `role`, a `target` with
+  `instance`, `model` and `effort`, the exact `access`, the role's `source`
+  and Git `blob` if personal, and `continue_child` only for a return.
+  For a fresh member with `access: "parent"` the drawer copies `mode`
+  from the target. This keeps the exact access shown even when a harness
+  cannot match Auto. For a return, copy `mode` from the teammate when
+  present and copy its `messages` flag to `choice`. If the selected mode
+  changes, choose again before sending. A change after Send needs confirmation before
+  the assignment can start. A team adds `team` and, for a personal team,
+  `team_source` and `team_blob`. Copy the selected paths and blob IDs from the offers in
+  `saved`. Lever rechecks those files and every member before accepting
+  or starting a queued message. Saving an unrelated file leaves the
+  selection and any pending approval intact.
+  Choosing a target starts no task. Lever asks for confirmation if the
+  parent changes an explicit choice, adds an assignment or substitutes a
+  different saved definition when calling `delegate`. If the assignment
+  fails, its result turn keeps the requested role and the choice to
+  start fresh or return to a particular child. A failed team member can
+  retry alone without repeating the team. When several assignments
+  fail, each can retry separately, with or without roles. A retry uses
+  the original choice once, even if another member reports while the
+  retry is running. A refusal in a partial group leaves one chance to
+  retry that assignment. A replacement or an extra assignment still
+  needs confirmation.
 
 Reply:
 
@@ -11826,6 +12015,11 @@ turns finished and which requests the person had declined when they
 assigned the work. A proposal can name its own goal. Earlier links,
 assignments, Agent handoffs and pending Stops stay in the database
 that recorded them. Use the Lever that made it to follow up that work.
+
+Version 78 records the [role or team](#named-teams) the person chose
+for a message, each member's access and any choice to return to an
+earlier thread. The files that define roles and teams stay in the
+Agent's home. A new database leaves those files and their history intact.
 
 Some indexes are not part of the schema's text, because they only make reads
 faster. Lever adds any that are missing each time it opens its database, so a

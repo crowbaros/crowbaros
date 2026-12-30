@@ -337,11 +337,13 @@ fn delegate_targets_reply(
     .ok()?;
     match reply {
         Reply::DelegateTargets {
+            saved,
             parent_mode,
             capacity,
             targets,
             ..
         } => Some(AgentEvent::DelegateTargets {
+            saved,
             parent_mode,
             capacity,
             key: key.clone(),
@@ -1009,6 +1011,7 @@ pub(super) fn start_with_stream_clone(
                     let threadless = key.thread.is_none();
                     let request = ClientRequest::DelegateTargets {
                         thread: key.thread.clone(),
+                        project: threadless.then(|| key.project.clone()).flatten(),
                         cwd: threadless.then(|| key.cwd.clone()).flatten(),
                         parent_instance: threadless.then(|| key.parent_instance.clone()).flatten(),
                         parent_mode: threadless.then(|| key.parent_mode.clone()).flatten(),

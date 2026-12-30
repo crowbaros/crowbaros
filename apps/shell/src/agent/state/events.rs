@@ -1552,6 +1552,7 @@ impl AgentState {
                 known,
             } => known && self.apply_commands(thread, instance, commands, false),
             AgentEvent::DelegateTargets {
+                saved,
                 key,
                 parent_mode,
                 capacity,
@@ -1560,7 +1561,8 @@ impl AgentState {
                 if key != self.delegate_targets_key() {
                     return false;
                 }
-                self.instances.set_delegate_targets(key, parent_mode, capacity, targets)
+                self.instances
+                    .set_delegate_targets(key, parent_mode, capacity, targets, saved)
             }
             AgentEvent::DelegateTargetsError { key, message } => {
                 if key != self.delegate_targets_key() {

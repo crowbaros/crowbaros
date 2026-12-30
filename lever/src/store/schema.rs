@@ -5,7 +5,7 @@ use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-pub(super) const SCHEMA_VERSION: u32 = 77;
+pub(super) const SCHEMA_VERSION: u32 = 78;
 
 pub(super) fn file_name(version: u32, schema: &str) -> String {
     let digest = format!("{:x}", Sha256::digest(schema));
@@ -247,6 +247,10 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          CREATE TEMP TRIGGER delete_access_source AFTER DELETE ON main.threads
          BEGIN
              DELETE FROM meta WHERE key='access_source:'||OLD.id;
+         END;
+         CREATE TEMP TRIGGER forget_task_choices AFTER DELETE ON main.tasks
+         BEGIN
+             DELETE FROM meta WHERE key IN ('task_role:'||OLD.id,'task_retry:'||OLD.id);
          END;
          CREATE TEMP TRIGGER forget_task_project AFTER DELETE ON main.task_groups
          BEGIN

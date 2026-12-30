@@ -36,10 +36,8 @@ impl Service {
         &self,
         membership: Option<&ThreadProject>,
     ) -> Result<ProjectStart, RequestOutcome> {
-        let id = match membership {
-            Some(ThreadProject::Chosen(id)) => id,
-            Some(ThreadProject::Matched(ids)) if ids.len() == 1 => &ids[0],
-            _ => return Ok(ProjectStart::default()),
+        let Some(id) = membership.and_then(ThreadProject::single) else {
+            return Ok(ProjectStart::default());
         };
         self.recorded()
             .project_start(id)

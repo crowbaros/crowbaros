@@ -2001,7 +2001,12 @@ impl AgentController {
                 } else if self.project_form_open() {
                     self.apply_action(ThreadAction::CancelMakeProject, &mut effects);
                 } else if self.menu().is_some() {
-                    self.slash_menu.dismiss_for(self.composer.current_draft.clone());
+                    if self.slash_menu.team_back() {
+                        self.state.clear_error();
+                        effects.push(AgentEffect::Focus(FocusTarget::Composer));
+                    } else {
+                        self.slash_menu.dismiss_for(self.composer.current_draft.clone());
+                    }
                     self.reconcile_ui(&mut effects);
                     effects.push(AgentEffect::NotifyDrawer);
                 } else if self.unfolded.changes.as_ref().is_some_and(|view| view.undo.is_some()) {

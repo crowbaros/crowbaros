@@ -6,18 +6,25 @@ use super::super::sides;
 use super::super::wire::{ReplyFrame, RequestOutcome, default_cwd, error_outcome};
 use super::ordinary::Giving;
 use super::{CatalogDirectory, LIMITED_ACCESS, Service, ThreadMeta, factory, storage};
+use crate::agent_home::Roster;
 use crate::project::{ProjectError, StartFolders};
 use crowbar_protocol::lever::{
     DelegateAccess, DelegateModel, DelegateStatus, DelegateTarget, ErrorCode, HarnessInstanceConfig, InstanceState,
-    ProjectDelegation, ReadOnlyTarget, Reply,
+    ProjectDelegation, ReadOnlyTarget, Reply, SavedDelegates,
 };
 
 pub(in crate::service) struct TargetsQuery<'a> {
     pub(in crate::service) thread: Option<&'a str>,
+    pub(in crate::service) project: Option<&'a str>,
     pub(in crate::service) cwd: Option<&'a str>,
     pub(in crate::service) parent_instance: Option<&'a str>,
     pub(in crate::service) parent_mode: Option<&'a str>,
     pub(in crate::service) instance: Option<&'a str>,
+}
+
+pub(super) struct ScopedRoster<'a> {
+    pub(super) roster: &'a Roster,
+    pub(super) project: Option<String>,
 }
 
 pub(super) struct Asking<'a> {
@@ -53,7 +60,7 @@ impl Service {
             None => (None, query.cwd.map_or_else(default_cwd, str::to_owned)),
         };
         if self.delegation_settings().is_none() {
-            return self.targets(&query, parent.as_ref(), &query_cwd, Some(&[]), None);
+            return self.targets(&query, parent.as_ref(), &query_cwd, Some(&[]), None, None);
         }
         if let Err(outcome) = self.instances_for_query(query.instance) {
             return outcome;
@@ -68,24 +75,38 @@ impl Service {
                 return error_outcome(error.code(), error.message());
             }
             Err(_) => {
-                return self.targets(&query, parent.as_ref(), &query_cwd, None, None);
+                return self.targets(&query, parent.as_ref(), &query_cwd, None, None, None);
             }
         };
+        let has_home = self.pending_actions().has_agent_home();
         let rules = self.project_delegation();
         if copy.is_none()
+            && query.project.is_none()
+            && !has_home
             && rules.is_empty()
             && self
                 .recorded()
                 .reserved_project_folders()
                 .is_ok_and(|roots| !self.catalog_needs_folder(&roots))
         {
-            return self.targets(&query, parent.as_ref(), &query_cwd, Some(&[]), None);
+            return self.targets(
+                &query,
+                parent.as_ref(),
+                &query_cwd,
+                Some(&[]),
+                None,
+                Some(ScopedRoster {
+                    roster: &Roster::default(),
+                    project: None,
+                }),
+            );
         }
         self.check_project_folders(
             peer,
             ProjectCheck::Targets {
                 caller,
                 thread: query.thread.map(str::to_owned),
+                project: query.project.map(str::to_owned),
                 parent_instance: query.parent_instance.map(str::to_owned),
                 parent_mode: query.parent_mode.map(str::to_owned),
                 instance: query.instance.map(str::to_owned),
@@ -132,12 +153,42 @@ impl Service {
                     .filter_map(|(rule, applies)| applies.then_some(rule))
                     .collect::<Vec<_>>()
             });
+        let project = match (
+            query.thread,
+            &result.checked_copy,
+            directory.and_then(CatalogDirectory::projects),
+        ) {
+            (Some(_), _, _) => None,
+            (_, Some((copy, _)), _) if query.project.is_none_or(|id| id == copy.project) => Some(copy.project.clone()),
+            (_, None, Some(folders)) => {
+                let root = crowbar_protocol::lever::LaunchWorkspace::Root {
+                    folder: Some(cwd.to_owned()),
+                };
+                let membership = match query.project {
+                    Some(id) => self.recorded().project_for_new_thread(Some(id), Some(&root), folders),
+                    None => self.recorded().starting_project(None, folders),
+                };
+                match membership {
+                    Ok(membership) => membership.single().map(str::to_owned),
+                    Err(error) => return error_outcome(error.code(), error.message()),
+                }
+            }
+            _ if query.project.is_some() => {
+                return error_outcome(ErrorCode::ProjectError, "Choose an available project folder.");
+            }
+            _ => None,
+        };
+        let saved = limits.as_ref().and_then(|_| {
+            let roster = result.roster.as_ref()?.as_ref().ok()?;
+            Some(ScopedRoster { roster, project })
+        });
         self.targets(
             query,
             parent.as_ref(),
             effective_cwd,
             limits.as_deref(),
             directory.and_then(|dir| dir.folders),
+            saved,
         )
     }
 
@@ -220,6 +271,7 @@ impl Service {
         cwd: &str,
         limits: Option<&[&ProjectDelegation]>,
         folders: Option<&StartFolders>,
+        saved: Option<ScopedRoster<'_>>,
     ) -> RequestOutcome {
         let directory = CatalogDirectory {
             cwd: Some(cwd),
@@ -234,17 +286,28 @@ impl Service {
             Ok(giver) => giver,
             Err(outcome) => return outcome,
         };
-        let instances = match self.instances_for_query(query.instance) {
+        let filter = query.instance.filter(|_| saved.is_none());
+        let instances = match self.instances_for_query(filter) {
             Ok(instances) => instances,
             Err(outcome) => return outcome,
         };
         let giving = giving.as_ref();
         let thread = query.thread.unwrap_or_default().to_owned();
         let delegation = self.delegation_settings().map(|settings| settings.when);
-        let targets: Vec<_> = instances
+        let mut targets: Vec<_> = instances
             .iter()
             .map(|inst| self.delegate_target(inst, directory, limits, giving))
             .collect();
+        let mut saved = saved
+            .zip(giving)
+            .and_then(|(saved, giving)| self.saved_delegates(query.thread, directory, limits, saved, giving, &targets));
+        if let Some(instance) = query.instance {
+            targets.retain(|target| target.instance == instance);
+            if let Some(saved) = &mut saved {
+                saved.roles.retain(|id, _| id == instance);
+                saved.members.retain(|member| member.target.instance == instance);
+            }
+        }
         let copies = match (query.thread, parent, giving) {
             (Some(thread), Some(parent), Some(giving)) => match self.copy_offer(thread, parent, giving, &targets) {
                 Ok(copies) => copies,
@@ -253,7 +316,7 @@ impl Service {
             _ => None,
         };
         let capacity = match query.thread.filter(|thread| {
-            targets.iter().any(takes_work)
+            has_delegate_choice(&targets, saved.as_deref())
                 || giving.is_some()
                     && query.instance.is_none()
                     && limits.is_some_and(<[_]>::is_empty)
@@ -271,6 +334,7 @@ impl Service {
             None => None,
         };
         reply(Reply::DelegateTargets {
+            saved,
             thread,
             parent_mode: giving.map_or(parent_mode, |giving| giving.mode.clone()),
             delegation,
@@ -278,6 +342,65 @@ impl Service {
             copies,
             targets,
         })
+    }
+
+    pub(super) fn saved_delegates(
+        &self,
+        thread: Option<&str>,
+        directory: CatalogDirectory<'_>,
+        limits: Option<&[&ProjectDelegation]>,
+        ScopedRoster { roster, project }: ScopedRoster<'_>,
+        giving: &Giving<'_>,
+        targets: &[DelegateTarget],
+    ) -> Option<Box<SavedDelegates>> {
+        if giving.limited.is_some() {
+            return None;
+        }
+        let project = match thread {
+            Some(thread) => self.recorded().delegation_project(thread).ok()?,
+            None => project,
+        };
+        let mut saved = SavedDelegates {
+            revision: roster.revision.clone(),
+            ..Default::default()
+        };
+        for target in targets {
+            let context = self.definition_context(&target.instance, project.clone());
+            let roles = roster.offers(&context).ok()?;
+            saved.roles.insert(target.instance.clone(), roles);
+        }
+        let context = self.definition_context(&giving.instance.id, project.clone());
+        let mut teams = roster.teams(&context).ok()?;
+        for team in &mut teams {
+            if team.problem.is_none() {
+                team.problem = team
+                    .members
+                    .iter()
+                    .find_map(|member| saved.member_problem(member, targets));
+            }
+        }
+        saved.teams = teams;
+        if let Some((thread, project)) = thread.zip(project.as_deref()) {
+            saved.members = self
+                .recorded()
+                .teammates(thread, project)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|member| self.returning_teammate(thread, directory, limits, giving, member))
+                .filter(|member| {
+                    saved
+                        .check_role(
+                            &member.role,
+                            &member.target,
+                            member.access,
+                            member.mode.as_deref(),
+                            targets,
+                        )
+                        .is_ok()
+                })
+                .collect();
+        }
+        Some(Box::new(saved))
     }
 
     pub(super) fn read_only_offer(
@@ -535,10 +658,13 @@ impl Service {
     }
 }
 
-pub(in crate::service) fn takes_work(target: &DelegateTarget) -> bool {
-    target.status == DelegateStatus::Available
-        || target
-            .read_only
-            .as_ref()
-            .is_some_and(|limited| limited.status == DelegateStatus::Available)
+pub(in crate::service) fn has_delegate_choice(targets: &[DelegateTarget], saved: Option<&SavedDelegates>) -> bool {
+    saved.is_some_and(|saved| !saved.members.is_empty())
+        || targets.iter().any(|target| {
+            target.status == DelegateStatus::Available
+                || target
+                    .read_only
+                    .as_ref()
+                    .is_some_and(|limited| limited.status == DelegateStatus::Available)
+        })
 }

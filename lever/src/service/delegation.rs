@@ -12,6 +12,7 @@ mod plan;
 mod project_queue;
 mod recovery;
 mod refusal;
+mod roles;
 mod targets;
 
 use super::Service;
@@ -39,10 +40,11 @@ pub(super) use card::{Card, Proposal};
 pub(super) use order::{NoStart, PlannedStart};
 pub(super) use plan::DelegatePlans;
 pub(super) use recovery::NoRecovery;
-pub(super) use targets::{TargetsQuery, takes_work};
+pub(super) use targets::{TargetsQuery, has_delegate_choice};
 
 pub(super) struct DelegateCheck<'a> {
     pub(super) thread: Option<&'a str>,
+    pub(super) project: Option<&'a str>,
     pub(super) cwd: &'a str,
     pub(super) parent_instance: Option<&'a str>,
     pub(super) parent_mode: Option<&'a str>,
@@ -579,7 +581,17 @@ impl Service {
         })
     }
 
-    pub(super) fn handle_delegate(&mut self, peer: u64, mut request: DelegateGroup) -> RequestOutcome {
+    pub(super) fn handle_delegate(&mut self, peer: u64, request: DelegateGroup) -> RequestOutcome {
+        if request.assignments.iter().any(|choice| choice.role.is_some()) {
+            if let Err(outcome) = self.admit_group(&request, false) {
+                return outcome;
+            }
+            return self.read_roles(peer, request, None);
+        }
+        self.give_persons_work(peer, request)
+    }
+
+    pub(super) fn give_persons_work(&mut self, peer: u64, mut request: DelegateGroup) -> RequestOutcome {
         let checked = self.admit_group(&request, false).and_then(|parent| {
             self.add_earlier_turns(&mut request)?;
             let members = self.propose(&DelegateRequester::Person, &parent, &request, None)?;
@@ -1292,7 +1304,11 @@ impl Service {
                 if self.recorded().being_deleted(tid) || self.recorded().stop_pending(Some(tid)) {
                     return Err(refused("The parent is being deleted or stopped."));
                 }
-                self.require_places(tid, 1)?;
+                let count = match check.delegate {
+                    SendDelegate::Saved { choice } => choice.members.len(),
+                    _ => 1,
+                };
+                self.require_places(tid, count)?;
                 let parent_inst = self.instance_config(check.parent_instance.unwrap_or(&parent.harness_instance));
                 let Some(parent_inst) = parent_inst.filter(|inst| inst.enabled) else {
                     return Err(refused("This thread’s harness cannot delegate tasks through Lever."));
@@ -1353,6 +1369,31 @@ impl Service {
             .iter()
             .map(|inst| self.delegate_target(inst, directory, limits_owned.as_deref(), giving.as_ref()))
             .collect();
+        if let SendDelegate::Saved { choice } = check.delegate {
+            let saved = check
+                .result
+                .and_then(|result| result.roster.as_ref()?.as_ref().ok())
+                .zip(giving.as_ref())
+                .and_then(|(roster, giving)| {
+                    self.saved_delegates(
+                        check.thread,
+                        directory,
+                        limits_owned.as_deref(),
+                        targets::ScopedRoster {
+                            roster,
+                            project: check.project.map(str::to_owned),
+                        },
+                        giving,
+                        &targets,
+                    )
+                })
+                .ok_or_else(|| {
+                    refused("Lever couldn’t check saved roles and teams. Check the choices and try again.")
+                })?;
+            return saved
+                .resolve_choice(choice, &targets)
+                .map_err(|reason| refused(&reason));
+        }
         resolve_delegate_target(&targets, check.delegate).map_err(|reason| refused(&reason))
     }
 

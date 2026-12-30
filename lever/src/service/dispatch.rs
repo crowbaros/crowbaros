@@ -14,7 +14,8 @@ use crate::channel::PeerProcess;
 use crate::log::Log;
 use crate::project::FolderJob;
 use crowbar_protocol::lever::{
-    ClientRequest, DelegateOutcome, ErrorCode, Event as WireEvent, GuidanceTarget, Reply as WireReply, TextName,
+    ClientRequest, DefinitionKind, DelegateOutcome, ErrorCode, Event as WireEvent, GuidanceTarget, Reply as WireReply,
+    TextName,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -731,9 +732,13 @@ impl Service {
                         "Only the person can inspect or change definitions.",
                     );
                 }
+                let secrets = self.secret_files();
                 if let crowbar_protocol::lever::AgentHomeRequest::Edit { path, text, .. } = &request
-                    && path.kind() == crowbar_protocol::lever::DefinitionKind::Project
-                    && self.secret_files().private_on_this_machine(text)
+                    && match path.kind() {
+                        DefinitionKind::Project => secrets.private_on_this_machine(text),
+                        DefinitionKind::Role | DefinitionKind::Team => !secrets.public_definition(path, text),
+                        _ => false,
+                    }
                 {
                     return error_outcome(ErrorCode::Refused, "Keep private values out of the Agent’s home.");
                 }
@@ -983,6 +988,7 @@ impl Service {
             ClientRequest::Delegate(request) => self.handle_delegate(peer_id, request.into()),
             ClientRequest::DelegateTargets {
                 thread,
+                project,
                 cwd,
                 parent_instance,
                 parent_mode,
@@ -991,6 +997,7 @@ impl Service {
                 peer_id,
                 TargetsQuery {
                     thread: thread.as_deref(),
+                    project: project.as_deref(),
                     cwd: cwd.as_deref(),
                     parent_instance: parent_instance.as_deref(),
                     parent_mode: parent_mode.as_deref(),

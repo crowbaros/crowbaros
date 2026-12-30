@@ -54,6 +54,45 @@ impl Lab {
 }
 
 #[test]
+fn one_name_can_identify_a_skill_a_role_and_a_team_without_combining_their_instructions() {
+    let mut lab = Lab::new();
+    lab.start();
+    let (project, folder) = lab.project("book");
+    let role = format!("project/{project}/roles/check.md");
+    let team = "global/teams/check.json";
+    let wording = "Review the citations separately.";
+    let body = check("Read the chapter and compare the totals.");
+    lab.save(SKILL, None, &body);
+    lab.save(&role, None, wording);
+    lab.save(team, None, r#"{"members":[{"role":"check"}]}"#);
+    lab.ask(json!({"op":"instances"}));
+    let models = lab.ask(json!({"op":"models","instance":"fixture","cwd":folder}));
+    assert_eq!(models["reply"], "models", "{models}");
+
+    let calls = [
+        json!({"name":READ,"arguments":{"name":NAME}}),
+        json!({"name":"delegate_targets","arguments":{"instance":"fixture"}}),
+    ];
+    let (thread, replies) = lab.call_skills(None, &folder, &calls);
+    assert_eq!(replies[0], json!({"path":SKILL,"text":body}));
+    let saved = &replies[1]["saved"];
+    for (offers, path) in [(&saved["roles"]["fixture"], role.as_str()), (&saved["teams"], team)] {
+        let choice = offers
+            .as_array()
+            .and_then(|items| items.iter().find(|item| item["name"] == NAME));
+        assert_eq!(
+            choice.map(|item| &item["source"]["selected"]),
+            Some(&json!(path)),
+            "{replies:?}"
+        );
+    }
+    let text = lab.skill_catalog("fixture", &thread);
+    assert!(text.contains(DESCRIPTION) && !text.contains(wording));
+    assert!(!saved.to_string().contains(wording) && !saved.to_string().contains(DESCRIPTION));
+    assert_eq!(applying(&lab.of(&thread)["started"]), [(SKILL, "applies")]);
+}
+
+#[test]
 fn each_harness_gets_only_the_personal_skills_for_its_scope_and_project() {
     let mut lab = Lab::new();
     lab.start();

@@ -572,8 +572,8 @@ const MAX_EXPECTED_FILES: usize = 32;
 const MAX_EXPECTED_FILE_BYTES: usize = 1024;
 
 const DELEGATE_FIELDS: &str = "Give a key and one to three assignments, each with an instance, Model, effort and brief. \
-     Access, after, continue_child, context, files, workspace, done_when and stop_when belong to one assignment. \
-     Messages, earlier_turns, alternatives and report belong to the whole request.";
+     Role, access, after, continue_child, context, files, workspace, done_when and stop_when belong to one assignment. \
+     Team, messages, earlier_turns, alternatives and report belong to the whole request.";
 
 pub(super) fn delegate_request(value: Value) -> Result<DelegateRequest, RequestOutcome> {
     let invalid = |message: &str| error_outcome(ErrorCode::InvalidRequest, message);
@@ -664,6 +664,14 @@ pub(super) fn validate_group(group: &crate::store::DelegateGroup) -> Result<(), 
                 .components()
                 .all(|part| matches!(part, std::path::Component::Normal(_) | std::path::Component::CurDir))
     };
+    if let Some(team) = &group.team {
+        if crowbar_protocol::lever::DefinitionPath::try_from(format!("global/teams/{team}.json")).is_err() {
+            return invalid("Choose a team by name from the available teams.");
+        }
+        if group.assignments.iter().any(|choice| choice.role.is_none()) {
+            return invalid("Give each team member a role in the team’s order.");
+        }
+    }
     if group.earlier_turns && !group.messages {
         return invalid(
             "Earlier turns go only to delegates that exchange messages. Turn messages on or choose text for context.",
@@ -689,6 +697,11 @@ pub(super) fn validate_group(group: &crate::store::DelegateGroup) -> Result<(), 
         return invalid(&reason);
     }
     for choice in &group.assignments {
+        if let Some(role) = &choice.role
+            && crowbar_protocol::lever::DefinitionPath::try_from(format!("global/roles/{role}.md")).is_err()
+        {
+            return invalid("Choose a role by name from the available roles.");
+        }
         check_workspace(choice)?;
     }
     let mut continued = std::collections::HashSet::new();
@@ -770,7 +783,11 @@ pub(super) fn validate_group(group: &crate::store::DelegateGroup) -> Result<(), 
         if group.prompt(choice).len() > MAX_ASSIGNMENT_BYTES {
             return Err(error_outcome(
                 ErrorCode::InvalidRequest,
-                "Keep the brief, conditions and selected context within 64 KiB including formatting.",
+                if choice.role.is_some() {
+                    "Keep the role, brief, conditions and selected context within 64 KiB including formatting."
+                } else {
+                    "Keep the brief, conditions and selected context within 64 KiB including formatting."
+                },
             ));
         }
     }
@@ -1592,6 +1609,10 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
         "delegate-targets" => {
             let thread = optional_filled(value, "thread", "Expected thread to be a non-empty string or null.")?;
             let cwd = optional_absolute(value, "cwd")?;
+            let project = optional_filled(value, "project", "Expected a project ID or null.")?;
+            if project.is_some() && (thread.is_some() || cwd.is_none()) {
+                return refused("Give a project and folder for a new thread, or the existing thread alone.");
+            }
             let parent_instance = optional_filled(value, "parent_instance", INSTANCE_OR_NULL)?;
             let parent_mode = optional_filled(
                 value,
@@ -1610,6 +1631,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             let instance = optional_filled(value, "instance", INSTANCE_OR_NULL)?;
             ClientRequest::DelegateTargets {
                 thread,
+                project,
                 cwd,
                 parent_instance,
                 parent_mode,
@@ -2174,6 +2196,7 @@ fn send_delegate(value: &Value) -> Decoded<Option<SendDelegate>> {
             effort,
             ..
         } if valid_part(instance) && valid_part(model) && valid_part(effort) => Ok(Some(delegate)),
+        SendDelegate::Saved { choice } if choice.is_valid() => Ok(Some(delegate)),
         SendDelegate::Named { name }
             if !name.trim().is_empty()
                 && name.len() <= MAX_DELEGATE_NAME_BYTES
@@ -3180,6 +3203,7 @@ mod tests {
                 ..Default::default()
             }),
             ClientRequest::Delegate(crowbar_protocol::lever::DelegateRequest {
+                team: None,
                 thread: thread(),
                 turn: 4,
                 key: "council".into(),
@@ -3189,6 +3213,7 @@ mod tests {
                 alternatives: false,
                 report: crowbar_protocol::lever::TaskReport::Group,
                 assignments: vec![crowbar_protocol::lever::Assignment {
+                    role: None,
                     instance: "work".into(),
                     model: "chosen".into(),
                     effort: "high".into(),
@@ -3206,6 +3231,7 @@ mod tests {
             }),
             ClientRequest::DelegateTargets {
                 thread: Some(thread()),
+                project: None,
                 cwd: None,
                 parent_instance: None,
                 parent_mode: None,
@@ -3213,6 +3239,7 @@ mod tests {
             },
             ClientRequest::DelegateTargets {
                 thread: None,
+                project: some("p-book"),
                 cwd: some("/tmp/project"),
                 parent_instance: some("opencode"),
                 parent_mode: some("full-access"),

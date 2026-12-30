@@ -177,6 +177,10 @@ pub(crate) const SCENES: &[&str] = &[
     "delegates-retry-spent",
     "delegate-ask",
     "delegate-ask-group",
+    "role-picker",
+    "team-picker",
+    "team-return",
+    "team-manage",
     "delegate-picker",
     "delegate-empty",
     "delegates-interrupted",
@@ -1327,6 +1331,29 @@ mod tests {
                     let snapshot = controller.render_snapshot();
                     assert!(snapshot.assignment(1).unwrap().waits_to_retry(), "{name}");
                     assert!(!state.turns()[0].has_agent_activity(), "{name}");
+                }
+                "role-picker" | "team-picker" | "team-return" | "team-manage" => {
+                    assert_eq!(state.instance_unusable(), None, "{name}");
+                    assert!(state.can_send(), "{name}");
+                    let expected = match name {
+                        "role-picker" => "role:reviewer",
+                        "team-picker" => "team:second-look",
+                        "team-return" => "return:t-first",
+                        _ => "member:researcher",
+                    };
+                    let menu = controller.render_snapshot().menu.unwrap();
+                    assert!(menu.items.iter().any(|item| item.id == expected), "{name} {menu:?}");
+                    if name == "team-manage" {
+                        for (role, model, access) in [
+                            ("researcher", "Astra", "Ask first"),
+                            ("reviewer", "GPT-5.4", "Read-only commands"),
+                        ] {
+                            let id = format!("member:{role}");
+                            let item = menu.items.iter().find(|item| item.id == id).unwrap();
+                            assert!(item.detail.contains(access), "{item:?}");
+                            assert!(item.label.contains(model) && item.detail.contains("high"), "{item:?}");
+                        }
+                    }
                 }
                 "delegate-picker" | "delegate-empty" => {
                     assert!(state.delegate_targets_known());

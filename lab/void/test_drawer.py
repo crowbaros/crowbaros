@@ -122,6 +122,30 @@ class ProjectGallery(unittest.TestCase):
             ('nested', []), ('grandchild', []), ('project-queue', []),
         ])
 
+    def test_role_and_team_captures_check_back_and_removal_before_returning_to_a_teammate(self):
+        steps = []
+        keys = []
+
+        def run(tool, *args):
+            self.assertEqual(tool, 'wtype')
+            keys.extend(key for flag, key in pairwise(args) if flag == '-k')
+
+        def capture(number, name, **options):
+            self.assertEqual(number, len(steps))
+            steps.append((name, list(keys)))
+            keys.clear()
+
+        with patch.object(project_gallery, 'gallery_scene') as scene:
+            scene.return_value.__enter__.return_value = run, capture, 0, 0
+            project_gallery.teams()
+        self.assertEqual(steps, [
+            ('role-and-file', []), ('role-targets', ['Return']), ('role-selected', ['Down', 'Return']),
+            ('team', []), ('first-member', ['Return']), ('second-member', ['Return']),
+            ('back-to-first', ['Escape']), ('team-selected', ['Return', 'Down', 'Return']), ('draft', []),
+            ('current-team', []), ('change-reviewer', ['Down', 'Return']), ('back-to-team', ['Escape']),
+            ('removed', ['Down', 'Return']), ('return-choice', []), ('return-selected', ['Return']),
+        ])
+
     def test_open_delegate_captures_follow_both_editors_and_the_mode_keyboard_path(self):
         steps = []
         keys = []
@@ -397,6 +421,20 @@ class ProjectGallery(unittest.TestCase):
                 self.assertFalse(render(all_rows, all_rows - {missing}, scroll=20))
             before[140:148] = [background * 40 + ink * 40 + background * (width - 80)] * 8
             self.assertFalse(render({1, 2}, all_rows, scroll=20))
+
+    def test_a_team_menu_can_cover_the_canvas_below_the_header_at_large_text(self):
+        def frame(theme, rows):
+            image = b'P6\n100 100\n255\n'
+            return project_gallery.changed_frame(image + rows, 100, 100, theme, None, team_menu=True)
+
+        for theme in ('dark', 'light'):
+            canvas = bytes(CANVAS[theme]) * 100
+            ink = bytes([232 if theme == 'dark' else 28]) * 300
+            panel = bytes([72]) * 300
+            self.assertIsNone(frame(theme, bytes(30000)))
+            self.assertIsNone(frame(theme, canvas * 100))
+            self.assertIsNone(frame(theme, panel * 90 + ink * 10))
+            self.assertIsNotNone(frame(theme, canvas * 10 + panel * 80 + ink * 10))
 
     def test_a_blink_or_a_blank_display_does_not_stand_in_for_a_new_state(self):
         def frame(pixels, previous=None):

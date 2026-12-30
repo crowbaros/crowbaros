@@ -94,6 +94,7 @@ pub(crate) struct CatalogScope {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct DelegateTargetsKey {
     pub(crate) thread: Option<String>,
+    pub(crate) project: Option<String>,
     pub(crate) cwd: Option<String>,
     pub(crate) parent_instance: Option<String>,
     pub(crate) parent_mode: Option<String>,
@@ -542,6 +543,7 @@ pub(crate) enum AgentEvent {
         known: bool,
     },
     DelegateTargets {
+        saved: Option<Box<crowbar_protocol::lever::SavedDelegates>>,
         parent_mode: String,
         capacity: Option<crowbar_protocol::lever::DelegateCapacity>,
         key: DelegateTargetsKey,

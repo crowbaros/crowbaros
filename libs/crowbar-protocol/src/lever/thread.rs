@@ -287,6 +287,8 @@ impl RecoveryState {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<Box<super::TaskRole>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fleet: Option<Box<super::FleetTaskView>>,
     pub access: DelegateAccess,
     /// The mode the child has now, or the one it was given when it is gone. A
@@ -2616,6 +2618,7 @@ mod proofs {
             _ => TaskState::Other(String::new()),
         };
         TaskSummary {
+            role: None,
             fleet: None,
             access: DelegateAccess::Commands,
             mode: String::new(),

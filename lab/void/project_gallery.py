@@ -120,13 +120,17 @@ def older_threads_visible(before, after, width):
     return True
 
 
-def changed_frame(ppm, width, height, theme, previous, *, channels=8000, older=False):
+def changed_frame(ppm, width, height, theme, previous, *, channels=8000, older=False, team_menu=False):
     stride = width * 3
     header = f'P6\n{width} {height}\n255\n'.encode()
     if not ppm.startswith(header) or len(ppm) != len(header) + stride * height:
         raise ValueError('Expected a complete RGB image from grim')
     rows = [ppm[i:i + stride] for i in range(len(header), len(ppm), stride)]
     if previous is None:
+        if team_menu:
+            band = height // 10
+            header, composer = rows[:band], rows[-band:]
+            return rows if canvas_fraction(header, theme) > 0.2 and frames_differ(header, composer) else None
         return rows if canvas_fraction(rows, theme) > 0.2 else None
     if older:
         return rows if older_threads_visible(previous, rows, width) else None
@@ -158,7 +162,7 @@ def gallery_scene(scene, binary, theme, place, width, text, env, log, directory,
             def settled():
                 nonlocal candidate
                 pixels = changed_frame(run(*grab, '-t', 'ppm', '-'), width, height, theme, previous,
-                                       channels=channels, older=name == 'older')
+                                       channels=channels, older=name == 'older', team_menu=scene == 'team-manage')
                 ready = pixels is not None and candidate == pixels
                 candidate = pixels
                 return pixels if ready else None
@@ -317,6 +321,39 @@ def paired_tasks(*args):
         capture(6, 'decision')
 
 
+def teams(*args):
+    with gallery_scene('role-picker', *args) as (run, capture, _, _):
+        capture(0, 'role-and-file')
+        run('wtype', '-s', '160', '-k', 'Return')
+        capture(1, 'role-targets')
+        run('wtype', '-s', '160', '-k', 'Down', '-s', '100', '-k', 'Return')
+        capture(2, 'role-selected')
+    with gallery_scene('team-picker', *args) as (run, capture, _, _):
+        capture(3, 'team')
+        run('wtype', '-s', '160', '-k', 'Return')
+        capture(4, 'first-member')
+        run('wtype', '-s', '160', '-k', 'Return')
+        capture(5, 'second-member', channels=300)
+        run('wtype', '-s', '160', '-k', 'Escape')
+        capture(6, 'back-to-first', channels=300)
+        run('wtype', '-s', '160', '-k', 'Return', '-s', '160', '-k', 'Down', '-s', '100', '-k', 'Return')
+        capture(7, 'team-selected')
+        run('wtype', '-s', '160', 'before merging')
+        capture(8, 'draft', channels=300)
+    with gallery_scene('team-manage', *args) as (run, capture, _, _):
+        capture(9, 'current-team')
+        run('wtype', '-s', '160', '-k', 'Down', '-s', '100', '-k', 'Return')
+        capture(10, 'change-reviewer')
+        run('wtype', '-s', '160', '-k', 'Escape')
+        capture(11, 'back-to-team')
+        run('wtype', '-s', '160', '-k', 'Down', '-s', '100', '-k', 'Return')
+        capture(12, 'removed')
+    with gallery_scene('team-return', *args) as (run, capture, _, _):
+        capture(13, 'return-choice')
+        run('wtype', '-s', '160', '-k', 'Return')
+        capture(14, 'return-selected')
+
+
 def open_delegate(*args):
     with gallery_scene('delegate-editing', *args) as (_, capture, _, _):
         capture(0, 'first-editor')
@@ -424,6 +461,8 @@ def main(argv=None):
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--check-tools', action='store_true',
                        help='Check the host tools on PATH and exit without building or starting a display')
+    group.add_argument('--teams', action='store_true',
+                       help='Choose a saved role, team or returning teammate and edit the current team')
     group.add_argument('--subagent-controls', action='store_true',
                        help='Follow a workflow, stop one reader and write to a subagent with the keyboard')
     group.add_argument('--delegates', action='store_true',
@@ -450,7 +489,10 @@ def main(argv=None):
         return
 
     layouts = LAYOUTS
-    if options.subagent_controls:
+    if options.teams:
+        prefix, check, steps = 'teams', teams, 15
+        layouts = (LAYOUTS[0], ('drawer', 360, 'large'))
+    elif options.subagent_controls:
         prefix, check, steps = 'subagent-controls', subagent_controls, 12
         layouts = (LAYOUTS[0], ('drawer', 360, 'large'), LAYOUTS[-1])
     elif options.delegates:

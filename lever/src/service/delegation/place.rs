@@ -307,6 +307,7 @@ mod tests {
     fn assignment(asked: Asked, file: Option<&str>, after: &[u32]) -> Assignment {
         let goes_on = matches!(asked, Asked::GoesOnHere | Asked::GoesOnInItsCopy);
         Assignment {
+            role: None,
             instance: "fake".into(),
             model: "example".into(),
             effort: "high".into(),
