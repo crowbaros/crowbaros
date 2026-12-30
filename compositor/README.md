@@ -1624,7 +1624,7 @@ alike.
 | `src/client.rs` | One connected client: its connection, who it is, and its objects |
 | `src/globals.rs` | Globals and the registry |
 | `src/thread_sockets.rs` | Per-thread Wayland sockets managed by Lever via `crowbar_agent_manager_v1` |
-| `src/trees/` | Window trees (#530, #544) in `mod.rs` (nodes, bounds and order), `app.rs` (an app's tree with its surface commit), `bridge.rs` (Lever's bridge, `crowbar_agent_tree_bridge_v1`, and each tree and change it gives), and `readers.rs` (reads on a thread's socket under its shares, the watch asked of the bridge, and the waits) |
+| `src/trees/` | Window trees (#530, #544, #1675) in `mod.rs` (nodes, bounds and order), `app.rs` (an app's tree with its surface commit), `bridge.rs` (Lever's bridge and each tree and change it gives), `agent/mod.rs` (reads, watches and waits under a thread's shares) and `agent/acts.rs` (live command and control checks and delivery) |
 | `src/window_actions.rs` | `crowbar_windows_v1`: the actions on windows and workspaces for a thread and for the person's `crowbar`, the shell's surfaces out of reach, the lock, the note of the person typing, and the hold a thread's `starting_app` puts on the keyboard |
 | `src/agent_context.rs` | `crowbar_agent_context_v1`: the desktop context, sent whole on bind and on `refresh`, and as changes after |
 | `src/agent_ops/` | `crowbar_agent_ops_v1` on a thread's socket: `ops.rs` (each op's `crowbar_agent_op_v1` object, and how many may wait), `clipboard.rs` (descriptor-streamed clipboard and selection reads), and `events.rs` (the `share_take` event) |

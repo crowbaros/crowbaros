@@ -749,14 +749,21 @@ impl Service {
         let timeout = Duration::from_millis(effective_ms.max(500) + pacing_budget_ms + 4000);
 
         if let PendingInputOp::Tree { id, .. } = op {
-            let key = alias
-                .as_deref()
-                .filter(|_| {
-                    !self
-                        .fetch_fulcrum_snapshot()
-                        .is_some_and(|desktop| fulcrum::window_of_thread(&desktop, id, thread_id).is_some())
-                })
-                .unwrap_or(thread_id);
+            let key = if let Some(pending) = alias.as_deref() {
+                let probe = crate::agent_ops::ThreadInputOp::Wait {
+                    window_id: id,
+                    wait_ms: 0,
+                };
+                match self.with_thread_wayland_socket(thread_id, thread_id, |path| {
+                    crate::agent_ops::send_input_op_on_socket(path, &probe, Duration::from_secs(4))
+                }) {
+                    Ok(_) => thread_id,
+                    Err(FulcrumError::NotShared) => pending,
+                    Err(error) => return Err(error),
+                }
+            } else {
+                thread_id
+            };
             return self.on_thread_socket(thread_id, key, |service, path| {
                 crate::agent_ops::send_input_op_with_pump(path, &wire_op, timeout, || {
                     service.fulcrum.drain_events();

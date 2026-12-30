@@ -41,7 +41,7 @@ const ACTIONS: u32 = action::CLICK
 fn stale() -> (&'static str, String) {
     (
         "invalid_request",
-        "The window or control changed. Read its tree again.".into(),
+        "The tree expired or the window or control changed. Read its tree again.".into(),
     )
 }
 

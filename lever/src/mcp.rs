@@ -1068,7 +1068,7 @@ fn set_wait_definition() -> Value {
 fn tree_action_definition() -> Value {
     json!({
         "name": TOOL_ACT_ON_TREE,
-        "description": "Take one command or control action offered by read_tree. Use the same window and revision. A personal window needs a use share. Check the result before repeating an action.",
+        "description": "Take one command or control action offered by read_tree. Use the same window and revision. Accessibility bus trees expire after 30 seconds without a reader. A personal window needs a use share. Check the result before repeating an action.",
         "inputSchema": {
             "type": "object",
             "properties": {

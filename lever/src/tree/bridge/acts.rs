@@ -32,7 +32,6 @@ impl<B: Bus> BridgeCore<B> {
         {
             return None;
         }
-        let (role, actions) = window.bindings.get(&node)?;
         let mut path = vec![target];
         let mut parent = target.parent;
         while parent != 0 {
@@ -56,16 +55,18 @@ impl<B: Bus> BridgeCore<B> {
                 key = child.clone();
                 live = self.bus.node(&key).ok()?;
             }
-            if !live.states.showing()
+            let binding = window.bindings.get(&expected.id)?;
+            if (expected.parent != 0 && !live.states.showing())
+                || live.role != binding.role
+                || live.actions != binding.actions
+                || long_name(&live.name) != binding.long_name
                 || describe(&live, expected.id, expected.parent, expected.index, offset, scale) != *expected
             {
                 return None;
             }
         }
-        if live.role != *role || live.actions != *actions || live.name != target.name {
-            return None;
-        }
-        let mut choices = actions
+        let mut choices = live
+            .actions
             .iter()
             .enumerate()
             .filter(|(_, name)| vocab::actions(std::slice::from_ref(name), live.states, false) & action != 0);

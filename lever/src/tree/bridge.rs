@@ -22,6 +22,7 @@ use std::{
 
 use super::vocab::{self, AtspiStates};
 pub use crate::wayland::{OutNode, Output, SCALE_ONE, Watch};
+use sha2::{Digest, Sha256};
 
 /// Where a node is on the bus: the app's bus name and the node's path.
 pub type NodeKey = (String, String);
@@ -131,11 +132,22 @@ pub(super) use acts::Prepared;
 
 static NEXT_STAMP: AtomicU32 = AtomicU32::new(1);
 
+#[derive(PartialEq)]
+struct Binding {
+    role: u32,
+    actions: Vec<String>,
+    long_name: Option<[u8; 32]>,
+}
+
+fn long_name(name: &str) -> Option<[u8; 32]> {
+    (name.len() > NAME_BYTES).then(|| Sha256::digest(name.as_bytes()).into())
+}
+
 #[derive(Default)]
 struct Walk {
     nodes: BTreeMap<u32, OutNode>,
     focus: u32,
-    bindings: BTreeMap<u32, (u32, Vec<String>)>,
+    bindings: BTreeMap<u32, Binding>,
 }
 
 struct Watched {
@@ -144,7 +156,7 @@ struct Watched {
     ids: HashMap<NodeKey, u32>,
     next_id: u32,
     sent: BTreeMap<u32, OutNode>,
-    bindings: BTreeMap<u32, (u32, Vec<String>)>,
+    bindings: BTreeMap<u32, Binding>,
     stamp: u32,
     focus: u32,
     /// What Fulcrum was last told when no tree could be read.
@@ -267,7 +279,7 @@ pub fn match_frame<B: Bus>(bus: &mut B, watch: &Watch) -> Result<NodeKey, String
         let app = bus.summary(&root).map_err(|_| unread())?;
         for key in app.children {
             if key.0 != root.0 {
-                return Err(unread());
+                continue;
             }
             let frame = bus.summary(&key).map_err(|_| unread())?;
             frames.push((key, frame));
@@ -393,12 +405,23 @@ fn describe(node: &RawNode, id: u32, parent: u32, index: u32, offset: (i32, i32)
         name: cap(&node.name, NAME_BYTES),
         value: value_of(node),
         states: vocab::states(node.states),
-        actions: vocab::actions(&node.actions, node.states, takes_value),
+        actions: offered_actions(node, takes_value),
         x: unscale_coord(x.saturating_add(offset.0), scale),
         y: unscale_coord(y.saturating_add(offset.1), scale),
         width: unscale_coord(w.max(0), scale).max(0),
         height: unscale_coord(h.max(0), scale).max(0),
     }
+}
+
+fn offered_actions(node: &RawNode, takes_value: bool) -> u32 {
+    let mut seen = vocab::actions(&[], node.states, takes_value);
+    let mut ambiguous = 0;
+    for name in &node.actions {
+        let bit = vocab::actions(std::slice::from_ref(name), node.states, false);
+        ambiguous |= bit & seen;
+        seen |= bit;
+    }
+    seen & !ambiguous
 }
 
 impl<B: Bus> BridgeCore<B> {
@@ -600,7 +623,7 @@ impl<B: Bus> BridgeCore<B> {
                 continue;
             }
             let id = self.id_for(window_id, &key);
-            let out_node = describe(&node, id, parent, index, offset, scale);
+            let mut out_node = describe(&node, id, parent, index, offset, scale);
             let size = 64 + out_node.role.len() + out_node.name.len() + out_node.value.len();
             if bytes + size > MAX_BYTES {
                 break;
@@ -609,13 +632,22 @@ impl<B: Bus> BridgeCore<B> {
             if node.states.focused() {
                 walk.focus = id;
             }
-            if out_node.actions & vocab::INVOKABLE != 0 {
-                walk.bindings.insert(id, (node.role, node.actions));
+            if key.0 == frame.0 && (parent == 0 || walk.bindings.contains_key(&parent)) {
+                walk.bindings.insert(
+                    id,
+                    Binding {
+                        role: node.role,
+                        actions: node.actions,
+                        long_name: long_name(&node.name),
+                    },
+                );
+            } else {
+                out_node.actions &= !vocab::INVOKABLE;
             }
             walk.nodes.insert(id, out_node);
             if depth < MAX_DEPTH {
                 for (i, child) in node.children.into_iter().take(MAX_CHILDREN).enumerate() {
-                    if child.0 == frame.0 && seen.insert(child.clone()) {
+                    if seen.insert(child.clone()) {
                         queue.push_back((child, None, id, i as u32, depth + 1));
                     }
                 }
