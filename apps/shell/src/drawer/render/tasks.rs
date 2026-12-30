@@ -359,13 +359,41 @@ pub(super) fn task_title(task: &TaskSummary) -> String {
     }
 }
 
+pub(super) fn stop_group_help(tasks: &[TaskSummary]) -> &'static str {
+    for task in tasks.iter().filter(|task| task.active_and_attached()) {
+        if let Some(FleetTaskView::Outgoing { handoff, .. }) = task.fleet.as_deref() {
+            return if *handoff {
+                "Cancel the report and request Stop. Keep handoffs open or use fleet sync. Only the assigned machine can confirm Stop."
+            } else {
+                "Cancel the report and request Stop. Use fleet sync for each paired task to send Stop and check the result. Independent threads keep working."
+            };
+        }
+    }
+    "Stop unfinished work in this group and cancel its report. Independent threads keep working."
+}
+
 pub(super) fn paired_task_note(task: &TaskSummary) -> Option<String> {
     let fleet = task.fleet.as_deref()?;
     let mut label = fleet.location();
     let action = match fleet.status()? {
         FleetTaskState::Question => "Answer with fleet decide",
+        FleetTaskState::Stopping if matches!(fleet, FleetTaskView::Outgoing { handoff: true, .. }) => {
+            "Keep handoffs open or use fleet sync"
+        }
         FleetTaskState::Stopping => "Send or check Stop with fleet sync",
         FleetTaskState::Unsent => "Start with fleet sync",
+        FleetTaskState::Unconfirmed
+            if matches!(
+                fleet,
+                FleetTaskView::Outgoing {
+                    handoff: true,
+                    child: None,
+                    ..
+                }
+            ) =>
+        {
+            "Check the owner first · fleet sync can send the brief"
+        }
         FleetTaskState::Unconfirmed => "Check with fleet sync",
         FleetTaskState::OutcomeUnknown => "Work may still be running there",
         FleetTaskState::Working if task.independent => "Independent",
@@ -1125,18 +1153,11 @@ impl AgentSurface {
             && tasks.iter().any(TaskSummary::can_stop_group)
             && let Some(thread) = parent.thread()
         {
-            let help = if tasks.iter().any(|task| {
-                task.active_and_attached() && task.fleet.as_deref().and_then(FleetTaskView::status).is_some()
-            }) {
-                "Cancel the report and request Stop. Use fleet sync for each paired task to send Stop and check the result. Independent threads keep working."
-            } else {
-                "Stop unfinished work in this group and cancel its report. Independent threads keep working."
-            };
             heading = heading.child(
                 self.stop_button(
                     parent,
                     Some("Stop group"),
-                    help,
+                    stop_group_help(tasks),
                     AgentIntent::StopGroup {
                         parent: thread.into(),
                         group: first.group.clone(),

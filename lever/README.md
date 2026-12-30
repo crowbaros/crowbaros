@@ -4082,7 +4082,8 @@ gives the limit. The child has already started and keeps its link.
 A local task can end while Stop still needs confirmation on another
 machine. Its `delegates.pending_stops` lists the local threads with
 paired assignments to sync. Use `crowbar-agent tasks THREAD` on each
-one to find the assignment and its `fleet sync` command. A confirmed
+one to find the assignment. Open handoff routes carry Stop automatically.
+For other pending tasks use the listed `fleet sync` command. A confirmed
 Stop or an independent child drops out of that list. If the local wait
 ends without an answer, `delegates.stop_unconfirmed` is true on the
 stopped branch. Work may still be running on the other machine. Deleting
@@ -6120,6 +6121,13 @@ cannot make the thread into a project. See the [caller checks](../docs/developme
    [`delegate-targets`](#delegate-targets). Use an instance, Model and effort
    exactly as listed.
 
+   With no instance filter an ordinary main session also sees `paired`
+   when the person has [offered a destination](fleet-tasks.md#let-the-agent-hand-off-a-task)
+   to this parent. Each entry gives a temporary `offer`, the machine's
+   name and public ID, the destination `thread`, its last checked
+   `capacity` and read-only `targets`. Reopening gives a new offer.
+   A pairing or linked project alone adds no targets.
+
    If no choice is available, including after an instance filter, the
    bridge returns just an empty `targets` list and a `message` for the
    person. If Lever can't confirm the parent's access, the message says so
@@ -6161,6 +6169,35 @@ cannot make the thread into a project. See the [caller checks](../docs/developme
    ]}
    ```
 
+   For a handoff, give the exact offer in `paired` and one read-only
+   assignment. Copy the instance, Model, effort and access from the same
+   target. The brief may include a purpose, `done_when` and `stop_when`.
+   Leave out messages, context, files, workspaces, continuations and
+   dependencies. Group purpose and any project goal stay local.
+
+   ```json
+   {"key":"citations","paired":"offer-from-delegate-targets","assignments":[
+     {"instance":"review","model":"example","effort":"high",
+      "access":"commands","brief":"Check the references."}
+   ]}
+   ```
+
+   The person reviews every handoff in the parent. Lever checks the
+   caller, live offer, folder and limits before review and again after
+   approval. Lever saves the group before contact. Its `delegated`
+   receipt has one task with `access` and `fleet`. Read the machine,
+   destination thread, state and any child from `fleet`. When
+   `unconfirmed` is true the last known state may be stale.
+   Keep the task ID. Do not create a second task.
+   If no child is confirmed, check with the owner before asking the
+   person to use `fleet sync`. It can send the brief and start work.
+   If the reply gets lost, repeat the identical call on the same turn
+   with the original key and offer. Even after the offer closes this
+   returns the saved receipt without resending the brief.
+   The open route collects the assigned answer for one group report.
+   For a question ask the person to use `fleet decide`. A protected
+   decision stays on the machine that requires it.
+
    The call takes as long as [the copies](#where-a-delegate-works) it asks for.
    The receipt is the same `delegated` reply. If every choice is
    unavailable, the bridge suggests checking Lever Settings, choosing another
@@ -6200,9 +6237,11 @@ cannot make the thread into a project. See the [caller checks](../docs/developme
    work given under it. To stop the whole group, pass
    `{"group":"group-a"}` with the group ID from the receipt. This also
    cancels the group's pending automatic return. Give exactly one ID.
-   The person uses `fleet stop` to cancel a single paired assignment.
-   A group Stop remains pending for work already sent to another machine
-   until the person uses `fleet sync` and that machine confirms the outcome.
+   Either ID stops an Agent handoff's one-member group and cancels
+   its report. Only the person can stop one member of a terminal
+   assignment with `fleet stop`. Stop remains pending for work sent
+   elsewhere until the assigned machine confirms the outcome. An open
+   handoff route sends it automatically. Otherwise use `fleet sync`.
    Lever checks the live main session, parent and folder. It leaves
    independent threads alone, even when every child is independent and
    only the report can be cancelled. A question the person queued for a child
@@ -7963,8 +8002,9 @@ omit live counts.
 
 A paired assignment can keep running until the other machine gets
 Stop. A current listing includes `pending_stops` on each affected goal.
-The field names the local threads where a person can send or confirm
-Stop with `fleet sync`. A change receipt gives the same current list
+The field names the local threads where a person can check each Stop.
+An open handoff route sends Stop automatically. Otherwise use
+`fleet sync`. A change receipt gives the same current list
 outside the saved revision, including on replay. The list survives
 Resume and is omitted when no Stop needs confirmation. Use the task
 record to check the outcome, including any lost contact.
@@ -11290,7 +11330,12 @@ The first start with a new name therefore lists no earlier threads, projects,
 copies or waits. The folders beside the database and each thread's own files
 stay, with any work in them that is saved nowhere else.
 
-Two unfinished steps are forgotten as well:
+Unfinished work can still need attention.
+
+- **A [paired assignment](fleet-tasks.md) without a confirmed outcome**
+  can still be running on its owner. Pairings live outside the database.
+  The assignment, receipt and any pending Stop stay in the database that
+  recorded them. Check the owner before sending the same work again.
 
 - **A Provider's key that was waiting for removal** stays in the keyring, and
   Lever no longer reports it. With the keyring unlocked, the person can remove
