@@ -139,7 +139,7 @@ fn place(path: &DefinitionPath) -> (&crowbar_protocol::lever::DefinitionScope, &
 
 fn skill_heading() -> String {
     format!(
-        "## Personal skills\n\nWhen relevant, call {TOOL_READ_PERSONAL_SKILL} with the name to read the saved skill. These are separate from harness and repository skills with the same name. They grant no access.\n"
+        "## Personal skills\n\nWhen relevant, call {TOOL_READ_PERSONAL_SKILL} with the name. Read every page, using next as offset. These skills are separate from harness and repository skills with the same name. They grant no access.\n"
     )
 }
 

@@ -320,7 +320,7 @@ impl ParentCalls {
                     tool: tool.to_owned(),
                     arguments: input.clone(),
                     ordinary_only: child.is_none()
-                        && (crate::mcp::names_history_caller(tool, input) || tool == crate::mcp::TOOL_REQUEST_THREAD)
+                        && (crate::mcp::names_read_caller(tool, input) || tool == crate::mcp::TOOL_REQUEST_THREAD)
                         && !main_event(message),
                 },
             );

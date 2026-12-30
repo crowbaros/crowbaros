@@ -743,10 +743,10 @@ impl Service {
         (slot.limited.is_none() && !slot.env_stale && slot.kill_wanted.is_none()).then_some(slot.instance_id.as_str())
     }
 
-    pub(super) fn personal_skill(&self, thread: &str, name: &str) -> Option<&crate::agent_home::Skill> {
+    pub(super) fn personal_skill(&self, thread: &str, caller: &str, name: &str) -> Option<&crate::agent_home::Skill> {
         let slot = self.harnesses.slots.get(&HarnessKey::Thread(thread.into()))?;
         let (session, skills) = slot.skills.as_ref()?;
-        if slot.harness.session_for_thread(thread)? != session {
+        if caller != session || slot.harness.session_for_thread(thread)? != caller {
             return None;
         }
         skills.get(name)

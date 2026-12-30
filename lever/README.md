@@ -1336,10 +1336,15 @@ A thread with neither gets no added text.
 
 Ask for a skill by name, for example “Use my personal check skill.” The
 Agent can call `read_personal_skill` with `{"name":"check"}` to get the
-source `path` and the full saved `text` of that `SKILL.md`. Lever checks
-the calling turn and session before and after reading the saved version.
-The tool accepts only a listed name. It cannot choose another project,
-path or revision. Lever keeps the text out of its record of the tool call.
+source `path` and saved `text` of that `SKILL.md`. Each reply fits in
+24,000 bytes of JSON. If a reply includes `next`, the Agent uses that
+byte position as `offset` with the same name until it has all the text.
+Every page reads the same saved version. Only the main session that
+received the list can read it. A harness's native helpers cannot use
+their parent's list. Lever checks the calling turn and session before
+and after each read. The tool accepts only a listed name and an optional
+offset. It cannot choose another project, path or revision. Lever keeps
+the text out of its record of the tool call.
 The harness may retain it in its own history.
 
 Personal skills from the Agent's home have their own list. Lever leaves
@@ -1408,7 +1413,9 @@ An Agent cannot ask.
   `personal` or `missing`, and the tools Lever's bridge offers the thread. A
   skill counts only in a folder that kind of harness was seen to read: its
   own skills folder, `~/.agents/skills` for Codex and OpenCode, and
-  `~/.claude/skills` for OpenCode. `unavailable` says what the thread cannot
+  `~/.claude/skills` for OpenCode. While the harness is idle, this list
+  still shows whether it supports `read_personal_skill`. Only an active
+  session can read a skill. `unavailable` says what the thread cannot
   have now and why. A harness that is off or removed offers nothing.
 
 When Lever cannot answer, the reply is `guidance-refused` with the same

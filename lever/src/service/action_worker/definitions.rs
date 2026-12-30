@@ -34,13 +34,13 @@ pub(in crate::service) struct SkillLookup {
     pub(in crate::service) token: String,
     pub(in crate::service) session: String,
     pub(in crate::service) turn: u64,
-    pub(in crate::service) subagent: Option<String>,
     pub(in crate::service) skill: Skill,
+    pub(in crate::service) offset: usize,
 }
 
 pub(in crate::service) struct SkillRead {
     pub(in crate::service) lookup: SkillLookup,
-    pub(in crate::service) text: Option<String>,
+    pub(in crate::service) page: Result<String, &'static str>,
 }
 
 enum Finished {
@@ -165,8 +165,12 @@ impl Definitions {
         }
         let home = self.home.clone().ok_or(UNAVAILABLE)?;
         if !self.spawn("personal-skill", wake, move || {
-            let text = lookup.skill.read(&home).ok();
-            Finished::Skill(Box::new(SkillRead { lookup, text }))
+            let page = lookup
+                .skill
+                .read(&home)
+                .map_err(|_| "Could not read this version of the skill. Check the Agent's home.")
+                .and_then(|text| crate::mcp::skills::page(&lookup.skill.path, &text, lookup.offset));
+            Finished::Skill(Box::new(SkillRead { lookup, page }))
         }) {
             return Err(UNAVAILABLE);
         }

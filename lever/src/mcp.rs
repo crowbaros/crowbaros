@@ -14,6 +14,7 @@ pub(crate) mod goals;
 pub(crate) mod notes;
 mod project_actions;
 pub(crate) mod secret;
+pub(crate) mod skills;
 pub(crate) mod thread_request;
 
 pub(crate) use project_actions::{
@@ -286,8 +287,9 @@ pub(crate) const MAIN_TOOLS: &[&str] = &[
     TOOL_RUN_PROJECT_SCRIPT,
 ];
 
-pub(crate) fn names_history_caller(tool: &str, arguments: &Value) -> bool {
-    tool == TOOL_LIST_THREADS && arguments.get("search").is_some()
+pub(crate) fn names_read_caller(tool: &str, arguments: &Value) -> bool {
+    tool == TOOL_READ_PERSONAL_SKILL
+        || tool == TOOL_LIST_THREADS && arguments.get("search").is_some()
         || tool == TOOL_READ_THREAD && arguments.get("thread_id").is_some()
 }
 
@@ -955,20 +957,6 @@ pub(crate) fn private_tool_detail(kind: &str, title: &str) -> bool {
                     .split_whitespace()
                     .next_back()
                     .is_some_and(|tool| tool.eq_ignore_ascii_case(TOOL_GENERATE_IMAGE))))
-}
-
-pub(crate) fn personal_skill_tool() -> Value {
-    json!({
-        "name": TOOL_READ_PERSONAL_SKILL,
-        "description": "Read a personal skill listed for this session. Returns its source path and saved SKILL.md text.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 64}},
-            "required": ["name"],
-            "additionalProperties": false
-        },
-        "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
-    })
 }
 
 pub(crate) fn generate_image_tool_definition(steer_target: Option<&str>) -> Value {
@@ -1992,9 +1980,9 @@ fn serve_input(
                 };
                 let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
                 let named = |prefix| extra_meta_session_key.is_some_and(|key: &str| key.starts_with(prefix));
-                let history = names_history_caller(tool_name, &arguments);
+                let named_read = names_read_caller(tool_name, &arguments);
                 let meta_session = if is_main_tool(tool_name)
-                    || history && extra_meta_session_key.is_some()
+                    || named_read && extra_meta_session_key.is_some()
                     || matches!(tool_name, TOOL_REQUEST_SECRET | TOOL_REQUEST_THREAD | TOOL_KEEP_NOTE)
                         && named(CALL_META_KEY)
                     || matches!(tool_name, TOOL_MAKE_PROJECT | TOOL_REQUEST_THREAD | TOOL_KEEP_NOTE)
@@ -2015,7 +2003,7 @@ fn serve_input(
                         };
                         meta.get(key)?.as_str().filter(|v| !v.is_empty()).map(str::to_owned)
                     })
-                } else if history
+                } else if named_read
                     && let Some(meta) = params.get("_meta")
                     && let (Some(first), Some(second)) = (meta.get("sessionId"), meta.get("session_id"))
                     && first != second
@@ -2108,7 +2096,7 @@ mod tests {
         extra.push(update_project_tool());
         extra.push(run_project_script_tool());
         extra.push(generate_image_tool_definition(None));
-        extra.push(personal_skill_tool());
+        extra.push(skills::definition());
         let names = extra
             .iter()
             .map(|t| t["name"].as_str().unwrap())
@@ -2908,12 +2896,13 @@ mod tests {
 
     #[test]
     fn personal_skills_have_a_read_only_tool_on_supporting_sessions() {
-        let tool = personal_skill_tool();
+        let tool = skills::definition();
         let name = TOOL_READ_PERSONAL_SKILL;
         assert_eq!(tool["name"], name);
         assert!(is_builtin_tool(name) && AUTO_ALLOWED_BUILTIN_TOOLS.contains(&name));
         assert_eq!(tool["annotations"]["readOnlyHint"], true);
         assert_eq!(tool["inputSchema"]["required"], json!(["name"]));
+        assert_eq!(tool["inputSchema"]["properties"]["offset"]["type"], "integer");
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
         assert!(
             tool_definitions()

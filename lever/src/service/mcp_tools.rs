@@ -487,7 +487,7 @@ impl Service {
         self.refresh_actions();
         let mut tools = self.actions.mcp_tool_definitions();
         if self.takes_personal_skills(thread) {
-            tools.push(mcp::personal_skill_tool());
+            tools.push(mcp::skills::definition());
         }
         if self.offers_main_tools(thread) {
             let child = self.began_as_delegate(thread);
@@ -702,6 +702,9 @@ impl Service {
         }
         if tool == mcp::TOOL_KEEP_NOTE {
             return self.suggest_note(peer_id, &owner_tid, &call, log);
+        }
+        if tool == mcp::TOOL_READ_PERSONAL_SKILL {
+            return self.read_personal_skill(peer_id, owner_tid, &call);
         }
         if matches!(tool, mcp::TOOL_UPDATE_PROJECT | mcp::TOOL_RUN_PROJECT_SCRIPT) {
             return self.agent_change_project(peer_id, owner_tid, &call);
@@ -929,9 +932,6 @@ impl Service {
             return self.run_task_tool(peer_id, &thread_id, caller, op, log);
         }
         match tool {
-            mcp::TOOL_READ_PERSONAL_SKILL => {
-                self.read_personal_skill(peer_id, thread_id, caller_session_id, is_subagent, &call)
-            }
             mcp::TOOL_MAKE_PROJECT => {
                 let turn = match self.recorded().tool_caller(
                     &thread_id,

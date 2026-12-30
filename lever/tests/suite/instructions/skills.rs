@@ -1,5 +1,6 @@
 use super::{Lab, applying};
-use crate::common::{live_log_entries, resume, text_of};
+use crate::common::{live_log_entries, read_until, resume, text_of, turn_events};
+use crowbar_protocol::lever::MAX_DEFINITION_BYTES;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
@@ -122,6 +123,22 @@ fn each_harness_gets_only_the_personal_skills_for_its_scope_and_project() {
 }
 
 #[test]
+fn idle_threads_show_the_skill_reader_only_when_the_harness_supports_it() {
+    let mut lab = Lab::new();
+    lab.start();
+    let (_, folder) = lab.project("book");
+    lab.save(SKILL, None, &check("Check the opening."));
+    let threads =
+        ["fixture", "claude", "opencode", "plain"].map(|instance| (instance, lab.turn(None, instance, &folder)));
+    lab.restart();
+    for (instance, thread) in threads {
+        let seen = lab.of(&thread);
+        let available = seen["capabilities"]["tools"].as_array().unwrap().contains(&json!(READ));
+        assert_eq!(available, instance != "plain", "{instance}");
+    }
+}
+
+#[test]
 fn personal_skills_load_on_demand_without_changing_same_named_repository_or_harness_skills() {
     let mut lab = Lab::new();
     let arguments = json!({"name":NAME});
@@ -240,6 +257,106 @@ fn personal_skills_follow_the_saved_session_even_across_a_body_only_edit_then_re
 }
 
 #[test]
+fn a_working_native_helper_has_no_skill_list_of_its_own() {
+    let mut lab = Lab::new();
+    lab.start();
+    let (_, folder) = lab.project("book");
+    lab.save(SKILL, None, &check("Check the opening."));
+    let gate = lab.dir.0.join("hold-child");
+    fs::write(&gate, "").unwrap();
+    let sent = lab.ask(json!({"op":"send","instance":"fixture","cwd":folder,"text":"child skill"}));
+    let thread = sent["thread"].as_str().unwrap();
+    let peer = lab.peer.as_mut().unwrap();
+    let child = read_until(peer, |event| {
+        matches!(event["event"].as_str(), Some("subagent" | "failed" | "done"))
+    });
+    assert_eq!(child["state"], "working", "{child}");
+    fs::remove_file(gate).unwrap();
+    let events = turn_events(peer, thread, 1);
+    let reply: Value = serde_json::from_str(&text_of(&events)).unwrap();
+    assert_eq!(reply["isError"], true, "{reply}");
+    assert!(!reply.to_string().contains("Check the opening."));
+    let (_, read) = lab.read_skills(Some(thread), &folder, &[json!({"name":NAME})]);
+    assert_eq!(read, [json!({"path":SKILL,"text":check("Check the opening.")})]);
+}
+
+#[test]
+fn a_claude_helper_cannot_read_the_parents_personal_skill_through_the_shared_bridge() {
+    let mut lab = Lab::new();
+    let read = |id| json!({"step":"call_mcp","id":id,"server":"crowbar","tool":READ,"arguments":{"name":NAME}});
+    let claude = json!({"version":"2.1.345","rules":[{"contains":ASK,"steps":[
+        {"step":"subagent","task_id":"helper","tool_use_id":"helper-step","description":"Check","prompt":"Help",
+            "steps":[read("helper-call"),{"step":"text","text":"Finished"}]},
+        read("parent-call"),{"step":"text","text":"Reviewed"}
+    ]}]});
+    lab.start_with(claude, vec![]);
+    let (_, folder) = lab.project("book");
+    lab.save(SKILL, None, &check("Check the opening."));
+    let (thread, _) = lab.send(None, "claude", &folder, ASK);
+    let calls = live_log_entries(&lab.dir.0.join("claude.log"))
+        .into_iter()
+        .filter(|event| event["event"] == "mcp")
+        .map(|event| json!([event["id"], event["ok"]]))
+        .collect::<Vec<_>>();
+    assert_eq!(calls, [json!(["helper-call", false]), json!(["parent-call", true])]);
+    let record = resume(lab.peer.as_mut().unwrap(), &thread);
+    assert!(!record.to_string().contains("Check the opening."));
+}
+
+#[test]
+fn an_opencode_skill_call_needs_the_callers_session_even_with_a_valid_bridge() {
+    let mut lab = Lab::new();
+    let ask = json!({"match":ASK,"steps":[{"kind":"mcp_call","id":"read","tool":READ,
+        "arguments":{"name":NAME},"send_meta_session":false,"reply":"{mcp_result}"}]});
+    lab.start_with(json!({}), vec![ask]);
+    let (_, folder) = lab.project("book");
+    lab.save(SKILL, None, &check("Check the opening."));
+    let (_, events) = lab.send(None, "opencode", &folder, ASK);
+    let answer = text_of(&events);
+    assert!(
+        answer.contains("session") && !answer.contains("Check the opening."),
+        "{answer}"
+    );
+}
+
+#[test]
+fn a_long_skill_fits_each_tool_reply_and_every_page_reads_the_same_version() {
+    let mut lab = Lab::new();
+    lab.start();
+    let (_, folder) = lab.project("book");
+    let pattern = "🔎é\"\\\t\r\n";
+    let room = MAX_DEFINITION_BYTES - check("").len();
+    let text = check(&(pattern.repeat(room / pattern.len()) + &"a".repeat(room % pattern.len())));
+    assert_eq!(text.len(), MAX_DEFINITION_BYTES);
+    let first = lab.save(SKILL, None, &text);
+    let thread = lab.turn(None, "fixture", &folder);
+    let mut args = json!({"name":NAME});
+    let mut joined = String::new();
+    for index in 0..10 {
+        let (_, pages) = lab.read_skills(Some(&thread), &folder, std::slice::from_ref(&args));
+        let page = &pages[0];
+        let bytes = page.to_string().len();
+        assert!(bytes <= 24_000, "A skill reply is {bytes} bytes");
+        assert_eq!(page["path"], SKILL);
+        let part = page["text"].as_str().unwrap();
+        assert!(!part.is_empty());
+        joined.push_str(part);
+        if index == 0 {
+            lab.save(SKILL, Some(&first), &check("Another version."));
+        }
+        let Some(next) = page.get("next") else { break };
+        assert_eq!(next, joined.len());
+        args["offset"] = next.clone();
+    }
+    assert!(joined == text);
+    let middle = text.find('🔎').unwrap() + 1;
+    let invalid = [json!(middle), json!(text.len() + 1), json!(-1), json!(0.5), json!(null)]
+        .map(|offset| json!({"name":NAME,"offset":offset}));
+    let (_, refused) = lab.read_skills(Some(&thread), &folder, &invalid);
+    assert!(refused.iter().all(|answer| answer["error"].is_string()));
+}
+
+#[test]
 fn an_earlier_list_in_history_cannot_authorize_reads_after_a_failed_start() {
     let mut lab = Lab::new();
     lab.start();
@@ -287,6 +404,12 @@ fn a_move_changes_which_skill_is_read_and_removing_an_override_reveals_the_broad
     let (thread, before) = lab.read_skills(None, &folder, &args);
     assert_eq!(before, [json!({"path":start,"text":check("Book.")})]);
     lab.move_after_first_turn(&thread, (&book, &folder), (&other, &destination));
+    assert!(
+        lab.of(&thread)["capabilities"]["tools"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(READ))
+    );
     let (_, moved) = lab.read_skills(Some(&thread), &destination, &args);
     assert_eq!(moved, [json!({"path":end,"text":check("Other.")})]);
     lab.remove(&end, &latest);
