@@ -9,6 +9,7 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::time::Instant;
 
 pub(in crate::claude) enum Change {
     Started(String),
@@ -36,7 +37,7 @@ pub(super) struct Batch {
 pub(super) struct Watch {
     requests: SyncSender<ReadRequest>,
     pub(super) results: Receiver<Batch>,
-    pub(super) reading: bool,
+    pub(super) reading_since: Option<Instant>,
 }
 
 pub(super) struct ReadRequest {
@@ -73,13 +74,13 @@ impl Watch {
         Some(Self {
             requests,
             results,
-            reading: false,
+            reading_since: None,
         })
     }
 
     pub(super) fn read(&mut self, request: ReadRequest) -> bool {
-        self.reading = self.requests.try_send(request).is_ok();
-        self.reading
+        self.reading_since = self.requests.try_send(request).is_ok().then(Instant::now);
+        self.reading_since.is_some()
     }
 }
 

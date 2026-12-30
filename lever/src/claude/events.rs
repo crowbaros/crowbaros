@@ -1437,7 +1437,11 @@ impl ClaudeHarness {
                             PendingSubagentLaunch {
                                 title,
                                 prompt,
-                                resume: workflow::resume_from(&input),
+                                resume: if name == "Workflow" {
+                                    workflow::resume_from(&input)
+                                } else {
+                                    None
+                                },
                             },
                         );
                         continue;

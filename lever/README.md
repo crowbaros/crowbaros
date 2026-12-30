@@ -10393,12 +10393,15 @@ reader finishes before the launch result arrives, Lever waits up to
 three seconds for that result to identify the folder. Once it knows the
 folder, Lever reads the available records before allowing three seconds
 for missing text. It fills any gaps from progress previews when the
-wait expires or the workflow ends.
+wait expires or the workflow ends. If Claude Code exits, Lever keeps
+reading completed work while the files yield records. It gives up on
+a stalled read after one second.
 
 A resumed workflow starts reading after the previous one finishes its
-last read. During that handoff the previous workflow keeps only the
-readers it already knows. Only readers in the new launch’s progress
-updates appear under it. They keep the work in their shared transcripts.
+last read. From the explicit resume call, the finishing workflow keeps
+only the readers it already knows. Only readers in the new launch’s
+progress updates appear under it. They keep the work in their shared
+transcripts.
 
 The reader’s parent is part of the [database schema](#which-databases-lever-opens).
 On the first start with this schema, Lever opens an empty database.

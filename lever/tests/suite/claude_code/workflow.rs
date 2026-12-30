@@ -968,7 +968,7 @@ fn relaunch(steps: &[Value], resume: bool) -> Vec<Value> {
     relaunch
 }
 
-fn cached_reader(first_progress: bool, backlog: usize) {
+fn cached_reader(first_progress: bool, backlog: usize, group_state: &str) {
     let dir = TempDir::new();
     let mut script = launch();
     let steps = script["rules"][0]["steps"].as_array_mut().unwrap();
@@ -988,8 +988,15 @@ fn cached_reader(first_progress: bool, backlog: usize) {
     } else {
         steps.extend([result, preview]);
     }
-    steps.extend(pause);
-    let (lever, mut peer, thread, _) = own_turns::configured(&dir.0, &script, &[]);
+    if group_state == "working" {
+        steps.extend(pause);
+    } else {
+        if group_state == "done" {
+            steps.push(event("task_notification", json!({"status":"completed"})));
+        }
+        steps.push(json!({"step":"exit_mid_turn","code":1}));
+    }
+    let (lever, mut peer, thread, turn) = own_turns::configured(&dir.0, &script, &[]);
     read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "In progress.");
     let folder = read_blue(&dir.0, Some("Blue is complete."));
     fs::write(folder.join("journal.jsonl"), "{\"type\":\"phase\"}\n".repeat(backlog)).unwrap();
@@ -1003,12 +1010,16 @@ fn cached_reader(first_progress: bool, backlog: usize) {
         assert_eq!(reader["state"], "working", "{reader}");
         steer(&mut other, &thread, "Continue the survey");
     }
-    read_until(&mut peer, |v| {
-        v["event"] == "subagent" && v["title"] == "Check blue" && v["state"] == "done"
-    });
+    if group_state == "working" {
+        read_until(&mut peer, |v| {
+            v["event"] == "subagent" && v["title"] == "Check blue" && v["state"] == "done"
+        });
+    } else {
+        turn_events(&mut peer, &thread, turn);
+    }
     let saved = resume(&mut other, &thread);
     let rows = &saved["turns"][0]["subagents"];
-    assert_eq!(rows[0]["state"], "working");
+    assert_eq!(rows[0]["state"], group_state, "{rows}");
     let reader = &rows[1];
     assert_eq!(reader["state"], "done");
     assert_eq!(reader["acts"][0]["detail"], "Blue chapter.", "{reader}");
@@ -1020,17 +1031,29 @@ fn cached_reader(first_progress: bool, backlog: usize) {
 
 #[test]
 fn native_controls_cached_completion_before_the_launch_result_keeps_the_full_read() {
-    cached_reader(true, 0);
+    cached_reader(true, 0, "working");
 }
 
 #[test]
 fn native_controls_cached_completion_waits_for_a_large_journal_to_drain() {
-    cached_reader(false, 32_768);
+    cached_reader(false, 32_768, "working");
+}
+
+#[test]
+fn native_controls_cached_completion_drains_a_large_journal_when_claude_exits() {
+    for state in ["interrupted", "done"] {
+        cached_reader(false, 32_768, state);
+    }
 }
 
 #[test]
 fn native_controls_an_immediate_resume_preserves_the_previous_workflows_last_read() {
-    for (replacement, progress_first) in [(false, false), (true, false), (true, true)] {
+    for (replacement, pause_before) in [
+        (false, None),
+        (true, None),
+        (true, Some("result")),
+        (true, Some("start")),
+    ] {
         let dir = TempDir::new();
         let mut script = launch();
         let steps = script["rules"][0]["steps"].as_array_mut().unwrap();
@@ -1046,17 +1069,23 @@ fn native_controls_an_immediate_resume_preserves_the_previous_workflows_last_rea
             });
         }
         batch.push(event("task_notification", json!({"status":"completed"})));
-        let delayed_result = progress_first.then(|| second.remove(2));
+        let delayed = match pause_before {
+            Some("start") => second.split_off(1),
+            Some("result") => vec![second.remove(2)],
+            _ => Vec::new(),
+        };
         batch.extend(second);
         let finished = event(
             "task_notification",
             json!({"status":"completed","task_id":"next","run_id":"second-run","tool_use_id":"second"}),
         );
         let mut after = Vec::new();
-        if let Some(result) = delayed_result {
-            after.extend([steps[6].clone(), result, finished]);
-        } else {
+        if delayed.is_empty() {
             batch.push(finished);
+        } else {
+            after.push(steps[6].clone());
+            after.extend(delayed);
+            after.push(finished);
         }
         let frames = batch.iter().map(|step| &step["message"]).collect::<Vec<_>>();
         *steps = steps[5..7].to_vec();
@@ -1100,14 +1129,18 @@ fn native_controls_an_immediate_resume_preserves_the_previous_workflows_last_rea
         }
         let mut other = handshake(&lever.person);
         steer(&mut other, &thread, "Resume the survey");
-        if progress_first {
+        if let Some(pause_before) = pause_before {
             read_until(&mut peer, |v| {
                 v["event"] == "subagent" && v["title"] == "Survey" && v["state"] == "done"
             });
             let saved = resume(&mut other, &thread);
             let rows = saved["turns"][0]["subagents"].as_array().unwrap();
-            assert_eq!(rows.len(), 5, "{rows:?}");
-            assert!(rows[4]["acts"].as_array().unwrap().is_empty());
+            if pause_before == "start" {
+                assert_eq!(rows.len(), 3, "{rows:?}");
+            } else {
+                assert_eq!(rows.len(), 5, "{rows:?}");
+                assert!(rows[4]["acts"].as_array().unwrap().is_empty());
+            }
             steer(&mut other, &thread, "Confirm the launch");
         }
         read_until(&mut peer, |v| {
