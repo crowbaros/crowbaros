@@ -34,6 +34,269 @@ fn parent_in(mode: &str, tasks: &[Value]) -> Value {
         {"turn":1,"message":"Fix the limit","state":"done","answer":"Given out","tasks":tasks}]})
 }
 
+fn open_delegate(drawer: &mut Drawer<'_>, access: DelegateAccess, independent: bool, working: bool) {
+    drawer.happens(super::picker_instances(true));
+    drawer.open_child();
+    let link =
+        json!({"thread":"parent","turn":1,"group":"retry","task":"fix","access":access,"independent":independent});
+    drawer.hear(
+        &json!({"reply":"resumed","thread":"child","instance":"work","model":"example","effort":"high",
+        "parent":link,"mode":"full-access","working":working,"turns":[{"turn":1,"message":"Fix the limit",
+        "state":if working {"working"} else {"done"}}]}),
+    );
+    drawer.hear(&json!({"reply":"models","instance":"work","supported":true,
+        "models":[{"id":"example","name":"Example"}],"modes":[
+            {"id":"plan","name":"Plan"},{"id":"ask-first","name":"Ask first"},{"id":"full-access","name":"Full access"}]}));
+}
+
+#[gpui::test]
+fn an_open_delegate_tracks_only_its_own_overlap_warnings_without_moving_focus(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 360.);
+    open_delegate(&mut drawer, DelegateAccess::Parent, false, true);
+    drawer.type_draft("Keep typing");
+    let mut row = task("working");
+    let event = |row: &Value| json!({"event":"task","thread":"parent","task":row});
+    let warning = |kind: &str| {
+        json!({"thread":"other","title":"Add a test","evidence":kind,
+        "files":["worker/store.rs"],"count":1})
+    };
+    let expected = "worker/store.rs may also be changed by “Add a test”.";
+    let reported = "worker/store.rs also edited by “Add a test”.";
+    row["overlaps"] = json!([warning("expected")]);
+    drawer.hear(&json!({"reply":"task-parent","thread":"child","parent":parent(&[row.clone()])}));
+    assert_eq!(
+        shown(drawer.win, Role::Alert, expected).len(),
+        1,
+        "{:?}",
+        drawer.labels()
+    );
+    row["overlaps"] = json!([]);
+    drawer.hear(&event(&row));
+    assert!(!drawer.shows(expected));
+    let mut other = row.clone();
+    other["id"] = json!("other");
+    other["child"]["thread"] = json!("other");
+    other["overlaps"] = json!([warning("reported")]);
+    drawer.hear(&event(&other));
+    assert!(!drawer.shows(reported));
+    row["overlaps"] = json!([warning("reported")]);
+    drawer.hear(&event(&row));
+    let bounds = shown(drawer.win, Role::Alert, reported);
+    assert_eq!(bounds.len(), 1, "{:?}", drawer.labels());
+    let tree = crowbar_ui::capture_window_tree(drawer.win).unwrap();
+    let (_, alert) = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some(reported))
+        .unwrap();
+    assert_eq!(alert.live(), Some(gpui::accesskit::Live::Polite));
+    assert_eq!(alert.value(), Some(reported));
+    let stop = shown(drawer.win, Role::Button, "Stop task")[0];
+    assert!(stop.y1 <= bounds[0].y0, "{stop:?} {bounds:?}");
+    assert_eq!(drawer.draft(), "Keep typing");
+    assert!(drawer.composer_focused());
+    row["overlaps"] = json!([]);
+    drawer.hear(&event(&row));
+    assert!(!drawer.shows(reported));
+    row["overlaps"] = json!([warning("reported")]);
+    drawer.hear(&event(&row));
+    assert!(drawer.shows(reported));
+    drawer.hear(&json!({"event":"deleted","thread":"parent"}));
+    assert!(!drawer.shows(reported));
+    assert!(drawer.composer_focused());
+}
+
+#[gpui::test]
+fn an_open_delegate_discards_warnings_when_the_parent_is_unavailable(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 360.);
+    let mut row = task("working");
+    row["overlaps"] = json!([{"thread":"parent","evidence":"unattributed","files":["notes.md"],"count":1}]);
+    let warning = "notes.md changed while the parent worked too. Lever can’t tell who changed it.";
+    let earlier = json!({"reply":"task-parent","thread":"child","parent":{"thread":"parent","more":true,
+        "earlier_tasks":[row],"turns":[{"turn":2,"message":"Next","state":"done"}]}});
+    open_delegate(&mut drawer, DelegateAccess::Parent, false, true);
+    drawer.hear(&earlier);
+    assert!(drawer.shows(warning));
+    row["overlaps"] = json!([]);
+    drawer.hear(&json!({"event":"task","thread":"parent","task":row}));
+    assert!(!drawer.shows(warning));
+    open_delegate(&mut drawer, DelegateAccess::Parent, false, true);
+    drawer.hear(&earlier);
+    assert!(drawer.shows(warning));
+    drawer.happens(AgentEvent::Disconnected);
+    assert!(!drawer.shows(warning));
+    drawer.happens(connected());
+    open_delegate(&mut drawer, DelegateAccess::Parent, false, true);
+    drawer.hear(&json!({"reply":"task-parent","thread":"child"}));
+    drawer.hear(&earlier);
+    assert!(!drawer.shows(warning));
+}
+
+#[test]
+fn an_open_delegate_keeps_stop_on_the_keyboard_above_several_warnings_at_large_text() {
+    use crate::agent::types::AgentCommand;
+    let (mut cx, model) = large_text_drawer(child_drawer);
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let mut drawer = Drawer::with_model(&mut cx, 360., model);
+    drawer.win.simulate_resize(size(px(360.), px(540.)));
+    open_delegate(&mut drawer, DelegateAccess::Parent, true, true);
+    let mut row = task("working");
+    row["independent"] = json!(true);
+    row["overlaps"] = json!([
+        {"thread":"sibling","title":"Add a restart test","evidence":"reported","files":["worker/store.rs"],"count":3},
+        {"thread":"parent","evidence":"unattributed","files":["worker/store.rs"],"count":1},
+        {"thread":"other","title":"Handle a second attempt after a restart","evidence":"expected",
+          "files":["worker/retry.rs"],"count":1}
+    ]);
+    drawer.hear(&json!({"reply":"task-parent","thread":"child","parent":parent(&[row])}));
+    let stop = shown(drawer.win, Role::Button, "Stop thread")[0];
+    let warnings = shown(drawer.win, Role::Group, "Overlapping edits")[0];
+    let scale = drawer.win.update(|w, _| f64::from(w.scale_factor()));
+    assert!(
+        stop.x1 <= 360. * scale && stop.y1 <= warnings.y0 && warnings.y1 < 320. * scale,
+        "{stop:?} {warnings:?}"
+    );
+    assert!(drawer.composer_focused());
+    super::focus_button(drawer.win, "Stop thread");
+    drawer.win.simulate_keystrokes("tab end");
+    drawer.win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(drawer.win).unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(id, node)| { *id == tree.focus && node.label() == Some("Overlapping edits") })
+    );
+    let last = "worker/retry.rs may also be changed by “Handle a second attempt after a restart”.";
+    let shown = shown(drawer.win, Role::Alert, last)[0];
+    assert!(
+        shown.y1 <= warnings.y1 + scale && shown.y1 > warnings.y0,
+        "{shown:?} {warnings:?}"
+    );
+    drawer.win.simulate_keystrokes("shift-tab");
+    drawer.win.simulate_keystrokes("enter");
+    drawer.win.run_until_parked();
+    assert!(drawer.commands.try_iter().any(|command| matches!(command,
+        AgentCommand::Stop { thread, .. } if thread == "child")));
+}
+
+#[gpui::test]
+fn an_open_delegate_can_choose_only_its_mode_and_keeps_the_confirmed_choice_on_refusal(cx: &mut TestAppContext) {
+    use crate::agent::types::AgentCommand;
+    let mut drawer = Drawer::open(cx, 360.);
+    open_delegate(&mut drawer, DelegateAccess::Parent, false, false);
+    drawer.type_draft("Keep this draft");
+    let choices = |drawer: &Drawer<'_>| {
+        drawer
+            .commands
+            .try_iter()
+            .filter_map(|command| match command {
+                AgentCommand::SetMode { thread, mode } => Some((thread, mode)),
+                AgentCommand::Send { .. } | AgentCommand::SetModel { .. } | AgentCommand::SetEffort { .. } => {
+                    panic!("{command:?}")
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    super::focus_button(drawer.win, "Full access");
+    drawer.win.simulate_keystrokes("enter");
+    drawer.win.run_until_parked();
+    assert!(!drawer.shows("Effort"));
+    assert!(!drawer.shows("Search Models"));
+    super::focus_button(drawer.win, "Ask first");
+    drawer.win.simulate_keystrokes("enter");
+    drawer.win.run_until_parked();
+    assert_eq!(choices(&drawer), [("child".into(), "ask-first".into())]);
+    drawer.hear(&json!({"reply":"mode-set","thread":"child","mode":"ask-first"}));
+    assert_eq!(drawer.draft(), "Keep this draft");
+    assert!(drawer.composer_focused());
+    drawer.hear(&json!({"event":"thread-updated","thread":"child","mode":"plan"}));
+    assert_eq!(shown(drawer.win, Role::Button, "Plan").len(), 1);
+    drawer.hear(&json!({"event":"thread-updated","thread":"child","mode":"ask-first"}));
+    drawer.click("mode");
+    drawer.click("picker-mode:full-access");
+    assert_eq!(choices(&drawer), [("child".into(), "full-access".into())]);
+    let reason = "This child can’t have more access than its parent. Change the parent’s access first or make this thread independent.";
+    drawer.hear(&json!({"reply":"error","code":"invalid-mode","message":reason}));
+    assert!(drawer.shows(reason), "{:?}", drawer.labels());
+    assert_eq!(shown(drawer.win, Role::Button, "Ask first").len(), 1);
+    assert_eq!(drawer.draft(), "Keep this draft");
+}
+
+#[gpui::test]
+fn an_open_delegate_can_choose_a_mode_by_keyboard_when_the_offer_arrives_after_enter(cx: &mut TestAppContext) {
+    use crate::agent::types::AgentCommand;
+    let mut drawer = Drawer::open(cx, 360.);
+    drawer.happens(super::picker_instances(true));
+    drawer.open_child();
+    drawer.hear(
+        &json!({"reply":"resumed","thread":"child","instance":"work","model":"example",
+        "parent":{"thread":"parent","turn":1,"group":"retry","task":"fix","access":"parent"},
+        "mode":"full-access","turns":[{"turn":1,"message":"Fix the limit","state":"done"}]}),
+    );
+    drawer.win.simulate_keystrokes("tab enter");
+    drawer.win.run_until_parked();
+    assert!(drawer.win.debug_bounds("picker-panel").is_some());
+    assert!(!drawer.shows("Search Models"));
+    drawer.hear(&json!({"reply":"models","instance":"work","supported":true,
+        "models":[{"id":"example","name":"Example"}],"modes":[
+            {"id":"ask-first","name":"Ask first"},{"id":"full-access","name":"Full access"}]}));
+    let tree = crowbar_ui::capture_window_tree(drawer.win).unwrap();
+    assert!(
+        tree.nodes.iter().any(|(id, node)| {
+            *id == tree.focus && node.label() == Some("Full access") && node.toggled() == Some(gpui::Toggled::True)
+        }),
+        "{:?}",
+        drawer.labels()
+    );
+    drawer.win.simulate_keystrokes("shift-tab enter");
+    drawer.win.run_until_parked();
+    assert!(drawer.commands.try_iter().any(|command| matches!(command,
+        AgentCommand::SetMode { thread, mode } if thread == "child" && mode == "ask-first")));
+    assert!(drawer.composer_focused());
+}
+
+#[gpui::test]
+fn an_open_delegates_mode_control_depends_on_the_assigned_access_even_after_promotion(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 360.);
+    for access in DelegateAccess::ALL {
+        for independent in [false, true] {
+            open_delegate(&mut drawer, access, independent, false);
+            assert_eq!(
+                drawer.win.debug_bounds("composer-access").is_some(),
+                !access.limited(),
+                "{access:?} {independent}"
+            );
+            assert_eq!(
+                drawer.win.debug_bounds("child-access-limit").is_some(),
+                access.limited(),
+                "{access:?} {independent}"
+            );
+            if access.limited() {
+                let tree = crowbar_ui::capture_window_tree(drawer.win).unwrap();
+                assert!(tree.nodes.iter().any(|(_, node)| {
+                    node.label() == Some(access.label())
+                        && node
+                            .description()
+                            .is_some_and(|text| text.contains(access.description()))
+                }));
+            } else {
+                drawer.click("mode");
+                for name in ["Plan", "Ask first", "Full access"] {
+                    assert!(
+                        !shown(drawer.win, Role::Button, name).is_empty(),
+                        "{name}: {:?}",
+                        drawer.labels()
+                    );
+                }
+                drawer.win.simulate_keystrokes("escape");
+                drawer.win.run_until_parked();
+            }
+        }
+    }
+}
+
 fn row(drawer: &mut Drawer<'_>) -> String {
     let labels = drawer.labels();
     let row = labels.iter().find(|label| label.starts_with("Task 2 · "));

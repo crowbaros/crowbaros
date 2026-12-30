@@ -58,6 +58,96 @@ fn connected_parent_controller() -> AgentController {
 }
 
 #[test]
+fn an_open_delegate_accepts_only_offered_modes_from_the_composer_or_slash_command() {
+    use crate::agent::state::{ModePick, SettingPick};
+    use crate::agent::wire::parse_agent_event;
+    use serde_json::json;
+
+    for independent in [false, true] {
+        let mut ctrl = connected_controller();
+        ctrl.handle_intent(AgentIntent::DrawerOpened);
+        act(&mut ctrl, ThreadAction::Open("child".into()));
+        for record in [
+            json!({"reply":"instances","instances":[{"id":"opencode","name":"OpenCode","kind":"opencode",
+                "program":"opencode","enabled":true,"state":"signed-in"}]}),
+            json!({"reply":"resumed","thread":"child","instance":"opencode","model":"example","mode":"full-access",
+                "parent":{"thread":"parent","turn":1,"task":"fix","group":"work","access":"parent","independent":independent},
+                "turns":[{"turn":1,"state":"done","message":"Fix the limit"}]}),
+        ] {
+            ctrl.handle_event(parse_agent_event(&record).unwrap());
+        }
+        assert!(ctrl.state().picker_modes().is_empty());
+        let unscoped = json!({"reply":"models","supported":true,"models":[{"id":"example","name":"Example"}],
+            "modes":[{"id":"plan","name":"Plan"}]});
+        ctrl.handle_event(parse_agent_event(&unscoped).unwrap());
+        assert!(ctrl.state().picker_modes().is_empty());
+        let pending = slash::menu("/mode ", ctrl.state(), None).unwrap();
+        assert_eq!(pending.note.as_deref(), Some("Reading the modes…"));
+        let requests = ctrl.handle_intent(AgentIntent::PickerOpened);
+        assert!(
+            requests.iter().any(|effect| matches!(effect,
+            AgentEffect::SendLeverCommand(AgentCommand::FetchModes { instance: Some(id), .. })
+                if id == "opencode")),
+            "{requests:?}"
+        );
+        let offer = json!({"reply":"models","instance":"opencode","supported":true,
+            "models":[{"id":"example","name":"Example"}],"modes":[
+                {"id":"ask-first","name":"Ask first"},{"id":"auto","name":"Auto"},{"id":"full-access","name":"Full access"}]});
+        ctrl.handle_event(parse_agent_event(&offer).unwrap());
+        ctrl.handle_intent(AgentIntent::PickerClosed);
+        let mut state = ctrl.state().clone();
+        assert_eq!(state.picker_modes(), ["ask-first", "full-access"]);
+        assert_eq!(state.pick_mode("auto"), ModePick::Refused);
+        assert_eq!(state.pick_mode("plan"), ModePick::Refused);
+        assert_eq!(state.pick_model("other"), SettingPick::Refused);
+        assert_eq!(state.pick_effort("high"), SettingPick::Refused);
+        assert!(!state.can_make_project() && !state.can_share() && !state.thread_options_available());
+        for command in ["/model other", "/effort high", "/project"] {
+            assert!(
+                matches!(slash::resolve(command, &state), slash::Resolve::Refuse(_)),
+                "{command}"
+            );
+        }
+        let choices = slash::menu("/mode ", &state, None).unwrap();
+        assert_eq!(
+            choices.items.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(),
+            ["choice:ask-first", "choice:full-access"]
+        );
+        ctrl.handle_intent(AgentIntent::DraftChanged("/mode ask-first".into()));
+        let effects = ctrl.handle_intent(AgentIntent::Enter);
+        assert!(
+            effects.iter().any(|effect| matches!(effect,
+            AgentEffect::SendLeverCommand(AgentCommand::SetMode { thread, mode })
+                if thread == "child" && mode == "ask-first")),
+            "{effects:?}"
+        );
+        assert_eq!(ctrl.state().shown_mode().as_deref(), Some("full-access"));
+        assert!(ctrl.current_draft().is_empty());
+    }
+}
+
+#[test]
+fn an_open_delegate_reports_levers_reason_when_its_parent_prevents_a_mode_change() {
+    use crate::agent::wire::parse_agent_event;
+    use serde_json::json;
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    act(&mut ctrl, ThreadAction::Open("child".into()));
+    let reason = "This child can’t have more access than its parent. Change the parent’s access first or make this thread independent.";
+    for record in [
+        json!({"reply":"resumed","thread":"child","instance":"opencode","mode":"ask-first",
+            "parent":{"thread":"parent","turn":1,"task":"fix","group":"work","access":"parent"},"turns":[]}),
+        json!({"reply":"models","instance":"opencode","supported":true,"models":[],"modes":[
+            {"id":"ask-first","name":"Ask first"},{"id":"full-access","name":"Full access"}]}),
+        json!({"reply":"error","code":"invalid-mode","message":reason}),
+    ] {
+        ctrl.handle_event(parse_agent_event(&record).unwrap());
+    }
+    assert_eq!(ctrl.state().error(), Some(reason));
+    assert_eq!(ctrl.state().shown_mode().as_deref(), Some("ask-first"));
+}
+
+#[test]
 fn delegate_search_finds_the_display_name_before_a_partial_match_in_another_name() {
     for status in [DelegateStatus::Available, DelegateStatus::IncompatibleAccess] {
         for reverse in [false, true] {

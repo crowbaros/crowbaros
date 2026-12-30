@@ -1896,7 +1896,7 @@ impl AgentController {
             AgentIntent::BrowseCommands => {
                 if self.composer_visible()
                     && self.current_draft().is_empty()
-                    && !self.state.mode_locked()
+                    && !self.state.settings_locked()
                     && self.state.turns().is_empty()
                     && !self.project_form_open()
                     && self.asks.pending_question.is_none()

@@ -1078,7 +1078,8 @@ impl Render for AgentSurface {
                 )
             };
             let signed_out = state.no_harness_signed_in().is_some();
-            let hints = state.configured() && !state.mode_locked() && state.missing_model().is_none() && !signed_out;
+            let hints =
+                state.configured() && !state.settings_locked() && state.missing_model().is_none() && !signed_out;
 
             let show_model_actions = !state.in_side()
                 && state.connected()
@@ -1388,6 +1389,7 @@ impl Render for AgentSurface {
                 in_thread && (state.task_parent().is_some() || state.in_side()),
                 |main| {
                     main.child(self.related_identity(&controller, column, p, window, cx))
+                        .children(self.child_overlaps(&controller, column, p, window, cx))
                         .children(self.child_ownership(&controller, column, p, cx))
                 },
             )

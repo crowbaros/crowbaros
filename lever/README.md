@@ -5326,8 +5326,10 @@ What follows is about a delegate with its parent's access:
   delegate would have more, its work stops with a note and the task ends as
   stopped. The person can lower the parent's mode at any time, also while a
   delegate works. A mode chosen for a move counts only once the parent has
-  moved. The person can pick a stricter mode in the child. A wider one is
-  refused.
+  moved. Between turns the person can pick a stricter mode in the child's
+  message box or with `/mode`. Lever remembers the choice through a temporary
+  limit from the parent. A wider choice than the parent allows leaves the
+  current mode selected and shows the reason.
 - **Windows.** The child has [its own workspace](#the-agents-workspace). It
   opens apps there and uses its own windows as any thread with its access can.
   For the parent's or the person's windows it needs a share of its own.
@@ -5492,8 +5494,13 @@ when an edit in a late report was made, so the file stays `unattributed`.
 Lever compares a child that has its parent's access with the threads that work
 beside it: every thread of its [branch](#passing-work-on) with that access, above,
 below and to the side, and their Side threads. It warns when their turns ran at the same time and touch the same
-file. The warning is on the child's row in the drawer, in the terminal and in
-the results the parent gets. It never stops, delays or undoes an edit. Stop is beside it.
+file. The drawer shows the warning on the child's row and below the header
+of the open child, within reach of **Stop**. The terminal shows it when
+following either thread. The results the parent gets include it too.
+The warning never stops, delays or undoes an edit.
+Both clients follow the child's current assignment. A warning based only
+on expected files clears when either thread finishes. Deleting the other
+thread removes its warning too.
 The same file in two copies is two files, so edits in different copies never
 overlap. Delegates that share a copy are warned as in a folder.
 

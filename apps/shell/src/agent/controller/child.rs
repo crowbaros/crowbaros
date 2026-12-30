@@ -527,7 +527,7 @@ fn edited_since_assigned(state: &AgentState, copied: Option<&Path>) -> bool {
         .any(|act| act.state == ActState::Done && (act.may_have_edited(folder) || in_copied(act)))
 }
 
-fn task_in_front<'a>(parent: Option<&'a AgentState>, state: &AgentState) -> Option<&'a TaskSummary> {
+pub(super) fn task_in_front<'a>(parent: Option<&'a AgentState>, state: &AgentState) -> Option<&'a TaskSummary> {
     let link = state.task_parent()?;
     let parent = parent.filter(|p| p.thread() == Some(&link.thread))?;
     let tasks = parent

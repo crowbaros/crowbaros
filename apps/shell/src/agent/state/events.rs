@@ -1999,6 +1999,9 @@ impl AgentState {
                     ErrorCode::InvalidMode if was_sending && self.thread().is_some() => {
                         self.error = Some("Choose access from the available modes before sending.".into());
                     }
+                    ErrorCode::InvalidMode if self.task_parent().is_some() && !message.trim().is_empty() => {
+                        self.error = Some(calm_turn_error(&message));
+                    }
                     ErrorCode::InvalidMode => self.error = Some("The Agent does not offer that mode.".into()),
                     ErrorCode::InvalidModel => self.error = Some("The Agent does not offer that Model.".into()),
                     ErrorCode::InvalidEffort => {

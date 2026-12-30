@@ -1258,7 +1258,7 @@ impl AgentState {
 
     /// The person picked a Model from a specific enabled harness instance.
     pub(crate) fn pick_instance_model(&mut self, instance: &str, model: &str) -> SettingPick {
-        if self.mode_locked() {
+        if self.settings_locked() {
             return SettingPick::Refused;
         }
         if let Some(thread) = &self.thread {
@@ -2159,7 +2159,7 @@ impl AgentState {
     }
 
     pub(crate) fn offer_known(&self) -> bool {
-        self.offer_known
+        self.offer_known && (self.task_parent().is_none() || self.offer_instance.as_deref() == self.active_instance())
     }
 
     pub(crate) fn catalog_epoch(&self) -> u64 {

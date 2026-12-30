@@ -2774,7 +2774,15 @@ impl AgentSurface {
             return;
         }
         let available = state.picker_modes();
-        let mode = if state.access_problem().is_some() {
+        let mode = if state.task_parent().is_some() {
+            let current = state.shown_mode();
+            current
+                .as_deref()
+                .filter(|id| available.contains(id))
+                .or_else(|| available.first().copied())
+                .or(current.as_deref())
+                .map(str::to_owned)
+        } else if state.access_problem().is_some() {
             self.picker_harness.show_current_settings = true;
             available.first().map(|id| (*id).to_owned())
         } else {
@@ -2807,7 +2815,10 @@ impl AgentSurface {
         self.picker_harness = PickerHarness::default();
         self.picker_search.update(cx, |input, cx| input.set_text("", cx));
         self.dispatch_intent(AgentIntent::PickerOpened, window, cx);
-        window.focus(&self.picker_search.focus_handle(cx), cx);
+        let agent = &self.model.read(cx).agent;
+        if agent.state().task_parent().is_none() || agent.picking_retry().is_some() {
+            window.focus(&self.picker_search.focus_handle(cx), cx);
+        }
         cx.notify();
     }
 

@@ -2921,8 +2921,8 @@ impl AgentSurface {
             || (controller.share_menu.is_some() && !self.picker_open && available < p.grow(640.))
             || (compact && !state.turns().is_empty() && attachments::has_material(controller));
         let stacked = check_folder || column < 606. + stop_room + quote_room || controller.pending_question.is_some();
-        let fixed = is_child || state.side_draft().is_some() || state.fixed_harness_problem().is_some();
-        let inline_actions = single_line || (tight && stacked && !fixed);
+        let compact_toolbar = is_child || state.side_draft().is_some() || state.fixed_harness_problem().is_some();
+        let inline_actions = single_line || (tight && stacked && !compact_toolbar);
         let inline_settings = inline_actions && controller.pending_question.is_none();
         let settings = self.settings(
             state,
@@ -2995,10 +2995,11 @@ impl AgentSurface {
                         )
                 }))
                 .child(send)
-        } else if fixed {
+        } else if compact_toolbar {
             toolbar
                 .items_center()
                 .justify_between()
+                .when(is_child && state.mode_options_available(), |row| row.child(settings))
                 .child(buttons.unwrap_or_else(div))
                 .children(progress)
                 .child(send)

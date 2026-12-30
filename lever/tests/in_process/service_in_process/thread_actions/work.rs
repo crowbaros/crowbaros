@@ -1287,6 +1287,38 @@ fn guidance_lists_only_what_a_child_can_use_and_says_why() {
 }
 
 #[test]
+fn an_open_delegate_keeps_the_persons_mode_through_a_parent_limit_and_can_widen_it_after_detaching() {
+    let mut working = Working::new("full-access");
+    let (parent, child) = (working.parent.clone(), working.child.clone());
+    working.end(&child, 1);
+    working.pair.harness.take_calls();
+    assert_eq!(working.choose_mode(&child, "ask-first")["reply"], "mode-set");
+    assert_eq!(working.mode(), "ask-first");
+    working.reports(&parent, "main", "plan");
+    working.pair.service.on_wake(&mut working.pair.log);
+    assert_eq!(working.mode(), "plan");
+    let wider = working.choose_mode(&child, "full-access");
+    assert_eq!(wider["code"], "invalid-mode", "{wider}");
+    assert!(
+        wider["message"]
+            .as_str()
+            .unwrap()
+            .contains("more access than its parent"),
+        "{wider}"
+    );
+    assert_eq!(working.mode(), "plan");
+    working.reports(&parent, "main", "full-access");
+    working.pair.service.on_wake(&mut working.pair.log);
+    assert_eq!(working.mode(), "ask-first");
+    working.reports(&parent, "main", "ask-first");
+    working.pair.service.on_wake(&mut working.pair.log);
+    assert_eq!(working.promote()["reply"], "ok");
+    working.pair.harness.take_calls();
+    assert_eq!(working.choose_mode(&child, "full-access")["reply"], "mode-set");
+    assert_eq!(working.mode(), "full-access");
+}
+
+#[test]
 fn a_mode_the_person_picks_holds_even_when_the_child_is_already_in_it() {
     for by_message in [false, true] {
         let mut working = Working::new("full-access");

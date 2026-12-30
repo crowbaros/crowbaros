@@ -253,6 +253,9 @@ impl CatalogFetches {
                 }));
             }
         }
+        if state.task_parent().is_some() && state.limited_turn().is_none() {
+            return;
+        }
         let active = active_enabled
             .then(|| state.active_instance().map(str::to_string))
             .flatten();

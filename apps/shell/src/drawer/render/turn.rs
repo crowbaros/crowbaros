@@ -915,7 +915,7 @@ impl AgentSurface {
                         actions.child(self.failure_action(ThreadAction::RetryChoice(number, choice), label, p, cx));
                 }
             }
-            if turn.delegate.is_none() && !state.mode_locked() {
+            if turn.delegate.is_none() && !state.settings_locked() {
                 actions = actions.child(self.failure_button(
                     format!("choose-model:{number}"),
                     "Choose model",
@@ -3368,7 +3368,7 @@ impl AgentSurface {
             .filter(|m| !m.trim().is_empty())
             .map(|m| agent::mode_name(m, state.modes()));
         let source = pending.from_instance.as_str();
-        let can_stay = !state.mode_locked()
+        let can_stay = !state.settings_locked()
             && state.picker_offers(source)
             && state.offer_models(source).is_some_and(|models| !models.is_empty())
             && state
