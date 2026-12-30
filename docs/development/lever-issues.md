@@ -960,8 +960,11 @@ The same operation serves copies from threads the person started, with the
 
 [#1083](https://github.com/crowbaros/crowbaros/issues/1083) · **Needs** [L35](#l35-integrate-selected-changes-with-a-recovery-point), [Project history](#os-prerequisites) · [Q51](lever-plan.md#q45-to-q52-limits-trust-and-recovery), [Q58](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q59](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q60](lever-plan.md#q53-to-q61-copies-integration-and-undo)
 
-Use project history and evidence of ownership to reverse one change, turn or
-task while keeping intervening edits by the person and other threads.
+The drawer and terminal use [recovery points](../../lever/README.md#preview-recovery-point-and-restore-recovery-point)
+and edit reports to undo one change, turn or task. They keep intervening
+edits by the person and other threads. The [checks of ownership and
+preview time](lever-selective-undo-2026-12-30.md#attribution-and-preview-time)
+cover moved folder links and projects with thousands of reported edits.
 
 - Interleave two tasks with a human edit to the same file. Preview and
   reverse one task and verify the other edits remain, including across
@@ -974,11 +977,12 @@ task while keeping intervening edits by the person and other threads.
 
 [#1084](https://github.com/crowbaros/crowbaros/issues/1084) · **Needs** [L36](#l36-undo-just-the-changes-attributable-to-one-task) · [Q59](lever-plan.md#q53-to-q61-copies-integration-and-undo)
 
-Build this with L36 in [#1083](https://github.com/crowbaros/crowbaros/issues/1083).
-
-Use the same selective undo for a group or thread. Show precisely what will
-change, what will remain and where the person must decide. Keep a way to
-recover the undo when practical.
+The [same preview](../../lever/README.md#preview-recovery-point-and-restore-recovery-point)
+covers groups and threads. It names the changes to put back and the
+files to leave in place. The person can review the saved undo and take
+it back. [Check the drawer and terminal](../../lab/void/README.md#undo-selected-changes)
+or read the [keyboard and desktop results](lever-selective-undo-2026-12-30.md#keyboard-and-desktop)
+and the [recovery checks across turns and copies](lever-undo-recovery-2026-12-30.md).
 
 - Preview a group spanning two child tasks. Include a later unrelated edit
   and a recorded external effect. Cancel without changing anything, then

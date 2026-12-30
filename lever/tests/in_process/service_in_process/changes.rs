@@ -822,6 +822,98 @@ fn outcomes(preview: &Value) -> Vec<(&str, &str)> {
 }
 
 #[test]
+#[ignore = "measure a service preview on an idle worker"]
+fn service_previews_more_than_nine_thousand_reported_edits_with_five_hundred_ignore_rules() {
+    let root = TempDir::new();
+    let part = root.0.join("part");
+    fs::create_dir(&part).unwrap();
+    let paths = (0..9_216).map(|i| part.join(format!("{i:05}"))).collect::<Vec<_>>();
+    for path in &paths {
+        fs::write(path, "before\n").unwrap();
+    }
+    let mut h = ProjectTurn::start_in(TempDir::new(), root.0.clone(), root);
+    h.wait_for_prompt(1);
+    for path in &paths {
+        fs::write(path, "after\n").unwrap();
+    }
+    h.handle.push_event(HarnessEvent::FilesEdited {
+        thread_id: h.thread.clone(),
+        paths,
+    });
+    h.svc.on_harness_readable(&mut h.log);
+    h.finish(1, TurnOutcome::Done);
+    let mut h = h.restart();
+    let mut rules = (0..499).map(|i| format!("notes-{i}\n")).collect::<String>();
+    rules.push_str("part/00000\n");
+    for (ignore, first) in [("", "part/00000"), (rules.as_str(), "part/00001")] {
+        fs::write(h.root.0.join(".gitignore"), ignore).unwrap();
+        let start = Instant::now();
+        let seen = h.before(1);
+        let elapsed = start.elapsed();
+        eprintln!("9,216 reported edits, {} rules, {elapsed:?}", ignore.lines().count());
+        assert_eq!(seen["reply"], "recovery-preview", "{}", seen["message"]);
+        assert_eq!(seen["more"], 8_216);
+        let files = outcomes(&seen);
+        assert_eq!(files.len(), 1_000);
+        assert_eq!(files[0].0, first);
+        assert!(files.iter().all(|(_, outcome)| *outcome == "restores"));
+        assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    }
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn a_batch_that_moves_a_folder_link_cannot_undo_someone_elses_edit_at_its_new_target() {
+    use std::os::unix::fs::symlink;
+
+    let root = TempDir::new();
+    let current = root.0.join("current");
+    let other = root.0.join("other/page");
+    let indirect = root.0.join("indirect");
+    let nested = root.0.join("other/sub/draft");
+    for folder in ["first", "other"] {
+        fs::create_dir_all(root.0.join(folder).join("sub")).unwrap();
+        fs::write(root.0.join(folder).join("page"), "draft\n").unwrap();
+        fs::write(root.0.join(folder).join("sub/draft"), "draft\n").unwrap();
+    }
+    symlink("first", &current).unwrap();
+    symlink("current/sub", &indirect).unwrap();
+    let mut h = ProjectTurn::start_in(TempDir::new(), root.0.clone(), root);
+    h.wait_for_prompt(1);
+    fs::write(current.join("page"), "by the Agent\n").unwrap();
+    fs::write(indirect.join("draft"), "by the Agent\n").unwrap();
+    fs::remove_file(&current).unwrap();
+    symlink("other", &current).unwrap();
+    fs::write(&other, "my edit\n").unwrap();
+    fs::write(&nested, "my other edit\n").unwrap();
+    fs::write(h.root.0.join("chapter"), "by the Agent\n").unwrap();
+    h.handle.push_event(HarnessEvent::FilesEdited {
+        thread_id: h.thread.clone(),
+        paths: vec![current.join("page"), indirect.join("draft"), current, "chapter".into()],
+    });
+    h.svc.on_harness_readable(&mut h.log);
+    h.finish(1, TurnOutcome::Done);
+    let mut h = h.restart();
+    let preview = h.before(1);
+    assert_eq!(
+        outcomes(&preview),
+        [
+            ("chapter", "restores"),
+            ("first/page", "conflict"),
+            ("first/sub/draft", "conflict"),
+            ("other/page", "conflict"),
+            ("other/sub/draft", "conflict")
+        ]
+    );
+    assert_eq!(preview["files"][3]["conflict"], "unattributed");
+    assert_eq!(preview["files"][4]["conflict"], "unattributed");
+    assert_eq!(h.put_back(1, &preview)["restored"], json!(["chapter"]));
+    assert_eq!(fs::read_to_string(other).unwrap(), "my edit\n");
+    assert_eq!(fs::read_to_string(nested).unwrap(), "my other edit\n");
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
 fn the_person_puts_back_a_turns_files_after_a_restart_and_keeps_what_came_later() {
     let mut h = ProjectTurn::start();
     h.wait_for_prompt(1);
@@ -916,5 +1008,239 @@ fn the_files_kept_for_a_thread_go_when_it_is_deleted() {
         h.svc.on_wake(&mut h.log);
         std::thread::sleep(Duration::from_millis(5));
     }
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+fn apply_choice(mut request: Value, seen: &Value) -> Value {
+    request["op"] = json!("restore-recovery-point");
+    request["digest"] = seen["digest"].clone();
+    request
+}
+
+#[test]
+fn selective_undo_only_reverses_the_reviewed_change_and_never_a_different_path_or_line() {
+    let root = TempDir::new();
+    let text = root.0.join("two edits");
+    fs::write(&text, "first\na\nb\nc\nlast\n").unwrap();
+    let mut h = ProjectTurn::start_in(TempDir::new(), root.0.clone(), root);
+    h.wait_for_prompt(1);
+    fs::write(&text, "opening\na\nb\nc\nclosing\n").unwrap();
+    fs::write(h.root.0.join("chapter"), "revised\n").unwrap();
+    h.reports("two edits");
+    h.reports("chapter");
+    h.finish(1, TurnOutcome::Done);
+    fs::write(&text, "opening\na\nmine\nc\nclosing\n").unwrap();
+    let mut request = json!({"op":"preview-recovery-point","thread":h.thread,"turn":1,
+         "scope":{"kind":"change","path":"two edits"}});
+    let file = h.person(request.clone());
+    assert_eq!(outcomes(&file), [("two edits", "keeps-later-edits")]);
+    assert_eq!(file["files"][0]["lines"], json!([1, 5]));
+    for scope in [
+        json!({"kind":"change","path":"../chapter"}),
+        json!({"kind":"change","path":"two edits","line":3}),
+        json!({"kind":"thread"}),
+        json!({"kind":"task","task":"foreign"}),
+    ] {
+        let mut invalid = request.clone();
+        invalid["scope"] = scope;
+        assert_eq!(h.person(invalid)["reply"], "error");
+    }
+    request["scope"]["line"] = json!(1);
+    let seen = h.person(apply_choice(request.clone(), &file));
+    assert_eq!(seen["stale"], true, "{seen}");
+    let done = h.person(apply_choice(request.clone(), &seen));
+    assert_eq!(done["restored"], json!(["two edits"]), "{done}");
+    assert_eq!(fs::read_to_string(&text).unwrap(), "first\na\nmine\nc\nclosing\n");
+    assert_eq!(fs::read(h.root.0.join("chapter")).unwrap(), b"revised\n");
+    let mut h = h.restart();
+    request["restore"] = done["restore"].clone();
+    let mut other = request.clone();
+    other["scope"]["line"] = json!(5);
+    assert_eq!(h.person(other)["reply"], "error");
+    let seen = h.person(request.clone());
+    assert_eq!(h.person(apply_choice(request, &seen))["restored"], json!(["two edits"]));
+    assert_eq!(fs::read_to_string(text).unwrap(), "opening\na\nmine\nc\nclosing\n");
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn selective_undo_replays_a_threads_turns_backwards_and_keeps_a_persons_lines_on_restart() {
+    let root = TempDir::new();
+    let text = root.0.join("outline");
+    fs::write(&text, "north\na\nb\nc\nsouth\n").unwrap();
+    let mut h = ProjectTurn::start_in(TempDir::new(), root.0.clone(), root);
+    h.wait_for_prompt(1);
+    fs::write(&text, "east\na\nb\nc\nsouth\n").unwrap();
+    h.reports("outline");
+    h.finish(1, TurnOutcome::Done);
+    let request = json!({"op":"preview-recovery-point","thread":h.thread,"scope":{"kind":"thread"}});
+    let earlier = h.person(request.clone());
+    fs::write(&text, "east\na\nperson\nc\nsouth\n").unwrap();
+    h.person(json!({"op":"send","thread":h.thread,"text":"Update the ending"}));
+    h.wait_for_prompt(2);
+    fs::write(&text, "east\na\nperson\nc\nwest\n").unwrap();
+    h.reports("outline");
+    h.finish(2, TurnOutcome::Done);
+    let seen = h.person(apply_choice(request.clone(), &earlier));
+    assert_eq!((&seen["stale"], &seen["turns"]), (&json!(true), &json!(2)), "{seen}");
+    assert_eq!(outcomes(&seen), [("outline", "keeps-later-edits")]);
+    let mut h = h.restart();
+    let done = h.person(apply_choice(request.clone(), &seen));
+    assert_eq!(done["restored"], json!(["outline"]), "{done}");
+    assert_eq!(fs::read_to_string(&text).unwrap(), "north\na\nperson\nc\nsouth\n");
+    assert_eq!(outcomes(&h.person(request)), [("outline", "unchanged")]);
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn selective_undo_waits_longer_for_writes_than_for_a_preview() {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    fs::write(h.root.0.join("chapter"), "draft").unwrap();
+    h.reports("chapter");
+    h.finish(1, TurnOutcome::Done);
+    let request = json!({"op":"preview-recovery-point","thread":h.thread,"turn":1});
+    assert!(
+        h.svc
+            .handle_request(1, false, false, &request, &mut h.log)
+            .reply
+            .is_none()
+    );
+    let look = h.svc.next_project_check_for_test().unwrap();
+    let seen = project_reply(&mut h.svc, &mut h.log, 1);
+    let apply = apply_choice(request, &seen);
+    assert!(
+        h.svc
+            .handle_request(1, false, false, &apply, &mut h.log)
+            .reply
+            .is_none()
+    );
+    let write = h.svc.next_project_check_for_test().unwrap();
+    let done = project_reply(&mut h.svc, &mut h.log, 1);
+    assert_eq!(done["restored"], json!(["chapter"]));
+    assert!(look <= Duration::from_secs(5), "{look:?}");
+    assert!(
+        write > Duration::from_secs(60) && write < Duration::from_secs(150),
+        "{write:?}"
+    );
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn selective_undo_recovers_the_written_part_of_an_interrupted_thread_undo() {
+    interrupted_thread_undo(0, 0);
+}
+
+#[test]
+fn selective_undo_finds_a_retained_interruption_after_thirty_two_newer_turns() {
+    interrupted_thread_undo(32, 0);
+}
+
+#[test]
+fn selective_undo_finds_an_interruption_after_another_thread_expires_every_selected_point() {
+    interrupted_thread_undo(32, 32);
+}
+
+fn interrupted_thread_undo(newer: u64, elsewhere: u64) {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    for path in ["chapter", "notes"] {
+        fs::write(h.root.0.join(path), "revised\n").unwrap();
+        h.reports(path);
+    }
+    h.finish(1, TurnOutcome::Done);
+    let mut request = json!({"op":"preview-recovery-point","thread":h.thread,"scope":{"kind":"thread"}});
+    let seen = h.person(request.clone());
+    assert_eq!(seen["reply"], "recovery-preview", "{seen}");
+    let db = Connection::open(h.state.0.join("recovery.db")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER full BEFORE UPDATE OF written ON restore_steps WHEN NEW.written
+             BEGIN SELECT RAISE(ABORT,'interrupted'); END",
+    )
+    .unwrap();
+    let failed = h.person(apply_choice(request.clone(), &seen));
+    assert_eq!(failed["reply"], "error", "{failed}");
+    db.execute_batch("DROP TRIGGER full").unwrap();
+    drop(db);
+    for turn in 2..2 + newer {
+        let started = h.person(json!({"op":"send","thread":h.thread,"text":"Check the files"}));
+        assert_eq!(started["reply"], "sent", "{started}");
+        h.wait_for_prompt(turn);
+        h.finish(turn, TurnOutcome::Done);
+    }
+    if elsewhere > 0 {
+        let opened = h.person(json!({"op":"open-project","path":h.root.0}));
+        let sent = h.person(json!({"op":"send","cwd":h.root.0,"project":opened["project"],"text":"Read the files"}));
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        let first = std::mem::replace(&mut h.thread, sent["thread"].as_str().unwrap().to_owned());
+        assert_ne!(first, h.thread);
+        drive_init_and_session(
+            &mut h.svc,
+            &h.handle,
+            &mut h.log,
+            &h.thread,
+            "another-book",
+            "ask-first",
+        );
+        for turn in 1..=elsewhere {
+            if turn > 1 {
+                let started = h.person(json!({"op":"send","thread":h.thread,"text":"Read again"}));
+                assert_eq!(started["reply"], "sent", "{started}");
+            }
+            h.wait_for_prompt(turn);
+            h.finish(turn, TurnOutcome::Done);
+        }
+        h.thread = first;
+    }
+    let mut h = h.restart();
+    let settled = h.person(request.clone());
+    let receipt = &settled["restores"][0];
+    assert_eq!(receipt["interrupted"], true, "{settled}");
+    assert_eq!(receipt["files"], 1);
+    assert_eq!(fs::read(h.root.0.join("chapter")).unwrap(), b"first draft\n");
+    assert_eq!(fs::read(h.root.0.join("notes")).unwrap(), b"revised\n");
+    assert!(h.before(1).get("restores").is_none());
+    request["restore"] = receipt["id"].clone();
+    let undo = h.person(request.clone());
+    assert_eq!(outcomes(&undo), [("chapter", "restores")]);
+    assert_eq!(h.person(apply_choice(request, &undo))["restored"], json!(["chapter"]));
+    assert_eq!(fs::read(h.root.0.join("chapter")).unwrap(), b"revised\n");
+    assert!(fs::read_dir(&h.root.0).unwrap().all(|entry| {
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".crowbar-restore")
+    }));
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn selective_undo_leaves_an_overlapping_file_and_can_still_review_one_separate_edit() {
+    let root = TempDir::new();
+    let text = root.0.join("two");
+    fs::write(&text, "start\ngap\nend\n").unwrap();
+    let mut h = ProjectTurn::start_in(TempDir::new(), root.0.clone(), root);
+    h.wait_for_prompt(1);
+    fs::write(&text, "opening\ngap\nclosing\n").unwrap();
+    h.reports("two");
+    h.finish(1, TurnOutcome::Done);
+    fs::write(&text, "opening\ngap\nmy ending\n").unwrap();
+    let mut request = json!({"op":"preview-recovery-point","thread":h.thread,"turn":1,
+          "scope":{"kind":"change","path":"two"}});
+    for line in [None, Some(3)] {
+        request["scope"]["line"] = json!(line);
+        let seen = h.person(request.clone());
+        assert_eq!(seen["files"][0]["conflict"], "changed-since", "{seen}");
+        let done = h.person(apply_choice(request.clone(), &seen));
+        assert_eq!(done["reply"], "recovered-files", "{done}");
+        assert!(done["restore"].is_null());
+        assert_eq!(fs::read_to_string(&text).unwrap(), "opening\ngap\nmy ending\n");
+    }
+    request["scope"]["line"] = json!(1);
+    let seen = h.person(request.clone());
+    assert_eq!(outcomes(&seen), [("two", "keeps-later-edits")]);
+    assert_eq!(h.person(apply_choice(request, &seen))["restored"], json!(["two"]));
+    assert_eq!(fs::read_to_string(&text).unwrap(), "start\ngap\nmy ending\n");
     h.svc.shutdown(&mut h.log).unwrap();
 }
