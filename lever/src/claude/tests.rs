@@ -3049,6 +3049,65 @@ fn background_work_holds_the_harness_until_the_last_of_it_ends() {
 }
 
 #[test]
+fn native_controls_workflow_completion_survives_an_exit_with_stdout_held_open() {
+    use crate::harness::{Harness, HarnessEvent};
+    use std::time::{Duration, Instant};
+
+    let mut harness = idle_claude();
+    let session = new_uuid_v4();
+    harness.thread_to_session.insert("t".into(), session.clone());
+    let config = std::env::temp_dir().join(new_uuid_v4());
+    harness
+        .config
+        .env
+        .push((super::CLAUDE_CONFIG_DIR_ENV.into(), config.display().to_string()));
+    let env = super::transport::SpawnEnv {
+        clear: true,
+        set: &[],
+        remove: &[],
+    };
+    let args = ["-c".into(), "exec 3<&0; read -r line <&3 &".into()];
+    let mut transport = super::ClaudeTransport::spawn("Claude", "/bin/sh", &args, env, None, None, None).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !transport.process.has_exited() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!transport.process.read_messages(|_| unreachable!()));
+    harness.transport = Some(transport);
+    for event in [
+        json!({"type":"system","session_id":session,"subtype":"task_started","task_type":"local_workflow",
+            "task_id":"group","tool_use_id":"launch","workflow_name":"Check the index"}),
+        json!({"type":"user","session_id":session,"message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"launch","content":"Workflow launched"}]},
+            "tool_use_result":{"status":"async_launched","taskId":"group","taskType":"local_workflow","runId":"wf_index"}}),
+        json!({"type":"system","session_id":session,"subtype":"task_notification","task_id":"group",
+            "tool_use_id":"launch","status":"completed"}),
+    ] {
+        heard(&mut harness, event);
+    }
+    assert_eq!(
+        harness.task_to_thread["group"].workflow_folder.as_deref(),
+        Some("wf_index")
+    );
+    let mut events = Vec::new();
+    loop {
+        events.extend(harness.on_readable());
+        if events.iter().any(|event| matches!(event, HarnessEvent::Exited)) || harness.has_exited() {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let completed = events.iter().any(|event| {
+        matches!(event, HarnessEvent::SubagentUpdated {
+            harness_subagent_id, state: Some(state), ..
+        } if harness_subagent_id == "group" && state == "done")
+    });
+    assert!(completed, "{events:?}");
+}
+
+#[test]
 fn a_command_whose_turn_ended_without_its_result_is_not_waited_on() {
     use crate::harness::Harness;
     for own in [false, true] {

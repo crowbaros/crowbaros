@@ -10350,9 +10350,12 @@ Lever checks the current run and capability again at delivery. An old
 run, a different thread or an unavailable control gets an error. Stop
 replies `ok` when requested. Watch the subagent’s state for the outcome.
 Its siblings and parent stay active. A stalled Stop never escalates to
-the whole thread. The harness reports the outcome to the parent. For
-Codex, Lever sends a short notice of the interruption to the same
-still-active parent turn.
+the whole thread. If Codex reports a helper launched by the stopped
+subagent after the stop takes effect, that helper loses tool access and
+receives its own interrupt. Lever sends a short notice of the
+interruption to the same active parent turn. If Codex declines messages
+during a turn, the drawer and terminal warn that Lever can’t notify the
+parent. Stop stays available unless Codex declines it too.
 
 A message carries plain text only, up to 64 KiB. It adds no permissions,
 files, shares or skills. It starts no turn. An `ok` means the harness
@@ -10374,18 +10377,24 @@ reader. File contents alone grant no controls. With ACP, only an explicit
 cancel grant on that child session permits Stop.
 
 A reader’s permission request can arrive before its first progress update.
-Lever waits up to two seconds for Claude Code to identify the reader in
+Lever waits up to five seconds for Claude Code to identify the reader in
 a workflow that was running when it asked. A new launch may reuse an
 earlier reader’s ID for a request only when it explicitly resumes that
-reader’s journal. Lever refuses an unresolved request. Stopping the
-reader withdraws its own requests. Other readers’ requests stay open.
+reader’s journal. For a resumed reader, Lever waits for the launch
+result to confirm the journal and for progress to name the reader.
+It refuses an unresolved request. Stopping the reader withdraws its
+own requests. Other readers’ requests stay open.
 
 Lever follows up to 1,024 readers per workflow and watches files for up
 to 16 workflows at once in one Claude Code session. It skips files over
 64 MiB and stops reading at a line over 8 MiB. Without a readable file
-it can show only what the harness reports in progress updates. When a
-workflow resumes, only readers in its progress updates appear under the
-new launch. They keep the work in their shared transcripts.
+it can show only what the harness reports in progress updates. After
+progress reports a reader’s completion, Lever waits up to three seconds
+for missing text before using the previews. If the workflow ends first,
+Lever reads the last records and fills any gaps from progress. A resumed
+workflow starts reading after the previous one finishes its last read.
+Only readers in the new launch’s progress updates appear under it. They
+keep the work in their shared transcripts.
 
 The reader’s parent is part of the [database schema](#which-databases-lever-opens).
 On the first start with this schema, Lever opens an empty database.

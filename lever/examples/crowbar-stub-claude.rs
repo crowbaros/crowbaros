@@ -1392,9 +1392,17 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 execute_steps(ctx, &command_steps(run, backgrounds), parent_tool_use_id, task_id_scope);
             }
             Step::SessionEvent { message: raw } => {
-                let mut event = raw.clone();
-                event["session_id"] = json!(lock.lock().unwrap().session_id);
-                message(&event);
+                let frames = raw.as_array().map_or_else(|| std::slice::from_ref(raw), Vec::as_slice);
+                let mut batch = Vec::new();
+                for mut event in frames.iter().cloned() {
+                    let mut guard = lock.lock().unwrap();
+                    event["session_id"] = json!(guard.session_id);
+                    guard.save(task_id_scope, &event);
+                    writeln!(batch, "{event}").unwrap();
+                }
+                let mut out = out.lock().unwrap();
+                out.write_all(&batch).unwrap();
+                out.flush().unwrap();
             }
             Step::Emit { message: raw } => match raw {
                 Value::Array(all) => all.iter().for_each(message),

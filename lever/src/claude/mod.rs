@@ -371,6 +371,16 @@ struct SubagentOwner {
     state: RunState,
 }
 
+impl SubagentOwner {
+    fn ended(&self, tasks: &HashMap<String, Self>) -> bool {
+        self.state == RunState::Ended
+            || self
+                .parent
+                .as_ref()
+                .is_some_and(|id| tasks.get(id).is_none_or(|parent| parent.state == RunState::Ended))
+    }
+}
+
 #[derive(Debug, Clone)]
 struct PendingSubagentLaunch {
     resume: Option<String>,
@@ -674,6 +684,12 @@ impl Harness for ClaudeHarness {
         for msg in raw_messages {
             self.handle_message(msg, &mut events);
         }
+        let eof = eof
+            || !self.workflows.is_empty()
+                && self
+                    .transport
+                    .as_mut()
+                    .is_some_and(|t| t.process.has_exited() && t.process.output_drained());
         workflow::poll_due(self, &mut events);
         if eof {
             self.reader_permissions.clear();

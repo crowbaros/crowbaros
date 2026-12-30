@@ -554,6 +554,23 @@ fn native_controls_readers_own_their_permission_requests_and_stop_withdraws_just
 }
 
 #[test]
+fn native_controls_permission_waits_for_reader_progress_after_a_short_delay() {
+    let dir = TempDir::new();
+    let mut script = launch();
+    let steps = script["rules"][0]["steps"].as_array_mut().unwrap();
+    steps.splice(3..3, [permission(RED, "delayed"), json!({"step":"sleep_ms","ms":2600})]);
+    let (lever, mut peer, thread, _) = own_turns::configured(&dir.0, &script, &[]);
+    read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "In progress.");
+    let live = resume(&mut handshake(&lever.person), &thread);
+    let turn = &live["turns"][0];
+    assert_eq!(
+        turn["requests"][0]["subagent"], turn["subagents"][1]["subagent"],
+        "{turn}"
+    );
+    assert_eq!(turn["requests"][0]["state"], "waiting");
+}
+
+#[test]
 fn native_controls_a_missing_reader_times_out_without_asking_as_the_parent() {
     let dir = TempDir::new();
     let mut script = launch();
@@ -797,6 +814,92 @@ fn native_controls_a_permanently_partial_transcript_cannot_hold_the_workflow_ope
     assert!(!blue.to_string().contains("incomplete"));
 }
 
+fn preview_only() -> Value {
+    event(
+        "task_progress",
+        json!({"workflow_progress":[
+            {"type":"workflow_agent","agentId":BLUE,"label":"Check blue","state":"done",
+             "promptPreview":"Read blue.","resultPreview":"Blue is complete."}
+        ]}),
+    )
+}
+
+fn read_blue(dir: &Path, answer: Option<&str>) -> std::path::PathBuf {
+    let (session, folder) = files(dir);
+    let file = folder.join(format!("agent-{BLUE}.jsonl"));
+    let mut transcript = vec![
+        ("user", json!("Read blue.")),
+        (
+            "assistant",
+            json!([{"type":"text","text":"Checking blue."},{"type":"tool_use","name":"Read","id":"toolu_read_blue","input":{"file_path":"blue"}}]),
+        ),
+        (
+            "user",
+            json!([{"type":"tool_result","tool_use_id":"toolu_read_blue","content":"Blue chapter."}]),
+        ),
+    ];
+    if let Some(answer) = answer {
+        transcript.push(("assistant", json!(answer)));
+    }
+    for (role, content) in transcript {
+        append(
+            &file,
+            &json!({"sessionId":session,"isSidechain":true,"agentId":BLUE,"type":role,
+            "message":{"role":role,"content":content}}),
+        );
+    }
+    folder
+}
+
+#[test]
+fn native_controls_commentary_before_a_tool_does_not_replace_the_final_preview() {
+    let dir = TempDir::new();
+    let mut script = launch();
+    script["rules"][0]["steps"][7] = preview_only();
+    let (lever, mut peer, thread, _) = own_turns::configured(&dir.0, &script, &[]);
+    read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "In progress.");
+    read_blue(&dir.0, None);
+    read_until(&mut peer, |v| v["event"] == "subagent-act" && v["state"] == "done");
+    let mut other = handshake(&lever.person);
+    steer(&mut other, &thread, "Finish the survey");
+    read_until(&mut peer, |v| {
+        v["event"] == "subagent" && v["title"] == "Check blue" && v["state"] == "done"
+    });
+    let saved = resume(&mut other, &thread);
+    let row = &saved["turns"][0]["subagents"][2];
+    assert_eq!(row["messages"][1]["text"], "Checking blue.");
+    assert_eq!(row["acts"][0]["state"], "done");
+    assert_eq!(row["messages"][2]["text"], "Blue is complete.", "{row}");
+}
+
+#[test]
+fn native_controls_a_finished_reader_uses_previews_when_files_never_arrive() {
+    for exit in [true, false] {
+        let dir = TempDir::new();
+        let mut script = launch();
+        let steps = script["rules"][0]["steps"].as_array_mut().unwrap();
+        steps[4] = preview_only();
+        if exit {
+            steps.truncate(5);
+            steps.push(json!({"step":"exit_mid_turn","code":1}));
+        }
+        let (lever, mut peer, thread, turn) = own_turns::configured(&dir.0, &script, &[]);
+        if exit {
+            turn_events(&mut peer, &thread, turn);
+        } else {
+            read_until(&mut peer, |v| {
+                v["event"] == "subagent" && v["title"] == "Check blue" && v["state"] == "done"
+            });
+        }
+        let saved = resume(&mut handshake(&lever.person), &thread);
+        let rows = &saved["turns"][0]["subagents"];
+        assert_eq!(rows[0]["state"], if exit { "interrupted" } else { "working" });
+        assert_eq!(rows[2]["state"], "done", "{rows}");
+        assert_eq!(rows[2]["messages"][0]["text"], "Read blue.");
+        assert_eq!(rows[2]["messages"][1]["text"], "Blue is complete.");
+    }
+}
+
 #[test]
 fn native_controls_file_text_supersedes_previews_while_the_workflow_is_open() {
     let dir = TempDir::new();
@@ -842,28 +945,125 @@ fn native_controls_file_text_supersedes_previews_while_the_workflow_is_open() {
     assert_eq!(messages[1]["text"], "Found blue.");
 }
 
+fn relaunch(steps: &[Value], resume: bool) -> Vec<Value> {
+    let mut relaunch = steps[..4].to_vec();
+    let call = &mut relaunch[0]["message"]["message"]["content"][0];
+    call["id"] = json!("second");
+    if resume {
+        call["input"]["resumeFromRunId"] = json!(RUN);
+    }
+    for i in [1, 3] {
+        relaunch[i]["message"]["task_id"] = json!("next");
+        relaunch[i]["message"]["run_id"] = json!("second-run");
+        relaunch[i]["message"]["tool_use_id"] = json!("second");
+    }
+    relaunch[2]["message"]["message"]["content"][0]["tool_use_id"] = json!("second");
+    relaunch[2]["message"]["tool_use_result"]["taskId"] = json!("next");
+    if !resume {
+        relaunch[2]["message"]["tool_use_result"]["runId"] = json!("wf_another");
+    }
+    relaunch
+}
+
+#[test]
+fn native_controls_an_immediate_resume_preserves_the_previous_workflows_last_read() {
+    let dir = TempDir::new();
+    let mut script = launch();
+    let steps = script["rules"][0]["steps"].as_array_mut().unwrap();
+    let mut second = relaunch(steps, true);
+    second[1]["message"]["workflow_name"] = json!("Second survey");
+    second[3]["message"]["workflow_progress"].as_array_mut().unwrap().pop();
+    let mut batch = steps[..4].to_vec();
+    batch.push(event("task_notification", json!({"status":"completed"})));
+    batch.extend(second);
+    batch.push(event(
+        "task_notification",
+        json!({"status":"completed","task_id":"next","run_id":"second-run","tool_use_id":"second"}),
+    ));
+    let frames = batch.iter().map(|step| &step["message"]).collect::<Vec<_>>();
+    let start = steps[5..7].to_vec();
+    *steps = start;
+    steps.push(json!({"step":"session_event","message":frames}));
+    steps.push(json!({"step":"text","text":"Both surveys finished."}));
+    let (lever, mut peer, thread, _) = own_turns::configured(&dir.0, &script, &[]);
+    read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "In progress.");
+    let folder = read_blue(&dir.0, Some("Blue is complete."));
+    let journal = folder.join("journal.jsonl");
+    fs::write(&journal, "{\"type\":\"phase\"}\n".repeat(300)).unwrap();
+    for (id, answer) in [(BLUE, "Blue."), (RED, "Red is complete.")] {
+        append(&journal, &json!({"type":"started","agentId":id}));
+        append(&journal, &json!({"type":"result","agentId":id,"result":answer}));
+    }
+    let mut other = handshake(&lever.person);
+    steer(&mut other, &thread, "Resume the survey");
+    read_until(&mut peer, |v| {
+        v["event"] == "subagent" && v["title"] == "Second survey" && v["state"] == "done"
+    });
+    let saved = resume(&mut other, &thread);
+    let rows = saved["turns"][0]["subagents"].as_array().unwrap();
+    assert_eq!(rows.len(), 5, "{rows:?}");
+    assert_eq!(rows[0]["state"], "done");
+    assert_eq!(rows[2]["parent"], rows[0]["subagent"]);
+    assert_eq!(rows[2]["state"], "done", "{rows:?}");
+    assert_eq!(rows[2]["messages"][2]["text"], "Blue is complete.");
+    assert_eq!(rows[2]["messages"].as_array().unwrap().len(), 3);
+    assert_eq!(rows[2]["acts"][0]["detail"], "Blue chapter.");
+    assert_eq!(rows[4]["parent"], rows[3]["subagent"]);
+    assert_eq!(rows[4]["messages"][0]["text"], "Red is complete.");
+}
+
+#[test]
+fn native_controls_a_resumed_request_waits_for_matching_launch_result_and_progress() {
+    for (matching, progress_first) in [(true, false), (true, true), (false, true)] {
+        let dir = TempDir::new();
+        let mut script = launch();
+        let steps = script["rules"][0]["steps"].as_array_mut().unwrap();
+        let mut second = relaunch(steps, true);
+        if !matching {
+            second[2]["message"]["tool_use_result"]["runId"] = json!("wf_other");
+        }
+        if progress_first {
+            second.swap(2, 3);
+            second.splice(
+                3..3,
+                [
+                    json!({"step":"text","text":"Waiting for the launch result."}),
+                    json!({"step":"await_steer","timeout_ms":30000}),
+                ],
+            );
+        }
+        second.insert(2, permission(RED, "early"));
+        second.insert(0, event("task_notification", json!({"status":"stopped"})));
+        steps.splice(5..5, second);
+        let (lever, mut peer, thread, _) = own_turns::configured(&dir.0, &script, &[]);
+        let mut other = handshake(&lever.person);
+        if progress_first {
+            read_until(&mut peer, |v| {
+                v["event"] == "text" && v["text"] == "Waiting for the launch result."
+            });
+            let live = resume(&mut other, &thread);
+            assert_eq!(live["turns"][0]["requests"], json!([]), "{live}");
+            steer(&mut other, &thread, "Continue the survey");
+        }
+        read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "In progress.");
+        let saved = resume(&mut other, &thread);
+        let turn = &saved["turns"][0];
+        let requests = turn["requests"].as_array().unwrap();
+        assert_eq!(requests.len(), usize::from(matching), "{turn}");
+        if matching {
+            assert_eq!(requests[0]["subagent"], turn["subagents"][4]["subagent"]);
+            assert_eq!(requests[0]["state"], "waiting");
+        }
+    }
+}
+
 #[test]
 fn native_controls_a_resumed_reader_can_ask_again_only_under_its_explicit_resume() {
     for resume in [true, false] {
         let dir = TempDir::new();
         let mut script = launch();
         let steps = script["rules"][0]["steps"].as_array_mut().unwrap();
-        let mut relaunch = steps[..4].to_vec();
-        let call = &mut relaunch[0]["message"]["message"]["content"][0];
-        call["id"] = json!("second");
-        if resume {
-            call["input"]["resumeFromRunId"] = json!(RUN);
-        }
-        for i in [1, 3] {
-            relaunch[i]["message"]["task_id"] = json!("next");
-            relaunch[i]["message"]["run_id"] = json!("second-run");
-            relaunch[i]["message"]["tool_use_id"] = json!("second");
-        }
-        relaunch[2]["message"]["message"]["content"][0]["tool_use_id"] = json!("second");
-        relaunch[2]["message"]["tool_use_result"]["taskId"] = json!("next");
-        if !resume {
-            relaunch[2]["message"]["tool_use_result"]["runId"] = json!("wf_another");
-        }
+        let mut relaunch = relaunch(steps, resume);
         relaunch.insert(3, permission(RED, "returning-red"));
         relaunch.push(permission(BLUE, "returning-blue"));
         relaunch.insert(0, event("task_notification", json!({"status":"stopped"})));

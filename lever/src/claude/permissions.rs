@@ -14,6 +14,12 @@ impl Deferred {
     }
 }
 
+enum Resume {
+    Matched,
+    AwaitResult,
+    Unrelated,
+}
+
 enum Target {
     Parent,
     Helper(String, Option<u64>),
@@ -43,22 +49,36 @@ impl Owners<'_> {
             .map(|group| group.control_run)
     }
 
-    fn resuming(&self, previous: &SubagentOwner, current: Option<&SubagentOwner>) -> bool {
+    fn resuming(&self, previous: &SubagentOwner, current: Option<&SubagentOwner>) -> Resume {
         let Some(folder) = previous
             .parent
             .as_ref()
             .and_then(|id| self.tasks.get(id)?.workflow_folder.as_deref())
         else {
-            return false;
+            return Resume::Unrelated;
         };
-        self.workflows.iter().any(|(id, workflow)| {
-            previous.parent.as_ref() != Some(id)
-                && current.is_none_or(|owner| owner.parent.as_ref() == Some(id))
-                && workflow.resumes(folder)
-                && self.tasks.get(id).is_some_and(|group| {
-                    group.state == RunState::Working && group.workflow_folder.as_deref() == Some(folder)
-                })
-        })
+        let mut status = Resume::Unrelated;
+        for (id, workflow) in self.workflows {
+            if previous.parent.as_ref() == Some(id)
+                || current.is_some_and(|owner| owner.parent.as_ref() != Some(id))
+                || !workflow.resumes(folder)
+            {
+                continue;
+            }
+            let Some(group) = self.tasks.get(id).filter(|group| {
+                group.state == RunState::Working
+                    && Some(group.thread.as_str()) == self.thread
+                    && group.thread == previous.thread
+            }) else {
+                continue;
+            };
+            match group.workflow_folder.as_deref() {
+                Some(run) if run == folder => return Resume::Matched,
+                None => status = Resume::AwaitResult,
+                _ => {}
+            }
+        }
+        status
     }
 
     fn permission_target(&self, request: &CanUseToolRequest) -> Target {
@@ -74,14 +94,21 @@ impl Owners<'_> {
             (id, owner)
         } else if let Some(agent) = agent {
             let matches = self.tasks.iter().filter(|(_, owner)| owner.native_task == agent);
-            let mut live = matches.clone().filter(|(_, owner)| owner.state != RunState::Ended);
+            let mut live = matches.clone().filter(|(_, owner)| !owner.ended(self.tasks));
             let current = live.next();
-            if live.next().is_some()
-                || matches
-                    .filter(|(_, owner)| owner.state == RunState::Ended)
-                    .any(|(_, previous)| !self.resuming(previous, current.map(|(_, owner)| owner)))
-            {
+            if live.next().is_some() {
                 return Target::Refuse;
+            }
+            let mut awaiting_result = false;
+            for (_, previous) in matches.filter(|(_, owner)| owner.ended(self.tasks)) {
+                match self.resuming(previous, current.map(|(_, owner)| owner)) {
+                    Resume::Matched => {}
+                    Resume::AwaitResult => awaiting_result = true,
+                    Resume::Unrelated => return Target::Refuse,
+                }
+            }
+            if awaiting_result {
+                return Target::AwaitReader;
             }
             let Some((id, owner)) = current else {
                 return if workflow::is_reader_id(agent) && self.live_workflows().next().is_some() {
@@ -126,7 +153,7 @@ impl Owners<'_> {
             Target::AwaitReader if waiting < 32 && raw.to_string().len() <= 256 * 1024 => Route::Wait(Deferred {
                 request,
                 workflows: self.live_workflows().collect(),
-                expires: Instant::now() + Duration::from_secs(2),
+                expires: Instant::now() + Duration::from_secs(5),
             }),
             Target::AwaitReader | Target::Refuse => Route::Refuse(request),
         }

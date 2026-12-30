@@ -1539,16 +1539,22 @@ impl ClaudeHarness {
         mut owner: SubagentOwner,
         events: &mut Vec<HarnessEvent>,
     ) {
-        for (sid, other) in &mut self.task_to_thread {
-            if other.state == RunState::Ended || other.native_task != owner.native_task {
-                continue;
-            }
-            owner.ambiguous = true;
-            if !other.ambiguous {
+        let conflicts = self
+            .task_to_thread
+            .iter()
+            .filter(|(_, other)| other.native_task == owner.native_task && !other.ended(&self.task_to_thread))
+            .map(|(sid, _)| sid.clone())
+            .collect::<Vec<_>>();
+        if !owner.ended(&self.task_to_thread) {
+            owner.ambiguous = !conflicts.is_empty();
+            for sid in conflicts {
+                let Some(other) = self.task_to_thread.get_mut(&sid).filter(|other| !other.ambiguous) else {
+                    continue;
+                };
                 other.ambiguous = true;
                 events.push(HarnessEvent::SubagentUpdated {
                     thread_id: other.thread.clone(),
-                    harness_subagent_id: sid.clone(),
+                    harness_subagent_id: sid,
                     title: None,
                     state: None,
                     error: None,
@@ -1727,7 +1733,7 @@ impl ClaudeHarness {
             }
             self.step_work.answered(call_id);
             if !is_replay && !is_error && blocks.len() == 1 {
-                workflow::bind(self, &thread_id, call_id, value, events);
+                workflow::bind(self, &thread_id, call_id, value);
             }
             if self.pending_subagent_launches.contains_key(call_id) || self.launcher_to_task.contains_key(call_id) {
                 continue;
