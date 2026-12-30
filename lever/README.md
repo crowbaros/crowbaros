@@ -7080,6 +7080,13 @@ Replies and events:
 The `deleted` event carries the reply's `warning` when there is one, and
 leaves it out otherwise.
 
+A [paired move](paired-threads.md#when-a-move-stops-partway) leaves an
+archive that cannot be restored. A pending delivery blocks deletion.
+If the pairing was removed before confirmation, `delete` returns
+`confirm-archive-delete` with the thread and a warning naming the other
+machine. Show the warning and ask the person. Only after confirmation
+repeat `delete` for the same thread with `"reviewed_archive":true`.
+
 ##### Windows that are still open
 
 A window the thread opened may be on one of the person's workspaces, with work

@@ -474,6 +474,8 @@ pub enum ClientRequest {
     },
     Delete {
         thread: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        reviewed_archive: bool,
     },
     /// The person's answer while an archive or a delete waits for the
     /// thread's windows ([`Reply::Closing`]): to end them now with what is

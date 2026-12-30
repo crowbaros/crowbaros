@@ -757,6 +757,7 @@ pub(crate) enum AgentCommand {
         thread: String,
         delete: bool,
     },
+    DeleteMovedArchive(String),
     AnswerClosing {
         thread: String,
         revision: String,

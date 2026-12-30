@@ -149,6 +149,7 @@ wire_word! {
     ErrorCode {
         AlreadyExists => "already-exists",
         Cancelled => "cancelled",
+        ConfirmArchiveDelete => "confirm-archive-delete",
         /// What a refusal that names no code is read as.
         Error => "error",
         HarnessError => "harness-error",

@@ -271,19 +271,27 @@ fn reverse_tab_from_the_filter_reaches_paired_threads_without_displacing_activit
 #[gpui::test]
 fn an_unconfirmed_move_without_its_pairing_offers_only_a_read_or_a_reviewed_delete(cx: &mut TestAppContext) {
     bind(cx);
+    for confirm in [false, true] {
+        review_archive_delete(cx, confirm);
+    }
+}
+
+fn review_archive_delete(cx: &mut TestAppContext, confirm: bool) {
     let model = new_thread_before_inventory(cx);
     let (tx, commands) = CommandSender::capture_commands();
     model.update(cx, |m, _| m.agent_tx = Some(tx));
     let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
     win.simulate_resize(size(px(360.), px(720.)));
     win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
-    deliver(
-        &view,
-        win,
-        json!({"event":"threads","threads":[
-            {"thread":"t-notes","title":"Notes","turns":1,"state":"done","archived":true,"moved_away":true}
-        ]}),
-    );
+    if !confirm {
+        deliver(
+            &view,
+            win,
+            json!({"event":"threads","threads":[
+                {"thread":"t-notes","title":"Notes","turns":1,"state":"done","archived":true,"moved_away":true}
+            ]}),
+        );
+    }
     win.simulate_keystrokes("alt-t");
     let (serial, _) = take(&commands);
     let destination = owner().destination().unwrap();
@@ -348,7 +356,17 @@ fn an_unconfirmed_move_without_its_pairing_offers_only_a_read_or_a_reviewed_dele
     }
     choose(win, "Delete archive…");
     assert!(has(win, Role::Button, "Delete thread"));
-    assert!(!commands.try_iter().any(|c| matches!(c, AgentCommand::Lifecycle { .. })));
-    choose(win, "Cancel");
-    assert!(!commands.try_iter().any(|c| matches!(c, AgentCommand::Lifecycle { .. })));
+    let deletion = |cmd: &AgentCommand| {
+        matches!(
+            cmd,
+            AgentCommand::Lifecycle { .. } | AgentCommand::DeleteMovedArchive(_)
+        )
+    };
+    assert!(!commands.try_iter().any(|cmd| deletion(&cmd)));
+    choose(win, if confirm { "Delete thread" } else { "Cancel" });
+    let mut sent = commands.try_iter().filter(deletion);
+    if confirm {
+        assert!(matches!(sent.next(), Some(AgentCommand::DeleteMovedArchive(id)) if id == "t-notes"));
+    }
+    assert!(sent.next().is_none());
 }

@@ -29,7 +29,7 @@ fn refused<T>(message: &str) -> Decoded<T> {
 #[derive(Clone, Copy)]
 pub(super) enum ThreadEnd<'a> {
     Archive { archived: Option<&'a Value> },
-    Delete,
+    Delete { reviewed_archive: bool },
 }
 
 /// A tool call as the bridge sent it. A field the bridge left out, or sent
@@ -1255,6 +1255,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
         }
         "delete" => ClientRequest::Delete {
             thread: listed_thread(value)?,
+            reviewed_archive: value["reviewed_archive"] == true,
         },
         "answer-closing" => {
             let thread = listed_thread(value)?;
@@ -2766,7 +2767,10 @@ mod tests {
                 thread: thread(),
                 archived: None,
             },
-            ClientRequest::Delete { thread: thread() },
+            ClientRequest::Delete {
+                thread: thread(),
+                reviewed_archive: false,
+            },
             ClientRequest::Rename {
                 thread: thread(),
                 title: "A title".into(),

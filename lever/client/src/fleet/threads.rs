@@ -84,31 +84,6 @@ pub(super) fn check_removal(lever: &mut Connection, pair: &FleetPair) -> Result<
     Ok(pending)
 }
 
-pub(crate) fn check_archive_delete(lever: &mut Connection, thread: &str) -> io::Result<Option<Ended>> {
-    let list = match ThreadListing::load(None, |req| ask(lever, req)) {
-        Ok(list) => list,
-        Err(error) => return Ok(Some(failed(&error))),
-    };
-    let Some(departure) = list.departure(thread).filter(|entry| entry.abandoned) else {
-        return Ok(None);
-    };
-    use std::io::IsTerminal;
-    eprintln!(
-        "This pairing was removed. {} may already have this thread. You can’t undo deleting the archive here.",
-        identity(&departure.review.destination.pair.peer)
-    );
-    if !(io::stdin().is_terminal() && io::stderr().is_terminal()) {
-        eprintln!("Confirm deletion in a terminal.");
-        return Ok(Some(Ended::Refused));
-    }
-    lever.start_terminal_choice()?;
-    confirm(
-        lever,
-        &format!("Delete the local archive for {}?", thread.escape_debug()),
-        None,
-    )
-}
-
 fn display(list: &ThreadListing, local: Option<&FleetMachine>) {
     let (owner, state) = match &list.owner {
         None => (local.map_or_default(identity), "This machine"),

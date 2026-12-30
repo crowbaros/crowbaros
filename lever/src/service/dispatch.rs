@@ -673,7 +673,10 @@ impl Service {
                 },
                 log,
             ),
-            ClientRequest::Delete { thread } => self.handle_lifecycle(peer_id, &thread, ThreadEnd::Delete, log),
+            ClientRequest::Delete {
+                thread,
+                reviewed_archive,
+            } => self.handle_lifecycle(peer_id, &thread, ThreadEnd::Delete { reviewed_archive }, log),
             ClientRequest::AnswerClosing { thread, revision, end } => {
                 self.answer_closing(peer_id, &thread, &revision, end, log)
             }

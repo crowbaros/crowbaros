@@ -258,14 +258,30 @@ impl Service {
             ThreadEnd::Archive { .. } => {
                 return error_outcome(ErrorCode::InvalidRequest, "Expected archived to be a boolean.");
             }
-            ThreadEnd::Delete => None,
+            ThreadEnd::Delete { .. } => None,
         };
         if archive != Some(true) {
+            let unreviewed_delete = matches!(
+                end,
+                ThreadEnd::Delete {
+                    reviewed_archive: false
+                }
+            );
             match self.recorded().departure(thread) {
                 Ok(Some(departure)) if departure.pending() => {
                     return error_outcome(
                         ErrorCode::Refused,
                         "Check the move in Paired threads before changing this record.",
+                    );
+                }
+                Ok(Some(departure)) if departure.abandoned && unreviewed_delete => {
+                    let peer = departure.review.destination.pair.peer;
+                    return error_outcome(
+                        ErrorCode::ConfirmArchiveDelete,
+                        &format!(
+                            "This pairing was removed. {} ({}) may already have this thread. You can’t undo deleting the archive here.",
+                            peer.name, peer.id.0
+                        ),
                     );
                 }
                 Ok(Some(_)) if archive == Some(false) => {

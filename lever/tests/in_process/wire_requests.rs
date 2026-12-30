@@ -469,7 +469,10 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             turns: 1,
             finished: true,
         },
-        ClientRequest::Delete { thread: thread() },
+        ClientRequest::Delete {
+            thread: thread(),
+            reviewed_archive: false,
+        },
         ClientRequest::AnswerClosing {
             thread: thread(),
             revision: "r1".into(),

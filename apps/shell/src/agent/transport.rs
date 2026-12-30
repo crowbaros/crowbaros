@@ -487,7 +487,7 @@ pub(super) fn start_with_stream_clone(
                 | AgentCommand::ReadAnswer { .. }
                 | AgentCommand::ReadThought { .. }
                 | AgentCommand::ReadAct { .. } => "read-text",
-                AgentCommand::Lifecycle { .. } => "lifecycle",
+                AgentCommand::Lifecycle { .. } | AgentCommand::DeleteMovedArchive(_) => "lifecycle",
                 AgentCommand::AnswerClosing { .. } => "answer-closing",
                 AgentCommand::Rename { .. } => "rename",
                 AgentCommand::RegenerateTitle { .. } => "regenerate-title",
@@ -772,9 +772,16 @@ pub(super) fn start_with_stream_clone(
                     thread,
                     conversation: Some(project),
                 },
+                AgentCommand::DeleteMovedArchive(thread) => ClientRequest::Delete {
+                    thread,
+                    reviewed_archive: true,
+                },
                 AgentCommand::Lifecycle { thread, delete } => {
                     if delete {
-                        ClientRequest::Delete { thread }
+                        ClientRequest::Delete {
+                            thread,
+                            reviewed_archive: false,
+                        }
                     } else {
                         ClientRequest::Archive { thread, archived: None }
                     }

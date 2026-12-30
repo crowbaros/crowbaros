@@ -776,8 +776,8 @@ impl Render for AgentSurface {
                         .title()
                         .map(str::to_string)
                         .filter(|_| controller.delete_target.is_none())
-                });
-            let moved = target.is_some_and(|id| state.threads().iter().any(|row| row.thread == id && row.moved_away));
+                })
+                .or_else(|| controller.delete_target.clone());
             let in_front = controller.delete_target.is_none();
             body = body
                 .child(
@@ -797,7 +797,7 @@ impl Render for AgentSurface {
                             .child(title),
                     )
                 })
-                .when(moved, |body| body.child(card()
+                .when(controller.deleting_moved_archive, |body| body.child(card()
                     .text_size(p.interface.px(style::BODY))
                     .line_height(p.interface.line(style::BODY_LINE))
                     .text_color(rgb(p.text))

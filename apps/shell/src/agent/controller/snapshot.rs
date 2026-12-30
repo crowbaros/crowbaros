@@ -65,6 +65,7 @@ pub(crate) struct AgentRenderSnapshot {
     pub(crate) list_snapshot: Option<ListSnapshot>,
     pub(crate) highlight: usize,
     pub(crate) confirm_delete: bool,
+    pub(crate) deleting_moved_archive: bool,
     /// The thread the delete question is about, when it is not the one in
     /// front.
     pub(crate) delete_target: Option<String>,
@@ -384,6 +385,7 @@ impl AgentController {
             list_snapshot,
             highlight: self.slash_menu.highlight,
             confirm_delete: self.in_hand.confirm_delete(),
+            deleting_moved_archive: self.in_hand.deleting_moved_archive(),
             delete_target: self
                 .in_hand
                 .delete_target()

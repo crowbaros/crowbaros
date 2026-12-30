@@ -178,7 +178,9 @@ impl Service {
             End::Archive(thread) => {
                 self.end_thread_after_wait(peer, &thread, ThreadEnd::Archive { archived: None }, log)
             }
-            End::Delete(thread) => self.end_thread_after_wait(peer, &thread, ThreadEnd::Delete, log),
+            End::Delete(thread) => {
+                self.end_thread_after_wait(peer, &thread, ThreadEnd::Delete { reviewed_archive: true }, log)
+            }
             End::Project {
                 project,
                 revision,

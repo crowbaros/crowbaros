@@ -1195,14 +1195,12 @@ impl AgentController {
                 let Some(thread) = self.state.thread() else {
                     return false;
                 };
-                self.project.close();
-                self.in_hand.ask_delete(thread.into());
+                self.review_delete(thread.into());
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
             ThreadAction::AskDeleteThread(thread) => {
-                self.project.close();
+                self.review_delete(thread);
                 self.shares.close_share_menu_keeping_its_target();
-                self.in_hand.ask_delete(thread);
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
             ThreadAction::CancelDelete => {
@@ -1216,10 +1214,11 @@ impl AgentController {
                 }
             }
             ThreadAction::Delete => {
-                let Some(thread) = self.in_hand.take_delete_target() else {
+                let Some(thread) = self.in_hand.delete_target().cloned() else {
                     return false;
                 };
                 self.end_thread(thread, true, effects);
+                self.in_hand.cancel_delete();
                 effects.push(AgentEffect::Focus(self.resting_focus()));
             }
             ThreadAction::ArchiveThread(thread) => self.end_thread(thread, false, effects),
@@ -2656,6 +2655,21 @@ impl AgentController {
         }
     }
 
+    fn review_delete(&mut self, thread: String) {
+        let moved = self
+            .state
+            .threads()
+            .iter()
+            .any(|row| row.thread == thread && row.moved_away)
+            || self
+                .project
+                .paired()
+                .and_then(|view| view.here())
+                .is_some_and(|list| list.departure(&thread).is_some());
+        self.project.close();
+        self.in_hand.ask_delete(thread, moved);
+    }
+
     fn end_thread(&mut self, thread: String, delete: bool, effects: &mut Vec<AgentEffect>) {
         let in_front = self.state.thread() == Some(thread.as_str());
         if !self.state.configured() || (delete && in_front && self.state.can_stop()) {
@@ -2668,10 +2682,12 @@ impl AgentController {
             self.state.clear_error();
         }
         self.in_hand.organization.dismiss();
-        effects.push(AgentEffect::SendLeverCommand(AgentCommand::Lifecycle {
-            thread,
-            delete,
-        }));
+        let command = if delete && self.in_hand.deleting_moved_archive() {
+            AgentCommand::DeleteMovedArchive(thread)
+        } else {
+            AgentCommand::Lifecycle { thread, delete }
+        };
+        effects.push(AgentEffect::SendLeverCommand(command));
     }
 
     fn undo_organization(&mut self, effects: &mut Vec<AgentEffect>) {

@@ -3,8 +3,6 @@ mod projects;
 mod tasks;
 mod threads;
 
-pub(crate) use threads::check_archive_delete;
-
 use crate::commands::confirm;
 use crate::connection::{Connection, Happening, PrivateInput, Typing, plain};
 use crate::ended::Ended;
