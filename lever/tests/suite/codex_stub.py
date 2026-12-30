@@ -1439,6 +1439,8 @@ for line in sys.stdin:
         assert set(params) == {"threadId", "expectedTurnId", "input"}
         assert len(params["input"]) == 1 and params["input"][0]["type"] == "text"
         words = params["input"][0]["text"]
+        if words == "Finish the parent before confirming.":
+            done("Parent finished.")
         send(id=i, result={"turnId": "other" if words == "wrong turn" else helper_turn})
         continue
     elif method == "turn/steer":

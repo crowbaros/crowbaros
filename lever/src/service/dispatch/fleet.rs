@@ -243,7 +243,7 @@ impl Service {
         }
         if let Some(subagent) = &waiting.record.subagent {
             let working = record.working_subagent(subagent)?;
-            if working.turn != waiting.turn || working.thread_id != route.thread || working.stop_asked.is_some() {
+            if working.turn != waiting.turn || working.thread_id != route.thread || working.is_stopping() {
                 return None;
             }
         } else {

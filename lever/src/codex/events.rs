@@ -145,7 +145,7 @@ impl Codex {
                 }
                 return Ok(());
             }
-            Pending::Steer(steer, expected) => {
+            Pending::Steer(steer, expected) | Pending::SteerHelper(steer, expected) => {
                 let event = match error {
                     None if result["turnId"].as_str() == Some(expected.as_str()) => {
                         Event::SteerAnswered { steer, taken: Ok(()) }
@@ -466,6 +466,7 @@ impl Codex {
             | Pending::Extra(_)
             | Pending::Compaction
             | Pending::Steer(..)
+            | Pending::SteerHelper(..)
             | Pending::StopHelper(..)
             | Pending::Interrupt
             | Pending::Unsubscribe

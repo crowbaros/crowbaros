@@ -344,9 +344,35 @@ pub(super) struct WorkingSubagent {
     pub(super) harness_session_id: String,
     pub(super) title: String,
     pub(super) started: i64,
-    /// When the person asked to stop this subagent's thread and the harness
-    /// was told.
-    pub(super) stop_asked: Option<Instant>,
+    pub(super) stop_asked: Option<HelperStop>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum HelperStop {
+    Thread(Instant),
+    Individual,
+}
+
+impl WorkingSubagent {
+    pub(super) fn requested_stop(&self) -> Option<HelperStop> {
+        self.stop_asked.or_else(|| {
+            self.controls
+                .as_ref()
+                .filter(|c| c.stopping)
+                .map(|_| HelperStop::Individual)
+        })
+    }
+
+    pub(super) fn is_stopping(&self) -> bool {
+        self.requested_stop().is_some()
+    }
+
+    pub(super) fn thread_stop(&self) -> Option<Instant> {
+        match self.stop_asked {
+            Some(HelperStop::Thread(when)) => Some(when),
+            _ => None,
+        }
+    }
 }
 
 struct SubagentRun {
@@ -1109,13 +1135,16 @@ impl TurnTracker {
         subagent_id: String,
         subagent: WorkingSubagent,
     ) -> Option<WorkingSubagent> {
-        if !self.working_subagents.contains_key(&subagent_id)
+        if self
+            .working_subagents
+            .get(&subagent_id)
+            .is_none_or(|prior| prior.is_stopping() && !subagent.is_stopping())
             && let Some(runs) = self
                 .harness_children
                 .get_mut(&subagent.thread_id)
                 .and_then(|sessions| sessions.get_mut(&subagent.harness_session_id))
         {
-            let stop = SubagentStop::from_request(subagent.stop_asked.is_some());
+            let stop = SubagentStop::from_request(subagent.is_stopping());
             if let Some(run) = runs.last_mut().filter(|run| run.subagent_id == subagent_id) {
                 run.stop = stop;
             } else {
@@ -1346,8 +1375,8 @@ impl TurnTracker {
                 && requested_turn
                     .is_none_or(|t| sub.turn == t && !pending.is_some_and(|ids| ids.contains_key(&sub.subagent_id)))
             {
-                if sub.stop_asked.is_none() {
-                    sub.stop_asked = Some(now);
+                if sub.thread_stop().is_none() {
+                    sub.stop_asked = Some(HelperStop::Thread(now));
                 }
                 child_sessions_to_cancel.push(sub.harness_session_id.clone());
             }
@@ -2536,7 +2565,7 @@ impl Service {
             .collect();
         ended_subs.sort_by(|a, b| a.thread_id.cmp(&b.thread_id).then(a.subagent_id.cmp(&b.subagent_id)));
         for sub in ended_subs {
-            let state = if sub.stop_asked.is_some() {
+            let state = if sub.is_stopping() {
                 SubagentState::Stopped
             } else {
                 SubagentState::Interrupted
@@ -5056,6 +5085,126 @@ mod tests {
             title: "Worker".into(),
             started: 1,
             stop_asked: None,
+        }
+    }
+
+    fn stopping_reader(dir: &TempDir) -> (Service, String, Log) {
+        let (mut service, _db) = stopped_launcher(dir);
+        let mut log = Log::open(dir.0.join("test.log")).unwrap();
+        service.handle_subagent_updated(
+            "thread",
+            "reader",
+            crate::service::subagents::SubagentUpdate {
+                title: Some("Reader"),
+                state: Some(SubagentState::Working),
+                error: None,
+                launch: Some(crate::harness::SubagentLaunch {
+                    turn: Some(2),
+                    ..Default::default()
+                }),
+            },
+            &mut log,
+        );
+        let id = service
+            .recorded()
+            .working_subagent_of_session("thread", "reader")
+            .unwrap()
+            .subagent_id
+            .clone();
+        assert_eq!(
+            service
+                .recorded()
+                .tool_caller("thread", true, Some("reader"), "Stopped.")
+                .unwrap(),
+            (2, Some(id.clone()))
+        );
+        service.stop_helper_commands("thread", &id, Instant::now());
+        service.turns.working_subagents.get_mut(&id).unwrap().controls =
+            Some(crowbar_protocol::lever::SubagentControls::stopping(7));
+        (service, id, log)
+    }
+
+    #[test]
+    fn native_controls_a_stopping_reader_loses_tool_access_and_cannot_launch_unstopped_work() {
+        let dir = TempDir::new();
+        let (mut service, id, _log) = stopping_reader(&dir);
+        service.stop_timeout = Duration::ZERO;
+        assert!(service.threads_overdue_to_stop_a_subagent().is_empty());
+        let record = service.recorded();
+        assert!(record.subagent_stop_asked(&id));
+        assert!(record.request_comes_too_late("thread", Some("reader")));
+        let access = record.tool_caller("thread", true, Some("reader"), "Stopped.");
+        let nested = record.stop_over_launcher("thread", "reader", "nested", 2);
+        assert_eq!(
+            (access.is_ok(), matches!(nested, Some(HelperStop::Individual))),
+            (false, true)
+        );
+        assert!(record.history_turn("thread", "reader", true).is_none());
+        let mut child = worker("nested", 2);
+        child.stop_asked = nested;
+        service.turns.hold_working_subagent("nested".into(), child);
+        assert!(service.recorded().subagent_stop_asked("nested"));
+        assert!(service.threads_overdue_to_stop_a_subagent().is_empty());
+        service.turns.ask_subagents_to_stop("thread", None, Instant::now());
+        assert!(
+            service
+                .turns
+                .working_subagent("nested")
+                .unwrap()
+                .thread_stop()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn native_controls_a_refused_stop_allows_the_reader_to_start_new_commands() {
+        let dir = TempDir::new();
+        let (mut service, id, mut log) = stopping_reader(&dir);
+        assert!(service.track_command("thread", 2, Some(&id), "before", &ActState::Background));
+        assert!(service.turns.moved_commands["thread"]["before"].stop_asked.is_some());
+        service.handle_subagent_updated(
+            "thread",
+            "reader",
+            crate::service::subagents::SubagentUpdate {
+                title: None,
+                state: None,
+                error: None,
+                launch: None,
+            },
+            &mut log,
+        );
+        assert!(!service.recorded().subagent_stop_asked(&id));
+        assert!(service.track_command("thread", 2, Some(&id), "after", &ActState::Background));
+        assert!(service.turns.moved_commands["thread"]["after"].stop_asked.is_none());
+        assert!(service.turns.moved_commands["thread"]["before"].stop_asked.is_some());
+    }
+
+    #[test]
+    fn native_controls_a_stopping_reader_is_stopped_on_interrupt_and_exit() {
+        for exit in [true, false] {
+            let dir = TempDir::new();
+            let (mut service, _id, mut log) = stopping_reader(&dir);
+            if exit {
+                service.interrupt_thread("thread", &mut log);
+            } else {
+                service.handle_subagent_updated(
+                    "thread",
+                    "reader",
+                    crate::service::subagents::SubagentUpdate {
+                        title: None,
+                        state: Some(SubagentState::Interrupted),
+                        error: None,
+                        launch: None,
+                    },
+                    &mut log,
+                );
+            }
+            let row = service
+                .recorded()
+                .subagent_summary("thread", "reader")
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.state, SubagentState::Stopped, "exit={exit}");
         }
     }
 

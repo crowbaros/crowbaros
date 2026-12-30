@@ -182,3 +182,60 @@ fn unsupported_methods_withdraw_only_the_affected_live_controls() {
     );
     assert!(!dir.0.join("notices").exists());
 }
+
+#[test]
+fn a_child_acknowledgment_after_parent_completion_still_records_the_persons_message() {
+    let dir = TempDir::new();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (thread, turn) = send(&mut peer, None, "network: helper starts, helper says, parent says");
+    read_until(&mut peer, |v| v["event"] == "text");
+    let before = resume(&mut peer, &thread);
+    let row = &before["turns"][0]["subagents"][0];
+    let mut other = handshake(&lever.surface);
+    let text = "Finish the parent before confirming.";
+    let ack = call(
+        &mut other,
+        json!({"op":"steer-subagent","thread":thread,
+        "subagent":row["subagent"],"run":row["controls"]["run"],"text":text}),
+    );
+    assert_eq!(ack["reply"], "ok", "{ack}");
+    turn_events(&mut peer, &thread, turn);
+    let saved = resume(&mut other, &thread);
+    let finished = &saved["turns"][0];
+    assert_eq!(finished["state"], "done");
+    let child = &finished["subagents"][0];
+    assert_eq!(child["state"], "working");
+    assert_eq!(child["messages"][1]["role"], "person");
+    assert_eq!(child["messages"][1]["text"], text);
+    assert!(!finished["steers"].to_string().contains(text));
+}
+
+#[test]
+fn a_helper_waiting_for_its_launch_shows_no_controls_until_it_has_an_owner() {
+    let dir = TempDir::new();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (thread, turn) = send(&mut peer, None, "network: helper starts, helper ends, parent ends");
+    turn_events(&mut peer, &thread, turn);
+    let (_, turn) = send(
+        &mut peer,
+        Some(&thread),
+        "network: helper continues, helper says, parent follows, parent ends",
+    );
+    let mut events = Vec::new();
+    read_until(&mut peer, |v| {
+        if v["event"] == "subagent" && v["state"] == "working" {
+            events.push(v.clone());
+        }
+        v["event"] == "done" && v["turn"] == turn
+    });
+    assert!(events.len() >= 2, "{events:?}");
+    assert!(events[0].get("controls").is_none(), "{events:?}");
+    let resolved = events.last().unwrap();
+    assert_eq!(resolved["subagent"], events[0]["subagent"]);
+    assert_eq!(resolved["controls"]["stop"], true, "{events:?}");
+    assert_eq!(resolved["controls"]["steer"], true);
+    let saved = resume(&mut peer, &thread);
+    assert_eq!(saved["turns"][1]["subagents"][0]["controls"], resolved["controls"]);
+}

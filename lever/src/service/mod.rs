@@ -2210,7 +2210,7 @@ impl Service {
         let mut overdue_subagent_threads: Vec<String> = self
             .turns
             .working_subagents()
-            .filter(|s| self.stop_wait(&s.thread_id, s.turn, s.stop_asked) == Some(Duration::ZERO))
+            .filter(|s| self.stop_wait(&s.thread_id, s.turn, s.thread_stop()) == Some(Duration::ZERO))
             .map(|s| s.thread_id.clone())
             .collect();
         overdue_subagent_threads.sort();
@@ -2242,7 +2242,7 @@ impl Service {
             .chain(
                 self.turns
                     .working_subagents()
-                    .filter_map(|s| self.stop_wait(&s.thread_id, s.turn, s.stop_asked)),
+                    .filter_map(|s| self.stop_wait(&s.thread_id, s.turn, s.thread_stop())),
             )
             .chain(
                 self.turns

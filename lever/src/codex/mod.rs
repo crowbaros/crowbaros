@@ -390,6 +390,7 @@ enum Pending {
     Compact(u64),
     Settings(u64, extras::SettingsChange),
     Steer(u64, String),
+    SteerHelper(u64, String),
     StopHelper(String, u64),
     Interrupt,
     Unsubscribe,
@@ -1466,7 +1467,7 @@ impl Harness for Codex {
             "turn/steer",
             json!({"threadId":sid, "expectedTurnId":expected,
             "input":[{"type":"text","text":text}]}),
-            Pending::Steer(steer, expected),
+            Pending::SteerHelper(steer, expected),
         );
         true
     }

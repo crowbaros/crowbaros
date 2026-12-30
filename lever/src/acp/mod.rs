@@ -269,6 +269,7 @@ pub(super) enum PendingRpc {
 
 #[derive(Default)]
 struct ChildLauncher {
+    control_run: Option<u64>,
     cancel_granted: bool,
     running: bool,
     stopping: bool,
@@ -280,6 +281,12 @@ struct ChildLauncher {
 }
 
 impl ChildLauncher {
+    fn start_controls(&mut self, run: u64) {
+        self.control_run = Some(run);
+        self.running = false;
+        self.stopping = false;
+    }
+
     fn shares_failed_attempt(&self, run: &ObservedRun) -> bool {
         self.runs
             .iter()
@@ -1396,7 +1403,7 @@ impl Harness for AcpHarness {
     fn subagent_controls(&self, session_id: &str) -> Option<crowbar_protocol::lever::SubagentControls> {
         use crowbar_protocol::lever::SubagentControls;
         let launch = self.child_launchers.get(session_id)?;
-        let run = launch.run?;
+        let run = launch.control_run?;
         if launch.status != ChildStatus::Active
             || self.session_to_thread.contains_key(session_id)
             || !self.child_to_thread.contains_key(session_id)

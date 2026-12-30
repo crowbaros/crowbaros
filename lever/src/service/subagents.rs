@@ -1,6 +1,6 @@
 //! Subagent lifecycle, nested launcher tracking, and turn attribution.
 
-use super::turns::WorkingSubagent;
+use super::turns::{HelperStop, WorkingSubagent};
 use super::wire::{
     Broadcast, Effects, RequestOutcome, UNFOLLOWED_MESSAGE, error_outcome, ok_reply, subagent_event, unix_now,
 };
@@ -21,14 +21,23 @@ pub(super) struct SubagentUpdate<'a> {
 impl Service {
     pub(super) fn live_subagent_controls(&self, thread: &str, id: &str) -> Option<SubagentControls> {
         let sub = self.recorded().working_subagent(id)?;
-        if sub.thread_id != thread
-            || sub.stop_asked.is_some()
-            || self.recorded().being_deleted(thread)
-            || self.recorded().launch_pending(thread, id)
-        {
+        if sub.thread_id != thread {
             return None;
         }
-        self.thread_harness(thread)?.subagent_controls(&sub.harness_session_id)
+        self.offered_controls(thread, id, &sub.harness_session_id, sub.stop_asked)
+    }
+
+    fn offered_controls(
+        &self,
+        thread: &str,
+        id: &str,
+        session: &str,
+        stop_asked: Option<HelperStop>,
+    ) -> Option<SubagentControls> {
+        if stop_asked.is_some() || self.recorded().being_deleted(thread) || self.recorded().launch_pending(thread, id) {
+            return None;
+        }
+        self.thread_harness(thread)?.subagent_controls(session)
     }
 
     pub(super) fn subagent_target(&self, thread: &str, id: &str, run: u64, steer: bool) -> Option<(String, u64)> {
@@ -80,7 +89,7 @@ impl Service {
         recorded_turn: u64,
         harness_subagent_id: &str,
         record: &mut SubagentRecord,
-        stop_asked: Option<Instant>,
+        stop_asked: Option<HelperStop>,
         launch: Option<SubagentLaunch>,
     ) -> bool {
         let is_new = self.recorded().working_subagent(&record.id).is_none();
@@ -90,18 +99,17 @@ impl Service {
                 return None;
             }
             if self.recorded().launch_pending(thread_id, &record.id) {
-                return self.recorded().stop_held(thread_id).then(Instant::now);
+                return self
+                    .recorded()
+                    .stop_held(thread_id)
+                    .then(|| HelperStop::Thread(Instant::now()));
             }
             self.stop_for_new_subagent(thread_id, harness_subagent_id, recorded_turn, launch)
         });
         if is_new && stop_asked.is_some() {
             self.cancel_late_subagent(thread_id, &record.id, harness_subagent_id);
         }
-        if stop_asked.is_none() {
-            record.controls = self
-                .thread_harness(thread_id)
-                .and_then(|h| h.subagent_controls(harness_subagent_id));
-        }
+        record.controls = self.offered_controls(thread_id, &record.id, harness_subagent_id, stop_asked);
         let changed = self
             .recorded()
             .working_subagent(&record.id)
@@ -128,13 +136,16 @@ impl Service {
         harness_subagent_id: &str,
         recorded_turn: u64,
         launch: Option<SubagentLaunch>,
-    ) -> Option<Instant> {
+    ) -> Option<HelperStop> {
         if let Some(launch) = launch {
             if launch.pending.is_some() {
-                return self.recorded().stop_held(thread_id).then(Instant::now);
+                return self
+                    .recorded()
+                    .stop_held(thread_id)
+                    .then(|| HelperStop::Thread(Instant::now()));
             }
             if launch.turn.is_some() {
-                return self.recorded().stop_for_launch(thread_id, recorded_turn);
+                return self.stop_for_identified_launch(thread_id, harness_subagent_id, recorded_turn);
             }
         }
         if self
@@ -145,13 +156,16 @@ impl Service {
                 .recorded()
                 .stopped_launch(thread_id, harness_subagent_id, recorded_turn)
         {
-            return Some(Instant::now());
+            return Some(HelperStop::Thread(Instant::now()));
         }
         match self.launcher_session(thread_id, harness_subagent_id) {
             Some(session) => self
                 .recorded()
                 .stop_over_launcher(thread_id, session, harness_subagent_id, recorded_turn),
-            None => self.recorded().stop_over_new_subagent(thread_id, recorded_turn),
+            None => self
+                .recorded()
+                .stop_over_new_subagent(thread_id, recorded_turn)
+                .map(HelperStop::Thread),
         }
     }
 
@@ -215,6 +229,17 @@ impl Service {
         Some((recorded_turn, record))
     }
 
+    fn stop_for_identified_launch(&self, thread: &str, session: &str, turn: u64) -> Option<HelperStop> {
+        self.recorded()
+            .stop_for_launch(thread, turn)
+            .map(HelperStop::Thread)
+            .or_else(|| {
+                self.launcher(thread, session)
+                    .filter(|parent| parent.turn == turn)
+                    .and_then(WorkingSubagent::requested_stop)
+            })
+    }
+
     pub(super) fn identify_launch(
         &mut self,
         thread: &str,
@@ -233,32 +258,36 @@ impl Service {
             }
         };
         for (session, turn, mut record) in records {
-            record.controls = self.live_subagent_controls(thread, &record.id);
+            let stop = if parent.is_none() {
+                self.stop_for_identified_launch(thread, &session, turn)
+            } else {
+                None
+            };
+            if let Some(scope) = stop {
+                let when = match scope {
+                    HelperStop::Thread(when) => when,
+                    HelperStop::Individual => Instant::now(),
+                };
+                self.stop_helper_commands(thread, &record.id, when);
+            }
+            if record.state == SubagentState::Working
+                && let Some(sub) = self.recorded().working_subagent(&record.id)
+            {
+                let prior = sub.stop_asked;
+                self.track_working_subagent(thread, turn, &session, &mut record, stop.or(prior), None);
+                if stop.is_some() && prior.is_none() {
+                    self.cancel_late_subagent(thread, &record.id, &session);
+                    effects.broadcasts.extend(self.withdraw_requests(
+                        |w| w.thread_id == thread && w.record.subagent.as_deref() == Some(&record.id),
+                        log,
+                    ));
+                    effects.broadcasts.extend(self.stop_subagent_images(thread, &record.id));
+                }
+            }
             effects.broadcasts.push(Broadcast {
                 thread_id: thread.into(),
                 message: subagent_event(thread, turn, &record),
             });
-            if parent.is_some() {
-                continue;
-            }
-            let Some(stop) = self.recorded().stop_for_launch(thread, turn) else {
-                continue;
-            };
-            self.stop_helper_commands(thread, &record.id, stop);
-            if record.state == SubagentState::Working
-                && self
-                    .recorded()
-                    .working_subagent(&record.id)
-                    .is_some_and(|sub| sub.stop_asked.is_none())
-            {
-                self.track_working_subagent(thread, turn, &session, &mut record, Some(stop), None);
-                self.cancel_late_subagent(thread, &record.id, &session);
-                effects.broadcasts.extend(self.withdraw_requests(
-                    |w| w.thread_id == thread && w.record.subagent.as_deref() == Some(&record.id),
-                    log,
-                ));
-                effects.broadcasts.extend(self.stop_subagent_images(thread, &record.id));
-            }
         }
         effects
     }
@@ -342,6 +371,9 @@ impl Service {
         let effective_state = match state {
             Some(SubagentState::Interrupted)
                 if stop_asked.is_some()
+                    || existing_id
+                        .as_deref()
+                        .is_some_and(|id| self.recorded().subagent_stop_asked(id))
                     || before
                         .as_ref()
                         .is_some_and(|prior| prior.state == SubagentState::Stopped) =>
@@ -520,15 +552,20 @@ impl Service {
             .recorded()
             .working_subagent_of_session(thread_id, harness_subagent_id)
             .is_some();
-        if !tracked
-            && self
-                .stop_for_new_subagent(thread_id, harness_subagent_id, turn, launch)
-                .is_some()
-        {
-            self.request_kill_for_thread(
+        if tracked {
+            return;
+        }
+        match self.stop_for_new_subagent(thread_id, harness_subagent_id, turn, launch) {
+            Some(HelperStop::Thread(_)) => self.request_kill_for_thread(
                 thread_id,
                 "a subagent went on under a Stop, and Lever could not record it",
-            );
+            ),
+            Some(HelperStop::Individual) => {
+                if let Some(harness) = self.thread_harness_mut(thread_id) {
+                    harness.cancel_session(harness_subagent_id);
+                }
+            }
+            None => {}
         }
     }
 
