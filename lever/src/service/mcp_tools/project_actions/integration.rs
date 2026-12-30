@@ -574,7 +574,7 @@ impl Service {
         let granted = job.authorize(self, None);
         self.mcp.integrations.running = running;
         assert!(granted);
-        move || send.send(granted).unwrap()
+        move || assert!(send.send(granted).is_ok(), "The worker stopped waiting for permission")
     }
 
     pub(in crate::service) fn advance_integrations(&mut self) -> Vec<(u64, RequestOutcome)> {
