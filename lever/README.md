@@ -1315,9 +1315,10 @@ there for now.
   with what the thread had been told by then. The session opens only once
   Codex has taken the message.
 - **Claude Code** gets them as `appendSystemPrompt` at initialization.
-  Claude Code records a session's system prompt and sends the recorded one
-  on resume. Lever turns that off for a session with instructions, so a
-  change reaches it.
+  The person's words follow a short instruction about where to put text
+  the person needs to read. Claude Code records a session's system prompt
+  and sends the recorded one on resume. Lever turns that off for threads
+  so a change or removal reaches the session.
 - **OpenCode** reads them from a private file in Lever's runtime folder
   that its `instructions` setting names. Lever writes the file just before
   the session opens and removes it with the harness. OpenCode keeps
@@ -1948,6 +1949,12 @@ ACP today:
     `preview`, answering via `updatedInput.answers` keyed by verbatim question
     text). A [check with two hosted Models](../docs/development/lever-claude-drafts-2026-12-26.md)
     found the full draft in the answer while the question waited.
+    [After a command](../docs/development/lever-claude-drafts-2026-12-30.md),
+    the draft could go missing. Lever asks Claude Code to put text the
+    person needs to read in the final answer or, when needed for a choice,
+    in the question itself. For ordinary threads Lever requests summaries
+    with `--thinking-display=summarized` unless the instance already sets
+    that option. Summaries stay separate from the answer.
     `ExitPlanMode` surfaces as `kind: "plan"` (`Approve plan` / `Refuse`).
 - **Lever tools over MCP (stdio, no network port).** On every thread session
   Lever starts or loads (and never on probe sessions), Lever gives the ACP
