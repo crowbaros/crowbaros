@@ -6124,6 +6124,12 @@ fn independent_task_timers_keep_their_position_as_the_digits_change() {
     let ten = timer("Independent · 10h ");
     let eighty_eight = timer("Independent · 88h ");
     assert_eq!((ten.x0, ten.x1), (eighty_eight.x0, eighty_eight.x1));
+    let title = win.debug_bounds("task-title").unwrap();
+    let harness = win.debug_bounds("task-harness").unwrap();
+    assert!(
+        (title.center().y - harness.center().y).abs() <= px(1.) && title.left() == harness.right() + px(8.),
+        "{title:?} is not aligned with {harness:?}"
+    );
     let access = win.debug_bounds("task-read-only").unwrap();
     let status = win.debug_bounds("task-status").unwrap();
     assert!(
@@ -9257,6 +9263,69 @@ fn native_subagent_inside_delegated_child_opens_right_pane_and_escape_returns_to
         )),
         "second Escape returns from delegated child to parent: {effects:?}"
     );
+}
+
+#[test]
+fn waiting_subagent_timers_hold_their_width_and_row_height_across_ticks() {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{px, size};
+    use serde_json::json;
+
+    let (mut cx, model) = large_text_drawer(child_drawer);
+    let now = crate::agent::unix_now();
+    let rows = [0, 1, 2].map(|tick| {
+        json!({
+            "subagent":format!("help-{tick}"), "title":"Check the work",
+            "state":"working", "started":now - 7200 - tick
+        })
+    });
+    let requests = [0, 1, 2].map(|tick| {
+        json!({
+            "request":format!("req-{tick}"), "subagent":format!("help-{tick}"),
+            "kind":"permission","title":"Run verification","state":"waiting",
+            "answers":[{"answer":"once","name":"Allow once"}]
+        })
+    });
+    model.update(&mut cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({"reply":"resumed","thread":"parent","working":true,
+                "turns":[{"turn":1,"message":"Review","state":"working","subagents":rows,"requests":requests}]}))
+            .unwrap(),
+        );
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 480., false, cx));
+    for width in [438., 462., 480.] {
+        win.simulate_resize(size(px(width), px(1040.)));
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let timers = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| {
+                (node.role() == gpui::Role::Label && node.label()?.starts_with("2h "))
+                    .then(|| node.bounds().unwrap().width())
+            })
+            .collect::<Vec<_>>();
+        let heights = view.read_with(win, |v, _| {
+            let frame = v.frame.borrow();
+            [0, 1, 2].map(|tick| {
+                frame
+                    .controls
+                    .iter()
+                    .find(|(id, _, _)| *id == format!("subagent:help-{tick}"))
+                    .unwrap()
+                    .1
+                    .size
+                    .height
+            })
+        });
+        assert_eq!(timers.len(), 3);
+        assert!(
+            timers.iter().all(|w| *w == timers[0]) && heights == [heights[0]; 3],
+            "{width}: {timers:?}, {heights:?}"
+        );
+    }
 }
 
 #[test]

@@ -1738,6 +1738,7 @@ impl AgentSurface {
                 div()
                     .flex_shrink(1.)
                     .min_w(title_width)
+                    .debug_selector(|| "task-title".into())
                     .max_w(p.grow(240.))
                     .overflow_hidden()
                     .text_ellipsis()
