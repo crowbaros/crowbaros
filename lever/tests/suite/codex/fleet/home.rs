@@ -390,6 +390,8 @@ fn a_private_selection_is_refused_as_a_whole_without_echoing_its_contents() {
     let mut latest = None;
     for text in [
         "Use token=example-private.",
+        r#"export "PASSWORD='$TOKEN' example-private""#,
+        "sed 's/[\"]//g'\ntool '--password' \"$TOKEN\",\"example-private\"",
         r#"printf '{"result":'
 tool --password "$TOKEN","example-private"
 printf '}'"#,
