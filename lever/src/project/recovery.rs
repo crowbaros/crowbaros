@@ -501,12 +501,12 @@ impl RecoveryJob {
         if steps.len() == 0 {
             return self.step(book, places, part, full, &now, file);
         }
-        let mut selected = BTreeSet::from([part.member.thread.as_str()]);
+        let mut selected = BTreeSet::from_iter(part.thread());
         let mut threads = BTreeSet::new();
         let mut earlier = Vec::with_capacity(steps.len());
         let mut blocked = self.uncertain(part, full, &file);
         for (next, mut later) in steps {
-            selected.insert(&next.member.thread);
+            selected.extend(next.thread());
             threads.extend(part.other_threads(full));
             earlier.push(part.point.id.clone());
             blocked = blocked.or_else(|| self.uncertain(next, full, &later));
@@ -544,21 +544,43 @@ impl RecoveryJob {
         let mut hash = Sha256::new();
         hash.update(format!(
             "{:?}",
-            (&self.thread, self.turn, &self.selection, &self.project, &self.restore)
+            (
+                &self.thread,
+                self.turn,
+                &self.selection,
+                &self.project,
+                &self.restore,
+                &selection.saved.folders
+            )
         ));
         for part in &selection.parts {
             let point = &part.point;
             hash.update(format!(
                 "{:?}",
-                (&part.member.thread, part.member.turn, &point.id, &point.scope.folders)
+                (
+                    part.member.map(|member| (&member.thread, member.turn)),
+                    &point.id,
+                    &point.scope.folders
+                )
             ));
-            let prefix = selection.prefix(point)?;
-            let (files, partial, skipped) = self.candidates(book, point, &part.member.scope, &mut scans)?;
+            let root = point.base()?;
+            let current = part.member.map_or(&point.scope, |member| &member.scope);
+            let (files, partial, skipped) = self.candidates(book, point, current, &mut scans)?;
             incomplete |= partial;
-            let relative = |path: &str| prefix.join(path).to_string_lossy().into_owned();
-            missing.extend(skipped.iter().map(|path| relative(path)));
+            let relative = |path: &str| {
+                let full = root.join(path);
+                if point.parent.is_some() && !selection::contains(&selection.saved, point, &full) {
+                    return None;
+                }
+                Some(full.strip_prefix(base).ok()?.to_string_lossy().into_owned())
+            };
+            missing.extend(skipped.iter().filter_map(|path| relative(path)));
             for mut file in files {
-                file.path = relative(&file.path);
+                let Some(name) = relative(&file.path) else {
+                    incomplete = true;
+                    continue;
+                };
+                file.path = name;
                 if let RecoveryScope::Change { path, .. } = &self.selection
                     && *path != file.path
                 {
@@ -574,7 +596,7 @@ impl RecoveryJob {
                     .take(8 - effects.len())
                     .cloned()
                     .map(|mut effect| {
-                        effect.task.clone_from(&part.member.task);
+                        effect.task = part.member.and_then(|member| member.task.clone());
                         effect
                     }),
             );
@@ -618,6 +640,7 @@ impl RecoveryJob {
                 .iter()
                 .map(|part| part.point.at)
                 .min()
+                .or_else(|| selection.restores.first().map(|record| record.at))
                 .unwrap_or_default(),
             folders: selection
                 .saved
