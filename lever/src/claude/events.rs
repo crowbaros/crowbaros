@@ -1544,14 +1544,19 @@ impl ClaudeHarness {
                     "interrupted"
                 };
                 owner.state = RunState::Ended;
-                events.push(HarnessEvent::SubagentUpdated {
+                let update = HarnessEvent::SubagentUpdated {
                     thread_id: owner.thread.clone(),
                     harness_subagent_id: previous.clone(),
                     title: None,
                     state: Some(state.into()),
                     error: None,
                     launch: None,
-                });
+                };
+                if let Some(workflow) = self.workflows.get_mut(previous) {
+                    workflow.finish(update);
+                } else {
+                    events.push(update);
+                }
             }
         }
         let known = self.thread_subagent_ids.entry(thread.to_string()).or_default();

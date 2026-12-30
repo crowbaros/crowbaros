@@ -358,3 +358,91 @@ fn native_controls_reader_final_text_precedes_its_end_even_when_progress_arrives
         ]
     );
 }
+
+#[test]
+fn native_controls_replacing_a_workflow_retires_its_readers() {
+    let dir = TempDir::new();
+    let mut script = launch();
+    let steps = script["rules"][0]["steps"].as_array_mut().unwrap();
+    steps.insert(
+        5,
+        event(
+            "task_started",
+            json!({"task_type":"local_workflow","tool_use_id":"second","run_id":"replacement","workflow_name":"Index"}),
+        ),
+    );
+    let (_lever, mut peer, thread, _) = own_turns::configured(&dir.0, &script, &[]);
+    read_until(&mut peer, |f| f["event"] == "text" && f["text"] == "In progress.");
+    wait_until("the previous workflow to close", || {
+        resume(&mut peer, &thread)["turns"][0]["subagents"][0]["state"] == "interrupted"
+    });
+    let saved = resume(&mut peer, &thread);
+    let rows = saved["turns"][0]["subagents"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    for row in &rows[1..3] {
+        assert_eq!(row["parent"], rows[0]["subagent"]);
+        assert_eq!(row["state"], "interrupted");
+        assert!(row.get("controls").is_none());
+    }
+    assert_eq!(rows[3]["title"], "Index");
+    assert_eq!(rows[3]["state"], "working");
+}
+
+#[test]
+fn native_controls_reader_titles_do_not_publish_their_native_ids() {
+    let dir = TempDir::new();
+    let mut script = launch();
+    let steps = script["rules"][0]["steps"].as_array_mut().unwrap();
+    steps.remove(4);
+    steps[3]["message"]["workflow_progress"][1]["label"] = json!(format!("Read {RED}"));
+    let (_lever, mut peer, thread, _) = own_turns::configured(&dir.0, &script, &[]);
+    read_until(&mut peer, |f| f["event"] == "text" && f["text"] == "In progress.");
+    let saved = resume(&mut peer, &thread);
+    let red = &saved["turns"][0]["subagents"][1];
+    assert!(red["title"].as_str().is_some_and(|s| s.starts_with("Read")));
+    assert_no_claude_internals(&saved, &[RED, BLUE]);
+}
+
+#[test]
+fn native_controls_reader_keeps_the_journal_answer_when_the_transcript_ends_at_a_tool() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, thread, _) = own_turns::configured(&dir.0, &launch(), &[]);
+    read_until(&mut peer, |f| f["event"] == "text" && f["text"] == "In progress.");
+    let path = transcripts(&dir.0.join("claude-cfg")).pop().unwrap();
+    let session = path.file_stem().unwrap().to_str().unwrap();
+    let folder = path.with_extension("").join("subagents/workflows").join(RUN);
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join(format!("agent-{BLUE}.jsonl"));
+    let transcript = |role: &str, content: Value| {
+        append(
+            &file,
+            &json!({"sessionId":session,"agentId":BLUE,"isSidechain":true,"type":role,
+            "message":{"role":role,"content":content}}),
+        );
+    };
+    transcript("user", json!("Read this."));
+    transcript(
+        "assistant",
+        json!([{"type":"text","text":"Looking."},{"type":"tool_use","name":"Read","id":"toolu_read","input":{"file_path":"chapter"}}]),
+    );
+    transcript(
+        "user",
+        json!([{"type":"tool_result","tool_use_id":"toolu_read","content":"pages"}]),
+    );
+    append(
+        &folder.join("journal.jsonl"),
+        &json!({"type":"started","agentId":BLUE,"label":"Check blue"}),
+    );
+    append(
+        &folder.join("journal.jsonl"),
+        &json!({"type":"result","agentId":BLUE,"result":"Found the answer.","sessionId":session}),
+    );
+    read_until(&mut peer, |f| {
+        f["event"] == "subagent" && f["title"] == "Check blue" && f["state"] == "done"
+    });
+    let saved = resume(&mut peer, &thread);
+    let row = &saved["turns"][0]["subagents"][2];
+    assert_eq!(row["messages"][1]["text"], "Looking.");
+    assert_eq!(row["acts"][0]["state"], "done");
+    assert_eq!(row["messages"][2]["text"], "Found the answer.");
+}

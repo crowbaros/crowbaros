@@ -243,18 +243,21 @@ impl Workflow {
     ) -> Option<&'a mut Reader> {
         let group = harness.task_to_thread.get(parent)?;
         let thread = group.thread.clone();
-        let title = usable_task_title(Some(label)).map(|label| harness.redact_for_thread(Some(&thread), &label));
         let known = self.readers.contains_key(id);
         if !known {
             if self.readers.len() >= MAX_READERS {
                 return None;
             }
-            let session = format!("claude-reader-{}", crate::sys::random_hex(16));
             harness
                 .thread_subagent_ids
                 .entry(thread.clone())
                 .or_default()
                 .insert(id.into());
+        }
+        let title = usable_task_title(Some(&strip_share_fences(label)))
+            .map(|label| harness.redact_for_thread(Some(&thread), &label));
+        if !known {
+            let session = format!("claude-reader-{}", crate::sys::random_hex(16));
             harness.register_subagent(
                 session.clone(),
                 SubagentOwner {
@@ -357,12 +360,7 @@ impl Workflow {
                     detail: detail.map(clean),
                 });
             }
-            Change::Ended { state, result } => {
-                if result.is_some() {
-                    reader.answer = result;
-                }
-                reader.end(harness, state, events);
-            }
+            Change::Ended(state) => reader.end(harness, state, events),
         }
     }
 }

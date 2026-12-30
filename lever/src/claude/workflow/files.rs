@@ -23,10 +23,7 @@ pub(in crate::claude) enum Change {
         state: &'static str,
         detail: Option<String>,
     },
-    Ended {
-        state: &'static str,
-        result: Option<String>,
-    },
+    Ended(&'static str),
 }
 
 pub(super) struct Batch {
@@ -225,7 +222,17 @@ impl Files {
                 if state == "failed" && stopped(root, folder, id) {
                     state = "stopped";
                 }
-                changes.push((id.clone(), Change::Ended { state, result }));
+                if !reader.content.answered_after_act
+                    && let Some(result) = result
+                {
+                    let text = strip_share_fences(&result);
+                    if !text.trim().is_empty() {
+                        changes.push((id.clone(), Change::Message { role: "answer", text }));
+                    }
+                }
+                reader.cursor.closed = true;
+                reader.content.calls.clear();
+                changes.push((id.clone(), Change::Ended(state)));
             }
         }
         Batch {
@@ -254,6 +261,7 @@ struct Transcript {
 #[derive(Default)]
 struct Content {
     prompted: bool,
+    answered_after_act: bool,
     calls: HashMap<String, (String, bool)>,
 }
 
@@ -288,6 +296,7 @@ impl Content {
                     self.prompted = true;
                     "prompt"
                 } else {
+                    self.answered_after_act = true;
                     "answer"
                 };
                 emit(Change::Message {
@@ -306,6 +315,7 @@ impl Content {
                     {
                         continue;
                     }
+                    self.answered_after_act = false;
                     let tool = format_tool_call(name, &block["input"], home, None);
                     self.calls
                         .insert(call.into(), (tool.title.clone(), crowbar_mcp_tool_name(name).is_some()));

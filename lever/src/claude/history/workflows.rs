@@ -105,11 +105,6 @@ fn reader_change(replay: &mut Replay<'_>, sub: &mut ImportedSubagent, change: Ch
                 }
             }
         }
-        Change::Ended { state, result } => {
-            sub.state = state.into();
-            if let Some(result) = result {
-                sub.answer = strip_share_fences(&result);
-            }
-        }
+        Change::Ended(state) => sub.state = state.into(),
     }
 }
