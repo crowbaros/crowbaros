@@ -207,6 +207,74 @@ fn a_stopped_recovery_launch_stays_unpublished_after_waiting_for_the_index() {
     retry_saved_publication(true, Retry::StopDuring);
 }
 
+fn opened(pid: u32, path: &Path) -> bool {
+    fs::read_dir(format!("/proc/{pid}/fd"))
+        .unwrap()
+        .flatten()
+        .any(|fd| fs::read_link(fd.path()).is_ok_and(|dir| dir == path))
+}
+
+fn remove_stopped(peer: &mut UnixStream, project: &str, copy: &Value, staged: &Path) {
+    let review = call(
+        peer,
+        json!({"op":"review-copies","type":"copy","project":project,"id":copy["id"]}),
+    );
+    assert_eq!(review["reply"], "copy-review", "{review}");
+    let confirm = |decision: &Value| json!({"op":"remove-copies","confirmation":decision["confirmation"]});
+    let discard = call(peer, confirm(&review));
+    assert_eq!(discard["discard"], true, "{discard}");
+    let removed = call(peer, confirm(&discard));
+    assert_eq!(removed["reply"], "copies-removed", "{removed}");
+    assert!(!staged.exists());
+}
+
+#[test]
+fn stopping_the_caller_keeps_its_recovery_launch_private_after_waiting_for_the_index() {
+    let dir = TempDir::new();
+    let root = dir.0.join("Book");
+    repo(&root);
+    let (mut lever, mut peer, parent) = delegate_parent_in(&dir.0, Vec::new(), &root);
+    let mut person = handshake(&lever.person);
+    let project = open(&mut person, &root);
+    wait_for_project(&mut person, &parent, &project);
+    let point = record(&mut person, &project, &root);
+    let hold = dir.0.join("hold-launch-catalog");
+    fs::write(&hold, "copy").unwrap();
+    let work = json!([launch(
+        json!({"project":project,"instance":"fixture","request_id":"retry",
+        "workspace":{"type":"copy","start":{"recovery-point":point}},"message":"Review"})
+    )]);
+    let turn = send_calls(&dir.0, &mut peer, &parent, work.clone());
+    wait_until("the copy catalog", || dir.0.join("checking-launch-catalog").exists());
+    let copy = copies(&mut person, &project)[0]["copy"].clone();
+    let path = copy_path(&copy);
+    let stop = json!({"op":"stop","thread":parent});
+    assert_eq!(call(&mut person, stop.clone())["reply"], "ok");
+    turn_events(&mut peer, &parent, turn);
+    lever.kill_and_wait();
+    fs::remove_file(hold).unwrap();
+    let staged = path.with_file_name(format!(".preparing-{}", copy["id"].as_str().unwrap()));
+    fs::rename(path, &staged).unwrap();
+    fs::write(staged.join("unique"), "keep").unwrap();
+    let restarted = start(&dir.0);
+    let mut peer = handshake(&restarted.person);
+    let mut person = handshake(&restarted.surface);
+    let lock = root.join(".git/index.lock");
+    fs::write(&lock, "").unwrap();
+    let turn = send_calls(&dir.0, &mut peer, &parent, work);
+    wait_until("the retry to wait for the source index", || {
+        opened(restarted.pid(), &staged) && opened(restarted.pid(), &root.join(".git/objects"))
+    });
+    assert_eq!(call(&mut person, stop)["reply"], "ok");
+    fs::remove_file(lock).unwrap();
+    turn_events(&mut peer, &parent, turn);
+    wait_until("the retry to let go of the copy", || !opened(restarted.pid(), &staged));
+    assert!(!path.exists());
+    assert_eq!(fs::read(staged.join("unique")).unwrap(), b"keep");
+    assert_eq!(list(&mut person).len(), 2);
+    remove_stopped(&mut person, &project, &copy, &staged);
+}
+
 #[test]
 fn an_expired_recovery_point_stays_unpublished_after_waiting_for_the_index() {
     for launch in [false, true] {
@@ -378,14 +446,8 @@ fn retry_saved_publication(launch: bool, retry: Retry) {
         let lock = root.join(".git/index.lock");
         fs::write(&lock, "").unwrap();
         write_frame(&mut peer, &work).unwrap();
-        let opened = |path: &Path| {
-            fs::read_dir(format!("/proc/{}/fd", restarted.pid()))
-                .unwrap()
-                .flatten()
-                .any(|fd| fs::read_link(fd.path()).is_ok_and(|dir| dir == path))
-        };
         wait_until("the retry to wait for the source index", || {
-            opened(&staged) && opened(&root.join(".git/objects"))
+            opened(restarted.pid(), &staged) && opened(restarted.pid(), &root.join(".git/objects"))
         });
         let review = call(
             &mut other,
@@ -412,24 +474,14 @@ fn retry_saved_publication(launch: bool, retry: Retry) {
         }
         fs::remove_file(lock).unwrap();
         let refused = read_until(&mut peer, |v| v.get("reply").is_some());
-        wait_until("the retry to let go of the copy", || !opened(&staged));
+        wait_until("the retry to let go of the copy", || !opened(restarted.pid(), &staged));
         assert!(!path.exists(), "{refused}");
         assert_eq!(refused["reply"], "error", "{refused}");
         assert_eq!(fs::read(staged.join("unique")).unwrap(), b"keep");
         assert!(!dir.0.join("parent-prompts").exists());
         if matches!(retry, Retry::StopDuring) {
             assert!(refused["message"].as_str().unwrap().contains("stopped"), "{refused}");
-            let review = call(
-                &mut other,
-                json!({"op":"review-copies","type":"copy","project":project,"id":copy["id"]}),
-            );
-            assert_eq!(review["reply"], "copy-review", "{review}");
-            let confirm = |decision: &Value| json!({"op":"remove-copies","confirmation":decision["confirmation"]});
-            let discard = call(&mut other, confirm(&review));
-            assert_eq!(discard["discard"], true, "{discard}");
-            let removed = call(&mut other, confirm(&discard));
-            assert_eq!(removed["reply"], "copies-removed", "{removed}");
-            assert!(!staged.exists());
+            remove_stopped(&mut other, &project, &copy, &staged);
         }
         return;
     }
