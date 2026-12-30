@@ -286,3 +286,28 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn an_unrelated_command_cannot_supply_the_context_for_a_shell_password() {
+    let missed: Vec<_> = [
+        "curl https://example.org\ntool -d \"PASSWORD=$TOKEN&mode=example-private\"",
+        "curl https://example.org; tool -d \"PASSWORD=$TOKEN&mode=example-private\"",
+        "ssh\nexport \"PASSWORD=$TOKEN example-private\"",
+        "A note [continued\ntool '--password' \"$TOKEN\",\"example-private\"",
+        "Use [tool '--password' \"$TOKEN\",\"example-private\"]",
+        r#"echo "[" && tool '--password' "$TOKEN","example-private""#,
+    ]
+    .into_iter()
+    .filter(|text| !in_definition(text))
+    .collect();
+    assert!(missed.is_empty(), "{missed:?}");
+}
+
+#[test]
+fn a_trailing_list_comma_still_requires_a_complete_value_and_a_matching_end() {
+    for text in ["args = ['--token','$TOKEN',]", "args = ['TOKEN=$TOKEN',]"] {
+        assert!(!in_definition(text), "{text}");
+        assert!(in_definition(&format!("{text}example-private")));
+        assert!(in_definition(&text.replace("$TOKEN", "example-private")));
+    }
+}
