@@ -872,6 +872,7 @@ pub(crate) fn capture(
     view.report("Capturing frame…", cx);
     cx.notify();
     let cancelled = view.output_job.token();
+    let write = cx.clipboard_writer();
     let task = cx.background_executor().spawn(async move {
         if let Some((target, status)) = pin {
             let pixels = frame.pixels()?;
@@ -886,10 +887,7 @@ pub(crate) fn capture(
         let _ = this.update(cx, |s, cx| {
             s.busy = false;
             let message = match result {
-                Ok(Some(bytes)) => {
-                    cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png, bytes)));
-                    "Frame copied.".into()
-                }
+                Ok(Some(bytes)) => app::copy_png(write, bytes, "Frame copied.").into(),
                 Ok(None) => match pin {
                     Some((WallpaperTarget::Lock, _)) => "Pinned to the lock screen.".into(),
                     _ => "Frame pinned across themes.".into(),

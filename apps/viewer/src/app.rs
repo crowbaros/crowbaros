@@ -1879,6 +1879,7 @@ impl Viewer {
         };
         self.busy = true;
         let cancelled = self.output_job.token();
+        let write = cx.clipboard_writer();
         let task = cx
             .background_executor()
             .spawn(async move { raster.clipboard(&cancelled) });
@@ -1887,10 +1888,7 @@ impl Viewer {
             let _ = this.update(cx, |s, cx| {
                 s.busy = false;
                 match result {
-                    Ok(bytes) => {
-                        cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png, bytes)));
-                        s.report("Image copied.", cx);
-                    }
+                    Ok(bytes) => s.report(copy_png(write, bytes, "Image copied."), cx),
                     Err(e) => s.report(e, cx),
                 }
                 cx.notify();
@@ -2560,6 +2558,18 @@ pub(crate) fn rotated_pixels(loaded: &LoadedImage, frame: usize, turns: u8) -> O
 
 pub(crate) fn readable_pdf_text(result: Result<String, String>) -> String {
     result.unwrap_or_else(|error| format!("Text is unavailable for this page. {error}"))
+}
+
+pub(crate) fn copy_png(
+    write: impl FnOnce(ClipboardItem) -> bool,
+    bytes: Vec<u8>,
+    success: &'static str,
+) -> &'static str {
+    if write(ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png, bytes))) {
+        success
+    } else {
+        "Clipboard unavailable. Try copying again."
+    }
 }
 
 pub(crate) fn is_pdf(path: &Path) -> bool {
