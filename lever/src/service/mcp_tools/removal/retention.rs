@@ -4,7 +4,7 @@ use crate::project::recovery::integration::{Application, Source, inspect_copies}
 use crate::service::proposed::Proposed;
 use crate::service::unix_now;
 use crate::settings::CopyRemovalCheck;
-use crowbar_protocol::lever::CopyRetention;
+use crowbar_protocol::lever::{CopyRetention, SendDelegate};
 use std::collections::VecDeque;
 use std::sync::MutexGuard;
 use std::time::{Duration, Instant};
@@ -107,6 +107,23 @@ impl Service {
                 .filter_map(Proposed::own_copy)
                 .any(|copy| copy.id == id)
         })
+    }
+
+    fn checking_copy_return(&self, users: &[String]) -> bool {
+        self.returning_children().any(|id| users.contains(id))
+            || self
+                .delegates_being_checked()
+                .chain(self.pending_send_delegates())
+                .any(|target| {
+                    let SendDelegate::Saved { choice } = target else {
+                        return false;
+                    };
+                    choice
+                        .members
+                        .iter()
+                        .filter_map(|member| member.continue_child.as_ref())
+                        .any(|id| users.contains(id))
+                })
     }
 
     pub(in crate::service) fn retention_inputs(&self, plan: &Plan) -> Option<(Source, Vec<String>)> {

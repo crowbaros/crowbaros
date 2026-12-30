@@ -1235,35 +1235,30 @@ impl Service {
         })
     }
 
-    pub(in super::super) fn checking_copy_return(&self, users: &[String]) -> bool {
-        let selected = |child: Option<&String>| child.is_some_and(|id| users.contains(id));
-        let sending = |target: &SendDelegate| {
-            let SendDelegate::Saved { choice } = target else {
-                return false;
-            };
-            choice
-                .members
-                .iter()
-                .any(|member| selected(member.continue_child.as_ref()))
-        };
-        let returning = |request: &DelegateGroup| {
-            request
-                .assignments
-                .iter()
-                .any(|work| selected(work.continue_child.as_ref()))
-        };
-        self.instances.projects.iter().any(|job| match &job.request {
-            Some((_, ProjectCheck::ReadRoles { request, .. })) => returning(request),
-            Some((_, ProjectCheck::Assign(check))) => returning(&check.request),
-            Some((_, ProjectCheck::SendDelegate { request, .. })) => matches!(
-                request.as_ref(), ClientRequest::Send { delegate: Some(target), .. } if sending(target)
-            ),
-            Some((_, ProjectCheck::Destination { request, .. })) => matches!(
-                request.as_ref(), DirectoryRequest::Send(message) if message.delegate.as_deref().is_some_and(sending)
-            ),
-            _ => false,
-        }) || self.preparing_groups().any(returning)
-            || self.discovery.pending_send_delegates().any(sending)
+    pub(in super::super) fn delegates_being_checked(&self) -> impl Iterator<Item = &SendDelegate> {
+        self.instances.projects.iter().filter_map(|job| match &job.request {
+            Some((_, ProjectCheck::SendDelegate { request, .. })) => match request.as_ref() {
+                ClientRequest::Send { delegate, .. } => delegate.as_deref(),
+                _ => None,
+            },
+            Some((_, ProjectCheck::Destination { request, .. })) => match request.as_ref() {
+                DirectoryRequest::Send(message) => message.delegate.as_deref(),
+                DirectoryRequest::Client(_) => None,
+            },
+            _ => None,
+        })
+    }
+
+    pub(in super::super) fn returning_children(&self) -> impl Iterator<Item = &String> {
+        let checking = self.instances.projects.iter().filter_map(|job| match &job.request {
+            Some((_, ProjectCheck::ReadRoles { request, .. })) => Some(request.as_ref()),
+            Some((_, ProjectCheck::Assign(check))) => Some(check.request.as_ref()),
+            _ => None,
+        });
+        checking
+            .chain(self.preparing_groups())
+            .flat_map(|group| &group.assignments)
+            .filter_map(|work| work.continue_child.as_ref())
     }
 
     pub(in super::super) fn has_pending_retry(&self, request: &DelegateGroup) -> bool {

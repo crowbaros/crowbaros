@@ -207,13 +207,6 @@ impl DiscoveryCoordinator {
         self.pending_sends.iter().any(|p| p.thread_id == thread_id)
     }
 
-    pub(super) fn pending_send_delegates(&self) -> impl Iterator<Item = &SendDelegate> {
-        self.pending_sends
-            .iter()
-            .filter(|send| !send.stopped)
-            .filter_map(|send| send.request.delegate.as_deref())
-    }
-
     pub(super) fn is_loading_history(&self, thread_id: &str) -> bool {
         self.loading_history.contains_key(thread_id)
     }
@@ -478,6 +471,14 @@ impl DiscoveryCoordinator {
 impl Service {
     pub(super) fn pending_discovery_send(&self, thread: &str) -> bool {
         self.discovery.has_pending_send(thread)
+    }
+
+    pub(super) fn pending_send_delegates(&self) -> impl Iterator<Item = &SendDelegate> {
+        self.discovery
+            .pending_sends
+            .iter()
+            .filter(|send| !send.stopped)
+            .filter_map(|send| send.request.delegate.as_deref())
     }
 
     /// Sets how long a running harness has to answer a `session/list`.
