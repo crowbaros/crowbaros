@@ -113,6 +113,8 @@ pub struct TaskRole {
     pub team: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team_source: Option<ResolvedDefinition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_revision: Option<String>,
     #[serde(flatten)]
     pub role: RoleOffer,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -129,17 +131,18 @@ impl TaskRole {
             None => "Delivery unconfirmed · Use unknown",
         };
         let mut text = format!("Role {} · {status} · {}", self.role.name, self.role.details());
+        if let Some(short) = self.revision.as_deref().and_then(|revision| revision.get(..9)) {
+            let _ = write!(text, " · Revision {short}");
+        }
         if let Some(team) = &self.team {
             let _ = write!(
                 text,
                 " · Team {team} · {}",
                 definition_detail(self.team_source.as_ref())
             );
-        }
-        if let Some(revision) = &self.revision
-            && let Some(short) = revision.get(..9)
-        {
-            let _ = write!(text, " · Revision {short}");
+            if let Some(short) = self.team_revision.as_deref().and_then(|revision| revision.get(..9)) {
+                let _ = write!(text, " · Revision {short}");
+            }
         }
         text
     }
@@ -157,7 +160,7 @@ mod tests {
                 {"path":"harness/h/roles/tester.md","conflict":true},
                 {"path":"global/roles/tester.md","conflict":false}
             ]},
-            "team":"check", "team_source":{"selected":"machine/m/teams/check.json","shadowed":[]}
+            "team":"check", "team_revision":"a".repeat(40), "team_source":{"selected":"machine/m/teams/check.json","shadowed":[]}
         }))
         .unwrap();
         for (supplied, status) in [
@@ -173,8 +176,7 @@ mod tests {
                 "Overrides harness/h/roles/tester.md",
                 "Same as global/roles/tester.md",
                 "Needs commands",
-                "Team check · machine/m/teams/check.json",
-                "Revision bbbbbbbbb",
+                "Needs commands · Revision bbbbbbbbb · Team check · machine/m/teams/check.json · Revision aaaaaaaaa",
             ] {
                 assert!(detail.contains(part), "{detail}");
             }

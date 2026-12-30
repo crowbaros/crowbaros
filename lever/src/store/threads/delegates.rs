@@ -1174,12 +1174,16 @@ impl Store {
                 if let Some(role) = request.role(choice) {
                     let saved = crowbar_protocol::lever::TaskRole {
                         team: request.team.clone().or_else(|| prior.as_ref()?.team.clone()),
+                        team_revision: match &request.team_offer {
+                            Some(team) => team.source.as_ref().and(role.revision.clone()),
+                            None => prior.as_ref().and_then(|role| role.team_revision.clone()),
+                        },
                         team_source: match &request.team_offer {
                             Some(team) => team.source.clone(),
                             None => prior.and_then(|role| role.team_source),
                         },
                         role: role.offer.clone(),
-                        revision: role.revision.clone(),
+                        revision: role.offer.source.as_ref().and(role.revision.clone()),
                         supplied: None,
                     };
                     let data = serde_json::to_string(&saved).map_err(|e| e.to_string())?;

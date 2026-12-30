@@ -72,18 +72,7 @@ fn run_review(peer: &mut UnixStream, parent: &str, key: &str, reuse: Option<&str
 fn a_saved_teammate_keeps_only_its_own_project_and_parent_across_restart() {
     let dir = TempDir::new();
     let book = dir.0.join("Book");
-    fs::create_dir_all(dir.0.join("lever-home")).unwrap();
-    fs::write(dir.0.join("full"), "").unwrap();
-    fs::write(dir.0.join("workspace"), "example").unwrap();
-    let mut lever = start(&dir.0);
-    let mut peer = handshake(&lever.person);
-    let definition = r#"{"members":[{"role":"reviewer"}]}"#;
-    let saved = call(
-        &mut peer,
-        json!({"op":"agent-home","action":"edit","path":"global/teams/proof.json","text":definition}),
-    );
-    assert_eq!(saved["result"], "saved", "{saved}");
-    let parent = start_project(&mut peer, &book, "Edit the first book");
+    let (mut lever, mut peer, parent, _) = start_proof(&dir.0);
     fs::write(dir.0.join("finding"), "One pear").unwrap();
     let first = run_review(&mut peer, &parent, "first", None, 2);
     let child = first["child"].as_str().unwrap();
@@ -156,6 +145,62 @@ fn a_saved_teammate_keeps_only_its_own_project_and_parent_across_restart() {
         &mut peer,
         json!({"op":"agent-home","action":"read","path":"global/teams/proof.json"}),
     );
-    assert_eq!(unchanged["text"], definition);
+    assert_eq!(unchanged["text"], PROOF);
     drop(lever);
+}
+
+const PROOF: &str = r#"{"members":[{"role":"reviewer"}]}"#;
+
+fn start_proof(dir: &Path) -> (RunningLever, UnixStream, String, Value) {
+    let book = dir.join("Book");
+    fs::create_dir_all(dir.join("lever-home")).unwrap();
+    fs::write(dir.join("full"), "").unwrap();
+    fs::write(dir.join("workspace"), "example").unwrap();
+    let lever = start(dir);
+    let mut peer = handshake(&lever.person);
+    let saved = call(
+        &mut peer,
+        json!({"op":"agent-home","action":"edit","path":"global/teams/proof.json",
+        "text":PROOF}),
+    );
+    assert_eq!(saved["result"], "saved", "{saved}");
+    let parent = start_project(&mut peer, &book, "Review the book");
+    fs::write(dir.join("finding"), "A matching citation").unwrap();
+    (lever, peer, parent, saved["revision"].clone())
+}
+
+#[test]
+fn an_individual_return_keeps_the_original_team_revision_after_an_edit() {
+    for personal in [false, true] {
+        let dir = TempDir::new();
+        let (_lever, mut peer, parent, original) = start_proof(&dir.0);
+        let first = run_review(&mut peer, &parent, "first", None, 2);
+        let child = first["child"].as_str().unwrap();
+        let change = call(
+            &mut peer,
+            json!({"op":"agent-home","action":"edit","path":"global/teams/proof.json",
+            "expected":original,"text":r#"{"members":[{"role":"researcher"}]}"#}),
+        );
+        assert_eq!(change["result"], "saved", "{change}");
+        let role_revision = if personal {
+            let saved = call(
+                &mut peer,
+                json!({"op":"agent-home","action":"edit","path":"global/roles/reviewer.md","text":"Check footnotes."}),
+            );
+            assert_eq!(saved["result"], "saved", "{saved}");
+            saved["revision"].clone()
+        } else {
+            Value::Null
+        };
+        let second = run_review(&mut peer, &parent, "second", Some(child), 3);
+        let rows = call(&mut peer, json!({"op":"tasks","thread":parent}));
+        let rows = rows["tasks"].as_array().unwrap();
+        let role = &rows.iter().find(|row| row["id"] == second["task"]).unwrap()["role"];
+        assert_eq!(role["team_source"]["selected"], "global/teams/proof.json");
+        assert_eq!(role["team_revision"], original, "{role}");
+        let initial = &rows.iter().find(|row| row["id"] == first["task"]).unwrap()["role"];
+        assert_eq!(initial["team_revision"], original);
+        assert!(initial["revision"].is_null());
+        assert_eq!(role["revision"], role_revision, "{role}");
+    }
 }
