@@ -221,6 +221,12 @@ impl AgentSurface {
         true
     }
 
+    fn focus_on_entry(&self, target: &gpui::FocusHandle, window: &mut Window, cx: &mut App) {
+        if self.focus.is_focused(window) {
+            window.focus(target, cx);
+        }
+    }
+
     fn accepts_request_keys(&self, window: &Window, cx: &App) -> bool {
         !(self.scroll.guard_request_keys && self.focus.is_focused(window))
             && !self.browsing_threads(window, cx)
@@ -960,7 +966,9 @@ impl Render for AgentSurface {
             }
         } else if let Some(view) = changes {
             let selection = self.selection_render_ctx(state, &reading, p, cx);
-            body = body.pt_0().child(self.change_page(view, &selection, p, window, cx));
+            body = body
+                .pt_0()
+                .child(self.change_page(state, view, &selection, p, window, cx));
         } else if state.turns().is_empty()
             && let Some(notice) = self.history_notice(&controller, column, p, cx)
         {

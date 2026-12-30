@@ -1,4 +1,5 @@
 mod diff;
+mod undo;
 
 use super::super::selection::SelectionRenderCtx;
 use super::*;
@@ -122,9 +123,18 @@ impl AgentSurface {
             return None;
         }
         let open = controller.changes.is_some();
+        let reviewing = controller.changes.as_ref().is_some_and(|view| view.undo.is_some());
         let icon_only = state.task_parent().is_some() || column < 340.;
         let (title, hint, glyph) = if open {
-            ("Back to thread", "Back to thread (Esc)", "reply")
+            (
+                "Back to thread",
+                if reviewing {
+                    "Back to thread"
+                } else {
+                    "Back to thread (Esc)"
+                },
+                "reply",
+            )
         } else {
             ("Changes", "Review file changes by turn", "file-diff")
         };
@@ -152,7 +162,7 @@ impl AgentSurface {
                         .child(icon(glyph, p.text, 15.))
                         .tooltip(move |_, cx| cx.new(|_| style::Tip::new(hint, p)).into())
                 })
-                .when(open, |button| button.aria_keyshortcuts("Escape")),
+                .when(open && !reviewing, |button| button.aria_keyshortcuts("Escape")),
         )
     }
 
@@ -270,6 +280,9 @@ impl AgentSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        if let Some(stage) = &view.undo {
+            return self.undo_heading(stage, column, p, window, cx);
+        }
         let summary = view.summary;
         let heading = label(summary);
         let prompt = state
@@ -339,12 +352,16 @@ impl AgentSurface {
 
     pub(super) fn change_page(
         &self,
+        state: &agent::AgentState,
         view: &OpenChanges,
         sel: &SelectionRenderCtx<'_>,
         p: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        if let Some(stage) = &view.undo {
+            return self.undo_page(state, view, stage, p, window, cx);
+        }
         let note = |text| {
             div()
                 .pt(px(24.))
@@ -353,7 +370,7 @@ impl AgentSurface {
                 .text_color(rgb(p.muted))
                 .child(text)
         };
-        match &view.files {
+        let files = match &view.files {
             ChangeRead::Loading => note("Loading file changes…"),
             ChangeRead::Unavailable => note(if view.summary.files == 0 {
                 "Lever couldn’t compare the files for this turn."
@@ -379,7 +396,21 @@ impl AgentSurface {
                             "This compares the start and end of the turn. It can include edits by you or other apps.",
                         ),
                 ),
-        }
+        };
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(div().flex().child(self.undo_button(
+                agent::controller::UndoAction::Choose,
+                "Preview undo",
+                p,
+                window,
+                cx,
+            )))
+            .child(files)
     }
 
     fn changed_files(

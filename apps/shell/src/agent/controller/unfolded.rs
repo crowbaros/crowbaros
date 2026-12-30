@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 use super::{AgentState, BriefPlace, PendingRetry, RetryChoice, RetryStage};
 use crate::agent::types::{AgentCommand, AgentEvent, TurnState};
-use crowbar_protocol::lever::{ChangeDetail, ChangeSummary, ChangedFile};
+use crowbar_protocol::lever::{
+    ChangeDetail, ChangeSummary, ChangedFile, PreviewRecoveryPoint, RecoveredFiles, RecoveryPreview,
+};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -33,10 +35,27 @@ enum Previous {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) enum UndoView {
+    Choosing,
+    Waiting {
+        serial: u64,
+        target: PreviewRecoveryPoint,
+        applying: bool,
+    },
+    Preview(Arc<RecoveryPreview>),
+    Done(Arc<RecoveredFiles>),
+    Failed {
+        target: PreviewRecoveryPoint,
+        message: String,
+    },
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct OpenChanges {
     pub(crate) summary: ChangeSummary,
     pub(crate) thread: String,
     pub(crate) turn: u64,
+    pub(crate) undo: Option<UndoView>,
     previous: Previous,
     pub(crate) files: ChangeRead<Vec<ChangedFile>>,
     pub(crate) diff: Option<(u32, ChangeRead<String>)>,
@@ -106,6 +125,7 @@ pub(super) struct Unfolded {
     pub(super) expanded_context: HashSet<u64>,
     pub(super) opened_turns: HashSet<u64>,
     pub(super) changes: Option<OpenChanges>,
+    pub(super) undo_serial: u64,
     pub(super) open_subagent: Option<String>,
     pub(super) pending_subagent: Option<PendingSubagent>,
     pub(super) collapsed_live_footers: HashSet<u64>,
@@ -130,6 +150,7 @@ impl Unfolded {
             expanded_context: HashSet::new(),
             opened_turns: HashSet::new(),
             changes: None,
+            undo_serial: 0,
             open_subagent: None,
             pending_subagent: None,
             collapsed_live_footers: HashSet::new(),
@@ -239,6 +260,7 @@ impl Unfolded {
                 thread: thread.clone(),
                 turn,
                 previous: Previous::Idle,
+                undo: None,
                 files: if summary.files > 0 {
                     ChangeRead::Loading
                 } else if summary.incomplete {

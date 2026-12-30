@@ -304,6 +304,7 @@ impl AgentState {
             AgentEvent::History(_)
             | AgentEvent::DecisionSource { .. }
             | AgentEvent::RequestSource { .. }
+            | AgentEvent::FilesReviewed { .. }
             | AgentEvent::Changes { .. }
             | AgentEvent::TaskEvidence { .. }
             | AgentEvent::Guidance(_)

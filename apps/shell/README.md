@@ -838,6 +838,16 @@ exercise the choices and verify which prompts reach the harness.
   **File changes unavailable** means there is no reliable result.
   Only a complete comparison can say **No changes found**. It covers
   the [files Lever checks](../../lever/README.md#read-changes).
+- In **Changes**, choose **Preview undo**. Use Tab and Enter to review
+  the turn, the whole thread, a file, a task or a group. For a file with
+  separate text edits, choose the first line of one edit to narrow the
+  preview. Check the folders, later edits, conflicts and recorded tool
+  effects before confirming. Esc or **Cancel** returns to the comparison
+  without acting. A second Esc returns to the draft.
+  A stale preview shows the current choices for another decision. Files
+  with conflicting edits stay in place. **Review how to take this back**
+  opens the saved undo for a separate confirmation. Reopen the same
+  selection after an interruption to check what went back.
 - On a short screen, choose **…** beside the message to reach the model,
   permission mode, attachments and sharing controls. Press Esc or use the
   up arrow button to return to the draft. A scroll indicator appears when

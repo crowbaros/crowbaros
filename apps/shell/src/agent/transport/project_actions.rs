@@ -4,7 +4,7 @@ use super::{
     AgentEvent, ClientRequest, FramedStream, INIT_DEADLINE, MAX_FRAME, Reply, SURFACE_VERSION, Sender,
     read_message_before, read_reply,
 };
-use crate::agent::types::{CopyResponse, LaunchOutcome, RunFailure, SavedAction};
+use crate::agent::types::{CopyResponse, FileRequest, FileResult, LaunchOutcome, RunFailure, SavedAction};
 use crowbar_protocol::lever::{
     CancelProjectCopy, CancelProjectScript, CheckWorkFolder, CreateProjectCopy, ErrorCode, LaunchThread, ListProjects,
     MAX_PROJECT_ACTION_COMMAND_BYTES, MAX_PROJECT_ACTIONS, ProjectCopies, ProjectCopy, ProjectScriptRun, RemoveCopies,
@@ -250,6 +250,21 @@ impl ProjectActions {
             Some(Reply::WorkFolder(folder)) => Ok(folder),
             Some(Reply::Error { message, .. }) => Err(message),
             _ => Err("Lever did not answer.".into()),
+        }
+    }
+
+    pub(super) fn review_files(&self, request: FileRequest) -> Result<FileResult, String> {
+        let deadline = Instant::now() + LOOK_DEADLINE;
+        let mut stream = self.connect(deadline).ok_or(OFFLINE)?;
+        let request = match request {
+            FileRequest::Preview(request) => ClientRequest::PreviewRecoveryPoint(request),
+            FileRequest::Restore(request) => ClientRequest::RestoreRecoveryPoint(request),
+        };
+        match exchange(&mut stream, &request, deadline) {
+            Some(Reply::RecoveryPreview(view)) => Ok(FileResult::Preview(view)),
+            Some(Reply::RecoveredFiles(done)) => Ok(FileResult::Restored(Box::new(done))),
+            Some(Reply::Error { message, .. }) => Err(message),
+            _ => Err("Lever couldn’t confirm the result. Review the files before trying again.".into()),
         }
     }
 

@@ -357,3 +357,69 @@ fn file_changes_leave_with_the_thread_its_project_or_the_connection() {
     assert!(ctrl.render_snapshot().changes.is_none());
     assert!(!reads(&act(&mut ctrl, read(None)), None));
 }
+
+#[test]
+fn selective_undo_needs_the_current_review_and_ignores_late_replies_and_duplicate_activations() {
+    use crate::agent::controller::{UndoAction, UndoView};
+    use crate::agent::types::{FileRequest, FileResult};
+    use crowbar_protocol::lever::{RecoveryPreview, RecoveryScope};
+
+    let mut ctrl = controller_with_two_threads();
+    ctrl.handle_event(resumed());
+    act(&mut ctrl, read(None));
+    ctrl.handle_event(files());
+    let choose = |ctrl: &mut AgentController, action| act(ctrl, ThreadAction::UndoFiles(action));
+    let sent = |effects: Vec<AgentEffect>| {
+        effects.into_iter().find_map(|effect| match effect {
+            AgentEffect::SendLeverCommand(AgentCommand::ReviewFiles { serial, request }) => Some((serial, *request)),
+            _ => None,
+        })
+    };
+    let review = |serial, digest, stale| {
+        let preview: RecoveryPreview = serde_json::from_value(json!({
+            "thread":"t-1", "scope":{"kind":"thread"}, "turns":2, "at":1, "folders":["/work"], "base":"/work",
+            "digest":digest, "stale":stale, "files":[{"path":"chapter.txt","kind":"modified","outcome":"restores"},
+                {"path":"map","kind":"added","outcome":"conflict","conflict":"unattributed"}]
+        }))
+        .unwrap();
+        AgentEvent::FilesReviewed {
+            serial,
+            result: Ok(FileResult::Preview(Box::new(preview))),
+        }
+    };
+    let apply = |digest: &str| UndoAction::Apply(digest.into());
+    assert!(sent(choose(&mut ctrl, apply("old"))).is_none());
+    choose(&mut ctrl, UndoAction::Choose);
+    let thread = UndoAction::Select(RecoveryScope::Thread);
+    let (old, _) = sent(choose(&mut ctrl, thread.clone())).unwrap();
+    assert!(sent(choose(&mut ctrl, UndoAction::Cancel)).is_none());
+    ctrl.handle_event(review(old, "old", false));
+    assert!(ctrl.render_snapshot().changes.unwrap().undo.is_none());
+    choose(&mut ctrl, UndoAction::Choose);
+    let (current, request) = sent(choose(&mut ctrl, thread)).unwrap();
+    assert!(
+        matches!(request, FileRequest::Preview(request) if request.turn == 0 && request.scope == RecoveryScope::Thread)
+    );
+    ctrl.handle_event(review(old, "old", false));
+    assert!(sent(choose(&mut ctrl, apply("old"))).is_none());
+    ctrl.handle_event(review(current, "first", false));
+    assert!(sent(choose(&mut ctrl, apply("old"))).is_none());
+    let (confirmed, request) = sent(choose(&mut ctrl, apply("first"))).unwrap();
+    assert!(
+        matches!(request, FileRequest::Restore(request) if request.digest == "first" && request.include.is_empty())
+    );
+    assert!(sent(choose(&mut ctrl, apply("first"))).is_none());
+    ctrl.handle_event(review(confirmed, "second", true));
+    assert!(sent(choose(&mut ctrl, apply("first"))).is_none());
+    let (again, _) = sent(choose(&mut ctrl, apply("second"))).unwrap();
+    ctrl.handle_event(AgentEvent::FilesReviewed {
+        serial: again,
+        result: Err("Disconnected".into()),
+    });
+    assert!(matches!(
+        ctrl.render_snapshot().changes.unwrap().undo,
+        Some(UndoView::Failed { .. })
+    ));
+    let (_, retry) = sent(choose(&mut ctrl, UndoAction::Retry)).unwrap();
+    assert!(matches!(retry, FileRequest::Preview(_)));
+}
