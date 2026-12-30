@@ -3912,6 +3912,8 @@ fn check_targets(free: bool) {
         " · Full access\nDelegation · Whenever useful\n3 of 3 places free\n",
         "opencode  Stub · Full access · the parent’s access\n",
         "\n  work/one  low, high, default\n",
+        "Role · opencode · reviewer · CrowbarOS example",
+        "Team · second-look · CrowbarOS example · researcher, reviewer",
     ] {
         assert!(result.out.contains(part), "{part} {result:?}");
     }

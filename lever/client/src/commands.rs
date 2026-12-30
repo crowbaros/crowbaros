@@ -1615,6 +1615,38 @@ pub(crate) fn targets(lever: &mut Connection, thread: &str, instance: Option<&st
         return Ok(Ended::Failed);
     };
     println!("{} · {}", plain(&thread), mode_name(&parent_mode));
+    if let Some(when) = delegation {
+        println!("Delegation · {}", when.label());
+    }
+    if let Some(capacity) = capacity {
+        println!("{} of {} places free", capacity.available, capacity.limit);
+        if let Some(project) = capacity.project {
+            println!(
+                "Project · {} of {} working · {} waiting",
+                project.active, project.limit, project.queued
+            );
+        }
+        if let (Some(branch), Some(depth)) = (capacity.branch, capacity.depth)
+            && (depth.level > 0 || branch.active > 0)
+        {
+            let originating = if depth.level == 0 {
+                thread.clone()
+            } else {
+                let Some(threads) = listed_threads(lever)? else {
+                    return Ok(Ended::Failed);
+                };
+                originating(&threads, &thread).to_owned()
+            };
+            println!("{}", branch_line(branch, depth, &originating));
+        }
+    }
+    for line in copies.iter().flat_map(copies_lines) {
+        println!("{}", plain(&line));
+    }
+    if targets.is_empty() {
+        println!("No harness instances are configured.");
+    }
+    targets.iter().for_each(show_target);
     if let Some(saved) = saved {
         for member in saved.members {
             println!(
@@ -1661,38 +1693,6 @@ pub(crate) fn targets(lever: &mut Connection, thread: &str, instance: Option<&st
             }
         }
     }
-    if let Some(when) = delegation {
-        println!("Delegation · {}", when.label());
-    }
-    if let Some(capacity) = capacity {
-        println!("{} of {} places free", capacity.available, capacity.limit);
-        if let Some(project) = capacity.project {
-            println!(
-                "Project · {} of {} working · {} waiting",
-                project.active, project.limit, project.queued
-            );
-        }
-        if let (Some(branch), Some(depth)) = (capacity.branch, capacity.depth)
-            && (depth.level > 0 || branch.active > 0)
-        {
-            let originating = if depth.level == 0 {
-                thread.clone()
-            } else {
-                let Some(threads) = listed_threads(lever)? else {
-                    return Ok(Ended::Failed);
-                };
-                originating(&threads, &thread).to_owned()
-            };
-            println!("{}", branch_line(branch, depth, &originating));
-        }
-    }
-    for line in copies.iter().flat_map(copies_lines) {
-        println!("{}", plain(&line));
-    }
-    if targets.is_empty() {
-        println!("No harness instances are configured.");
-    }
-    targets.iter().for_each(show_target);
     Ok(Ended::Done)
 }
 
