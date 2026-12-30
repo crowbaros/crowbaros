@@ -4,11 +4,11 @@ This is the scripted [local project workflow](lever-project-workflow.md)
 check for [#1046](https://github.com/crowbaros/crowbaros/issues/1046)
 on 2026-12-30 UTC. The base on `main` was
 `a6d0d3fe55098d5e56504ed3ae59e57c1e915050`. The in-process checks ran at
-`86a18b86db44949a5e3f831798c4e45dbeb2a8d9`. The fresh desktop build
+`b990278cdfe045eea38ef727e57b38afc24674d0`. The fresh desktop build
 and terminal project checks ran at
 `151dcab18d8e0bfcface9cbc69aa9df772cecd01`. Only the integration tests
-differed between these revisions. Both used the production code from
-the base.
+and documentation differed between these revisions. Both used the
+production code from the base.
 
 ## Same seven sends, two ways
 
@@ -17,37 +17,47 @@ folder outside Git. The [seven requests](../../lever/tests/in_process/service_in
 kept the same senders, text, order, scripted answers and restart point.
 The harness supported steering in both runs.
 
-With independent threads, each subject had its own thread. Two busy
-turns declined follow-ups and Lever queued both. The references turn
-took the explicit correction. With project conversations, an opening
-turn supplied three goals. Lever queued the follow-ups in the same
-conversation.
-
-Setup, the correction, Stop, the permission check and the follow-up
-after restart are outside the seven.
-
 | Observed per run | Independent threads | Project conversations |
 | --- | ---: | ---: |
 | Manual switches of target thread | 4 | 2 |
+| Changes of thread or goal | 4 | 4 |
 | Interrupted turns after restart | 2 | 2 |
 | Requests in the wrong place | 0 | 0 |
 | Completions without matching evidence | 0 | 0 |
 
-The switches count changes in the thread IDs on consecutive receipts for
-the same client. The drawer went from notes to the ending in each run.
-In the terminal, references, citation and appendix shared one conversation
-in the second run. With independent threads the terminal left references
-for citation and went back to the ending for the appendix. Both runs
-ended with a switch to the manuscript. No thread changed harness.
-This count measures thread choices. Clicks, attention and navigation
-time remain unmeasured.
+Each client's first send set its starting destination for the two
+switch counts. The drawer went from notes to the ending. The terminal
+targeted references twice, then citation, ending (for the appendix)
+and the manuscript. Project sends 2–6 explicitly selected a goal and
+revision. In the shared thread the terminal changed goals twice, from
+references to citation and then to the ending. Counting a change of
+thread or goal once per send gives four target changes in each run.
+No thread changed harness. Automatic goal selection, clicks, attention
+and navigation time remain unmeasured.
 
-In each run, five of the seven sends reached the harness once. The
-notes answer matched `notes.md` and the ending matched `ending.md`.
-The references turn stopped. The two withdrawn messages were the
-repeat check and the appendix. The citation and manuscript turns were
-interrupted. The check read the saved turns and compared their threads,
-projects, working folders and answers with the workload and files.
+The project run used four extra setup requests (one opening turn and
+three goal additions). Independent threads used none. Correction,
+withdrawal and Stop took five requests with independent threads
+(two withdrawals, one accepted correction by steering and two Stops)
+and two with project conversations (**Correct goal** and **Stop goal**).
+The counts exclude these controls, the permission check, receipt retries
+and the follow-up after restart.
+
+In each run, five of the seven sends started one turn apiece. With
+independent threads the harness also declined two steering attempts as
+busy. Lever queued the repeat check and the appendix. In the project
+conversation Lever queued them without calling the harness. Both runs
+withdrew them. Lever requested one cancellation, for the references
+session, before the harness acknowledged the stop. Stopping the
+ending's wait left the citation running.
+
+The notes answer matched `notes.md` and the ending matched `ending.md`.
+The citation and manuscript turns were interrupted. The script fixed
+the restart point and supplied the answers and files. The last three
+rows check that Lever saved the expected turns, destinations and
+evidence under those conditions. They give no estimate of error rates
+in everyday use.
+
 The drawer tried one answer from the notes thread while the citation
 waited for permission. Lever rejected it. The answer on the citation
 thread alone reached the harness.
@@ -69,6 +79,10 @@ a result through reconnect and returned it once on explicit recovery.
 Each of the [three workflow tests](lever-project-workflow.md#run-the-deterministic-check)
 passed 30 times, for 90 passes and no failures. Each repetition used
 one CPU core. All 51 terminal project tests passed.
+
+In a separate temporary build, **Correct goal** skipped the running
+turn when cancelling work. The comparison failed at the missing
+cancellation before the harness could acknowledge the stop.
 
 ## Desktop
 

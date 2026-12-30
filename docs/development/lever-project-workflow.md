@@ -42,11 +42,16 @@ that turn. Withdraw the appendix before the ending finishes. Then stop
 the ending thread's wait.
 
 With project conversations, record three goals from an opening turn.
-Target the five related sends in one conversation. **Correct goal**
-withdraws the obsolete follow-up and marks the earlier work for review.
+Name a goal and its revision on the five related sends in one conversation.
+**Correct goal** stops the running references turn, withdraws the
+obsolete follow-up and marks the earlier work for review.
 **Stop goal** drops the appendix and holds only the ending's wait.
 The notes stay independent. The seventh send opens the manuscript
 conversation.
+
+In both runs, check for exactly one cancellation of the references
+session before the harness acknowledges the stop. Stopping the ending
+later must leave the citation running.
 
 While the notes progress, try to answer the citation's decision from the
 notes thread. Only the owner's answer should reach the harness.
@@ -67,15 +72,17 @@ recovery must start nothing.
 
 Read the two lines of counts from the seven-request test.
 
-- A **manual switch** is a change in the thread targeted by consecutive
-  sends from one client, using the thread IDs Lever returns. Each client's
-  first destination is free. Clicks, focus changes and time spent
-  navigating are outside this count.
+- A **manual thread switch** is a change in the thread ID Lever returns
+  on consecutive sends from one client.
+- A **target change** counts a change in the returned thread ID or the
+  goal ID named in the request. Changing both counts once. Both measures
+  skip each client's first send. Clicks, focus changes and time spent
+  navigating are outside these counts.
 - An **interruption** is a sent turn saved as `interrupted`. A deliberate
   Stop and a withdrawn message have different outcomes.
-- A **misplaced request** has the wrong thread, project or working folder,
-  or appears in another thread's history. A rejected answer never reaches
-  the harness and is counted separately.
+- A **misplaced request** has the wrong thread, goal, project or working
+  folder, or appears in another thread's history. A rejected answer
+  never reaches the harness and is counted separately.
 - An **unverified completion** is a `done` turn whose answer or file
   differs from the expected result. An interrupted parent stays interrupted
   even when both child tasks are done.
