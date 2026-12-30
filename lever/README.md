@@ -11279,7 +11279,12 @@ The first start with a new name therefore lists no earlier threads, projects,
 copies or waits. The folders beside the database and each thread's own files
 stay, with any work in them that is saved nowhere else.
 
-Two unfinished steps are forgotten as well:
+Unfinished work can still need attention.
+
+- **A [paired assignment](fleet-tasks.md) without a confirmed outcome**
+  can still be running on its owner. Pairings live outside the database.
+  The assignment, receipt and any pending Stop stay in the database that
+  recorded them. Check the owner before sending the same work again.
 
 - **A Provider's key that was waiting for removal** stays in the keyring, and
   Lever no longer reports it. With the keyring unlocked, the person can remove

@@ -96,6 +96,12 @@ Declining leaves your choice and other assignments in place.
 
 ## Reconnect, answer or stop
 
+Reconnect uses each machine's saved assignments. Before switching to a
+Lever that [opens a different database](README.md#which-databases-lever-opens),
+collect the results or confirm Stop. The old records and work folders
+stay where they are. The new database starts empty, even if the pairing
+is still present.
+
 Closing a route leaves accepted work running. Open `fleet accept` again
 with the same paired peer and destination thread. Use the address it
 prints with `fleet sync`. Each contact checks the original pairing. A
