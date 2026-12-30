@@ -402,6 +402,9 @@ impl AppearanceState {
                 let alone = sent == Sending::Reset || written.desktop.revision.choice().revision() == expected;
                 let nothing_to_undo = !written.changed && std::mem::take(&mut self.queue.undo);
                 self.latest = Some(written.desktop);
+                if !self.saved().can_undo() {
+                    self.queue.undo = false;
+                }
                 self.unreadable = None;
                 self.note_apps(before, written.apps);
                 if let Some(warning) = written.warning {

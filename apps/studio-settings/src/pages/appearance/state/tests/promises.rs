@@ -1576,8 +1576,10 @@ fn keeping_the_builtin_after_undoing_the_first_theme_preserves_the_preview() -> 
     assert_eq!(window.builtin(), Some(shown));
     window.settle()?;
     assert_eq!(window.state.error, None);
-    assert_eq!(window.state.saved().theme_id(), "zenith");
-    assert!(window.state.setup().keep);
+    let saved = window.disk().unwrap();
+    assert_eq!(saved.choice().theme_id(), "zenith");
+    assert!(saved.choice().wallpaper().keep);
+    assert_eq!(saved.wallpaper_source(), None);
     assert_eq!(window.builtin(), Some(shown));
     Ok(())
 }
