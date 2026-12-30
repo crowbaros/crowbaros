@@ -607,7 +607,7 @@ pub(crate) mod tests {
         }))
         .unwrap();
         peer.write_all(&encode_frame(&Reply::RecoveredFiles(done))).unwrap();
-        let started = Instant::now() - LOOK_DEADLINE;
+        let started = Instant::now().checked_sub(LOOK_DEADLINE).unwrap();
         let result = exchange_files(&mut stream, FileRequest::Restore(restore), started);
         assert!(
             matches!(&result, Ok(FileResult::Restored(done)) if done.restore.as_deref() == Some("saved")),
