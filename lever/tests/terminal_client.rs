@@ -948,7 +948,7 @@ fn following_a_delegate_after_stopping_during_parent_restoration_keeps_warnings_
     assert_eq!(err.matches("outdated.md").count(), 1, "{err}");
 }
 
-fn leave_restoration_early(lab: &Lab) -> (Running, UnixStream, Value) {
+fn leave_restoration_early(lab: &Lab, reply_prefix: &[u8]) -> (Running, UnixStream, Value) {
     let mut parent = delegate_link();
     parent["independent"] = json!(true);
     let (client, mut stream) = resume_record(
@@ -977,6 +977,7 @@ fn leave_restoration_early(lab: &Lab) -> (Running, UnixStream, Value) {
         read_framed(&mut stream),
         json!({"op":"tasks","thread":"parent","watch":true})
     );
+    stream.write_all(reply_prefix).unwrap();
     client.signal(libc::SIGINT);
     assert_eq!(read_framed(&mut stream), json!({"op":"stop","thread":"t-1","turn":2}));
     client.signal(libc::SIGINT);
@@ -986,21 +987,23 @@ fn leave_restoration_early(lab: &Lab) -> (Running, UnixStream, Value) {
 
 #[test]
 fn following_a_delegate_can_leave_on_the_second_interrupt_without_a_restore_or_stop_reply() {
-    let lab = Lab::empty();
-    let (mut client, mut stream, _) = leave_restoration_early(&lab);
-    drop(client.child.stdin.take());
-    assert_eq!(
-        stream.read(&mut [0]).unwrap(),
-        0,
-        "another request after leaving the watch"
-    );
-    assert_eq!(client.ended(), 0);
+    for prefix in [&[][..], &[0][..]] {
+        let lab = Lab::empty();
+        let (mut client, mut stream, _) = leave_restoration_early(&lab, prefix);
+        drop(client.child.stdin.take());
+        assert_eq!(
+            stream.read(&mut [0]).unwrap(),
+            0,
+            "another request after leaving the watch"
+        );
+        assert_eq!(client.ended(), 0);
+    }
 }
 
 #[test]
 fn following_a_delegate_after_two_interrupts_still_shows_live_updates_at_the_prompt() {
     let lab = Lab::empty();
-    let (mut client, mut stream, mut row) = leave_restoration_early(&lab);
+    let (mut client, mut stream, mut row) = leave_restoration_early(&lab, &[]);
     write_framed(&mut stream, &json!({"reply":"tasks","thread":"parent","tasks":[row]}));
     write_framed(&mut stream, &json!({"reply":"ok"}));
     row["overlaps"][0]["files"] = json!(["current.md"]);
@@ -1021,7 +1024,7 @@ fn following_a_delegate_after_two_interrupts_still_shows_live_updates_at_the_pro
 #[test]
 fn following_a_delegate_can_check_the_assignment_on_the_next_message_after_two_interrupts() {
     let lab = Lab::empty();
-    let (mut client, mut stream, mut row) = leave_restoration_early(&lab);
+    let (mut client, mut stream, mut row) = leave_restoration_early(&lab, &[]);
     writeln!(client.child.stdin.as_mut().unwrap(), "Try again").unwrap();
     write_framed(&mut stream, &json!({"reply":"tasks","thread":"parent","tasks":[row]}));
     write_framed(&mut stream, &json!({"reply":"ok"}));

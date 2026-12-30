@@ -375,10 +375,19 @@ impl Connection {
                 return Ok(Happening::EndOfInput);
             }
             let mut waited = vec![self.interrupts, self.stream.as_raw_fd()];
+            let partial = !self.decoder.is_empty();
             let looked_at = match typing {
                 Typing::Waits => false,
-                // Drain partial server frames before polling stdin so server output precedes typed lines.
-                _ if !self.decoder.is_empty() => false,
+                _ if partial => {
+                    typing == Typing::Wanted
+                        && private.is_none()
+                        && !self.typed_ahead
+                        && self.typed.is_empty()
+                        && self
+                            .pending_replies
+                            .iter()
+                            .any(|reply| matches!(reply, PendingReply::Synchronous | PendingReply::Stop(..)))
+                }
                 Typing::Wanted => true,
                 // Its end is read once, and cannot be seen past anything typed before it.
                 Typing::UntilItEnds => !self.typing_ended && !self.typed_ahead && self.typed.is_empty(),
@@ -398,6 +407,10 @@ impl Connection {
                 continue;
             }
             if ready.get(2) == Some(&true) {
+                if partial && sys::waiting(self.input) != Some(0) {
+                    self.typed_ahead = true;
+                    continue;
+                }
                 if let Some(entry) = private.as_deref_mut() {
                     if let Some(line) = entry.read()? {
                         return Ok(Happening::Line(line));
@@ -739,9 +752,21 @@ mod tests {
 
     #[test]
     fn a_message_of_levers_that_comes_in_two_parts_is_given_before_anything_typed() {
+        for interrupted in [false, true] {
+            partial_message_precedes_typing(interrupted);
+        }
+    }
+
+    fn partial_message_precedes_typing(interrupted: bool) {
         let (ours, mut theirs) = UnixStream::pair().unwrap();
-        let (quiet, _kept) = UnixStream::pair().unwrap();
+        let (quiet, mut pressed) = UnixStream::pair().unwrap();
         let mut lever = Connection::over(ours, quiet.as_raw_fd());
+        if interrupted {
+            pressed.write_all(b"c").unwrap();
+            let error = lever.request(&ClientRequest::Status).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::Interrupted);
+            assert!(matches!(lever.next(Typing::Waits).unwrap(), Happening::Interrupt));
+        }
         let (typing, mut keys) = UnixStream::pair().unwrap();
         lever.input = typing.as_raw_fd();
         let message = r#"{"event":"message","thread":"t-1","turn":2,"text":"hi"}"#;
@@ -759,6 +784,7 @@ mod tests {
         ));
         assert_eq!(sys::waiting(lever.input), Some(8));
         let _theirs = rest.join().unwrap();
+        assert!(matches!(lever.next(Typing::Wanted).unwrap(), Happening::Line(line) if line == "a draft"));
     }
 
     #[test]
