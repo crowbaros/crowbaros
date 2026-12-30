@@ -164,6 +164,8 @@ enum Step {
         register_after_interrupt: bool,
         #[serde(default)]
         notification_only: bool,
+        #[serde(default)]
+        honors_stop: bool,
     },
     #[serde(rename = "command")]
     Command {
@@ -547,6 +549,7 @@ struct BackgroundWork {
     before_submit: Option<PathBuf>,
     before_init: Option<PathBuf>,
     notification_only: bool,
+    honors_stop: bool,
 }
 
 struct Foreground {
@@ -1408,6 +1411,7 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 before_init,
                 register_after_interrupt,
                 notification_only,
+                honors_stop,
             } => {
                 if let Some(id) = tool_use_id {
                     let session = lock.lock().unwrap().session_id.clone();
@@ -1444,6 +1448,7 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                     before_submit: before_submit.clone(),
                     before_init: before_init.clone(),
                     notification_only: *notification_only,
+                    honors_stop: *honors_stop,
                 });
                 emit(out, &guard.background_tasks());
                 let mut started = json!({"type":"system","subtype":"task_started","session_id":guard.session_id,
@@ -1742,18 +1747,21 @@ fn report_background_work(ctx: &StubCtx<'_>, init: &Value) {
     guard.reporting_background = true;
     while let Some(work) = guard.background.front_mut() {
         let (after_ms, meanwhile, until) = (work.after_ms, work.meanwhile.take(), work.until.take());
+        let stop_id = work.honors_stop.then(|| work.task_id.clone());
         drop(guard);
         if let Some(message) = meanwhile {
             emit(ctx.out, &message);
         }
         thread::sleep(Duration::from_millis(after_ms));
-        while until.as_ref().is_some_and(|file| !file.exists()) {
-            thread::sleep(Duration::from_millis(10));
-        }
         guard = lock.lock().unwrap();
-        while guard.turn_running {
-            guard = cv.wait(guard).unwrap();
+        while until.as_ref().is_some_and(|file| !file.exists())
+            && !stop_id.as_ref().is_some_and(|id| guard.stopped_tasks.contains(id))
+        {
+            guard = cv.wait_timeout(guard, Duration::from_millis(10)).unwrap().0;
         }
+        guard = cv.wait_while(guard, |state| state.turn_running).unwrap();
+        let stopped = stop_id.is_some_and(|id| guard.stopped_tasks.contains(&id));
+        let status = if stopped { "stopped" } else { "completed" };
         guard.turn_running = true;
         guard.interrupted = false;
         let work = guard.background.pop_front().unwrap();
@@ -1763,10 +1771,10 @@ fn report_background_work(ctx: &StubCtx<'_>, init: &Value) {
         emit(
             ctx.out,
             &json!({"type":"system","subtype":"task_notification","session_id":guard.session_id,
-            "task_id":id,"run_id":run,"tool_use_id":work.tool_use_id,"output_file":file,"status":"completed"}),
+            "task_id":id,"run_id":run,"tool_use_id":work.tool_use_id,"output_file":file,"status":status}),
         );
         emit(ctx.out, &guard.background_tasks());
-        if work.notification_only {
+        if stopped || work.notification_only {
             guard.turn_running = false;
             cv.notify_all();
             continue;
