@@ -1453,6 +1453,7 @@ CREATE TABLE goal_routes (
     group_id TEXT PRIMARY KEY NOT NULL REFERENCES task_groups(id) ON DELETE CASCADE,
     goal TEXT NOT NULL,
     revision INTEGER NOT NULL,
+    linked_after_turn INTEGER CHECK(linked_after_turn>=0),
     FOREIGN KEY(goal,revision) REFERENCES goal_revisions(goal,revision) ON DELETE CASCADE
 );
 CREATE INDEX groups_by_goal ON goal_routes(goal,revision);

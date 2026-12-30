@@ -159,8 +159,17 @@ impl Store {
         };
         self.conn
             .execute(
-                "INSERT INTO goal_routes(group_id,goal,revision) VALUES(?1,?2,?3)",
-                params![group, work.goal, work.expected_revision as i64],
+                "INSERT INTO goal_routes(group_id,goal,revision,linked_after_turn)
+                 VALUES(?1,?2,?3,CASE WHEN ?4 THEN
+                     (SELECT coalesce(max(turn_number),0) FROM turns WHERE thread_id=?5 AND ended_at IS NOT NULL)
+                 END)",
+                params![
+                    group,
+                    work.goal,
+                    work.expected_revision as i64,
+                    request.linked_goal().is_some(),
+                    request.thread
+                ],
             )
             .map_err(|e| format!("could not save the assignment’s goal: {e}"))?;
         Ok(())

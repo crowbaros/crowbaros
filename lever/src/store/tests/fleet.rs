@@ -454,7 +454,16 @@ fn an_existing_pairing_reconciles_a_member_saved_without_a_goal_or_check() {
 #[test]
 fn the_store_for_linked_goal_receipts_leaves_the_previous_fleet_database_alone() {
     let dir = tempfile::tempdir().unwrap();
-    let previous = dir.path().join(schema::file_name(74, schema::SCHEMA));
+    let earlier: String = schema::SCHEMA
+        .split_inclusive('\n')
+        .filter(|line| !line.contains("linked_after_turn"))
+        .collect();
+    assert_ne!(earlier, schema::SCHEMA);
+    let previous = dir.path().join(schema::file_name(74, &earlier));
+    rusqlite::Connection::open(&previous)
+        .unwrap()
+        .execute_batch(&earlier)
+        .unwrap();
     let old = Store::open(&previous, 1).unwrap();
     let receipt = assign(&old, &["B"]).pop().unwrap();
     old.close().unwrap();
@@ -462,6 +471,7 @@ fn the_store_for_linked_goal_receipts_leaves_the_previous_fleet_database_alone()
 
     let path = database_in(dir.path());
     assert_ne!(path, previous);
+    assert_ne!(path, dir.path().join(schema::file_name(74, schema::SCHEMA)));
     let current = Store::open(&path, 2).unwrap();
     assert!(current.list_threads().unwrap().is_empty());
     current.close().unwrap();
