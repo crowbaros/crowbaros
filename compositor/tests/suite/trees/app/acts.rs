@@ -310,14 +310,7 @@ fn a_refusal_or_an_uncertain_result_never_replays_an_act() {
 
 #[test]
 fn an_accessibility_act_needs_a_fresh_go_ahead_after_the_live_control_check() {
-    for interrupt in [
-        "none",
-        "revoked",
-        "renamed",
-        "refused",
-        "pointer moved",
-        "person stepped in",
-    ] {
+    for interrupt in ["none", "revoked", "renamed", "refused", "person stepped in"] {
         let mut w = world();
         grant(&w.compositor, &mut w.control, "use_window", &w.id);
         w.app.listen_to_pointer().unwrap();
@@ -369,12 +362,6 @@ fn an_accessibility_act_needs_a_fresh_go_ahead_after_the_live_control_check() {
                 .lever
                 .tree_reply(bridge::Request::Finished { serial, accepted: 0 })
                 .unwrap(),
-            "pointer moved" => {
-                assert_eq!(
-                    ops.pointer_move(&w.id, 20, 20, 0).unwrap(),
-                    OpOutcome::Done { drawn: false }
-                );
-            }
             "person stepped in" => {
                 w.compositor.with(|state| state.hold_agent_pace_for_tests(true));
                 assert_eq!(
@@ -382,7 +369,7 @@ fn an_accessibility_act_needs_a_fresh_go_ahead_after_the_live_control_check() {
                     r#"{"reply":"ok"}"#
                 );
             }
-            _ => {}
+            _ => assert_eq!(ops.pointer_move(&w.id, 20, 20, 0).unwrap().reason_str(), Some("busy")),
         }
         w.lever.tree_reply(bridge::Request::Ready { serial }).unwrap();
         if interrupt == "person stepped in" {
