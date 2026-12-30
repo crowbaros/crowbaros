@@ -148,23 +148,58 @@ fn a_recovery_point_launch_interrupted_before_the_receipt_keeps_the_published_co
 
 #[test]
 fn an_unpublished_saved_copy_checks_access_on_a_create_retry() {
-    retry_saved_publication(false);
+    retry_saved_publication(false, Retry::Restore);
 }
 
 #[test]
 fn an_unpublished_saved_copy_checks_access_on_a_launch_retry() {
-    retry_saved_publication(true);
+    retry_saved_publication(true, Retry::Restore);
 }
 
-fn retry_saved_publication(launch: bool) {
+#[test]
+fn an_unpublished_saved_copy_keeps_newly_separate_projects_out_on_retry() {
+    for launch in [false, true] {
+        retry_saved_publication(launch, Retry::Separate);
+    }
+}
+
+#[test]
+fn an_unpublished_saved_copy_checks_ignored_files_in_its_commit_on_retry() {
+    for launch in [false, true] {
+        retry_saved_publication(launch, Retry::Ignore);
+    }
+}
+
+#[test]
+fn an_unpublished_saved_copy_can_be_reviewed_and_removed_without_publication() {
+    retry_saved_publication(false, Retry::Remove);
+}
+
+enum Retry {
+    Restore,
+    Separate,
+    Ignore,
+    Remove,
+}
+
+fn retry_saved_publication(launch: bool, retry: Retry) {
     let dir = TempDir::new();
     let root = dir.0.join("Book");
-    fs::create_dir(&root).unwrap();
+    let nested = root.join("Appendix");
+    if matches!(retry, Retry::Ignore) {
+        repo(&root);
+    }
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(nested.join("text"), "separate").unwrap();
+    fs::write(root.join("other"), "another").unwrap();
     fs::write(root.join("text"), "draft").unwrap();
     let mut lever = start(&dir.0);
     let mut peer = handshake(&lever.person);
     let project = open(&mut peer, &root);
     let point = record(&mut peer, &project, &root);
+    if matches!(retry, Retry::Ignore) {
+        fs::write(root.join(".git/info/exclude"), "other\n").unwrap();
+    }
     fs::write(root.join("text"), "later").unwrap();
     let start_from = json!({"recovery-point":point});
     let work = if launch {
@@ -204,7 +239,58 @@ fn retry_saved_publication(launch: bool) {
     assert!(!path.exists());
     assert_eq!(fs::read(staged.join("unique")).unwrap(), b"keep");
     assert!(!dir.0.join("parent-prompts").exists());
+    if matches!(retry, Retry::Remove) {
+        let ask = json!({"op":"review-copies","type":"copy","project":project,"id":copy["id"]});
+        for changed in [true, false] {
+            let review = call(&mut peer, ask.clone());
+            assert_eq!(review["reply"], "copy-review", "{review}");
+            assert!(
+                review["copies"][0]["work"]["unique"]["paths"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("unique"))
+            );
+            let confirm = |decision: &Value| json!({"op":"remove-copies","confirmation":decision["confirmation"]});
+            let discard = call(&mut peer, confirm(&review));
+            assert_eq!(discard["discard"], true, "{discard}");
+            if changed {
+                fs::write(staged.join("unique"), "revised").unwrap();
+            }
+            let result = call(&mut peer, confirm(&discard));
+            if changed {
+                assert_eq!(result["reply"], "error", "{result}");
+                assert_eq!(fs::read(staged.join("unique")).unwrap(), b"revised");
+            } else {
+                assert_eq!(result["reply"], "copies-removed", "{result}");
+                assert!(!staged.exists());
+            }
+            assert!(!path.exists());
+        }
+        assert_eq!(fs::read(root.join("text")).unwrap(), b"later");
+        return;
+    }
     assert_eq!(call(&mut peer, archive(false))["reply"], "archived");
+    match retry {
+        Retry::Separate => {
+            assert_ne!(open(&mut peer, &nested), project);
+        }
+        Retry::Ignore => {
+            assert_eq!(git(&staged, &["show", "HEAD:Appendix/text"]), "separate");
+            fs::remove_file(staged.join("Appendix/text")).unwrap();
+            fs::write(root.join(".git/info/exclude"), "Appendix/text\n").unwrap();
+        }
+        _ => {}
+    }
+    if matches!(retry, Retry::Separate | Retry::Ignore) {
+        let refused = call(&mut peer, work);
+        assert_eq!(refused["reply"], "error", "{refused}");
+        assert!(refused.to_string().contains("new request"), "{refused}");
+        assert!(!path.exists());
+        assert_eq!(fs::read(staged.join("unique")).unwrap(), b"keep");
+        assert!(!dir.0.join("parent-prompts").exists());
+        assert_eq!(fs::read(nested.join("text")).unwrap(), b"separate");
+        return;
+    }
     let receipt = call(&mut peer, work.clone());
     let id = if launch {
         &receipt["copy_id"]

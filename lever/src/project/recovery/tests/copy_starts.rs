@@ -18,6 +18,16 @@ fn start(kit: &Kit) -> SavedStart {
 }
 
 #[test]
+fn a_missing_saved_book_refuses_the_start_without_creating_a_database() {
+    let kit = Kit::new();
+    let path = Keeper::file(&kit.outer.join("state"));
+    assert!(!path.exists());
+    let error = start(&kit).read(&kit.keeper, "p", &source(&kit)).err().unwrap();
+    assert_eq!(error, crate::project::copies::unavailable());
+    assert!(!path.exists());
+}
+
+#[test]
 fn nested_roots_each_give_only_their_own_files_in_either_order() {
     for nested_first in [false, true] {
         let mut kit = Kit::new();
