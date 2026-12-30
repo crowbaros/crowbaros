@@ -1,5 +1,5 @@
 use super::*;
-use crate::codex::side::{stop, wait_for_text};
+use crate::codex::side::{prompts, stop, wait_for_text};
 
 #[test]
 fn side_in_a_managed_copy_shares_its_parents_folder_without_claiming_it() {
@@ -28,14 +28,12 @@ fn side_in_a_managed_copy_shares_its_parents_folder_without_claiming_it() {
     wait_until("the note about suggested replies", || {
         resume(&mut drawer, parent).to_string().contains("suggested replies")
     });
-    let before = resume(&mut drawer, parent);
+    let mut before = resume(&mut drawer, parent);
     assert_eq!(before["title"], "Book notes", "{before}");
     call(&mut drawer, json!({"op":"instances"}));
     call(&mut drawer, json!({"op":"models","instance":"fixture","cwd":path}));
     let threads = list(&mut drawer).len();
-    let ask = json!({"op":"ask-side","draft_key":format!("{:032x}", 1),"text":"Which chapter?",
-        "source":{"thread":parent,"instance":"fixture","cwd":path,"model":before["model"],
-            "effort":before["effort"],"project":project}});
+    let ask = ask(&project, &before, 1, "Which chapter?");
     let reply = call(&mut drawer, ask.clone());
     assert_eq!(reply["reply"], "sent", "{reply}");
     let child = reply["thread"].as_str().unwrap();
@@ -43,11 +41,12 @@ fn side_in_a_managed_copy_shares_its_parents_folder_without_claiming_it() {
     assert_eq!(saved["side"]["thread"], parent);
     assert_eq!(saved["side"]["context"], "native");
     assert_eq!(saved["mode"], before["mode"]);
-    assert_eq!(saved["project"], before["project"]);
     let mut terminal = handshake(&lever.person);
     let rows = list(&mut terminal);
     assert_eq!(rows.len(), threads + 1);
-    for view in [&saved, rows.iter().find(|row| row["thread"] == child).unwrap()] {
+    let listed = rows.iter().find(|row| row["thread"] == child).unwrap();
+    assert_eq!(listed["project"], project);
+    for view in [&saved, listed] {
         for field in ["copy_id", "copy_source", "copy_path", "cwd"] {
             assert_eq!(view[field], receipt[field], "{field}: {view}");
         }
@@ -68,16 +67,20 @@ fn side_in_a_managed_copy_shares_its_parents_folder_without_claiming_it() {
         .query_row("SELECT id FROM threads WHERE copy_id IS NOT NULL", [], |r| r.get(0))
         .unwrap();
     assert_eq!(owner, parent);
-    assert_eq!(resume(&mut drawer, parent), before);
+    let mut after = resume(&mut drawer, parent);
+    for record in [&mut before, &mut after] {
+        record.as_object_mut().unwrap().remove("seq");
+    }
+    assert_eq!(after, before);
     let followup = call(&mut drawer, json!({"op":"send","thread":parent,"text":"Next page"}));
     assert_eq!(followup["reply"], "sent", "{followup}");
     assert_eq!(text_of(&turn_events(&mut drawer, parent, 2)), "answered");
 }
 
-fn ask(parent: &str, saved: &Value, key: usize, text: &str) -> Value {
+fn ask(project: &str, saved: &Value, key: usize, text: &str) -> Value {
     json!({"op":"ask-side","draft_key":format!("{key:032x}"),"text":text,
-        "source":{"thread":parent,"instance":"fixture","cwd":saved["cwd"],"model":saved["model"],
-            "effort":saved["effort"],"project":saved["project"]}})
+        "source":{"thread":saved["thread"],"instance":"fixture","cwd":saved["cwd"],"model":saved["model"],
+            "effort":saved["effort"],"project":project}})
 }
 
 fn beside(drawer: &mut UnixStream, question: Value) -> String {
@@ -97,11 +100,11 @@ fn a_side_in_a_managed_copy_checks_both_folders_before_using_a_draft_or_steering
     let root = shelf.join("Book");
     let desk = dir.0.join("Desk");
     fs::create_dir(&desk).unwrap();
-    let (lever, mut peer, _, parent, path) =
+    let (lever, mut peer, project, parent, path) =
         launch_copy_parent(&dir.0, vec![codex_instance("desk", "Desk", &desk)], &shelf, &root);
     let mut drawer = handshake(&lever.surface);
     let saved = resume(&mut peer, &parent);
-    let question = ask(&parent, &saved, 1, "wait");
+    let question = ask(&project, &saved, 1, "wait");
     let mut rules = json!([]);
     for folder in [&shelf, &root, &path] {
         let denied = json!([{"folder":folder,"allowed":["desk"]}]);
@@ -154,10 +157,10 @@ fn a_side_in_a_managed_copy_withholds_the_first_prompt_if_access_or_identity_cha
         let root = shelf.join("Book");
         let desk = dir.0.join("Desk");
         fs::create_dir(&desk).unwrap();
-        let (lever, mut peer, _, parent, path) =
+        let (lever, mut peer, project, parent, path) =
             launch_copy_parent(&dir.0, vec![codex_instance("desk", "Desk", &desk)], &shelf, &root);
         let mut drawer = handshake(&lever.surface);
-        let question = ask(&parent, &resume(&mut peer, &parent), 1, "Withhold this");
+        let question = ask(&project, &resume(&mut peer, &parent), 1, "Withhold this");
         fs::remove_file(dir.0.join("opened")).unwrap();
         fs::write(dir.0.join("record-parent"), "").unwrap();
         let hold = dir.0.join("hold-open");
@@ -184,6 +187,64 @@ fn a_side_in_a_managed_copy_withholds_the_first_prompt_if_access_or_identity_cha
 }
 
 #[test]
+fn queued_side_messages_in_a_managed_copy_check_the_original_limits_at_dispatch() {
+    let dir = TempDir::new();
+    let shelf = dir.0.join("Shelf");
+    let root = shelf.join("Book");
+    let desk = dir.0.join("Desk");
+    fs::create_dir(&desk).unwrap();
+    let (lever, mut peer, project, parent, _) =
+        launch_copy_parent(&dir.0, vec![codex_instance("desk", "Desk", &desk)], &shelf, &root);
+    let mut drawer = handshake(&lever.surface);
+    fs::write(dir.0.join("record-parent"), "").unwrap();
+    let side = beside(
+        &mut drawer,
+        ask(&project, &resume(&mut peer, &parent), 1, "until released"),
+    );
+    wait_until("the Side prompt", || !prompts(&dir.0).is_empty());
+    let queued = follow(&mut peer, &side, "Do not send");
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    let denied = json!([{"folder":root,"allowed":["desk"]}]);
+    set_limits(&mut peer, &json!([]), &denied);
+    let release = dir.0.join(format!("release-{side}"));
+    fs::write(&release, "").unwrap();
+    assert_eq!(turn_done(&mut peer, &side, 1)["state"], "done");
+    assert_eq!(turn_done(&mut peer, &side, 2)["state"], "failed");
+    assert_eq!(prompts(&dir.0).len(), 1);
+    set_limits(&mut peer, &denied, &json!([]));
+    assert_eq!(follow(&mut peer, &side, "until released again")["turn"], 3);
+    wait_until("the next Side prompt", || prompts(&dir.0).len() == 2);
+    assert_eq!(follow(&mut peer, &side, "Continue")["reply"], "queued");
+    fs::write(release, "").unwrap();
+    assert_eq!(turn_done(&mut peer, &side, 4)["state"], "done");
+    assert_eq!(prompts(&dir.0)[2], ["Continue"]);
+}
+
+#[test]
+fn tightening_access_stops_wider_side_work_in_a_managed_copy_and_promotion_keeps_the_limit() {
+    let dir = TempDir::new();
+    let shelf = dir.0.join("Shelf");
+    let root = shelf.join("Book");
+    let (lever, mut peer, project, parent, path) = launch_copy_parent(&dir.0, Vec::new(), &shelf, &root);
+    let mut drawer = handshake(&lever.surface);
+    let side = beside(&mut drawer, ask(&project, &resume(&mut peer, &parent), 1, "wait"));
+    wait_for_text(&mut drawer, &side);
+    assert_eq!(follow(&mut peer, &parent, "tighten")["turn"], 2);
+    assert_eq!(turn_done(&mut peer, &parent, 2)["state"], "done");
+    assert_eq!(turn_done(&mut peer, &side, 1)["state"], "stopped");
+    let wider = call(&mut peer, json!({"op":"set-mode","thread":side,"mode":"unrestricted"}));
+    assert_eq!(wider["code"], "invalid-mode", "{wider}");
+    let promote = call(&mut peer, json!({"op":"promote-side","thread":side,"parent":parent}));
+    assert_eq!(promote["reply"], "ok", "{promote}");
+    let own = resume(&mut drawer, &side);
+    assert_eq!(own["mode"], "read-only");
+    assert_eq!(own["cwd"], json!(path));
+    assert_eq!(follow(&mut peer, &side, "Continue")["turn"], 2);
+    assert_eq!(turn_done(&mut peer, &side, 2)["state"], "done");
+    assert_eq!(fs::read_to_string(dir.0.join("access")).unwrap(), "readOnly/on-request");
+}
+
+#[test]
 fn stop_and_make_independent_in_a_managed_copy_keep_one_folder_and_separate_turns() {
     let dir = TempDir::new();
     let shelf = dir.0.join("Shelf");
@@ -195,7 +256,7 @@ fn stop_and_make_independent_in_a_managed_copy_keep_one_folder_and_separate_turn
     let first_review = call(&mut peer, review.clone());
     assert!(first_review["confirmation"].is_string(), "{first_review}");
     let remove = |review: &Value| json!({"op":"remove-copies","confirmation":review["confirmation"]});
-    let attached = beside(&mut drawer, ask(&parent, &saved, 1, "wait"));
+    let attached = beside(&mut drawer, ask(&project, &saved, 1, "wait"));
     wait_for_text(&mut drawer, &attached);
     assert_eq!(call(&mut peer, remove(&first_review))["reply"], "error");
     assert_eq!(call(&mut peer, review.clone())["reply"], "error");
@@ -206,7 +267,7 @@ fn stop_and_make_independent_in_a_managed_copy_keep_one_folder_and_separate_turn
     assert_eq!(resume(&mut peer, &parent)["turns"][1]["state"], "working");
     assert_eq!(follow(&mut drawer, &attached, "wait")["turn"], 2);
     wait_for_text(&mut drawer, &attached);
-    let own = beside(&mut drawer, ask(&parent, &saved, 2, "wait"));
+    let own = beside(&mut drawer, ask(&project, &saved, 2, "wait"));
     wait_for_text(&mut drawer, &own);
     let promotion = call(&mut peer, json!({"op":"promote-side","thread":own,"parent":parent}));
     assert_eq!(promotion["reply"], "ok", "{promotion}");

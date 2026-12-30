@@ -421,6 +421,14 @@ fn direct_threads_in_available_managed_copy_root_and_subfolder_enforce_limits_an
         assert_eq!(saved["cwd"], json!(cwd));
         assert_eq!(saved["copy_id"], created["copy"]["id"]);
         assert!(saved["project"].is_null());
+        if in_subfolder {
+            let saved = dir.0.join("saved-notes");
+            swap_folder(&saved, &cwd, None);
+            let rejected = call(&mut peer, json!({"op":"send","thread":aside,"text":"Wrong subfolder"}));
+            assert_eq!(rejected["code"], "project-error", "{rejected}");
+            assert_eq!(turn_count(&mut peer, aside), 1);
+            restore_folder(&saved, &cwd, None);
+        }
         let follow = call(
             &mut peer,
             json!({"op":"send","thread":aside,"text":"Read another chapter"}),
