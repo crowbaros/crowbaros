@@ -515,11 +515,7 @@ impl State {
         let area = self.agent_workspace(workspace)?;
         let bounds = Rect::new(0, 0, area.size.0, area.size.1);
         let mut elements = Vec::new();
-        for window in self
-            .window_stack()
-            .iter()
-            .filter(|w| w.workspace == workspace && !w.minimized)
-        {
+        for window in self.preview_windows(workspace) {
             let client = self.surface(window.surface)?.client;
             let start = elements.len();
             self.push_window(window, None, area.origin, bounds, Audience::Person, &mut elements);

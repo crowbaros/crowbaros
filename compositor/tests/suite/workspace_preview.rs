@@ -118,6 +118,29 @@ fn ended(control: &mut Control, number: u64, unavailable: bool) {
 }
 
 #[test]
+fn workspace_preview_keeps_showing_permitted_windows_as_they_join_and_leave() {
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut harness = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
+    let _page = open_threads_window_and_toplevel(&mut harness, "one", "Page");
+    let _drawer = open_drawer(&compositor, &mut control);
+    let request = open(1, "one", &id_of(&snapshot(&mut control), "Page"));
+    press(&compositor, InputSource::Human);
+    assert_eq!(reply(&mut control, &request), OK);
+    let mut other = common::connect(&harness.sockets["one"].path).unwrap();
+    other.open_toplevel("Notes", "files", (200, 100), 0xff23_8430).unwrap();
+    other.roundtrip().unwrap();
+    let id = id_of(&snapshot(&mut control), "Notes");
+    check_pixels(&mut control, 1, "238430", &[]);
+    for [hide, show] in [move_away_and_back(&id), minimize_and_restore(&id)] {
+        assert_eq!(reply(&mut control, &hide), OK);
+        check_pixels(&mut control, 1, "d06010", &["238430"]);
+        assert_eq!(reply(&mut control, &show), OK);
+        check_pixels(&mut control, 1, "238430", &[]);
+    }
+}
+
+#[test]
 fn workspace_preview_ends_when_a_foreign_dialog_joins_even_if_the_anchor_stays() {
     let compositor = Compositor::start();
     let mut control = Control::connect(&compositor);
@@ -250,7 +273,7 @@ fn workspace_preview_grants_are_bounded_and_do_not_survive_either_peer() {
     refused(&mut next, &frame(9));
 }
 
-fn ended_before_refusal(control: &mut Control, preview: u64, mut successes: usize) {
+fn ended_before_refusal(control: &mut Control, preview: u64, mut successes: usize, unavailable: bool) {
     let mut events = 0;
     loop {
         let message = Json::read(&control.message());
@@ -265,7 +288,7 @@ fn ended_before_refusal(control: &mut Control, preview: u64, mut successes: usiz
             successes -= 1;
         } else if message.get("event") == Some(&Json::String("workspace_preview_ended".into())) {
             assert_eq!(message.field("preview"), &Json::Number(preview as i64));
-            assert_eq!(message.field("unavailable"), &Json::Bool(false));
+            assert_eq!(message.field("unavailable"), &Json::Bool(unavailable));
             events += 1;
         }
     }
@@ -287,28 +310,32 @@ fn workspace_preview_revocation_by_lever_spares_a_sibling_with_no_shares() {
     }
     harness.lever.revoke_thread_shares("one").unwrap();
     control.send(&frame(1));
-    ended_before_refusal(&mut control, 1, 0);
+    ended_before_refusal(&mut control, 1, 0, false);
     check_pixels(&mut control, 2, "d06010", &[]);
+}
+
+pub(super) fn move_away_and_back(id: &str) -> [String; 2] {
+    [
+        format!(r#"{{"op":"move_window","id":"{id}","workspace":1}}"#),
+        format!(r#"{{"op":"return_window","id":"{id}"}}"#),
+    ]
+}
+
+pub(super) fn minimize_and_restore(id: &str) -> [String; 2] {
+    [
+        format!(r#"{{"op":"minimize_window","id":"{id}"}}"#),
+        format!(r#"{{"op":"focus_window","id":"{id}"}}"#),
+    ]
 }
 
 #[test]
 fn workspace_preview_cannot_survive_a_batched_move_away_and_back() {
-    batched_loss(|id| {
-        [
-            format!(r#"{{"op":"move_window","id":"{id}","workspace":1}}"#),
-            format!(r#"{{"op":"return_window","id":"{id}"}}"#),
-        ]
-    });
+    batched_loss(move_away_and_back);
 }
 
 #[test]
 fn workspace_preview_cannot_survive_a_batched_minimize_and_restore() {
-    batched_loss(|id| {
-        [
-            format!(r#"{{"op":"minimize_window","id":"{id}"}}"#),
-            format!(r#"{{"op":"focus_window","id":"{id}"}}"#),
-        ]
-    });
+    batched_loss(minimize_and_restore);
 }
 
 fn batched_loss(actions: impl FnOnce(&str) -> [String; 2]) {
@@ -321,10 +348,10 @@ fn batched_loss(actions: impl FnOnce(&str) -> [String; 2]) {
     press(&compositor, InputSource::Human);
     assert_eq!(reply(&mut control, &open(1, "one", &id)), OK);
     check_pixels(&mut control, 1, "d06010", &[]);
-    batch_before_frame(&mut control, actions(&id));
+    batch_before_frame(&mut control, actions(&id), false);
 }
 
-fn batch_before_frame(control: &mut Control, actions: [String; 2]) {
+pub(super) fn batch_before_frame(control: &mut Control, actions: [String; 2], unavailable: bool) {
     use std::io::Write;
 
     let mut batch = Vec::new();
@@ -333,7 +360,7 @@ fn batch_before_frame(control: &mut Control, actions: [String; 2]) {
         batch.extend_from_slice(request.as_bytes());
     }
     control.stream.write_all(&batch).unwrap();
-    ended_before_refusal(control, 1, 2);
+    ended_before_refusal(control, 1, 2, unavailable);
     refused(control, &frame(1));
 }
 
@@ -393,7 +420,11 @@ fn workspace_preview_cannot_survive_a_batched_switch_or_visit_that_hides_the_age
         let _owner = open_threads_window_and_toplevel(&mut harness, "one", "Page");
         let _shell = popped_agent(&compositor);
         popped_preview(&compositor, &mut control, 1, 64, 56);
-        batch_before_frame(&mut control, [away.into(), r#"{"op":"focus_workspace","id":1}"#.into()]);
+        batch_before_frame(
+            &mut control,
+            [away.into(), r#"{"op":"focus_workspace","id":1}"#.into()],
+            false,
+        );
         let page = id_of(&snapshot(&mut control), "Page");
         refused(&mut control, &open(2, "one", &page));
         popped_preview(&compositor, &mut control, 2, 64, 56);
@@ -437,7 +468,7 @@ fn workspace_preview_cannot_follow_an_agent_moved_and_revealed_before_the_next_p
         assert_eq!(state.window_rects().len(), 1);
     });
     control.send(&frame(1));
-    ended_before_refusal(&mut control, 1, 0);
+    ended_before_refusal(&mut control, 1, 0, false);
 }
 
 #[test]

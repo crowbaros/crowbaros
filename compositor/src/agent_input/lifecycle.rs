@@ -100,6 +100,7 @@ impl State {
             .collect();
         for window in windows {
             self.shares.end_use_of(window);
+            self.check_workspace_preview_window(window);
         }
         self.withdraw_agent_selection(client);
         self.agent_input_reconcile_owners();

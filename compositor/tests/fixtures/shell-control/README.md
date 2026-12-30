@@ -89,11 +89,13 @@ delivery pauses or resumes with `workspace_preview_visibility`. The shell
 drops the image and stops asking while paused or scrolled out of view.
 It asks again only when the picture can be seen.
 
-A foreign window or a protected program ends the grant. So does losing
-the binding, hiding the Agent surface, locking, Stop or revoking the
-thread’s access from Lever or the shell. Moving the chosen window out,
-minimizing either window or leaving the Agent window’s workspace ends
-the grant even if the window comes straight back in the same batch.
+A foreign or protected window ends the grant as soon as it appears in
+the workspace, even if it leaves or is minimized before the next frame.
+Losing the binding, hiding the Agent surface, locking, Stop or revoking
+the thread’s access from Lever or the shell also ends the grant. Moving
+the chosen window out, minimizing either window or leaving the Agent
+window’s workspace ends the grant even if the window comes straight
+back in the same batch.
 Only the connection that held it gets `workspace_preview_ended`.
 Its `unavailable` field is true for a foreign window or protected program.
 Otherwise the row offers a fresh preview when the window returns.

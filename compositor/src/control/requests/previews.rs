@@ -35,15 +35,8 @@ impl State {
         }
         let mut found = false;
         let mut waiting = self.showing_idle_art() || self.ask_or_cover_active();
-        for window in self
-            .window_stack()
-            .iter()
-            .filter(|w| w.workspace == preview.workspace && !w.minimized)
-        {
-            if window.thread.as_ref() != Some(&preview.thread)
-                || self.is_agent_window(window.surface)
-                || self.only_the_person_uses(window.surface)
-            {
+        for window in self.preview_windows(preview.workspace) {
+            if self.window_blocks_preview(window, preview) {
                 return PreviewStatus::Unavailable;
             }
             waiting |= !self.is_program_told(window.surface);

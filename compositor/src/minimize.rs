@@ -66,6 +66,7 @@ impl State {
             if let Some(window) = self.window_mut(member) {
                 window.minimized = false;
             }
+            self.check_workspace_preview_window(member);
             self.refit_restored_window(member);
         }
         if let Some(&root) = family.first()

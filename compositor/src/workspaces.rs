@@ -140,6 +140,9 @@ impl State {
             crate::model::modes::Mode::Left | crate::model::modes::Mode::Right
         );
         self.end_workspace_previews_where(|preview| preview.window == surface);
+        if agent {
+            self.check_workspace_preview_window(surface);
+        }
         if snapped {
             self.join_tile_split(surface);
         }

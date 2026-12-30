@@ -10,6 +10,7 @@ use crate::{
     model::{
         control::{ControlConnection, PreviewStatus, WorkspacePreview},
         ids::{ClientId, SurfaceId},
+        windows::Window,
         xdg::ProgramKnown,
     },
 };
@@ -34,6 +35,25 @@ impl State {
                 self.close_control(id);
             }
         }
+    }
+
+    pub(crate) fn window_blocks_preview(&self, window: &Window, preview: &WorkspacePreview) -> bool {
+        window.thread.as_ref() != Some(&preview.thread)
+            || self.is_agent_window(window.surface)
+            || self.only_the_person_uses(window.surface)
+    }
+
+    pub(crate) fn check_workspace_preview_window(&mut self, surface: SurfaceId) {
+        self.update_workspace_previews(|state, preview| {
+            if state
+                .preview_windows(preview.workspace)
+                .any(|window| window.surface == surface && state.window_blocks_preview(window, preview))
+            {
+                PreviewStatus::Unavailable
+            } else {
+                preview.status
+            }
+        });
     }
 
     pub(crate) fn end_workspace_previews_where(&mut self, end: impl Fn(&WorkspacePreview) -> bool) {
