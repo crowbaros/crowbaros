@@ -4,28 +4,41 @@ use crowbar_protocol::lever::{GoalState, GoalWork, IntegrationGoal};
 use rusqlite::{OptionalExtension, params};
 
 impl Store {
-    pub(crate) fn version_goal(&self, project: &str, group: &str) -> Result<Option<IntegrationGoal>, ProjectError> {
-        let origin = self
+    fn group_goal(&self, group: &str) -> Result<Option<GoalWork>, ProjectError> {
+        Ok(self
             .conn
             .prepare_cached("SELECT goal,revision FROM goal_group_origins WHERE group_id=?1")?
-            .query_row([group], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))
-            .optional()?;
-        let Some((id, revision)) = origin else { return Ok(None) };
-        let mut goal = self.integration_goal(project, &id)?;
-        goal.revision = revision as u64;
+            .query_row([group], |row| {
+                Ok(GoalWork {
+                    goal: row.get(0)?,
+                    expected_revision: row.get::<_, i64>(1)? as u64,
+                })
+            })
+            .optional()?)
+    }
+
+    pub(crate) fn version_goal(&self, project: &str, group: &str) -> Result<Option<IntegrationGoal>, ProjectError> {
+        let Some(origin) = self.group_goal(group)? else {
+            return Ok(None);
+        };
+        let mut goal = self.integration_goal(project, &origin.goal)?;
+        goal.revision = origin.expected_revision;
         Ok(Some(goal))
     }
 
     pub(crate) fn goal_alternative(&self, copy: &str) -> Result<Option<(String, String)>, ProjectError> {
-        Ok(self
+        let candidate = self
             .conn
             .prepare_cached(
                 "SELECT g.parent_thread,g.id FROM tasks t JOIN task_groups g ON g.id=t.group_id
-                 WHERE t.copy IS NOT NULL AND t.copy->>'$.copy_id'=?1 AND t.copy->'$.alternative' IS NOT NULL
-                 AND EXISTS(SELECT 1 FROM goal_group_origins w WHERE w.group_id=t.group_id)",
+                 WHERE t.copy IS NOT NULL AND t.copy->>'$.copy_id'=?1 AND t.copy->'$.alternative' IS NOT NULL",
             )?
-            .query_row([copy], |row| Ok((row.get(0)?, row.get(1)?)))
-            .optional()?)
+            .query_row([copy], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))
+            .optional()?;
+        let Some((thread, group)) = candidate else {
+            return Ok(None);
+        };
+        Ok(self.group_goal(&group)?.map(|_| (thread, group)))
     }
 
     pub(crate) fn integration_turn(&self, thread: &str, turn: u64) -> Result<Option<GoalWork>, ProjectError> {

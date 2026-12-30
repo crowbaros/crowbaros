@@ -170,7 +170,7 @@ fn goal_alternatives_choose_again_from_the_keyboard_and_cancel_before_preview(cx
         win.run_until_parked();
         deliver(&view, win, listed(&goals(&commands)));
         model.read_with(win, |m, _| {
-            assert_eq!(m.agent.project().goals().unwrap().current().unwrap().goal, "g-map")
+            assert_eq!(m.agent.project().goals().unwrap().current().unwrap().goal, "g-map");
         });
         win.simulate_keystrokes("escape");
         win.run_until_parked();
