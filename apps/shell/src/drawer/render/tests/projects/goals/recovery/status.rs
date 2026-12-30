@@ -592,6 +592,7 @@ fn history(request: u64, source: Value) -> Value {
 
 fn command(commands: &Receiver<AgentCommand>) -> AgentCommand {
     let mut found = commands.try_iter().filter(|command| {
+        assert_read_only(command);
         assert!(
             !matches!(
                 command,
@@ -601,7 +602,6 @@ fn command(commands: &Receiver<AgentCommand>) -> AgentCommand {
                     | AgentCommand::FetchModes { .. }
                     | AgentCommand::FetchEfforts { .. }
                     | AgentCommand::FetchCommands { .. }
-                    | AgentCommand::ChangeGoal(_)
             ),
             "{command:?}"
         );
@@ -613,6 +613,22 @@ fn command(commands: &Receiver<AgentCommand>) -> AgentCommand {
     let first = found.next().expect("one saved read");
     assert!(found.next().is_none());
     first
+}
+
+fn assert_read_only(command: &AgentCommand) {
+    assert!(
+        !matches!(
+            command,
+            AgentCommand::Send { .. }
+                | AgentCommand::Retry { .. }
+                | AgentCommand::SetModel { .. }
+                | AgentCommand::SetMode { .. }
+                | AgentCommand::SetEffort { .. }
+                | AgentCommand::SetSwitch { .. }
+                | AgentCommand::ChangeGoal(_)
+        ),
+        "{command:?}"
+    );
 }
 
 fn deliver_current(d: &mut Drawer<'_>) {
@@ -643,7 +659,7 @@ fn a_result_return_after_a_harness_change_keeps_the_new_target_and_the_unsent_dr
         &d.view,
         d.win,
         json!({"event":"thread-updated","thread":"t-1",
-        "instance":"first","harness_name":"First","mode":"ask-first"}),
+        "instance":"first","session_instance":"first","harness_name":"First","mode":"ask-first"}),
     );
     deliver_event(&d.view, d.win, changed());
     let refresh = |d: &mut Drawer<'_>| {
@@ -664,18 +680,42 @@ fn a_result_return_after_a_harness_change_keeps_the_new_target_and_the_unsent_dr
     assert_eq!(visit.goal, "g-map");
     assert_eq!(visit.link.turn, 3);
     assert_eq!(visit.link.target, GoalDestination::Result { reply: true });
-    let mut moved = original();
-    moved["project"] = json!("one");
+    let mut opened = original();
+    opened["project"] = json!("one");
+    opened["instance"] = json!("first");
+    opened["session_instance"] = json!("first");
+    opened["harness_name"] = json!("First");
+    opened["mode"] = json!("ask-first");
+    opened["turns"].as_array_mut().unwrap().push(json!({
+        "turn":3,"state":"done","message":"Check the result","answer":"The map is ready."}));
+    deliver(&d.view, d.win, history(visit.request, opened.clone()));
+    assert!(has(d.win, Role::Button, "Back to where you left off"));
+    d.view.read_with(d.win, |view, cx| {
+        let state = view.model.read(cx).agent.state();
+        assert_eq!(state.thread_instance(), Some("first"));
+        assert_eq!(state.session_instance(), Some("first"));
+        assert_eq!(state.mode(), Some("ask-first"));
+        assert!(state.moves().is_empty());
+    });
+    let mut change = json!({"turn":4,"from_instance":"first","from_harness_name":"First",
+        "to_instance":"next","to_harness_name":"Next","mode_changed_to":"read-only"});
+    let mut moved = opened;
+    moved["moves"] = json!([change]);
     moved["instance"] = json!("next");
     moved["session_instance"] = json!("next");
     moved["harness_name"] = json!("Next");
     moved["mode"] = json!("read-only");
-    moved["moves"] = json!([{"turn":3,"from_instance":"first","from_harness_name":"First",
-        "to_instance":"next","to_harness_name":"Next","mode_changed_to":"read-only"}]);
     moved["turns"].as_array_mut().unwrap().push(json!({
-        "turn":3,"state":"done","message":"Check the result","answer":"The map is ready."}));
-    deliver(&d.view, d.win, history(visit.request, moved.clone()));
-    assert!(has(d.win, Role::Button, "Back to where you left off"));
+        "turn":4,"state":"done","message":"Read the map key","answer":"Two trails."}));
+    change["event"] = json!("thread-moved");
+    change["thread"] = json!("t-1");
+    deliver(&d.view, d.win, change);
+    deliver(
+        &d.view,
+        d.win,
+        json!({"event":"thread-updated","thread":"t-1","instance":"next",
+            "session_instance":"next","harness_name":"Next","mode":"read-only"}),
+    );
     d.keys("alt-left");
     let AgentCommand::OpenHistory { request, link } = command(&d.commands) else {
         panic!("expected return")
@@ -685,7 +725,17 @@ fn a_result_return_after_a_harness_change_keeps_the_new_target_and_the_unsent_dr
     deliver(&d.view, d.win, history(request, moved));
     refresh(&mut d);
     focus_is(d.win, "Result · Turn 3 · Revision 1");
+    d.view.read_with(d.win, |view, cx| {
+        let goal = view.model.read(cx).agent.project().goals().unwrap().current().unwrap();
+        assert_eq!(goal.goal, "g-map");
+        assert_eq!(goal.revision, 1);
+        assert_eq!(goal.stop_when.as_deref(), Some("Wait for approval before printing"));
+    });
     d.keys("escape");
+    let tree = crowbar_ui::capture_window_tree(d.win).unwrap();
+    assert!(tree.nodes.iter().any(|(_, n)| {
+        n.role() == Role::Splitter && n.label().is_some_and(|s| s.starts_with("Moved from First to Next"))
+    }));
     d.win.simulate_input(" next");
     d.win.run_until_parked();
     d.view.read_with(d.win, |view, cx| {
@@ -693,17 +743,19 @@ fn a_result_return_after_a_harness_change_keeps_the_new_target_and_the_unsent_dr
         assert_eq!(agent.state().thread(), Some("t-1"));
         assert_eq!(agent.state().thread_instance(), Some("next"));
         assert_eq!(agent.state().session_instance(), Some("next"));
+        assert_eq!(agent.state().thread_harness_name(), Some("Next"));
         assert_eq!(agent.state().mode(), Some("read-only"));
+        let [change] = agent.state().moves() else {
+            panic!("expected a single move")
+        };
+        assert_eq!(change.turn, 4);
+        assert_eq!(change.to_instance, "next");
         assert_eq!(agent.current_draft(), "Conversation draft next");
-        assert!(!agent.state().harness_started());
+        assert_eq!(view.input.read(cx).text(), "Conversation draft next");
     });
-    assert!(d.commands.try_iter().all(|c| !matches!(
-        c,
-        AgentCommand::Send { .. }
-            | AgentCommand::SetModel { .. }
-            | AgentCommand::SetMode { .. }
-            | AgentCommand::ChangeGoal(_)
-    )));
+    for command in d.commands.try_iter() {
+        assert_read_only(&command);
+    }
 }
 
 #[gpui::test]
