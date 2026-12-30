@@ -1124,6 +1124,7 @@ mod tests {
 
     #[test]
     fn is_input_tool_title_matches_only_crowbar_prefixed_input_tools() {
+        assert!(is_input_tool_title("crowbar_act_on_tree"));
         assert!(is_input_tool_title("crowbar_click"));
         assert!(is_input_tool_title("mcp__crowbar__wait"));
         assert!(is_input_tool_title("crowbar:type"));
@@ -1177,7 +1178,7 @@ mod tests {
                 assert_eq!(is_input_tool_title(&run), input, "{run}");
             }
         }
-        assert_eq!((shares, inputs), (8 * 4, 7 * 3));
+        assert_eq!((shares, inputs), (8 * 4, 8 * 3));
         assert_eq!(share_tool_kind("Run"), None);
         assert_eq!(share_tool_kind("Runcrowbar_capture"), None);
     }
