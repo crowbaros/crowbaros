@@ -854,6 +854,26 @@ fn selected_roles_use_one_revision_and_a_bad_override_does_not_reveal_the_exampl
 }
 
 #[test]
+fn escaped_team_fields_cannot_hide_credentials_or_private_values_in_the_agent_home() {
+    let home = Home::new();
+    let path = "global/teams/check.json";
+    let saved = r#"{"members":[{"role":"\u0073k-example"}]}"#;
+    let error = home.request(edit(path, None, saved)).unwrap_err();
+    assert!(error.message.contains("credentials"));
+    let private = |text: &str| text.contains("example-value");
+    for text in [
+        r#"{"members":[{"role":"example-value"}]}"#,
+        r#"{"members":[{"role":"\u0065xample-value"}]}"#,
+        r#"{"members":[{"role":"tester","target":{"instance":"work","model":"test","effort":"\u0065xample-value"}}]}"#,
+    ] {
+        assert!(private_role_or_team(&key(path), text, private));
+    }
+    for path in ["global/roles/example-value.md", "global/teams/example-value.json"] {
+        assert!(private_role_or_team(&key(path), "Review the report.", private));
+    }
+}
+
+#[test]
 fn a_named_team_revises_explicitly_without_touching_a_role_or_skill_of_the_same_name() {
     let home = Home::new();
     let path = "global/teams/style.json";

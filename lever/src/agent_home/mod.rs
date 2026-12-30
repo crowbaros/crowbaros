@@ -63,6 +63,28 @@ impl From<git2::Error> for Error {
     }
 }
 
+pub(crate) fn private_role_or_team(path: &DefinitionPath, text: &str, private: impl Fn(&str) -> bool) -> bool {
+    if !matches!(path.kind(), DefinitionKind::Role | DefinitionKind::Team) {
+        return false;
+    }
+    if private(path.name()) || private(text) {
+        return true;
+    }
+    if path.kind() == DefinitionKind::Team
+        && text.len() <= MAX_DEFINITION_BYTES
+        && text.contains('\\')
+        && let Ok(team) = crowbar_protocol::lever::TeamDefinition::read(text)
+    {
+        return team.members.iter().any(|member| {
+            private(&member.role)
+                || member.target.as_ref().is_some_and(|target| {
+                    private(&target.instance) || private(&target.model) || private(&target.effort)
+                })
+        });
+    }
+    false
+}
+
 fn validate(path: &DefinitionPath, text: &str) -> Result<()> {
     if text.len() > MAX_DEFINITION_BYTES
         || text.trim().is_empty()
@@ -73,10 +95,9 @@ fn validate(path: &DefinitionPath, text: &str) -> Result<()> {
             "Use a nonempty definition of up to 64 KiB without control characters.",
         ));
     }
-    if matches!(path.kind(), DefinitionKind::Role | DefinitionKind::Team)
-        && (crate::shared_mcp::credential_marker(&text.to_ascii_lowercase())
-            || crate::shared_mcp::credential_marker(path.name()))
-    {
+    if private_role_or_team(path, text, |value| {
+        crate::shared_mcp::credential_marker(&value.to_ascii_lowercase())
+    }) {
         return Err(invalid("Keep credentials out of roles and teams."));
     }
     if path.kind() == DefinitionKind::Role {

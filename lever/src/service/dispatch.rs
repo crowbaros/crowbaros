@@ -732,13 +732,12 @@ impl Service {
                     );
                 }
                 if let crowbar_protocol::lever::AgentHomeRequest::Edit { path, text, .. } = &request
-                    && matches!(
-                        path.kind(),
-                        crowbar_protocol::lever::DefinitionKind::Project
-                            | crowbar_protocol::lever::DefinitionKind::Role
-                            | crowbar_protocol::lever::DefinitionKind::Team
-                    )
-                    && (self.secret_files().private_on_this_machine(text) || !super::requests::can_record_scope(text))
+                    && (path.kind() == crowbar_protocol::lever::DefinitionKind::Project
+                        && self.secret_files().private_on_this_machine(text)
+                        || crate::agent_home::private_role_or_team(path, text, |value| {
+                            self.secret_files().private_on_this_machine(value)
+                                || !super::requests::can_record_scope(value)
+                        }))
                 {
                     return error_outcome(ErrorCode::Refused, "Keep private values out of the Agent’s home.");
                 }

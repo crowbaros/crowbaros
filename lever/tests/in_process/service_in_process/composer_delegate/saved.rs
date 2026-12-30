@@ -95,6 +95,34 @@ fn a_message_with_a_team_checks_the_whole_pick_and_keeps_the_persons_limits() {
 }
 
 #[test]
+fn active_private_input_cannot_enter_a_role_or_an_escaped_team_field() {
+    let dir = TempDir::new();
+    let runtime = TempDir::mounted();
+    std::fs::set_permissions(&runtime.0, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let mut parent = Parent::new(&dir);
+    parent.svc.set_secret_runtime_dir_for_test(runtime.0.clone());
+    parent.svc.use_agent_home_for_test(dir.0.clone());
+    let message = json!({"op":"send","thread":parent.thread,"text":"Review","secrets":{"Example":"example-value"}});
+    assert_eq!(parent.ask(&message)["reply"], "sent");
+    for (path, text) in [
+        ("global/roles/reviewer.md", "Use example-value."),
+        ("global/roles/example-value.md", "Check the figure."),
+        (
+            "global/teams/check.json",
+            r#"{"members":[{"role":"\u0065xample-value"}]}"#,
+        ),
+    ] {
+        let save = json!({"op":"agent-home","action":"edit","path":path,"text":text});
+        let reply = parent.ask(&save);
+        assert_eq!(reply["code"], "refused", "{reply}");
+        assert!(!reply.to_string().contains("example-value"));
+    }
+    let list = parent.ask(&json!({"op":"agent-home","action":"list"}));
+    assert_eq!(list["paths"], json!([]), "{list}");
+    parent.svc.shutdown(&mut parent.log).unwrap();
+}
+
+#[test]
 fn a_secret_cannot_follow_a_team_with_a_read_only_member_in_either_position() {
     let dir = TempDir::new();
     let mut parent = Parent::new(&dir);
