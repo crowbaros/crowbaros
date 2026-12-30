@@ -370,7 +370,8 @@ impl LeverSettingsView {
                     let ok = this.update(cx, |this, cx| {
                         match event {
                             LiveEvent::Connected { status, snapshot } => {
-                                this.instructions.update(cx, |page, _| page.reload());
+                                this.instructions.update(cx, instructions::Instructions::reload);
+                                this.saved_delegates.update(cx, instructions::Instructions::reload);
                                 let diff = this.state.apply_connected(*status, *snapshot);
                                 if diff.selected_offer_stale && this.state.page != PageId::Projects {
                                     this.spawn_preload_selected_models(cx);

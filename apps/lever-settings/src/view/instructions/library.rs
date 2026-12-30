@@ -115,11 +115,30 @@ impl Instructions {
         view
     }
 
+    pub(super) fn refresh_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(library) = &self.library else { return };
+        if !self.stale || self.busy.is_some() {
+            return;
+        }
+        self.stale = false;
+        if self.open.is_some() {
+            self.keep_draft(cx);
+            self.reset(self.open.clone(), window, cx);
+        } else if library.paths.is_some() {
+            self.read_files(cx);
+        }
+    }
+
     fn list_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(library) = &self.library else { return };
+        window.focus(&library.path.focus_handle(cx), cx);
         self.keep_draft(cx);
+        self.read_files(cx);
+    }
+
+    fn read_files(&mut self, cx: &mut Context<Self>) {
         let Some(library) = &mut self.library else { return };
         let kind = library.collection.kind();
-        window.focus(&library.path.focus_handle(cx), cx);
         library.paths = Some(Vec::new());
         self.open = None;
         self.loaded = false;

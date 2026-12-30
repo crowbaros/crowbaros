@@ -286,7 +286,10 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   Enter the address from `fleet share-home`, check the machine ID and
   choose **Inspect**. Compare one path at a time. **Skip** or Escape
   leaves that version alone. A save or removal keeps the earlier version
-  in local history. Applying project preferences is a separate step.
+  in local history. Review each role and team separately. If a saved
+  definition changes while you have a draft open in **Threads**, your
+  text stays in the editor. **Discard** loads the saved version.
+  Applying project preferences is a separate step.
 - **Actions** under **Projects** names the commands this project can run,
   such as **Build PDF** or **Run tests**. Choose **Add action** and give it
   a name and one line of shell. If the project has several folders, choose

@@ -212,8 +212,9 @@ impl Instructions {
         self.reset(file, window, cx);
     }
 
-    pub(super) fn reload(&mut self) {
+    pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
         self.stale = true;
+        cx.notify();
     }
 
     fn read_sources(&mut self, cx: &mut Context<Self>) {

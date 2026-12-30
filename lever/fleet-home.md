@@ -1,10 +1,10 @@
 # Review definitions from a paired machine
 
-Use this when you want the same instructions, skills or project preferences
-on two machines. Choose the saved files to offer on one. Compare each with
-its local version on the other. Each save makes a local commit in the
-[Agent's home](README.md#personal-instructions-and-skills). Pairing,
-linking a project and starting Lever transfer no definitions.
+Use this when you want the same instructions, skills, roles, teams or
+project preferences on two machines. Choose the saved files to offer on
+one. Compare each with its local version on the other. Each save makes a
+local commit in the [Agent's home](README.md#personal-instructions-and-skills).
+Pairing, linking a project and starting Lever transfer no definitions.
 
 ## Offer saved files
 
@@ -53,11 +53,11 @@ characters show their Unicode code point, such as `⟦U+200B⟧`. A literal
 records a local removal. **Skip** or Escape leaves that file alone. Tab and
 Shift+Tab move between controls. Enter chooses the focused control. Use
 the arrow keys, Page Up, Page Down, Home and End to read long definitions.
-Back returns to the list, the address or the settings you came from. An unfinished
-instruction or skill draft stays in the editor with a warning if its saved text
-changed. If Lever disconnects during a save, wait for the result. If the
-save is unconfirmed, the warning stays visible through reconnection.
-Check that file's history before trying again.
+Back returns to the list, the address or the settings you came from. An
+unfinished instruction, skill, role or team draft stays in the editor with
+a warning if its saved text changed. If Lever disconnects during a save,
+wait for the result. If the save is unconfirmed, the warning stays visible
+through reconnection. Check that file's history before trying again.
 
 In a terminal, inspect the offered paths and revision before asking to
 review the contents.
@@ -87,6 +87,12 @@ At the end of the review, the terminal checks those choices again and
 prints the apply command with the final local revision.
 Check which definitions win with `crowbar-agent home resolve` and the
 appropriate `--machine`, `--harness` or `--project` option.
+
+A [team](README.md#named-teams) names its roles. Offer each personal role
+as a separate file and review it separately, even if the role and team
+have the same name. Check the roles and Models available here before
+giving work. Saving a team starts no work and brings over no threads,
+results or access.
 
 A [personal skill](README.md#what-a-session-is-given) follows the same
 rules as one you write here. At its next start, a supported harness can

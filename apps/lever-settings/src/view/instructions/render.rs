@@ -2,6 +2,7 @@ use super::*;
 
 impl Render for Instructions {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refresh_library(window, cx);
         let palette = self.palette;
         let Some(path) = self.open.clone() else {
             return self.library_list(window, cx);
