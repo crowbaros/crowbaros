@@ -115,9 +115,21 @@ fn limits(capacity: Option<DelegateCapacity>) {
     }
 }
 
-fn check_targets(lever: &mut Connection, selected: &FleetDestination, choice: Option<&Member>) -> io::Result<Ended> {
-    let action = FleetRequest::TaskTargets {
-        destination: selected.clone(),
+enum Check<'a> {
+    Targets,
+    Member(&'a Member),
+    Handoffs { parent: &'a str, thread: &'a str },
+}
+
+fn check_targets(lever: &mut Connection, selected: &FleetDestination, check: Check<'_>) -> io::Result<Ended> {
+    let destination = selected.clone();
+    let action = match check {
+        Check::Handoffs { parent, thread } => FleetRequest::Handoffs {
+            parent: parent.into(),
+            thread: thread.into(),
+            destination,
+        },
+        _ => FleetRequest::TaskTargets { destination },
     };
     let Some(FleetReply::Received {
         destination,
@@ -134,7 +146,12 @@ fn check_targets(lever: &mut Connection, selected: &FleetDestination, choice: Op
     else {
         return Ok(Ended::Failed);
     };
-    if &destination != selected || choice.is_some_and(|member| member.thread != thread) {
+    let expected = match check {
+        Check::Targets => None,
+        Check::Member(member) => Some(member.thread.as_str()),
+        Check::Handoffs { thread, .. } => Some(thread),
+    };
+    if &destination != selected || expected.is_some_and(|owner| owner != thread) {
         eprintln!("This route belongs to another machine or thread. Nothing sent.");
         return Ok(Ended::Refused);
     }
@@ -144,7 +161,20 @@ fn check_targets(lever: &mut Connection, selected: &FleetDestination, choice: Op
         identity(&destination.pair.peer)
     );
     limits(capacity);
-    if let Some(member) = choice {
+    if let Check::Handoffs { parent, .. } = check {
+        if capacity.is_some_and(DelegateCapacity::can_start_now) && !targets.is_empty() {
+            eprintln!(
+                "The Agent in {} can propose read-only work here. Review each brief in that thread before sending.",
+                parent.escape_debug()
+            );
+        } else {
+            eprintln!(
+                "No new handoffs available for {}. Reopen this route to check for targets again.",
+                parent.escape_debug()
+            );
+        }
+    }
+    if let Check::Member(member) = check {
         if capacity.is_none() || !targets.iter().any(|target| target.offers(&member.work)) {
             eprintln!(
                 "This destination cannot verify the selected harness, Model, effort and access. Check fleet targets."
@@ -175,7 +205,24 @@ fn check_targets(lever: &mut Connection, selected: &FleetDestination, choice: Op
 }
 
 pub(super) fn targets(lever: &mut Connection, selected: FleetDestination) -> io::Result<Ended> {
-    check_targets(lever, &selected, None)
+    check_targets(lever, &selected, Check::Targets)
+}
+
+pub(super) fn handoffs(
+    lever: &mut Connection,
+    selected: FleetDestination,
+    parent: &str,
+    thread: &str,
+) -> io::Result<Ended> {
+    let checked = check_targets(lever, &selected, Check::Handoffs { parent, thread })?;
+    if checked != Ended::Done {
+        return Ok(checked);
+    }
+    eprintln!(
+        "Following results and Stop for this parent and destination. If Lever cannot reach the owner, new handoffs pause until contact resumes. Ctrl+C ends this route. Accepted work can continue."
+    );
+    request(lever, FleetRequest::Wait {})?;
+    Ok(Ended::Failed)
 }
 
 pub(super) fn execute(lever: &mut Connection, command: &Command) -> io::Result<Ended> {
@@ -226,7 +273,7 @@ fn assign(lever: &mut Connection, thread: &str, turn: u64, key: &str, members: &
             pair: pair.clone(),
             address: member.address,
         };
-        let ended = check_targets(lever, &selected, Some(member))?;
+        let ended = check_targets(lever, &selected, Check::Member(member))?;
         if ended != Ended::Done {
             return Ok(ended);
         }

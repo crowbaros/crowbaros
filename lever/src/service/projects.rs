@@ -320,10 +320,7 @@ impl Service {
             self.defer_broadcast(super::wire::files_edited(Some(job.thread.clone()), None));
         }
         let Some(result) = result else {
-            return error_outcome(
-                ErrorCode::ProjectError,
-                "Lever could not check the folder in time. Try again.",
-            );
+            return error_outcome(ErrorCode::ProjectError, crate::project::FOLDER_TIMEOUT);
         };
         match result.and_then(|checked| self.apply_folders(checked, log)) {
             Ok(outcome) => outcome,

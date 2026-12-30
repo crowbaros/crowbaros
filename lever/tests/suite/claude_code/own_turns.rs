@@ -1,6 +1,7 @@
 //! Turns Claude Code begins itself when its background work reports back.
 
 mod reports;
+mod settings;
 
 use super::*;
 

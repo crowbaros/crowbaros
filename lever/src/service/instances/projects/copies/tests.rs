@@ -211,9 +211,12 @@ impl Desk {
             .collect()
     }
 
-    fn holds_only(&self, copies: &[&ProjectCopy]) {
+    fn holds_only(&mut self, copies: &[&ProjectCopy]) {
         let ids: BTreeSet<_> = copies.iter().map(|copy| copy.id.clone()).collect();
-        until("the other copies go", || self.folders() == ids);
+        until("the other copies go", || {
+            self.service.advance_unused_copies(&mut self.log);
+            self.folders() == ids
+        });
         assert_eq!(self.rows().into_keys().collect::<BTreeSet<_>>(), ids);
     }
 
@@ -313,7 +316,8 @@ impl Desk {
     fn settle(&mut self, ended: &mut Ended) {
         until("every copy ends", || {
             self.advance(ended);
-            self.service.instances.copies.is_empty()
+            self.service.advance_unused_copies(&mut self.log);
+            self.service.instances.copies.is_empty() && self.service.instances.unused_copies.iter().next().is_none()
         });
     }
 
@@ -322,6 +326,13 @@ impl Desk {
         let mut ended = Ended::new();
         self.settle(&mut ended);
         *ended.remove(key).unwrap().unwrap()
+    }
+
+    fn missing_source(&self) -> String {
+        format!(
+            "The folder is missing or was replaced. Check {}.",
+            self.source.display()
+        )
     }
 }
 
@@ -705,6 +716,356 @@ fn a_copy_that_cannot_be_made_ends_alone() {
 }
 
 #[test]
+fn a_stalled_worker_loses_permission_at_the_deadline_and_cleans_up_when_it_returns() {
+    for stopped in [false, true] {
+        let mut desk = Desk::new();
+        assert_eq!(desk.order(1, desk.request("slow"), false, None), None);
+        let (send, held) = mpsc::channel();
+        let steps = &mut desk.service.instances.copies[0].worker.as_mut().unwrap().steps;
+        let live = std::mem::replace(steps, held);
+        let step = live.recv_timeout(LIMIT).unwrap();
+        let Step::Prepared(copy, _) = &step else {
+            panic!("expected a request to publish");
+        };
+        let target = PathBuf::from(&copy.working.path);
+        let staged = target.with_file_name(format!(".preparing-{}", copy.id));
+        assert!(staged.is_dir() && !target.exists());
+        if stopped {
+            assert!(desk.service.cancel_copy(&desk.project, "slow").is_some());
+        }
+        desk.service.expire_pending_copies_for_test();
+        assert_eq!(desk.service.next_copy_deadline(), Some(Duration::ZERO));
+        let mut ended = Ended::new();
+        desk.advance(&mut ended);
+        let message = if stopped {
+            ProjectError::Cancelled.message()
+        } else {
+            copies::TIMEOUT
+        };
+        assert_eq!(said(&ended["peer 1"]), message);
+        assert_eq!(desk.service.next_copy_deadline(), None);
+        assert_eq!(desk.running(false), 1);
+        assert!(desk.rows().is_empty() && staged.is_dir() && !target.exists());
+        send.send(step).unwrap();
+        desk.advance(&mut ended);
+        desk.service.instances.copies[0].worker.as_mut().unwrap().steps = live;
+        desk.settle(&mut ended);
+        desk.holds_only(&[]);
+        assert_eq!(desk.create("slow")["reply"], "project-copy");
+    }
+}
+
+#[test]
+fn a_stalled_removal_of_a_failed_publication_allows_other_cancellation_replies() {
+    check_stalled_removal(false);
+}
+
+#[test]
+fn a_stalled_removal_of_an_unused_task_copy_allows_other_cancellation_replies() {
+    check_stalled_removal(true);
+}
+
+fn failed_publication(desk: &mut Desk, task: bool, branch: Option<&str>) -> ProjectCopy {
+    let mut request = desk.request("cleanup");
+    request.branch = branch.map(str::to_owned);
+    assert_eq!(desk.order(1, request, task, None), None);
+    until("the copy is prepared", || {
+        desk.folders().iter().any(|name| name.starts_with(".preparing-"))
+    });
+    let away = desk.dir.join("away");
+    fs::rename(&desk.source, &away).unwrap();
+    let mut ended = Ended::new();
+    until("the copy is recorded", || {
+        desk.advance(&mut ended);
+        desk.job("cleanup").unwrap().saved.is_some()
+    });
+    let job = desk.job("cleanup").unwrap();
+    until("the worker fails to publish", || {
+        job.worker.as_ref().unwrap().handle.is_finished()
+    });
+    fs::rename(away, &desk.source).unwrap();
+    *job.saved.clone().unwrap()
+}
+
+fn hold_removal(desk: &mut Desk) -> (mpsc::Receiver<std::thread::ThreadId>, mpsc::Sender<()>) {
+    let (entered, syncing) = mpsc::channel();
+    let (resume, wait) = mpsc::channel();
+    let service = std::thread::current().id();
+    desk.service.instances.sync_copy_removal_for_test = Some(Box::new(move |parent| {
+        let here = std::thread::current().id();
+        entered.send(here).unwrap();
+        if here != service {
+            wait.recv_timeout(LIMIT).map_err(std::io::Error::other)?;
+        }
+        parent.sync_all()
+    }));
+    (syncing, resume)
+}
+
+fn check_stalled_removal(unused: bool) {
+    let mut desk = Desk::new();
+    let queued = unused.then(|| desk.made("queued"));
+    let copy = if unused {
+        desk.made("cleanup")
+    } else {
+        failed_publication(&mut desk, false, None)
+    };
+    let (syncing, resume) = hold_removal(&mut desk);
+    if let Some(next) = queued {
+        desk.ends("cleanup", Ok(copy.clone()));
+        desk.ends("queued", Ok(next));
+    }
+    let replies = desk.service.on_wake(&mut desk.log).replies;
+    assert_ne!(
+        syncing.recv_timeout(LIMIT).unwrap(),
+        std::thread::current().id(),
+        "the service waited for the removal sync"
+    );
+    assert!(replies.is_empty());
+    assert!(desk.service.copy_pending(&desk.project, "cleanup"));
+    assert_eq!(desk.create("cleanup")["code"], "working");
+    let mut wake: Vec<_> = desk
+        .service
+        .copy_fds()
+        .map(|fd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        })
+        .collect();
+    assert_eq!(wake.len(), 1);
+    assert_eq!(crate::sys::poll(&mut wake, 0).unwrap(), 0);
+    assert_eq!(desk.order(2, desk.request("other"), false, None), None);
+    let worker = desk.job("other").unwrap().worker.as_ref().unwrap();
+    let Step::Prepared(_, permit) = worker.steps.recv_timeout(LIMIT).unwrap() else {
+        panic!("expected a request to publish");
+    };
+    assert!(desk.service.cancel_copy(&desk.project, "other").is_some());
+    desk.service.expire_pending_copies_for_test();
+    let replies = desk.service.on_wake(&mut desk.log).replies;
+    let other = replies.iter().find(|reply| reply.peer_id == 2).unwrap();
+    assert_eq!(other.message["code"], "cancelled");
+    if !unused {
+        let failed = replies.iter().find(|reply| reply.peer_id == 1).unwrap();
+        assert_eq!(failed.message["message"], desk.missing_source());
+    }
+    assert!(desk.rows().contains_key(&copy.id));
+    assert!(desk.copies().join(format!(".removing-{}", copy.id)).is_dir());
+    assert!(desk.service.copy_pending(&desk.project, "cleanup"));
+    assert_eq!(desk.service.copy_pending(&desk.project, "queued"), unused);
+    assert_eq!(desk.service.next_copy_deadline(), None);
+    assert_eq!(desk.service.next_preparing(), None);
+    permit.send(Err(ProjectError::Cancelled)).unwrap();
+    resume.send(()).unwrap();
+    assert_eq!(crate::sys::poll(&mut wake, 20_000).unwrap(), 1);
+    assert_eq!(wake[0].revents, libc::POLLIN);
+    until("both keys are free", || {
+        assert!(desk.service.on_wake(&mut desk.log).replies.is_empty());
+        desk.service.pending_copy_keys(&desk.project).is_empty()
+    });
+    desk.holds_only(&[]);
+    assert_eq!(desk.create("cleanup")["reply"], "project-copy");
+}
+
+#[test]
+fn a_task_reports_the_publication_failure_even_if_its_removal_runs_past_the_deadline() {
+    let mut desk = Desk::new();
+    let copy = failed_publication(&mut desk, true, None);
+    let (syncing, resume) = hold_removal(&mut desk);
+    let mut ended = Ended::new();
+    desk.advance(&mut ended);
+    syncing.recv_timeout(LIMIT).unwrap();
+    assert!(ended.is_empty());
+    desk.service.expire_pending_copies_for_test();
+    desk.advance(&mut ended);
+    assert_eq!(said(&ended["cleanup"]), desk.missing_source());
+    assert!(!desk.job("cleanup").unwrap().cancelled());
+    assert!(desk.rows().contains_key(&copy.id));
+    assert!(desk.service.copy_pending(&desk.project, "cleanup"));
+    resume.send(()).unwrap();
+    desk.settle(&mut ended);
+    desk.holds_only(&[]);
+}
+
+#[test]
+fn a_waiting_task_can_take_the_branch_of_a_failed_copy_after_removal() {
+    for task in [true, false] {
+        let mut desk = Desk::new();
+        git(&desk.source, &["init", "-q", "-b", "main"]);
+        git(&desk.source, &["add", "text"]);
+        git(&desk.source, &["commit", "-q", "-m", "First"]);
+        let mut next = desk.request("waiting");
+        next.branch = Some("draft".into());
+        assert!(matches!(
+            desk.service.recorded().copy_plan(&next),
+            Ok(CopyPlan::New { .. })
+        ));
+        let copy = failed_publication(&mut desk, task, next.branch.as_deref());
+        let (syncing, resume) = hold_removal(&mut desk);
+        let mut ended = Ended::new();
+        desk.advance(&mut ended);
+        syncing.recv_timeout(LIMIT).unwrap();
+        let releasing = |desk: &Desk| {
+            desk.service
+                .releasing_copy_branch(&desk.project, "draft", Some(&copy.source))
+        };
+        let before = releasing(&desk);
+        desk.service.expire_pending_copies_for_test();
+        desk.advance(&mut ended);
+        let reply = &ended[if task { "cleanup" } else { "peer 1" }];
+        assert_eq!(said(reply), desk.missing_source());
+        assert!(!desk.job("cleanup").unwrap().cancelled());
+        assert!(matches!(
+            desk.service.recorded().copy_plan(&next),
+            Err(ProjectError::Invalid(reason)) if reason == copies::BRANCH_TAKEN
+        ));
+        assert_eq!([before, releasing(&desk)], [true, true]);
+        assert!(
+            !desk
+                .service
+                .releasing_copy_branch(&desk.project, "other", Some(&copy.source))
+        );
+        resume.send(()).unwrap();
+        desk.settle(&mut ended);
+        assert!(!releasing(&desk));
+        assert_eq!(desk.order(2, next, true, None), None);
+        desk.settle(&mut ended);
+        let made = ended["waiting"].as_ref().unwrap();
+        assert_eq!(made.git.as_ref().unwrap().branch, "draft");
+        assert_eq!(git(at(made), &["branch", "--show-current"]).trim_end(), "draft");
+        desk.holds_only(&[made]);
+    }
+}
+
+#[test]
+fn a_stalled_removal_does_not_hide_a_copy_claimed_by_a_new_or_waiting_task() {
+    use crate::project::{Folder, FolderFingerprint};
+    use crate::store::{Admission, BranchLimits, ChosenCopy, CopyRoot, DelegatePlan, TakenCopy};
+    use crowbar_protocol::lever::{DelegateAccess, DelegateRequest, LaunchCopy};
+
+    let mut desk = Desk::new();
+    let [unused, first, second] = ["unused", "first", "second"].map(|key| desk.made(key));
+    desk.sql(&format!(
+        "UPDATE threads SET project_id='{}',project_state='chosen',cwd='{}' WHERE id='{PARENT}';
+         INSERT INTO turns(thread_id,turn_number,message,state,created_at) VALUES ('{PARENT}',1,'Go.','working',1)",
+        desk.project, first.source.path
+    ));
+    let (syncing, resume) = hold_removal(&mut desk);
+    desk.ends("unused", Ok(unused));
+    desk.service.advance_unused_copies(&mut desk.log);
+    syncing.recv_timeout(LIMIT).unwrap();
+
+    let assignment = json!({"instance":"fake","model":"example","effort":"high","brief":"Read the page."});
+    let request: DelegateRequest = serde_json::from_value(json!({
+        "thread":PARENT,"turn":1,"key":"work","assignments":[assignment,assignment]
+    }))
+    .unwrap();
+    let request = DelegateGroup::from(request);
+    let folder = CheckedFolder {
+        cwd: first.source.path.clone(),
+        identity: first.source.identity.clone(),
+    };
+    let admission = Admission {
+        by_person: true,
+        limits: BranchLimits { levels: 4, active: 12 },
+        project_limit: 1,
+        now: 2,
+    };
+    let take = |child: &str, copy: &ProjectCopy| DelegatePlan::Parent {
+        child: child.into(),
+        name: "Example".into(),
+        mode: "ask-first".into(),
+        own_mode: "ask-first".into(),
+        session_id: None,
+        why: None,
+        copy: Some(Box::new(TakenCopy {
+            alternative: None,
+            copy: copy.clone(),
+            folder: FolderFingerprint::checked(&[Folder {
+                path: copy.working.path.clone(),
+                identity: copy.working.identity.clone(),
+            }]),
+            read: None,
+            why: None,
+        })),
+    };
+    let later = DelegatePlan::Waits {
+        access: DelegateAccess::Parent,
+        mode: "ask-first".into(),
+        carries_tools: false,
+        allowed: true,
+        why: None,
+        copy: Some(Box::new(ChosenCopy {
+            options: LaunchCopy::default(),
+            root: CopyRoot {
+                project: second.source.clone(),
+                managed: None,
+            },
+            why: None,
+        })),
+    };
+    desk.prepares(1, "work", 2, vec![Slot::Made(Box::new(first.clone()), None)]);
+    let plans = [take("one", &first), later];
+    let started = desk
+        .service
+        .record()
+        .begin_group(&request, &folder, &plans, admission, &mut desk.log)
+        .unwrap();
+    desk.service.end_prepared(&super::super::RequestKey::of(&request));
+    let task = &started.receipt.tasks[1].task;
+    desk.service.prepare_start(StartCopy {
+        task: task.clone(),
+        folder: folder.cwd,
+        others_wrote: false,
+        for_free_parent: false,
+        slot: Slot::Made(Box::new(second.clone()), None),
+    });
+    let started = desk
+        .service
+        .record()
+        .begin_waiting(task, &take("two", &second), 3, 2, &mut desk.log)
+        .unwrap();
+    assert!(started.is_some());
+    desk.service.end_start_copies(|id| id == task);
+    for (copy, child) in [(&second, "two"), (&first, "one")] {
+        assert_eq!(desk.rows()[&copy.id].as_deref(), Some("\"used\""));
+        let shown = desk.ask(&json!({"op":"project-copies","project":desk.project,"id":copy.id}));
+        assert_eq!(shown["copies"][0]["copy"]["id"], copy.id, "{shown}");
+        assert_eq!(shown["copies"][0]["used_by"]["thread"], child, "{shown}");
+        assert!(!desk.service.copy_pending(&desk.project, &copy.key));
+    }
+    assert!(desk.service.copy_pending(&desk.project, "unused"));
+    resume.send(()).unwrap();
+    desk.holds_only(&[&first, &second]);
+}
+
+#[test]
+fn a_failed_removal_sync_keeps_the_copy_record_and_key_until_restart() {
+    let mut desk = Desk::new();
+    let copy = failed_publication(&mut desk, false, None);
+    desk.service.instances.sync_copy_removal_for_test = Some(Box::new(|_| Err(std::io::ErrorKind::Other.into())));
+    let mut ended = Ended::new();
+    desk.settle(&mut ended);
+    assert_eq!(said(&ended["peer 1"]), desk.missing_source());
+    let marker = desk.copies().join(format!(".removing-{}", copy.id));
+    assert_eq!(files(&marker, false), files(&desk.source, false));
+    assert!(desk.rows().contains_key(&copy.id));
+    let retry = desk.create("cleanup");
+    assert!(
+        retry["message"]
+            .as_str()
+            .unwrap()
+            .contains("files of this copy are gone"),
+        "{retry}"
+    );
+    desk.restart();
+    desk.holds_only(&[]);
+    let retry = desk.create("cleanup");
+    assert_eq!(retry["reply"], "project-copy");
+    assert_ne!(retry["copy"]["id"], copy.id);
+}
+
+#[test]
 fn what_is_not_copied_when_the_callers_time_ends_is_refused_and_the_rest_is_kept() {
     let mut desk = Desk::new();
     let soon = Instant::now() + Duration::from_millis(80);
@@ -1060,7 +1421,8 @@ fn a_failed_copy_that_was_recorded_is_never_taken_for_a_whole_one_wherever_lever
             assert!(matches!(failed, Ok(Step::Finished(Err(_)))), "{stop:?}");
             assert_eq!(desk.folders(), [format!(".preparing-{}", copy.id)].into());
             if stop == Stop::Never {
-                desk.service.discard_unpublished_copy(&copy, &mut desk.log);
+                desk.service
+                    .discard_unpublished_copy(&copy, copies::set_aside(&copy), &mut desk.log);
                 until("the folder goes", || desk.folders().is_empty());
             } else if stop != Stop::Recorded {
                 let folder = copies::set_aside(&copy).unwrap().folder().unwrap();
@@ -1114,14 +1476,7 @@ fn a_failed_copy_whose_folder_cannot_be_renamed_stays_recorded_and_whole() {
         let mut ended = Ended::new();
         desk.settle(&mut ended);
         let reply = &ended[if task { "work" } else { "peer 1" }];
-        assert_eq!(
-            said(reply),
-            format!(
-                "The folder is missing or was replaced. Check {}.",
-                desk.source.display()
-            ),
-            "{what}"
-        );
+        assert_eq!(said(reply), desk.missing_source(), "{what}");
         fs::rename(&away, &desk.source).unwrap();
         let held = task.then_some(r#"{"task":"t-parent"}"#);
         assert_eq!(desk.rows()[&id].as_deref(), held, "{what}");
@@ -1154,7 +1509,8 @@ fn a_failed_copy_whose_folder_is_gone_or_replaced_is_forgotten() {
             fs::create_dir(&staged).unwrap();
             fs::write(staged.join("unique"), "keep").unwrap();
         }
-        desk.service.discard_unpublished_copy(&copy, &mut desk.log);
+        desk.service
+            .discard_unpublished_copy(&copy, copies::set_aside(&copy), &mut desk.log);
         assert!(desk.rows().is_empty());
         std::thread::sleep(Duration::from_millis(20));
         assert_eq!(staged.join("unique").exists(), replaced);

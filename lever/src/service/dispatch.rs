@@ -30,6 +30,7 @@ pub(super) struct PeerState {
     fleet: crate::fleet::Fleet,
     linked: fleet::Projects,
     task_contacts: HashMap<u64, fleet::TaskContact>,
+    handoffs: fleet::Handoffs,
     awaiting_auto: Vec<AutoReceipt>,
     pending_replies: Vec<wire::PeerReply>,
     pending_broadcasts: Vec<wire::Broadcast>,
@@ -1051,6 +1052,7 @@ impl Service {
         self.peers.fleet.disconnect(peer_id);
         self.peers.linked.remove(peer_id);
         self.peers.task_contacts.remove(&peer_id);
+        self.close_handoff_route(peer_id);
         self.peers.searches.cancel(peer_id);
         let was_surface = self.peers.forget_surface_peer(peer_id);
         let withdrawn = self.withdraw_waiting_shares(|w| w.peer_id == peer_id, "The tool connection closed.");

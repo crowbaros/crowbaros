@@ -6,8 +6,8 @@ mod preparing;
 pub(in crate::service) use actions::{ActionFolders, CheckedActions};
 use capabilities::CapabilityFolders;
 pub(in crate::service) use capabilities::ImageScope;
-pub(super) use copies::PendingCopy;
 pub(in crate::service) use copies::{CancelledCopy, CopyCompletion, CopyOrder, CopyOrders, LaunchCopyJoin};
+pub(super) use copies::{PendingCopy, UnusedCopies};
 pub(in crate::service) use preparing::{Preparing, RequestKey, Slot, StartCopy};
 
 use super::super::decode::{DiscussionCall, MainCaller, SendRequest, first_copy};
@@ -274,6 +274,11 @@ pub(in super::super) struct RecoveryCheck {
 }
 
 pub(in super::super) enum ProjectCheck {
+    Handoff {
+        folders: FolderRules,
+        caller: Box<MainCaller>,
+        request: Box<DelegateGroup>,
+    },
     Fleet {
         thread: String,
         folders: FolderRules,
@@ -467,6 +472,7 @@ impl ProjectCheck {
             | Self::ImagePrompt { folders: check, .. } => check.thread(),
             Self::Targets { thread, .. } => thread.as_deref(),
             Self::Fleet { thread, .. } => Some(thread),
+            Self::Handoff { request, .. } => Some(&request.thread),
             Self::Recover(check) => Some(&check.request.thread),
             Self::Assign(check) => Some(&check.request.thread),
             Self::StartTask(check) => Some(&check.parent),
@@ -493,6 +499,7 @@ impl ProjectCheck {
                 (Some(PathBuf::from(cwd)), Vec::new())
             }
             Self::Fleet { folders, .. }
+            | Self::Handoff { folders, .. }
             | Self::Launch { folders, .. }
             | Self::LaunchPrompt { folders, .. }
             | Self::Side { folders, .. }
@@ -1595,10 +1602,11 @@ impl Service {
         }
         if !PendingProject::has_room(pending, peer, evidence) {
             return error_outcome(
-                if matches!(check, ProjectCheck::Folders(_) | ProjectCheck::Destination { .. }) {
-                    ErrorCode::ProjectError
-                } else {
-                    ErrorCode::Refused
+                match &check {
+                    ProjectCheck::Folders(_) | ProjectCheck::Destination { .. } => ErrorCode::ProjectError,
+                    ProjectCheck::Fleet { .. } => ErrorCode::Working,
+                    ProjectCheck::Assign(check) if check.incoming.is_some() => ErrorCode::Working,
+                    _ => ErrorCode::Refused,
                 },
                 "Project folders are being checked. Try again shortly.",
             );
@@ -1672,6 +1680,10 @@ impl Service {
                 }
             }
             ProjectCheck::Targets { cwd, .. }
+            | ProjectCheck::Handoff {
+                folders: FolderRules { cwd, .. },
+                ..
+            }
             | ProjectCheck::Fleet {
                 folders: FolderRules { cwd, .. },
                 ..
@@ -1810,6 +1822,7 @@ impl Service {
                 | ProjectCheck::Recover(_)
                 | ProjectCheck::Assign(_)
                 | ProjectCheck::Fleet { .. }
+                | ProjectCheck::Handoff { .. }
                 | ProjectCheck::StartTask(_)
                 | ProjectCheck::Prompt { .. }
                 | ProjectCheck::Discussion { .. }

@@ -117,16 +117,42 @@ pub(super) fn copy_current(
     walk.folder(root, dest, Path::new(""), None)
 }
 
-fn same_text(file: &File, meta: &Metadata, committed: &[u8]) -> Result<bool> {
-    if meta.len() > MAX_BLOB as u64 {
+fn same_text(progress: &Progress<'_>, mut source: impl Read, length: u64, committed: &[u8]) -> Result<bool> {
+    if length > MAX_BLOB as u64 {
         return Ok(false);
     }
-    let mut data = Vec::new();
-    file.take(meta.len()).read_to_end(&mut data)?;
-    unchanged(file, meta)?;
-    if data == committed {
-        return Ok(true);
+    let mut left = length as usize;
+    let normalize = left > committed.len();
+    let mut remaining = Some(committed);
+    let mut buffer = vec![0; left.min(CHUNK)];
+    let mut carry = 0;
+    while left > 0 {
+        progress.check()?;
+        let want = left.min(buffer.len() - carry);
+        let read = match source.read(&mut buffer[carry..carry + want]) {
+            Ok(0) => return Err(changed()),
+            Ok(read) => read,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == ErrorKind::UnexpectedEof => return Err(changed()),
+            Err(error) => return Err(error.into()),
+        };
+        left -= read;
+        let end = carry + read;
+        carry = usize::from(normalize && left > 0 && buffer[end - 1] == b'\r');
+        if let Some(expected) = remaining {
+            let chunk = &mut buffer[..end - carry];
+            let bytes = if normalize { normalized(chunk) } else { chunk };
+            remaining = expected.strip_prefix(bytes);
+        }
+        if carry > 0 {
+            buffer[0] = b'\r';
+        }
     }
+    progress.check()?;
+    Ok(remaining.is_some_and(<[u8]>::is_empty))
+}
+
+fn normalized(data: &mut [u8]) -> &[u8] {
     let mut kept = 0;
     for i in 0..data.len() {
         if data[i] != b'\r' || data.get(i + 1) != Some(&b'\n') {
@@ -134,8 +160,7 @@ fn same_text(file: &File, meta: &Metadata, committed: &[u8]) -> Result<bool> {
             kept += 1;
         }
     }
-    data.truncate(kept);
-    Ok(data == committed)
+    &data[..kept]
 }
 
 struct Walk<'w, 'p> {
@@ -197,20 +222,176 @@ impl Walk<'_, '_> {
         let (id, executable) = (item.id, item.executable);
         let blob = objects.read(id)?;
         let same_mode = self.progress.ignores_modes || executable == is_executable(meta);
-        if !same_mode || self.progress.unedited(path, meta) != Some(id) && !same_text(file, meta, blob.data())? {
+        if !same_mode
+            || self.progress.unedited(path, meta) != Some(id)
+                && !same_text(self.progress, file, meta.len(), blob.data())?
+        {
             self.progress.skip(path, CopyExclusion::SensitiveEdit);
         }
+        unchanged(file, meta)?;
         write_file(self.progress, path, dest, executable, (id, blob.data()))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::request;
     use super::super::{CopyStart, CreateProjectCopy, ProjectError, TIME_LIMIT};
     use super::*;
+    use proptest::prelude::*;
     use std::io;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Instant;
+
+    struct Reader<F>(F);
+
+    impl<F: FnMut(&mut [u8]) -> io::Result<usize>> Read for Reader<F> {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            self.0(buffer)
+        }
+    }
+
+    fn bytes() -> impl Strategy<Value = Vec<u8>> {
+        prop::collection::vec(prop_oneof![any::<u8>(), Just(b'\r'), Just(b'\n'), Just(0)], 0..512)
+    }
+
+    proptest! {
+        #[test]
+        fn sensitive_comparison_accepts_exact_bytes_or_only_working_crlf_removed(
+            working in bytes(), other in bytes(), width in 1..80usize, change in 0..512usize
+        ) {
+            let request = request();
+            let cancel = AtomicBool::new(false);
+            let progress = Progress::new(&request, None, &cancel, Instant::now() + TIME_LIMIT);
+            let without_cr: Vec<_> = working.iter().enumerate().filter_map(|(i, &byte)| {
+                (byte != b'\r' || working.get(i + 1) != Some(&b'\n')).then_some(byte)
+            }).collect();
+            let mut edited = without_cr.clone();
+            if !edited.is_empty() {
+                let index = change % edited.len();
+                edited[index] ^= 1;
+            }
+            for committed in [&working, &without_cr, &edited, &other] {
+                let mut source = working.as_slice();
+                let reader = Reader(|buf: &mut [u8]| {
+                    let take = buf.len().min(width);
+                    source.read(&mut buf[..take])
+                });
+                let same = same_text(&progress, reader, working.len() as u64, committed).unwrap();
+                prop_assert_eq!(same, &working == committed || &without_cr == committed);
+                prop_assert!(source.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn the_comparison_keeps_a_split_crlf_and_a_final_cr_within_one_chunk_of_storage() {
+        let request = request();
+        let cancel = AtomicBool::new(false);
+        let progress = Progress::new(&request, None, &cancel, Instant::now() + TIME_LIMIT);
+        let mut working = vec![0xff; CHUNK - 1];
+        let mut committed = working.clone();
+        working.extend_from_slice(b"\r\n\0\r\r\nline\n\r");
+        committed.extend_from_slice(b"\n\0\r\nline\n\r");
+        for (expected, same) in [
+            (&working[..], true),
+            (&committed[..], true),
+            (&committed[..committed.len() - 1], false),
+            (&working[..working.len() - 1], false),
+            (&[][..], false),
+        ] {
+            let mut bytes = working.as_slice();
+            let reader = Reader(|buf: &mut [u8]| {
+                assert!(buf.len() <= CHUNK);
+                bytes.read(buf)
+            });
+            assert_eq!(
+                same_text(&progress, reader, working.len() as u64, expected).unwrap(),
+                same
+            );
+        }
+        assert!(same_text(&progress, io::empty(), 0, b"").unwrap());
+        assert!(!same_text(&progress, io::empty(), 0, b"\r").unwrap());
+        assert!(!same_text(&progress, io::empty(), MAX_BLOB as u64 + 1, b"").unwrap());
+    }
+
+    #[test]
+    fn comparison_checks_short_reads_errors_and_cancellation_even_after_a_difference() {
+        let request = request();
+        let cancel = AtomicBool::new(false);
+        let progress = Progress::new(&request, None, &cancel, Instant::now() + TIME_LIMIT);
+        assert_eq!(same_text(&progress, &b"x"[..], 2, b"xy"), Err(changed()));
+        let ended = Reader(|_: &mut [u8]| Err(ErrorKind::UnexpectedEof.into()));
+        assert_eq!(same_text(&progress, ended, 1, b"x"), Err(changed()));
+        let broken = Reader(|_: &mut [u8]| Err(io::Error::other("unreadable")));
+        let result = same_text(&progress, (&b"x"[..]).chain(broken), 2, b"yz");
+        assert_eq!(result, Err(io::Error::other("unreadable").into()));
+        let mut first = true;
+        let interrupted = Reader(|buf: &mut [u8]| {
+            if std::mem::take(&mut first) {
+                return Err(ErrorKind::Interrupted.into());
+            }
+            buf[0] = b'x';
+            Ok(1)
+        });
+        assert!(same_text(&progress, interrupted, 1, b"x").unwrap());
+        for length in [1, 2] {
+            cancel.store(false, Ordering::Relaxed);
+            let stopped = Reader(|buf: &mut [u8]| {
+                assert!(!cancel.swap(true, Ordering::Relaxed));
+                buf[0] = b'x';
+                Ok(1)
+            });
+            assert_eq!(
+                same_text(&progress, stopped, length, b"y"),
+                Err(ProjectError::Cancelled)
+            );
+        }
+        cancel.store(false, Ordering::Relaxed);
+        let expired = Progress::new(&request, None, &cancel, Instant::now());
+        assert_eq!(
+            same_text(&expired, io::empty(), 1, b"x"),
+            Err(failure(super::super::TIMEOUT))
+        );
+    }
+
+    #[test]
+    fn a_sensitive_file_that_shrinks_during_a_read_or_grows_beyond_the_read_is_retried() {
+        use super::super::Committed;
+        use std::io::Seek;
+
+        let request = request();
+        let cancel = AtomicBool::new(false);
+        let mut progress = Progress::new(&request, None, &cancel, Instant::now() + TIME_LIMIT);
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(b"ab").unwrap();
+        file.rewind().unwrap();
+        let before = file.metadata().unwrap();
+        let reader = Reader(|buf: &mut [u8]| {
+            let read = file.read(&mut buf[..1])?;
+            file.set_len(1)?;
+            Ok(read)
+        });
+        assert_eq!(same_text(&progress, reader, before.len(), b"ab"), Err(changed()));
+
+        file.write_all(b"bc").unwrap();
+        file.rewind().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let repo = git2::Repository::init_bare(root.path()).unwrap();
+        let objects = repo.odb().unwrap();
+        let id = objects.write(git2::ObjectType::Blob, b"ab").unwrap();
+        let path = Path::new(".env");
+        progress
+            .committed
+            .insert(path.into(), Committed { id, executable: false });
+        let mut walk = Walk {
+            progress: &mut progress,
+            objects: Some(&objects),
+        };
+        let dest = File::open(root.path()).unwrap();
+        assert_eq!(walk.committed(path, &file, &before, &dest), Err(changed()));
+        assert!(!root.path().join(path).exists());
+    }
 
     struct OneChunk<'a> {
         written: usize,

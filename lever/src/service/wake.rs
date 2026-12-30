@@ -131,6 +131,7 @@ impl Service {
             self.next_launch_check(),
             self.next_compaction_wait(),
             self.next_harness_timeout(),
+            self.next_handoff_wait(),
             self.next_process_check(),
             self.next_orphan_archive_wait(),
             self.next_secret_expiry(),
@@ -383,6 +384,22 @@ impl Service {
                     outcome.reply = outcome.reply.map(|reply| reply.for_request(group));
                     outcome
                 }
+                ProjectCheck::Handoff {
+                    folders,
+                    caller,
+                    request,
+                } => {
+                    let Some(peer) = peer_id else { continue };
+                    let checked = if caller.valid(self, &request.thread) {
+                        self.admit_group(&request, false).and_then(|parent| {
+                            self.check_handoff(&request)?;
+                            self.plan_outgoing(&request, &parent, &folders, &result).map(|_| ())
+                        })
+                    } else {
+                        Err(stale_caller())
+                    };
+                    self.checked_handoff_review(peer, &request.thread, checked, log)
+                }
                 ProjectCheck::Fleet { folders, check, .. } => {
                     let Some(peer) = peer_id else { continue };
                     match *check {
@@ -476,7 +493,12 @@ impl Service {
                         } else {
                             stale_caller()
                         };
-                        self.targets_reply(thread, outcome)
+                        let paired = instance.is_none()
+                            && self.project_delegation() == rules
+                            && result
+                                .matches()
+                                .is_some_and(|matches| matches.len() == rules.len() && !matches.contains(&true));
+                        self.targets_reply(thread, paired, outcome)
                     } else {
                         check()
                     }

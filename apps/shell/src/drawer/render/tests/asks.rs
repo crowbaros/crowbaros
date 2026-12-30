@@ -2926,6 +2926,173 @@ fn a_focused_option_has_room_for_its_description_above_the_answer_box(cx: &mut T
 }
 
 #[gpui::test]
+fn a_draft_in_a_question_keeps_the_answer_button_short_while_typing(cx: &mut TestAppContext) {
+    use super::projects::{control_bounds, deliver};
+    use gpui::Focusable;
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let heights = [
+        "Dear gardeners, Bring seeds. The volunteers",
+        "Dear gardeners,\n\nBring seeds.\n\nThe volunteers",
+    ]
+    .map(|prompt| {
+        let model = child_drawer(cx);
+        let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 760., false, cx));
+        win.simulate_resize(size(px(760.), px(820.)));
+        let mut thread = day_question(prompt);
+        let mut request = thread["turns"][0]["requests"][0].take();
+        thread["turns"][0]["requests"] = json!([]);
+        deliver(&view, win, thread);
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.simulate_input("Keep my note");
+        request["event"] = json!("request");
+        request["thread"] = json!("parent");
+        request["turn"] = json!(1);
+        deliver(&view, win, request);
+        control_bounds(&view, win, "answer-question").unwrap().size.height
+    });
+    assert_eq!(heights[0], heights[1]);
+}
+
+#[gpui::test]
+fn a_draft_in_a_question_takes_one_line_when_collapsed(cx: &mut TestAppContext) {
+    let heights = [
+        "Dear gardeners, bring seeds.",
+        "Dear gardeners,\n\nBring seeds.\n\nThe volunteers",
+    ]
+    .map(|prompt| {
+        let model = child_drawer(cx);
+        model.update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({
+                    "reply":"resumed","thread":"parent","working":true,
+                    "turns":[{"turn":1,"state":"working","message":"Draft an invitation.",
+                        "requests":[{"request":"review","kind":"question","state":"waiting","title":prompt,
+                            "questions":[{"id":"q-1","header":"Draft","prompt":prompt,"options":[
+                                {"id":"option-1","label":"Keep the draft"},{"id":"option-2","label":"Make it shorter"}
+                            ]}]}]}]
+                }))
+                .unwrap(),
+            );
+            m.agent.handle_intent(AgentIntent::AskToggleCollapsed);
+            assert!(m.agent.pending_question().unwrap().collapsed);
+        });
+        let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 760., false, cx));
+        win.simulate_resize(size(px(760.), px(820.)));
+        win.run_until_parked();
+        view.read_with(win, |v, _| {
+            v.frame
+                .borrow()
+                .controls
+                .iter()
+                .find(|(id, _, _)| id == "pending-question-toggle:review")
+                .unwrap()
+                .1
+                .size
+                .height
+        })
+    });
+    assert_eq!(heights[0], heights[1]);
+}
+
+#[test]
+fn a_draft_in_a_question_can_be_read_in_full_before_choosing() {
+    use crowbar_theme::builtin::{nullkeel_dark, nullkeel_light};
+    use gpui::{Focusable, Role, Toggled};
+    let prompt = format!(
+        "Dear gardeners,\n\n{}\n\nThe Maple Street volunteers\n\nKeep the invitation?",
+        "Bring seeds to the library on Saturday at 10 am. ".repeat(19)
+    );
+    for theme in [nullkeel_dark(), nullkeel_light()] {
+        let (mut cx, model) = super::large_text_drawer(child_drawer);
+        cx.update(crate::ui::bind_keys);
+        cx.update(crate::composer::bind);
+        model.update(&mut cx, |m, _| {
+            let mut catalog = crate::theme_catalog::showing(&theme);
+            catalog.active.text_size = super::text_size(20);
+            m.themes = Some(catalog);
+            m.agent.handle_event(
+                parse_agent_event(&json!({
+                    "reply":"resumed","thread":"parent","working":true,
+                    "turns":[{"turn":1,"state":"working","message":"Draft an invitation.",
+                        "acts":[{"act":"time","kind":"command","title":"Print the time","state":"done",
+                            "detail":"Saturday at 10 am","at":0}],
+                        "requests":[{"request":"review","kind":"question","state":"waiting","title":prompt,
+                            "questions":[{"id":"q-1","header":"Draft","prompt":prompt,"options":[
+                                {"id":"option-1","label":"Keep the draft"},{"id":"option-2","label":"Make it shorter"}
+                            ]}]}]}]
+                }))
+                .unwrap(),
+            );
+        });
+        let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
+        win.simulate_resize(size(px(360.), px(720.)));
+        win.run_until_parked();
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        focus_request_details(win);
+        win.simulate_keystrokes("home");
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, n)| n.role() == Role::Label && n.label() == Some(&prompt) && n.value() == Some(&prompt)),
+            "the complete question is available to a reader"
+        );
+        let area = tree
+            .nodes
+            .iter()
+            .find(|(id, n)| *id == tree.focus && n.label() == Some("Request details"))
+            .unwrap()
+            .1
+            .bounds()
+            .unwrap();
+        let scale = win.update(|w, _| f64::from(w.scale_factor()));
+        let screen = |value: gpui::Pixels| f64::from(f32::from(value)) * scale;
+        let text = win.debug_bounds("pending-question-text").unwrap();
+        let mut last = screen(text.top());
+        assert!(
+            last >= area.y0 && last < area.y1 && screen(text.bottom()) > area.y1,
+            "{text:?} in {area:?}"
+        );
+        assert!(
+            screen(text.left()) >= area.x0 && screen(text.right()) <= area.x1,
+            "{text:?} in {area:?}"
+        );
+        let read_to_end = (0..48).any(|_| {
+            win.simulate_keystrokes("pagedown");
+            win.run_until_parked();
+            let current = win.debug_bounds("pending-question-text").unwrap();
+            let top = screen(current.top());
+            assert!(top < last && last - top <= area.height(), "{last} to {top} in {area:?}");
+            last = top;
+            screen(current.bottom()) <= area.y1
+        });
+        assert!(read_to_end);
+        win.simulate_keystrokes("end");
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        for choice in ["Keep the draft", "Make it shorter"] {
+            let option = &tree.nodes.iter().find(|(_, n)| n.label() == Some(choice)).unwrap().1;
+            let bounds = option.bounds().unwrap();
+            assert!(bounds.y0 >= area.y0 && bounds.y1 <= area.y1);
+            assert_eq!(option.toggled(), Some(Toggled::False));
+        }
+        view.read_with(win, |v, cx| {
+            assert!(
+                v.model
+                    .read(cx)
+                    .agent
+                    .pending_question()
+                    .unwrap()
+                    .selected_options
+                    .is_empty()
+            );
+        });
+    }
+}
+
+#[gpui::test]
 fn a_long_question_scrolls_by_keyboard_without_selecting_an_option(cx: &mut TestAppContext) {
     use gpui::Focusable;
     cx.update(crate::ui::bind_keys);

@@ -1259,7 +1259,6 @@ pub(crate) enum AgentIntent {
         place: ReadingPlace,
     },
     TakeKeyboard,
-    BrowseCommands,
     DraftChanged(String),
     DraftAt {
         text: String,

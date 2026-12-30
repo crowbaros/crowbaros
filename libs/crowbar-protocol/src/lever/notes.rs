@@ -28,21 +28,23 @@ fn draws(c: char) -> bool {
     c != ' ' && !misleads(c)
 }
 
+pub(super) fn visible_in_text(before: Option<char>, c: char, after: Option<char>) -> bool {
+    match c {
+        '\u{200C}' | '\u{200D}' => {
+            before.is_some_and(|c| !c.is_ascii() && (draws(c) || c == '\u{FE0F}'))
+                && after.is_some_and(|c| !c.is_ascii() && draws(c))
+        }
+        '\u{FE0E}' | '\u{FE0F}' => before.is_some_and(draws),
+        c => !misleads(c),
+    }
+}
+
 fn readable(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
     let mut before = None;
     let mut rest = text.chars().peekable();
     while let Some(c) = rest.next() {
-        let after = rest.peek().copied();
-        let shows = match c {
-            '\u{200C}' | '\u{200D}' => {
-                before.is_some_and(|c: char| !c.is_ascii() && (draws(c) || c == '\u{FE0F}'))
-                    && after.is_some_and(|c| !c.is_ascii() && draws(c))
-            }
-            '\u{FE0E}' | '\u{FE0F}' => before.is_some_and(draws),
-            c => c.is_control() || !misleads(c) || c.is_whitespace() && !unseen(c),
-        };
-        if shows {
+        if c.is_control() || c.is_whitespace() && !unseen(c) || visible_in_text(before, c, rest.peek().copied()) {
             shown.push(c);
             before = Some(c);
         }

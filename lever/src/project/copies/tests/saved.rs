@@ -458,6 +458,56 @@ fn a_cancelled_or_unsaved_copy_leaves_the_point_and_later_edits_for_a_retry() {
 }
 
 #[test]
+fn a_recovery_retry_checks_access_after_the_flush_and_time_after_permission() {
+    let fixture = Fixture::new();
+    let source = recorded(&fixture, false);
+    let mut saved = None;
+    let deadline = Instant::now() + TIME_LIMIT;
+    let result = make(
+        &earlier(),
+        &source,
+        &fixture.state,
+        (&fixture.cancel, deadline),
+        &OnceLock::new(),
+        |prepared| {
+            let copy = prepared.copy;
+            crate::project::recovery::integration::remember(
+                &fixture.state,
+                &copy,
+                &prepared_folder(&copy)?,
+                prepared.paths,
+            )?;
+            saved = Some(copy);
+            Ok(())
+        },
+        |_| Err(rustix::io::Errno::IO),
+    );
+    assert_eq!(result.err(), Some(ProjectError::from(rustix::io::Errno::IO)));
+    let copy = saved.unwrap();
+    let flushed = std::cell::Cell::new(false);
+    let now = std::cell::Cell::new(Instant::now());
+    let retry = publish_recorded(
+        &copy,
+        deadline,
+        source.saved.as_ref(),
+        || {
+            assert!(flushed.get());
+            now.set(deadline);
+            Ok(())
+        },
+        || now.get(),
+        |_| {
+            flushed.set(true);
+            Ok(())
+        },
+    );
+    assert_eq!(now.get(), deadline);
+    assert_eq!(retry, Err(failure(crate::project::FOLDER_TIMEOUT)));
+    assert!(!Path::new(&copy.working.path).exists());
+    assert_eq!(prepared_folder(&copy).unwrap().identity, copy.working.identity);
+}
+
+#[test]
 fn a_saved_copy_checks_the_original_folder_again_at_publication() {
     let fixture = Fixture::new();
     let source = recorded(&fixture, false);

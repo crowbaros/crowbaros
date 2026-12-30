@@ -1036,7 +1036,7 @@ impl AgentSurface {
                 title.whitespace_normal().child(status.to_owned())
             } else if available {
                 let title = title.text_ellipsis();
-                title.child(style::clipped_text(status.to_owned().into(), label.clone().into(), p))
+                title.child(style::clipped_text(one_line(status).into(), label.clone().into(), p))
             } else {
                 title.child(status.to_owned())
             };
