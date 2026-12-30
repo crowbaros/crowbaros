@@ -154,6 +154,7 @@ impl AcpSessionDiscoverer {
         let mut started = None;
         let mut startup_writes = None;
         let mut first_list_write = false;
+        let mut cannot_list = false;
         let outcome = (|| -> Result<Vec<ExternalSession>, String> {
             let init = InitializeRequest::new(ProtocolVersion::V1)
                 .client_capabilities(ClientCapabilities::new())
@@ -170,6 +171,7 @@ impl AcpSessionDiscoverer {
             }
             if init_resp.agent_capabilities.session_capabilities.list.is_none() {
                 watcher = None;
+                cannot_list = true;
                 return Ok(Vec::new());
             }
             startup_writes = watcher.as_mut().and_then(StoreWatcher::drain_write_bound);
@@ -190,6 +192,7 @@ impl AcpSessionDiscoverer {
             startup_writes,
             first_list_write,
             watcher,
+            cannot_list,
             ..Listing::default()
         })
     }
