@@ -1072,6 +1072,17 @@ fn role_examples_can_refer_to_parameters_and_types() {
         "Check `token: int` in the interface.",
         "Use `Authorization: Bearer $REVIEW_TOKEN_2026`.",
         "Use `Authorization: Bearer ${REVIEW_SERVICE_TOKEN}`.",
+        "Run `curl -H \"Authorization: Bearer <your-token>\" https://example.org` to test.",
+        "Run `curl -H \"Authorization: Bearer <access-token>\" https://example.org` to test.",
+        "Run `curl -H \"X-API-Key: <api-key>\" https://example.org` to test.",
+        "Keep checks basic. #1506 covers the rest.",
+        "Keep the checks basic; #1786 covers the rest.",
+        "## Basic\n\n1486 lines at most.",
+        "Keep checks basic (#1506).",
+        "```rust\nstruct Login {\n    token: String,\n}\n```",
+        "```ts\npassword: string;\n```",
+        "```yaml\npassword: null\n```",
+        "Check `api_key: string` in the schema.",
     ] {
         let result = Home::new().request(edit(path, None, text));
         assert!(result.is_ok(), "{text:?}: {:?}", result.err());
@@ -1086,6 +1097,7 @@ fn roles_cannot_embed_credentials_in_code_examples() {
         "client.auth(\"Basic dXNlcjpwYXNz\")",
         "[\"Basic dXNlcjpwYXNz\"]",
         "Use Basic: dXNlcjpwYXNz for this check.",
+        "header=Basic dXNlcjpwYXNz",
         "Use Basic:\n```\ndXNlcjpwYXNz\n```",
         "Use Basic:\n```text\ndXNlcjpwYXNz\n```",
         "Use `Authorization: Bearer ${TOKEN}suffix`.",
@@ -1173,7 +1185,7 @@ proptest! {
             format!("Run `curl -H {quote}Authorization: {scheme} {value}{quote} https://example.org`.")
         };
         let name = format!("ROLE_{tail}");
-        for variable in [format!("${name}"), format!("${{{name}}}"), format!("<{name}>")] {
+        for variable in [format!("${name}"), format!("${{{name}}}"), format!("<{name}>"), format!("<role-{tail}>")] {
             prop_assert!(validate(&path, &command(&variable)).is_ok());
             let literal = command(&format!("{variable}-suffix"));
             prop_assert!(validate(&path, &literal).is_err_and(|err| err.message.contains("credentials")));
@@ -1193,6 +1205,8 @@ proptest! {
         prop_assert!(result.is_err_and(|err| err.message.contains("credentials")));
         let pair = format!("Send {quote}Basic {encoded}{quote} with each request.");
         prop_assert!(validate(&path, &pair).is_err_and(|err| err.message.contains("credentials")));
+        let assignment = format!("header=Basic {encoded}");
+        prop_assert!(validate(&path, &assignment).is_err_and(|err| err.message.contains("credentials")));
         let reference = format!("Reject requests without an {quote}Authorization:{quote} header.");
         prop_assert!(validate(&path, &reference).is_ok());
     }
@@ -1204,6 +1218,8 @@ proptest! {
     ) {
         let path = key("global/roles/reviewer.md");
         for text in [
+            format!("Keep checks basic. #{issue} covers the rest."),
+            format!("## Basic\n\n{issue} lines at most."),
             format!("Token: see #{issue} for the rules."),
             format!("Check authorization: see #{issue} for the rules."),
             format!("- **Authorization:** see #{issue} for the rules."),

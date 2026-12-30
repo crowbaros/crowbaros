@@ -1,6 +1,9 @@
 use super::{decode_basic, known_key, opaque, private_field};
 
 fn basic_pair(value: &str) -> bool {
+    if !value.bytes().any(|byte| byte.is_ascii_alphabetic()) {
+        return false;
+    }
     let Some(decoded) = decode_basic(value) else {
         return false;
     };
@@ -25,7 +28,10 @@ fn basic_in_prose(text: &str) -> bool {
             if basic && basic_pair(word) {
                 return true;
             }
-            basic = word.eq_ignore_ascii_case("basic");
+            basic = word
+                .rsplit('=')
+                .next()
+                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("basic"));
         }
     }
     false
@@ -33,14 +39,16 @@ fn basic_in_prose(text: &str) -> bool {
 
 fn placeholder(word: &str) -> bool {
     let word = word.trim_matches(['"', '\'', '`', '.', ',', ';', ')', ']']);
+    let angle = word.strip_prefix('<').and_then(|s| s.strip_suffix('>'));
     let name = word
         .strip_prefix("${")
         .and_then(|s| s.strip_suffix('}'))
         .or_else(|| word.strip_prefix('$'))
-        .or_else(|| word.strip_prefix('<').and_then(|s| s.strip_suffix('>')));
+        .or(angle);
     name.is_some_and(|s| {
         s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-            && s.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            && s.bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || angle.is_some() && byte == b'-')
     })
 }
 
@@ -170,7 +178,7 @@ fn credential_assignment(line: &str, following: Option<&str>) -> bool {
         }
         let api_key = field.ends_with("api-key") || field.ends_with("api_key") || field.ends_with("apikey");
         let named_secret = matches!(field, "password" | "passwd" | "passphrase" | "secret" | "token");
-        if named_secret && quoted && field_example(first, value) {
+        if (named_secret || api_key) && field_example(first, value) {
             return false;
         }
         looks_like_value(value) || next.is_none() && (api_key || named_secret && !prose)
