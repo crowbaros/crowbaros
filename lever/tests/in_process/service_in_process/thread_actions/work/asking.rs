@@ -146,7 +146,7 @@ pub(super) fn answer_catalog(pair: &mut Pair, model: &str, forbidden: &[&str], a
     pair.service.on_harness_readable(&mut pair.log)
 }
 
-fn until_told(pair: &mut Pair, mut effects: Effects, peer: u64) {
+pub(super) fn until_told(pair: &mut Pair, mut effects: Effects, peer: u64) {
     let deadline = Instant::now() + LIMIT;
     while !effects.replies.iter().any(|reply| reply.peer_id == peer) {
         assert!(Instant::now() < deadline, "{peer} got no answer");

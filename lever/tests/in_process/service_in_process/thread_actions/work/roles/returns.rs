@@ -199,7 +199,8 @@ fn refresh_instance(pair: &mut Pair, instance: &str, model: &str, forbidden: &[&
     let read = json!({"op":"models","instance":instance,"cwd":pair.project,"refresh":true});
     let requested = pair.service.handle_request(3, true, false, &read, &mut pair.log);
     assert!(requested.reply.is_none(), "{:?}", requested.reply);
-    asking::answer_catalog(pair, model, forbidden, auto_unavailable);
+    let answered = asking::answer_catalog(pair, model, forbidden, auto_unavailable);
+    asking::until_told(pair, answered, 3);
 }
 
 #[test]

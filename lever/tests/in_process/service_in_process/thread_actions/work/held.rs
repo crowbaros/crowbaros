@@ -412,7 +412,7 @@ fn a_failure_after_the_person_resumes_an_interrupted_task_has_its_own_retry() {
         .service
         .handle_request(3, true, false, &read, &mut work.pair.log);
     assert!(probe.reply.is_none(), "{:?}", probe.reply);
-    asking::answer_models(&mut work.pair, model);
+    asking::answer_models_asked(&mut work.pair, model);
     let row = work.row_of(&parent, child);
     assert_eq!(row["state"], "interrupted", "{row}");
     let send = json!({"op":"send","thread":parent,"text":"Check the references."});
