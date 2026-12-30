@@ -1,6 +1,6 @@
 use super::super::wire::{PeerReply, ReplyFrame, RequestOutcome, error_outcome, error_reply, guidance_refused};
-use crate::agent_home::{self, Instructions, Skill, Skills};
-use crate::guidance::{Held, Inspection};
+use crate::agent_home::{self, Skill};
+use crate::guidance::{Inspection, InstructionsRead, SessionPrompt};
 use crate::harness::InstructionPrefix;
 use crowbar_protocol::lever::{AgentHomeRequest, DefinitionContext, ErrorCode, Reply};
 use std::io::Write;
@@ -19,33 +19,6 @@ pub(super) struct Definitions {
 }
 
 const MAX_INSPECTIONS: usize = 4;
-
-pub(in crate::service) type InstructionsRead = Result<SessionPrompt, String>;
-
-#[derive(Default)]
-pub(in crate::service) struct SessionPrompt {
-    pub(in crate::service) text: Option<String>,
-    pub(in crate::service) held: Held,
-    pub(in crate::service) skills: Skills,
-}
-
-impl SessionPrompt {
-    fn prepare(read: Instructions, prefix: Option<InstructionPrefix>) -> InstructionsRead {
-        let digest = read.digest();
-        let text = match (prefix, read.text) {
-            (Some(load), Some(text)) => Some(format!("{}\n\n{text}", load()?)),
-            (_, text) => text,
-        };
-        Ok(Self {
-            text,
-            held: Held {
-                given: read.summary,
-                digest,
-            },
-            skills: read.skills,
-        })
-    }
-}
 
 pub(in crate::service) struct SessionRead {
     pub(in crate::service) thread: String,

@@ -1,9 +1,8 @@
 use super::{HarnessKey, Service};
 use crate::agent_home::Skills;
-use crate::guidance::{Held, no_channel};
+use crate::guidance::{Held, InstructionsRead, no_channel};
 use crate::harness::{GivenInstructions, InstructionChannel};
 use crate::log::Log;
-use crate::service::action_worker::InstructionsRead;
 use crate::service::wire::{Broadcast, NEW_SESSION_SOURCE, ThreadChange, store_failed, thread_updated};
 use crowbar_protocol::lever::SessionInstructions;
 use std::task::Poll;

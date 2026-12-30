@@ -10,7 +10,7 @@ mod videos;
 mod viewed;
 
 pub(super) use capabilities::CapabilityJob;
-pub(super) use definitions::{InstructionsRead, SessionRead, SkillLookup, SkillRead};
+pub(super) use definitions::{SessionRead, SkillLookup, SkillRead};
 pub(super) use images::viewed_reply;
 pub(super) use videos::{VideoJob, VideoNews, VideoPlace};
 pub(super) use viewed::{CapturePlace, Sight, ViewedCall, ViewedJob, is_own_tool, runs_code, share_out};
@@ -163,7 +163,7 @@ impl PendingActions {
         turn: u64,
         context: crowbar_protocol::lever::DefinitionContext,
         prefix: Option<crate::harness::InstructionPrefix>,
-    ) -> std::task::Poll<InstructionsRead> {
+    ) -> std::task::Poll<crate::guidance::InstructionsRead> {
         self.definitions
             .read_for_session(thread, turn, context, prefix, self.wake_tx.as_ref())
     }

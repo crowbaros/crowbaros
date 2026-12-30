@@ -1,5 +1,5 @@
 use crate::agent_home;
-use crate::harness::{GuidanceFiles, HarnessKindSpec};
+use crate::harness::{GuidanceFiles, HarnessKindSpec, InstructionPrefix};
 use crate::skills::SkillsSync;
 use crowbar_protocol::lever::{
     DefinitionContext, DefinitionKind, Guidance, GuidanceTarget, HarnessGuidance, HarnessInstanceConfig,
@@ -87,6 +87,33 @@ impl Held {
             .sources
             .iter()
             .any(|source| source.path.kind() == DefinitionKind::Skill && source.state == InstructionState::Applies)
+    }
+}
+
+pub(crate) type InstructionsRead = Result<SessionPrompt, String>;
+
+#[derive(Default)]
+pub(crate) struct SessionPrompt {
+    pub(crate) text: Option<String>,
+    pub(crate) held: Held,
+    pub(crate) skills: agent_home::Skills,
+}
+
+impl SessionPrompt {
+    pub(crate) fn prepare(read: agent_home::Instructions, prefix: Option<InstructionPrefix>) -> InstructionsRead {
+        let digest = read.digest();
+        let text = match (prefix, read.text) {
+            (Some(load), Some(text)) => Some(format!("{}\n\n{text}", load()?)),
+            (_, text) => text,
+        };
+        Ok(Self {
+            text,
+            held: Held {
+                given: read.summary,
+                digest,
+            },
+            skills: read.skills,
+        })
     }
 }
 
