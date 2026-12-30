@@ -3,6 +3,8 @@ use crate::agent::controller::{PairedAction as Pick, PairedForm, PairedStep};
 use crate::drawer::focus::reveal_group;
 use crowbar_protocol::lever::{FleetTaskState, FleetWork, GoalTask, LinkedProject, LinkedTarget, PairedGoalTask};
 
+const RETRY_WARNING: &str = "Retry contact may start the saved assignment if it never arrived.";
+
 fn action(pick: Pick) -> ThreadAction {
     ThreadAction::Goal(GoalAction::Paired(pick))
 }
@@ -167,6 +169,7 @@ pub(super) fn form(
             }
         }
         PairedStep::Address(_) | PairedStep::Reconnect { .. } => {
+            let retry = form.can_retry_contact(goals);
             let label = match &form.step {
                 PairedStep::Address(link) => {
                     body = body.child(destination(link, None, p)).child(line(
@@ -184,19 +187,16 @@ pub(super) fn form(
                         _ if paired.check_only(form.goal.revision) => "Check assignment",
                         Some(FleetTaskState::Stopping) => "Send Stop and check",
                         Some(FleetTaskState::Unsent) => "Send saved task",
-                        Some(FleetTaskState::Unconfirmed) => {
-                            body = body.child(line(
-                                "This may start the saved assignment if it never arrived. Lever uses the same task ID.",
-                                p.text,
-                                p,
-                            ));
-                            "Retry contact"
-                        }
                         _ => "Check assignment",
                     }
                 }
                 _ => unreachable!(),
             };
+            if retry {
+                body = body
+                    .child(line("Check assignment only asks for a receipt.", p.text, p))
+                    .child(line(RETRY_WARNING, p.text, p));
+            }
             let guidance = "Use the address shown by fleet accept on that machine.";
             body = body.child(surface.field_group(
                 &surface.project_search,
@@ -211,14 +211,23 @@ pub(super) fn form(
                     body = body.child(line(detail, p.muted, p));
                 }
             }
-            footer = footer.child(surface.primary_button(
-                "goal-check-machine",
-                label,
-                action(Pick::Check),
-                !busy && !form.address.trim().is_empty(),
-                p,
-                cx,
-            ));
+            let ready = !busy && !form.address.trim().is_empty();
+            footer =
+                footer.child(surface.primary_button("goal-check-machine", label, action(Pick::Check), ready, p, cx));
+            if retry {
+                footer = footer.child(
+                    surface
+                        .button(
+                            "goal-retry-contact",
+                            "Retry contact",
+                            action(Pick::RetryContact),
+                            ready,
+                            p,
+                            cx,
+                        )
+                        .aria_description(RETRY_WARNING),
+                );
+            }
         }
         PairedStep::Review {
             link,

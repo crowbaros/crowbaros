@@ -2,8 +2,9 @@ use super::{AgentCommand, AgentEffect, GoalState, GoalTarget, GoalsPanel, next_h
 use crate::agent::controller::{PairedAction, PasteFailure};
 use crate::agent::types::PairedAnswer;
 use crowbar_protocol::lever::{
-    DelegateAccess, DelegateCapacity, FleetAssignment, FleetGoal, FleetTaskReport, FleetWork, LinkedGoalTask,
-    LinkedProject, LinkedProjectRequest as Request, LinkedTarget, MAX_PAIRED_BRIEF_BYTES, PairedGoalTask,
+    DelegateAccess, DelegateCapacity, FleetAssignment, FleetGoal, FleetTaskReport, FleetTaskState, FleetWork,
+    LinkedGoalTask, LinkedProject, LinkedProjectRequest as Request, LinkedTarget, MAX_PAIRED_BRIEF_BYTES,
+    PairedGoalTask,
 };
 use std::net::SocketAddr;
 
@@ -61,13 +62,36 @@ impl PairedForm {
         }));
     }
 
-    fn inspect(&self, address: SocketAddr) -> Option<LinkedGoalTask> {
+    pub(crate) fn can_retry_contact(&self, goals: &GoalsPanel) -> bool {
+        let PairedStep::Reconnect { task, parent, paired } = &self.step else {
+            return false;
+        };
+        let retryable = |p: &PairedGoalTask| {
+            p.view.status() == Some(FleetTaskState::Unconfirmed) && !p.check_only(self.goal.revision)
+        };
+        retryable(paired)
+            && goals
+                .rows
+                .iter()
+                .any(|row| self.goal.matches(row) && row.state == GoalState::Open)
+            && goals.status.get(&self.goal.id).is_some_and(|status| {
+                status
+                    .tasks
+                    .iter()
+                    .any(|t| t.id == *task && t.thread == *parent && t.paired.as_deref().is_some_and(retryable))
+            })
+    }
+
+    fn inspect(&self, address: SocketAddr, retry: bool) -> Option<LinkedGoalTask> {
         match &self.step {
             PairedStep::Address(link) => Some(LinkedGoalTask::Targets {
                 link: link.clone(),
                 address,
             }),
-            PairedStep::Reconnect { task, parent, paired } if paired.check_only(self.goal.revision) => {
+            PairedStep::Reconnect { task, parent, paired }
+                if paired.check_only(self.goal.revision)
+                    || !retry && paired.view.status() == Some(FleetTaskState::Unconfirmed) =>
+            {
                 Some(LinkedGoalTask::Status {
                     thread: parent.clone(),
                     task: task.clone(),
@@ -233,6 +257,9 @@ impl GoalsPanel {
         effects: &mut Vec<AgentEffect>,
     ) -> bool {
         use PairedAction::*;
+        if matches!(pick, RetryContact) && !self.paired.as_ref().is_some_and(|form| form.can_retry_contact(self)) {
+            return false;
+        }
         let Some(form) = self.paired.as_mut().filter(|_| self.ready) else {
             return false;
         };
@@ -257,13 +284,13 @@ impl GoalsPanel {
                 }
                 form.address = input;
             }
-            Check if form.addressing() => {
+            Check | RetryContact if form.addressing() => {
                 let Ok(address) = form.address.trim().parse::<SocketAddr>() else {
                     self.error =
                         Some("Use the IP address and port shown by fleet accept on the assigned machine.".into());
                     return true;
                 };
-                let Some(operation) = form.inspect(address) else {
+                let Some(operation) = form.inspect(address, matches!(pick, RetryContact)) else {
                     return false;
                 };
                 form.request(
