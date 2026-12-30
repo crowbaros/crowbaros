@@ -250,13 +250,14 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   For a skill Lever can’t read, use `crowbar-agent home history PATH`
   with the path shown. To restore a valid revision, use
   `crowbar-agent home recover PATH VALID --expect CURRENT` with the full
-  revision IDs from that history. See the [Agent's home](../../lever/README.md#personal-instructions-and-skills)
+  revision IDs from that history. If there is no valid version, prepare a
+  corrected file and run `crowbar-agent home edit PATH --expect CURRENT < SKILL.md`.
+  See the [Agent's home](../../lever/README.md#personal-instructions-and-skills)
   for the file format and recovery limits.
-  The list also shows guidance files such as
-  `AGENTS.md` in the project's
+  The list also shows guidance files such as `AGENTS.md` in the project's
   folder, with the harnesses known to read each one, and the files above it
-  that a harness reads itself. Those open in Editor
-  and Lever leaves them alone.
+  that a harness reads itself. Those open in Editor and Lever leaves them
+  alone.
 - **Actions** under **Projects** names the commands this project can run,
   such as **Build PDF** or **Run tests**. Choose **Add action** and give it
   a name and one line of shell. If the project has several folders, choose
