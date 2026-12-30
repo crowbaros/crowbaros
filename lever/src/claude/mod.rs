@@ -26,9 +26,9 @@ mod tests;
 
 use crate::actions::ActionPermission;
 use crate::harness::{
-    Departing, EffortSelector, EffortTarget, Failure, FirstTitleTiming, GivenInstructions, GuidanceFiles, Harness,
-    HarnessCapabilities, HarnessCommand, HarnessConfig, HarnessEvent, HarnessKindSpec, HarnessLaunchOptions,
-    HarnessSpawnError, InstructionChannel, ModelCatalog, ModelOption, Switches, TurnOutcome,
+    AccountRequest, Departing, EffortSelector, EffortTarget, Failure, FirstTitleTiming, GivenInstructions,
+    GuidanceFiles, Harness, HarnessCapabilities, HarnessCommand, HarnessConfig, HarnessEvent, HarnessKindSpec,
+    HarnessLaunchOptions, HarnessSpawnError, InstructionChannel, ModelCatalog, ModelOption, Switches, TurnOutcome,
 };
 use crate::mcp::McpServerSpec;
 use crate::sys::normalize_lexical;
@@ -202,8 +202,9 @@ enum PendingControl {
     Context {
         session_id: String,
     },
-    InitializeProbe,
+    InitializeProbe(AccountRequest),
     InitializeThread {
+        request: AccountRequest,
         thread_id: String,
         turn: u64,
         session_id: String,
@@ -587,8 +588,10 @@ impl ClaudeHarness {
         )?;
         self.in_cgroup = transport.is_in_cgroup();
         let req_id = transport.next_request_id();
+        let request = AccountRequest::start();
         transport.send_json(&initialize_request(&req_id));
-        self.pending_controls.insert(req_id, PendingControl::InitializeProbe);
+        self.pending_controls
+            .insert(req_id, PendingControl::InitializeProbe(request));
         self.transport = Some(transport);
         Ok(())
     }

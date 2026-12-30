@@ -1020,7 +1020,12 @@ fn claude_account(key: Option<&str>) -> Rig {
     std::fs::write(
         &program,
         r#"#!/bin/sh
-if [ "$1" = --version ]; then echo '2.1.345 (Claude Code)'; exit 0; fi
+if [ "$1" = --version ]; then
+    if [ -e "$0.version-wait" ]; then touch "$0.version-waiting"; fi
+    while [ -e "$0.version-wait" ]; do sleep 0.01; done
+    echo '2.1.345 (Claude Code)'
+    exit 0
+fi
 read -r line
 echo asked >> "$0.calls"
 while [ -e "$0.wait" ]; do sleep 0.01; done
@@ -1146,11 +1151,16 @@ fn removing_a_claude_sign_in_key_checks_for_revoked_local_credentials() {
     assert_eq!(rig.check()["state"], "signed-in");
 }
 
-fn read_claude_offer(rig: &mut Rig, who: Option<&str>) {
-    rig.handle.push_event(HarnessEvent::AccountChecked {
+fn account_reply(who: Option<&str>) -> HarnessEvent {
+    HarnessEvent::AccountChecked {
+        request: crowbar_lever::harness::AccountRequest::start(),
         authenticated: who.is_some(),
         signed_in_as: who.map(str::to_owned),
-    });
+    }
+}
+
+fn read_claude_offer(rig: &mut Rig, who: Option<&str>) {
+    rig.handle.push_event(account_reply(who));
     read_catalog(
         &mut rig.svc,
         &rig.handle,
@@ -1175,20 +1185,14 @@ fn assert_claude_offer(rig: &mut Rig, spawns: usize) {
 fn answer_commands_probe(rig: &mut Rig, who: Option<&str>) {
     let commands = rig.ask(&json!({"op":"commands","instance":"work"}));
     assert_eq!(commands["known"], false, "{commands}");
-    answer_background_probe(rig, who, 1);
+    answer_background_probe(rig, account_reply(who), 1);
 }
 
-fn answer_background_probe(rig: &mut Rig, who: Option<&str>, spawns: usize) {
+fn answer_background_probe(rig: &mut Rig, account: HarnessEvent, spawns: usize) {
     rig.wait_until("the background lookup never started", |rig| {
         rig.handle.spawns() == spawns
     });
-    rig.handle.push_events([
-        HarnessEvent::AccountChecked {
-            authenticated: who.is_some(),
-            signed_in_as: who.map(str::to_owned),
-        },
-        HarnessEvent::Initialized,
-    ]);
+    rig.handle.push_events([account, HarnessEvent::Initialized]);
     rig.svc.on_harness_readable(&mut rig.log);
     let cwd = common::home_dir();
     assert!(
@@ -1247,7 +1251,7 @@ fn an_agent_model_lookup_after_external_key_addition_returns_and_keeps_the_fresh
     rig.keyring.seed("work", "PRIVATE_FLAG", "example");
     let outcome = rig.svc.handle_request(7, false, true, &request, &mut rig.log);
     assert!(outcome.reply.is_none(), "{:?}", outcome.reply);
-    answer_background_probe(&mut rig, Some("person@example.org"), 2);
+    answer_background_probe(&mut rig, account_reply(Some("person@example.org")), 2);
     let reply = rig.wait_for_reply(7);
     assert_eq!(reply["ok"], true, "{reply}");
     let result: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
@@ -1290,6 +1294,105 @@ fn a_model_probe_confirms_the_account_while_the_first_saved_key_is_being_checked
         let expected = if removed { Value::Null } else { json!(["PRIVATE_FLAG"]) };
         assert_eq!(settled["sensitive_env_set"], expected);
         assert_claude_offer(&mut rig, 1);
+    }
+}
+
+fn hold_model_reply(rig: &mut Rig, who: &str) -> HarnessEvent {
+    let models = json!({"op":"models","instance":"work"});
+    assert!(
+        rig.svc
+            .handle_request(8, true, false, &models, &mut rig.log)
+            .reply
+            .is_none()
+    );
+    rig.wait_until("the Model lookup never started", |rig| rig.handle.spawns() == 1);
+    account_reply(Some(who))
+}
+
+#[test]
+fn a_model_reply_before_the_account_request_cannot_override_the_later_rejection() {
+    for before_version in [true, false] {
+        let mut rig = claude_account(None);
+        assert_eq!(rig.settled()["signed_in_as"], "old@example.org");
+        let held = before_version.then(|| hold_model_reply(&mut rig, "old@example.org"));
+        let wait = rig.dir.0.join("claude.version-wait");
+        std::fs::write(&wait, "").unwrap();
+        std::fs::write(rig.dir.0.join("claude.signed-out"), "").unwrap();
+        std::fs::remove_file(rig.dir.0.join("claude.no-answer")).unwrap();
+        rig.request_check(7);
+        rig.wait_until("the version check never started", |rig| {
+            rig.dir.0.join("claude.version-waiting").exists()
+        });
+        let held = held.unwrap_or_else(|| hold_model_reply(&mut rig, "old@example.org"));
+        answer_background_probe(&mut rig, held, 1);
+        std::fs::remove_file(wait).unwrap();
+        let checked = &rig.wait_for_reply(7)["instances"][0];
+        assert_eq!(checked["state"], "not-signed-in");
+        assert!(checked["signed_in_as"].is_null());
+        std::fs::write(rig.dir.0.join("claude.no-answer"), "").unwrap();
+        assert_eq!(rig.check()["state"], "not-signed-in");
+    }
+}
+
+#[test]
+fn a_delayed_model_reply_cannot_reverse_a_more_recent_account_request() {
+    for (finished, rejected) in [(false, true), (true, true), (false, false), (true, false)] {
+        let mut rig = claude_account(None);
+        assert_eq!(rig.settled()["signed_in_as"], "old@example.org");
+        let held = hold_model_reply(&mut rig, "person@example.org");
+        let before = rig.account_calls("claude");
+        let wait = rig.dir.0.join("claude.wait");
+        std::fs::write(&wait, "").unwrap();
+        if rejected {
+            std::fs::write(rig.dir.0.join("claude.signed-out"), "").unwrap();
+            std::fs::remove_file(rig.dir.0.join("claude.no-answer")).unwrap();
+        }
+        rig.request_check(7);
+        rig.wait_until("the account check never started", |rig| {
+            rig.account_calls("claude") > before
+        });
+        if finished {
+            std::fs::remove_file(&wait).unwrap();
+            let expected = if rejected { "not-signed-in" } else { "signed-in" };
+            assert_eq!(rig.wait_for_reply(7)["instances"][0]["state"], expected);
+        }
+        answer_background_probe(&mut rig, held, 1);
+        if !finished {
+            std::fs::remove_file(wait).unwrap();
+        }
+        let checked = rig.settled();
+        std::fs::write(rig.dir.0.join("claude.no-answer"), "").unwrap();
+        let missed = &rig.ask(&json!({"op":"check-instances"}))["instances"][0];
+        for result in [&checked, missed] {
+            if rejected {
+                assert_eq!(result["state"], "not-signed-in");
+                assert!(result["signed_in_as"].is_null());
+            } else {
+                assert_eq!(result["state"], "signed-in");
+                assert_eq!(result["signed_in_as"], "person@example.org");
+            }
+        }
+    }
+}
+
+#[test]
+fn confirming_the_same_account_again_does_not_repeat_the_instances_broadcast() {
+    let mut rig = claude_account(Some("ANTHROPIC_API_KEY"));
+    assert_eq!(rig.settled()["state"], "signed-in");
+    rig.request_check(7);
+    loop {
+        readable(rig.svc.probe_fd().unwrap());
+        let effects = rig.svc.on_probe_ready(&mut rig.log);
+        assert!(
+            effects
+                .broadcasts
+                .iter()
+                .all(|event| event.message.get("instances").is_none())
+        );
+        if let Some(reply) = effects.replies.iter().find(|reply| reply.peer_id == 7) {
+            assert_eq!(reply.message["instances"][0]["state"], "signed-in");
+            break;
+        }
     }
 }
 

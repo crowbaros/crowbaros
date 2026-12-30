@@ -24,7 +24,7 @@ struct StubProber;
 impl InstanceProber for StubProber {
     fn probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {
         ProbeResult {
-            has_account_answer: false,
+            confirmed_by: None,
             account: None,
             installed: true,
             state: if instance.enabled {

@@ -71,7 +71,7 @@ impl InstanceProber for FakeProber {
         };
         if !instance.enabled {
             return ProbeResult {
-                has_account_answer: false,
+                confirmed_by: None,
                 account: None,
                 installed: true,
                 state: InstanceState::Off,
@@ -85,7 +85,7 @@ impl InstanceProber for FakeProber {
         }
         if !instance.sensitive_env.is_empty() && keyring_locked {
             return ProbeResult {
-                has_account_answer: false,
+                confirmed_by: None,
                 account: None,
                 installed: true,
                 state: InstanceState::Locked,
@@ -103,7 +103,7 @@ impl InstanceProber for FakeProber {
             InstanceState::Ready
         };
         ProbeResult {
-            has_account_answer: state == InstanceState::SignedIn,
+            confirmed_by: (state == InstanceState::SignedIn).then(crowbar_lever::harness::AccountRequest::start),
             account: None,
             installed: true,
             state,
@@ -922,7 +922,7 @@ impl InstanceProber for QuickLockedProber {
     fn quick_probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {
         if !instance.enabled {
             return ProbeResult {
-                has_account_answer: false,
+                confirmed_by: None,
                 account: None,
                 installed: true,
                 state: InstanceState::Off,
@@ -936,7 +936,7 @@ impl InstanceProber for QuickLockedProber {
         }
         if !instance.sensitive_env.is_empty() {
             return ProbeResult {
-                has_account_answer: false,
+                confirmed_by: None,
                 account: None,
                 installed: true,
                 state: InstanceState::Locked,

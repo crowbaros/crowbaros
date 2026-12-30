@@ -1,5 +1,5 @@
 use super::KIND;
-use crate::harness::{AccountProbe, HarnessConfig};
+use crate::harness::{AccountProbe, AccountRequest, HarnessConfig};
 use crate::sys::{self, WorkerChild};
 use crowbar_protocol::lever::{ANTIGRAVITY_INHERITED_ENV, HarnessInstanceConfig};
 use std::io::{ErrorKind, Read};
@@ -54,6 +54,7 @@ pub(super) fn probe(
     let args = ["login".into(), "--status".into()];
     let mut cmd = config.command(&args, &config.env, ANTIGRAVITY_INHERITED_ENV);
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    let request = AccountRequest::start();
     let mut worker = WorkerChild::spawn(cmd).ok()?;
     let stderr = worker.child().stderr.take()?;
     sys::set_nonblocking(stderr.as_raw_fd()).ok()?;
@@ -70,6 +71,7 @@ pub(super) fn probe(
         return None;
     }
     Some(AccountProbe {
+        request,
         identity: None,
         authenticated,
         signed_in_as: None,

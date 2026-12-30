@@ -431,13 +431,14 @@ impl ClaudeHarness {
         }
     }
 
-    fn read_account(&mut self, body: &Value, events: &mut Vec<HarnessEvent>) {
+    fn read_account(&mut self, request: AccountRequest, body: &Value, events: &mut Vec<HarnessEvent>) {
         let Some(account) = body.get("account").filter(|value| value.is_object()) else {
             return;
         };
         let (authenticated, signed_in_as) = parse_account_auth(account);
         self.signed_in_as.clone_from(&signed_in_as);
         events.push(HarnessEvent::AccountChecked {
+            request,
             authenticated,
             signed_in_as,
         });
@@ -484,7 +485,7 @@ impl ClaudeHarness {
                     usage: if ok { context_usage(body) } else { None },
                 });
             }
-            PendingControl::InitializeProbe => {
+            PendingControl::InitializeProbe(request) => {
                 if !ok {
                     if let Some(t) = self.transport.take() {
                         self.depart(t);
@@ -501,7 +502,7 @@ impl ClaudeHarness {
                     events.push(HarnessEvent::InitializeFailed { failure: msg.into() });
                     return;
                 }
-                self.read_account(body, events);
+                self.read_account(request, body, events);
                 self.cached_catalog = Some(parse_initialize_catalog(body));
                 self.cached_commands = Some(parse_initialize_commands(body));
                 self.switches.read_models(body);
@@ -618,6 +619,7 @@ impl ClaudeHarness {
                 }
             }
             PendingControl::InitializeThread {
+                request,
                 thread_id,
                 turn,
                 session_id,
@@ -639,7 +641,7 @@ impl ClaudeHarness {
                 self.resuming_existing = false;
                 self.caller
                     .initialize(&session_id, requested_hooks, body["claude_code_version"].as_str());
-                self.read_account(body, events);
+                self.read_account(request, body, events);
                 let parsed = parse_initialize_catalog(body);
                 let commands = parse_initialize_commands(body);
                 let mode = body

@@ -42,7 +42,7 @@ impl InstanceProber for VersionProber {
             _ => Some("2.0.0".into()),
         };
         ProbeResult {
-            has_account_answer: false,
+            confirmed_by: None,
             account: None,
             installed: true,
             state: if instance.enabled {

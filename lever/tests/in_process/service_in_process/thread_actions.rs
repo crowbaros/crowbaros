@@ -2419,7 +2419,7 @@ impl crowbar_lever::probe::InstanceProber for GatedProber {
             InstanceState::NotSignedIn
         };
         crowbar_lever::probe::ProbeResult {
-            has_account_answer: false,
+            confirmed_by: None,
             account: None,
             installed: true,
             state,
@@ -2453,8 +2453,9 @@ impl crowbar_lever::probe::InstanceProber for GatedProber {
             }
         };
         crowbar_lever::probe::ProbeResult {
-            has_account_answer: instance.id != "local-only"
-                && matches!(state, InstanceState::SignedIn | InstanceState::NotSignedIn),
+            confirmed_by: (instance.id != "local-only"
+                && matches!(state, InstanceState::SignedIn | InstanceState::NotSignedIn))
+            .then(crowbar_lever::harness::AccountRequest::start),
             account: None,
             installed: state != InstanceState::NotInstalled,
             state,

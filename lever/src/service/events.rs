@@ -275,6 +275,7 @@ impl Service {
                 }
             }
             HarnessEvent::AccountChecked {
+                request,
                 authenticated,
                 signed_in_as,
             } => {
@@ -283,7 +284,7 @@ impl Service {
                 };
                 let id = id.to_owned();
                 Effects {
-                    broadcasts: self.note_harness_account(&id, authenticated, signed_in_as, log),
+                    broadcasts: self.note_harness_account(&id, request, authenticated, signed_in_as, log),
                     replies: Vec::new(),
                 }
             }

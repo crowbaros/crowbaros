@@ -800,6 +800,7 @@ impl SubagentLaunch {
 #[derive(Debug, Clone)]
 pub enum HarnessEvent {
     AccountChecked {
+        request: AccountRequest,
         authenticated: bool,
         signed_in_as: Option<String>,
     },
@@ -1704,9 +1705,21 @@ pub struct AccountIdentity {
     pub continuation_key: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct AccountRequest(u64);
+
+impl AccountRequest {
+    pub fn start() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 /// Outcome of a live account and version probe run by a harness adapter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountProbe {
+    pub request: AccountRequest,
     pub identity: Option<AccountIdentity>,
     pub authenticated: bool,
     pub signed_in_as: Option<String>,

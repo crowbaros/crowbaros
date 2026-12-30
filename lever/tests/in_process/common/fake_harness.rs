@@ -294,6 +294,7 @@ impl FakeHarnessHandle {
 
     pub(crate) fn confirm_account(&self, account: &str) {
         self.push_event(HarnessEvent::AccountChecked {
+            request: crowbar_lever::harness::AccountRequest::start(),
             authenticated: true,
             signed_in_as: Some(account.to_owned()),
         });

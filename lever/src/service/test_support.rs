@@ -39,7 +39,7 @@ impl InstanceProber for StaticReadyProber {
         } = crate::probe::probe_keyring(instance, self.keyring.as_ref(), true);
         if !instance.enabled {
             return ProbeResult {
-                has_account_answer: false,
+                confirmed_by: None,
                 account: None,
                 installed: true,
                 state: InstanceState::Off,
@@ -53,7 +53,7 @@ impl InstanceProber for StaticReadyProber {
         }
         if !instance.sensitive_env.is_empty() && keyring_locked {
             return ProbeResult {
-                has_account_answer: false,
+                confirmed_by: None,
                 account: None,
                 installed: true,
                 state: InstanceState::Locked,
@@ -74,7 +74,7 @@ impl InstanceProber for StaticReadyProber {
         let fixture = instances::test_stores::store_instance(instance, Some(&self.store_home));
         let store = spec.continuation_key(&fixture, &self.store_home);
         ProbeResult {
-            has_account_answer: spec.tracks_signin,
+            confirmed_by: spec.tracks_signin.then(crate::harness::AccountRequest::start),
             account: Some(crate::harness::AccountIdentity {
                 continuation_key: store.clone(),
                 store,
