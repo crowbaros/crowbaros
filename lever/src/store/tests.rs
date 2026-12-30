@@ -2892,11 +2892,13 @@ fn agent_history_pages_filter_before_counting_and_leave_the_persons_list_intact(
 fn another_version_or_any_change_to_the_schema_names_another_file() {
     let (version, whole) = (schema::SCHEMA_VERSION, schema::SCHEMA);
     let current = schema::file_name(version, whole);
-    assert_ne!(
-        current,
-        schema::file_name(77, whole),
-        "a single-target reader cannot open team choices"
-    );
+    for previous in [74, 75, 76, 77] {
+        assert_ne!(
+            current,
+            schema::file_name(previous, whole),
+            "a single-target reader cannot open team choices"
+        );
+    }
     assert_eq!(database_in(Path::new("/state")), Path::new("/state").join(&current));
     assert_eq!(database_in(Path::new("/state")), database_in(Path::new("/state")));
     let fingerprint = current
