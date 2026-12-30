@@ -531,7 +531,7 @@ impl<B: Bus> BridgeCore<B> {
             return None;
         }
         window.stamp = NEXT_STAMP
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |stamp| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |stamp| {
                 Some(stamp.wrapping_add(1).max(1))
             })
             .unwrap_or_default();
