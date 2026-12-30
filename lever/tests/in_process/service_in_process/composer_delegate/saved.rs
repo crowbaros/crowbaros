@@ -364,6 +364,80 @@ fn whenever_useful(dir: &TempDir) -> Parent {
     parent
 }
 
+fn wait_for_checks(svc: &Service, idle: &[std::os::fd::RawFd], expected: usize) {
+    let mut ready = 0;
+    for fd in svc.wait_poll_fds().into_iter().filter(|fd| !idle.contains(fd)) {
+        let mut check = [libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        }];
+        assert_eq!(
+            crowbar_lever::sys::poll(&mut check, LIMIT.as_millis() as i32).unwrap(),
+            1
+        );
+        ready += 1;
+    }
+    assert_eq!(ready, expected);
+}
+
+#[test]
+fn a_chosen_reviewer_needs_confirmation_for_a_second_concurrent_assignment() {
+    let dir = TempDir::new();
+    let mut parent = whenever_useful(&dir);
+    begin_reviewer(&mut parent, 2);
+    let idle = parent.svc.wait_poll_fds();
+    let start = |svc: &mut Service, log: &mut Log, peer, key| {
+        let call = delegate_call(&parent.auth, key, assignment_for("reviewer"));
+        let asked = svc.handle_request(peer, false, true, &call, log);
+        assert!(asked.reply.is_none(), "{:?}", asked.reply);
+        assert!(asked.broadcasts.iter().all(|event| event.message["event"] != "request"));
+    };
+    start(&mut parent.svc, &mut parent.log, 2, "slow");
+    parent.svc.with_role_read_held_for_test(2, |svc| {
+        start(svc, &mut parent.log, 3, "fast");
+        wait_for_checks(svc, &idle, 1);
+        let effects = svc.on_wake(&mut parent.log);
+        assert!(effects.replies.iter().all(|reply| reply.peer_id != 3));
+        assert!(
+            effects
+                .broadcasts
+                .iter()
+                .all(|event| event.message["event"] != "request")
+        );
+    });
+    wait_for_checks(&parent.svc, &idle, 2);
+    let deadline = std::time::Instant::now() + LIMIT;
+    let mut assigned = false;
+    let mut review = None;
+    let card = loop {
+        let effects = parent.svc.on_wake(&mut parent.log);
+        for reply in effects.replies {
+            assert_ne!(reply.peer_id, 2, "Expected approval, got {}", reply.message);
+            if reply.peer_id == 3 {
+                assert_eq!(reply.message["ok"], true, "{}", reply.message);
+                assigned = true;
+            }
+        }
+        for event in effects.broadcasts {
+            if event.message["event"] == "request" {
+                review = Some(event.message);
+            }
+        }
+        if assigned && let Some(card) = review {
+            break card;
+        }
+        assert!(std::time::Instant::now() < deadline, "{assigned} {review:?}");
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    let detail = card["detail"].as_str().unwrap();
+    assert!(detail.contains("additional assignment"), "{detail}");
+    assert_eq!(task_count(&parent.db), 1);
+    assert_eq!(parent.answers(&card["request"], "no")["ok"], false);
+    assert_eq!(task_count(&parent.db), 1);
+    parent.svc.shutdown(&mut parent.log).unwrap();
+}
+
 fn two_reviewers() -> Value {
     let reviewer = assignment_for("reviewer")[0].clone();
     let mut extra = reviewer.clone();
