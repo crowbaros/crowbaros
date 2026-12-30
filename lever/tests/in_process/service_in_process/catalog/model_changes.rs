@@ -211,6 +211,67 @@ fn a_model_lookup_retry_before_initialization_does_not_inherit_the_timeout() {
     assert!(!handle.calls().contains(&RecordedCall::KilledTree));
 }
 
+#[test]
+fn a_model_lookup_cannot_start_if_the_harness_initializes_after_the_deadline() {
+    let dir = TempDir::new();
+    let thread = saved_thread(&dir, "s-1");
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    change_model(&mut svc, &mut log, &thread);
+    svc.age_model_lookup_for_test(2, Duration::from_secs(24));
+    handle.push_event(HarnessEvent::Initialized);
+    let mut replies = svc.on_harness_readable(&mut log).replies;
+    replies.extend(svc.on_wake(&mut log).replies);
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].message["code"], "harness-error");
+    assert!(
+        !handle
+            .calls()
+            .iter()
+            .any(|c| matches!(c, RecordedCall::ProbeModels { .. }))
+    );
+}
+
+#[test]
+fn a_model_lookup_answer_after_the_deadline_cannot_apply_before_the_next_wake() {
+    let dir = TempDir::new();
+    let thread = saved_thread(&dir, "s-1");
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    change_model(&mut svc, &mut log, &thread);
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    svc.age_model_lookup_for_test(2, Duration::from_secs(24));
+    handle.push_event(HarnessEvent::ModelsProbed {
+        cwd: common::home_dir(),
+        result: Ok(one_model_catalog("m/wanted")),
+    });
+    let mut replies = svc.on_harness_readable(&mut log).replies;
+    replies.extend(svc.on_wake(&mut log).replies);
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].message["code"], "harness-error", "{}", replies[0].message);
+    let resume = json!({"op":"resume","thread":thread});
+    let saved = svc.handle_request(1, true, false, &resume, &mut log).reply.unwrap();
+    assert_eq!(saved["model"], "m/kept");
+}
+
+fn expire_during_folder_check(svc: &mut Service, log: &mut Log, idle: usize, ready: bool) {
+    if ready {
+        let fds = svc.wait_poll_fds();
+        assert_eq!(fds.len(), idle + 1);
+        let mut poll = [libc::pollfd {
+            fd: fds[idle],
+            events: libc::POLLIN,
+            revents: 0,
+        }];
+        assert_eq!(
+            crowbar_lever::sys::poll(&mut poll, LIMIT.as_millis() as i32).unwrap(),
+            1
+        );
+        expire_model_lookup(svc, log);
+    } else {
+        svc.with_probe_checks_held_for_test(|svc| expire_model_lookup(svc, log));
+    }
+}
+
 fn checking_project_lookup(dir: &TempDir, project: &TempDir) -> (Service, FakeHarnessHandle, Log, usize) {
     let cwd = project.0.to_str().unwrap();
     let thread = saved_thread_in(dir, "s-1", cwd);
@@ -235,20 +296,20 @@ fn checking_project_lookup(dir: &TempDir, project: &TempDir) -> (Service, FakeHa
 
 #[test]
 fn a_model_lookup_that_expires_during_the_folder_check_sends_nothing() {
-    let dir = TempDir::new();
-    let project = TempDir::new();
-    let (mut svc, handle, mut log, idle) = checking_project_lookup(&dir, &project);
-    svc.with_probe_checks_held_for_test(|svc| {
-        expire_model_lookup(svc, &mut log);
+    for ready in [false, true] {
+        let dir = TempDir::new();
+        let project = TempDir::new();
+        let (mut svc, handle, mut log, idle) = checking_project_lookup(&dir, &project);
+        expire_during_folder_check(&mut svc, &mut log, idle, ready);
         assert!(!handle.calls().contains(&RecordedCall::KilledTree));
-    });
-    finish_checks(&mut svc, &mut log, idle);
-    assert!(
-        !handle
-            .calls()
-            .iter()
-            .any(|c| matches!(c, RecordedCall::ProbeModels { .. }))
-    );
+        finish_checks(&mut svc, &mut log, idle);
+        assert!(
+            !handle
+                .calls()
+                .iter()
+                .any(|c| matches!(c, RecordedCall::ProbeModels { .. }))
+        );
+    }
 }
 
 #[test]
@@ -281,24 +342,26 @@ fn a_model_lookup_retry_during_the_folder_check_gets_a_fresh_request() {
 
 #[test]
 fn a_model_lookup_that_expires_while_rechecking_the_answer_cannot_supply_a_retry() {
-    let dir = TempDir::new();
-    let project = TempDir::new();
-    let (mut svc, handle, mut log, idle) = checking_project_lookup(&dir, &project);
-    let cwd = project.0.to_str().unwrap();
-    let probe = RecordedCall::ProbeModels { cwd: cwd.into() };
-    finish_checks(&mut svc, &mut log, idle);
-    assert!(handle.take_calls().contains(&probe));
-    handle.push_event(HarnessEvent::ModelsProbed {
-        cwd: cwd.into(),
-        result: Ok(one_model_catalog("abandoned")),
-    });
-    assert!(svc.on_harness_readable(&mut log).replies.is_empty());
-    svc.with_probe_checks_held_for_test(|svc| expire_model_lookup(svc, &mut log));
-    finish_checks(&mut svc, &mut log, idle);
-    let models = json!({"op":"models","cwd":cwd});
-    assert!(svc.handle_request(4, true, false, &models, &mut log).reply.is_none());
-    finish_checks(&mut svc, &mut log, idle);
-    assert!(handle.calls().contains(&probe));
+    for ready in [false, true] {
+        let dir = TempDir::new();
+        let project = TempDir::new();
+        let (mut svc, handle, mut log, idle) = checking_project_lookup(&dir, &project);
+        let cwd = project.0.to_str().unwrap();
+        let probe = RecordedCall::ProbeModels { cwd: cwd.into() };
+        finish_checks(&mut svc, &mut log, idle);
+        assert!(handle.take_calls().contains(&probe));
+        handle.push_event(HarnessEvent::ModelsProbed {
+            cwd: cwd.into(),
+            result: Ok(one_model_catalog("m/wanted")),
+        });
+        assert!(svc.on_harness_readable(&mut log).replies.is_empty());
+        expire_during_folder_check(&mut svc, &mut log, idle, ready);
+        finish_checks(&mut svc, &mut log, idle);
+        let models = json!({"op":"models","cwd":cwd});
+        assert!(svc.handle_request(4, true, false, &models, &mut log).reply.is_none());
+        finish_checks(&mut svc, &mut log, idle);
+        assert!(handle.calls().contains(&probe));
+    }
 }
 
 #[test]
