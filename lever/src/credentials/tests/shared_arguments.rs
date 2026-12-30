@@ -105,3 +105,48 @@ fn the_header_with_quotes_in_json_is_an_instruction_example_only() {
     });
     assert!(crowbar_protocol::lever::ProjectPreferences::read(&example.to_string()).is_err());
 }
+
+#[test]
+fn nested_quotes_and_json_closers_can_follow_a_whole_reference() {
+    let blocked: Vec<_> = [
+        r#"curl -H "Authorization: Bearer <your token>""#,
+        r#"curl -d "client_secret=<your secret>""#,
+        r#"alias deploy='TOKEN="$TOKEN"'"#,
+        r#"sh -c 'GH_TOKEN="$(gh auth token)"'"#,
+        r#"{"actions":[{"id":"login","name":"Login","command":"GH_TOKEN=$(gh auth token)"}]}"#,
+        r#"{"actions":[{"id":"login","name":"Login","command":"tool --password <password>"}]}"#,
+    ]
+    .into_iter()
+    .filter(|text| in_definition(text))
+    .collect();
+    assert!(blocked.is_empty(), "{blocked:?}");
+}
+
+#[test]
+fn complete_assignments_cannot_discard_suffixes_after_their_outer_quote() {
+    let missed: Vec<_> = [
+        r#"export "PASSWORD=$TOKEN"!"#,
+        r#"curl -d "client_secret=$CLIENT_SECRET"!"#,
+        r#"curl -H "Authorization: Bearer $TOKEN"!"#,
+        r#"curl -H "Authorization: Bearer $(gh auth token)"!"#,
+    ]
+    .into_iter()
+    .filter(|text| !in_definition(text))
+    .collect();
+    assert!(missed.is_empty(), "{missed:?}");
+}
+
+proptest! {
+    #[test]
+    fn adjacent_text_never_completes_a_reference(
+        punctuation in r"[,!?.;)}\[\]]{1,12}",
+        suffix in "[A-Za-z0-9_-]{3,20}",
+    ) {
+        for header in ["Password: ", "PASSWORD=", "Authorization: Bearer "] {
+            for reference in ["$TOKEN", "${TOKEN}", "$(gh auth token)", "${{ secrets.KEY }}", "<your token>"] {
+                let text = format!("{header}{reference}{punctuation}{suffix}");
+                prop_assert!(in_definition(&text), "{}", text);
+            }
+        }
+    }
+}
