@@ -377,3 +377,38 @@ fn the_machine_control_leaves_the_folder_order_alone_and_waits_for_pastes_before
         assert_eq!(m.agent.project().linked.drafts[0].text, "See page four");
     });
 }
+
+#[gpui::test]
+fn a_linked_thread_explains_why_messages_wait_and_only_offers_stop_on_a_working_turn(cx: &mut TestAppContext) {
+    let (view, win, sent) = owner_search(cx, 360.);
+    let mut row = LinkedThread {
+        target: OwnedThread {
+            place: link().place,
+            thread: "chapter".into(),
+        },
+        title: String::new(),
+        state: ThreadState::Working,
+        start: ProjectStart::default(),
+        turn: Some(1),
+        waiting: false,
+    };
+    click_drawer_control(&view, win, "linked-search");
+    deliver_linked(&view, win, search_request(&sent, ""), results(vec![row.clone()]));
+    for (control, turn) in [("linked-open:chapter", Some(1)), ("linked-refresh", None)] {
+        row.turn = turn;
+        click_drawer_control(&view, win, control);
+        let (serial, _) = request(&sent);
+        deliver_linked(
+            &view,
+            win,
+            serial,
+            visited(ProjectReport::Opened {
+                thread: Box::new(row.clone()),
+                turns: Vec::new(),
+                before: None,
+            }),
+        );
+        assert!(has(win, Role::Status, "Shared messages appear when work ends."));
+        assert_eq!(has(win, Role::Button, "Stop on Writer"), turn.is_some());
+    }
+}

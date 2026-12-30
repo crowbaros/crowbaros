@@ -198,6 +198,23 @@ fn the_terminal_returns_to_the_verified_owner_and_reports_an_incomplete_offline_
         .unwrap();
     let record = || request(&owner, &json!({"op":"resume","thread":thread}));
     super::super::wait_for("the first turn", || record()["turns"][0]["state"] == "done");
+    let db = rusqlite::Connection::open(super::super::database_in(&owner.state())).unwrap();
+    db.execute(
+        "INSERT INTO subagents(id,thread_id,turn_number,harness_instance,harness_session_id,title,state,created_at,seq)
+         VALUES('sub',?1,1,'fixture','sub-session','Check','working',1,1)",
+        [thread],
+    )
+    .unwrap();
+    let working = works(&visitor, &["fleet", "open", &here, &id, thread]);
+    assert!(
+        working.contains("working")
+            && working.contains("Shared messages appear when work ends.")
+            && !working.contains("First pass"),
+        "{working}"
+    );
+    db.execute("UPDATE subagents SET state='done',ended_at=2 WHERE id='sub'", [])
+        .unwrap();
+    drop(db);
     let opened = works(&visitor, &["fleet", "open", &here, &id, thread]);
     assert!(
         opened.contains("Read First pass") && opened.contains(thread) && opened.contains(&id),

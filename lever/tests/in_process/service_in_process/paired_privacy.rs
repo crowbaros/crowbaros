@@ -123,6 +123,19 @@ pub(crate) fn check_visible_history(dir: &TempDir, thread: &str, title: &str, me
         14,
         json!({"op":"paired-threads","action":"open","destination":owner,"thread":thread}),
     );
+    let cached = machines.ask(
+        1,
+        15,
+        json!({"op":"paired-threads","action":"list","owner":owner["pair"]}),
+    );
+    let row = &list["page"]["threads"][0];
+    let saved = &cached["page"]["threads"][0];
+    assert_eq!(row["thread"], thread);
+    assert_eq!(saved["thread"], thread);
+    assert_eq!(
+        [&row["title"], &opened["record"]["row"]["title"], &saved["title"]],
+        [&json!(title); 3]
+    );
     let review = machines.ask(
         0,
         15,
@@ -138,8 +151,6 @@ pub(crate) fn check_visible_history(dir: &TempDir, thread: &str, title: &str, me
     let received = machines.ask(1, 18, json!({"op":"paired-threads","action":"list"}));
     let record = &opened["record"];
     let review = &review["review"];
-    let row = &list["page"]["threads"][0];
-    assert_eq!(row["thread"], thread);
     assert_eq!(
         (
             record["withheld"] == true,
@@ -151,16 +162,13 @@ pub(crate) fn check_visible_history(dir: &TempDir, thread: &str, title: &str, me
         (true, 1, true, true, 1)
     );
     assert_eq!(
-        [
-            &row["title"],
-            &record["row"]["title"],
-            &review["title"],
-            &received["page"]["threads"][0]["title"]
-        ],
-        [&json!(title); 4]
+        [&review["title"], &received["page"]["threads"][0]["title"]],
+        [&json!(title); 2]
     );
     assert_eq!(record["turns"][0]["message"], message);
+    assert_eq!(record["turns"][0]["answer"], answer);
     assert_eq!(resumed["turns"][0]["message"], message);
+    assert!(resumed["turns"][0]["acts"].as_array().is_none_or(Vec::is_empty));
     assert_eq!(resumed["turns"][0]["answer"], answer);
     for mut machine in machines.0 {
         machine.service.shutdown(&mut machine.log).unwrap();
@@ -500,4 +508,55 @@ fn desktop_action(thing: &str, act: &str, mutates: bool) {
     finish_turn(&mut svc, &handle, &mut log, &thread, 1);
     svc.shutdown(&mut log).unwrap();
     check_after_restart(&dir, &thread);
+}
+
+#[test]
+fn paired_privacy_shares_answer_text_but_never_command_details_from_a_harness_shell() {
+    let dir = TempDir::new();
+    let (mut service, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let sent = service.handle_request(
+        1,
+        false,
+        false,
+        &json!({"op":"send","text":"Check the desktop"}),
+        &mut log,
+    );
+    let thread = sent.reply.unwrap()["thread"].as_str().unwrap().to_owned();
+    drive_init_and_session(&mut service, &handle, &mut log, &thread, "ses-shell", "ask-first");
+    handle.push_events([
+        HarnessEvent::Act {
+            thread_id: thread.clone(),
+            harness_call_id: "command-1".into(),
+            is_new: true,
+            kind: Some("command".into()),
+            title: Some("crowbar windows list".into()),
+            state: Some("done".into()),
+            detail: Some("Draft window, Notes window".into()),
+        },
+        HarnessEvent::TextChunk {
+            thread_id: thread.clone(),
+            text: "Draft window".into(),
+        },
+        HarnessEvent::PromptFinished {
+            thread_id: thread.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Done,
+        },
+    ]);
+    service.on_harness_readable(&mut log);
+    let local = service
+        .handle_request(1, true, false, &json!({"op":"resume","thread":thread}), &mut log)
+        .reply
+        .unwrap();
+    assert!(local.to_string().contains("Notes window"), "{local}");
+    service.shutdown(&mut log).unwrap();
+    let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
+    db.execute(
+        "INSERT INTO turns(thread_id,turn_number,message,answer,state,created_at,from_person,private_activity)
+         VALUES(?1,2,'Private follow-up','Other window','done',2,1,1)",
+        [&thread],
+    )
+    .unwrap();
+    drop(db);
+    check_visible_history(&dir, &thread, "Check the desktop", "Check the desktop", "Draft window");
 }
