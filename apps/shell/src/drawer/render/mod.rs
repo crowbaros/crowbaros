@@ -312,6 +312,42 @@ impl AgentSurface {
     }
 }
 
+fn empty_thread_notice(state: &agent::AgentState) -> Option<(&'static str, String)> {
+    if !state.configured() || !state.connected() {
+        Some((
+            "Agent is not reachable",
+            "The Agent is not reachable right now. The drawer reconnects automatically once it is.".into(),
+        ))
+    } else if state.in_side() {
+        Some((
+            "Ask in Side",
+            "The parent keeps working. Side starts with its access and can work in the same folder. To bring an answer back, select the part you want and choose Add to conversation.".into(),
+        ))
+    } else if state.no_harness() {
+        Some((
+            "No harness is on",
+            "You can keep editing. Turn on a harness in Lever Settings to send.".into(),
+        ))
+    } else if let Some(harness) = state.no_harness_signed_in() {
+        Some((
+            "No harness is signed in",
+            format!(
+                "Sign in to {} below to send. You can write your message now, and it stays here.",
+                harness.config.name
+            ),
+        ))
+    } else if let Some(reason) = state.missing_model() {
+        Some(("No Model available", reason.to_owned()))
+    } else if state.no_models_available() {
+        Some((
+            "No Model available",
+            state.no_models_message(state.last_pick_instance()),
+        ))
+    } else {
+        None
+    }
+}
+
 fn thread_notice(controller: &AgentRenderSnapshot) -> Option<String> {
     let state = &controller.state;
     controller
@@ -1045,127 +1081,57 @@ impl Render for AgentSurface {
                     body
                 },
             );
-        } else {
-            let (title, says): (&str, String) = if !state.configured() || !state.connected() {
-                (
-                    "Agent is not reachable",
-                    "The Agent is not reachable right now. The drawer reconnects automatically once it is.".into(),
-                )
-            } else if state.in_side() {
-                (
-                    "Ask in Side",
-                    "The parent keeps working. Side starts with its access and can work in the same folder. To bring an answer back, select the part you want and choose Add to conversation.".into(),
-                )
+        } else if let Some((title, says)) = empty_thread_notice(state) {
+            let settings = if state.in_side() || !state.connected() || state.no_harness_signed_in().is_some() {
+                None
             } else if state.no_harness() {
-                (
-                    "No harness is on",
-                    "You can keep editing. Turn on a harness in Lever Settings to send.".into(),
-                )
-            } else if let Some(harness) = state.no_harness_signed_in() {
-                (
-                    "No harness is signed in",
-                    format!(
-                        "Sign in to {} below to send. You can write your message now, and it stays here.",
-                        harness.config.name
-                    ),
-                )
-            } else if let Some(reason) = state.missing_model().map(str::to_string) {
-                ("No Model available", reason)
+                (!state.thread_options_available()).then_some("empty-open-settings")
+            } else if state.missing_model().is_some() || state.no_models_available() {
+                Some("empty-open-settings-models")
             } else {
-                (
-                    "Start a thread",
-                    "The Agent can ask for window titles and app names. It needs your permission to read the clipboard or see your screen.".into(),
-                )
-            };
-            let signed_out = state.no_harness_signed_in().is_some();
-            let hints =
-                state.configured() && !state.settings_locked() && state.missing_model().is_none() && !signed_out;
-
-            let show_model_actions = !state.in_side()
-                && state.connected()
-                && !state.no_harness()
-                && !signed_out
-                && (state.missing_model().is_some() || state.no_models_available());
-            let (commands, sharing) = hints
-                .then(|| self.start_actions(&controller, short, p, window, cx))
-                .unzip();
-            let group = || {
-                card()
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .gap(px(if short { 4. } else { 8. }))
-            };
-            let explanation = || {
-                div()
-                    .text_size(p.interface.px(style::UI))
-                    .line_height(p.interface.line(20.))
-                    .text_color(rgb(p.muted))
+                None
             };
             body = body
                 .min_h_full()
                 .flex_none()
                 .justify_center()
-                .gap(px(if short { 8. } else { 16. }))
                 .when(short, |b| b.py(px(8.)))
                 .child(
-                    group()
+                    card()
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .gap(px(if short { 4. } else { 8. }))
                         .child(
                             div()
                                 .id("thread-introduction")
                                 .role(Role::Heading)
                                 .aria_label(title)
+                                .aria_description(says.clone())
                                 .text_size(p.interface.px(style::TITLE))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(title),
                         )
-                        .when(!hints, |d| d.child(explanation().child(says.clone())))
-                        .children(commands)
-                        .when(
-                            !state.in_side()
-                                && state.connected()
-                                && state.no_harness()
-                                && !state.thread_options_available(),
-                            |d| {
-                                d.child(div().pt(px(6.)).flex().child(self.primary_button(
-                                    "empty-open-settings",
-                                    "Open Lever Settings",
-                                    ThreadAction::OpenSettings {
-                                        page: Some("harnesses".into()),
-                                    },
-                                    true,
-                                    p,
-                                    cx,
-                                )))
-                            },
+                        .child(
+                            div()
+                                .text_size(p.interface.px(style::UI))
+                                .line_height(p.interface.line(20.))
+                                .text_color(rgb(p.muted))
+                                .child(says),
                         )
-                        .when(show_model_actions, |d| {
-                            d.child(
-                                div()
-                                    .pt(px(4.))
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap(px(8.))
-                                    .child(self.primary_button(
-                                        "empty-open-settings-models",
-                                        "Open Lever Settings",
-                                        ThreadAction::OpenSettings {
-                                            page: Some("harnesses".into()),
-                                        },
-                                        true,
-                                        p,
-                                        cx,
-                                    )),
-                            )
+                        .when_some(settings, |d, id| {
+                            d.child(div().pt(px(4.)).flex().child(self.primary_button(
+                                id,
+                                "Open Lever Settings",
+                                ThreadAction::OpenSettings {
+                                    page: Some("harnesses".into()),
+                                },
+                                true,
+                                p,
+                                cx,
+                            )))
                         }),
-                )
-                .when_some(sharing, |b, sharing| {
-                    b.child(
-                        group()
-                            .child(explanation().debug_selector(|| "thread-privacy".to_owned()).child(says))
-                            .child(sharing),
-                    )
-                });
+                );
         }
 
         if view == View::Choice && !split && state.list_view() && !controller.project.saved.is_empty() {
