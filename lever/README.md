@@ -6775,10 +6775,13 @@ planning access, whatever mode the person chose for it.
 `roles` lists the definitions in scope for each receiving instance, even
 one that is unavailable. Check `requires` against the target's access.
 A null `source` identifies an example. A personal definition names the
-`selected` file and the files it `shadowed`. Use `revision` for a message
-that selects a personal file. It is null for an empty Agent home. An
-optional `problem` explains why a role or team cannot be chosen.
-`members` appears when this parent has a teammate it can resume.
+`selected` file and the files it `shadowed`. Its `blob` identifies the
+selected file's contents. The catalogue's `revision` identifies the
+whole Agent home and is null for an empty home. An optional `problem`
+explains why a role or team cannot be chosen. `members` appears when
+this parent has a teammate it can resume. Filtering by harness narrows
+targets, roles and returning teammates. A team’s availability still
+takes all its members’ harnesses into account.
 
 `copies` says whether a delegate that can change files could have [its own
 copy](#where-a-delegate-works), as `"available":true`, or `false` with a `why`.

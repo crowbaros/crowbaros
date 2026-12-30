@@ -3408,7 +3408,20 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
          Can read files. Cannot run commands or edit the project. The harness can contact its provider. Free hosted Models only.\n  \
          opencode/example-free  high\n  \
          Give it a task with --access files-only\n\
-         other  Other · Read-only delegates need Antigravity 1.5.30 or newer.\n"
+         other  Other · Read-only delegates need Antigravity 1.5.30 or newer.\n\
+         Team · second-look · CrowbarOS example · researcher, reviewer\n\
+         Role · example · implementer · CrowbarOS example · Needs edits\n\
+         Role · example · researcher · CrowbarOS example\n\
+         Role · example · reviewer · CrowbarOS example\n\
+         Role · example · tester · CrowbarOS example · Needs commands\n\
+         Role · other · implementer · CrowbarOS example · Needs edits\n\
+         Role · other · researcher · CrowbarOS example\n\
+         Role · other · reviewer · CrowbarOS example\n\
+         Role · other · tester · CrowbarOS example · Needs commands\n\
+         Role · work · implementer · CrowbarOS example · Needs edits\n\
+         Role · work · researcher · CrowbarOS example\n\
+         Role · work · reviewer · CrowbarOS example\n\
+         Role · work · tester · CrowbarOS example · Needs commands\n"
     );
 
     let tasks = lab.run(&["tasks", "t-01a2b3c4d5e6"], "");
