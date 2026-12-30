@@ -292,3 +292,66 @@ fn a_desktop_share_never_starts_if_its_privacy_marker_cannot_be_saved() {
     finish_turn(&mut svc, &handle, &mut log, &thread, 1);
     svc.shutdown(&mut log).unwrap();
 }
+
+#[test]
+fn a_different_local_harness_cannot_supply_access_for_an_arriving_thread() {
+    let source = TempDir::new();
+    let target = TempDir::new();
+    let (mut service, handle, mut log, _) = build_service(&source, full_capabilities(), None);
+    let sent = service.handle_request(
+        1,
+        true,
+        false,
+        &json!({"op":"send","text":"Read the heading"}),
+        &mut log,
+    );
+    let thread = sent.reply.unwrap()["thread"].as_str().unwrap().to_owned();
+    drive_init_and_session(&mut service, &handle, &mut log, &thread, "ses-book", "ask-first");
+    finish_turn(&mut service, &handle, &mut log, &thread, 1);
+    let mut machines = Pair([
+        Machine {
+            service,
+            log,
+            replies: HashMap::new(),
+        },
+        Machine::start(&target),
+    ]);
+    let (_, destination) = machines.share();
+    let review = machines.ask(
+        0,
+        15,
+        json!({"op":"paired-threads","action":"review","destination":destination,"thread":thread}),
+    );
+    let moved = machines.ask(
+        0,
+        16,
+        json!({"op":"paired-threads","action":"move","review":review["review"]}),
+    );
+    assert_eq!(moved["result"], "moved");
+    let id = &moved["thread"];
+    let added = machines.ask(
+        1,
+        17,
+        json!({"op":"add-instance","instance":{"id":"other","name":"Other","kind":"acp","program":"example"}}),
+    );
+    assert_eq!(added["reply"], "instance");
+    let receiver = &mut machines.0[1];
+    catalog::settle_instances(&mut receiver.service, &mut receiver.log);
+    for instance in ["fake", "other"] {
+        let send = json!({"op":"send","thread":id,"text":"Continue here","instance":instance});
+        let refused = receiver
+            .service
+            .handle_request(18, true, false, &send, &mut receiver.log);
+        let reply = refused
+            .reply
+            .unwrap_or_else(|| project_reply(&mut receiver.service, &mut receiver.log, 18));
+        assert_eq!(reply["code"], "invalid-mode", "{reply}");
+    }
+    let resumed = machines.ask(1, 19, json!({"op":"resume","thread":id}));
+    assert_eq!(resumed["mode"], crowbar_protocol::lever::CHOOSE_ACCESS);
+    assert_eq!(resumed["instance"], "fake");
+    assert_eq!(resumed["turns"].as_array().unwrap().len(), 1);
+    for mut machine in machines.0 {
+        machine.service.shutdown(&mut machine.log).unwrap();
+    }
+}

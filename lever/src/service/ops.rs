@@ -3307,14 +3307,14 @@ impl Service {
             } else {
                 inst.kind.configured_access() || self.configured_access(&meta.harness_instance)
             };
-        if meta.mode == CHOOSE_ACCESS && !origin.can_choose_access()
-            || parsed.requested_mode.is_none()
-                && (moving_access
-                    || meta.mode == CHOOSE_ACCESS
-                    || !requested_different_target
-                        && inst.kind.configured_access()
-                        && AccessMode::parse(&meta.mode).is_none())
-        {
+        let received_without_access =
+            meta.mode == CHOOSE_ACCESS && meta.effective_handoff_kind() == Some(HandoffKind::Paired);
+        let needs_mode = moving_access
+            || received_without_access
+            || !requested_different_target
+                && (meta.mode == CHOOSE_ACCESS
+                    || inst.kind.configured_access() && AccessMode::parse(&meta.mode).is_none());
+        if received_without_access && !origin.can_choose_access() || needs_mode && parsed.requested_mode.is_none() {
             return Err(error_outcome(ErrorCode::InvalidMode, CHOOSE_FIRST));
         }
 
