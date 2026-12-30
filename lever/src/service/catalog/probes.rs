@@ -254,12 +254,17 @@ impl Service {
     pub(in crate::service) fn start_probes(&mut self, instance: &str) {
         let cat = self.catalog.instance_mut(instance);
         cat.reading_keys = None;
-        let probes: Vec<_> = cat
-            .probes
-            .iter()
-            .filter(|p| matches!(p.stage, Stage::Starting) && !p.readers.is_empty())
-            .map(|p| p.target.clone())
-            .collect();
+        let mut probes = Vec::new();
+        cat.probes.retain_mut(|pending| {
+            if matches!(pending.stage, Stage::Starting) {
+                if pending.readers.is_empty() {
+                    return false;
+                }
+                pending.timed_out = false;
+                probes.push(pending.target.clone());
+            }
+            true
+        });
         for probe in probes {
             self.begin_probe(instance, probe);
         }

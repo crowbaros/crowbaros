@@ -1232,23 +1232,23 @@ impl Service {
     }
 
     fn slot_has_work_besides_attachment(&self, key: &HarnessKey) -> bool {
-        key.thread_id().is_some_and(|tid| {
-            self.terminal_reads.has_work_for_thread(tid)
-                || self.captures.has_turn_work_for_thread(tid)
-                || self.waits.has_work_for_thread(tid)
-                || self.pending_actions.has_work_for_thread(tid)
-                || self.has_harness_image_work_for_thread(tid)
-        }) || self.slot_has_requests(key)
+        self.slot_has_session_work(key)
+            || key.thread_id().is_some_and(|tid| {
+                self.terminal_reads.has_work_for_thread(tid)
+                    || self.captures.has_turn_work_for_thread(tid)
+                    || self.waits.has_work_for_thread(tid)
+                    || self.pending_actions.has_work_for_thread(tid)
+                    || self.has_harness_image_work_for_thread(tid)
+            })
+            || self.catalog.has_active_work_for(key)
             || self
                 .harnesses
                 .harness(key)
                 .is_some_and(|h| h.probing_models() || h.has_pending_events())
     }
 
-    fn slot_has_requests(&self, key: &HarnessKey) -> bool {
-        self.turns.has_active_work_for(key)
-            || self.catalog.has_active_work_for(key)
-            || self.discovery.has_active_work_for(key)
+    fn slot_has_session_work(&self, key: &HarnessKey) -> bool {
+        self.turns.has_active_work_for(key) || self.discovery.has_active_work_for(key)
     }
 
     fn slot_report_wait(&self, key: &HarnessKey) -> Option<Duration> {

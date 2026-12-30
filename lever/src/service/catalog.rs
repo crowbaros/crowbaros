@@ -715,16 +715,14 @@ impl CatalogState {
         let overdue = |reader: &Reader| matches!(reader, Reader::SetModel(change) if now.duration_since(change.asked) >= search::TIMEOUT);
         let mut affected = Vec::new();
         for (instance, catalog) in &mut self.by_instance {
-            let mut expired = false;
             for probe in &mut catalog.probes {
-                if !probe.timed_out && !probe.readers.iter().any(overdue) {
+                if !probe.readers.iter().any(overdue) {
                     continue;
                 }
-                expired = true;
                 probe.timed_out = true;
                 probe.forget(|reader| {
                     if !overdue(reader) {
-                        return matches!(reader, Reader::Background(None));
+                        return false;
                     }
                     replies.extend(reader.refusal(
                         &ErrorCode::HarnessError,
@@ -733,7 +731,13 @@ impl CatalogState {
                     true
                 });
             }
-            if expired {
+            if catalog.probes.iter().any(|probe| probe.timed_out)
+                && !catalog
+                    .probes
+                    .iter()
+                    .flat_map(|p| &p.readers)
+                    .any(|r| r.peer().is_some())
+            {
                 affected.push(HarnessKey::Probe(instance.clone()));
             }
         }
@@ -2552,7 +2556,7 @@ impl Service {
     pub(super) fn kill_harnesses_overdue_to_change(&mut self, log: &mut Log) -> Effects {
         let mut effects = Effects::default();
         for key in self.catalog.expire_model_lookups(&mut effects.replies) {
-            if !self.slot_has_requests(&key) {
+            if !self.slot_has_session_work(&key) {
                 effects.extend(self.kill_harness_slot(&key, "it did not list its Models in time", log));
             }
         }

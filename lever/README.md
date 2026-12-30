@@ -2633,7 +2633,9 @@ ACP today:
   the catalog's 24 seconds. If it expires, Lever refuses that change with
   `harness-error` and releases the thread. Other requests on the same
   process, including a session deletion, can finish before Lever stops
-  the stalled process. A late list cannot apply the refused change.
+  the stalled process. Background reads alone do not keep it running.
+  A late list cannot apply the refused change. If the process was still
+  starting, a retry can ask for the list once it is ready.
 - **Lever reads at most 256 KiB from the harness each time it wakes**, so a
   harness that never stops writing holds back neither Lever's peers nor a stop
   signal. A harness that writes more than 16 MiB with no line end is stopped,
