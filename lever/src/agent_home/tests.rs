@@ -935,6 +935,17 @@ fn role_instructions_can_discuss_authorization_and_token_limits() {
         "Check the header: Content-Security-Policy must block inline scripts.",
         "Check --max-tokens=4096, token_limit=1000 and max_output_tokens: 512.",
         "Check the password: reject empty values.",
+        "Check authorization: reject requests without a valid session.",
+        "Check authorization: deny anonymous requests.",
+        "Check authorization: reject missing sessions.",
+        "Check authorization: lever/src/service",
+        "Check the api_key: read it from the keyring.",
+        "- **Authorization:** confirm each route checks the caller.",
+        "Password: reject empty values.",
+        "Token: check expiry.",
+        "On each pass:\n    1. Read the diff.",
+        "Check these tokens:\n    1. Expiry",
+        "Review authorization:\n    - Confirm each route checks the caller.",
         "On each pass:\n1. Read the diff.",
         "Check these tokens:\n1. Expiry",
         "Check authorization: lever/src/service/requests.rs",
@@ -956,6 +967,16 @@ fn a_role_cannot_save_headers_or_quoted_credentials() {
         "Authorization: Token example123",
         "Authorization: ApiKey example123",
         "Proxy-Authorization: Custom example",
+        "Authorization: Custom example123",
+        "Use password: example/123.abc",
+        "Password:\n    example123",
+        "Use Bearer\n    example123token456",
+        "Password:\n    opensesame",
+        "**Password:**\n    example123",
+        "Authorization:\n    ApiKey example123",
+        "X-API-Key:\n    opensesame",
+        "Authorization: Bearer\n    example",
+        "Use bearer token\n    example123token456",
         "**Password:** example123",
         "`X-API-Key`: example123",
         "__Password:__ example123",
@@ -969,7 +990,7 @@ fn a_role_cannot_save_headers_or_quoted_credentials() {
             .request(edit(path, None, text))
             .is_err_and(|error| error.message.contains("credentials"))
     });
-    assert_eq!(refused, [true; 14]);
+    assert_eq!(refused, [true; 24]);
 }
 
 #[test]

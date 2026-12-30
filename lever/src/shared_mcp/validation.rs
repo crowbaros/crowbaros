@@ -87,7 +87,16 @@ fn token_limit(field: &str, value: &str) -> bool {
         && value.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-fn credential_assignment(line: &str) -> bool {
+fn list_item(line: &str) -> Option<&str> {
+    let (marker, item) = line.trim_start().split_once(char::is_whitespace)?;
+    let numbered = marker
+        .strip_suffix(['.', ')'])
+        .is_some_and(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()));
+    (numbered || matches!(marker, "-" | "+" | "*")).then(|| item.trim_start())
+}
+
+fn credential_assignment(line: &str, following: Option<&str>) -> bool {
+    let line = list_item(line).unwrap_or(line).trim_start();
     line.match_indices(['=', ':']).any(|(at, separator)| {
         let label = line[..at].trim_end();
         let quotes = ['"', '\''];
@@ -100,30 +109,45 @@ fn credential_assignment(line: &str) -> bool {
         if matches!(field, "key" | "header" | "headers") || !private_field(field) {
             return false;
         }
-        let rest = line[at + 1..].trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '_' | '`'));
+        let decoration = |c: char| c.is_whitespace() || matches!(c, '*' | '_' | '`');
+        let mut rest = line[at + 1..].trim_start_matches(decoration);
+        if rest.is_empty()
+            && let Some(next) = following
+            && next.starts_with(char::is_whitespace)
+            && list_item(next).is_none()
+        {
+            rest = next.trim_start_matches(decoration);
+        }
         if rest.is_empty() || rest.starts_with('=') {
             return false;
         }
-        let value = rest
+        let mut words = rest
             .split_whitespace()
-            .next()
-            .unwrap_or_default()
-            .trim_matches(|c: char| !c.is_ascii_alphanumeric());
+            .map(|word| word.trim_matches(|c: char| !c.is_ascii_alphanumeric()));
+        let value = words.next().unwrap_or_default();
         if token_limit(field, value) {
             return false;
         }
         if separator == "=" || label.ends_with(quotes) || rest.starts_with(quotes) {
             return true;
         }
-        if field.ends_with("api-key") || field.ends_with("api_key") || field.ends_with("apikey") {
-            return true;
+        let next = words.next();
+        if field.ends_with("authorization") {
+            if plain != field && value.contains('/') && !value.bytes().any(|byte| byte.is_ascii_digit()) {
+                return false;
+            }
+            if matches!(value, "basic" | "bearer" | "token" | "apikey" | "api-key" | "digest")
+                || next.is_some_and(looks_like_value)
+                || plain == field && words.next().is_none() && !rest.ends_with(['.', '!', '?'])
+            {
+                return true;
+            }
         }
-        if plain != field && value.contains('/') && Path::new(value).extension().is_some() {
-            return false;
-        }
-        field.ends_with("authorization")
-            || plain == field && matches!(field, "password" | "passwd" | "passphrase" | "secret" | "token")
-            || looks_like_value(value)
+        let api_key = field.ends_with("api-key") || field.ends_with("api_key") || field.ends_with("apikey");
+        looks_like_value(value)
+            || next.is_none()
+                && (api_key
+                    || plain == field && matches!(field, "password" | "passwd" | "passphrase" | "secret" | "token"))
     })
 }
 
@@ -132,17 +156,27 @@ fn looks_like_value(value: &str) -> bool {
 }
 
 pub(crate) fn credential_in_prose(lower: &str) -> bool {
-    known_key(lower)
-        || url_credentials(lower)
-        || lower
-            .lines()
-            .any(|line| credential_assignment(line) || credential_words(line))
+    if known_key(lower) || url_credentials(lower) {
+        return true;
+    }
+    let mut lines = lower.lines().peekable();
+    while let Some(line) = lines.next() {
+        if credential_assignment(line, lines.peek().copied()) {
+            return true;
+        }
+    }
+    credential_words(lower)
 }
 
-fn credential_words(line: &str) -> bool {
+fn credential_words(text: &str) -> bool {
     let mut previous = "";
     let mut after_bearer_token = false;
-    for value in line.split(|c: char| c.is_whitespace() || matches!(c, ':' | '=')) {
+    let values = text.lines().flat_map(|line| {
+        list_item(line)
+            .unwrap_or(line)
+            .split(|c: char| c.is_whitespace() || matches!(c, ':' | '='))
+    });
+    for value in values {
         let value = value.trim_matches(|c: char| !c.is_ascii_alphanumeric());
         if value.is_empty() {
             continue;
