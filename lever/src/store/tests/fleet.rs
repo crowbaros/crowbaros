@@ -480,7 +480,7 @@ fn handoff_recovery_selects_only_contacted_members_of_the_exact_parent_pairing_a
     ] {
         assert!(!store.prior_group(&different).unwrap().unwrap().1);
     }
-    assert_eq!(open("parent", &pair("B"), "owner"), [id.clone()]);
+    assert_eq!(open("parent", &pair("B"), "owner"), std::slice::from_ref(id));
     assert!(open("other", &pair("B"), "owner").is_empty());
     assert!(open("parent", &pair("C"), "owner").is_empty());
     assert!(open("parent", &changed, "owner").is_empty());
