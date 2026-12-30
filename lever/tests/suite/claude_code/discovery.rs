@@ -1154,3 +1154,86 @@ fn an_explicit_relocation_updates_an_unopened_thread_and_resumes_in_its_new_fold
     assert_eq!(launch["cwd"], json!(moved));
     assert_eq!(launch["session_id"], FIRST);
 }
+
+#[test]
+fn native_controls_import_keeps_workflow_readers_and_ignores_unrelated_transcripts() {
+    let dir = TempDir::new();
+    let cwd = dir.0.join("books");
+    fs::create_dir(&cwd).unwrap();
+    let path = session(&dir.0.join("account"), &cwd, FIRST);
+    let folder = path.with_extension("").join("subagents/workflows/wf_01234567-abc");
+    fs::create_dir_all(&folder).unwrap();
+    let red = "a1000000000000001";
+    let blue = "a2000000000000002";
+    let message = |role: &str, content: Value| json!({"type":role,"cwd":cwd,"sessionId":FIRST,"message":{"role":role,"content":content}});
+    let mut result = message(
+        "user",
+        json!([{"type":"tool_result","tool_use_id":"toolu_workflow","content":"Workflow running"}]),
+    );
+    result["toolUseResult"] = json!({"taskId":"w10000000","status":"async_launched","taskType":"local_workflow","workflowName":"Survey","runId":"wf_01234567-abc","transcriptDir":dir.0.join("unrelated")});
+    fs::write(&path,lines(&[
+        message("user",json!("Review the books.")),
+        message("assistant",json!([{"type":"tool_use","id":"toolu_workflow","name":"Workflow","input":{"script":"export const meta = {}"}}])),
+        result,
+        message("assistant",json!([{"type":"text","text":"One reader finished."}])),
+    ])).unwrap();
+    fs::write(
+        folder.join("journal.jsonl"),
+        lines(&[
+            json!({"type":"started","label":"Check red","agentId":red}),
+            json!({"type":"started","label":"Check blue","agentId":blue}),
+            json!({"type":"started","label":"Wrong session","agentId":"a3000000000000003","sessionId":SECOND}),
+            json!({"type":"started","label":"Wrong path","agentId":"../hidden"}),
+            json!({"type":"failed","agentId":red}),
+            json!({"type":"result","agentId":blue,"result":"Found blue.","sessionId":FIRST}),
+        ]),
+    )
+    .unwrap();
+    fs::write(
+        folder.join(format!("agent-{red}.meta.json")),
+        r#"{"stoppedByUser":true}"#,
+    )
+    .unwrap();
+    let child = |role: &str, content: Value| {
+        let mut row = message(role, content);
+        row["isSidechain"] = json!(true);
+        row["agentId"] = json!(blue);
+        row
+    };
+    let mut foreign = child("user", json!("Foreign session"));
+    foreign["sessionId"] = json!(SECOND);
+    fs::write(folder.join(format!("agent-{blue}.jsonl")),lines(&[
+        foreign, child("user",json!("Read blue.")),
+        child("assistant",json!([{"type":"text","text":"Checking."},{"type":"tool_use","id":"toolu_read","name":"Read","input":{"file_path":"chapter"}}])),
+        child("user",json!([{"type":"tool_result","tool_use_id":"toolu_read","content":"pages"}])),
+        child("assistant",json!([{"type":"text","text":"Found blue."}])),
+    ])).unwrap();
+    let (_lever, mut peer) = configured_parent(&dir.0, json!({}));
+    let rows = list(&mut peer, 1);
+    let saved = resume(&mut peer, rows[0]["thread"].as_str().unwrap());
+    let helpers = saved["turns"][0]["subagents"].as_array().unwrap();
+    assert_eq!(helpers.len(), 3, "{helpers:?}");
+    assert_eq!(helpers[0]["title"], "Survey");
+    assert_eq!(helpers[1]["state"], "stopped");
+    assert_eq!(helpers[2]["state"], "done");
+    for row in &helpers[1..] {
+        assert_eq!(row["parent"], helpers[0]["subagent"]);
+        assert!(row.get("controls").is_none());
+    }
+    assert_eq!(helpers[2]["messages"][0]["text"], "Read blue.");
+    assert_eq!(helpers[2]["acts"][0]["state"], "done");
+    assert_eq!(helpers[2]["acts"][0]["at"], "Checking.".len());
+    assert_eq!(helpers[2].to_string().matches("Found blue.").count(), 1);
+    assert_no_claude_internals(
+        &saved,
+        &[
+            red,
+            blue,
+            "Foreign session",
+            "export const meta",
+            "wf_01234567-abc",
+            "Wrong path",
+            "Wrong session",
+        ],
+    );
+}

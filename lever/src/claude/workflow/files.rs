@@ -10,7 +10,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
-pub(super) enum Change {
+pub(in crate::claude) enum Change {
     Started(String),
     Message {
         role: &'static str,
@@ -49,7 +49,16 @@ impl Watch {
             .spawn(move || {
                 let mut files = Files::default();
                 while let Ok(agents) = work.recv() {
-                    let batch = files.read(&root, &home, &session, &run, agents);
+                    if files.directory.is_none() {
+                        files.directory = directory(&root, &session, &run);
+                    }
+                    let mut budget = Budget {
+                        remaining: MAX_LINE,
+                        rows: 256,
+                        more: false,
+                        snapshot: false,
+                    };
+                    let batch = files.read(&root, &home, &session, agents, &mut budget);
                     if publish.send(batch).is_err() {
                         break;
                     }
@@ -80,6 +89,7 @@ struct Budget {
     remaining: u64,
     rows: usize,
     more: bool,
+    snapshot: bool,
 }
 
 impl Cursor {
@@ -113,7 +123,8 @@ impl Cursor {
                 self.closed = true;
                 break;
             }
-            if !line.ends_with(b"\n") {
+            if n == 0 || (!budget.snapshot && !line.ends_with(b"\n")) || budget.snapshot && n as u64 > budget.remaining
+            {
                 break;
             }
             self.offset += n as u64;
@@ -147,48 +158,61 @@ fn directory(root: &Path, session: &str, run: &str) -> Option<PathBuf> {
     found
 }
 
+pub(in crate::claude) fn snapshot(
+    root: &Path,
+    home: &Path,
+    session: &str,
+    directory: PathBuf,
+    remaining: &mut u64,
+) -> Vec<(String, Change)> {
+    let mut files = Files {
+        directory: Some(directory),
+        ..Files::default()
+    };
+    let mut budget = Budget {
+        remaining: *remaining,
+        rows: 65_536,
+        more: false,
+        snapshot: true,
+    };
+    let batch = files.read(root, home, session, Vec::new(), &mut budget);
+    *remaining = budget.remaining;
+    batch.changes
+}
+
 impl Files {
-    fn read(&mut self, root: &Path, home: &Path, session: &str, run: &str, agents: Vec<String>) -> Batch {
+    fn read(&mut self, root: &Path, home: &Path, session: &str, agents: Vec<String>, budget: &mut Budget) -> Batch {
         let mut changes = Vec::new();
-        if self.directory.is_none() {
-            self.directory = directory(root, session, run);
-        }
         let Some(folder) = self.directory.as_deref() else {
             return Batch { changes, drained: true };
-        };
-        let mut budget = Budget {
-            remaining: MAX_LINE,
-            rows: 256,
-            more: false,
         };
         for id in agents.into_iter().take(MAX_READERS) {
             if self.readers.len() < MAX_READERS {
                 self.readers.entry(id).or_default();
             }
         }
-        self.journal
-            .read(root, &folder.join("journal.jsonl"), &mut budget, |row| {
-                let Some(id) = agent_id(&row) else { return };
-                if row.get("sessionId").is_some_and(|owner| owner != session) {
-                    return;
+        self.journal.read(root, &folder.join("journal.jsonl"), budget, |row| {
+            let Some(id) = agent_id(&row) else { return };
+            if row.get("sessionId").is_some_and(|owner| owner != session) {
+                return;
+            }
+            if row["type"] == "started" && self.readers.len() < MAX_READERS {
+                let reader = self.readers.entry(id.into()).or_default();
+                if !reader.started {
+                    reader.started = true;
+                    changes.push((id.into(), Change::Started(row["label"].as_str().unwrap_or("").into())));
                 }
-                if row["type"] == "started" && self.readers.len() < MAX_READERS {
-                    let reader = self.readers.entry(id.into()).or_default();
-                    if !reader.started {
-                        reader.started = true;
-                        changes.push((id.into(), Change::Started(row["label"].as_str().unwrap_or("").into())));
-                    }
-                } else if let Some(reader) = self.readers.get_mut(id) {
-                    match row["type"].as_str() {
-                        Some("result") => reader.end = Some(("done", row["result"].as_str().map(String::from))),
-                        Some("failed") => reader.end = Some(("failed", None)),
-                        _ => {}
-                    }
+            } else if let Some(reader) = self.readers.get_mut(id) {
+                match row["type"].as_str() {
+                    Some("result") => reader.end = Some(("done", row["result"].as_str().map(String::from))),
+                    Some("failed") => reader.end = Some(("failed", None)),
+                    _ => {}
                 }
-            });
+            }
+        });
         for (id, reader) in &mut self.readers {
             let path = folder.join(format!("agent-{id}.jsonl"));
-            reader.cursor.read(root, &path, &mut budget, |row| {
+            reader.cursor.read(root, &path, budget, |row| {
                 if row["isSidechain"] == true && row["sessionId"] == session && row["agentId"] == *id {
                     reader
                         .content

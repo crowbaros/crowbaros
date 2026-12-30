@@ -2755,6 +2755,7 @@ impl Store {
                     continue;
                 }
                 let mut next_act = 0;
+                let mut imported = HashMap::new();
                 for sub in &turn.subagents {
                     let end = sub.after_acts.unwrap_or(turn.acts.len()).clamp(next_act, turn.acts.len());
                     self.import_acts(
@@ -2776,8 +2777,8 @@ impl Store {
                     let inserted = self
                         .conn
                         .execute(
-                            "INSERT OR IGNORE INTO subagents (id, thread_id, turn_number, owner_turn, harness_instance, harness_session_id, title, state, error, created_at, ended_at, seq, at) \
-                             VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                            "INSERT OR IGNORE INTO subagents (id, thread_id, turn_number, owner_turn, harness_instance, harness_session_id, title, state, error, created_at, ended_at, seq, at, parent) \
+                             VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                             params![
                                 sub_id,
                                 thread_id,
@@ -2791,12 +2792,14 @@ impl Store {
                                 turn_time,
                                 activity_seq,
                                 sub.at.map(|at| place_in_kept(&turn.answer, &safe_answer, at) as i64),
+                                sub.parent.as_deref().and_then(|id| imported.get(id)),
                             ],
                         )
                         .map_err(|e| format!("could not insert imported subagent: {e}"))?;
                     if inserted == 0 {
                         continue;
                     }
+                    imported.insert(sub.harness_session_id.as_str(), sub_id.clone());
                     let safe_prompt = super::strip_base64_png_payloads(sub.prompt.as_deref().unwrap_or_default());
                     let safe_reply = super::strip_base64_png_payloads(&sub.answer);
                     for (seq, role, text) in [(1, "prompt", &safe_prompt), (2, "answer", &safe_reply)] {

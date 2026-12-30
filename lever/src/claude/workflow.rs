@@ -1,10 +1,11 @@
 mod files;
+pub(super) use files::{Change, snapshot};
 
 use super::events::usable_task_title;
 use super::{ClaudeHarness, HarnessEvent, RunState, SubagentOwner, configured_dir, is_valid_uuid};
 use crate::fulcrum::strip_share_fences;
 use crate::harness::SubagentLaunch;
-use files::{Change, Watch};
+use files::Watch;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::mpsc::TryRecvError;
@@ -17,7 +18,7 @@ fn agent_id(row: &Value) -> Option<&str> {
     (id.len() == 17 && id.starts_with('a') && id.bytes().all(|b| b.is_ascii_hexdigit())).then_some(id)
 }
 
-fn folder(result: &Value) -> Option<&str> {
+pub(super) fn folder(result: &Value) -> Option<&str> {
     let id = result["runId"].as_str()?;
     (result["status"] == "async_launched"
         && result["taskType"] == "local_workflow"

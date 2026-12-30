@@ -639,6 +639,7 @@ pub struct ImportedAct {
 /// One imported subagent within a turn read from a harness's history.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImportedSubagent {
+    pub parent: Option<String>,
     pub harness_session_id: String,
     pub title: String,
     pub state: String,
