@@ -78,7 +78,7 @@ impl View {
             project: project.clone(),
             ..Session::default()
         });
-        self.home_address.update(cx, |input, cx| input.clear(cx));
+        self.home_address.update(cx, crowbar_ui::TextInput::clear);
         self.home_work(Activity::Machines, window, cx, move |backend| {
             backend.paired_home(Query::Machines(project))
         });

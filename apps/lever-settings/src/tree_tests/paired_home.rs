@@ -34,12 +34,19 @@ fn immediate_escape_takes_one_step_back_and_leaves_the_selection_intact(cx: &mut
     let (view, window) = open("project-instructions", cx);
     let saved = saved_instructions(&view, window);
     press(window, ENTRY);
+    assert_eq!(focus_name(window), "Sharing address");
     let inspect = format!("Inspect offer from Notebook · {}", "B".repeat(43));
     window.simulate_input("127.0.0.1:7143");
     tab_to(window, &inspect);
     window.simulate_keystrokes("enter escape");
     assert_eq!(focus_name(window), "Sharing address");
-    assert_eq!(field_text(window, "Sharing address"), "127.0.0.1:7143");
+    assert_eq!(
+        assert_window_tree(window)
+            .assert_visible(Role::TextInput, "Sharing address")
+            .value
+            .as_deref(),
+        Some("127.0.0.1:7143")
+    );
     press(window, &inspect);
     tab_to(window, PROJECT);
     window.simulate_keystrokes("enter escape");
@@ -55,23 +62,7 @@ fn a_new_local_edit_ends_the_comparison_and_a_fresh_review_shows_the_edit(cx: &m
     inspect(window);
     press(window, PROJECT);
     let updated = "Check the current local release first.";
-    view.read_with(window, |view, _| {
-        let path = crate::state::instructions::project_file("release").unwrap();
-        let read = AgentHomeRequest::Read {
-            path: path.clone(),
-            at: None,
-        };
-        let AgentHomeReply::Read { revision, .. } = view.backend.agent_home(read).unwrap() else {
-            panic!()
-        };
-        view.backend
-            .agent_home(AgentHomeRequest::Edit {
-                path,
-                expected: Some(revision),
-                text: updated.into(),
-            })
-            .unwrap();
-    });
+    assert!(change_elsewhere(&view, window, updated).is_some());
     press(window, "Replace here");
     let tree = assert_window_tree(window);
     tree.assert_visible(Role::Status, "The saved definition changed. Review it again.");
@@ -129,7 +120,7 @@ fn general_reviews_only_non_project_definitions_and_a_page_change_dismisses_the_
                 v.set_palette(
                     UiPalette::from_theme(&theme).with_text_size(TextSize::new(18).unwrap()),
                     cx,
-                )
+                );
             });
         });
         inspect(window);

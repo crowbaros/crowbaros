@@ -155,6 +155,9 @@ fn reviewed_project_preferences_have_a_separate_local_step_that_carries_no_trust
     let setup = json!({"op":"update-project","project":there,"name":"Book","pinned":true,"icon":"pencil",
         "scripts":[{"id":"check","name":"Check","command":"make check","run_on_copy_create":true}]});
     assert_eq!(request(&owner, &setup)["reply"], "project-updated");
+    let own_action = json!({"op":"update-project","project":here,
+        "scripts":[{"id":"prepare","name":"Prepare","command":"make prepare","run_on_copy_create":true}]});
+    assert_eq!(request(&visitor, &own_action)["reply"], "project-updated");
     works(&owner, &["fleet", "save-project", &there, "--action", "check"]);
     let (id, peer) = pair(&owner, &visitor);
     let (mut project_route, address) = route(&owner, &peer, &there);
@@ -201,10 +204,12 @@ fn reviewed_project_preferences_have_a_separate_local_step_that_carries_no_trust
     let after = request(&visitor, &json!({"op":"list-projects"}));
     let local = &after["projects"][0];
     assert_eq!(local["id"], here);
-    assert_eq!(local["path"], before["projects"][0]["path"]);
+    for field in ["path", "folders", "defaults", "trusted_setup"] {
+        assert_eq!(local[field], before["projects"][0][field]);
+    }
     assert_eq!(local["name"], "Book");
-    assert_eq!(local["scripts"][0]["command"], "make check");
-    assert_eq!(local["scripts"][0]["run_on_copy_create"], false);
-    assert_eq!(local["trusted_setup"], before["projects"][0]["trusted_setup"]);
+    assert_eq!(local["scripts"][0], before["projects"][0]["scripts"][0]);
+    assert_eq!(local["scripts"][1]["command"], "make check");
+    assert_eq!(local["scripts"][1]["run_on_copy_create"], false);
     assert!(visitor.rpc_messages().is_empty() && owner.rpc_messages().is_empty());
 }
