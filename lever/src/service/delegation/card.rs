@@ -2,7 +2,7 @@ use super::super::proposed::{Given, Place, Proposed};
 use super::super::thread_access::{acts_freely, has_auto};
 use super::choice::Elsewhere;
 use super::{Service, ThreadMeta};
-use crate::store::{DelegateGroup, FleetGroup};
+use crate::store::{DelegateGroup, FleetGroup, StandingChoice};
 use crowbar_protocol::lever::{
     Assignment, DelegationWhen, HANDOFF_TITLE, SavedChoice, SavedMember, TurnDelegate, full_mode_name, mode_description,
 };
@@ -91,6 +91,29 @@ fn matches_choice(target: &TurnDelegate, request: &DelegateGroup, assignments: &
             && target.matches_assignment(&choice.instance, &choice.model, &choice.effort))
         }
     }
+}
+
+fn matches_retry(target: &TurnDelegate, request: &DelegateGroup, choice: &Assignment) -> bool {
+    if request.team.is_none()
+        && let Some(saved) = &target.saved
+    {
+        saved.messages == request.messages
+            && matches!(saved.members.as_slice(), [pick] if matches_member(pick, choice, request))
+    } else {
+        matches_choice(target, request, std::slice::from_ref(choice))
+    }
+}
+
+fn keeps_choices(chosen: &[StandingChoice], request: &DelegateGroup) -> bool {
+    if chosen.iter().any(|choice| choice.remote.is_some()) {
+        return false;
+    }
+    let mut remaining: Vec<_> = chosen.iter().map(|item| &item.target).collect();
+    request.assignments.iter().all(|choice| {
+        let before = remaining.len();
+        remaining.retain(|target| !matches_retry(target, request, choice));
+        remaining.len() < before
+    })
 }
 
 fn starts_after(after: &[u32]) -> Option<String> {
@@ -331,13 +354,15 @@ impl Service {
 
     fn replaced_choice(&self, request: &DelegateGroup) -> Result<Option<Replaced>, String> {
         let (thread, turn) = (request.thread.as_str(), request.turn);
-        if let Some(requested) = self.recorded().turn_delegate(thread, turn)? {
-            let exact = !request.is_outgoing() && matches_choice(&requested, request, &request.assignments);
-            let already_assigned = self
-                .recorded()
+        let other_group = || {
+            self.recorded()
                 .turn_has_other_group(thread, turn, &request.key)
                 .unwrap_or(true)
-                || self.has_pending_assign(thread, turn, &request.key);
+                || self.has_pending_assign(thread, turn, &request.key)
+        };
+        if let Some(requested) = self.recorded().turn_delegate(thread, turn)? {
+            let exact = !request.is_outgoing() && matches_choice(&requested, request, &request.assignments);
+            let already_assigned = other_group();
             if exact && !already_assigned {
                 return Ok(None);
             }
@@ -352,14 +377,7 @@ impl Service {
             }));
         }
         let chosen = self.recorded().standing_choices(thread, turn)?;
-        let kept = !request.is_outgoing()
-            && chosen.iter().all(|choice| choice.remote.is_none())
-            && request.assignments.iter().all(|choice| {
-                chosen
-                    .iter()
-                    .any(|item| matches_choice(&item.target, request, std::slice::from_ref(choice)))
-            });
-        if chosen.is_empty() || kept {
+        if chosen.is_empty() || !request.is_outgoing() && keeps_choices(&chosen, request) && !other_group() {
             return Ok(None);
         }
         let mut requested = Vec::new();

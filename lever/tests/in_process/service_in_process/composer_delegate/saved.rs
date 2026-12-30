@@ -323,6 +323,10 @@ fn assignment_for(role: &str) -> Value {
 }
 
 fn require_replacement(parent: &mut Parent, choices: Value) {
+    require_review(parent, choices, "Requested: Role reviewer");
+}
+
+fn require_review(parent: &mut Parent, choices: Value, requested: &str) {
     let before = task_count(&parent.db);
     let call = delegate_call(&parent.auth, "replacement", choices);
     let asked = parent.svc.handle_request(2, false, true, &call, &mut parent.log);
@@ -339,7 +343,7 @@ fn require_replacement(parent: &mut Parent, choices: Value) {
         }
         if let Some(card) = effects.broadcasts.into_iter().find(|b| b.message["event"] == "request") {
             let text = card.message["detail"].as_str().unwrap();
-            assert!(text.contains("Requested: Role reviewer"), "{text}");
+            assert!(text.contains(requested), "{text}");
             assert_eq!(parent.answers(&card.message["request"], "no")["ok"], false);
             break;
         }
@@ -349,12 +353,24 @@ fn require_replacement(parent: &mut Parent, choices: Value) {
     assert_eq!(task_count(&parent.db), before);
 }
 
-#[test]
-fn a_failed_reviewer_cannot_be_replaced_by_a_different_role_in_its_report() {
-    let dir = TempDir::new();
-    let mut parent = Parent::new(&dir);
+fn whenever_useful(dir: &TempDir) -> Parent {
+    let mut parent = Parent::new(dir);
     let whenever = json!({"op":"set-delegation","expected":{},"delegation":{"when":"whenever-useful"}});
     assert_eq!(parent.ask(&whenever)["reply"], "ok");
+    parent
+}
+
+fn two_reviewers() -> Value {
+    let reviewer = assignment_for("reviewer")[0].clone();
+    let mut extra = reviewer.clone();
+    extra["brief"] = json!("Also check the figures.");
+    json!([reviewer, extra])
+}
+
+#[test]
+fn a_failed_reviewer_cannot_be_replaced_or_duplicated_in_its_report() {
+    let dir = TempDir::new();
+    let mut parent = whenever_useful(&dir);
     begin_reviewer(&mut parent, 2);
     let first = parent.gives("first", assignment_for("reviewer"));
     assert!(parent.chose(&first));
@@ -362,11 +378,47 @@ fn a_failed_reviewer_cannot_be_replaced_by_a_different_role_in_its_report() {
     let (_, report) = parent.reported(2);
     assert_eq!(report["state"], "failed");
     require_replacement(&mut parent, assignment_for("researcher"));
+    require_replacement(&mut parent, two_reviewers());
     let again = parent.gives("retry", assignment_for("reviewer"));
     assert!(parent.chose(&again));
+    assert_eq!(parent.gives("retry", assignment_for("reviewer")), again);
+    require_replacement(&mut parent, assignment_for("reviewer"));
     parent.child_ends(&again, failed());
     let (_, report) = parent.reported(3);
     assert_eq!(report["state"], "failed");
     require_replacement(&mut parent, assignment_for("researcher"));
+    require_replacement(&mut parent, two_reviewers());
+    parent.svc.shutdown(&mut parent.log).unwrap();
+}
+
+#[test]
+fn the_failed_member_of_a_team_can_retry_alone_without_replacing_the_choice() {
+    let dir = TempDir::new();
+    let mut parent = whenever_useful(&dir);
+    let picked = choice();
+    let sent = send(&mut parent.svc, &mut parent.log, &parent.thread, &picked);
+    assert_eq!(sent["turn"], 2, "{sent}");
+    parent.prompted(2);
+    let research = assignment_for("researcher");
+    let review = assignment_for("reviewer");
+    let mut call = delegate_call(&parent.auth, "team", json!([research[0], review[0]]));
+    call["arguments"]["team"] = json!("second-look");
+    call["arguments"]["report"] = json!("group");
+    let answer = parent
+        .svc
+        .handle_request(2, false, true, &call, &mut parent.log)
+        .reply
+        .unwrap_or_else(|| project_reply(&mut parent.svc, &mut parent.log, 2));
+    assert_eq!(answer["ok"], true, "{answer}");
+    let group: Value = serde_json::from_str(answer["text"].as_str().unwrap()).unwrap();
+    let member = |i: usize| json!({"tasks":[group["tasks"][i]]});
+    parent.child_ends(&member(0), TurnOutcome::Done);
+    parent.child_ends(&member(1), failed());
+    let (report, _) = parent.reported(2);
+    assert!(report.contains("failed") && report.contains("done"), "{report}");
+    require_review(&mut parent, research, "Requested: Team second-look");
+    let retry = parent.gives("retry", review);
+    assert!(parent.chose(&retry));
+    assert_ne!(retry["tasks"][0]["child"], group["tasks"][1]["child"]);
     parent.svc.shutdown(&mut parent.log).unwrap();
 }
