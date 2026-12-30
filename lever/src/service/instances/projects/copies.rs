@@ -6,7 +6,7 @@ use crate::log::{Event, Log};
 use crate::observation::Observation;
 use crate::project::ProjectError;
 use crate::project::copies::{self, CopySource, SetAside, unavailable};
-use crate::project::recovery::{copy::SavedStart, integration};
+use crate::project::recovery::{Keeper, copy::SavedStart, integration};
 use crate::service::wire::{PeerReply, RequestOutcome, error_outcome, error_reply, store_failed};
 use crate::store::CopyLaunch;
 use crowbar_protocol::lever::{CopyFolder, CopyStart, CreateProjectCopy, ErrorCode, LaunchThread, ProjectCopy, Reply};
@@ -60,7 +60,8 @@ impl Publication {
 }
 
 pub(super) struct Retry {
-    read: copies::ReadSaved,
+    start: Arc<SavedStart>,
+    keeper: Keeper,
     answer: mpsc::Receiver<Result<(), ProjectError>>,
 }
 
@@ -70,8 +71,12 @@ pub(super) fn recover(
     mut signal: &UnixStream,
     deadline: Instant,
 ) -> Result<(), ProjectError> {
-    copies::recover(copy, retry.as_ref().map(|retry| &retry.read), || {
+    let read = retry
+        .as_ref()
+        .map(|retry| Arc::clone(&retry.start).reader(retry.keeper.clone()));
+    copies::recover(copy, read.as_ref(), || {
         let retry = retry.as_ref().ok_or_else(unavailable)?;
+        let guard = retry.start.retained(&retry.keeper, &copy.project)?;
         signal.write_all(&[1]).map_err(|_| ProjectError::Cancelled)?;
         retry
             .answer
@@ -80,7 +85,7 @@ pub(super) fn recover(
         if Instant::now() >= deadline {
             return Err(ProjectError::Cancelled);
         }
-        Ok(())
+        Ok(guard)
     })
 }
 
@@ -537,15 +542,15 @@ impl Service {
         caller: Option<&str>,
     ) -> Option<(Publication, Retry)> {
         let start = Arc::new(self.saved_start(&copy.project, &copy.start, caller).ok()?);
-        let read = Arc::clone(&start).reader(self.recovery_keeper()?);
+        let keeper = self.recovery_keeper()?;
         let (permit, answer) = mpsc::channel();
         let publication = Publication {
-            start,
+            start: Arc::clone(&start),
             copy: Box::new(copy.clone()),
             caller: caller.map(str::to_owned),
             permit,
         };
-        Some((publication, Retry { read, answer }))
+        Some((publication, Retry { start, keeper, answer }))
     }
 
     pub(in crate::service) fn start_copy(&mut self, peer: Option<u64>, order: CopyOrder) -> RequestOutcome {

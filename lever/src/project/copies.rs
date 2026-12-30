@@ -345,7 +345,11 @@ fn confirm_saved(copy: &ProjectCopy, stage: &File, saved: &SavedFiles) -> Result
     saved::confirm(copy, stage, saved, &root, &mut progress)
 }
 
-fn publish_recorded(copy: &ProjectCopy, saved: Option<&ReadSaved>, permit: impl FnOnce() -> Result<()>) -> Result<()> {
+fn publish_recorded<T>(
+    copy: &ProjectCopy,
+    saved: Option<&ReadSaved>,
+    permit: impl FnOnce() -> Result<T>,
+) -> Result<()> {
     let mut stage = stage::Stage::reopen(copy)?;
     if matches!(copy.start, CopyStart::RecoveryPoint(_)) {
         let files = saved.ok_or_else(unavailable)?(&copy.project, &copy.source)?;
@@ -355,9 +359,9 @@ fn publish_recorded(copy: &ProjectCopy, saved: Option<&ReadSaved>, permit: impl 
         git::verify_branch(&stage.staging_path(), &git.branch)?;
     }
     verify(&copy.source)?;
-    if matches!(copy.start, CopyStart::RecoveryPoint(_)) {
-        permit()?;
-    }
+    let _permit = matches!(copy.start, CopyStart::RecoveryPoint(_))
+        .then(permit)
+        .transpose()?;
     stage.publish()
 }
 
@@ -369,10 +373,10 @@ pub(crate) fn prepared_folder(copy: &ProjectCopy) -> Result<CopyFolder> {
     })
 }
 
-pub(crate) fn recover(
+pub(crate) fn recover<T>(
     copy: &ProjectCopy,
     saved: Option<&ReadSaved>,
-    permit: impl FnOnce() -> Result<()>,
+    permit: impl FnOnce() -> Result<T>,
 ) -> Result<()> {
     let path = Path::new(&copy.working.path);
     if path

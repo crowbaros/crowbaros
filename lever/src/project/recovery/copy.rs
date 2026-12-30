@@ -5,7 +5,7 @@ use crowbar_protocol::lever::{CopyExclusion, CopyFolder, ProjectCopy};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, MutexGuard};
 
 type Result<T> = std::result::Result<T, ProjectError>;
 type Counts = BTreeMap<CopyExclusion, u64>;
@@ -74,6 +74,20 @@ pub(in crate::project) fn available(state: &Path, project: &str, root: &CopyFold
 }
 
 impl SavedStart {
+    pub(crate) fn retained<'a>(&self, keeper: &'a Keeper, project: &str) -> Result<MutexGuard<'a, ()>> {
+        let guard = keeper.restoring.lock().map_err(|_| unavailable())?;
+        let book = keeper.read_only()?.ok_or_else(unavailable)?;
+        let retained = book.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM points WHERE id=?1 AND project=?2 AND parent IS NULL AND NOT stopped)",
+            params![self.point, project],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if !retained {
+            return Err(unavailable());
+        }
+        Ok(guard)
+    }
+
     pub(crate) fn confirm(&self, current: &Self, root: &CopyFolder) -> Result<()> {
         if self.point != current.point || !includes(&current.scope, root) {
             return Err(unavailable());

@@ -860,6 +860,7 @@ impl Service {
             })
             .collect();
         for (peer_id, launch) in cancelled {
+            self.forget_project_check(peer_id);
             self.cancel_catalog_lookup(peer_id);
             self.cancel_launch_copy(peer_id);
             if launch.linked.is_some() {
