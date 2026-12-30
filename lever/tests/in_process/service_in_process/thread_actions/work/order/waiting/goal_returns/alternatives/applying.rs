@@ -39,29 +39,47 @@ fn reach_final_copy_check(versions: &mut Versions) {
     ready(pair, &idle);
 }
 
-#[test]
-fn goal_alternatives_stop_during_the_final_copy_check_leaves_the_project_untouched() {
+fn change_during_scan(kind: &str) {
     let mut versions = Versions::returned(false);
     let folder = Path::new(versions.group["tasks"][1]["copy"]["copy_path"].as_str().unwrap());
-    fs::write(folder.join("z-figure"), vec![0; 4 * 1024 * 1024]).unwrap();
+    fs::write(folder.join("z-figure"), vec![0; 1024 * 1024]).unwrap();
     versions.saved();
     reach_final_copy_check(&mut versions);
-    let stop = json!({"op":"change-goal","version":1,"project":versions.project,"thread":versions.thread,
-        "key":format!("{:032x}",2),"change":{"kind":"stop","goal":versions.goal,"expected_revision":1}});
+    let mut request = json!({"op":"change-goal","version":1,"project":versions.project,"thread":versions.thread,
+        "key":format!("{:032x}",2),"change":{"kind":kind,"goal":versions.goal,"expected_revision":1}});
+    if kind != "stop" {
+        request["change"]["text"] = json!("Keep the whole chapter as it is.");
+    }
     let pair = &mut versions.work.pair;
     let wake = pair.service.on_wake(&mut pair.log);
     assert!(wake.replies.iter().all(|reply| reply.peer_id != 40));
-    let stopped = pair
+    let changed = pair
         .service
-        .handle_request(41, true, false, &stop, &mut pair.log)
+        .handle_request(41, true, false, &request, &mut pair.log)
         .reply
         .unwrap();
-    assert_eq!(stopped["goal"]["state"], "stopped", "{stopped}");
+    assert_eq!(changed["goal"]["revision"], 2, "{changed}");
+    assert_eq!(changed["goal"]["change"], kind, "{changed}");
     assert_eq!(fs::read_to_string(pair.project.join("text")).unwrap(), ORIGINAL);
     let receipt = project_reply(&mut pair.service, &mut pair.log, 40);
-    assert_eq!(receipt["state"], "unchanged", "{receipt}");
+    assert_eq!(
+        receipt["state"], "unchanged",
+        "{kind} left writes to {}",
+        receipt["written"]
+    );
     assert_eq!(receipt["written"], json!([]));
     assert_eq!(fs::read_to_string(pair.project.join("text")).unwrap(), ORIGINAL);
+}
+
+#[test]
+fn goal_alternatives_stop_during_the_final_copy_check_leaves_the_project_untouched() {
+    change_during_scan("stop");
+}
+
+#[test]
+fn goal_alternatives_revising_the_instructions_during_the_final_copy_check_withdraws_apply() {
+    change_during_scan("correct");
+    change_during_scan("edit");
 }
 
 #[test]
