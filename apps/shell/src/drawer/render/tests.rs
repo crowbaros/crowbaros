@@ -9302,10 +9302,10 @@ fn waiting_subagent_timers_hold_their_width_and_row_height_across_ticks() {
         let timers = tree
             .nodes
             .iter()
-            .filter_map(|(_, node)| {
-                (node.role() == gpui::Role::Label && node.label()?.starts_with("2h "))
-                    .then(|| node.bounds().unwrap().width())
+            .filter(|(_, node)| {
+                node.role() == gpui::Role::Label && node.label().is_some_and(|label| label.starts_with("2h "))
             })
+            .map(|(_, node)| node.bounds().unwrap().width())
             .collect::<Vec<_>>();
         let heights = view.read_with(win, |v, _| {
             let frame = v.frame.borrow();
@@ -9321,10 +9321,8 @@ fn waiting_subagent_timers_hold_their_width_and_row_height_across_ticks() {
             })
         });
         assert_eq!(timers.len(), 3);
-        assert!(
-            timers.iter().all(|w| *w == timers[0]) && heights == [heights[0]; 3],
-            "{width}: {timers:?}, {heights:?}"
-        );
+        assert_eq!(timers, [timers[0]; 3], "timer widths at {width}");
+        assert_eq!(heights, [heights[0]; 3], "row heights at {width}");
     }
 }
 
