@@ -1826,6 +1826,7 @@ impl AgentSurface {
             .child(
                 div()
                     .id(SharedString::from(format!("pending-question-text:{}", pq.request_id)))
+                    .debug_selector(|| "pending-question-text".into())
                     .role(Role::Label)
                     .aria_label(q.prompt.clone())
                     .flex_none()

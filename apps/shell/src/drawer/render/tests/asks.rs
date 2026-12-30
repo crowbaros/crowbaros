@@ -2963,40 +2963,40 @@ fn a_draft_in_a_question_can_be_read_in_full_before_choosing() {
         win.simulate_keystrokes("home");
         win.run_until_parked();
         let tree = crowbar_ui::capture_window_tree(win).unwrap();
-        let text = tree
-            .nodes
-            .iter()
-            .find(|(_, n)| n.role() == Role::Label && n.label() == Some(&prompt))
-            .expect("the complete question is available to a reader")
-            .1
-            .bounds()
-            .unwrap();
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, n)| n.role() == Role::Label && n.label() == Some(&prompt)),
+            "the complete question is available to a reader"
+        );
         let area = tree
             .nodes
             .iter()
-            .find(|(id, _)| *id == tree.focus)
+            .find(|(id, n)| *id == tree.focus && n.label() == Some("Request details"))
             .unwrap()
             .1
             .bounds()
             .unwrap();
-        assert!(text.y0 >= area.y0 && text.y0 < area.y1 && text.y1 > area.y1);
-        assert!(text.x0 >= area.x0 && text.x1 <= area.x1);
-        let mut last = text.y0;
+        let scale = win.update(|w, _| f64::from(w.scale_factor()));
+        let screen = |value: gpui::Pixels| f64::from(f32::from(value)) * scale;
+        let text = win.debug_bounds("pending-question-text").unwrap();
+        let mut last = screen(text.top());
+        assert!(
+            last >= area.y0 && last < area.y1 && screen(text.bottom()) > area.y1,
+            "{text:?} in {area:?}"
+        );
+        assert!(
+            screen(text.left()) >= area.x0 && screen(text.right()) <= area.x1,
+            "{text:?} in {area:?}"
+        );
         let read_to_end = (0..48).any(|_| {
             win.simulate_keystrokes("pagedown");
             win.run_until_parked();
-            let tree = crowbar_ui::capture_window_tree(win).unwrap();
-            let current = tree
-                .nodes
-                .iter()
-                .find(|(_, n)| n.label() == Some(&prompt) && n.role() == Role::Label)
-                .unwrap()
-                .1
-                .bounds()
-                .unwrap();
-            assert!(current.y0 < last && last - current.y0 <= area.height());
-            last = current.y0;
-            current.y1 <= area.y1
+            let current = win.debug_bounds("pending-question-text").unwrap();
+            let top = screen(current.top());
+            assert!(top < last && last - top <= area.height(), "{last} to {top} in {area:?}");
+            last = top;
+            screen(current.bottom()) <= area.y1
         });
         assert!(read_to_end);
         win.simulate_keystrokes("end");
@@ -3017,7 +3017,7 @@ fn a_draft_in_a_question_can_be_read_in_full_before_choosing() {
                     .unwrap()
                     .selected_options
                     .is_empty()
-            )
+            );
         });
     }
 }
