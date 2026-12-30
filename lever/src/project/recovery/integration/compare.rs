@@ -53,6 +53,20 @@ impl Plan {
     pub(super) fn choices_current(&self) -> bool {
         self.sources.iter().all(|source| verify_choice(source).is_ok())
     }
+
+    pub(super) fn chosen_versions(&self) -> Vec<copies::version::Recheck<'_>> {
+        self.sources
+            .iter()
+            .filter_map(|source| {
+                let input = source.version.as_ref()?;
+                Some(copies::version::Recheck::new(
+                    &source.copy,
+                    &input.paths,
+                    &input.selection.chosen.revision,
+                ))
+            })
+            .collect()
+    }
 }
 
 pub(super) struct Selection {

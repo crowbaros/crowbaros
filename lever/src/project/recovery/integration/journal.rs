@@ -378,12 +378,12 @@ impl Job {
             folders: BTreeMap::new(),
             wanted: std::mem::take(&mut selection.wanted),
         };
-        let chosen = self.plan.sources.iter().any(|source| source.version.is_some());
+        let mut chosen = self.plan.chosen_versions();
         let result = restore.run_checked(book, &places, |path, clear| {
             clear
                 && permit(None)
                 && self.reports_current()
-                && (!chosen || self.plan.choices_current() && permit(None))
+                && (chosen.is_empty() || chosen.iter_mut().all(copies::version::Recheck::current) && permit(None))
                 && selection.matches(&self.plan)
                 && unchanged(&selection.expected, &places)
                 && advance_expected(&mut selection.expected, &restore, &places, path)

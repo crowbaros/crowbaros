@@ -1,6 +1,6 @@
 use super::{
     CopyExclusion, File, MAX_BYTES, MAX_ENTRIES, MAX_FILE, Path, PathBuf, ProjectCopy, Result, Visited, excluded_name,
-    failure, git, stage::DIRECTORY, verify, verify_launch,
+    failure, git, seen::Stamp, stage::DIRECTORY, verify, verify_launch,
 };
 use crate::project::entries::{READ_FILE, changed, unchanged};
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, ResolveFlags, Stat, openat2, statat};
@@ -13,7 +13,7 @@ use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 pub(crate) const CHECK_TIME: Duration = Duration::from_secs(20);
 const UNVERIFIED: &str = "Lever couldn’t verify the files in this version. Check for links or changes and try again.";
@@ -74,6 +74,36 @@ pub(crate) struct Basis {
     pub(crate) paths: StartingPaths,
 }
 
+type Digests = BTreeMap<PathBuf, (Stamp, SystemTime, [u8; 32])>;
+
+pub(crate) struct Recheck<'a> {
+    copy: &'a ProjectCopy,
+    starting: &'a StartingPaths,
+    expected: &'a str,
+    digests: Digests,
+}
+
+impl<'a> Recheck<'a> {
+    pub(crate) fn new(copy: &'a ProjectCopy, starting: &'a StartingPaths, expected: &'a str) -> Self {
+        Self {
+            copy,
+            starting,
+            expected,
+            digests: Digests::new(),
+        }
+    }
+
+    pub(crate) fn current(&mut self) -> bool {
+        checked_revision(
+            self.copy,
+            Instant::now() + CHECK_TIME,
+            Some(self.starting),
+            Some(&mut self.digests),
+        )
+        .is_ok_and(|basis| basis.revision == self.expected)
+    }
+}
+
 struct Files<'a> {
     until: Instant,
     visited: Visited,
@@ -82,6 +112,7 @@ struct Files<'a> {
     repository: bool,
     tracked: git::Tracked,
     starting: Option<&'a StartingPaths>,
+    digests: Option<&'a mut Digests>,
 }
 
 fn open(dir: &File, path: &Path, flags: OFlags) -> Result<File> {
@@ -125,8 +156,27 @@ impl Files<'_> {
         Ok(())
     }
 
-    fn contents(&mut self, file: &File, len: u64) -> Result<[u8; 32]> {
-        self.charge(len)?;
+    fn contents(&mut self, path: &Path, file: &File, meta: &Metadata) -> Result<[u8; 32]> {
+        self.charge(meta.len())?;
+        let Some(digests) = self.digests.as_deref() else {
+            return self.read(file, meta.len());
+        };
+        let stamp = Stamp::from(meta);
+        let modified = meta.modified()?;
+        if let Some((before, time, digest)) = digests.get(path)
+            && *before == stamp
+            && *time == modified
+        {
+            return Ok(*digest);
+        }
+        let digest = self.read(file, meta.len())?;
+        if let Some(digests) = self.digests.as_deref_mut() {
+            digests.insert(path.to_owned(), (stamp, modified, digest));
+        }
+        Ok(digest)
+    }
+
+    fn read(&self, file: &File, len: u64) -> Result<[u8; 32]> {
         let mut buffer = [0; 32 * 1024];
         let mut read = file.take(len + 1);
         let mut digest = Sha256::new();
@@ -199,7 +249,7 @@ impl Files<'_> {
                 self.folder(&file, &path, ignored)?;
                 [0; 32]
             } else {
-                self.contents(&file, meta.len())?
+                self.contents(&path, &file, &meta)?
             };
             unchanged(&file, &meta)?;
             self.entries.insert(path, (meta, digest));
@@ -255,7 +305,7 @@ fn check(
     starting: Option<&StartingPaths>,
 ) -> std::result::Result<Basis, Unverified> {
     let until = until.min(Instant::now() + CHECK_TIME);
-    checked_revision(copy, until, starting).map_err(|_| {
+    checked_revision(copy, until, starting, None).map_err(|_| {
         if Instant::now() >= until {
             Unverified::TimedOut
         } else {
@@ -264,7 +314,12 @@ fn check(
     })
 }
 
-fn checked_revision(copy: &ProjectCopy, until: Instant, starting: Option<&StartingPaths>) -> Result<Basis> {
+fn checked_revision(
+    copy: &ProjectCopy,
+    until: Instant,
+    starting: Option<&StartingPaths>,
+    digests: Option<&mut Digests>,
+) -> Result<Basis> {
     verify_launch(copy)?;
     for giver in &copy.from {
         verify(giver)?;
@@ -279,6 +334,7 @@ fn checked_revision(copy: &ProjectCopy, until: Instant, starting: Option<&Starti
         repository: copy.git.is_some(),
         tracked: git::Tracked::default(),
         starting,
+        digests,
     };
     files.check()?;
     let mut digest = Sha256::new();
