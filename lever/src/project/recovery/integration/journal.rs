@@ -379,11 +379,13 @@ impl Job {
             wanted: std::mem::take(&mut selection.wanted),
         };
         let mut chosen = self.plan.chosen_versions();
+        let has_choices = !chosen.is_empty();
+        let mut choices_current = || chosen.iter_mut().all(copies::version::Recheck::current);
         let result = restore.run_checked(book, &places, |path, clear| {
             clear
                 && permit(None)
                 && self.reports_current()
-                && (chosen.is_empty() || chosen.iter_mut().all(copies::version::Recheck::current) && permit(None))
+                && (!has_choices || choices_current() && permit(None) && choices_current())
                 && selection.matches(&self.plan)
                 && unchanged(&selection.expected, &places)
                 && advance_expected(&mut selection.expected, &restore, &places, path)
