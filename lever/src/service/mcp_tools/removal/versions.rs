@@ -235,12 +235,7 @@ impl super::Service {
             .filter_map(|task| assignment(task).ok())
             .find(|row| row.copy.copy_id == id && row.blocked.is_none())?;
         let plan = owned_plan(&thread, &mut row, &record, &|plan| self.check_copy_users(plan)).ok()?;
-        let chosen = row.alternative.chosen.as_ref()?;
-        (chosen.goal_revision.is_some()
-            && chosen.outcome == TurnState::Done
-            && !row.same_turn()
-            && row.latest.as_ref()?.turn == chosen.turn)
-            .then_some(plan)
+        (!row.same_turn()).then_some(plan)
     }
 
     pub(in crate::service::mcp_tools) fn bind_goal_versions(
