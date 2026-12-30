@@ -13,6 +13,7 @@ use crate::{
         agent_ops::AgentOpReplyTarget,
         drag::{AgentDrag, Target},
         ids::{ClientId, PrimarySourceId, SourceId, SurfaceId},
+        trees::{Receiver, TreeAct, TreeTarget},
     },
 };
 
@@ -75,6 +76,7 @@ pub(crate) struct AgentThread {
 /// What a paced pointer glide performs once it reaches its destination.
 pub(crate) enum GlideFinish {
     MoveOnly,
+    Tree(TreeAct, TreeTarget),
     Click {
         button: u32,
         count: u32,
@@ -92,6 +94,13 @@ pub(crate) enum GlideFinish {
 
 /// In-flight paced step sequence for one visible Agent input op.
 pub(crate) enum PacedAction {
+    TreeArrived(TreeAct, TreeTarget),
+    TreeReply {
+        serial: u32,
+        receiver: Receiver,
+        preparing: Option<(TreeAct, TreeTarget)>,
+        drawn: bool,
+    },
     PointerGlide {
         points: Vec<(i32, i32)>,
         index: usize,
@@ -607,6 +616,27 @@ impl AgentInput {
     /// Records a pending paced op.
     pub(crate) fn insert_paced(&mut self, id: u64, op: PendingPacedOp) {
         self.pending_paced.insert(id, op);
+    }
+
+    pub(crate) fn note_tree_draw(&mut self, surface: SurfaceId) {
+        for op in self.pending_paced.values_mut() {
+            if op.target.surface == surface
+                && op.target.wait_ms != 0
+                && let PacedAction::TreeReply {
+                    preparing: None, drawn, ..
+                } = &mut op.action
+            {
+                *drawn = true;
+            }
+        }
+    }
+
+    pub(crate) fn take_tree_reply(&mut self, receiver: Receiver, serial: u32, ready: bool) -> Option<PendingPacedOp> {
+        let (&id, _) = self.pending_paced.iter().find(|(_, op)| {
+            matches!(&op.action, PacedAction::TreeReply { receiver: to, serial: sent, preparing, .. }
+                if *sent == serial && *to == receiver && (!ready || preparing.is_some()))
+        })?;
+        self.take_paced(id)
     }
 
     /// Pending paced op IDs matching `pred`.

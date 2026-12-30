@@ -1247,3 +1247,29 @@ pub(super) fn assert_program_messages(contract: &mut Contract, compositor: &Comp
     let reply = authority.ask(&contract.request("program"));
     contract.assert_reply("program", &reply);
 }
+
+#[test]
+fn a_live_offer_and_any_prior_authority_cannot_act_on_a_secret_keeper() {
+    for authority in [
+        Authority::UseAlways,
+        Authority::UseDisplay,
+        Authority::Yolo,
+        Authority::Opened,
+    ] {
+        let mut desk = Desk::new(authority, Told::AnotherProgram);
+        super::trees::offer(&mut desk.keeper, &desk.keeper_window);
+        let mut reader = TreeReader::connect(&desk.harness.sockets[THREAD].path).unwrap();
+        let rev = super::trees::revision(&mut reader, &desk.keeper_id);
+        desk.becomes_person_only();
+        for (command, node, action) in [("notes::Save", 0, 0), ("", 2, 1)] {
+            let op = desk
+                .harness
+                .thread(THREAD)
+                .start_tree_act(&desk.keeper_id, &rev, command, node, action, 0)
+                .unwrap();
+            assert_eq!(desk.outcome(op).reason_str(), Some("person_only"), "{authority:?}");
+        }
+        desk.keeper.roundtrip().unwrap();
+        assert!(!desk.keeper.events.iter().any(|event| event.name == "act"));
+    }
+}

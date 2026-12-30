@@ -48,11 +48,34 @@ pub(crate) struct Tree {
     pub(crate) focus: u32,
     pub(crate) bytes: usize,
     pub(crate) commands: String,
+    pub(crate) stamp: u32,
+    pub(crate) revision: String,
+}
+
+pub(crate) struct TreeAct {
+    pub(crate) revision: String,
+    pub(crate) command: String,
+    pub(crate) node: u32,
+    pub(crate) action: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Receiver {
+    App(ClientId, u32),
+    Bridge(ClientId, u32),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TreeTarget {
+    pub(crate) receiver: Receiver,
+    pub(crate) stamp: u32,
+    pub(crate) point: (i32, i32),
 }
 
 #[derive(Debug, Default)]
 struct AppTree {
     client: ClientId,
+    receiver: Option<u32>,
     latest: Rc<Tree>,
     current: Option<Rc<Tree>>,
     pending_error_object: Option<u32>,
@@ -83,6 +106,7 @@ pub(crate) struct Staged {
     pub(crate) surface: Option<SurfaceId>,
     pub(crate) nodes: Vec<(u32, Node)>,
     pub(crate) removes: Vec<u32>,
+    pub(crate) stamp: u32,
     /// Whether the change is the whole tree.
     pub(crate) replace: bool,
     /// Whether it was dropped for a newer change to its window, or because
@@ -117,21 +141,41 @@ impl Trees {
             client,
             ..AppTree::default()
         });
-        app.pending_error_object = Some(object);
-        Some(Rc::make_mut(&mut app.latest))
+        let tree = Rc::make_mut(&mut app.latest);
+        if app.pending_error_object.replace(object) != Some(object) {
+            tree.stamp = 0;
+        }
+        Some(tree)
     }
 
     pub(crate) fn release_app_tree_binding(&mut self, client: ClientId, object: u32) {
         for app in self.apps.values_mut() {
-            if app.client == client && app.pending_error_object == Some(object) {
-                app.pending_error_object = Some(fulcrum_wire::client::DISPLAY_ID);
+            if app.client == client {
+                if app.pending_error_object == Some(object) {
+                    app.pending_error_object = Some(fulcrum_wire::client::DISPLAY_ID);
+                }
+                if app.receiver == Some(object) {
+                    app.receiver = None;
+                }
             }
         }
     }
 
     pub(crate) fn pending_app_tree(&mut self, surface: SurfaceId) -> Option<(u32, &mut Rc<Tree>)> {
         let app = self.apps.get_mut(&surface)?;
-        Some((app.pending_error_object.take()?, &mut app.latest))
+        let object = app.pending_error_object.take()?;
+        app.receiver = (app.latest.stamp != 0 && object != fulcrum_wire::client::DISPLAY_ID).then_some(object);
+        Some((object, &mut app.latest))
+    }
+
+    pub(crate) fn receiver(&self, surface: SurfaceId) -> Option<Receiver> {
+        if let Some(app) = self.apps.get(&surface)
+            && let Some(current) = app.current.as_ref()
+        {
+            return Rc::ptr_eq(&app.latest, current).then_some(Receiver::App(app.client, app.receiver?));
+        }
+        let (client, object) = self.bridge?;
+        self.watches(surface).then_some(Receiver::Bridge(client, object))
     }
 
     pub(crate) fn apply_app_tree(&mut self, surface: SurfaceId, tree: Rc<Tree>) {

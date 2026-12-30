@@ -4,10 +4,54 @@ use crate::{
     model::{
         agent_input::{FocusHolder, GlideFinish, PacedAction, PacedTarget, VirtualKey},
         agent_ops::AgentOpReplyTarget,
+        trees::TreeAct,
     },
 };
 
 impl State {
+    pub(crate) fn agent_tree_act(&mut self, op: AgentWindowOp<'_>, act: TreeAct) -> Result<(), (&'static str, String)> {
+        if op.wait_ms > MAX_WAIT_MS {
+            return Err(("invalid_request", format!("wait_ms must be 0..={MAX_WAIT_MS}")));
+        }
+        let window = self.validate_authorized_window(op.thread, op.window_id, &[], true)?;
+        let target = self.locate_tree_act(window.surface, window.rect, &act)?;
+        let auth = self.authorize_window_use(op.thread, window.surface);
+        self.validate_authorized_point(window.surface, window.rect, &auth, target.point)?;
+        self.claim_window_owner(window.surface, op.thread);
+        let paced = PacedTarget {
+            reply: op.reply,
+            thread: op.thread.to_string(),
+            surface: window.surface,
+            wait_ms: op.wait_ms,
+        };
+        if self.should_pace_window(window.surface) {
+            let start = self.glide_start_for(op.thread, window.surface, window.rect, target.point);
+            let points = glide_points(
+                start,
+                target.point,
+                GLIDE_SPEED_PX_PER_SEC,
+                GLIDE_MIN_MS,
+                GLIDE_MAX_MS,
+                0,
+            );
+            if points.len() > 1 {
+                self.send_agent_pointer_move(op.thread, &window, start);
+                self.schedule_paced_op(
+                    paced,
+                    PACE_TICK,
+                    PacedAction::PointerGlide {
+                        points,
+                        index: 0,
+                        finish: GlideFinish::Tree(act, target),
+                    },
+                );
+                return Ok(());
+            }
+        }
+        self.arrive_at_tree(paced, &window, act, target);
+        Ok(())
+    }
+
     pub(crate) fn agent_input_pointer_move_op(
         &mut self,
         reply: AgentOpReplyTarget,

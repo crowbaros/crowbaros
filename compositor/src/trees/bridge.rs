@@ -97,6 +97,8 @@ impl State {
                     self.tree_bridge_gone();
                 }
             }
+            crowbar_agent_tree_bridge_v1::Request::Ready { .. }
+            | crowbar_agent_tree_bridge_v1::Request::Finished { .. } => {}
         }
         Ok(())
     }
@@ -192,6 +194,11 @@ impl State {
                     staged.replace = true;
                 }
             }
+            Request::Offer { stamp } => {
+                if let Some(staged) = self.trees.staged_mut(key) {
+                    staged.stamp = stamp;
+                }
+            }
             Request::Commit { focus } => {
                 let Some(staged) = self.trees.take_staged(key) else {
                     return;
@@ -247,6 +254,7 @@ impl State {
         }
         next.nodes.extend(staged.nodes);
         next.focus = focus;
+        next.stamp = staged.stamp;
         next.finish()?;
         let count = next.nodes.len() as u32;
         let Some(tree) = self.trees.tree_mut(surface) else {

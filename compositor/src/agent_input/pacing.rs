@@ -10,10 +10,12 @@ use crate::{
         agent_input::{GlideFinish, PacedAction, PacedTarget, PendingInputWait, PendingPacedOp},
         agent_ops::AgentOpReplyTarget,
         ids::SurfaceId,
+        trees::{Receiver, TreeAct, TreeTarget},
     },
 };
 
 const NO_LONGER_SHARED: &str = "window is no longer shared for use with this thread";
+const UNKNOWN_RESULT: &str = "The app did not confirm the action. Check the result before trying again.";
 
 impl State {
     /// Finishes an input op: either returns immediately or defers the reply
@@ -92,6 +94,7 @@ impl State {
     pub(crate) fn agent_input_surface_committed(&mut self, surface: SurfaceId) {
         let root = self.root_of(surface);
         let toplevel = self.toplevel_of(root).unwrap_or(root);
+        self.agent_input.note_tree_draw(toplevel);
         let ready = self.agent_input.wait_ids_where(|p| p.surface == toplevel);
         for id in ready {
             if let Some(pending) = self.agent_input.take_wait(id) {
@@ -298,6 +301,9 @@ impl State {
         if auth == UseAuthorization::Denied {
             return Err(self.why_denied(paced.surface, NO_LONGER_SHARED));
         }
+        if !self.is_program_told(paced.surface) {
+            return Err(PROGRAM_NOT_TOLD);
+        }
         let Some(client_id) = self.surface(paced.surface).map(|s| s.client) else {
             return Err(("not_found", "window client is gone"));
         };
@@ -373,6 +379,84 @@ impl State {
         None
     }
 
+    pub(super) fn arrive_at_tree(
+        &mut self,
+        paced: PacedTarget,
+        window: &AuthorizedWindow,
+        act: TreeAct,
+        target: TreeTarget,
+    ) {
+        self.send_agent_pointer_move(&paced.thread, window, target.point);
+        let delay = if self.should_pace_window(window.surface) {
+            PACE_TICK
+        } else {
+            Duration::ZERO
+        };
+        self.schedule_paced_op(paced, delay, PacedAction::TreeArrived(act, target));
+    }
+
+    fn dispatch_tree_act(&mut self, paced: PacedTarget, act: TreeAct, target: TreeTarget, prepared: Option<u32>) {
+        let result = (|| {
+            let (window, auth) = self
+                .revalidate_paced_target(&paced)
+                .map_err(|(code, msg)| (code, msg.to_string()))?;
+            let current = self.locate_tree_act(window.surface, window.rect, &act)?;
+            if current != target {
+                return Err((
+                    "invalid_request",
+                    "The target moved. Read the window's tree again.".to_string(),
+                ));
+            }
+            self.validate_authorized_point(window.surface, window.rect, &auth, target.point)?;
+            let serial = prepared.unwrap_or_else(|| self.next_serial());
+            self.send_tree_act(window.surface, target, &act, serial, prepared.is_some())?;
+            Ok(serial)
+        })();
+        match result {
+            Ok(serial) => {
+                let prepare = prepared.is_none() && matches!(target.receiver, Receiver::Bridge(..));
+                self.schedule_paced_op(
+                    paced,
+                    Duration::from_secs(if prepare { 5 } else { 2 }),
+                    PacedAction::TreeReply {
+                        serial,
+                        receiver: target.receiver,
+                        preparing: prepare.then_some((act, target)),
+                        drawn: false,
+                    },
+                );
+            }
+            Err((code, message)) => self.finish_agent_op(paced.reply, Err((code, &message))),
+        }
+    }
+
+    pub(crate) fn tree_act_reply(&mut self, receiver: Receiver, serial: u32, accepted: Option<u32>) {
+        let Some(pending) = self.agent_input.take_tree_reply(receiver, serial, accepted.is_none()) else {
+            return;
+        };
+        self.cancel_timer(pending.timer);
+        let PacedAction::TreeReply { preparing, drawn, .. } = pending.action else {
+            return;
+        };
+        let paced = pending.target;
+        match (accepted, preparing) {
+            (None, Some((act, target))) => self.dispatch_tree_act(paced, act, target, Some(serial)),
+            (Some(1), None) if drawn => {
+                let result = self.build_input_done_result(&paced.thread, paced.surface, true, true);
+                self.finish_agent_op(paced.reply, result.as_ref().copied().map_err(|(c, m)| (*c, m.as_str())));
+            }
+            (Some(1), None) => self.finish_paced_op(&paced),
+            (Some(0), _) => self.finish_agent_op(
+                paced.reply,
+                Err((
+                    "invalid_request",
+                    "The app refused the action. Read the window's tree again.",
+                )),
+            ),
+            _ => self.finish_agent_op(paced.reply, Err(("unavailable", UNKNOWN_RESULT))),
+        }
+    }
+
     fn complete_glide_finish(
         &mut self,
         paced: PacedTarget,
@@ -383,6 +467,13 @@ impl State {
         pace: bool,
     ) {
         match finish {
+            GlideFinish::Tree(act, tree_target) => {
+                if let Err((code, msg)) = self.validate_authorized_point(target.surface, target.rect, auth, dest) {
+                    self.finish_agent_op(paced.reply, Err((code, &msg)));
+                    return;
+                }
+                self.arrive_at_tree(paced, target, act, tree_target);
+            }
             GlideFinish::MoveOnly => {
                 if let Err((code, msg)) = self.validate_authorized_point(target.surface, target.rect, auth, dest) {
                     self.finish_agent_op(paced.reply, Err((code, &msg)));
@@ -497,6 +588,19 @@ impl State {
             )
         };
         match &mut pending.action {
+            PacedAction::TreeArrived(..) => {
+                if let PacedAction::TreeArrived(act, target) = pending.action {
+                    self.dispatch_tree_act(pending.target, act, target, None);
+                }
+            }
+            PacedAction::TreeReply { preparing, .. } => {
+                let message = if preparing.is_some() {
+                    "The app took too long to check the control."
+                } else {
+                    UNKNOWN_RESULT
+                };
+                self.finish_agent_op(pending.target.reply, Err(("unavailable", message)));
+            }
             PacedAction::PointerGlide { points, index, .. } => {
                 if !still_paced {
                     // Finish immediately if the window was covered or hidden mid-glide.

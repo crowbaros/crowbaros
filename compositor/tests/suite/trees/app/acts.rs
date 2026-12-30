@@ -1,0 +1,262 @@
+use super::*;
+use crowbar_agent_tree_v1::action;
+use fulcrum_wire::{Arg, protocol::crowbar_agent_v1::crowbar_agent_tree_bridge_v1 as bridge};
+
+pub(crate) fn offer(app: &mut Client, window: &crowbar_probe::Toplevel) -> u32 {
+    let tree = bind(app);
+    let surface = ObjectId(window.surface);
+    stage(app, tree, surface);
+    app.request(tree, Request::Offer { surface, stamp: 41 }).unwrap();
+    commit(app, surface);
+    tree
+}
+
+pub(crate) fn revision(reader: &mut TreeReader, window: &str) -> String {
+    let read = reader.read(window).unwrap();
+    let events = reader.take(read, SHORT).unwrap();
+    reader.stop(read).unwrap();
+    events
+        .iter()
+        .find_map(|event| match event {
+            TreeEvent::Revision(revision) if !revision.is_empty() => Some(revision.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no revision in {events:?}"))
+}
+
+fn receive_act(app: &mut Client, tree: u32, surface: u32, expected: (&str, u32, u32), point: (i32, i32)) -> u32 {
+    let deadline = Instant::now() + WAIT;
+    while !app.events.iter().any(|event| event.name == "act") {
+        assert!(Instant::now() < deadline, "did not receive the act");
+        app.wait_for_events(Duration::from_millis(30)).unwrap();
+    }
+    let at = app.events.iter().position(|event| event.name == "act").unwrap();
+    let pointer = app
+        .events
+        .range(..at)
+        .rev()
+        .find(|event| event.interface == "wl_pointer" && matches!(event.name, "enter" | "motion"))
+        .unwrap();
+    let [.., Arg::Fixed(x), Arg::Fixed(y)] = pointer.args.as_slice() else {
+        panic!()
+    };
+    assert_eq!((x.to_f64(), y.to_f64()), (f64::from(point.0), f64::from(point.1)));
+    assert!(!app.events.iter().any(|event| matches!(event.name, "button" | "key")));
+    let event = &app.events[at];
+    assert_eq!(event.object, tree);
+    let [
+        Arg::Object(Some(id)),
+        Arg::Uint(serial),
+        Arg::Uint(stamp),
+        Arg::String(Some(command)),
+        Arg::Uint(node),
+        Arg::Uint(action),
+    ] = event.args.as_slice()
+    else {
+        panic!()
+    };
+    assert_eq!(*id, ObjectId(surface));
+    assert_eq!(*stamp, 41);
+    assert_eq!((command.as_str(), *node, *action), expected);
+    *serial
+}
+
+#[test]
+fn a_named_command_and_a_control_reach_the_offering_window_after_the_pointer() {
+    for owned in [true, false] {
+        let mut w = world();
+        if owned {
+            w.app = crate::common::connect(&w.socket).unwrap();
+            w.window = w
+                .app
+                .open_toplevel("Draft", "org.example.Notes", (300, 200), 0xff11_2233)
+                .unwrap();
+        } else {
+            grant(&w.compositor, &mut w.control, "use_window", &w.id);
+        }
+        let mut ops = ThreadOpsClient::connect(&w.socket).unwrap();
+        if owned {
+            w.id = ops.context.window_by_title("Draft").unwrap().id.clone();
+        }
+        w.app.listen_to_pointer().unwrap();
+        let tree = offer(&mut w.app, &w.window);
+        let rev = revision(&mut w.reader, &w.id);
+        let mut other = w.compositor.app();
+        let other_tree = bind(&mut other);
+        for (command, node, action, point) in [("notes::Save", 0, 0, (150, 100)), ("", 2, action::CLICK, (90, 96))] {
+            w.app.events.clear();
+            let op = ops.start_tree_act(&w.id, &rev, command, node, action, 1000).unwrap();
+            ops.roundtrip().unwrap();
+            let serial = receive_act(&mut w.app, tree, w.window.surface, (command, node, action), point);
+            other
+                .request(other_tree, Request::Finished { serial, accepted: 0 })
+                .unwrap();
+            other.roundtrip().unwrap();
+            w.app.redraw(&w.window, (300, 200), 0xff44_5566).unwrap();
+            w.app.request(tree, Request::Finished { serial, accepted: 1 }).unwrap();
+            assert_eq!(ops.wait_op(op, WAIT).unwrap(), OpOutcome::Done { drawn: true });
+        }
+    }
+}
+
+fn refused(ops: &mut ThreadOpsClient, window: &str, revision: &str, choice: (&str, u32, u32), why: &str) {
+    let op = ops
+        .start_tree_act(window, revision, choice.0, choice.1, choice.2, 0)
+        .unwrap();
+    let outcome = ops.wait_op(op, WAIT).unwrap();
+    assert_eq!(outcome.reason_str(), Some(why), "{outcome:?}");
+}
+
+#[test]
+fn seeing_a_command_never_grants_use_and_a_personal_window_needs_a_live_share_and_unlock() {
+    let mut w = world();
+    offer(&mut w.app, &w.window);
+    grant(&w.compositor, &mut w.control, "window", &w.id);
+    let rev = revision(&mut w.reader, &w.id);
+    let mut ops = ThreadOpsClient::connect(&w.socket).unwrap();
+    let command = ("notes::Save", 0, 0);
+    refused(&mut ops, &w.id, &rev, command, "not_shared");
+    grant(&w.compositor, &mut w.control, "use_window", &w.id);
+    revoke(&mut w.control, "use_window", &w.id);
+    refused(&mut ops, &w.id, &rev, ("", 2, action::CLICK), "not_shared");
+    grant(&w.compositor, &mut w.control, "use_window", &w.id);
+    assert_eq!(ask_reply(&mut w.control, r#"{"op":"lock"}"#), r#"{"reply":"ok"}"#);
+    refused(&mut ops, &w.id, &rev, command, "locked");
+    w.app.roundtrip().unwrap();
+    assert!(!w.app.events.iter().any(|e| e.name == "act"));
+}
+
+#[test]
+fn only_one_exact_enabled_act_in_the_offered_revision_is_usable() {
+    let mut w = world();
+    grant(&w.compositor, &mut w.control, "use_window", &w.id);
+    let tree = offer(&mut w.app, &w.window);
+    let rev = revision(&mut w.reader, &w.id);
+    let mut ops = ThreadOpsClient::connect(&w.socket).unwrap();
+    for choice in [
+        ("notes::save", 0, 0),
+        ("notes::Save", 2, action::CLICK),
+        ("", 2, action::CLICK | action::FOCUS),
+        ("", 0, 0),
+        ("", 9, action::CLICK),
+        ("", 2, action::INCREMENT),
+        ("", 3, action::SET_VALUE),
+    ] {
+        refused(&mut ops, &w.id, &rev, choice, "invalid_request");
+    }
+    let surface = ObjectId(w.window.surface);
+    let mut button = small_tree()[1].clone();
+    for (states, rect) in [
+        (crowbar_agent_tree_v1::state::DISABLED, button.rect),
+        (0, (40, 40, 0, 10)),
+        (0, (i32::MAX, 0, 10, 10)),
+    ] {
+        button.states = states;
+        button.rect = rect;
+        w.app.queue(tree, node(surface, &button)).unwrap();
+        w.app.queue(tree, Request::Offer { surface, stamp: 42 }).unwrap();
+        commit(&mut w.app, surface);
+        let current = revision(&mut w.reader, &w.id);
+        assert_ne!(current, rev);
+        refused(&mut ops, &w.id, &current, ("", 2, action::CLICK), "invalid_request");
+        refused(&mut ops, &w.id, &rev, ("notes::Save", 0, 0), "invalid_request");
+    }
+    let current = revision(&mut w.reader, &w.id);
+    w.app.request(tree, Request::Destroy).unwrap();
+    w.app.roundtrip().unwrap();
+    refused(&mut ops, &w.id, &current, ("notes::Save", 0, 0), "invalid_request");
+    w.app.roundtrip().unwrap();
+    assert!(!w.app.events.iter().any(|e| e.name == "act"));
+}
+
+#[test]
+fn a_new_frame_a_revocation_or_a_person_interrupts_an_act_before_delivery() {
+    for why in ["invalid_request", "not_shared", "stepped_in", "locked"] {
+        let mut w = world();
+        grant(&w.compositor, &mut w.control, "use_window", &w.id);
+        let tree = offer(&mut w.app, &w.window);
+        let rev = revision(&mut w.reader, &w.id);
+        let mut ops = ThreadOpsClient::connect(&w.socket).unwrap();
+        w.compositor.with(|state| state.hold_agent_pace_for_tests(true));
+        let op = ops.start_tree_act(&w.id, &rev, "", 2, action::CLICK, 0).unwrap();
+        ops.roundtrip().unwrap();
+        match why {
+            "invalid_request" => {
+                let surface = ObjectId(w.window.surface);
+                let mut button = small_tree()[1].clone();
+                button.name = "Discard".into();
+                w.app.queue(tree, node(surface, &button)).unwrap();
+                w.app.queue(tree, Request::Offer { surface, stamp: 42 }).unwrap();
+                commit(&mut w.app, surface);
+            }
+            "not_shared" => revoke(&mut w.control, "use_window", &w.id),
+            "stepped_in" => {
+                assert_eq!(
+                    ask_reply(&mut w.control, &format!(r#"{{"op":"focus_window","id":"{}"}}"#, w.id)),
+                    r#"{"reply":"ok"}"#
+                );
+                human_key(&w.compositor);
+            }
+            _ => assert_eq!(ask_reply(&mut w.control, r#"{"op":"lock"}"#), r#"{"reply":"ok"}"#),
+        }
+        w.compositor.with(|state| state.hold_agent_pace_for_tests(false));
+        let outcome = ops.wait_op(op, WAIT).unwrap();
+        assert_eq!(outcome.reason_str(), Some(why), "{outcome:?}");
+        w.app.roundtrip().unwrap();
+        assert!(!w.app.events.iter().any(|e| e.name == "act"));
+    }
+}
+
+#[test]
+fn an_accessibility_act_needs_a_fresh_go_ahead_after_the_live_control_check() {
+    for revoke_first in [false, true] {
+        let mut w = world();
+        grant(&w.compositor, &mut w.control, "use_window", &w.id);
+        let _read = w.reader.read(&w.id).unwrap();
+        assert_eq!(watched(&w.lever.take_bridge_events().unwrap()), [w.id.as_str()]);
+        assert_eq!(
+            w.lever
+                .give_offered_tree(&w.id, &small_tree(), &[], 3, true, 67)
+                .unwrap(),
+            UpdateOutcome::Applied(3)
+        );
+        let rev = revision(&mut w.reader, &w.id);
+        let mut ops = ThreadOpsClient::connect(&w.socket).unwrap();
+        let op = ops.start_tree_act(&w.id, &rev, "", 2, action::CLICK, 0).unwrap();
+        ops.roundtrip().unwrap();
+        let deadline = Instant::now() + WAIT;
+        let serial = loop {
+            let events = w.lever.take_bridge_events().unwrap();
+            if let [
+                BridgeEvent::Prepare {
+                    serial,
+                    window_id,
+                    stamp: 67,
+                    node: 2,
+                    action: action::CLICK,
+                },
+            ] = events.as_slice()
+            {
+                assert_eq!(window_id, &w.id);
+                break *serial;
+            }
+            assert!(Instant::now() < deadline, "{events:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        if revoke_first {
+            revoke(&mut w.control, "use_window", &w.id);
+        }
+        w.lever.tree_reply(bridge::Request::Ready { serial }).unwrap();
+        let events = w.lever.take_bridge_events().unwrap();
+        if revoke_first {
+            assert!(!events.iter().any(|event| matches!(event, BridgeEvent::Invoke { .. })));
+            assert_eq!(ops.wait_op(op, WAIT).unwrap().reason_str(), Some("not_shared"));
+        } else {
+            assert_eq!(events, [BridgeEvent::Invoke { serial }]);
+            w.lever
+                .tree_reply(bridge::Request::Finished { serial, accepted: 1 })
+                .unwrap();
+            assert_eq!(ops.wait_op(op, WAIT).unwrap(), OpOutcome::Done { drawn: false });
+        }
+    }
+}

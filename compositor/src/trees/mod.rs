@@ -27,7 +27,8 @@ use crate::{
     model::trees::{Node, Staged, Tree, Watch},
 };
 
-pub(crate) const TREE_BRIDGE_VERSION: u32 = 1;
+pub(crate) const TREE_BRIDGE_VERSION: u32 =
+    fulcrum_wire::protocol::crowbar_agent_v1::crowbar_agent_tree_bridge_v1::VERSION;
 /// What each node costs against [`TREE_BYTES`], besides its text.
 const NODE_OVERHEAD: usize =
     fulcrum_wire::protocol::crowbar_app_tree_v1::crowbar_app_tree_v1::limit::NODE_OVERHEAD as usize;
@@ -108,6 +109,11 @@ impl Tree {
         if !self.nodes.contains_key(&self.focus) {
             self.focus = 0;
         }
+        self.revision = if self.stamp == 0 {
+            String::new()
+        } else {
+            crate::model::ids::random_handle().unwrap_or_default()
+        };
         Ok(())
     }
 
@@ -167,6 +173,7 @@ fn read_reason(code: &str) -> u32 {
     }
 }
 
+mod acts;
 mod app;
 mod bridge;
 mod readers;

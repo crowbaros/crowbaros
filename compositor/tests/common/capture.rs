@@ -248,6 +248,22 @@ impl LeverWayland {
                     geometry: (x, y, width, height),
                     surface: (surface_width, surface_height),
                 }),
+                Ok(crowbar_agent_tree_bridge_v1::Event::Prepare {
+                    serial,
+                    window_id,
+                    stamp,
+                    node,
+                    action,
+                }) => self.bridge_events.push(BridgeEvent::Prepare {
+                    serial,
+                    window_id,
+                    stamp,
+                    node,
+                    action,
+                }),
+                Ok(crowbar_agent_tree_bridge_v1::Event::Invoke { serial }) => {
+                    self.bridge_events.push(BridgeEvent::Invoke { serial })
+                }
                 Ok(crowbar_agent_tree_bridge_v1::Event::Unwatch { window_id }) => {
                     self.bridge_events.push(BridgeEvent::Unwatch { window_id });
                 }
@@ -272,8 +288,16 @@ impl LeverWayland {
 
     /// Binds `crowbar_agent_tree_bridge_v1`, as Lever's bridge does.
     pub(crate) fn bind_tree_bridge(&mut self) -> Result<(), WireFailure> {
-        let id = self.raw.bind_global(crowbar_agent_tree_bridge_v1::NAME, 1)?;
+        let id = self.raw.bind_global(
+            crowbar_agent_tree_bridge_v1::NAME,
+            crowbar_agent_tree_bridge_v1::VERSION,
+        )?;
         self.bridge_id = Some(id);
+        self.roundtrip()
+    }
+
+    pub(crate) fn tree_reply(&mut self, request: crowbar_agent_tree_bridge_v1::Request) -> Result<(), WireFailure> {
+        self.raw.send(self.bridge_id.unwrap(), request)?;
         self.roundtrip()
     }
 
@@ -311,6 +335,18 @@ impl LeverWayland {
         focus: u32,
         replace: bool,
     ) -> Result<super::trees::UpdateOutcome, WireFailure> {
+        self.give_offered_tree(window_id, nodes, removes, focus, replace, 0)
+    }
+
+    pub(crate) fn give_offered_tree(
+        &mut self,
+        window_id: &str,
+        nodes: &[super::trees::TreeNode],
+        removes: &[u32],
+        focus: u32,
+        replace: bool,
+        stamp: u32,
+    ) -> Result<super::trees::UpdateOutcome, WireFailure> {
         let bridge = self
             .bridge_id
             .ok_or(WireFailure::MissingGlobal("tree bridge not bound"))?;
@@ -336,6 +372,10 @@ impl LeverWayland {
             if count % 64 == 63 {
                 self.raw.flush_blocking()?;
             }
+        }
+        if stamp != 0 {
+            self.raw
+                .send(id, crowbar_agent_tree_update_v1::Request::Offer { stamp })?;
         }
         self.raw
             .send(id, crowbar_agent_tree_update_v1::Request::Commit { focus })?;

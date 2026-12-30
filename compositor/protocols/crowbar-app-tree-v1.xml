@@ -23,7 +23,7 @@
     DEALINGS IN THE SOFTWARE.
   </copyright>
 
-  <interface name="crowbar_app_tree_v1" version="1">
+  <interface name="crowbar_app_tree_v1" version="2">
     <description summary="give the tree of controls drawn on a surface">
       Offered to every app. Each request changes the pending state of one
       wl_surface on this connection. Give the first tree in full and then
@@ -156,6 +156,37 @@
 
     <request name="destroy" type="destructor">
       <description summary="release this object without changing any surface"/>
+    </request>
+
+    <request name="offer" since="2">
+      <description summary="accept acts on this surface's pending tree">
+        Send on the object supplying the tree, with a fresh nonzero stamp
+        for each change. A change without an offer or destroying this
+        object leaves the tree readable only.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="stamp" type="uint"/>
+    </request>
+
+    <event name="act" since="2">
+      <description summary="take one command or control act for the Agent">
+        Dispatch only if the surface and stamp still identify the same
+        presented tree and the target is still available. A command has
+        node and action zero. A control has an empty command and a single
+        action bit. Answer finished once. This is never the person's input.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="serial" type="uint"/>
+      <arg name="stamp" type="uint"/>
+      <arg name="command" type="string"/>
+      <arg name="node" type="uint"/>
+      <arg name="action" type="uint"/>
+    </event>
+
+    <request name="finished" since="2">
+      <description summary="report one for dispatched, zero for refused"/>
+      <arg name="serial" type="uint"/>
+      <arg name="accepted" type="uint"/>
     </request>
   </interface>
 </protocol>

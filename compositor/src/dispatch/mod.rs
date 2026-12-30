@@ -483,6 +483,23 @@ impl State {
                 self.thread_recording_let_go((client_id, id));
             }
             Request::AgentClipboardRead(request) => self.agent_clipboard_read_request(request),
+            Request::AppTree(crowbar_app_tree_v1::Request::Finished { serial, accepted }) => {
+                self.tree_act_reply(
+                    crate::model::trees::Receiver::App(client_id, id),
+                    serial,
+                    Some(accepted),
+                );
+            }
+            Request::AgentTreeBridge(crowbar_agent_tree_bridge_v1::Request::Ready { serial }) => {
+                self.tree_act_reply(crate::model::trees::Receiver::Bridge(client_id, id), serial, None);
+            }
+            Request::AgentTreeBridge(crowbar_agent_tree_bridge_v1::Request::Finished { serial, accepted }) => {
+                self.tree_act_reply(
+                    crate::model::trees::Receiver::Bridge(client_id, id),
+                    serial,
+                    Some(accepted),
+                );
+            }
             Request::AppTree(request) => self.app_tree_request(client_id, id, request)?,
             Request::AgentTreeBridge(request) => self.tree_bridge_request(client_id, id, version, request)?,
             Request::AgentTreeUpdate(request) => self.tree_update_request(client_id, id, request),

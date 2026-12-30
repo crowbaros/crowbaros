@@ -276,10 +276,10 @@ impl State {
             .is_some_and(|c| !c.doomed && c.conn.waiting() + bytes <= READER_BACKPRESSURE)
     }
 
-    fn wants_commands(&self, key: (ClientId, u32)) -> bool {
+    fn reader_version(&self, key: (ClientId, u32)) -> u32 {
         self.client(key.0)
             .and_then(|c| c.objects.get(&key.1))
-            .is_some_and(|object| object.version >= 3)
+            .map_or(0, |object| object.version)
     }
 
     pub(super) fn send_tree_change(&mut self, surface: SurfaceId, previous: Option<&Tree>) {
@@ -316,8 +316,10 @@ impl State {
                 self.refuse_reader(key, code, message);
                 continue;
             }
-            let commands = commands_changed && self.wants_commands(key);
-            if changed.is_empty() && removed.is_empty() && !focus_changed && !commands {
+            let version = self.reader_version(key);
+            let commands = commands_changed && version >= 3;
+            let revision = version >= 5 && previous.is_none_or(|old| old.revision != tree.revision);
+            if changed.is_empty() && removed.is_empty() && !focus_changed && !commands && !revision {
                 continue;
             }
             let size = bytes + if commands { tree.commands.len() + 16 } else { 0 };
@@ -338,6 +340,14 @@ impl State {
                         key.1,
                         Event::Commands {
                             names: tree.commands.clone(),
+                        },
+                    );
+                }
+                if revision {
+                    client.send(
+                        key.1,
+                        Event::Revision {
+                            revision: tree.revision.clone(),
                         },
                     );
                 }
@@ -365,7 +375,9 @@ impl State {
             self.refuse_reader(key, "busy", "the reader has too much waiting; read again");
             return;
         }
-        let commands = self.wants_commands(key) && !tree.commands.is_empty();
+        let version = self.reader_version(key);
+        let commands = version >= 3 && !tree.commands.is_empty();
+        let revision = version >= 5 && !tree.revision.is_empty() && self.trees.receiver(surface).is_some();
         if let Some(client) = self.client_mut(key.0) {
             for id in tree.in_order() {
                 client.send(key.1, tree.nodes[&id].event(id));
@@ -375,6 +387,14 @@ impl State {
                     key.1,
                     crowbar_agent_tree_v1::Event::Commands {
                         names: tree.commands.clone(),
+                    },
+                );
+            }
+            if revision {
+                client.send(
+                    key.1,
+                    crowbar_agent_tree_v1::Event::Revision {
+                        revision: tree.revision.clone(),
                     },
                 );
             }

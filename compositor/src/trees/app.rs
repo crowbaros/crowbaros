@@ -44,12 +44,14 @@ impl State {
             Request::Node { surface, .. }
             | Request::Remove { surface, .. }
             | Request::Focus { surface, .. }
+            | Request::Offer { surface, .. }
             | Request::Commands { surface, .. }
             | Request::Reset { surface } => self.checked_surface(client, surface),
             Request::Destroy => {
                 self.trees.release_app_tree_binding(client, object);
                 return Ok(());
             }
+            Request::Finished { .. } => return Ok(()),
         };
         let too_large = |message: &str| ProtocolError {
             object,
@@ -101,6 +103,7 @@ impl State {
                 }
             }
             Request::Focus { id, .. } => tree.focus = id,
+            Request::Offer { stamp, .. } => tree.stamp = stamp,
             Request::Commands { names, .. } => {
                 if names.len() > TREE_COMMAND_BYTES {
                     return Err(too_large("the window's command names are too long"));
@@ -119,7 +122,7 @@ impl State {
                 tree.commands = names;
             }
             Request::Reset { .. } => *tree = Tree::default(),
-            Request::Destroy => {}
+            Request::Destroy | Request::Finished { .. } => {}
         }
         if tree.nodes.len() > TREE_NODES || tree.bytes > TREE_BYTES {
             return Err(too_large("the window's tree is too large"));
