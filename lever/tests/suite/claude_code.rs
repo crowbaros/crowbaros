@@ -185,6 +185,11 @@ fn a_first_account_check_that_times_out_leaves_sign_in_unknown_until_a_reply() {
     );
     let current = call(&mut person, json!({"op":"status"}));
     assert_eq!(current["harnesses"][0]["state"], "sign-in-unknown", "{current}");
+    let invalid = call(
+        &mut person,
+        json!({"op":"send","instance":"slow","mode":"read-only","text":"hello","cwd":dir.0}),
+    );
+    assert_eq!(invalid["code"], "invalid-mode", "{invalid}");
     let blocked = call(
         &mut person,
         json!({"op":"send","instance":"slow","text":"hello","cwd":dir.0}),
