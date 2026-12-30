@@ -854,15 +854,15 @@ fn show_subagent_controls(
         eprintln!("  This harness hasn’t enabled Stop or messages for this subagent.");
         return;
     };
+    if let Some(reason) = &controls.reason {
+        eprintln!("  {}", plain(reason));
+    }
     let run = controls.run;
     if controls.stop {
         eprintln!("  crowbar-agent stop-subagent {thread} {id} {run}");
     }
     if controls.steer {
         eprintln!("  crowbar-agent steer-subagent {thread} {id} {run} MESSAGE");
-    }
-    if let Some(reason) = &controls.reason {
-        eprintln!("  {}", plain(reason));
     }
 }
 

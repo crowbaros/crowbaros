@@ -106,7 +106,14 @@ impl Service {
             }
             self.stop_for_new_subagent(thread_id, harness_subagent_id, recorded_turn, launch)
         });
-        if is_new && stop_asked.is_some() {
+        if stop_asked.is_some()
+            && (is_new
+                || launch.is_some()
+                    && self
+                        .thread_harness(thread_id)
+                        .and_then(|h| h.subagent_controls(harness_subagent_id))
+                        .is_some_and(|controls| controls.stop))
+        {
             self.cancel_late_subagent(thread_id, &record.id, harness_subagent_id);
         }
         record.controls = self.offered_controls(thread_id, &record.id, harness_subagent_id, stop_asked);
@@ -230,14 +237,18 @@ impl Service {
     }
 
     fn stop_for_identified_launch(&self, thread: &str, session: &str, turn: u64) -> Option<HelperStop> {
-        self.recorded()
-            .stop_for_launch(thread, turn)
-            .map(HelperStop::Thread)
-            .or_else(|| {
-                self.launcher(thread, session)
-                    .filter(|parent| parent.turn == turn)
-                    .and_then(WorkingSubagent::requested_stop)
-            })
+        let record = self.recorded();
+        if let Some(when) = record.stop_for_launch(thread, turn) {
+            return Some(HelperStop::Thread(when));
+        }
+        let launcher = self.launcher_session(thread, session)?;
+        if let Some(parent) = record.working_subagent_of_session(thread, launcher) {
+            return parent.requested_stop().filter(|_| parent.turn == turn);
+        }
+        if record.subagent_turn(thread, launcher).ok()?? != turn {
+            return None;
+        }
+        record.stop_over_launcher(thread, launcher, session, turn)
     }
 
     pub(super) fn identify_launch(

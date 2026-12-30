@@ -62,6 +62,98 @@ fn only_the_selected_live_child_takes_the_persons_words_and_stop() {
 }
 
 #[test]
+fn a_late_reader_of_a_stopped_helper_loses_tools_and_receives_its_own_interrupt() {
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("late-reader"), "").unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (thread, _) = send(&mut peer, None, "network: helper starts, sibling starts, parent says");
+    read_until(&mut peer, |v| v["event"] == "text");
+    let mut other = handshake(&lever.surface);
+    let before = resume(&mut other, &thread);
+    let helper = &before["turns"][0]["subagents"][0];
+    let stop =
+        json!({"op":"stop-subagent","thread":thread,"subagent":helper["subagent"],"run":helper["controls"]["run"]});
+    assert_eq!(call(&mut other, stop)["reply"], "ok");
+    read_until(&mut peer, |v| v["event"] == "subagent" && v["state"] == "stopped");
+    read_until(&mut peer, |v| v["event"] == "subagent" && v["title"] == "Late reader");
+    std::fs::write(dir.0.join("start-reader"), "").unwrap();
+    read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "Late start.");
+    let during = resume(&mut other, &thread);
+    std::fs::write(dir.0.join("check-access"), "").unwrap();
+    read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "Access checked.");
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("access-after-stop")).unwrap(),
+        "[true, false]"
+    );
+    assert!(during["turns"][0]["subagents"][2].get("controls").is_none(), "{during}");
+    read_until(&mut peer, |v| {
+        v["event"] == "subagent" && v["state"] == "stopped" && v["title"] == "Late reader"
+    });
+    let after = resume(&mut other, &thread);
+    let turn = &after["turns"][0];
+    let rows = &turn["subagents"];
+    assert_eq!(turn["state"], "working");
+    assert_eq!(rows[0]["state"], "stopped");
+    assert_eq!(rows[1]["state"], "working");
+    assert_eq!(rows[1]["controls"]["steer"], true);
+    assert_eq!(rows[2]["state"], "stopped");
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("interrupts")).unwrap(),
+        "helper\nnested\n"
+    );
+}
+
+#[test]
+fn stop_warns_when_codex_cannot_notify_the_parent() {
+    let dir = TempDir::new();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (thread, _) = send(&mut peer, None, "network: helper starts, helper says, parent says");
+    read_until(&mut peer, |v| v["event"] == "text");
+    let mut other = handshake(&lever.surface);
+    let before = resume(&mut other, &thread);
+    let helper = &before["turns"][0]["subagents"][0];
+    std::fs::write(dir.0.join("unsupported"), "turn/steer\n").unwrap();
+    let request = json!({"op":"steer-subagent","thread":thread,"subagent":helper["subagent"],
+        "run":helper["controls"]["run"],"text":"Check the index."});
+    assert_eq!(call(&mut other, request)["reply"], "error");
+    let update = read_until(&mut peer, |v| {
+        v["event"] == "subagent" && v["controls"]["steer"] == false
+    });
+    let controls = &update["controls"];
+    assert_eq!(controls["stop"], true);
+    assert_eq!(
+        resume(&mut other, &thread)["turns"][0]["subagents"][0]["controls"],
+        *controls
+    );
+    let terminal = promotion::terminal(&dir.0, &lever);
+    let (ok, shown) = terminal(&["subagent", &thread, helper["subagent"].as_str().unwrap()], "");
+    let reason = controls["reason"].as_str().unwrap();
+    assert!(
+        ok && shown
+            .split_once("stop-subagent")
+            .is_some_and(|(before, _)| before.contains(reason)),
+        "{shown}"
+    );
+    let stop = json!({"op":"stop-subagent","thread":thread,"subagent":helper["subagent"],"run":controls["run"]});
+    assert_eq!(call(&mut other, stop)["reply"], "ok");
+    read_until(&mut peer, |v| v["event"] == "subagent" && v["state"] == "stopped");
+    let live = resume(&mut other, &thread);
+    assert_eq!(live["turns"][0]["state"], "working");
+    assert_eq!(std::fs::read_to_string(dir.0.join("interrupts")).unwrap(), "helper\n");
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("refused-methods")).unwrap(),
+        "turn/steer\n"
+    );
+    assert!(!dir.0.join("notices").exists());
+    assert!(
+        reason.contains("messages") && reason.contains("notify") && reason.contains("parent"),
+        "{reason}"
+    );
+}
+
+#[test]
 fn focused_terminal_reads_and_messages_one_subagent_and_uses_its_own_stop() {
     let dir = TempDir::new();
     let lever = start(&dir.0);

@@ -1443,7 +1443,10 @@ impl Harness for Codex {
         let reason = match (helper.stop_refused, steer) {
             (false, true) => None,
             (true, true) => Some("Codex declined Stop for this subagent.".into()),
-            (false, false) => Some("This version of Codex doesn’t take messages during a turn.".into()),
+            (false, false) => Some(
+                "Codex can’t take messages during this turn. If you stop this subagent, Lever can’t notify its parent."
+                    .into(),
+            ),
             (true, false) => Some("Codex can’t stop or message this subagent.".into()),
         };
         Some(SubagentControls {
