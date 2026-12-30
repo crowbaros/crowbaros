@@ -5,11 +5,15 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixListener;
 
-const UNHURRIED: TimeLimits = TimeLimits {
-    capture: Duration::from_secs(3600),
-    hash: Duration::from_secs(3600),
-    compare: Duration::from_secs(3600),
-};
+const UNHURRIED: TimeLimits = TimeLimits::UNHURRIED;
+
+impl TimeLimits {
+    pub(crate) const UNHURRIED: Self = Self {
+        capture: Duration::from_secs(3600),
+        hash: Duration::from_secs(3600),
+        compare: Duration::from_secs(3600),
+    };
+}
 
 struct Project {
     outer: PathBuf,

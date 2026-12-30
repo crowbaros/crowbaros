@@ -937,8 +937,11 @@ pub(crate) fn ask_script(dir: &Path) -> PathBuf {
 pub(crate) fn alive(pid: u32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat"))
         .ok()
-        .and_then(|stat| stat.rfind(')').map(|at| stat[at + 1..].trim_start().starts_with('Z')))
-        .is_some_and(|zombie| !zombie)
+        .and_then(|stat| {
+            stat.rfind(')')
+                .map(|at| stat[at + 1..].trim_start().starts_with(['Z', 'X']))
+        })
+        .is_some_and(|ended| !ended)
 }
 
 /// What the stub harness was asked to set of `config` on its sessions, in its
