@@ -5501,8 +5501,9 @@ fn native_controls_acp_requires_and_rechecks_the_child_cancel_grant() {
     let live = resume(&mut peer, &thread);
     let rows = &live["turns"][0]["subagents"];
     assert_eq!(rows[0]["controls"]["stop"], true, "{rows}");
-    assert_ne!(rows[1]["controls"]["stop"], true);
-    let stop = |n: usize| json!({"op":"stop-subagent","thread":thread,"subagent":rows[n]["subagent"],"run":rows[0]["controls"]["run"]});
+    assert_eq!(rows[1]["controls"]["stop"], false);
+    assert!(rows[1]["controls"]["reason"].is_string());
+    let stop = |n: usize| json!({"op":"stop-subagent","thread":thread,"subagent":rows[n]["subagent"],"run":rows[n]["controls"]["run"]});
     assert_eq!(ask_lever(&mut peer, stop(1))["reply"], "error");
     assert_eq!(ask_lever(&mut peer, stop(0))["reply"], "ok");
     read_until(&mut peer, |v| v["event"] == "subagent" && v["state"] == "stopped");

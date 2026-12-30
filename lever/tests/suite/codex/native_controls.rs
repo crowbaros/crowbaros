@@ -4,7 +4,7 @@ use crate::common::wait_until;
 #[test]
 fn only_the_selected_live_child_takes_the_persons_words_and_stop() {
     let dir = TempDir::new();
-    let lever = start(&dir.0);
+    let mut lever = start(&dir.0);
     let mut peer = handshake(&lever.person);
     let (thread, _) = send(&mut peer, None, "network: helper starts, helper says, parent says");
     read_until(&mut peer, |v| v["event"] == "text");
@@ -40,7 +40,7 @@ fn only_the_selected_live_child_takes_the_persons_words_and_stop() {
     let stop = json!({"op":"stop-subagent","thread":thread,"subagent":row["subagent"],"run":controls["run"]});
     assert_eq!(call(&mut peer, stop.clone())["reply"], "ok");
     wait_until("the parent to hear about its stopped helper", || {
-        dir.0.join("notices").exists()
+        std::fs::read_to_string(dir.0.join("notices")).is_ok_and(|text| text.contains("stopped"))
     });
     let notice = std::fs::read_to_string(dir.0.join("notices")).unwrap();
     assert!(notice.contains("stopped") && !notice.contains("chapter"), "{notice}");
@@ -50,6 +50,15 @@ fn only_the_selected_live_child_takes_the_persons_words_and_stop() {
     assert_eq!(live["turns"][0]["subagents"][0]["state"], "stopped");
     assert_eq!(call(&mut peer, stop)["reply"], "error");
     assert_eq!(call(&mut peer, request)["reply"], "error");
+    lever.kill_and_wait();
+    let restarted = start(&dir.0);
+    let mut peer = handshake(&restarted.surface);
+    let saved = resume(&mut peer, &thread);
+    let helper = &saved["turns"][0]["subagents"][0];
+    assert_eq!(helper["state"], "stopped");
+    assert_eq!(helper["messages"], *messages);
+    assert!(helper.get("controls").is_none());
+    assert!(!saved["turns"][0]["steers"].to_string().contains("chapter"));
 }
 
 #[test]
