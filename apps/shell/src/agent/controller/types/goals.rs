@@ -80,6 +80,22 @@ impl GoalPlace {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum GoalCopies {
+    Project,
+    Result(String),
+    Versions { thread: String, group: String },
+}
+
+impl GoalCopies {
+    pub(crate) fn versions(task: &crowbar_protocol::lever::GoalTask) -> Self {
+        Self::Versions {
+            thread: task.thread.clone(),
+            group: task.group.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum GoalAction {
     Open,
     View(String),
@@ -91,7 +107,7 @@ pub(crate) enum GoalAction {
     Edit(GoalTarget),
     Correct(GoalTarget),
     Message(GoalTarget),
-    Copies(GoalTarget, Option<String>),
+    Copies(GoalTarget, GoalCopies),
     History(GoalTarget),
     Typed(GoalWords, GoalPasteErrors),
     Save(GoalWords),
@@ -121,8 +137,9 @@ impl GoalAction {
             Self::Edit(_) => "goal-edit".into(),
             Self::Correct(_) => "goal-correct".into(),
             Self::Message(_) => "goal-message".into(),
-            Self::Copies(_, None) => "goal-copies".into(),
-            Self::Copies(_, Some(_)) => "goal-review-result".into(),
+            Self::Copies(_, GoalCopies::Project) => "goal-copies".into(),
+            Self::Copies(_, GoalCopies::Result(_)) => "goal-review-result".into(),
+            Self::Copies(_, GoalCopies::Versions { group, .. }) => format!("goal-versions:{group}"),
             Self::History(_) => "goal-history".into(),
             Self::Typed(..) => "goal-fields".into(),
             Self::Save(_) => "goal-save".into(),

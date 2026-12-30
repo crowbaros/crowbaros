@@ -88,7 +88,10 @@ fn goal_integration_dismissing_the_panel_or_opening_the_review_cancels_its_inspe
         closed(agent, key, effects);
     }
     let (mut agent, target, key) = pending_goal();
-    let effects = act(&mut agent, GoalAction::Copies(target, Some("i-map".into())));
+    let effects = act(
+        &mut agent,
+        GoalAction::Copies(target, GoalCopies::Result("i-map".into())),
+    );
     assert!(effects.iter().any(|effect| matches!(effect,
         AgentEffect::SendLeverCommand(AgentCommand::Integrate { request, .. })
             if matches!(request.action, Action::Review { .. }))));

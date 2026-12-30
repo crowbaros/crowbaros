@@ -70,6 +70,12 @@ impl Application<'_> {
                     .map(|source| format!("From copy {}", source.copy)),
             );
         }
+        lines.extend(
+            receipt
+                .sources
+                .iter()
+                .filter_map(|source| source.version.as_ref().map(|version| version.label())),
+        );
         lines.extend(receipt.other_copy_labels(self.tasks));
         lines.extend(
             receipt

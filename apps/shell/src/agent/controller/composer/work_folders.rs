@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 mod integration;
+mod versions;
+
+pub(crate) use versions::VersionPicker;
 
 use super::{AgentEffect, AgentState, Composer, DraftPlace, DraftWorkspace};
 use crate::agent::controller::child::own_copy;
@@ -7,7 +10,7 @@ use crate::agent::controller::{FocusTarget, FolderAction, ProjectFormState, Unse
 use crate::agent::types::{AgentCommand, AgentEvent, CopyResponse, ThreadSummary};
 use crowbar_protocol::lever::{
     CancelProjectCopy, CheckWorkFolder, ChooseForkCopy, CopyReview, CopyStart, CreateProjectCopy, IntegrationAction,
-    ProjectCopies, ProjectCopy, ProjectCopyStatus, ReviewCopies, VersionReview, VersionsRequest, WorkFolder,
+    ProjectCopies, ProjectCopy, ProjectCopyStatus, ReviewCopies, WorkFolder,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -45,41 +48,6 @@ enum Owner {
     Thread(String),
     Fork(String),
     Draft(String),
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct VersionPicker {
-    pub(crate) thread: String,
-    pub(crate) group: String,
-    pub(crate) review: Option<Box<VersionReview>>,
-    pub(crate) selected: Vec<String>,
-    pub(crate) saved: bool,
-}
-
-impl VersionPicker {
-    pub(crate) fn changed(&self) -> bool {
-        self.review.as_ref().is_some_and(|review| {
-            review.versions.iter().any(|row| {
-                let chosen = row.alternative.chosen.is_some();
-                chosen != self.selected.contains(&row.task) || chosen && !row.chosen_and_current()
-            })
-        })
-    }
-
-    fn toggle(&mut self, digest: &str, task: String) -> bool {
-        if !self.review.as_ref().is_some_and(|review| {
-            review.review == digest && review.versions.iter().any(|row| row.task == task && row.can_choose())
-        }) {
-            return false;
-        }
-        if self.selected.contains(&task) {
-            self.selected.retain(|id| id != &task);
-        } else {
-            self.selected.push(task);
-        }
-        self.saved = false;
-        true
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -241,7 +209,11 @@ impl FolderPicker {
             {
                 if let Ok(CopyResponse::Integration { view, check }) = result {
                     self.review = None;
-                    if self.project == request.project && self.integration.accept(request, view, check.as_deref()) {
+                    if self.project == request.project
+                        && self.versions.as_ref().is_none_or(|versions| versions.matches(view))
+                        && self.integration.accept(request, view, check.as_deref())
+                    {
+                        self.versions = None;
                         if let Some(scope) = &mut self.goal
                             && let crowbar_protocol::lever::IntegrationResult::Review { receipt, .. }
                             | crowbar_protocol::lever::IntegrationResult::Receipt(receipt) = view.as_ref()
@@ -289,21 +261,23 @@ impl FolderPicker {
                 let Some(picker) = &mut self.versions else { return false };
                 match result {
                     Ok(CopyResponse::Versions(review))
-                        if review.answers(request)
-                            && (request.selected.is_none()
-                                || picker
-                                    .review
-                                    .as_ref()
-                                    .is_some_and(|before| review.updates_choice(before))) =>
-                    {
-                        picker.selected = review
+                        if review
                             .versions
-                            .iter()
-                            .filter(|row| row.chosen_and_current())
-                            .map(|row| row.task.clone())
-                            .collect();
-                        picker.review = Some(review.clone());
-                        picker.saved = request.selected.is_some();
+                            .first()
+                            .is_some_and(|row| row.alternative.project == self.project)
+                            && self.goal.as_ref().is_none_or(|scope| {
+                                review.goal.as_ref().is_some_and(|goal| {
+                                    self.owner == Owner::Thread(goal.thread.clone())
+                                        && goal.goal == scope.work.goal
+                                        && goal.current_revision >= scope.work.expected_revision
+                                })
+                            })
+                            && picker.accept(request, review) =>
+                    {
+                        if let (Some(scope), Some(goal)) = (&mut self.goal, &review.goal) {
+                            scope.work = goal.work();
+                            scope.title.clone_from(&goal.text);
+                        }
                         self.pending = None;
                     }
                     Err(reason) => self.failed(reason.clone()),
@@ -731,116 +705,6 @@ impl Composer {
         let project = draft.project.as_ref()?;
         let workspace = self.workspaces.get(&draft.id).filter(|w| w.project == project.id);
         Some(workspace.map_or(&project.primary, DraftWorkspace::path))
-    }
-
-    fn version_action(
-        &mut self,
-        action: FolderAction,
-        shown: Option<FolderPicker>,
-        desk: &Desk<'_>,
-        effects: &mut Vec<AgentEffect>,
-    ) -> bool {
-        let state = &desk.state;
-        let Some(parent) = state
-            .open_thread_summary()
-            .filter(|_| !state.in_side() && !state.list_view())
-        else {
-            return false;
-        };
-        let action = if action == FolderAction::RefreshVersions {
-            let Some(versions) = shown.as_ref().and_then(|picker| picker.versions.as_ref()) else {
-                return false;
-            };
-            FolderAction::Compare {
-                thread: versions.thread.clone(),
-                group: versions.group.clone(),
-            }
-        } else {
-            action
-        };
-        let group = match &action {
-            FolderAction::Compare { group, .. } => group,
-            _ => {
-                let Some(versions) = shown.as_ref().and_then(|picker| picker.versions.as_ref()) else {
-                    return false;
-                };
-                &versions.group
-            }
-        };
-        let Some(project) = state
-            .tasks()
-            .filter(|task| task.group == *group)
-            .find_map(|task| task.alternative().map(|version| &version.project))
-        else {
-            return false;
-        };
-        let mut picker = shown
-            .unwrap_or_else(|| FolderPicker::new(Owner::Thread(parent.thread.clone()), project.clone(), None, None));
-        if picker.owner != Owner::Thread(parent.thread.clone())
-            || picker.project != *project
-            || parent.project.as_ref().is_some_and(|id| id != project)
-        {
-            return false;
-        }
-        let request = match action {
-            FolderAction::Compare { thread, group } => {
-                if thread != parent.thread {
-                    return false;
-                }
-                picker.versions = Some(VersionPicker {
-                    thread: thread.clone(),
-                    group: group.clone(),
-                    review: None,
-                    selected: Vec::new(),
-                    saved: false,
-                });
-                VersionsRequest {
-                    thread,
-                    group,
-                    review: None,
-                    selected: None,
-                }
-            }
-            FolderAction::ToggleVersion { review, task } => {
-                if !picker
-                    .versions
-                    .as_mut()
-                    .is_some_and(|versions| versions.toggle(&review, task))
-                {
-                    return false;
-                }
-                self.folders.keep(picker);
-                effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
-                return true;
-            }
-            FolderAction::SaveVersions { review } => {
-                let Some(versions) = picker.versions.as_mut().filter(|versions| versions.changed()) else {
-                    return false;
-                };
-                if versions
-                    .review
-                    .as_ref()
-                    .is_none_or(|r| r.review != review || r.thread != parent.thread)
-                {
-                    return false;
-                }
-                VersionsRequest {
-                    thread: parent.thread.clone(),
-                    group: versions.group.clone(),
-                    review: Some(review),
-                    selected: Some(versions.selected.clone()),
-                }
-            }
-            _ => return false,
-        };
-        picker.review = None;
-        picker.managing = true;
-        self.folders.next_review = self.folders.next_review.wrapping_add(1);
-        let key = self.folders.next_review.to_string();
-        picker.request(AgentCommand::Versions { key, request }, effects);
-        self.folders.keep(picker);
-        effects.push(AgentEffect::Focus(FocusTarget::Surface));
-        true
     }
 
     fn manage_copies(

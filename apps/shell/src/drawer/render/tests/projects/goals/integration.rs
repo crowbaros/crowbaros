@@ -1,7 +1,8 @@
+mod alternatives;
 mod replies;
 
 use super::*;
-use crate::agent::controller::{FolderAction, GoalTarget};
+use crate::agent::controller::{FolderAction, GoalCopies, GoalTarget};
 use crate::agent::types::CopyResponse;
 use crowbar_protocol::lever::{GoalWork, IntegrationAction as Action, ReviewCopies};
 use std::sync::mpsc::Receiver;
@@ -82,10 +83,22 @@ fn a_late_inspection_cannot_follow_selection_or_change_a_draft() {
     let late = agent.handle_event(response(key, "inspection", true));
     assert!(late.is_empty());
     assert!(agent.project().goals().unwrap().destination.is_none());
-    assert!(act(&mut agent, GoalAction::Copies(target.clone(), Some("i-map".into()))).is_empty());
+    assert!(
+        act(
+            &mut agent,
+            GoalAction::Copies(target.clone(), GoalCopies::Result("i-map".into()))
+        )
+        .is_empty()
+    );
     act(&mut agent, GoalAction::Step { up: true });
-    assert!(act(&mut agent, GoalAction::Copies(target.clone(), Some("i-other".into()))).is_empty());
-    let opening = act(&mut agent, GoalAction::Copies(target, None));
+    assert!(
+        act(
+            &mut agent,
+            GoalAction::Copies(target.clone(), GoalCopies::Result("i-other".into()))
+        )
+        .is_empty()
+    );
+    let opening = act(&mut agent, GoalAction::Copies(target, GoalCopies::Project));
     assert!(opening.iter().any(|effect| matches!(effect,
         AgentEffect::SendLeverCommand(AgentCommand::ManageCopies { target: ReviewCopies::Project {project, before: None}, confirmation: None, .. })
         if project == "one")));

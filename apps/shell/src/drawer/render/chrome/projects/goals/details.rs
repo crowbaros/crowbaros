@@ -254,6 +254,30 @@ impl Details<'_> {
                 body = body.child(self.link(link, format!("Work · Turn {turn}"), window, cx));
             }
         }
+        if self.goal.state == GoalState::Open && self.goals.history.is_none() {
+            let single = status.single_version_group().is_some();
+            for task in status.version_groups() {
+                let action = GoalAction::Copies(GoalTarget::from(self.goal), GoalCopies::versions(task));
+                let id = action.control();
+                let title = if single {
+                    "Compare versions".into()
+                } else {
+                    format!("Compare versions · Turn {} · {}", task.turn, task.group)
+                };
+                let control = relation(&id, title, self.goals.can_change(), p)
+                    .child(self.surface.visible_control(id))
+                    .when(single, |button| button.aria_keyshortcuts("A"))
+                    .aria_description("Choose which versions to compare. Saving a choice keeps every copy.");
+                let button = reveal_on_focus(control, &[self.surface.project_review_scroll()], window, cx);
+                body = body.child(activate_button(
+                    button,
+                    move |surface, w, cx| {
+                        surface.action(ThreadAction::Goal(action.clone()), w, cx);
+                    },
+                    cx,
+                ));
+            }
+        }
         for task in &status.tasks {
             body = body.child(self.task(task, window, cx));
         }
@@ -305,6 +329,15 @@ impl Details<'_> {
             .child(line(format!("From {} · Turn {}", task.thread, task.turn), p.muted, p));
         if let Some(copy) = &task.copy {
             body = body.child(line(format!("Copy {copy}"), p.muted, p));
+        }
+        if let Some(version) = &task.version {
+            let label = version.label(self.goal.revision);
+            body = body.child(
+                line(label.clone(), p.text, p)
+                    .id(SharedString::from(format!("goal-choice:{}", task.id)))
+                    .role(Role::Status)
+                    .aria_label(label),
+            );
         }
         if assigned.is_none()
             && let Some(reason) = &task.waiting

@@ -1,7 +1,7 @@
 use super::{AgentSurface, ThreadAction};
 use crate::agent::AgentIntent;
 use crate::agent::controller::{
-    GoalAction, GoalPasteErrors, GoalPlace, GoalTarget, GoalWords, GoalsPanel, PasteFailure,
+    GoalAction, GoalCopies, GoalPasteErrors, GoalPlace, GoalTarget, GoalWords, GoalsPanel, PasteFailure,
 };
 use crate::composer::Composer;
 use crate::theme::Palette;
@@ -139,10 +139,14 @@ fn list_key(panel: &GoalsPanel, key: &str) -> Option<GoalAction> {
     match key {
         "enter" if current.state == GoalState::Open => Some(GoalAction::Edit(target)),
         "m" if current.state == GoalState::Open => Some(GoalAction::Message(target)),
-        "p" if current.state == GoalState::Open => Some(GoalAction::Copies(target, None)),
+        "a" if current.state == GoalState::Open => Some(GoalAction::Copies(
+            target,
+            GoalCopies::versions(panel.status.get(&current.goal)?.single_version_group()?),
+        )),
+        "p" if current.state == GoalState::Open => Some(GoalAction::Copies(target, GoalCopies::Project)),
         "v" => Some(GoalAction::Copies(
             target,
-            Some(panel.status.get(&current.goal)?.integration.as_ref()?.point.clone()),
+            GoalCopies::Result(panel.status.get(&current.goal)?.integration.as_ref()?.point.clone()),
         )),
         "c" if current.state == GoalState::Open => Some(GoalAction::Correct(target)),
         "h" => Some(GoalAction::History(target)),

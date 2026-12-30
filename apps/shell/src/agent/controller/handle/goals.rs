@@ -2,7 +2,7 @@ use super::{
     AgentController, AgentEffect, AgentEvent, FocusTarget, HistoryDelivery, Origin, ProjectPanel, ThreadAction,
     ThreadSource, Visit,
 };
-use crate::agent::controller::asks::waiting_in_record;
+use crate::agent::controller::{GoalPlace, asks::waiting_in_record};
 use crate::agent::types::ResumedThread;
 use crowbar_protocol::lever::{GoalDestination, HistoryLink};
 
@@ -84,25 +84,12 @@ impl AgentController {
             point: None,
             position: None,
         };
-        let origin = Origin {
-            destination: origin,
-            place: self.in_hand.place(&self.state),
-            input: None,
-        };
-        let request = self.asks.place(&self.state);
         let point = target.point();
-        let previous = self.in_hand.before_visit.take().map(Box::new);
+        let visit = self.goal_visit(origin, place, true);
         self.project.close();
         self.fetches.reading_history = true;
         self.show_visited_thread(ThreadSource::History(link), effects);
-        self.in_hand.before_visit = Some(Visit::Goals {
-            origin,
-            previous,
-            place,
-            request,
-            returning: None,
-            detail: true,
-        });
+        self.in_hand.before_visit = Some(visit);
         if ask.is_some() {
             self.asks.choose(ask);
             effects.push(AgentEffect::Focus(FocusTarget::Request));
@@ -111,6 +98,26 @@ impl AgentController {
         }
         effects.extend(self.update_event(AgentEvent::Resumed(*source)));
         effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
+    }
+
+    pub(in crate::agent::controller) fn goal_visit(
+        &mut self,
+        destination: ThreadAction,
+        place: Box<GoalPlace>,
+        detail: bool,
+    ) -> Visit {
+        Visit::Goals {
+            origin: Origin {
+                destination,
+                place: self.in_hand.place(&self.state),
+                input: None,
+            },
+            previous: self.in_hand.before_visit.take().map(Box::new),
+            place,
+            request: self.asks.place(&self.state),
+            returning: None,
+            detail,
+        }
     }
 
     fn return_to_goal(&mut self, source: Option<Box<ResumedThread>>, effects: &mut Vec<AgentEffect>) {

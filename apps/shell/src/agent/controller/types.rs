@@ -7,7 +7,7 @@ mod notes;
 pub(crate) use drafts::{
     DraftArchive, DraftPlace, DraftWorkspace, LinkedDraft, LinkedSubmission, RecheckDraft, SecretLabel, Submission,
 };
-pub(crate) use goals::{GoalAction, GoalPasteErrors, GoalPlace, GoalTarget, GoalWords, StagedGoal};
+pub(crate) use goals::{GoalAction, GoalCopies, GoalPasteErrors, GoalPlace, GoalTarget, GoalWords, StagedGoal};
 pub(super) use navigation::ProjectOrder;
 pub(crate) use navigation::{DrawerHistory, Selection};
 pub(crate) use notes::NoteAction;
@@ -193,6 +193,7 @@ pub(crate) enum TaskPlace {
 pub(crate) enum IntegrationChoice {
     Copy(String),
     Compare,
+    Chosen(String),
     Keep(String),
     Preview,
     Reselect,
