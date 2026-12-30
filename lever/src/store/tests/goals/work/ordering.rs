@@ -41,13 +41,23 @@ fn goal_ordering_store_linked_stop_and_wait_follow_the_prompt_without_sharing_re
         },
     };
     finish(&tree, 3, &TurnState::Done);
-    let shared = tree.store.linked_turns(&target, None).unwrap().0;
-    assert_eq!(shared.iter().map(|turn| turn.turn).collect::<Vec<_>>(), [1, 2]);
+    let shared = || {
+        tree.store
+            .linked_turns(&target, None)
+            .unwrap()
+            .0
+            .into_iter()
+            .map(|turn| turn.turn)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(shared(), [1]);
     let linked = tree.store.linked_thread(&target).unwrap().unwrap();
     assert_eq!((linked.turn, linked.state), (Some(2), ThreadState::Working));
     let waited = tree.store.waited_turn("book", None).unwrap();
     assert_eq!((waited.turn, waited.state), (Some(2), ThreadState::Working));
     assert_eq!(tree.store.waited_turn("book", Some(3)).unwrap().turn, Some(3));
+    finish(&tree, 2, &TurnState::Done);
+    assert_eq!(shared(), [1, 2]);
     tree.close();
 }
 
