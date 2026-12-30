@@ -135,7 +135,7 @@ class Changes(unittest.TestCase):
             EVENT=event.get('event', 'pull_request' if 'head' in event else 'push'),
             PR_BASE=event.get('base', ''),
             PR_HEAD=event.get('head', ''),
-            BEFORE=event.get('before', ''),
+            PASSED=event.get('before', ''),
             AFTER=event.get('after', ''),
         )
         if cli:
@@ -166,6 +166,83 @@ class Changes(unittest.TestCase):
             'boot': 'false', 'rust_packages': '', 'interface_packages': '', 'saved_appearance': 'false',
             'spelling_desktop': 'false', 'verify_packages': '', 'hone': 'false',
         })
+
+    def test_no_merge_is_left_out_whichever_runs_pass_fail_or_are_replaced(self):
+        commits = [self.commit({f'merges/{n}': 'merged\n'}) for n in range(12)]
+        for seed in range(40):
+            pick = random.Random(seed)
+            passed, covered = [], set()
+            for n, head in enumerate(commits):
+                outcome = pick.choice(['passed', 'failed', 'replaced'])
+                if outcome == 'replaced':
+                    continue
+                listed = pick.sample(passed, len(passed)) + ['0' * 40]
+                paths, full = classify.changed_files(self.repo, {
+                    'EVENT': 'push', 'AFTER': head, 'PASSED': ' '.join(listed)})
+                self.assertEqual(full, not passed)
+                if outcome == 'passed':
+                    passed.append(head)
+                    covered.update(paths)
+                    self.assertLessEqual({f'merges/{one}'.encode() for one in range(n + 1)}, covered,
+                                         f'seed {seed}, merge {n}')
+
+    def test_a_run_is_compared_with_the_newest_earlier_commit_that_passed(self):
+        older, newer, head, later = [self.commit({'docs/VISION.md': f'{n}\n'}) for n in range(4)]
+        for passed, expected in [([older, newer], newer), ([newer, older], newer), ([later, head, older], older),
+                                 ([later, head], None), ([], None)]:
+            with self.subTest(passed=passed):
+                self.assertEqual(classify.last_passed(self.repo, {'AFTER': head, 'PASSED': ' '.join(passed)}), expected)
+
+    def test_a_pass_from_before_the_rule_covered_one_merge_and_does_not_count(self):
+        rule = (self.repo / '.github/workflows/classify.py').read_text()
+        old = self.commit({'.github/workflows/classify.py': 'print("one merge")\n'})
+        first = self.commit({'.github/workflows/classify.py': rule})
+        second = self.commit({'docs/VISION.md': 'Later\n'})
+        for head, passed, expected in [(first, [old], None), (second, [old], None), (second, [old, first], first)]:
+            with self.subTest(head=head, passed=passed):
+                self.assertEqual(classify.last_passed(self.repo, {'AFTER': head, 'PASSED': ' '.join(passed)}), expected)
+
+    def test_only_mains_own_passing_runs_are_listed_and_without_a_list_everything_runs(self):
+        script = step_script('List the commits main passed on')
+        runs = [{'event': 'push', 'head_sha': 'a1'}, {'event': 'pull_request', 'head_sha': 'b2'},
+                {'event': 'schedule', 'head_sha': 'c3'}]
+        for stub, commits in [('jq -r "$4" <<<"$REPLY"', 'a1 c3'), ('return 1', '')]:
+            with self.subTest(stub=stub):
+                self.output.write_text('')
+                result = subprocess.run(
+                    ['bash', '-e', '-c', f'gh() {{ [ "$1 $2 $3" = "api $RUNS --jq" ]; {stub}; }}\n{script}'],
+                    env=dict(self.env, GITHUB_OUTPUT=str(self.output), RUNS='runs',
+                             REPLY=json.dumps({'workflow_runs': runs})), check=True, capture_output=True, text=True)
+                self.assertEqual(self.output.read_text(), f'commits={commits}\n')
+                self.assertEqual('::warning::' in result.stdout, not commits)
+        job = WORKFLOW.read_text().split('  changes:\n', 1)[1].split('  workflow:\n', 1)[0]
+        self.assertIn("        if: github.event_name == 'push'\n        env:\n          GH_TOKEN:", job)
+        self.assertIn('runs?branch=main&status=success&per_page=100\n', job)
+        self.assertIn('          PASSED: ${{ steps.passed.outputs.commits }}\n', job)
+        self.assertIn('    permissions:\n      actions: read\n      contents: read\n', job)
+        self.assertEqual(job.count('github.token'), 1)
+
+    def test_a_run_fails_when_the_newest_merges_run_was_cancelled(self):
+        script = step_script('The newest merge still has a run')
+        stub = 'gh() { case "$2" in */main) echo "$TIP" ;; *head_sha=$TIP*) jq -r "$4" <<<"$RUNS" ;; *) return 1 ;; esac; }'
+        for tip, runs, passes in [('here', [{'conclusion': 'cancelled'}], True), ('later', [{'conclusion': None}], True),
+                                  ('later', [{'conclusion': 'success'}], True), ('later', [], True),
+                                  ('later', [{'conclusion': 'cancelled'}], False)]:
+            with self.subTest(tip=tip, runs=runs):
+                ran = subprocess.run(['bash', '-e', '-c', f'{stub}\n{script}'], capture_output=True, text=True, env=dict(
+                    self.env, TIP=tip, REPO='repos/x', GITHUB_SHA='here', RUNS=json.dumps({'workflow_runs': runs})))
+                self.assertEqual(ran.returncode == 0, passes, ran.stderr)
+                self.assertEqual('::error::' in ran.stdout, not passes)
+        gate = WORKFLOW.read_text().split('  gate:\n', 1)[1]
+        self.assertIn("The newest merge still has a run\n        if: github.event_name == 'push'\n", gate)
+        self.assertNotIn('uses:', gate)
+
+    def test_merges_wait_for_one_run_of_main_and_nothing_else_can_replace_it(self):
+        head = WORKFLOW.read_text().split('\njobs:\n', 1)[0]
+        self.assertIn('  group: ci-${{ github.event.pull_request.number || '
+                      'github.run_attempt == 1 && github.event_name || github.run_id }}\n', head)
+        self.assertIn("  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n", head)
+        self.assertNotIn('queue:', head)
 
     def test_the_saved_appearance_journey_runs_for_its_participants_and_inputs(self):
         driver = 'libs/crowbar-theme/tests/fixtures/saved-appearance/journey.py'
@@ -706,8 +783,11 @@ class Changes(unittest.TestCase):
         workflow = WORKFLOW.read_text()
         changes, job = workflow.split('  changes:\n', 1)[1].split('  check:\n', 1)[0].split('  workflow:\n')
         self.assertIn('run: python3 .github/workflows/classify.py', changes)
+        self.assertEqual(changes.count('    if:'), 1)
+        self.assertIn("- name: List the commits main passed on\n        id: passed\n        if: github.event_name == 'push'\n",
+                      changes)
+        self.assertNotIn('    if:', job)
         for part in (changes, job):
-            self.assertNotIn('    if:', part)
             self.assertNotIn('needs:', part)
         gate = workflow.split('  gate:\n', 1)[1]
         self.assertRegex(gate, r'needs: \[changes, workflow, ')
@@ -2399,7 +2479,7 @@ class FormalVerification(unittest.TestCase):
                     'EVENT': event.get('event', 'pull_request'),
                     'PR_BASE': event.get('base', ''),
                     'PR_HEAD': event.get('head', ''),
-                    'BEFORE': event.get('before', ''),
+                    'PASSED': event.get('before', ''),
                     'AFTER': event.get('after', ''),
                 })
                 return outputs

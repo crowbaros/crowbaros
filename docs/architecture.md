@@ -5300,6 +5300,18 @@ Rust or restoring the build cache.
 | `Shell`, `Viewer` | The tests of that one app |
 | `Desktop` | The saved appearance and spelling checks |
 
+On `main`, one run after merges goes at a time. While it runs, only the newest
+merge waits, and GitHub cancels the waiting run it replaces. So that no change
+goes untested, `What changed` compares a run with the newest earlier commit that
+a run of `main` passed on, and prints it. A run that failed or was cancelled is
+not such a commit, so its changes stay in every run until one passes. When
+GitHub lists no such commit, everything runs. A pass from before this rule covered
+one merge alone and does not count. The weekly run and a run started
+again each have a group of their own, so neither can replace the waiting one.
+GitHub does not promise the order of waiting runs. If an older merge's run ever
+replaces the newest one's, `CI passed` fails on it and names the run to start
+again.
+
 Every leg installs the libraries GPUI links. Only `Viewer` also installs the
 PDF, picture and video tools, since no other app names them. When the code of
 another app names one, `test_ci.py` fails until the legs that run that app

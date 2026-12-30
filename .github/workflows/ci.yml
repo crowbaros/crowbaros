@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
+  group: ci-${{ github.event.pull_request.number || github.run_attempt == 1 && github.event_name || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Single-use runners need neither incremental builds nor debug info.
@@ -37,6 +37,9 @@ jobs:
     name: What changed
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
     outputs:
       code: ${{ steps.classify.outputs.code }}
       lab_scripts: ${{ steps.classify.outputs.lab_scripts }}
@@ -60,13 +63,24 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: ${{ env.CI_SOURCES }}
 
+      - name: List the commits main passed on
+        id: passed
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNS: repos/${{ github.repository }}/actions/workflows/ci.yml/runs?branch=main&status=success&per_page=100
+        run: |
+          commits=$(gh api "$RUNS" --jq '.workflow_runs[] | select(.event == "push" or .event == "schedule") | .head_sha') ||
+            { commits=; echo "::warning::GitHub did not list main's runs, so this run tests everything."; }
+          echo "commits=${commits//$'\n'/ }" >> "$GITHUB_OUTPUT"
+
       - name: Classify the changed files
         id: classify
         env:
           EVENT: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          BEFORE: ${{ github.event.before }}
+          PASSED: ${{ steps.passed.outputs.commits }}
           AFTER: ${{ github.sha }}
           CI_DEPOT: ${{ vars.CI_DEPOT }}
           REPO: ${{ github.repository }}
@@ -955,6 +969,9 @@ jobs:
     needs: [changes, workflow, check, hone, guardrails, rust, shell, compositor, verify, boot]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
     steps:
       - name: Every job the change needed passed
         env:
@@ -964,3 +981,18 @@ jobs:
           case " $RESULTS " in
             *" failure "*|*" cancelled "*) exit 1 ;;
           esac
+
+      - name: The newest merge still has a run
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: repos/${{ github.repository }}
+        run: |
+          tip=$(gh api "$REPO/git/ref/heads/main" --jq .object.sha)
+          [ "$tip" != "$GITHUB_SHA" ] || exit 0
+          ended=$(gh api "$REPO/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$tip&per_page=1" \
+            --jq '.workflow_runs[0].conclusion // ""')
+          [ "$ended" != cancelled ] || {
+            echo "::error::Main's newest merge, $tip, was not tested: its run was cancelled. Start that run again."
+            exit 1
+          }
