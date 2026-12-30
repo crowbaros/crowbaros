@@ -390,3 +390,63 @@ fn a_brief_is_sent_though_its_giver_ended_its_turn_while_a_helper_of_its_own_wor
         assert_eq!(listed["ok"], true, "{listed}");
     }
 }
+
+#[test]
+fn a_failure_after_the_person_resumes_an_interrupted_task_has_its_own_retry() {
+    let mut work = parent_on(HarnessKind::OpenCode, FULL);
+    let parent = work.parent.clone();
+    let assignment = asks("opencode", "files-only");
+    let chosen = json!({"op":"delegate","thread":parent,"turn":1,"key":"read","assignments":[assignment]});
+    let first = by_person(&mut work.pair, &chosen);
+    assert_eq!(first["reply"], "delegated", "{first}");
+    let child = first["tasks"][0]["child"].as_str().unwrap();
+    let model = assignment["model"].as_str().unwrap();
+    work.opens(child, 1, model);
+    work.finishes(&parent, 1);
+    let mut work = work.restart_with_every_harness(HarnessKind::OpenCode);
+    work.pair.harness.send_models_to_the_asker();
+    work.pair.harness.take_calls();
+    let read = json!({"op":"models","instance":"opencode","cwd":work.pair.project,"refresh":true});
+    let probe = work
+        .pair
+        .service
+        .handle_request(3, true, false, &read, &mut work.pair.log);
+    assert!(probe.reply.is_none(), "{:?}", probe.reply);
+    asking::answer_models(&mut work.pair, model);
+    let row = work.row_of(&parent, child);
+    assert_eq!(row["state"], "interrupted", "{row}");
+    let send = json!({"op":"send","thread":parent,"text":"Check the references."});
+    let sent = by_person(&mut work.pair, &send);
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    groups::open_on(&mut work, &parent, "main", FULL, MODEL);
+    work.prompt_in(&parent, 2).unwrap();
+    let retry = receipt(&work.passes_on(&parent, "retry", &assignment));
+    assert_eq!(retry["tasks"][0]["access"], "files-only", "{retry}");
+    work.sends_again(&parent, child);
+    work.opens(child, 2, model);
+    work.pair.selected(HarnessEvent::PromptFinished {
+        thread_id: child.into(),
+        turn: 2,
+        outcome: TurnOutcome::Failed("No result".into()),
+    });
+    work.rows_until(|work| work.task_of(child) == "failed");
+    work.finishes(&parent, 2);
+    work.prompt_in(&parent, 3).unwrap();
+    let mut call = tool(&work.pair, "main", "delegate", request("after-resume", &[assignment]));
+    let attempt =
+        work.pair
+            .service
+            .handle_request_from(TOOL, false, true, Some(work.pair.peer), &call, &mut work.pair.log);
+    assert!(
+        attempt.broadcasts.iter().all(|row| row.message["event"] != "request"),
+        "An exact retry needed approval"
+    );
+    let retried = receipt(&attempt.reply.unwrap_or_else(|| work.pair.next()));
+    assert_eq!(retried["tasks"][0]["access"], "files-only", "{retried}");
+    call["arguments"]["key"] = json!("extra");
+    let card = asked(&mut work.pair, &call);
+    assert!(card["detail"].as_str().unwrap().contains("Requested:"), "{card}");
+    assert_eq!(work.pair.answer(&card, "no")["reply"], "ok");
+    refused(&work.pair.next(), "declined");
+    assert_eq!(asking::tasks(&work.pair), 3);
+}
