@@ -9519,8 +9519,11 @@ blocks with the project. Removing one may free less space than it shows.
   Lever also compares the copy’s Git files with the record made before
   publication. A change to Git’s configuration, references or object
   store can require a separate discard decision. This includes local
-  tags, patches and branch notes. If the starting record is unavailable,
-  including after a review update, check the copy’s `.git` folder yourself.
+  tags, patches and branch notes. Both confirmation steps list changes
+  under `.git` first, alongside other edits and commits. Hooks count once.
+  The object store counts as one entry, and `.git` can stand for additional
+  changes. If the starting record is unavailable, including after a review
+  update, check the copy’s `.git` folder yourself.
   Refreshing only the index’s file timestamps leaves the check unchanged.
 - `missing` lets the person clear the record when the folder is already gone.
   `unchecked` means Lever could not check the work safely. A `blocked` row

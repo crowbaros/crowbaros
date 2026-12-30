@@ -27,10 +27,16 @@ pub(super) struct Measured {
     pub(super) work: CopyWork,
     pub(super) seal: String,
     pub(super) inventory: Inventory,
-    pub(super) git_files: GitFiles,
+    pub(super) git: GitReview,
 }
 
 pub(in crate::project) type GitFiles = BTreeMap<String, String>;
+
+#[derive(Clone, Debug)]
+pub(super) struct GitReview {
+    pub(super) files: GitFiles,
+    pub(super) named_hooks: BTreeSet<String>,
+}
 
 #[derive(Default)]
 struct Worktrees {
@@ -99,6 +105,7 @@ struct Walk {
     seal: Sha256,
     inventory: Inventory,
     git_files: BTreeMap<String, Inventory>,
+    named_hooks: BTreeSet<String>,
     ignores: Ignores,
     git: Option<GitWork>,
     source: File,
@@ -145,6 +152,7 @@ impl Walk {
             seal: Sha256::new(),
             inventory,
             git_files: BTreeMap::new(),
+            named_hooks: BTreeSet::new(),
             git: None,
             ignores: Ignores::default(),
         }
@@ -154,6 +162,9 @@ impl Walk {
         self.edits += 1;
         self.seal.update(b"edit");
         self.seal.update(path.as_os_str().as_bytes());
+        if path.starts_with(".git/hooks") && self.named_hooks.len() < GIT_FILE_NAMES {
+            self.named_hooks.insert(named(path));
+        }
         if self.paths.len() < EXAMPLES {
             self.paths.push(named(path));
         }
@@ -338,11 +349,14 @@ impl Walk {
             work,
             seal: format!("{:x}.{}", self.seal.finalize(), self.inventory.digest()),
             inventory: self.inventory,
-            git_files: self
-                .git_files
-                .into_iter()
-                .map(|(path, files)| (path, files.digest()))
-                .collect(),
+            git: GitReview {
+                files: self
+                    .git_files
+                    .into_iter()
+                    .map(|(path, files)| (path, files.digest()))
+                    .collect(),
+                named_hooks: self.named_hooks,
+            },
         }
     }
 }
@@ -352,7 +366,7 @@ pub(in crate::project) fn git_files(folder: &CopyFolder) -> Result<GitFiles> {
     let git = under(&root, Path::new(".git"), DIRECTORY)?;
     let mut walk = Walk::new(root, Inventory::default(), Instant::now() + super::super::TIME_LIMIT);
     walk.folder(&git, Path::new(".git"), true, Worktrees::default())?;
-    Ok(walk.finish().git_files)
+    Ok(walk.finish().git.files)
 }
 
 pub(super) fn measure(

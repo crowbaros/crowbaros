@@ -39,7 +39,7 @@ pub(crate) struct Plan {
 pub(crate) struct Inspection {
     pub(crate) review: CopyReview,
     pub(crate) seals: Vec<String>,
-    git: BTreeMap<String, GitFiles>,
+    git: BTreeMap<String, inspect::GitReview>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,7 +72,7 @@ pub(crate) struct Settled {
 impl Inspection {
     pub(in crate::project) fn check_git(&mut self, mut start: impl FnMut(&ProjectCopy) -> Option<GitFiles>) {
         for row in &mut self.review.copies {
-            let Some(files) = self.git.remove(&row.copy.id) else {
+            let Some(inspect::GitReview { files, named_hooks }) = self.git.remove(&row.copy.id) else {
                 continue;
             };
             let changed = match start(&row.copy) {
@@ -84,14 +84,29 @@ impl Inspection {
                     .collect::<BTreeSet<_>>(),
                 None => BTreeSet::from([".git".to_string()]),
             };
-            if !changed.is_empty() {
-                row.work = CopyWork::Unique {
-                    edits: changed.len() as u64,
-                    paths: changed.into_iter().take(inspect::EXAMPLES).collect(),
-                    commits: 0,
-                    revisions: Vec::new(),
-                };
+            if changed.is_empty() {
+                continue;
             }
+            let (edits, paths, commits, revisions) = match std::mem::take(&mut row.work) {
+                CopyWork::Unique {
+                    edits,
+                    paths,
+                    commits,
+                    revisions,
+                } => (edits, paths, commits, revisions),
+                _ => Default::default(),
+            };
+            row.work = CopyWork::Unique {
+                edits: edits + changed.difference(&named_hooks).count() as u64,
+                paths: changed
+                    .iter()
+                    .chain(paths.iter().filter(|path| !changed.contains(*path)))
+                    .take(inspect::EXAMPLES)
+                    .cloned()
+                    .collect(),
+                commits,
+                revisions,
+            };
         }
     }
 
@@ -190,7 +205,7 @@ fn measure(
     row: &mut ReviewedCopy,
     until: Instant,
     automatic: bool,
-    git: &mut BTreeMap<String, GitFiles>,
+    git: &mut BTreeMap<String, inspect::GitReview>,
 ) -> Result<String> {
     let copy = &row.copy;
     let opened = parent(copy)?;
@@ -230,8 +245,8 @@ fn measure(
     )?;
     row.bytes = Some(measured.bytes);
     row.work = measured.work;
-    if copy.git.is_some() && row.work == CopyWork::Clean {
-        git.insert(copy.id.clone(), measured.git_files);
+    if copy.git.is_some() {
+        git.insert(copy.id.clone(), measured.git);
     }
     Ok(format!("{prefix}{}", measured.seal))
 }

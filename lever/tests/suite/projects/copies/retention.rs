@@ -553,6 +553,66 @@ fn a_complete_merge_keeps_the_only_standalone_version_of_a_git_edit() {
     assert_eq!(fs::read_to_string(working(&draft).join("text")).unwrap(), standalone);
     let review = removal::review(&mut peer, &project, &draft["id"]);
     assert_eq!(review["copies"][0]["work"]["unique"]["paths"], json!(["text"]));
+    git(
+        working(&draft),
+        &["config", "--local", "branch.draft.description", "my notes"],
+    );
+    let review = removal::review(&mut peer, &project, &draft["id"]);
+    let discard = removal::confirm(&mut peer, &review);
+    assert_eq!(discard["discard"], true, "{discard}");
+    for step in [&review, &discard] {
+        let work = &step["copies"][0]["work"]["unique"];
+        assert_eq!(work["edits"], 2, "{work}");
+        assert_eq!(work["paths"], json!([".git/config", "text"]), "{work}");
+    }
+    assert!(working(&draft).exists());
+    assert_eq!(removal::confirm(&mut peer, &discard)["reply"], "copies-removed");
+    assert!(!working(&draft).exists());
+}
+
+#[test]
+fn retention_review_names_git_notes_alongside_files_hooks_and_commits_before_discard() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    repo(&book);
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    let [draft] = drafts(&mut peer, &project);
+    let path = working(&draft);
+    fs::write(path.join("scratch"), "untracked").unwrap();
+    git(path, &["config", "--local", "branch.draft.description", "unique notes"]);
+    for i in 0..8 {
+        fs::write(path.join(format!(".git/hooks/draft-{i}")), "hook").unwrap();
+    }
+    let review = removal::review(&mut peer, &project, &draft["id"]);
+    let discard = removal::confirm(&mut peer, &review);
+    assert_eq!(discard["discard"], true, "{discard}");
+    for step in [&review, &discard] {
+        let work = &step["copies"][0]["work"]["unique"];
+        assert_eq!(work["edits"], 10, "{work}");
+        let paths = work["paths"].as_array().unwrap();
+        assert_eq!(paths.len(), 6);
+        assert_eq!(paths[0], ".git/config");
+        assert_eq!(paths[5], ".git/hooks/draft-4");
+    }
+    fs::write(path.join("text"), "only on this branch").unwrap();
+    git(path, &["commit", "-am", "Save my draft"]);
+    let head = git(path, &["rev-parse", "HEAD"]);
+    assert_eq!(removal::confirm(&mut peer, &discard)["reply"], "error");
+    let review = removal::review(&mut peer, &project, &draft["id"]);
+    let discard = removal::confirm(&mut peer, &review);
+    assert_eq!(discard["discard"], true, "{discard}");
+    for step in [&review, &discard] {
+        let work = &step["copies"][0]["work"]["unique"];
+        assert_eq!(work["commits"], 1, "{work}");
+        assert_eq!(work["revisions"], json!([head]));
+        assert!(
+            work["paths"].as_array().unwrap().contains(&json!(".git/config")),
+            "{work}"
+        );
+    }
+    assert_eq!(fs::read(path.join("scratch")).unwrap(), b"untracked");
 }
 
 #[test]
