@@ -256,8 +256,8 @@ impl Details<'_> {
         }
         if self.goal.state == GoalState::Open && self.goals.history.is_none() {
             let single = status.single_version_group().is_some();
-            for (index, task) in status.version_groups().enumerate() {
-                let action = GoalAction::Copies(GoalTarget::from(self.goal), GoalCopies::versions(task));
+            for (index, group) in status.version_groups.iter().enumerate() {
+                let action = GoalAction::Copies(GoalTarget::from(self.goal), GoalCopies::versions(group));
                 let id = action.control();
                 let title = if single {
                     "Compare versions".into()
@@ -265,8 +265,8 @@ impl Details<'_> {
                     format!(
                         "Group {} · Compare versions · Turn {} · {}",
                         index + 1,
-                        task.turn,
-                        task.group
+                        group.turn,
+                        group.group
                     )
                 };
                 let control = relation(&id, title, self.goals.can_change(), p)
@@ -281,6 +281,14 @@ impl Details<'_> {
                     },
                     cx,
                 ));
+            }
+            if status.more_version_groups {
+                body = body.child(
+                    muted(GoalStatus::MORE_VERSION_GROUPS.into())
+                        .id("goal-more-versions")
+                        .role(Role::Status)
+                        .aria_label(GoalStatus::MORE_VERSION_GROUPS),
+                );
             }
         }
         for task in &status.tasks {

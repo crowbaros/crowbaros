@@ -325,7 +325,11 @@ impl AgentController {
                     }
                 } else if row.state != crowbar_protocol::lever::GoalState::Open
                     || matches!(&choice, GoalCopies::Versions { .. })
-                        && status.is_none_or(|s| !s.version_groups().any(|task| GoalCopies::versions(task) == choice))
+                        && status.is_none_or(|s| {
+                            !s.version_groups
+                                .iter()
+                                .any(|group| GoalCopies::versions(group) == choice)
+                        })
                 {
                     return false;
                 }

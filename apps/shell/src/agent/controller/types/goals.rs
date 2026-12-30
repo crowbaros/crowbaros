@@ -87,10 +87,10 @@ pub(crate) enum GoalCopies {
 }
 
 impl GoalCopies {
-    pub(crate) fn versions(task: &crowbar_protocol::lever::GoalTask) -> Self {
+    pub(crate) fn versions(group: &crowbar_protocol::lever::GoalVersionGroup) -> Self {
         Self::Versions {
-            thread: task.thread.clone(),
-            group: task.group.clone(),
+            thread: group.thread.clone(),
+            group: group.group.clone(),
         }
     }
 }

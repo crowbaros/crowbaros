@@ -65,6 +65,17 @@ pub struct GoalStatus {
     pub tasks: Vec<GoalTask>,
     #[serde(default, skip_serializing_if = "super::super::serde_helpers::is_false")]
     pub more_tasks: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub version_groups: Vec<GoalVersionGroup>,
+    #[serde(default, skip_serializing_if = "super::super::serde_helpers::is_false")]
+    pub more_version_groups: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalVersionGroup {
+    pub group: String,
+    pub thread: String,
+    pub turn: u64,
 }
 
 /// The newest recovery point for this goal. Inspect the destination before relying on its checks.
@@ -75,19 +86,15 @@ pub struct GoalApplication {
 }
 
 impl GoalStatus {
-    pub fn version_groups(&self) -> impl Iterator<Item = &GoalTask> {
-        let mut groups = std::collections::BTreeSet::new();
-        self.tasks
-            .iter()
-            .filter(move |task| task.version.is_some() && groups.insert(&task.group))
+    pub fn single_version_group(&self) -> Option<&GoalVersionGroup> {
+        match self.version_groups.as_slice() {
+            [group] if !self.more_version_groups => Some(group),
+            _ => None,
+        }
     }
 
-    pub fn single_version_group(&self) -> Option<&GoalTask> {
-        let mut groups = self.version_groups();
-        let first = groups.next()?;
-        groups.next().is_none().then_some(first)
-    }
-
+    pub const MORE_VERSION_GROUPS: &str =
+        "Open an earlier assignment in the project conversation to compare its versions.";
     pub const MORE_TASKS: &str = "More tasks in the project conversation. Check earlier copies for other changes.";
 
     pub fn request_count(&self) -> usize {

@@ -86,12 +86,15 @@ pub(super) fn show(thread: &str, status: &GoalStatus, queue: Option<&super::Proj
             location(&wait.thread, wait.turn, false)
         );
     }
-    for task in status.version_groups() {
+    for group in &status.version_groups {
         println!(
             "Compare versions  crowbar-agent versions {} {}",
-            plain(&task.thread),
-            plain(&task.group)
+            plain(&group.thread),
+            plain(&group.group)
         );
+    }
+    if status.more_version_groups {
+        println!("{}", GoalStatus::MORE_VERSION_GROUPS);
     }
     for task in &status.tasks {
         let assigned = queue.and_then(|q| q.for_goal(Some(&goal.goal)).find(|a| a.task == task.id));

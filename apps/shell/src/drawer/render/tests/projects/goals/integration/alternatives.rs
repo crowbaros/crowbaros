@@ -15,7 +15,8 @@ fn listed(query: &ProjectGoals) -> Value {
             "version":{"assigned_revision":1,"decision":1}
         })
     });
-    reply["status"] = json!({"g-map":{"kind":"review","next":"Review the drafts.","tasks":tasks}});
+    reply["status"] = json!({"g-map":{"kind":"review","next":"Review the drafts.","tasks":tasks,
+        "version_groups":[{"thread":"t-1","turn":2,"group":"maps"}]}});
     reply
 }
 
@@ -212,8 +213,8 @@ fn open(agent: &mut AgentController) -> String {
     agent.handle_event(parse_agent_event(&listed(&query)).unwrap());
     let panel = agent.project().goals().unwrap();
     let target = GoalTarget::from(panel.current().unwrap());
-    let task = &panel.status[&target.id].tasks[0];
-    let open = GoalAction::Copies(target, GoalCopies::versions(task));
+    let group = &panel.status[&target.id].version_groups[0];
+    let open = GoalAction::Copies(target, GoalCopies::versions(group));
     request(commands(act(agent, open))).0
 }
 
@@ -226,6 +227,10 @@ fn goal_alternatives_two_groups_on_the_same_turn_need_an_explicit_group() {
     let mut agent = conversation();
     let query = read(act(&mut agent, GoalAction::Open));
     let mut listed = listed(&query);
+    listed["status"]["g-map"]["version_groups"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"group":"other","thread":"t-1","turn":2}));
     let tasks = listed["status"]["g-map"]["tasks"].as_array_mut().unwrap();
     for name in ["Short", "Long"] {
         tasks.push(json!({
@@ -239,7 +244,7 @@ fn goal_alternatives_two_groups_on_the_same_turn_need_an_explicit_group() {
     let target = GoalTarget::from(panel.current().unwrap());
     let status = &panel.status[&target.id];
     assert!(status.single_version_group().is_none());
-    let groups: Vec<_> = status.version_groups().map(GoalCopies::versions).collect();
+    let groups: Vec<_> = status.version_groups.iter().map(GoalCopies::versions).collect();
     assert_eq!(groups.len(), 2);
     let unknown = GoalCopies::Versions {
         thread: "t-1".into(),
