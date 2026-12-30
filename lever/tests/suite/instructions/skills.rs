@@ -47,8 +47,9 @@ impl Lab {
         let (id, events) = self.send(thread, "fixture", cwd, ASK);
         let answers: Value = serde_json::from_str(&text_of(&events)).unwrap();
         assert!(answers["tools"].as_array().unwrap().contains(&json!(READ)));
-        assert_eq!(answers["replies"].as_array().unwrap().len(), calls.len());
-        (id, answers["replies"].as_array().unwrap().to_vec())
+        let replies = answers["replies"].as_array().unwrap();
+        assert_eq!(replies.len(), calls.len());
+        (id, replies.clone())
     }
 }
 
