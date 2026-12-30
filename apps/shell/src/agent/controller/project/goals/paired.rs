@@ -338,9 +338,9 @@ impl GoalsPanel {
             }
             Ok(PairedAnswer::Saved { task, contact }) => {
                 self.paired = None;
-                self.error = contact.err().map(|message| {
-                    format!("Task {task} is saved here. {message} Reconnect to check what took effect.")
-                });
+                self.error = contact
+                    .err()
+                    .map(|message| format!("Task {task} is saved here. {message} Check its status on this goal."));
                 return true;
             }
             Err(message) => self.error = Some(message),

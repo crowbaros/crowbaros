@@ -1,6 +1,6 @@
 use super::preview;
 use crate::store::threads::{from_json, limited_to};
-use crowbar_protocol::lever::{FleetTaskState, FleetTaskView, GoalAttention, GoalStatus, PairedGoalTask};
+use crowbar_protocol::lever::{FleetPair, FleetTaskState, FleetTaskView, GoalAttention, GoalStatus, PairedGoalTask};
 use rusqlite::Row;
 
 pub(super) fn assignment(row: &Row<'_>) -> rusqlite::Result<Option<Box<PairedGoalTask>>> {
@@ -17,8 +17,18 @@ pub(super) fn assignment(row: &Row<'_>) -> rusqlite::Result<Option<Box<PairedGoa
     {
         *state = FleetTaskState::Stopping;
     }
+    let pair: FleetPair = from_json(row, "pairing", &row.get::<_, String>("pairing")?)?;
+    let link = row
+        .get::<_, Option<String>>("saved_link")?
+        .map(|saved| from_json(row, "saved_link", &saved))
+        .transpose()?;
+    let unlinked = match &view {
+        FleetTaskView::Outgoing { goal: Some(goal), .. } => link.as_ref().is_none_or(|link| !goal.matches(&pair, link)),
+        _ => false,
+    };
     Ok(Some(Box::new(PairedGoalTask {
-        origin: from_json(row, "origin", &row.get::<_, String>("origin")?)?,
+        origin: pair.local,
+        unlinked,
         revision: row.get::<_, i64>("revision")? as u64,
         view,
         instance: row.get("instance")?,

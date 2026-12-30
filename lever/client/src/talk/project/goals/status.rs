@@ -108,16 +108,17 @@ pub(super) fn show(thread: &str, status: &GoalStatus, queue: Option<&super::Proj
             if let Some(state) = state
                 && !state.ended()
             {
-                let earlier = paired.earlier_revision(goal.revision);
-                if earlier && state == FleetTaskState::Unsent {
+                if paired.offer_group_stop(goal.revision) {
                     println!(
                         "  crowbar-agent stop-group {} {}",
                         plain(&task.thread),
                         plain(&task.group)
                     );
-                    continue;
+                    if state == FleetTaskState::Unsent {
+                        continue;
+                    }
                 }
-                let operation = if !earlier && state == FleetTaskState::Question {
+                let operation = if !paired.start_blocked(goal.revision) && state == FleetTaskState::Question {
                     "decide"
                 } else {
                     "sync"

@@ -46,8 +46,8 @@ pub(super) fn details(
     body = body
         .child(line(format!("Task {} · Group {}", task.id, task.group), p.muted, p))
         .child(line(format!("From {} · Turn {}", task.thread, task.turn), p.muted, p));
-    if paired.earlier_revision(goal.revision) && paired.view.status() == Some(FleetTaskState::Unsent) {
-        return body.child(line(
+    if paired.offer_group_stop(goal.revision) {
+        body = body.child(line(
             format!("crowbar-agent stop-group {} {}", task.thread, task.group),
             p.muted,
             p,
@@ -178,7 +178,7 @@ pub(super) fn form(
                     match paired.view.status() {
                         Some(FleetTaskState::Stopping) => "Send Stop and check",
                         Some(FleetTaskState::Unsent) => "Send saved task",
-                        Some(FleetTaskState::Unconfirmed) if paired.earlier_revision(form.goal.revision) => {
+                        Some(FleetTaskState::Unconfirmed) if paired.start_blocked(form.goal.revision) => {
                             "Check assignment"
                         }
                         Some(FleetTaskState::Unconfirmed) => {

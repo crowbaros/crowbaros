@@ -1,7 +1,7 @@
 use super::{ClientRequest, INIT_DEADLINE, Instant, LOOK_DEADLINE, OFFLINE, ProjectActions, Reply, exchange};
 use crate::agent::types::PairedAnswer;
 use crowbar_protocol::lever::{
-    FleetReply, FleetReport, FleetTaskCall, FleetTaskReport, LinkedGoalTask, LinkedProjectReply,
+    FleetReply, FleetReport, FleetTaskCall, FleetTaskReport, FleetTaskState, LinkedGoalTask, LinkedProjectReply,
     LinkedProjectRequest as Request,
 };
 use std::net::SocketAddr;
@@ -47,6 +47,9 @@ impl ProjectActions {
             || !receipt.matches(&receipt.id, pair)
         {
             return Err(CHANGED.into());
+        }
+        if receipt.state == FleetTaskState::Unconfirmed {
+            return Err("The assigned machine has no receipt. Delivery remains unconfirmed.".into());
         }
         Ok(())
     }

@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairedGoalTask {
     pub origin: FleetMachine,
+    #[serde(default, skip_serializing_if = "super::super::serde_helpers::is_false")]
+    pub unlinked: bool,
     pub revision: u64,
     pub view: FleetTaskView,
     pub instance: String,
@@ -15,8 +17,17 @@ pub struct PairedGoalTask {
 }
 
 impl PairedGoalTask {
-    pub fn earlier_revision(&self, revision: u64) -> bool {
-        self.revision < revision && matches!(self.view, FleetTaskView::Outgoing { goal: Some(_), .. })
+    pub fn start_blocked(&self, revision: u64) -> bool {
+        (self.unlinked || self.revision < revision)
+            && matches!(self.view, FleetTaskView::Outgoing { goal: Some(_), .. })
+    }
+
+    pub fn offer_group_stop(&self, revision: u64) -> bool {
+        self.start_blocked(revision)
+            && matches!(
+                self.view.status(),
+                Some(FleetTaskState::Unsent | FleetTaskState::Unconfirmed)
+            )
     }
 
     pub fn can_contact(&self, revision: u64) -> bool {
@@ -28,7 +39,7 @@ impl PairedGoalTask {
                 ..
             }
         ) && self.view.status().is_some_and(|state| match state {
-            FleetTaskState::Unsent => !self.earlier_revision(revision),
+            FleetTaskState::Unsent => !self.start_blocked(revision),
             _ => !state.ended(),
         })
     }
@@ -36,14 +47,17 @@ impl PairedGoalTask {
     pub fn next(&self, revision: u64) -> &'static str {
         use FleetTaskState::*;
         match self.view.status() {
-            Some(Unsent) if self.earlier_revision(revision) => {
+            Some(Unsent) if self.unlinked => {
+                "The original project link is missing. Use Stop group to cancel this saved assignment."
+            }
+            Some(Unsent) if self.start_blocked(revision) => {
                 "The goal changed before sending. This brief cannot start. Use Stop group to cancel just this assignment."
             }
-            Some(Unconfirmed) if self.earlier_revision(revision) => {
-                "Earlier revision. Reconnect to check whether the assignment arrived."
+            Some(Unconfirmed) if self.start_blocked(revision) => {
+                "The goal or link changed. Reconnect to check delivery. To cancel, use Stop group, then reconnect to confirm Stop."
             }
-            Some(Question) if self.earlier_revision(revision) => {
-                "The goal changed. Answer this earlier request on the assigned machine."
+            Some(Question) if self.start_blocked(revision) => {
+                "The goal or link changed. Answer this request on the assigned machine."
             }
             Some(Unsent) => "Saved here. Send to the selected machine or stop this goal.",
             Some(Unconfirmed) => "No confirmation. Check the original assignment before sending more work.",

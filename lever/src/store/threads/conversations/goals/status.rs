@@ -366,12 +366,13 @@ impl<'a> Activity<'a> {
                                 OR later.assignment IS NULL OR later.assignment=t.id)
                      )
                      THEN edits.file_count END,
-                f.summary AS fleet,f.pair->'$.local' AS origin,substr(f.answer,1,512) AS excerpt,
+                f.summary AS fleet,f.pair AS pairing,link.link AS saved_link,substr(f.answer,1,512) AS excerpt,
                 w.revision,t.instance,t.model,t.effort,t.limited_to,
                 t.ended_at IS NULL AND t.stop_scope IS NOT NULL AS stopping
              FROM goal_group_origins w JOIN task_groups g ON g.id=w.group_id
              JOIN tasks t ON t.group_id=g.id
              LEFT JOIN fleet_outbox f ON f.task=t.id
+             LEFT JOIN project_links link ON link.local=f.binding->>'$.goal.project' AND link.owner=f.binding->>'$.destination'
              LEFT JOIN visible c ON c.thread=t.child_thread AND c.turn=t.child_turn AND c.assignment=t.id
              LEFT JOIN threads h ON h.id=c.thread
              LEFT JOIN project_copies p ON p.id=h.copy_id
