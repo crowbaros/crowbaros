@@ -46,6 +46,15 @@ pub(super) enum TaskContext {
     Delegate,
 }
 
+pub(super) struct SubagentSteer {
+    pub(super) peer: u64,
+    pub(super) thread: String,
+    pub(super) turn: u64,
+    pub(super) id: String,
+    pub(super) text: String,
+    pub(super) deadline: Instant,
+}
+
 pub(super) enum TurnDispatch {
     WaitingForInit,
     /// A start of an assignment failed before its prompt was sent. No harness
@@ -521,7 +530,7 @@ pub(super) struct TurnTracker {
     /// Messages steered into turns under way, which the harness has yet to
     /// answer, and the number the next one gets.
     pending_steers: Vec<PendingSteer>,
-    pub(super) subagent_steers: HashMap<u64, super::subagent_controls::SubagentSteer>,
+    subagent_steers: HashMap<u64, SubagentSteer>,
     next_steer: u64,
     pending_notices: Vec<PendingNotice>,
     /// Threads whose next queued message may go as its own turn once the
@@ -1536,6 +1545,38 @@ impl TurnTracker {
 
     pub(super) fn delivery(&self, id: &str) -> Option<&ThreadDelivery> {
         self.queued_deliveries.get(id).map(Box::as_ref)
+    }
+
+    pub(super) fn reserve_subagent_steer(&mut self, id: &str) -> Option<u64> {
+        if self.subagent_steers.values().any(|pending| pending.id == id) {
+            return None;
+        }
+        Some(self.next_steer_number())
+    }
+
+    pub(super) fn push_subagent_steer(&mut self, steer: u64, pending: SubagentSteer) {
+        self.subagent_steers.insert(steer, pending);
+    }
+
+    pub(super) fn subagent_steer_thread(&self, steer: u64) -> Option<&str> {
+        self.subagent_steers.get(&steer).map(|pending| pending.thread.as_str())
+    }
+
+    pub(super) fn take_subagent_steer(&mut self, steer: u64) -> Option<SubagentSteer> {
+        self.subagent_steers.remove(&steer)
+    }
+
+    pub(super) fn subagent_steer_deadlines(&self) -> impl Iterator<Item = Instant> + '_ {
+        self.subagent_steers.values().map(|s| s.deadline)
+    }
+
+    pub(super) fn take_unconfirmed_subagent_steers(
+        &mut self,
+        due: impl Fn(&SubagentSteer) -> bool,
+    ) -> impl Iterator<Item = SubagentSteer> {
+        self.subagent_steers
+            .extract_if(move |_, pending| due(pending))
+            .map(|(_, pending)| pending)
     }
 
     /// Every message steered into a turn that the harness has yet to answer.

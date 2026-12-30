@@ -3,12 +3,12 @@
 use super::ops::PendingTurnInput;
 use super::secrets::PrivateMessage;
 use super::shares::AttachedSharePayload;
-use super::turns::{PendingSteer, TurnDispatch};
+use super::turns::{PendingSteer, SubagentSteer, TurnDispatch};
 use super::wire::{
     Broadcast, Effects, PeerReply, RequestOutcome, STEER_CHANGES_MESSAGE, error_outcome, error_reply, ok_reply,
     queued_event, store_failed, unix_now,
 };
-use super::{SendCaller, SendClient, Service};
+use super::{HarnessKey, SendCaller, SendClient, Service};
 use crate::log::Log;
 use crate::store::{QueuedFolder, QueuedRecord};
 use crowbar_protocol::lever::{
@@ -16,6 +16,13 @@ use crowbar_protocol::lever::{
     SteerWire, TurnDelegate, share_kind_is_use,
 };
 use std::time::{Duration, Instant};
+
+fn subagent_steer_uncertain() -> RequestOutcome {
+    error_outcome(
+        ErrorCode::Refused,
+        "The harness didn’t confirm delivery. Check the subagent’s work before sending again.",
+    )
+}
 
 pub(super) struct QueuedMessage<'a> {
     pub(super) return_from: Option<u64>,
@@ -506,6 +513,105 @@ impl Service {
         effects.into_outcome()
     }
 
+    pub(super) fn steer_one_subagent(
+        &mut self,
+        peer: u64,
+        thread: &str,
+        id: &str,
+        run: u64,
+        text: String,
+    ) -> RequestOutcome {
+        let Some((session, turn)) = self.subagent_target(thread, id, run, true) else {
+            return error_outcome(
+                ErrorCode::Refused,
+                "This subagent can’t take a message in its current run.",
+            );
+        };
+        let Some(steer) = self.turns.reserve_subagent_steer(id) else {
+            return error_outcome(ErrorCode::Refused, "Wait for this subagent to take the last message.");
+        };
+        if !self
+            .thread_harness_mut(thread)
+            .is_some_and(|h| h.steer_subagent(&session, steer, &text))
+        {
+            return error_outcome(
+                ErrorCode::Refused,
+                "The harness couldn’t send this message to the subagent.",
+            );
+        }
+        self.turns.push_subagent_steer(
+            steer,
+            SubagentSteer {
+                peer,
+                thread: thread.into(),
+                turn,
+                id: id.into(),
+                text,
+                deadline: Instant::now() + Duration::from_secs(10),
+            },
+        );
+        RequestOutcome::default()
+    }
+
+    pub(super) fn subagent_steer_answered(
+        &mut self,
+        key: &HarnessKey,
+        steer: u64,
+        taken: Option<bool>,
+        log: &mut Log,
+    ) -> Option<Effects> {
+        let thread = self.turns.subagent_steer_thread(steer)?;
+        if key.thread_id() != Some(thread) {
+            return Some(Effects::default());
+        }
+        let SubagentSteer {
+            peer,
+            thread,
+            turn,
+            id,
+            text,
+            ..
+        } = self.turns.take_subagent_steer(steer)?;
+        let mut effects = Effects::default();
+        let outcome = match taken {
+            Some(true) => {
+                effects
+                    .broadcasts
+                    .extend(self.record().flush_subagent_text(&thread, turn, &id, None, log));
+                let saved = self
+                    .record()
+                    .subagent_text(&thread, turn, &id, ("person", &text, true), log);
+                if let Some(message) = saved {
+                    effects.broadcasts.push(message);
+                    effects
+                        .broadcasts
+                        .extend(self.record().flush_subagent_text(&thread, turn, &id, None, log));
+                    RequestOutcome {
+                        reply: Some(ok_reply()),
+                        ..Default::default()
+                    }
+                } else {
+                    error_outcome(
+                        ErrorCode::StorageError,
+                        "The subagent took the message, but Lever couldn’t save it.",
+                    )
+                }
+            }
+            Some(false) => error_outcome(ErrorCode::Refused, "The subagent didn’t take the message."),
+            None => subagent_steer_uncertain(),
+        };
+        effects.push_outcome(Some(peer), outcome);
+        Some(effects)
+    }
+
+    pub(super) fn unconfirmed_subagent_steers(&mut self, due: impl Fn(&SubagentSteer) -> bool) -> Effects {
+        let mut effects = Effects::default();
+        for pending in self.turns.take_unconfirmed_subagent_steers(due) {
+            effects.push_outcome(Some(pending.peer), subagent_steer_uncertain());
+        }
+        effects
+    }
+
     pub(super) fn next_steer_check(&self) -> Option<Duration> {
         let now = Instant::now();
         self.turns
@@ -522,9 +628,8 @@ impl Service {
             })
             .chain(
                 self.turns
-                    .subagent_steers
-                    .values()
-                    .map(|s| s.deadline.saturating_duration_since(now)),
+                    .subagent_steer_deadlines()
+                    .map(|deadline| deadline.saturating_duration_since(now)),
             )
             .min()
     }

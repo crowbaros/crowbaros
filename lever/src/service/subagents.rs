@@ -1,12 +1,14 @@
 //! Subagent lifecycle, nested launcher tracking, and turn attribution.
 
 use super::turns::WorkingSubagent;
-use super::wire::{Broadcast, Effects, UNFOLLOWED_MESSAGE, subagent_event, unix_now};
+use super::wire::{
+    Broadcast, Effects, RequestOutcome, UNFOLLOWED_MESSAGE, error_outcome, ok_reply, subagent_event, unix_now,
+};
 use super::{HarnessKey, Service};
 use crate::harness::SubagentLaunch;
 use crate::log::Log;
 use crate::store::{SubagentOrigin, SubagentPatch, SubagentRecord};
-use crowbar_protocol::lever::SubagentState;
+use crowbar_protocol::lever::{ErrorCode, SubagentControls, SubagentState};
 use std::time::Instant;
 
 pub(super) struct SubagentUpdate<'a> {
@@ -17,6 +19,61 @@ pub(super) struct SubagentUpdate<'a> {
 }
 
 impl Service {
+    pub(super) fn live_subagent_controls(&self, thread: &str, id: &str) -> Option<SubagentControls> {
+        let sub = self.recorded().working_subagent(id)?;
+        if sub.thread_id != thread
+            || sub.stop_asked.is_some()
+            || self.recorded().being_deleted(thread)
+            || self.recorded().launch_pending(thread, id)
+        {
+            return None;
+        }
+        self.thread_harness(thread)?.subagent_controls(&sub.harness_session_id)
+    }
+
+    pub(super) fn subagent_target(&self, thread: &str, id: &str, run: u64, steer: bool) -> Option<(String, u64)> {
+        let controls = self.live_subagent_controls(thread, id)?;
+        if controls.run != run || controls.stopping || !(if steer { controls.steer } else { controls.stop }) {
+            return None;
+        }
+        let sub = self.recorded().working_subagent(id)?;
+        Some((sub.harness_session_id.clone(), sub.turn))
+    }
+
+    pub(super) fn stop_one_subagent(&mut self, thread: &str, id: &str, run: u64, log: &mut Log) -> RequestOutcome {
+        let Some((session, _)) = self.subagent_target(thread, id, run, false).filter(|(session, _)| {
+            self.thread_harness_mut(thread)
+                .is_some_and(|h| h.stop_subagent(session))
+        }) else {
+            return error_outcome(
+                ErrorCode::Refused,
+                "This subagent can’t be stopped individually in its current run.",
+            );
+        };
+        self.stop_helper_commands(thread, id, Instant::now());
+        let mut effects = self.handle_subagent_updated(
+            thread,
+            &session,
+            SubagentUpdate {
+                title: None,
+                state: None,
+                error: None,
+                launch: None,
+            },
+            log,
+        );
+        effects.broadcasts.extend(self.withdraw_requests(
+            |w| w.thread_id == thread && w.record.subagent.as_deref() == Some(id),
+            log,
+        ));
+        effects.broadcasts.extend(self.stop_subagent_images(thread, id));
+        RequestOutcome {
+            reply: Some(ok_reply()),
+            broadcasts: effects.broadcasts,
+            ..Default::default()
+        }
+    }
+
     pub(super) fn track_working_subagent(
         &mut self,
         thread_id: &str,
