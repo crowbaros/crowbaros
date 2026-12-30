@@ -2925,6 +2925,104 @@ fn a_focused_option_has_room_for_its_description_above_the_answer_box(cx: &mut T
     });
 }
 
+#[test]
+fn a_draft_in_a_question_can_be_read_in_full_before_choosing() {
+    use crowbar_theme::builtin::{nullkeel_dark, nullkeel_light};
+    use gpui::{Focusable, Role, Toggled};
+    let prompt = format!(
+        "Dear gardeners,\n\n{}\n\nThe Maple Street volunteers\n\nKeep the invitation?",
+        "Bring seeds to the library on Saturday at 10 am. ".repeat(19)
+    );
+    for theme in [nullkeel_dark(), nullkeel_light()] {
+        let (mut cx, model) = super::large_text_drawer(child_drawer);
+        cx.update(crate::ui::bind_keys);
+        cx.update(crate::composer::bind);
+        model.update(&mut cx, |m, _| {
+            let mut catalog = crate::theme_catalog::showing(&theme);
+            catalog.active.text_size = super::text_size(20);
+            m.themes = Some(catalog);
+            m.agent.handle_event(
+                parse_agent_event(&json!({
+                    "reply":"resumed","thread":"parent","working":true,
+                    "turns":[{"turn":1,"state":"working","message":"Draft an invitation.",
+                        "acts":[{"act":"time","kind":"command","title":"Print the time","state":"done",
+                            "detail":"Saturday at 10 am","at":0}],
+                        "requests":[{"request":"review","kind":"question","state":"waiting","title":prompt,
+                            "questions":[{"id":"q-1","header":"Draft","prompt":prompt,"options":[
+                                {"id":"option-1","label":"Keep the draft"},{"id":"option-2","label":"Make it shorter"}
+                            ]}]}]}]
+                }))
+                .unwrap(),
+            );
+        });
+        let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
+        win.simulate_resize(size(px(360.), px(720.)));
+        win.run_until_parked();
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        focus_request_details(win);
+        win.simulate_keystrokes("home");
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let text = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Label && n.label() == Some(&prompt))
+            .expect("the complete question is available to a reader")
+            .1
+            .bounds()
+            .unwrap();
+        let area = tree
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == tree.focus)
+            .unwrap()
+            .1
+            .bounds()
+            .unwrap();
+        assert!(text.y0 >= area.y0 && text.y0 < area.y1 && text.y1 > area.y1);
+        assert!(text.x0 >= area.x0 && text.x1 <= area.x1);
+        let mut last = text.y0;
+        for _ in 0..48 {
+            win.simulate_keystrokes("pagedown");
+            win.run_until_parked();
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            let current = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(&prompt) && n.role() == Role::Label)
+                .unwrap()
+                .1
+                .bounds()
+                .unwrap();
+            assert!(current.y0 < last && last - current.y0 <= area.height());
+            if current.y1 <= area.y1 {
+                break;
+            }
+            last = current.y0;
+        }
+        win.simulate_keystrokes("end");
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        for choice in ["Keep the draft", "Make it shorter"] {
+            let option = &tree.nodes.iter().find(|(_, n)| n.label() == Some(choice)).unwrap().1;
+            let bounds = option.bounds().unwrap();
+            assert!(bounds.y0 >= area.y0 && bounds.y1 <= area.y1);
+            assert_eq!(option.toggled(), Some(Toggled::False));
+        }
+        view.read_with(win, |v, cx| {
+            assert!(
+                v.model
+                    .read(cx)
+                    .agent
+                    .pending_question()
+                    .unwrap()
+                    .selected_options
+                    .is_empty()
+            )
+        });
+    }
+}
+
 #[gpui::test]
 fn a_long_question_scrolls_by_keyboard_without_selecting_an_option(cx: &mut TestAppContext) {
     use gpui::Focusable;
