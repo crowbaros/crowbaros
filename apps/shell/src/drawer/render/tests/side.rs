@@ -494,3 +494,47 @@ fn a_quote_from_the_parent_beside_side_names_the_parent_thread_and_its_message(c
         assert!(seen.contains(&expected), "{seen:?}");
     }
 }
+
+#[gpui::test]
+fn a_side_explains_the_shared_copy_before_sending_and_before_making_it_independent(cx: &mut TestAppContext) {
+    for sent in [false, true] {
+        let model = setup(cx, sent);
+        model.update(cx, |m, _| {
+            let mut rows = vec![json!({"thread":"parent","title":"Plan","working":true,"turns":1,"cwd":"/work",
+                "instance":"work","model":"example","effort":"high","copy_id":"c-one","copy_path":"/work","copy_source":"/book"})];
+            if sent {
+                rows.push(json!({"thread":"one","title":"When?","working":true,"cwd":"/work",
+                    "side":{"thread":"parent","turn":1,"independent":false,"context":"handoff"},
+                    "copy_id":"c-one","copy_path":"/work","copy_source":"/book"}));
+            }
+            m.agent.handle_event(parse_agent_event(&json!({"event":"threads","threads":rows})).unwrap());
+        });
+        let surface = model.clone();
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(surface, "Virtual-1".into(), 0., 360., false, cx));
+        win.simulate_resize(size(px(360.), px(850.)));
+        win.run_until_parked();
+        if !sent {
+            click_drawer_control(&view, win, "side");
+        }
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("Shares the parent’s copy. Both threads see the same edits."))
+        );
+        if sent {
+            click_drawer_control(&view, win, "ask-promotion");
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            assert!(tree.nodes.iter().any(|(_, n)| {
+                n.label()
+                    .is_some_and(|label| label.contains("It stays in the same copy."))
+            }));
+            assert!(visible(&view, win, "confirm-promotion"));
+            click_drawer_control(&view, win, "cancel-promotion");
+            assert!(visible(&view, win, "ask-promotion"));
+        }
+        click_drawer_control(&view, win, "side-back");
+        model.read_with(win, |m, _| assert_eq!(m.agent.current_draft(), "Keep my draft"));
+    }
+}

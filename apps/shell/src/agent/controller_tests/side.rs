@@ -530,10 +530,8 @@ fn refusing_side_keeps_the_reason_and_both_drafts_after_the_receipt_check() {
     assert!(!ctrl.state().is_busy());
 }
 
-#[test]
-fn a_thread_in_a_managed_copy_offers_no_side_and_keeps_the_draft_and_quote() {
-    const REASON: &str = "Side isn’t available in a managed copy yet. Ask in the thread or start a new thread.";
-    let copy = json!({"copy_id":"copy-a","copy_path":"/work/site","copy_source":"/work/book"});
+fn in_copy(removed: bool) -> AgentController {
+    let copy = json!({"copy_id":"copy-a","copy_removed":removed,"copy_path":"/work/site","copy_source":"/work/book"});
     let mut ctrl = connect(DraftArchive::default());
     let mut row = json!({"thread":"source","title":"Check dates","project":"book","cwd":"/work/site","turns":2,
         "instance":"opencode","model":"example","effort":"high"});
@@ -544,17 +542,46 @@ fn a_thread_in_a_managed_copy_offers_no_side_and_keeps_the_draft_and_quote() {
     receive(&mut ctrl, json!({"event":"threads","threads":[row]}));
     act(&mut ctrl, ThreadAction::Open("source".into()));
     resume(&mut ctrl, record);
-    assert!(ctrl.state().side_source().is_none());
-    for command in ["/side Which day?", "/btw"] {
+    ctrl
+}
+
+#[test]
+fn a_side_in_a_managed_copy_stages_the_quote_or_slash_text_in_the_parents_folder() {
+    for (command, draft) in [("/side Which day?", "Which day?"), ("/btw", "")] {
+        let mut ctrl = in_copy(false);
         ctrl.handle_intent(AgentIntent::DraftChanged(command.into()));
-        no_turn(&ctrl.handle_intent(AgentIntent::Enter));
-        assert_eq!(ctrl.state().error(), Some(REASON), "{command}");
-        assert_eq!(ctrl.current_draft(), command);
-        assert!(!ctrl.state().in_side());
+        let opened = ctrl.handle_intent(AgentIntent::Enter);
+        no_turn(&opened);
+        assert!(opened.contains(&AgentEffect::Focus(FocusTarget::Composer)));
+        assert_eq!(ctrl.current_draft(), draft);
+        let source = ctrl.state().side_draft().unwrap();
+        assert_eq!(source.cwd, "/work/site");
+        assert_eq!(source.project.as_deref(), Some("book"));
+        assert_eq!(source.thread, "source");
     }
+    let mut ctrl = in_copy(false);
     ctrl.handle_intent(AgentIntent::DraftChanged("Parent draft".into()));
     no_turn(&start(&mut ctrl, Some(quote())));
-    assert_eq!(ctrl.state().error(), Some(REASON));
+    assert_eq!(ctrl.render_snapshot().staged_quotes[0].markdown, "**Monday**");
+    ctrl.handle_intent(AgentIntent::DraftChanged("Which week?".into()));
+    let pending = saved(&ctrl.handle_intent(AgentIntent::Enter));
+    let sent = ctrl.handle_event(AgentEvent::DraftStorage {
+        key: Some(pending.key().unwrap().to_owned()),
+        saved: true,
+    });
+    assert!(has_command(&sent, |cmd| matches!(cmd, AgentCommand::AskSide(ask)
+        if ask.source.cwd == "/work/site" && ask.source.project.as_deref() == Some("book")
+            && ask.text.contains("**Monday**") && !ask.text.contains("Parent draft"))));
+    assert_eq!(ctrl.draft_for("source"), Some("Parent draft"));
+}
+
+#[test]
+fn a_removed_copy_keeps_history_and_refuses_side_without_disturbing_the_parent() {
+    let mut ctrl = in_copy(true);
+    assert!(ctrl.state().side_source().is_none());
+    ctrl.handle_intent(AgentIntent::DraftChanged("Parent draft".into()));
+    no_turn(&start(&mut ctrl, Some(quote())));
+    assert_eq!(ctrl.state().error(), Some(crowbar_protocol::lever::COPY_REMOVED));
     assert_eq!(ctrl.current_draft(), "Parent draft");
     assert!(!ctrl.state().in_side());
     assert!(ctrl.render_snapshot().unsent_threads.is_empty());

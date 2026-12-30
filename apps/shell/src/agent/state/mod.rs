@@ -1996,11 +1996,8 @@ impl AgentState {
     }
 
     pub(crate) fn side_refusal(&self) -> &'static str {
-        let in_copy = self
-            .thread()
-            .is_some_and(|id| self.threads.iter().any(|t| t.thread == id && t.copy.is_some()));
-        if in_copy {
-            "Side isn’t available in a managed copy yet. Ask in the thread or start a new thread."
+        if self.copy_removed() {
+            crowbar_protocol::lever::COPY_REMOVED
         } else {
             "Side needs an open conversation with a known folder, harness, Model and effort."
         }
@@ -2018,10 +2015,12 @@ impl AgentState {
         {
             return None;
         }
-        let row = self
-            .threads
-            .iter()
-            .find(|t| t.thread == thread && !t.archived && t.project_choices.is_empty() && t.copy.is_none())?;
+        let row = self.threads.iter().find(|t| {
+            t.thread == thread
+                && !t.archived
+                && t.project_choices.is_empty()
+                && !t.copy.as_ref().is_some_and(|c| c.copy_removed)
+        })?;
         Some(crowbar_protocol::lever::SideSource {
             thread: thread.to_owned(),
             cwd: self.cwd()?.to_owned(),

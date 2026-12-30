@@ -122,6 +122,11 @@ impl AgentSurface {
             return None;
         }
         let enabled = state.connected() && !state.is_busy() && !controller.project.saving;
+        let origin = state.threads().iter().find(|t| t.thread == parent && !t.archived);
+        let copy = state
+            .open_thread_summary()
+            .or(origin)
+            .and_then(|row| row.copy.as_deref());
         let mut panel = div()
             .w(px(column))
             .mx_auto()
@@ -139,7 +144,14 @@ impl AgentSurface {
             .gap_x(px(10.));
         if controller.confirm_promotion {
             let thread = state.thread()?;
-            let message = "Make this Side independent? It will appear in Threads and keep working when the parent stops. It keeps its current access, unless Lever can’t keep to both its mode and the parent’s. In that case it asks first and only reads until you pick another mode. Other threads can find it where history access allows.";
+            let place = if copy.is_some_and(|copy| !copy.copy_removed) {
+                " It stays in the same copy. Both threads see the same edits."
+            } else {
+                ""
+            };
+            let message = format!(
+                "Make this Side independent? It will appear in Threads and keep working when the parent stops.{place} It keeps its current access, unless Lever can’t keep to both its mode and the parent’s. In that case it asks first and only reads until you pick another mode. Other threads can find it where history access allows."
+            );
             let cancel = self.evidence_action(ThreadAction::CancelPromotion, "Cancel".into(), true, p, cx);
             let confirm = self.evidence_action(
                 ThreadAction::ConfirmPromotion(thread.into()),
@@ -155,7 +167,6 @@ impl AgentSurface {
             );
         }
         if state.in_side() {
-            let origin = state.threads().iter().find(|t| t.thread == parent && !t.archived);
             if !beside && let Some(origin) = origin {
                 let name = rows::row_title_or_untitled(&origin.title);
                 panel = panel.child(line("side-parent", format!("Side · {name}"), p).text_ellipsis());
@@ -173,7 +184,13 @@ impl AgentSurface {
                 },
             };
             panel = panel.child(line("side-context", context, p));
-            if attached && origin.is_some() {
+            if copy.is_some_and(|copy| !copy.copy_removed) && origin.is_some() {
+                panel = panel.child(line(
+                    "side-folder",
+                    "Shares the parent’s copy. Both threads see the same edits.",
+                    p,
+                ));
+            } else if attached && origin.is_some() && copy.is_none() {
                 panel = panel.child(line(
                     "side-folder",
                     shared_folder(state.cwd(), controller.project.browse_home.as_deref()),

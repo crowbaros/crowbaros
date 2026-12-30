@@ -1205,6 +1205,12 @@ fn resume(
         read_cut_texts(lever, thread, turn)?;
     }
     let mut answer = Answer::new();
+    if let Some(side) = &resumed.side {
+        eprintln!("[Side] {}", crate::render::side_origin(side));
+        if resumed.copy.as_ref().is_some_and(|copy| !copy.copy_removed) {
+            eprintln!("Shared copy  {}", plain(&resumed.cwd));
+        }
+    }
     if let Some(parent) = &resumed.parent {
         eprintln!("[task] {}", task_origin(parent));
     }

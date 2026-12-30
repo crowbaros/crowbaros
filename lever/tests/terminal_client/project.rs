@@ -1485,3 +1485,71 @@ fn stop_goal_names_the_live_turn_and_resume_only_accepts_new_work() {
     assert_eq!(query(read)["goals"][0]["state"], "open");
     assert_eq!(query(json!({"op":"list"}))["threads"][0]["turns"], 3);
 }
+
+#[test]
+fn the_terminal_lists_resumes_and_confirms_independence_for_a_side_in_a_managed_copy() {
+    let lab = books();
+    let mut query = person(&lab);
+    let source = lab.directory.join("home/Notes");
+    let project = query(json!({"op":"open-project","path":source}))["project"].clone();
+    let launched = lab.run(
+        &[
+            "launch",
+            "Notes",
+            "--copy",
+            "current",
+            "--effort",
+            "high",
+            "Read the notes",
+        ],
+        "",
+    );
+    assert_eq!(launched.status, 0, "{launched:?}");
+    wait_for("the parent to finish", || {
+        !lab.run(&["--list"], "").out.contains("(working)")
+    });
+    let parent = only_thread(&lab);
+    let record = query(json!({"op":"resume","thread":parent}));
+    let path = record["cwd"].as_str().unwrap();
+    assert_ne!(path, source.to_str().unwrap());
+    let mut drawer = UnixStream::connect(lab.directory.join("surface")).unwrap();
+    write_framed(&mut drawer, &json!({"version":1}));
+    assert_eq!(read_framed(&mut drawer)["version"], 1);
+    write_framed(
+        &mut drawer,
+        &json!({"op":"ask-side","draft_key":format!("{:032x}", 1),"text":"Check a date",
+        "source":{"thread":parent,"instance":record["instance"],"cwd":path,"model":record["model"],
+        "effort":record["effort"],"project":project}}),
+    );
+    let sent = read_framed(&mut drawer);
+    assert_eq!(sent["reply"], "sent", "{sent} {record}");
+    let side = sent["thread"].as_str().unwrap();
+    wait_for("Side to finish", || !lab.run(&["--list"], "").out.contains("(working)"));
+    let listed = lab.run(&["--list"], "");
+    assert!(
+        listed.out.contains(&format!("Side of {parent} · turn 1 · shared copy")),
+        "{listed:?}"
+    );
+    let resumed = lab.run(&["--resume", side], "");
+    assert_eq!(resumed.status, 0, "{resumed:?}");
+    assert!(resumed.err.contains(&format!("Shared copy  {path}")), "{resumed:?}");
+    let no = lab.run(&["promote", side], "no\n");
+    assert_ne!(no.status, 0);
+    assert!(no.err.contains("same copy") && no.err.contains(path), "{no:?}");
+    assert!(lab.run(&["--list"], "").out.contains("Side of"));
+    let yes = lab.run(&["promote", side], "yes\n");
+    assert_eq!(yes.status, 0, "{yes:?}");
+    assert!(yes.out.contains("is independent"), "{yes:?}");
+    let after = person(&lab)(json!({"op":"resume","thread":side}));
+    assert_eq!(after["copy_id"], record["copy_id"]);
+    assert_eq!(after["cwd"], path);
+    assert_eq!(after["side"]["independent"], true);
+    assert_eq!(after["turns"][0]["state"], "done");
+    assert_eq!(
+        lab.run(&["--list"], "")
+            .out
+            .matches("Independent · started in Side")
+            .count(),
+        1
+    );
+}

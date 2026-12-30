@@ -100,3 +100,13 @@ class Side(unittest.TestCase):
         self.assertFalse(side.like_parent(saved, {**parent, 'thread': 'another'}))
         for field in ('mode', 'model', 'effort', 'cwd', 'instance'):
             self.assertFalse(side.like_parent({**saved, field: 'changed'}, parent))
+
+    def test_copy_evidence_checks_the_source_destination_branch_and_project_even_if_the_cwd_matches(self):
+        parent = dict(thread='p', mode='ask-first', instance='fixture', model='fixture', effort='high',
+                      cwd='/copy', project='p-one', copy_id='c-one', copy_path='/copy', copy_source='/book',
+                      copy_branch='edition')
+        child = dict(parent, thread='child', side={'thread': 'p'})
+        self.assertTrue(side.like_parent(child, parent))
+        for field in ('project', 'copy_id', 'copy_path', 'copy_source', 'copy_branch'):
+            self.assertFalse(side.like_parent({**child, field: 'different'}, parent))
+            self.assertFalse(side.like_parent({k: v for k, v in child.items() if k != field}, parent))
