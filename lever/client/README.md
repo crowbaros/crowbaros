@@ -1247,7 +1247,7 @@ old work.
 
 ## Personal instructions and skills
 
-Save instructions, skills and [project preferences](../linked-projects.md#carry-reviewed-definitions)
+Save instructions, skills, roles and [project preferences](../linked-projects.md#carry-reviewed-definitions)
 in the [Agent's home](../README.md#personal-instructions-and-skills).
 The first save creates a private Git repository at `~/.crowbar-agent`.
 Keep credentials and private machine details out of the text. Git keeps
@@ -1256,6 +1256,7 @@ the earlier versions after you remove a file.
 ```sh
 printf '%s\n' 'Check the examples.' | crowbar-agent home edit global/instructions/style.md
 crowbar-agent home edit global/skills/check/SKILL.md < SKILL.md
+crowbar-agent home edit project/p-a/roles/reviewer.md < reviewer.md
 crowbar-agent home list
 crowbar-agent home read global/instructions/style.md > draft.md
 ```

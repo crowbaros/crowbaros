@@ -1,4 +1,7 @@
 mod project;
+mod roles;
+
+pub use roles::*;
 
 pub use project::ProjectPreferences;
 
@@ -26,6 +29,7 @@ pub enum DefinitionScope {
 pub enum DefinitionKind {
     Instruction,
     Skill,
+    Role,
     Project,
 }
 
@@ -70,7 +74,7 @@ impl TryFrom<String> for DefinitionPath {
     type Error = &'static str;
 
     fn try_from(path: String) -> Result<Self, Self::Error> {
-        let invalid = "Use a scoped instruction or skill, or project/ID/project.json.";
+        let invalid = "Use a scoped instruction, skill or role, or project/ID/project.json.";
         if path.len() > 160 {
             return Err(invalid);
         }
@@ -85,6 +89,7 @@ impl TryFrom<String> for DefinitionPath {
         let (kind, name) = match rest {
             ["project.json"] if matches!(scope, DefinitionScope::Project(_)) => (DefinitionKind::Project, "project"),
             ["instructions", file] => (DefinitionKind::Instruction, file.strip_suffix(".md").ok_or(invalid)?),
+            ["roles", file] => (DefinitionKind::Role, file.strip_suffix(".md").ok_or(invalid)?),
             ["skills", name, "SKILL.md"] => (DefinitionKind::Skill, *name),
             _ => return Err(invalid),
         };
@@ -117,6 +122,7 @@ impl fmt::Display for DefinitionPath {
         match self.kind {
             DefinitionKind::Project => f.write_str("/project.json"),
             DefinitionKind::Instruction => write!(f, "/instructions/{}.md", self.name),
+            DefinitionKind::Role => write!(f, "/roles/{}.md", self.name),
             DefinitionKind::Skill => write!(f, "/skills/{}/SKILL.md", self.name),
         }
     }
@@ -335,9 +341,9 @@ mod tests {
             id in "[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}",
             name in "[a-z0-9]{1,64}",
             scope in prop::sample::select(vec!["machine", "harness", "project"]),
-            skill: bool,
+            kind in prop::sample::select(vec!["skills", "instructions", "roles"]),
         ) {
-            let suffix = if skill { format!("skills/{name}/SKILL.md") } else { format!("instructions/{name}.md") };
+            let suffix = if kind == "skills" { format!("skills/{name}/SKILL.md") } else { format!("{kind}/{name}.md") };
             let raw = format!("{scope}/{id}/{suffix}");
             let parsed = path(&raw);
             prop_assert_eq!(parsed.to_string(), raw.clone());

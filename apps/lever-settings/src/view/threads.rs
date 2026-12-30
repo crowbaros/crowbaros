@@ -1246,6 +1246,7 @@ pub(crate) fn render_threads(
                 }),
         )
         .child(delegation_group(view, state, palette, window, cx))
+        .child(view.roles.clone())
 }
 
 #[cfg(all(test, feature = "gallery"))]

@@ -44,7 +44,7 @@ pub(crate) struct Versions {
 
 pub(crate) struct Loaded {
     pub(crate) saved: Option<Saved>,
-    pub(crate) guidance: Guidance,
+    pub(crate) guidance: Option<Guidance>,
     pub(crate) versions: Versions,
 }
 
@@ -96,7 +96,9 @@ impl Ask {
         };
         Ok(Loaded {
             saved,
-            guidance: backend.project_guidance(&self.project)?,
+            guidance: matches!(self.path.kind(), DefinitionKind::Instruction | DefinitionKind::Skill)
+                .then(|| backend.project_guidance(&self.project))
+                .transpose()?,
             versions: versions(backend, &self.path, None)?,
         })
     }

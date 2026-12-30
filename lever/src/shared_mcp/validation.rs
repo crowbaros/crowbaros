@@ -54,7 +54,7 @@ fn private_path(path: &str) -> bool {
         })
 }
 
-fn credential_marker(lower: &str) -> bool {
+pub(crate) fn credential_marker(lower: &str) -> bool {
     lower
         .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'))
         .any(|part| {

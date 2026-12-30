@@ -732,8 +732,12 @@ impl Service {
                     );
                 }
                 if let crowbar_protocol::lever::AgentHomeRequest::Edit { path, text, .. } = &request
-                    && path.kind() == crowbar_protocol::lever::DefinitionKind::Project
-                    && self.secret_files().private_on_this_machine(text)
+                    && matches!(
+                        path.kind(),
+                        crowbar_protocol::lever::DefinitionKind::Project
+                            | crowbar_protocol::lever::DefinitionKind::Role
+                    )
+                    && (self.secret_files().private_on_this_machine(text) || !super::requests::can_record_scope(text))
                 {
                     return error_outcome(ErrorCode::Refused, "Keep private values out of the Agent’s home.");
                 }

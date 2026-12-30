@@ -1,3 +1,6 @@
+mod library;
+mod render;
+
 use super::widgets::{
     WidgetCtx, ghost_action, message, mono_value, named_action, reveal_on_focus, section_title, settings_group,
     settings_row, subtle_button,
@@ -8,8 +11,8 @@ use crate::state::instructions::{
     sources, when, withheld,
 };
 use crowbar_protocol::lever::{
-    DefinitionChange, DefinitionKind, DefinitionPath, Guidance, HarnessKind, InstancesSnapshot, MAX_DEFINITION_BYTES,
-    ProjectSummary,
+    DefinitionChange, DefinitionKind, DefinitionPath, DefinitionScope, Guidance, HarnessKind, InstancesSnapshot,
+    MAX_DEFINITION_BYTES, ProjectSummary, ROLE_EXAMPLES,
 };
 use crowbar_ui::{FocusPool, RADIUS_CONTROL, TEXT_BODY, UiPalette};
 use gpui::{
@@ -57,6 +60,8 @@ pub(crate) struct Instructions {
     backend: Arc<dyn LeverBackend>,
     palette: UiPalette,
     project: Option<ProjectSummary>,
+    library: Option<library::Library>,
+    loaded: bool,
     open: Option<DefinitionPath>,
     field: Entity<TextareaState>,
     loaded_text: SharedString,
@@ -98,6 +103,8 @@ impl Instructions {
             backend,
             palette,
             project: None,
+            library: None,
+            loaded: false,
             open: None,
             field,
             loaded_text: SharedString::default(),
@@ -124,6 +131,12 @@ impl Instructions {
 
     pub(super) fn set_palette(&mut self, palette: UiPalette, cx: &mut Context<Self>) {
         self.palette = palette;
+        if let Some(library) = &self.library {
+            library.path.update(cx, |field, cx| {
+                field.set_palette(palette);
+                cx.notify();
+            });
+        }
         cx.notify();
     }
 
@@ -131,8 +144,29 @@ impl Instructions {
         self.field.read(cx).value()
     }
 
+    fn example(&self) -> Option<&'static str> {
+        let path = self.open.as_ref()?;
+        if path.kind() != DefinitionKind::Role || path.scope() != &DefinitionScope::Global {
+            return None;
+        }
+        ROLE_EXAMPLES
+            .iter()
+            .find_map(|(name, text)| (*name == path.name()).then_some(*text))
+    }
+
+    fn saved_text(&self) -> String {
+        self.saved.as_ref().map_or_else(
+            || self.example().unwrap_or_default().to_owned(),
+            |saved| saved.text.clone(),
+        )
+    }
+
+    fn can_save(&self, cx: &gpui::App) -> bool {
+        self.dirty(cx) || (self.loaded && self.saved.is_none() && self.example().is_some())
+    }
+
     fn dirty(&self, cx: &gpui::App) -> bool {
-        !self.draft_only && self.guidance.is_some() && self.field.read(cx).value() != self.loaded_text
+        self.loaded && !self.draft_only && self.field.read(cx).value() != self.loaded_text
     }
 
     pub(super) fn has_unsaved(&self, cx: &gpui::App) -> bool {
@@ -237,6 +271,7 @@ impl Instructions {
 
     fn reset(&mut self, file: Option<DefinitionPath>, window: &mut Window, cx: &mut Context<Self>) {
         self.select(file);
+        self.loaded = false;
         self.draft_only = false;
         self.guidance = None;
         self.fill("", window, cx);
@@ -251,6 +286,7 @@ impl Instructions {
         self.select(Some(path));
         self.history_open = false;
         self.draft_only = true;
+        self.loaded = true;
         self.fill(&text, window, cx);
         self.revealed = false;
         window.focus(&self.field.focus_handle(cx), cx);
@@ -271,14 +307,14 @@ impl Instructions {
     }
 
     fn ask(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(project), Some(path)) = (&self.project, &self.open) else {
+        let Some(path) = &self.open else {
             return;
         };
         if self.busy.is_some() || self.draft_only {
             return;
         }
         let ask = Ask {
-            project: project.id.clone(),
+            project: self.project.as_ref().map_or_default(|project| project.id.clone()),
             path: path.clone(),
             expected: self.saved.as_ref().map(|saved| saved.revision.clone()),
             act,
@@ -315,7 +351,8 @@ impl Instructions {
 
     fn accept(&mut self, loaded: Loaded) {
         self.saved = loaded.saved;
-        self.guidance = Some(loaded.guidance);
+        self.guidance = loaded.guidance;
+        self.loaded = true;
         self.sources_ask += 1;
         self.versions = loaded.versions;
     }
@@ -336,7 +373,7 @@ impl Instructions {
             Ok(Answer::Conflict(loaded)) => {
                 let text = self.text(cx);
                 self.accept(*loaded);
-                let saved = self.saved.as_ref().map_or_else(String::new, |saved| saved.text.clone());
+                let saved = self.saved_text();
                 self.fill(&saved, window, cx);
                 self.conflict = matches!(ask.act, Act::Save(_));
                 if self.conflict {
@@ -353,13 +390,16 @@ impl Instructions {
                 let typed_since = written.filter(|text| **text != *self.text(cx)).map(|_| self.text(cx));
                 self.accept(*loaded);
                 self.conflict = false;
-                let saved = self.saved.as_ref().map_or_else(String::new, |saved| saved.text.clone());
+                let saved = self.saved_text();
                 self.fill(&saved, window, cx);
                 if let Some(text) = typed_since {
                     self.field.update(cx, |field, cx| field.set_value(text, window, cx));
                 }
                 self.notice = match ask.act {
                     Act::Save(_) => Some("Saved.".into()),
+                    Act::Remove if self.library.is_some() => {
+                        Some("Removed. You can restore this role from History.".into())
+                    }
                     Act::Remove if ask.path.kind() == DefinitionKind::Skill => {
                         Some("Removed. History can bring it back.".into())
                     }
@@ -381,7 +421,7 @@ impl Instructions {
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.text(cx);
-        if !self.dirty(cx) || self.busy.is_some() {
+        if !self.can_save(cx) || self.busy.is_some() {
             return;
         }
         if text.trim().is_empty() {
@@ -409,7 +449,7 @@ impl Instructions {
             }
             return;
         }
-        let saved = self.saved.as_ref().map_or_else(String::new, |saved| saved.text.clone());
+        let saved = self.saved_text();
         self.fill(&saved, window, cx);
         self.error = None;
         self.conflict = false;
@@ -438,15 +478,20 @@ impl Instructions {
         let focused = field_focus.is_focused(window);
         let reveal = focused && !std::mem::replace(&mut self.revealed, focused);
         let dirty = self.dirty(cx);
-        let idle = self.busy.is_none() && self.guidance.is_some();
-        let skill = path.kind() == DefinitionKind::Skill;
-        let label = match &self.project {
-            Some(project) if own.as_ref() == Some(path) => format!("Instructions for {}", project.name),
-            _ if skill => format!("Skill in {path}"),
-            _ => format!("Instructions in {path}"),
+        let idle = self.busy.is_none() && self.loaded;
+        let (noun, label) = match path.kind() {
+            DefinitionKind::Role => ("role", format!("Role in {path}")),
+            DefinitionKind::Skill => ("skill", format!("Skill in {path}")),
+            _ => (
+                "instructions",
+                match &self.project {
+                    Some(project) if own.as_ref() == Some(path) => format!("Instructions for {}", project.name),
+                    _ => format!("Instructions in {path}"),
+                },
+            ),
         };
         let mut group = settings_group(palette).px(px(16.)).py(px(12.)).gap(px(10.));
-        if own.as_ref() != Some(path) {
+        if self.library.is_none() && own.as_ref() != Some(path) {
             let focus = self.handle("instructions-back", cx);
             let label = scope_label(path, self.guidance.as_ref());
             group = group.child(
@@ -515,7 +560,7 @@ impl Instructions {
             actions = actions.child(named_action(
                 "instructions-remove",
                 "Remove",
-                if skill { "Remove skill" } else { "Remove instructions" },
+                format!("Remove {noun}"),
                 true,
                 idle,
                 WidgetCtx::new(&focus, focus.is_focused(window), palette),
@@ -525,7 +570,7 @@ impl Instructions {
                 }),
             ));
         }
-        if self.guidance.is_none() && self.error.is_some() {
+        if !self.loaded && self.error.is_some() {
             let focus = self.handle("instructions-retry", cx);
             actions = actions.child(subtle_button(
                 "instructions-retry",
@@ -544,11 +589,11 @@ impl Instructions {
                     "Save",
                     true,
                     false,
-                    idle && dirty,
+                    idle && self.can_save(cx),
                     WidgetCtx::new(&focus, focus.is_focused(window), palette),
                     Self::act(cx, Self::save),
                 )
-                .aria_label(if skill { "Save skill" } else { "Save instructions" }),
+                .aria_label(format!("Save {noun}")),
             );
         }
         let conflict = self.conflict && dirty;
@@ -580,7 +625,12 @@ impl Instructions {
                         .children(conflict.then(|| {
                             message(
                                 "instructions-conflict",
-                                CHANGED_ELSEWHERE.into(),
+                                if self.library.is_some() {
+                                    "This file changed elsewhere. Discard to read it or save again to replace it."
+                                        .into()
+                                } else {
+                                    CHANGED_ELSEWHERE.into()
+                                },
                                 palette.warning,
                                 palette,
                             )
@@ -747,55 +797,6 @@ impl Instructions {
             }
         })
         .detach();
-    }
-}
-
-impl Render for Instructions {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.palette;
-        let Some(path) = self.open.clone() else {
-            return div();
-        };
-        let focus = self.handle("instructions-history", cx);
-        let history_open = self.history_open;
-        let (title, hint) = if path.kind() == DefinitionKind::Skill {
-            ("Personal skill", SKILL_HINT)
-        } else {
-            ("Instructions", HINT)
-        };
-        let header = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(section_title(title, palette))
-            .child(
-                ghost_action(
-                    "instructions-history",
-                    if history_open { "Hide history" } else { "History" },
-                    false,
-                    self.guidance.is_some() && !self.draft_only,
-                    WidgetCtx::new(&focus, focus.is_focused(window), palette),
-                    Self::act(cx, |this, _, cx| {
-                        this.history_open = !this.history_open;
-                        cx.notify();
-                    }),
-                )
-                .aria_expanded(history_open),
-            );
-        let editor = self.editor(&path, window, cx);
-        let history = history_open.then(|| self.history(window, cx));
-        let also = self.also_applies(&path, window, cx);
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .on_action(cx.listener(|this, _: &SaveInstructions, window, cx| this.save(window, cx)))
-            .child(header)
-            .child(editor)
-            .children(history)
-            .child(message("instructions-hint", hint.into(), palette.muted, palette))
-            .child(also)
     }
 }
 

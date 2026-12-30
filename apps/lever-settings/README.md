@@ -208,6 +208,13 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   Lowering a limit stops nothing already working. Under **Titles**, choose which harness and
   Model write a thread's title. Use the thread's own harness or one
   instance for every thread.
+  Under **Manage roles**, edit an example or enter a name for a new role.
+  A name saves a global role. For one project, enter a path such as
+  `project/p-a/roles/reviewer.md`. A project role wins over one for the
+  delegate’s harness, then the machine and then the global role.
+  **Save** or Ctrl+S records a version in the [Agent’s home](../../lever/README.md#personal-instructions-and-skills).
+  **Back to roles** keeps drafts. **History** can restore a saved version,
+  even after removal if you reopen the same path. Editing a role starts no work.
 - **Projects** shows the folder and where each starting choice comes from.
   Open the project menu in the drawer and choose **Project settings** to
   go straight to that folder. The project selector has the keyboard.

@@ -747,3 +747,40 @@ proptest! {
         prop_assert_eq!(given.summary.sources.last().unwrap().state, InstructionState::Applies);
     }
 }
+
+#[test]
+fn roles_are_separate_from_instructions_and_skills_and_keep_local_edits() {
+    let home = Home::new();
+    let role = "global/roles/style.md";
+    let saved = home.save(role, None, "Review references.");
+    home.save(STYLE, None, "Keep the headings.");
+    home.save(SKILL, None, CHECK);
+    let Answer::Resolved { definitions, .. } = home
+        .request(Request::Resolve {
+            context: DefinitionContext::default(),
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(definitions.len(), 3);
+    let text = instructions(&home.0, &DefinitionContext::default())
+        .unwrap()
+        .text
+        .unwrap();
+    assert!(!text.contains("Review references."));
+    assert_eq!(home.read(role, Some(&saved)), "Review references.");
+    assert!(home.request(edit(role, None, "Replace.")).is_err());
+    assert!(
+        home.request(edit(role, Some(&saved), "Requires: root\nInspect."))
+            .is_err()
+    );
+    assert!(
+        home.request(edit(role, Some(&saved), "Authorization: Bearer example"))
+            .is_err()
+    );
+    fs::write(home.root().join(role), "In progress.").unwrap();
+    assert!(home.request(edit(role, Some(&saved), "Replace.")).is_err());
+    assert_eq!(fs::read_to_string(home.root().join(role)).unwrap(), "In progress.");
+    assert_eq!(home.read(SKILL, None), CHECK);
+}

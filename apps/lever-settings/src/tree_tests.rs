@@ -4847,3 +4847,54 @@ fn codex_access_can_be_changed_by_keyboard_beside_levers_own_choice(cx: &mut Tes
         window.update(|w, _| w.remove_window());
     }
 }
+
+#[gpui::test]
+fn the_keyboard_edits_a_scoped_role_without_losing_a_draft_or_replacing_a_personal_file(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("threads", cx);
+    press(window, "Manage roles");
+    assert_eq!(focus_name(window), "Role name or scoped path");
+    let file = "project/release/roles/reviewer.md";
+    window.simulate_input(file);
+    press(window, "Open or create");
+    let field = format!("Role in {file}");
+    assert_eq!(focus_name(window), field);
+    window.simulate_input("Check references.");
+    press(window, "Back to roles");
+    press(window, &format!("Edit {file}"));
+    assert_eq!(field_text(window, &field), "Check references.");
+    let path = crowbar_protocol::lever::DefinitionPath::try_from(file.to_owned()).unwrap();
+    let request = |window: &mut VisualTestContext, request| {
+        view.read_with(window, |view, _| view.backend.agent_home(request).unwrap())
+    };
+    request(
+        window,
+        AgentHomeRequest::Edit {
+            path: path.clone(),
+            expected: None,
+            text: "Personal.".into(),
+        },
+    );
+    let saved = |window: &mut VisualTestContext| {
+        let AgentHomeReply::Read { text, .. } = request(
+            window,
+            AgentHomeRequest::Read {
+                path: path.clone(),
+                at: None,
+            },
+        ) else {
+            panic!()
+        };
+        text
+    };
+    window.simulate_keystrokes("ctrl-s");
+    window.run_until_parked();
+    assert_eq!(saved(window), "Personal.");
+    assert_eq!(field_text(window, &field), "Check references.");
+    window.simulate_keystrokes("ctrl-s");
+    window.run_until_parked();
+    assert_eq!(saved(window), "Check references.");
+    press(window, "History");
+    press(window, "Restore the version from 1 day ago");
+    assert_eq!(saved(window), "Personal.");
+}

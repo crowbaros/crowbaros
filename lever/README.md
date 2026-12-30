@@ -1273,7 +1273,12 @@ Use [`crowbar-agent home`](client/README.md#personal-instructions-and-skills)
 to manage the Agent's home. Lever makes `~/.crowbar-agent` a private Git
 repository on the first save. Each tracked file holds one definition.
 A path starts with `global`, `machine/ID`, `harness/ID` or `project/ID`.
-Instructions use `instructions/NAME.md` and skills use `skills/NAME/SKILL.md`.
+Instructions use `instructions/NAME.md`, skills use `skills/NAME/SKILL.md`
+and roles use `roles/NAME.md`. A role holds Markdown instructions for one
+assignment. An optional first line of `Requires: edits` or
+`Requires: commands` rules out a delegate without that ability. A role
+cannot grant it. A role and a skill with the same name are separate files.
+Saving a role leaves personal instructions and shipped skills alone.
 A project can also have [reviewed preferences](linked-projects.md#carry-reviewed-definitions)
 at `project/ID/project.json`. Use a label
 of your choice for a machine, the harness instance ID and the project ID.

@@ -103,6 +103,7 @@ pub(crate) struct LeverSettingsView {
     access: Option<harnesses::AccessEditor>,
     project_images: Option<tasks::ImageEditor>,
     instructions: Entity<instructions::Instructions>,
+    roles: Entity<instructions::Instructions>,
     image_folder_input: Entity<TextInput>,
     action_name_input: Entity<TextInput>,
     action_command_input: Entity<TextInput>,
@@ -442,7 +443,9 @@ impl LeverSettingsView {
         }
 
         let instructions = cx.new(|cx| instructions::Instructions::new(Arc::clone(&backend), palette, window, cx));
+        let roles = cx.new(|cx| instructions::Instructions::library(Arc::clone(&backend), palette, window, cx));
         let view = Self {
+            roles,
             state: initial_state,
             providers,
             projects: Projects::new(project),
@@ -510,6 +513,7 @@ impl LeverSettingsView {
         sync_component_theme(palette, cx);
         self.sync_input_palettes(cx);
         self.instructions.update(cx, |page, cx| page.set_palette(palette, cx));
+        self.roles.update(cx, |page, cx| page.set_palette(palette, cx));
         cx.notify();
     }
 
@@ -668,7 +672,7 @@ impl LeverSettingsView {
     }
 
     fn guard_instructions_close(&mut self, cx: &gpui::App) -> bool {
-        let unsaved = self.instructions.read(cx).has_unsaved(cx);
+        let unsaved = self.instructions.read(cx).has_unsaved(cx) || self.roles.read(cx).has_unsaved(cx);
         if unsaved {
             self.state.confirm = Some(PendingConfirm::DiscardUnsavedClose);
         }
@@ -1153,6 +1157,7 @@ impl LeverSettingsView {
                                 "instruction",
                             ),
                             (self.instructions.read(cx).unsaved(DefinitionKind::Skill, cx), "skill"),
+                            (self.roles.read(cx).has_unsaved(cx), "role"),
                             (self.projects.actions.dirty(), "project action"),
                         ];
                         let names: Vec<_> = unsaved
@@ -1199,6 +1204,7 @@ impl LeverSettingsView {
                         || self.providers.draft_is_dirty()
                         || self.projects.actions.dirty()
                         || self.instructions.read(cx).has_unsaved(cx)
+                        || self.roles.read(cx).has_unsaved(cx)
                     {
                         format!("{name} is still installing. Closing stops it and discards your unsaved edits.")
                     } else {
