@@ -24,7 +24,19 @@ fn a_model_lookup_with_no_running_session_times_out_without_changing_the_thread(
             let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
             let sent = svc.handle_request(1, true, false, &json!({"op":"send","text":"hello"}), &mut log);
             let thread = sent.reply.unwrap()["thread"].as_str().unwrap().to_owned();
-            drive_init_and_session(&mut svc, &handle, &mut log, &thread, "s-1", "ask-first");
+            drive_harness_start(&mut svc, &mut log, &thread);
+            handle.set_session_mode("s-1", "ask-first");
+            handle.set_session_model("s-1", "m/kept");
+            handle.push_event(HarnessEvent::Initialized);
+            svc.on_harness_readable(&mut log);
+            handle.push_event(HarnessEvent::SessionReady {
+                thread_id: thread.clone(),
+                session_id: "s-1".into(),
+                afresh: false,
+                catalog: None,
+                current_model: Some("m/kept".into()),
+            });
+            svc.on_harness_readable(&mut log);
             handle.push_event(HarnessEvent::PromptFinished {
                 thread_id: thread.clone(),
                 turn: 1,
@@ -39,6 +51,7 @@ fn a_model_lookup_with_no_running_session_times_out_without_changing_the_thread(
         let resume = json!({"op":"resume","thread":thread});
         let before = svc.handle_request(1, true, false, &resume, &mut log).reply.unwrap();
         assert_eq!(before["reply"], "resumed", "{before}");
+        assert_eq!(before["model"], "m/kept", "{before}");
         let change = json!({"op":"set-model","thread":thread,"model":"m/wanted"});
         assert!(svc.handle_request(2, true, false, &change, &mut log).reply.is_none());
         if shared {
@@ -62,9 +75,11 @@ fn a_model_lookup_with_no_running_session_times_out_without_changing_the_thread(
         assert_eq!(refusal.message["code"], "harness-error");
         if shared {
             assert!(!handle.calls().contains(&RecordedCall::KilledTree));
+            let mut catalog = one_model_catalog("m/wanted");
+            catalog.models.extend(one_model_catalog("m/kept").models);
             handle.push_event(HarnessEvent::ModelsProbed {
                 cwd: common::home_dir(),
-                result: Ok(one_model_catalog("m/wanted")),
+                result: Ok(catalog),
             });
             let late = svc.on_harness_readable(&mut log);
             let [models] = late.replies.as_slice() else {
