@@ -229,6 +229,11 @@ pub(super) fn fleet_slot(id: &FleetTaskId) -> Result<String, String> {
 #[derive(serde::Serialize)]
 pub(crate) enum FleetGroup {
     Outgoing(Vec<FleetAssignment>),
+    Handoff {
+        #[serde(skip)]
+        offer: String,
+        assignment: Box<FleetAssignment>,
+    },
     Incoming {
         pair: Box<FleetPair>,
         id: Box<FleetTaskId>,
@@ -288,6 +293,10 @@ impl From<DelegateRequest> for DelegateGroup {
 }
 
 impl DelegateGroup {
+    pub(crate) fn is_outgoing(&self) -> bool {
+        matches!(self.fleet, Some(FleetGroup::Outgoing(_) | FleetGroup::Handoff { .. }))
+    }
+
     pub(crate) fn is_from_peer(&self) -> bool {
         matches!(self.fleet, Some(FleetGroup::Incoming { .. }))
     }
@@ -316,6 +325,7 @@ impl DelegateGroup {
         };
         let assignments = match &fleet {
             FleetGroup::Outgoing(tasks) => tasks.iter().map(|task| choice(&task.work)).collect(),
+            FleetGroup::Handoff { assignment, .. } => vec![choice(&assignment.work)],
             FleetGroup::Incoming { work, .. } => vec![choice(work)],
         };
         Self {
@@ -1221,6 +1231,18 @@ pub struct ThreadRecord {
 pub(crate) enum ChangeData {
     Files(Vec<crowbar_protocol::lever::ChangedFile>),
     Diff(String),
+}
+
+pub(crate) struct SelectedTurn {
+    pub(crate) thread: String,
+    pub(crate) turn: u64,
+    pub(crate) task: Option<String>,
+}
+
+#[derive(Default)]
+pub(crate) struct SelectedTurns {
+    pub(crate) turns: Vec<SelectedTurn>,
+    pub(crate) incomplete: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

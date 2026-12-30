@@ -803,7 +803,7 @@ impl AgentSurface {
         let step = self.project_step;
         let query = self.project_search.read(cx).text().to_string();
         let busy = state.is_busy() || proj.saving || proj.opening_folder;
-        let available = state.connected() && !busy && (!proj.making() || !state.mode_locked());
+        let available = state.connected() && !busy && (!proj.making() || !state.settings_locked());
         let label = |text| project_label(text, p);
         let linked = proj.linked.view.as_deref();
         let thread_work = step == ProjectStep::Goals

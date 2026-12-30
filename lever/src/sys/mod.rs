@@ -6,7 +6,7 @@
 mod fds;
 #[expect(
     unsafe_code,
-    reason = "subreaper prctl, waitpid, pidfd, proc netlink, and kill use libc"
+    reason = "subreaper prctl, waitpid, pidfd, proc netlink, kill and allocator tuning use libc"
 )]
 mod process;
 #[expect(unsafe_code, reason = "async-signal-safe signal handlers write to wake pipes")]
@@ -23,7 +23,9 @@ pub use fds::{
     LockError, chmod, current_uid, fchmod, lock_exclusive, peer_uid, poll, random_hex, remove_stale_socket,
     set_nonblocking,
 };
-pub(crate) use fds::{WakePipe, WakeSender, civil_from_days, days_from_civil, normalize_lexical, ready_now, real_path};
+pub(crate) use fds::{
+    WakePipe, WakeSender, civil_from_days, days_from_civil, normalize_lexical, ready_now, real_edits,
+};
 #[cfg(test)]
 use process::{
     CN_MSG_HEADER_LEN, NLMSG_HEADER_LEN, PROC_EVENT_DATA_OFFSET, PROC_EVENT_EXEC, PROC_EVENT_EXIT, PROC_EVENT_FORK,
@@ -36,7 +38,8 @@ pub use process::{
     reap_orphans, reap_orphans_with_info, signal_label, signal_pid, start_time,
 };
 pub(crate) use process::{
-    boot_ticks, command_arguments, is_harness_helper, is_mcp_bridge_process, parent_group_session, pid_is_dead,
+    boot_ticks, command_arguments, is_harness_helper, is_mcp_bridge_process, limit_allocator_arenas,
+    parent_group_session, pid_is_dead,
 };
 pub use signals::{SignalPipe, signal_name};
 #[cfg(test)]

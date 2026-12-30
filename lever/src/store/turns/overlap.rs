@@ -3,9 +3,9 @@
 //! from different folders.
 
 use super::super::Store;
-use super::super::records::{TaskFiles, shown_path};
+use super::super::records::{SelectedTurn, SelectedTurns, TaskFiles, shown_path};
 use crate::project::ThreadAtWork;
-use crowbar_protocol::lever::{ChangedFile, OverlapEvidence, TaskChanges, TaskOverlap, TaskSummary};
+use crowbar_protocol::lever::{ChangedFile, OverlapEvidence, RecoveryScope, TaskChanges, TaskOverlap, TaskSummary};
 use rusqlite::{OptionalExtension, Row, params};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -334,8 +334,11 @@ impl Store {
                  ON CONFLICT DO UPDATE SET edited_at=excluded.edited_at",
             )
             .map_err(failed)?;
-        for path in paths {
-            let (path, certain) = crate::sys::real_path(&folder.join(path));
+        let paths = paths
+            .iter()
+            .map(|path| folder.join(path.components().as_path()))
+            .collect();
+        for (path, certain) in crate::sys::real_edits(paths) {
             if let Some(path) = path.to_str() {
                 save.execute(params![thread, turn as i64, path, now, certain])
                     .map_err(failed)?;
@@ -410,6 +413,73 @@ impl Store {
             &format!("{ASSIGNMENT} ORDER BY w.turn_number"),
             params![child, turn as i64],
         )
+    }
+
+    pub(crate) fn recovery_turns(
+        &self,
+        thread: &str,
+        turn: u64,
+        scope: &RecoveryScope,
+    ) -> Result<SelectedTurns, crate::project::ProjectError> {
+        let limit = crate::project::recovery::MAX_POINTS + 1;
+        let mut result = SelectedTurns::default();
+        let (selection, key) = match scope {
+            RecoveryScope::Turn | RecoveryScope::Change { .. } => {
+                result.turns.push(SelectedTurn {
+                    thread: thread.to_owned(),
+                    turn,
+                    task: None,
+                });
+                return Ok(result);
+            }
+            RecoveryScope::Thread => {
+                result.turns = self
+                    .conn
+                    .prepare_cached(
+                        "SELECT turn_number FROM turns WHERE thread_id=?1 ORDER BY turn_number DESC LIMIT ?2",
+                    )?
+                    .query_map(params![thread, limit], |row| {
+                        Ok(SelectedTurn {
+                            thread: thread.to_owned(),
+                            turn: row.get::<_, i64>(0)? as u64,
+                            task: None,
+                        })
+                    })?
+                    .collect::<rusqlite::Result<_>>()?;
+                return Ok(result);
+            }
+            RecoveryScope::Task { task } => ("t.id", task),
+            RecoveryScope::Group { group } => ("g.id", group),
+        };
+        let first = began("w.thread_id", "w.turn_number");
+        let query = format!(
+            "SELECT w.thread_id,w.turn_number,t.id FROM task_groups g JOIN tasks t ON t.group_id=g.id
+             JOIN threads owner ON owner.id=g.parent_thread
+             LEFT JOIN threads child ON child.id=t.child_thread AND child.project_id=owner.project_id
+             LEFT JOIN turns c ON c.thread_id=child.id AND c.turn_number=t.child_turn
+             LEFT JOIN turns w ON w.thread_id=c.thread_id AND w.turn_number>=coalesce(c.continues,c.turn_number)
+                AND {first}=coalesce(c.continues,c.turn_number)
+             WHERE g.parent_thread=?1 AND {selection}=?2 AND NOT owner.archived
+             AND owner.project_choices IS NULL AND owner.project_state IN ('chosen','matched')
+             AND (t.child_thread IS NOT NULL OR (t.state NOT IN ('starting','refused')
+                 AND t.deleted_prompt_may_have_been_sent IS NOT 0
+                 AND NOT EXISTS (SELECT 1 FROM waiting_tasks WHERE task=t.id)))
+             ORDER BY w.id DESC LIMIT ?3"
+        );
+        let mut statement = self.conn.prepare_cached(&query)?;
+        let mut rows = statement.query(params![thread, key, limit])?;
+        while let Some(row) = rows.next()? {
+            if let Some(thread) = row.get(0)? {
+                result.turns.push(SelectedTurn {
+                    thread,
+                    turn: row.get::<_, i64>(1)? as u64,
+                    task: row.get(2)?,
+                });
+            } else {
+                result.incomplete = true;
+            }
+        }
+        Ok(result)
     }
 
     fn task_comparisons(&self, child: &str, turn: u64) -> Result<Vec<Compared>, String> {

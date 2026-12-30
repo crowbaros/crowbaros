@@ -2553,16 +2553,19 @@ mod tests {
                 file: Some(0),
             },
             ClientRequest::PreviewRecoveryPoint(crowbar_protocol::lever::PreviewRecoveryPoint {
+                scope: Default::default(),
                 thread: thread(),
                 turn: 2,
                 restore: None,
             }),
             ClientRequest::PreviewRecoveryPoint(crowbar_protocol::lever::PreviewRecoveryPoint {
+                scope: Default::default(),
                 thread: thread(),
                 turn: 2,
                 restore: some("restore-1"),
             }),
             ClientRequest::RestoreRecoveryPoint(crowbar_protocol::lever::RestoreRecoveryPoint {
+                scope: Default::default(),
                 thread: thread(),
                 turn: 2,
                 restore: None,
@@ -2570,6 +2573,7 @@ mod tests {
                 include: Vec::new(),
             }),
             ClientRequest::RestoreRecoveryPoint(crowbar_protocol::lever::RestoreRecoveryPoint {
+                scope: Default::default(),
                 thread: thread(),
                 turn: 2,
                 restore: some("restore-1"),

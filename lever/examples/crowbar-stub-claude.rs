@@ -488,8 +488,24 @@ fn resolve_account(script: &Script) -> Value {
     })
 }
 
-fn appended_prompt(dir: &Path, session: &str, request: &Value) -> Option<String> {
-    let given = request["appendSystemPrompt"].as_str().map(str::to_owned);
+fn appended_prompt(dir: &Path, session: &str, request: &Value, args: &[String]) -> Option<String> {
+    let given = request["appendSystemPrompt"].as_str().map(str::to_owned).or_else(|| {
+        let option = |name: &str| {
+            args.iter().enumerate().rev().find_map(|(index, arg)| {
+                if arg == name {
+                    args.get(index + 1).map(String::as_str)
+                } else {
+                    arg.split_once('=')
+                        .filter(|(key, _)| *key == name)
+                        .map(|(_, value)| value)
+                }
+            })
+        };
+        let file = option("--append-system-prompt-file").map(|path| std::fs::read_to_string(path).unwrap());
+        file.into_iter()
+            .chain(option("--append-system-prompt").map(String::from))
+            .reduce(|file, text| format!("{file}\n\n{text}"))
+    });
     if request["systemPromptSnapshot"] == false {
         return given;
     }
@@ -2179,7 +2195,7 @@ fn main() -> ExitCode {
                         if !cli.no_session_persistence
                             && let Some(dir) = config_dir_path()
                         {
-                            let sent = appended_prompt(&dir, &session_id, req);
+                            let sent = appended_prompt(&dir, &session_id, req, &args);
                             append_log(
                                 Some(&dir.join("instructions.jsonl")),
                                 &json!({ "text": sent, "promptSuggestions": req["promptSuggestions"] }),

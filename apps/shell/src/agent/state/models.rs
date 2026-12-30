@@ -5,7 +5,7 @@ use crowbar_protocol::lever::{
 };
 
 use super::super::types::{CommandInfo, EffortInfo, LastPick, Mark, ModeInfo, ModelInfo, NewThreadStart, Offer, Turn};
-use super::{AgentState, ModePick, SettingPick};
+use super::{AgentState, SettingPick};
 use std::collections::BTreeMap;
 
 fn model_id_label(id: &str) -> String {
@@ -54,15 +54,28 @@ impl AgentState {
             .is_none_or(|i| i.config.kind.permits_mode(mode))
     }
 
+    pub(crate) fn offer_known(&self) -> bool {
+        self.offer_known
+            && (self.thread_instance.parent.is_none() || self.offer_instance.as_deref() == self.active_instance())
+    }
+
+    pub(crate) fn offered_modes(&self) -> impl Iterator<Item = &ModeInfo> {
+        self.modes.iter().filter(|mode| {
+            self.permits_mode(&mode.id)
+                && (!is_auto_mode(&mode.id) || self.auto_unavailable().is_none())
+                && (self.thread_instance.parent.is_none() || self.offer_known())
+        })
+    }
+
     pub(crate) fn picker_modes(&self) -> Vec<&str> {
-        if self.modes.is_empty() && !self.configured_access(self.active_instance()) && self.access_problem().is_none() {
+        if self.thread_instance.parent.is_none()
+            && self.modes.is_empty()
+            && !self.configured_access(self.active_instance())
+            && self.access_problem().is_none()
+        {
             STARTING_MODES.into_iter().filter(|id| self.permits_mode(id)).collect()
         } else {
-            self.modes
-                .iter()
-                .map(|m| m.id.as_str())
-                .filter(|id| self.permits_mode(id) && (!is_auto_mode(id) || self.auto_unavailable().is_none()))
-                .collect()
+            self.offered_modes().map(|mode| mode.id.as_str()).collect()
         }
     }
 
@@ -385,7 +398,7 @@ impl AgentState {
     }
 
     pub(crate) fn remember_instance(&self) -> Option<&str> {
-        if self.mode_locked()
+        if self.settings_locked()
             || !self.selected_mode().as_deref().is_some_and(is_auto_mode)
             || self.auto_unavailable().is_none()
         {
@@ -594,7 +607,10 @@ impl AgentState {
 
     /// Whether the harness's Model/mode offer failed or is still empty.
     pub(crate) fn offer_incomplete(&self) -> bool {
-        self.modes_error.is_some() || self.models.is_empty() || self.modes.is_empty()
+        self.modes_error.is_some()
+            || self.models.is_empty()
+            || self.modes.is_empty()
+            || self.thread_instance.parent.is_some() && !self.offer_known()
     }
 
     /// Whether Lever has reported the effort levels for `(instance, model)`.
@@ -679,7 +695,7 @@ impl AgentState {
 
     /// The person picked a Model for the thread.
     pub(crate) fn pick_model(&mut self, model: &str) -> SettingPick {
-        if self.mode_locked() {
+        if self.settings_locked() {
             return SettingPick::Refused;
         }
         if self.last_model.as_deref() != Some(model) {
@@ -705,7 +721,7 @@ impl AgentState {
 
     /// The person picked an effort for the thread, one of its Model's.
     pub(crate) fn pick_effort(&mut self, effort: &str) -> SettingPick {
-        if self.mode_locked() {
+        if self.settings_locked() {
             return SettingPick::Refused;
         }
         if let Some(model) = self.shown_model() {
@@ -729,7 +745,7 @@ impl AgentState {
     }
 
     pub(crate) fn pick_switch(&mut self, id: &str, on: bool) -> SettingPick {
-        if self.mode_locked() {
+        if self.settings_locked() {
             return SettingPick::Refused;
         }
         if let Some(thread) = &self.thread {
@@ -837,10 +853,10 @@ impl AgentState {
     }
 
     pub(crate) fn can_make_project(&self) -> bool {
-        !self.mode_locked() && !self.in_side()
+        !self.settings_locked() && !self.in_side()
     }
 
-    fn options_ready(&self) -> bool {
+    pub(super) fn options_ready(&self) -> bool {
         !self.loading && !self.thread_instance.awaiting_history && self.thread_instance.side_draft.is_none()
     }
 
@@ -858,8 +874,7 @@ impl AgentState {
             || !self.options_ready()
     }
 
-    /// The thread's mode, Model, and effort cannot change now.
-    pub(crate) fn mode_locked(&self) -> bool {
+    pub(crate) fn settings_locked(&self) -> bool {
         self.selection_busy() || self.thread_instance.parent.is_some()
     }
 
@@ -871,27 +886,6 @@ impl AgentState {
         self.modes_loading = true;
         self.modes_error = None;
         true
-    }
-
-    /// The person picked a mode for the thread.
-    pub(crate) fn pick_mode(&mut self, mode: &str) -> ModePick {
-        if self.mode_locked()
-            || !self.permits_mode(mode)
-            || is_auto_mode(mode) && self.auto_unavailable().is_some()
-            || self.access_problem().is_some() && !self.picker_modes().contains(&mode)
-        {
-            return ModePick::Refused;
-        }
-        match &self.thread {
-            Some(thread) => ModePick::SetThread {
-                thread: thread.clone(),
-                mode: mode.to_string(),
-            },
-            None => {
-                self.pending_mode = Some(mode.to_string());
-                ModePick::Pending
-            }
-        }
     }
 
     /// The person answered a request.
@@ -973,7 +967,7 @@ impl AgentState {
         if self.thread.is_none() {
             return true;
         }
-        if self.mode_locked() {
+        if self.settings_locked() {
             return self.thread_instance.as_deref() == Some(instance);
         }
         self.instances

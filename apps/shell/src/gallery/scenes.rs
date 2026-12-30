@@ -296,8 +296,12 @@ pub(super) fn scene(name: &str) -> Scene {
                 Vec::new()
             },
         },
-        "delegate-ask" | "delegate-ask-group" => {
-            let group = name == "delegate-ask-group";
+        "delegate-ask" | "delegate-ask-group" | "delegate-paired-ask" => {
+            let (title, detail) = match name {
+                "delegate-paired-ask" => (crowbar_protocol::lever::HANDOFF_TITLE.to_owned(), paired::card()),
+                "delegate-ask-group" => (crowbar_protocol::lever::give_work_title(2), GROUP_CARD.into()),
+                _ => (crowbar_protocol::lever::give_work_title(1), WORK_CARD.into()),
+            };
             let mut t = turn(
                 1,
                 "Fix the retry limit and have it checked.",
@@ -313,8 +317,8 @@ pub(super) fn scene(name: &str) -> Scene {
                 act: None,
                 subagent: None,
                 kind: "other".into(),
-                title: crowbar_protocol::lever::give_work_title(if group { 2 } else { 1 }),
-                detail: if group { GROUP_CARD } else { WORK_CARD }.into(),
+                title,
+                detail,
                 path: None,
                 answers: [("once", "Allow once"), ("no", "Decline")]
                     .map(|(answer, name)| RequestAnswer {
@@ -2040,6 +2044,7 @@ pub(super) fn scene(name: &str) -> Scene {
         | "delegates-done"
         | "delegates-paired"
         | "delegates-paired-stop"
+        | "delegate-paired-decision"
         | "delegate-paired-child"
         | "delegates-failed"
         | "delegates-retrying"
@@ -2064,6 +2069,12 @@ pub(super) fn scene(name: &str) -> Scene {
         | "delegate-recheck"
         | "delegate-unknown"
         | "delegates-editing"
+        | "delegate-test-editing"
+        | "delegate-question-editing"
+        | "delegate-approval-editing"
+        | "delegate-mode"
+        | "delegate-mode-independent"
+        | "delegate-mode-refused"
         | "delegate-editing" => delegates(name),
         "delegates-waiting" | "delegates-waiting-held" | "delegates-waiting-message" | "delegates-project-queue" => {
             waiting_delegates(name)
@@ -2382,7 +2393,10 @@ fn delegates(name: &str) -> Scene {
         TaskRecovery, TaskRetry, TaskState, TaskSummary,
     };
     let cwd = "/home/crowbar/checkouts/tide";
-    let work = name.ends_with("-editing");
+    let choosing_mode = name.starts_with("delegate-mode");
+    let approval = name == "delegate-approval-editing";
+    let editing_ask = name == "delegate-question-editing" || approval;
+    let work = name.ends_with("-editing") || choosing_mode;
     let title = if work {
         "Fix the retry limit"
     } else {
@@ -2392,7 +2406,7 @@ fn delegates(name: &str) -> Scene {
         name,
         "delegate-finding" | "delegate-stale" | "delegate-proof" | "delegate-recheck" | "delegate-unknown"
     );
-    let done = name == "delegates-done" || evidence;
+    let done = name == "delegates-done" || evidence || choosing_mode;
     let failed = name == "delegates-failed";
     let closed_repeat = matches!(name, "delegates-repeat-failed" | "delegates-repeat-stopped");
     let retrying = matches!(name, "delegates-retrying" | "delegate-child-retrying");
@@ -2420,7 +2434,9 @@ fn delegates(name: &str) -> Scene {
         } else {
             "Check the retry limit before we ship. Look at recovery and test coverage too."
         },
-        if work {
+        if name == "delegate-paired-decision" {
+            "I asked Desk to check the restart test. A decision is waiting there."
+        } else if work {
             "I gave the fix and the test to separate threads. I’ll check their changes together when they finish."
         } else {
             "I split this into three checks. I’ll bring the findings together here when everyone finishes."
@@ -2456,7 +2472,7 @@ fn delegates(name: &str) -> Scene {
     .into_iter()
     .enumerate()
     {
-        if name == "delegate-paired-child" && id != "restart" {
+        if name == "delegate-paired-child" && id != "restart" || name == "delegate-paired-decision" && id != "tests" {
             continue;
         }
         let (instance, harness, model) = if id == "limit" {
@@ -2492,7 +2508,7 @@ fn delegates(name: &str) -> Scene {
             "failed"
         } else if failed {
             if id == "tests" { "failed" } else { "stopped" }
-        } else if id == "tests" {
+        } else if id == "tests" && (!work || editing_ask) {
             "waiting"
         } else {
             "working"
@@ -2508,7 +2524,7 @@ fn delegates(name: &str) -> Scene {
             fleet: (name == "delegate-paired-child").then(paired::source),
             access,
             mode: String::new(),
-            independent: false,
+            independent: name == "delegate-mode-independent" && id == "restart",
             thread: "parent".into(),
             task: id.into(),
             group: "retry".into(),
@@ -2525,7 +2541,10 @@ fn delegates(name: &str) -> Scene {
         row.mode = Some(
             if access.limited() {
                 "read-only+never"
-            } else if name == "delegates-editing" && id == "restart" {
+            } else if name == "delegate-mode-refused"
+                || approval && id == "tests"
+                || matches!(name, "delegates-editing" | "delegate-mode-independent") && id == "restart"
+            {
                 "ask-first"
             } else {
                 "full-access"
@@ -2567,6 +2586,11 @@ fn delegates(name: &str) -> Scene {
             copy: None,
             changes: work
                 .then(|| match id {
+                    "restart" | "tests" if name != "delegates-editing" => TaskChanges {
+                        reported: vec!["worker/store.rs".into()],
+                        reported_count: 1,
+                        ..TaskChanges::default()
+                    },
                     "restart" => TaskChanges {
                         reported: vec!["worker/store.rs".into()],
                         reported_count: 3,
@@ -2593,7 +2617,7 @@ fn delegates(name: &str) -> Scene {
             group_stopped: name == "delegates-stopped",
             return_pending: false,
             report: Default::default(),
-            independent: false,
+            independent: parent.independent,
             id: id.into(),
             group: "retry".into(),
             group_purpose: Some(if name == "delegates-continuing" {
@@ -2635,6 +2659,7 @@ fn delegates(name: &str) -> Scene {
             activity: match recovery {
                 _ if blocked_repeat && id == "tests" => Some("Running the restart tests".into()),
                 _ if waits => None,
+                _ if row.waiting && approval => Some("Waiting for permission".into()),
                 _ if row.waiting => Some("Waiting on scope clarification".into()),
                 Some(_) if row.working => Some("cargo test --test restart".into()),
                 _ if row.working && work => Some("Editing worker/store.rs".into()),
@@ -2654,6 +2679,7 @@ fn delegates(name: &str) -> Scene {
             seq: None,
             overlaps: match id {
                 "restart" if work => vec![shared("tests", "Add a restart test")],
+                "tests" if approval => approval_warnings(),
                 "tests" if work => vec![shared("restart", "Save the retry count")],
                 _ => Vec::new(),
             },
@@ -2661,8 +2687,11 @@ fn delegates(name: &str) -> Scene {
             project_limit: None,
             needs: None,
         };
-        if matches!(name, "delegates-paired" | "delegates-paired-stop") {
-            paired::assignment(&mut task, name == "delegates-paired-stop");
+        if matches!(
+            name,
+            "delegates-paired" | "delegates-paired-stop" | "delegate-paired-decision"
+        ) {
+            paired::assignment(&mut task, name);
             ask.tasks.push(task);
             continue;
         }
@@ -2689,9 +2718,16 @@ fn delegates(name: &str) -> Scene {
                 | "delegate-brief-whole"
                 | "delegate-child-retrying"
                 | "delegate-editing"
-        ) || evidence)
+        ) || evidence
+            || choosing_mode)
             && id == "restart")
-            || (name == "delegate-question" && id == "tests")
+            || (matches!(
+                name,
+                "delegate-question"
+                    | "delegate-test-editing"
+                    | "delegate-question-editing"
+                    | "delegate-approval-editing"
+            ) && id == "tests")
         {
             let mut work = turn(
                 1,
@@ -2700,11 +2736,10 @@ fn delegates(name: &str) -> Scene {
                 TurnState::Working,
                 (assigned_ago, 0),
             );
-            if row.waiting {
+            if row.waiting && !editing_ask {
                 work.message = "Find gaps in the tests for interrupted retries.".into();
                 work.answer =
                     "The tests cover a successful retry and a permanent failure. One case needs a decision.".into();
-                work.requests.push(coverage_question());
             } else {
                 work.acts = after(
                     &work.answer,
@@ -2726,27 +2761,59 @@ fn delegates(name: &str) -> Scene {
                 work.answer.clear();
                 work.acts.clear();
             }
-            if name == "delegate-editing" {
+            if name == "delegate-editing" || choosing_mode {
                 work = turn(
                     1,
                     "Save the retry count with the job so a restart can’t reset it.",
-                    "The count now goes into `worker/store.py` beside the next attempt. I’m running the recovery test.",
+                    if choosing_mode {
+                        "I saved the retry count in `worker/store.rs` beside the next attempt. The recovery test passed."
+                    } else {
+                        "The count now goes into `worker/store.rs` beside the next attempt. I’m running the recovery test."
+                    },
+                    if choosing_mode {
+                        TurnState::Done
+                    } else {
+                        TurnState::Working
+                    },
+                    (assigned_ago, if choosing_mode { assigned_ago - secs } else { 0 }),
+                );
+                work.acts = after(
+                    &work.answer,
+                    vec![
+                        act("a1", "edit", "worker/store.rs", ActState::Done, None),
+                        act(
+                            "a2",
+                            "command",
+                            "cargo test --test recovery",
+                            if choosing_mode {
+                                ActState::Done
+                            } else {
+                                ActState::Working
+                            },
+                            None,
+                        ),
+                    ],
+                );
+            }
+            if name == "delegate-test-editing" || editing_ask {
+                work = turn(
+                    1,
+                    "Test a restart after the second failed attempt.",
+                    "I added a test in `worker/store.rs` that loads a saved job and checks its remaining attempts.",
                     TurnState::Working,
                     (assigned_ago, 0),
                 );
                 work.acts = after(
                     &work.answer,
-                    vec![
-                        act("a1", "edit", "worker/store.py", ActState::Done, None),
-                        act(
-                            "a2",
-                            "command",
-                            "pytest tests/test_recovery.py",
-                            ActState::Working,
-                            None,
-                        ),
-                    ],
+                    vec![act("a1", "edit", "worker/store.rs", ActState::Done, None)],
                 );
+            }
+            if row.waiting {
+                work.requests.push(if approval {
+                    recovery_approval()
+                } else {
+                    coverage_question(editing_ask)
+                });
             }
             if evidence {
                 work = turn(
@@ -2817,7 +2884,7 @@ fn delegates(name: &str) -> Scene {
     }
     let repeat = RecoveryAction::SendAgain { task: "tests".into() }.request("parent", &ask.tasks);
     let mut parent = resumed("parent", title, cwd, vec![intro, ask]);
-    if work {
+    if work && name != "delegate-mode-refused" {
         parent.mode = Some("full-access".into());
     }
     if closed_repeat {
@@ -2846,7 +2913,11 @@ fn delegates(name: &str) -> Scene {
         let mut result = turn(
             3,
             "Results for turn 2.",
-            "The limit holds in a single run. After a restart, the worker forgets the count and can try three more times. Save the count with the job and test a restart after the second attempt.",
+            if choosing_mode {
+                "The worker now saves the retry count with the job. The recovery test passes after a restart."
+            } else {
+                "The limit holds in a single run. After a restart, the worker forgets the count and can try three more times. Save the count with the job and test a restart after the second attempt."
+            },
             TurnState::Done,
             (10, 3),
         );
@@ -2871,6 +2942,10 @@ fn delegates(name: &str) -> Scene {
     } else {
         events.push(connected(Some(parent)));
     }
+    let mut modes = offer();
+    if work && let AgentEvent::Offer(offer) = &mut modes {
+        offer.instance = Some("opencode".into());
+    }
     events.extend([
         home(),
         instances(),
@@ -2878,9 +2953,19 @@ fn delegates(name: &str) -> Scene {
             threads,
             finished: true,
         },
-        offer(),
+        modes,
         efforts(),
     ]);
+    if name == "delegate-mode" {
+        then.push(Then::AnswerMode);
+    }
+    if name == "delegate-mode-refused" {
+        then.push(Then::Event(Box::new(AgentEvent::Error {
+            code: crowbar_protocol::lever::ErrorCode::InvalidMode,
+            message: "This child can’t have more access than its parent. Change the parent’s access first or make this thread independent.".into(),
+            request: None,
+        })));
+    }
     if evidence {
         use crowbar_protocol::lever::{DelegateEvidence, EvidenceSource, EvidenceTurn};
         let revision = (name != "delegate-unknown").then(|| "aed1c7d06b0bf184d3b283e0547c4f906fe7a552".to_string());
@@ -2933,7 +3018,7 @@ fn delegates(name: &str) -> Scene {
             ))));
         }
     }
-    if name == "delegate-question" {
+    if matches!(name, "delegate-question" | "delegate-question-editing") {
         then.push(Then::Draft("Restart after the second attempt"));
     }
     if let Some(request) = repeat {
@@ -3231,7 +3316,47 @@ fn answered_questions(requests: Vec<Request>) -> ResumedThread {
     resumed("t-q", "Set up session persistence", HOME, vec![t])
 }
 
-fn coverage_question() -> Request {
+fn approval_warnings() -> Vec<crowbar_protocol::lever::TaskOverlap> {
+    use crowbar_protocol::lever::{OverlapEvidence, TaskOverlap};
+    let editor = shared("restart", "Save the retry count");
+    vec![
+        editor.clone(),
+        TaskOverlap {
+            thread: "parent".into(),
+            title: None,
+            evidence: OverlapEvidence::Unattributed,
+            files: vec!["Cargo.lock".into()],
+            count: 1,
+        },
+        TaskOverlap {
+            evidence: OverlapEvidence::Expected,
+            files: vec!["worker/retry.rs".into()],
+            ..editor
+        },
+    ]
+}
+
+fn recovery_approval() -> Request {
+    Request {
+        secret: None,
+        choice: None,
+        note: None,
+        id: "recovery".into(),
+        act: None,
+        subagent: None,
+        kind: "command".into(),
+        title: "Run a command".into(),
+        detail: "cargo test --offline --test recovery -- restart_after_timeout restart_after_second_attempt queue_full delayed_reply network_loss worker_handoff interrupted_write stale_lock cancelled_job duplicate_job disk_full power_loss --show-output --test-threads=1".into(),
+        path: None,
+        answers: answers(),
+        questions: Vec::new(),
+        state: RequestState::Waiting,
+        answer: None,
+        sending: None,
+    }
+}
+
+fn coverage_question(extended: bool) -> Request {
     Request {
         secret: None,
         choice: None,
@@ -3258,8 +3383,22 @@ fn coverage_question() -> Request {
                     "Check that the retry count survives a restart.",
                 ),
                 ("Network loss", "Check when the next attempt runs."),
+                ("Power loss", "Restart the worker while it saves the count."),
+                (
+                    "Queue full",
+                    "Check what happens when the queue refuses another attempt.",
+                ),
+                ("Worker handoff", "Transfer a job to a second worker between attempts."),
+                ("Disk full", "Run out of space during the second attempt."),
+                ("Delayed reply", "Receive a reply after the worker has restarted."),
+                (
+                    "Duplicate job",
+                    "Check that two workers cannot both retry the same job.",
+                ),
+                ("Cancelled job", "Cancel a retry before the worker restarts."),
             ]
             .into_iter()
+            .take(if extended { 9 } else { 2 })
             .map(|(label, description)| RequestQuestionOption {
                 id: label.into(),
                 label: label.into(),

@@ -227,6 +227,7 @@ pub(super) struct WorkingTurn {
     /// The harness said something in this turn before its prompt went out:
     /// the person's message took over what it was doing.
     pub(super) heard_before_prompt: bool,
+    pub(super) handoff_receipts: BTreeMap<String, (String, String)>,
     pub(super) reads: Vec<ThreadRead>,
     pub(super) search: Option<Box<SearchAccess>>,
     pub(super) notices: Notices,
@@ -309,6 +310,7 @@ impl WorkingTurn {
             unsaved: false,
             stop_asked: None,
             heard_before_prompt: false,
+            handoff_receipts: BTreeMap::new(),
             reads: Vec::new(),
             search: None,
             notices: Notices::default(),
@@ -3404,7 +3406,7 @@ impl Service {
             {
                 return self.fail_turn(thread_id, turn, error, log);
             }
-            if self.awaits_instructions(thread_id, turn) {
+            if self.awaits_instructions(thread_id, turn, &cwd) {
                 return Vec::new();
             }
             if self.keeps_other_instructions(thread_id, &cwd) {

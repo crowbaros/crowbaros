@@ -947,13 +947,19 @@ impl Store {
             .and_then(|task| self.with_changes(task))
     }
 
-    pub(crate) fn earlier_tasks(&self, thread: &str, before: u64) -> Result<Vec<TaskSummary>, String> {
+    pub(crate) fn earlier_tasks(
+        &self,
+        thread: &str,
+        before: u64,
+        include_group: Option<&str>,
+    ) -> Result<Vec<TaskSummary>, String> {
         let failed = |e| format!("could not read earlier tasks: {e}");
         let mut tasks = self
             .conn
             .prepare(&format!(
                 "SELECT g.seq,{TASK_COLUMNS}
                  FROM (SELECT group_id FROM tasks WHERE ended_at IS NULL
+                       UNION SELECT ?3 WHERE ?3 IS NOT NULL
                        UNION SELECT id FROM task_groups WHERE parent_thread=?1 AND delivery='ready'
                        UNION SELECT id FROM (SELECT id FROM task_groups
                          WHERE parent_thread=?1 AND parent_turn<?2 AND delivery='held'
@@ -964,7 +970,7 @@ impl Store {
                  ORDER BY g.parent_turn,g.seq,t.position"
             ))
             .map_err(failed)?
-            .query_map(params![thread, before as i64], task_summary)
+            .query_map(params![thread, before as i64, include_group], task_summary)
             .map_err(failed)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(failed)?;
@@ -1034,6 +1040,7 @@ impl Store {
             .map_err(failed)?;
         let mut page = TaskHistory {
             thread: thread.into(),
+            archived: self.is_thread_archived(thread)?,
             parent,
             tasks: vec![],
             parent_activity: None,

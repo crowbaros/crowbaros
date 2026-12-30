@@ -2433,6 +2433,27 @@ Lever to inspect or settle a request on its service loop.
   prevents another start. An independent child keeps its origin machine
   and assignment IDs. The parent cannot be deleted while an attached
   assignment has no outcome and its local wait remains open.
+- The person can offer one verified assignment route to a named parent
+  with [handoffs](../lever/fleet-tasks.md#let-the-agent-hand-off-a-task).
+  Only its verified ordinary main session can select the temporary offer.
+  It chooses one read-only target and supplies the brief. Lever checks
+  the caller, route and source limits before asking the person. Local
+  approval binds that work to the offer. Lever checks those limits again,
+  saves the member, then contacts the destination through the same
+  assignment protocol. The destination owns the child and checks its
+  current limits. The open route follows that parent's
+  contacted handoffs for this pairing and thread. After reconnect it sends
+  only status checks and pending Stops. An explicit sync can retry a start.
+  A busy destination can defer a status check without interrupting
+  another task's Stop. If it has no room to check an incoming start,
+  it returns busy and leaves the same task ID available for explicit sync.
+  If a start or status check loses contact, Lever hides the offer.
+  A valid receipt updates the route's capacity even when the owner has
+  no record of that task. An incoming assignment needs a read-only target
+  on the destination itself. Discovery and approval both require a free
+  delegate place and, for a project, a place after queued work. Closing
+  the route, revoking the local pairing or failing verification invalidates
+  the offer. No address, ticket or right to answer requests goes to the Agent.
 - Stop ends unsent members locally. Once contacted, a member's Stop stays
   unconfirmed until the destination responds. The person can close an
   unconfirmed member locally with an unknown outcome. This releases its
@@ -3226,8 +3247,13 @@ today from the deliveries that establish these guarantees.
   reads added instructions and makes a later change reach a resumed
   session. Its `InstructionChannel` says whether a session's history keeps
   the earlier text. Where there is no such place, use `Missing` and [say so](../lever/README.md#what-a-session-is-given). Keep them out of
-  the person's message. Record the revision and paths a session was given,
-  never the text. Describe a harness's own guidance files in
+  the person's message. Include the names and descriptions of personal
+  skills from the same revision. The read-only `read_personal_skill` tool
+  can return only a skill listed for the calling session. Verify the
+  caller before and after each read. Keep every page on the version that
+  session received, separate from the harness's own skills and the
+  project's files. Record the revision and paths a session was
+  given, never the text. Describe a harness's own guidance files in
   `guidance_files`, and folders of skills in `also_reads_skills`, only after
   checking which ones it reads.
 
@@ -3341,6 +3367,20 @@ from what [Lever supports today](../lever/README.md#delegate).
   preserving its owner and granting no share. Lock and typing checks apply
   before the move. A confirmation stays bound to the original caller,
   mode, assignment, visit and connection. Its details stay out of history.
+- **A workspace preview is for the person in the drawer.** The drawer
+  checks the same attached assignment as Visit. A real press on the
+  Agent’s surface lets Fulcrum grant a preview on this shell connection,
+  bound to the surface, Lever session, owning thread, workspace and an
+  unminimized window there. Each visible tile asks for one small frame
+  at a time. Fulcrum checks the grant again and draws only the child’s
+  windows. A hidden tile stops asking and drops the image. In a
+  popped-out window the shell reports the clipped rectangle of each
+  picture so Fulcrum can tell it when other windows cover or uncover
+  that picture. An ask, the screensaver or an unresolved program check
+  pauses delivery. A foreign dialog or protected program ends the grant.
+  Closing the tile, lock, Stop, revocation or loss of the binding ends it
+  even if the window returns before the next frame. A late frame cannot
+  reopen it. No preview enters a thread’s shares, tools or history.
 - **A child never stops asking because its parent changed.** A mode the person
   picks in a child or a Side holds beside the parent's limit. Two modes can
   differ in when they ask the person, so that no mode keeps to both. Keep that
@@ -3767,6 +3807,21 @@ from what [Lever supports today](../lever/README.md#delegate).
   state immediately before writing and keeps its receipt and recovery files
   independently of turn retention. Both operations use the same file store,
   conflict checks and staged, recoverable file swaps.
+- **Undo follows the selected work.** Resolve tasks through their parent
+  and assigned turns, groups through their tasks and threads through
+  their own turns. Check each saved folder against its current project
+  or copy. A comparison establishes which files differ. Ownership needs
+  a reliable edit report too. Use the recorded order of point starts
+  and ends to separate later work from concurrent edits. Combine the
+  verified edits in memory, starting with the earliest turn. Compare
+  each intervening edit with the whole change up to that point. Preserve
+  independent edits and permissions the person changed between turns.
+  Check the result against the file as it stands.
+  Leave the whole file in place if the edits cannot be separated. Bind
+  the preview to the selection and every file checked. Journal a restore
+  under that selection before writing. Keep each source point until the
+  restore is settled. Review a retained receipt through its original
+  selection, limited to folders that still belong to it and pass verification.
 
 ### Capabilities and specialized Models
 

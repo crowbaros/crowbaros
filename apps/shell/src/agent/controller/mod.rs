@@ -31,6 +31,7 @@ mod snapshot;
 mod subagents;
 mod threads_in_hand;
 mod types;
+mod undo_files;
 mod unfolded;
 
 use asks::{Asks, PendingQuestionState, QueuedAsk};
@@ -61,7 +62,7 @@ use threads_in_hand::{Origin, ThreadsInHand, Visit};
 pub(crate) use types::NoteAction;
 pub(crate) use types::*;
 use unfolded::Unfolded;
-pub(crate) use unfolded::{ChangeRead, OpenChanges};
+pub(crate) use unfolded::{ChangeRead, OpenChanges, UndoView};
 
 use std::collections::BTreeMap;
 

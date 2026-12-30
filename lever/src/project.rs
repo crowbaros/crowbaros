@@ -18,6 +18,8 @@ use crowbar_protocol::lever::ErrorCode;
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
+pub(crate) const FOLDER_TIMEOUT: &str = "Lever could not check the folder in time. Try again.";
+
 pub(crate) enum ProjectMaker {
     Person,
     Agent { working_folders: BTreeSet<String> },

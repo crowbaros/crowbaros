@@ -134,9 +134,9 @@ def changed_frame(ppm, width, height, theme, previous, *, channels=8000, older=F
 
 
 @contextmanager
-def gallery_scene(scene, binary, theme, place, width, text, env, log, directory, start):
+def gallery_scene(scene, binary, theme, place, width, text, env, log, directory, start, *, drawer_height=960):
     window = place == 'window'
-    left, top, height = (128, 100, 760) if window else (1280 - width, 0, 960)
+    left, top, height = (128, 100, 760) if window else (1280 - width, 0, drawer_height)
     area = f'{left},{top} {width}x{height}'
     grab = ['grim', '-g', area]
     command = [binary, '--drawer-gallery', scene, '--theme', theme, '--width', str(width),
@@ -145,6 +145,9 @@ def gallery_scene(scene, binary, theme, place, width, text, env, log, directory,
     def run(*args):
         return subprocess.run(args, env=env, check=True, stdout=subprocess.PIPE, stderr=log, timeout=8).stdout
 
+    resize = not window and drawer_height != 960
+    if resize:
+        run('swaymsg', 'output', '*', 'mode', f'1280x{drawer_height}')
     with process(command, env, log) as gallery:
         previous = None
 
@@ -168,6 +171,8 @@ def gallery_scene(scene, binary, theme, place, width, text, env, log, directory,
             print(path.name, flush=True)
 
         yield run, capture, left, top
+    if resize:
+        run('swaymsg', 'output', '*', 'mode', '1280x960')
 
 
 def exercise(*args):
@@ -306,6 +311,39 @@ def paired_tasks(*args):
         capture(3, 'stop-requested')
     with gallery_scene('delegate-paired-child', *args) as (_, capture, _, _):
         capture(4, 'destination')
+    with gallery_scene('delegate-paired-ask', *args) as (_, capture, _, _):
+        capture(5, 'handoff')
+    with gallery_scene('delegate-paired-decision', *args) as (_, capture, _, _):
+        capture(6, 'decision')
+
+
+def open_delegate(*args):
+    with gallery_scene('delegate-editing', *args) as (_, capture, _, _):
+        capture(0, 'first-editor')
+    with gallery_scene('delegate-test-editing', *args) as (_, capture, _, _):
+        capture(1, 'second-editor')
+    with gallery_scene('delegate-child', *args) as (_, capture, _, _):
+        capture(2, 'files-only')
+    with gallery_scene('delegate-mode', *args) as (run, capture, _, _):
+        capture(3, 'finished')
+        run('wtype', '-s', '160', '-k', 'Tab')
+        capture(4, 'mode-focus', channels=300)
+        run('wtype', '-s', '160', '-k', 'Return')
+        capture(5, 'modes', channels=1800)
+        run('wtype', '-M', 'shift', '-s', '100', '-k', 'Tab', '-m', 'shift')
+        capture(6, 'stricter-focus', channels=300)
+        run('wtype', '-s', '160', '-k', 'Return', '-s', '160', 'Check the count again')
+        capture(7, 'draft', channels=1800)
+    with gallery_scene('delegate-mode-refused', *args) as (_, capture, _, _):
+        capture(8, 'refused')
+    with gallery_scene('delegate-mode-independent', *args) as (run, capture, _, _):
+        capture(None, 'independent')
+        run('wtype', '-s', '160', '-k', 'Tab', '-s', '160', '-k', 'Return')
+        capture(9, 'independent-modes', channels=1800)
+    with gallery_scene('delegate-question-editing', *args) as (_, capture, _, _):
+        capture(10, 'question')
+    with gallery_scene('delegate-approval-editing', *args, drawer_height=700) as (_, capture, _, _):
+        capture(11, 'approval')
 
 
 def subagent_controls(*args):
@@ -390,6 +428,8 @@ def main(argv=None):
                        help='Follow a workflow, stop one reader and write to a subagent with the keyboard')
     group.add_argument('--delegates', action='store_true',
                        help='Check what delegates did, their access, keyboard focus and evidence')
+    group.add_argument('--open-delegate', action='store_true',
+                       help='Check overlapping edits, Stop and keyboard mode choices inside a delegate')
     group.add_argument('--paired-tasks', action='store_true',
                        help='Check paired assignments, partial results, Stop and the destination thread')
     group.add_argument('--generated-images', action='store_true', help='Check inline image cards and keyboard focus')
@@ -416,8 +456,11 @@ def main(argv=None):
     elif options.delegates:
         prefix, check, steps = 'delegates', delegates, 19
         layouts = (LAYOUTS[0], ('drawer', 360, 'large'), *LAYOUTS[1:])
+    elif options.open_delegate:
+        prefix, check, steps = 'open-delegate', open_delegate, 12
+        layouts = (LAYOUTS[0], ('drawer', 360, 'large'), *LAYOUTS[1:])
     elif options.paired_tasks:
-        prefix, check, steps = 'paired-tasks', paired_tasks, 5
+        prefix, check, steps = 'paired-tasks', paired_tasks, 7
         layouts = (LAYOUTS[0], ('drawer', 360, 'large'), *LAYOUTS[1:])
     elif options.generated_images:
         prefix, check, steps = 'generated-images', generated_images, 4

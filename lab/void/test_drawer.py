@@ -122,6 +122,38 @@ class ProjectGallery(unittest.TestCase):
             ('nested', []), ('grandchild', []), ('project-queue', []),
         ])
 
+    def test_open_delegate_captures_follow_both_editors_and_the_mode_keyboard_path(self):
+        steps = []
+        keys = []
+
+        def run(tool, *args):
+            self.assertEqual(tool, 'wtype')
+            keys.extend(arg for arg in args if not arg.startswith('-') and not arg.isdigit())
+
+        def capture(number, name, **options):
+            if number is not None:
+                self.assertEqual(number, len(steps))
+                steps.append((name, list(keys)))
+            else:
+                self.assertEqual(name, 'independent')
+            keys.clear()
+
+        with patch.object(project_gallery, 'gallery_scene') as scene:
+            scene.return_value.__enter__.return_value = run, capture, 0, 0
+            project_gallery.open_delegate()
+        self.assertEqual([args[0] for args, _ in scene.call_args_list], [
+            'delegate-editing', 'delegate-test-editing', 'delegate-child',
+            'delegate-mode', 'delegate-mode-refused', 'delegate-mode-independent',
+            'delegate-question-editing', 'delegate-approval-editing',
+        ])
+        self.assertEqual(scene.call_args.kwargs, {'drawer_height': 700})
+        self.assertEqual(steps, [
+            ('first-editor', []), ('second-editor', []), ('files-only', []), ('finished', []),
+            ('mode-focus', ['Tab']), ('modes', ['Return']), ('stricter-focus', ['shift', 'Tab', 'shift']),
+            ('draft', ['Return', 'Check the count again']), ('refused', []),
+            ('independent-modes', ['Tab', 'Return']), ('question', []), ('approval', []),
+        ])
+
     def test_generated_image_captures_move_past_the_reply_actions_to_files_and_viewer(self):
         focus = iter(['reply-menu', 'copy-reply', 'files', 'viewer'])
         current = 'inline'
@@ -190,7 +222,7 @@ class ProjectGallery(unittest.TestCase):
             ('unavailable', '1', 2, 0), ('subagent', None, None, 0),
         ])
 
-    def test_quote_capture_numbers_continue_across_layouts_and_themes(self):
+    def test_capture_numbers_continue_across_layouts_and_themes(self):
         numbers = []
 
         def gallery_scene(scene, *args):
@@ -208,8 +240,11 @@ class ProjectGallery(unittest.TestCase):
               patch.object(project_gallery, 'build'), patch.object(project_gallery, 'display'),
               patch.object(project_gallery, 'Path'), patch.object(project_gallery, 'gallery_scene', gallery_scene),
               redirect_stdout(io.StringIO())):
-            project_gallery.main(['--quoted-images'])
-        self.assertEqual(numbers, list(range(1, 43)))
+            for option, count in [('--quoted-images', 42), ('--paired-tasks', 56)]:
+                with self.subTest(option=option):
+                    numbers.clear()
+                    project_gallery.main([option])
+                    self.assertEqual(numbers, list(range(1, count + 1)))
 
     def test_quoted_image_captures_reach_quote_from_the_thumbnail_at_every_width(self):
         thread = ['reply-menu', 'copy-reply']

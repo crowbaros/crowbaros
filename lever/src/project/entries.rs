@@ -8,6 +8,7 @@ use std::fs::{File, Metadata};
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::sync::Arc;
 
 type Result<T> = std::result::Result<T, ProjectError>;
 
@@ -95,9 +96,9 @@ fn git_pattern(line: &str) -> Option<std::borrow::Cow<'_, str>> {
     Some(pattern.into())
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Ignores {
-    pub(super) stack: Vec<Gitignore>,
+    pub(super) stack: Vec<Arc<Gitignore>>,
     bytes: usize,
 }
 
@@ -118,7 +119,7 @@ impl Ignores {
                 .add_line(None, &git_pattern(line).ok_or_else(bad)?)
                 .map_err(|_| bad())?;
         }
-        self.stack.push(builder.build().map_err(|_| bad())?);
+        self.stack.push(Arc::new(builder.build().map_err(|_| bad())?));
         Ok(())
     }
 

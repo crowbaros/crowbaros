@@ -168,6 +168,8 @@ pub(crate) const SCENES: &[&str] = &[
     "delegates",
     "delegates-paired",
     "delegates-paired-stop",
+    "delegate-paired-ask",
+    "delegate-paired-decision",
     "delegate-paired-child",
     "delegates-done",
     "delegates-failed",
@@ -202,6 +204,12 @@ pub(crate) const SCENES: &[&str] = &[
     "delegate-unknown",
     "delegates-editing",
     "delegate-editing",
+    "delegate-test-editing",
+    "delegate-question-editing",
+    "delegate-approval-editing",
+    "delegate-mode",
+    "delegate-mode-independent",
+    "delegate-mode-refused",
     "delegates-nested",
     "delegates-nested-list",
     "delegate-waiting",
@@ -283,6 +291,7 @@ pub(super) enum Then {
     /// Answer what the full-size view asks about the pictures the Agent
     /// looked at, as Lever does.
     AnswerCommands,
+    AnswerMode,
     Draft(&'static str),
     /// Bring up the picker of Model, effort, and mode.
     Picker,
@@ -435,6 +444,7 @@ fn answer_commands(model: &Entity<Model>, cx: &mut App) {
                         error: None,
                     }
                 }
+                AgentCommand::SetMode { thread, mode } => AgentEvent::ModeSet { thread, mode },
                 AgentCommand::ReadViewedImage(request) => AgentEvent::ViewedImage(viewed::answer(request)),
                 AgentCommand::OpenViewedImage { request, started } => AgentEvent::ViewedImageLaunch {
                     thread: request.thread,
@@ -646,7 +656,7 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
                     let effects = model.update(cx, |m, _| m.agent.handle_intent(intent));
                     apply_effects_from_app(&model, effects, cx);
                 }
-                Then::AnswerCommands => answer_commands(&model, cx),
+                Then::AnswerCommands | Then::AnswerMode => answer_commands(&model, cx),
                 Then::Draft(text) => {
                     let _ = window.update(cx, |view, _, cx| {
                         view.input.update(cx, |input, cx| input.set_text(text, cx));
@@ -837,6 +847,10 @@ mod tests {
                         continue;
                     }
                     Then::Intent(intent) => intent,
+                    Then::AnswerMode => {
+                        assert_eq!(controller.state().shown_mode().as_deref(), Some("full-access"));
+                        continue;
+                    }
                     Then::AnswerCommands => {
                         let thread = controller.state().thread().unwrap().to_owned();
                         let turn = &controller.state().turns()[0];
@@ -1159,9 +1173,35 @@ mod tests {
                     };
                     assert!(request.gives_work() && request.answers.len() == 3, "{name}");
                 }
-                "delegate-editing" => {
+                "delegate-editing"
+                | "delegate-test-editing"
+                | "delegate-question-editing"
+                | "delegate-approval-editing"
+                | "delegate-mode"
+                | "delegate-mode-independent"
+                | "delegate-mode-refused" => {
                     let parent = state.task_parent().unwrap();
                     assert!(!parent.access.limited());
+                    assert_eq!(state.mode_locked(), name.ends_with("-editing"));
+                    assert_eq!(
+                        controller.pending_question().is_some(),
+                        name == "delegate-question-editing"
+                    );
+                    assert_eq!(parent.independent, name == "delegate-mode-independent");
+                    assert_eq!(state.picker_modes(), ["ask-first", "full-access", "plan"]);
+                    let snapshot = controller.render_snapshot();
+                    let approval = name == "delegate-approval-editing";
+                    assert_eq!(snapshot.overlaps().len(), if approval { 3 } else { 1 });
+                    for warning in snapshot.overlaps() {
+                        assert_ne!(Some(warning.thread.as_str()), state.thread());
+                    }
+                    if approval {
+                        assert!(matches!(
+                            controller.pending_ask().unwrap().kind,
+                            crate::agent::PendingAskKind::Request { .. }
+                        ));
+                    }
+                    assert_eq!(state.error().is_some(), name == "delegate-mode-refused");
                 }
                 "delegates-nested" | "delegates-nested-list" => {
                     let said: Vec<_> = state.turns()[0]
@@ -1244,6 +1284,21 @@ mod tests {
                         assert!(tasks[2].waiting && tasks[2].can_stop_group());
                     }
                 }
+                "delegate-paired-decision" => {
+                    use crowbar_protocol::lever::{FleetTaskState, FleetTaskView};
+                    let tasks = &state.turns()[1].tasks;
+                    assert_eq!(tasks.len(), 1);
+                    let task = &tasks[0];
+                    assert!(task.waiting && task.can_stop_group() && task.child.is_none());
+                    assert!(matches!(
+                        task.fleet.as_deref(),
+                        Some(FleetTaskView::Outgoing {
+                            handoff: true,
+                            state: FleetTaskState::LocalDecision,
+                            ..
+                        })
+                    ));
+                }
                 "delegate-paired-child" => {
                     let parent = state.task_parent().unwrap();
                     assert_eq!(parent.fleet.as_deref().unwrap().location(), "From Book · CCCCCCCC");
@@ -1284,7 +1339,7 @@ mod tests {
                         assert_eq!(access[2], "Read-only commands · Can’t match Ask first");
                     }
                 }
-                "delegate-ask" | "delegate-ask-group" => {
+                "delegate-ask" | "delegate-ask-group" | "delegate-paired-ask" => {
                     let ask = controller.pending_ask().unwrap();
                     let crate::agent::PendingAskKind::Request { request, .. } = &ask.kind else {
                         panic!("{name}")

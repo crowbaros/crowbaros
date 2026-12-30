@@ -312,10 +312,13 @@ pub(crate) fn copy_open_after_press(beside: bool, open: bool) -> bool {
     beside || !open
 }
 
+pub(super) fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Whether the person changed the title in the field it is named in.
 pub(crate) fn title_was_typed(opened_with: &str, now: &str) -> bool {
-    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-    words(opened_with) != words(now)
+    one_line(opened_with) != one_line(now)
 }
 
 fn monogram_colors(mark: &HarnessMark, ground: u32, p: Palette) -> (u32, u32) {

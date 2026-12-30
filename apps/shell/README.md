@@ -838,6 +838,16 @@ exercise the choices and verify which prompts reach the harness.
   **File changes unavailable** means there is no reliable result.
   Only a complete comparison can say **No changes found**. It covers
   the [files Lever checks](../../lever/README.md#read-changes).
+- In **Changes**, choose **Preview undo**. Use Tab and Enter to review
+  the turn, the whole thread, a file, a task or a group. For a file with
+  separate text edits, choose the first line of one edit to narrow the
+  preview. Check the folders, later edits, conflicts and recorded tool
+  effects before confirming. Esc or **Cancel** returns to the comparison
+  without acting. A second Esc returns to the draft.
+  A stale preview shows the current choices for another decision. Files
+  with conflicting edits stay in place. **Review how to take this back**
+  opens the saved undo for a separate confirmation. Reopen the same
+  selection after an interruption to check what went back.
 - On a short screen, choose **…** beside the message to reach the model,
   permission mode, attachments and sharing controls. Press Esc or use the
   up arrow button to return to the draft. A scroll indicator appears when
@@ -1673,6 +1683,27 @@ exercise the choices and verify which prompts reach the harness.
   it. The assignment itself still opens the conversation, even when there
   is no window or Fulcrum is unavailable. No preview or share is needed.
 
+  Choose **Preview** to see the child’s workspace in the row. You can
+  open more than one. Choose a picture to visit that workspace, or to
+  return if you’re already there. **Hide preview** ends its permission.
+  Scrolling a picture out of view clears it and stops requests for new
+  frames, even in a long conversation. Scroll back to see a fresh picture.
+  Covering the picture in a popped-out window pauses just that preview.
+  If the Agent window spans two displays and you visit on one, pictures
+  still visible on the other keep updating. An approval, the screensaver
+  or a check on a new app can also pause a preview. It resumes when the
+  picture can be shown safely.
+
+  Minimizing the Agent window or hiding it entirely with a visit or
+  workspace switch ends its previews. Closing the row or drawer,
+  minimizing or moving the chosen window, locking the desktop, Stop or
+  losing access also ends the preview. Choose **Preview** again when
+  the window is available. If an app is protected or a window belongs
+  to someone else, the drawer says **Preview unavailable**. Choose
+  **Retry preview** to ask again. You can still
+  open the conversation, inspect results or use **Visit**. The pictures
+  stay out of the Agent’s shares.
+
   For [alternatives](../../lever/README.md#trying-alternatives), choose
   **Compare versions** on the parent’s group. The comparison shows the
   common starting files, each answer, file evidence and any later revision.
@@ -1772,8 +1803,25 @@ exercise the choices and verify which prompts reach the harness.
   **Parent’s copy** where there is room. The tooltip adds the path, the project
   it came from, the branch, what an own copy was made from and what was left out.
   Type a follow-up or answer a question there.
-  It can reference paths. Its assignment fixes the Model and access.
-  Attachments, Shares and permission changes stay with the parent.
+  It can reference paths. Its assignment fixes the harness, Model, effort and
+  folder. Attachments and Shares stay with the parent.
+  If the child was given its parent’s access, choose its mode in the message
+  box between turns. Tab to the current mode and press Enter, then Tab or
+  Shift+Tab to a choice and press Enter. Escape returns to the draft.
+  `/mode` offers the same choices. If the harness is off, it tells you
+  where to turn it on. When a new turn starts during a choice, the picker
+  closes and focus returns to the draft. Lever explains a refusal and leaves
+  the current mode selected. A stricter choice holds when the parent’s limit
+  tightens and lifts again. **Detach** removes that limit. An explicit
+  restriction such as **Files only** stays in force even after detaching,
+  with an explanation in the header and no mode control.
+  [Overlapping edits](../../lever/README.md#overlapping-edits) appear below
+  the header, with **Stop** in reach. Each warning names the file and the other
+  thread. It updates without taking keyboard focus. When the list needs
+  scrolling, Tab from **Stop** reaches it. If it disappears while you’re
+  reading it with the keyboard, focus returns to the draft. An unavailable
+  parent leaves no old warnings on display. Restoring the parent refreshes
+  the assignment and its warnings, and checks the evidence for an idle child.
   **Back** (`review-back`) returns to the parent. At 760 pixels wide the
   drawer shows the parent conversation beside the child. Read replies as
   they arrive or open a sibling. **Reply in parent** returns to the parent
@@ -1965,6 +2013,7 @@ exercise the choices and verify which prompts reach the harness.
   `thought:<id>`, `read-thought:<turn>:<id>`, `subagent:<id>`,
   `brief:<turn>`, `brief-whole:<turn>`, `prompt:<id>:<message>`, `prompt-whole:<id>:<message>`,
   `parent-subagent:<id>`, `subagent-close`, `task:<id>`, `task-workspace:<id>` (visit or return),
+  `task-preview:<id>` (show or hide), `task-preview-visit:<id>` (a live picture),
   `task-bring:<id>:<window>`, `stop-group:<id>`, `working-footer:<turn>`, `working-footer:<id>`,
   `tail-live:<key>`, `waits`, `end-wait:<id>`, `stop-wait-child:<thread>`, `stop-wait-turn`, `thread-more`,
   `context:<turn>`, `newest`, `send`, `stop`,
@@ -2335,8 +2384,10 @@ exercise the choices and verify which prompts reach the harness.
   waits and attached work. Left closes the details. In them,
   **Instructions, skills and tools** shows what the thread's session was
   [given when it started](../../lever/README.md#what-a-session-is-given),
-  the saved revision and whether it has changed since. It also names the
-  guidance files in the folder and the skills and tools Lever offers this
+  the saved revision and whether it has changed since. A personal skill
+  listed by name and description is available to read on request. The
+  details also name the guidance files in the folder and the shipped
+  skills and tools Lever offers this
   thread, with the unavailable ones marked. One section is open at a time.
   It follows its thread and is checked again when you come back to the
   drawer. It does not say what a Model used. In a project, **Edit this project’s instructions** opens them in
@@ -3090,7 +3141,8 @@ is inside a personal window is a separate decision. Use the workspace
 button (Ctrl+Shift+W) to visit that thread's Agent windows. During the
 visit the button shows your workspace number. Click it or press
 Ctrl+Shift+W again to return with the thread and draft still open.
-You can also visit an assigned child’s workspace from its row. The same
+To visit an assigned child’s workspace, choose **Visit** in its row,
+or choose **Preview** and then the picture. The same
 shortcut and the header button return you to your workspace even if
 the child’s last window closes or you have a sibling open beside the parent.
 If you popped the Agent out into a window, a visit can hide it. Each row
