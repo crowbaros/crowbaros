@@ -5021,6 +5021,14 @@ independent. A promoted, busy or deleted child cannot take a follow-up.
 Deleting the latest child does not bring an older one back into the list.
 Personal roles and teams carry no record of any of these assignments.
 
+**Database compatibility.** A turn or queued message can store several
+chosen members, each with its own access and optional earlier child. A
+waiting assignment can store a role with its approved instructions.
+These saved values require a [new database version](#which-databases-lever-opens).
+On first use Lever opens an empty database. The old database, working
+folders and definitions in the Agent's home stay where they are. A
+teammate can resume only from a task in the open database.
+
 The receipt confirms that Lever saved the assignments together with the
 first turn of each child starting right away. Follow [tasks](#tasks) to see how they end. A failed launch ends
 only its own task. Repeat the same request with the same key on that turn to
