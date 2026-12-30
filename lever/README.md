@@ -9427,9 +9427,12 @@ Moving, archiving or deleting a thread gives none either.
 
 Review copies with builds or ignored files yourself. The comparison can
 leave these out even when they contain work you need. Lever also keeps
-copies with extra Git branches, tags or other local references. In a
-plain folder, changing another project file may leave the copy with the
-only remaining version of that file. Lever keeps it for review too.
+copies with local Git work such as branch descriptions, tags, extra
+branches and unapplied patches. A merge can leave a copy with the only
+version of a file that contains just its edits. A delegate’s starting
+snapshot can hold uncommitted work even after you commit the result.
+In a plain folder, changing another project file can leave the copy
+with its last saved version. Lever keeps these copies for review too.
 Save anything you need elsewhere before confirming removal.
 
 Before removal Lever runs the [same review](#review-copies-remove-copies)
@@ -9513,6 +9516,12 @@ blocks with the project. Removing one may free less space than it shows.
   A recovery point’s starting commit is both the base and the snapshot.
   The review names files unique to the copy and skips that commit itself.
   An older copy without that record can show the snapshot as a unique commit.
+  Lever also compares the copy’s Git files with the record made before
+  publication. A change to Git’s configuration, references or object
+  store can require a separate discard decision. This includes local
+  tags, patches and branch notes. If the starting record is unavailable,
+  including after a review update, check the copy’s `.git` folder yourself.
+  Refreshing only the index’s file timestamps leaves the check unchanged.
 - `missing` lets the person clear the record when the folder is already gone.
   `unchecked` means Lever could not check the work safely. A `blocked` row
   says why the copy must stay. A replaced folder or link, a turn, a command,

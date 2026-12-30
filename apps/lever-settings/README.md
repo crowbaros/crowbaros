@@ -362,12 +362,12 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   Other open windows follow the saved choice. Lever needs a complete
   application, a current project result and an unchanged copy with no unique
   work. You can stage or commit the result in the project. Copies with
-  builds, ignored files, local tags or extra branches stay for review.
-  In a plain folder a copy can hold the last version of a file you’ve
-  since changed in the project. Lever keeps that copy too.
-  **Paused** means Lever
-  couldn’t read the settings file. Repair the file to resume the saved
-  choice. Deleting a thread leaves its work alone.
+  builds, ignored files, local Git notes, tags or extra branches stay for
+  review. A copy can hold a version of a file that the project no longer
+  has, such as the edits before a merge or the uncommitted work a delegate
+  started from. Lever keeps that copy too.
+  **Paused** means Lever couldn’t read the settings file. Repair the file
+  to resume the saved choice. Deleting a thread leaves its work alone.
   To [review a copy](../../lever/README.md#review-copies-remove-copies)
   yourself, choose **Change → Manage copies** from a draft in the drawer.
   Discarding unique work always needs a separate confirmation.

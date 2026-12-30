@@ -2997,7 +2997,13 @@ today from the deliveries that establish these guarantees.
   turn history, and a clean removal review can authorize automatic removal.
   A worker checks the project result and recovery files again. It holds
   the recovery lock and excludes changes to the retention period through
-  the rename that commits the copy to erasure. The person socket reports
+  the rename that commits the copy to erasure. Settings reloads that arrive
+  during that step wait for the worker before announcing a new period.
+  Both reviews check Git metadata against file fingerprints saved with
+  the starting point before publication. They cover configuration,
+  references, objects and pending work. The index is compared by its
+  entries so a refresh of file timestamps alone is harmless.
+  The person socket reports
   the period in instance snapshots independently of the storage walk.
   A restart returns an automatic review to the original name for a fresh
   decision, or resumes an erasure from its saved inventory. A separate
