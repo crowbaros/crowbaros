@@ -9041,9 +9041,10 @@ staging folder, source and Git branch. If the five-second folder check
 expires before the final rename, the prepared copy stays available for
 another retry. Lever keeps any edits. A replacement or an occupied
 destination blocks recovery. If the copy's folder is gone, the refusal names
-where it was. Put it back there, or use a new key for another copy. Lever never overwrites another folder. It
-never deletes a published copy by itself either, except a copy made for a
-delegate that no task took.
+where it was. Put it back there, or use a new key for another copy. Lever
+never overwrites another folder. By default it keeps published copies
+unless no task took a delegate’s copy. The person can also
+[set retention after integration](#copy-storage-set-copy-retention).
 
 A copy made for a delegate is held for its task from the moment it is
 recorded. Until the task takes it, no launch, direct start, fork or project
@@ -9662,9 +9663,9 @@ existing copy, Lever also checks for threads started directly in its
 folder or a subfolder, including through a symbolic link. While a copy
 is reserved or owned, a new `send`, a direct launch or `make-project`
 cannot use that folder or its subfolders, even through an alias.
-An archived thread keeps its copy. Moving or deleting the thread leaves
-the files, edits and commits intact. Use `project-copies` to find retained
-copies.
+Archiving, moving or deleting the thread leaves the files, edits and
+commits intact. [Retention after integration](#copy-storage-set-copy-retention)
+is a separate choice. Use `project-copies` to find retained copies.
 
 Only the person can choose another project. The Agent can use its own
 verified project or explicitly choose **No project**. A project ID,
