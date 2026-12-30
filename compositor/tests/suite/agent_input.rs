@@ -863,8 +863,24 @@ fn isolated_selection(tree_control: Option<bool>) {
     while app.take_event(dd.0, "selection").is_some() {}
 
     if let Some(control) = tree_control {
+        compositor.with(|state| {
+            state.set_human_hold_duration(Duration::ZERO);
+            state.pointer_button(0x110, true, 8);
+            state.pointer_button(0x110, false, 9);
+        });
+        let human = app
+            .take_pointer_events()
+            .unwrap()
+            .into_iter()
+            .find_map(|ev| match (ev.name, ev.args.as_slice()) {
+                ("button", [Arg::Uint(serial), _, _, Arg::Uint(1)]) => Some(*serial),
+                _ => None,
+            })
+            .unwrap();
         agent.harness.thread("t-good");
         let serial = super::trees::complete_act(&mut app, &win, &mut agent.harness, "t-good", &win_id, control);
+        assert_ne!(serial, human);
+        let serial = if control { human } else { serial };
         let before_write = app
             .take_event(dd.0, "selection")
             .expect("isolated selection before the app writes");

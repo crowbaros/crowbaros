@@ -33,6 +33,7 @@ pub struct RawNode {
     /// AT-SPI's role number.
     pub role: u32,
     pub name: String,
+    pub name_unavailable: bool,
     pub states: AtspiStates,
     /// Its place in the toolkit's window coordinates, when it has a place.
     pub extents: Option<(i32, i32, i32, i32)>,
@@ -828,6 +829,27 @@ pub(crate) mod tests {
         };
         let id = nodes.iter().find(|n| n.role == "button").unwrap().id;
         (core, *stamp, id)
+    }
+
+    #[test]
+    fn an_unreadable_name_leaves_the_control_visible_but_cannot_authorize_an_act() {
+        for part in ["/w", "/w/button"] {
+            let (mut core, _, node) = offered_button();
+            let target = key(":1.7", part);
+            if part == "/w/button" {
+                core.bus.nodes.get_mut(&target).unwrap().name.clear();
+                core.refresh(None);
+            }
+            let stamp = core.windows["0x5"].stamp;
+            let ready = core.prepare("0x5", stamp, node, action::CLICK).unwrap();
+            core.bus.nodes.get_mut(&target).unwrap().name_unavailable = true;
+            assert_eq!(core.invoke(ready), 0);
+            assert!(core.bus.calls.lock().unwrap().is_empty());
+            core.refresh(None);
+            let window = &core.windows["0x5"];
+            assert_eq!(window.sent[&node].actions & vocab::INVOKABLE, 0);
+            assert!(!window.bindings.contains_key(&node));
+        }
     }
 
     #[test]

@@ -484,6 +484,37 @@ fn only_the_presented_frames_controls_and_commands_reach_the_windows_surface(cx:
 }
 
 #[test]
+fn the_label_budget_preserves_readable_descendants_and_withholds_unverified_controls() {
+    let wire = Wire::version(2);
+    let mut adapter = wire.direct();
+    let mut first = Node::new(Role::Group);
+    first.set_label("a".repeat(300 * 1024));
+    let mut second = Node::new(Role::Group);
+    second.set_label("b".repeat(300 * 1024));
+    second.set_children([NodeId(3)]);
+    let mut update = tree(vec![(NodeId(1), first), (NodeId(2), second)]);
+    let mut button = Node::new(Role::Button);
+    button.set_label("Keep readable");
+    button.set_bounds(Rect::new(26., 48., 146., 98.));
+    button.add_action(Action::Click);
+    update.nodes.push((NodeId(3), button));
+    stage(&mut adapter, update, vec![]);
+    let frame = wire.present(&mut adapter);
+    let child = by_name(&frame, "Keep readable");
+    let parent = by_name(&frame, &"b".repeat(Limit::NameBytes as usize));
+    assert_eq!(child.parent, parent.id);
+    assert!(child.actions.is_empty());
+    let Some(Change::Offer(stamp)) = frame.last() else {
+        panic!()
+    };
+    assert!(
+        adapter
+            .action(layout(), *stamp, String::new(), child.id, wire::Action::Click.bits())
+            .is_none()
+    );
+}
+
+#[test]
 fn a_new_suffix_of_a_capped_label_retires_the_presented_control() {
     let wire = Wire::version(2);
     let mut adapter = wire.direct();

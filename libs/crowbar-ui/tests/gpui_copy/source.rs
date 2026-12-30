@@ -19,6 +19,24 @@ fn source(path: &str) -> String {
     read(&library().join("../../third_party/gpui/gpui-source").join(path))
 }
 
+#[test]
+fn a_tree_act_supplies_a_selection_serial_only_during_dispatch() {
+    let client = source("gpui_linux/src/linux/wayland/client.rs");
+    let act = between(&client, "wire::Event::Act {", "trees.finished(");
+    let start = act.find("tree_serial.replace(serial)").unwrap();
+    let dispatch = act.find("handle_tree_action(").unwrap();
+    let restore = act.find("tree_serial = previous").unwrap();
+    assert!(start < dispatch && dispatch < restore);
+    for kind in ["primary", "clipboard"] {
+        let write = between(&client, &format!("fn write_to_{kind}("), ".set_selection(");
+        assert!(write.contains("state.tree_serial.is_some()"));
+        assert!(write.contains("state.selection_serial()"));
+    }
+    let selection = between(&client, "fn selection_serial(", "\n    }");
+    assert!(selection.contains("self.tree_serial.or_else("));
+    assert!(selection.contains("self.serial_tracker.selection_serial()"));
+}
+
 /// The text between `start` and the next `end` after it.
 fn between<'a>(text: &'a str, start: &str, end: &str) -> &'a str {
     let (_, after) = text

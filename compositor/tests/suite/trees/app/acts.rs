@@ -98,7 +98,7 @@ pub(crate) fn complete_act(
 #[test]
 fn a_command_which_closes_its_window_keeps_its_reply_or_reports_an_unknown_result() {
     use fulcrum_wire::protocol::xdg_shell::xdg_surface;
-    for finished in [true, false] {
+    for finished in [Some(true), Some(false), None] {
         let mut w = world();
         grant(&w.compositor, &mut w.control, "use_window", &w.id);
         w.app.listen_to_pointer().unwrap();
@@ -108,6 +108,9 @@ fn a_command_which_closes_its_window_keeps_its_reply_or_reports_an_unknown_resul
         let op = ops.start_tree_act(&w.id, &rev, "notes::Save", 0, 0, 500).unwrap();
         ops.roundtrip().unwrap();
         let serial = receive_act(&mut w.app, tree, w.window.surface, ("notes::Save", 0, 0), (150, 100));
+        if finished == Some(true) {
+            w.app.request(tree, Request::Finished { serial, accepted: 1 }).unwrap();
+        }
         w.app
             .request(w.window.toplevel, xdg_toplevel::Request::Destroy)
             .unwrap();
@@ -116,8 +119,10 @@ fn a_command_which_closes_its_window_keeps_its_reply_or_reports_an_unknown_resul
             .unwrap();
         w.app.request(w.window.surface, wl_surface::Request::Destroy).unwrap();
         w.app.roundtrip().unwrap();
-        if finished {
-            w.app.request(tree, Request::Finished { serial, accepted: 1 }).unwrap();
+        if let Some(before_close) = finished {
+            if !before_close {
+                w.app.request(tree, Request::Finished { serial, accepted: 1 }).unwrap();
+            }
             assert_eq!(ops.wait_op(op, WAIT).unwrap(), OpOutcome::Done { drawn: false });
         } else {
             let outcome = ops.wait_op(op, WAIT).unwrap();

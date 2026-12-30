@@ -273,6 +273,7 @@ impl Bus for DbusBus {
         Ok(RawNode {
             role,
             name,
+            name_unavailable: false,
             states: AtspiStates::from_words(&words),
             extents,
             actions,
@@ -396,7 +397,10 @@ mod tests {
         };
         let key = |path: &str| (":1.5".to_string(), path.to_owned());
         let button = key("/button");
-        let names = bus.node(&button).unwrap().actions;
+        let unreadable = bus.node(&button).unwrap();
+        assert!(unreadable.name_unavailable);
+        assert!(unreadable.actions.is_empty());
+        let names = bus.action_names(&button).unwrap();
         assert_eq!(names, ["showContextMenu", "press"]);
         assert!(bus.action_names(&key("/partial")).is_none());
         assert!(bus.action_names(&key("/large")).is_none());
