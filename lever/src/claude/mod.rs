@@ -8,6 +8,7 @@ mod events;
 mod failure;
 pub(crate) mod format;
 mod history;
+mod permissions;
 pub(crate) mod probe;
 mod protocol;
 mod review;
@@ -350,11 +351,13 @@ struct PendingPrompt {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RunState {
     Working,
+    Finishing,
     Stopping,
     Ended,
 }
 
 struct SubagentOwner {
+    reported: bool,
     ambiguous: bool,
     control_run: u64,
     parent: Option<String>,
@@ -369,6 +372,7 @@ struct SubagentOwner {
 
 #[derive(Debug, Clone)]
 struct PendingSubagentLaunch {
+    resume: Option<String>,
     title: Option<String>,
     prompt: Option<String>,
 }
@@ -440,6 +444,7 @@ pub(crate) struct ClaudeHarness {
     step_work: background::StepWork,
 
     permissions: HashMap<u64, PendingPermission>,
+    reader_permissions: Vec<permissions::Deferred>,
     next_permission: u64,
 
     emitted_tool_ids: HashSet<String>,
@@ -455,6 +460,7 @@ pub(crate) struct ClaudeHarness {
     launcher_to_task: HashMap<String, String>,
     task_to_thread: HashMap<String, SubagentOwner>,
     workflows: HashMap<String, workflow::Workflow>,
+    workflow_exit: Option<std::time::Instant>,
     workflow_stop: bool,
     task_titles: HashMap<String, String>,
     latest_subagents: HashMap<String, String>,
@@ -551,6 +557,7 @@ impl ClaudeHarness {
             pending_steers: Vec::new(),
             step_work: background::StepWork::default(),
             permissions: HashMap::new(),
+            reader_permissions: Vec::new(),
             next_permission: 1,
             emitted_tool_ids: HashSet::new(),
             tool_titles: HashMap::new(),
@@ -564,6 +571,7 @@ impl ClaudeHarness {
             launcher_to_task: HashMap::new(),
             task_to_thread: HashMap::new(),
             workflows: HashMap::new(),
+            workflow_exit: None,
             workflow_stop: false,
             task_titles: HashMap::new(),
             latest_subagents: HashMap::new(),
@@ -618,6 +626,9 @@ impl Harness for ClaudeHarness {
     }
 
     fn stdout_fd(&self) -> Option<RawFd> {
+        if self.workflow_exit.is_some() {
+            return None;
+        }
         self.transport
             .as_ref()
             .map(|t| t.process.stdout_fd())
@@ -651,7 +662,9 @@ impl Harness for ClaudeHarness {
             self.probing_models = false;
         }
         let mut raw_messages = Vec::new();
-        let eof = if let Some(transport) = self.transport.as_mut() {
+        let eof = if self.workflow_exit.is_some() {
+            true
+        } else if let Some(transport) = self.transport.as_mut() {
             transport.process.read_messages(|msg| raw_messages.push(msg))
         } else {
             false
@@ -661,9 +674,17 @@ impl Harness for ClaudeHarness {
             self.handle_message(msg, &mut events);
         }
         workflow::poll_due(self, &mut events);
+        if eof {
+            self.reader_permissions.clear();
+        } else {
+            self.check_reader_permissions(&mut events);
+        }
         self.schedule.expire(jiff::Timestamp::now().as_millisecond());
         let retried_during_messages = !retried_before && self.retried_fresh;
         if eof && self.transport.is_some() && !retried_during_messages {
+            if workflow::finishing_at_exit(self, &mut events) {
+                return events;
+            }
             self.caller.close();
             for steer in std::mem::take(&mut self.pending_steers) {
                 events.push(HarnessEvent::SteerUnconfirmed {
@@ -717,6 +738,9 @@ impl Harness for ClaudeHarness {
     }
 
     fn has_exited(&mut self) -> bool {
+        if self.workflow_exit.is_some() {
+            return false;
+        }
         let exited = self.transport.as_mut().is_some_and(|t| t.process.has_exited());
         if !exited {
             return false;
@@ -773,6 +797,7 @@ impl Harness for ClaudeHarness {
             .timeout()
             .into_iter()
             .chain(self.workflows.values().filter_map(workflow::Workflow::timeout))
+            .chain(self.reader_permissions.iter().map(permissions::Deferred::timeout))
             .min()
     }
 
@@ -1265,20 +1290,28 @@ impl Harness for ClaudeHarness {
                 .get(parent)
                 .is_some_and(|group| group.state == RunState::Working && group.thread == owner.thread)
         });
-        if live_parent && owner.stop && self.transport.is_some() && !owner.refused && !owner.ambiguous {
+        if live_parent
+            && owner.stop
+            && self.workflow_exit.is_none()
+            && self.transport.is_some()
+            && !owner.refused
+            && !owner.ambiguous
+        {
             return Some(SubagentControls::stop_only(
                 run,
                 "Claude Code doesn’t take messages for individual subagents.",
             ));
         }
-        let reason = if owner.ambiguous {
+        let reason = if owner.state == RunState::Finishing {
+            "Claude Code finished this reader. Waiting for its last records."
+        } else if owner.ambiguous {
             "Claude Code gave this task the same ID as another. It can’t be stopped or messaged separately."
         } else if owner.refused {
             "Claude Code declined Stop and doesn’t take messages for this subagent."
         } else if self.workflows.contains_key(session_id) {
             "Open a reader to see its work. Claude Code can’t take messages for a workflow."
         } else if owner.parent.is_some() && !self.workflow_stop {
-            "This version of Claude Code has no verified controls for individual readers."
+            "To stop one reader, use Claude Code version 2.1.358 or later. Claude Code doesn’t take messages for readers."
         } else if owner.parent.is_some() {
             "Claude Code hasn’t identified this reader for Stop and doesn’t take messages for it."
         } else {

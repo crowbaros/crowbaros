@@ -110,7 +110,7 @@ fn read_history(root: &Path, home: &Path, id: &str, cwd: &str) -> Result<Session
 enum Call {
     Act(usize, usize, bool),
     Helper(usize, usize),
-    Workflow(usize, usize),
+    Workflow(usize, usize, Option<String>),
     Hidden,
 }
 
@@ -260,8 +260,10 @@ impl<'a> Replay<'a> {
         let turn = &mut self.turns[index].turn;
         let input = &block["input"];
         if name == "Workflow" {
-            self.calls
-                .insert(id.into(), Call::Workflow(index, turn.subagents.len()));
+            self.calls.insert(
+                id.into(),
+                Call::Workflow(index, turn.subagents.len(), super::workflow::resume_from(input)),
+            );
             turn.subagents.push(ImportedSubagent {
                 harness_session_id: id.into(),
                 title: "Workflow".into(),
@@ -314,7 +316,7 @@ impl<'a> Replay<'a> {
                     act.detail = Some(output);
                 }
             }
-            Some(&Call::Workflow(t, i)) => {
+            Some(&Call::Workflow(t, i, ref resume)) => {
                 let group = &mut self.turns[t].turn.subagents[i];
                 if failed {
                     group.state = "failed".into();
@@ -322,7 +324,11 @@ impl<'a> Replay<'a> {
                     if let Some(title) = usable_task_title(result["workflowName"].as_str()) {
                         group.title = strip_share_fences(&title);
                     }
-                    self.workflows.link(id, run);
+                    if resume.as_deref() == Some(run) {
+                        self.workflows.resume(id, run);
+                    } else {
+                        self.workflows.link(id, run);
+                    }
                     if let Some(task) = result["taskId"].as_str().filter(|s| !s.is_empty()) {
                         self.private.push(task.into());
                     }
@@ -362,13 +368,18 @@ impl<'a> Replay<'a> {
             return children;
         }
         let mut remaining = MAX_TRANSCRIPT;
-        workflows::load(self, root, dir, &mut remaining, &mut children);
-        if read_sidecars(root, dir, &mut remaining, &self.calls, &mut self.agents).is_err() {
-            return children;
-        }
+        let sidecars = read_sidecars(root, dir, &mut remaining, &self.calls, &mut self.agents);
         let used = self.session.len() + self.ids().map(str::len).sum::<usize>();
         let mut id_budget = HistoryRedactor::MAX_ID_BYTES.saturating_sub(used);
-        let helpers = self.turns.iter().flat_map(|t| &t.turn.subagents);
+        workflows::load(self, root, dir, &mut remaining, &mut id_budget, &mut children);
+        if sidecars.is_err() {
+            return children;
+        }
+        let helpers = self
+            .turns
+            .iter()
+            .flat_map(|t| &t.turn.subagents)
+            .filter(|h| h.parent.is_none());
         for helper in helpers.take(MAX_HELPER_FILES) {
             let call = &helper.harness_session_id;
             let Some(agent) = self.agents.agent(call) else {
@@ -463,6 +474,16 @@ impl HelperLinks {
         }
         claim(&mut self.by_call, call, agent);
         claim(&mut self.by_agent, agent, call);
+    }
+
+    fn resume(&mut self, call: &str, run: &str) {
+        if let Some(Some(previous)) = self.by_agent.get(run)
+            && self.agent(previous) == Some(run)
+            && !self.by_call.contains_key(call)
+        {
+            self.by_agent.insert(run.into(), Some(call.into()));
+        }
+        self.link(call, run);
     }
 
     fn agent(&self, call: &str) -> Option<&str> {

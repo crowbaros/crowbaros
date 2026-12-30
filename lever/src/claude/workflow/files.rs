@@ -4,7 +4,7 @@ use crate::claude::transcript::{MAX_LINE, MAX_TRANSCRIPT, projects};
 use crate::fulcrum::{strip_share_fences, visible_share_blocks};
 use crowbar_fs::open_regular_beneath_nofollow;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -29,23 +29,28 @@ pub(in crate::claude) enum Change {
 pub(super) struct Batch {
     pub(super) changes: Vec<(String, Change)>,
     pub(super) drained: bool,
+    pub(super) journal_partial: bool,
+    pub(super) partial_readers: HashSet<String>,
 }
 
 pub(super) struct Watch {
-    requests: SyncSender<Vec<String>>,
+    requests: SyncSender<(Vec<String>, bool)>,
     pub(super) results: Receiver<Batch>,
     pub(super) reading: bool,
 }
 
 impl Watch {
-    pub(super) fn start(root: PathBuf, home: PathBuf, session: String, run: String) -> Option<Self> {
-        let (requests, work) = sync_channel::<Vec<String>>(1);
+    pub(super) fn start(root: PathBuf, home: PathBuf, session: String, run: String, resumed: bool) -> Option<Self> {
+        let (requests, work) = sync_channel(1);
         let (publish, results) = sync_channel(1);
         std::thread::Builder::new()
             .name("claude-workflow".into())
             .spawn(move || {
-                let mut files = Files::default();
-                while let Ok(agents) = work.recv() {
+                let mut files = Files {
+                    resumed,
+                    ..Files::default()
+                };
+                while let Ok((agents, last)) = work.recv() {
                     if files.directory.is_none() {
                         files.directory = directory(&root, &session, &run);
                     }
@@ -53,7 +58,7 @@ impl Watch {
                         remaining: MAX_LINE,
                         rows: 256,
                         more: false,
-                        snapshot: false,
+                        mode: if last { ReadMode::Final } else { ReadMode::Live },
                     };
                     let batch = files.read(&root, &home, &session, agents, &mut budget);
                     if publish.send(batch).is_err() {
@@ -69,8 +74,8 @@ impl Watch {
         })
     }
 
-    pub(super) fn read(&mut self, agents: Vec<String>) -> bool {
-        self.reading = self.requests.try_send(agents).is_ok();
+    pub(super) fn read(&mut self, agents: Vec<String>, last: bool) -> bool {
+        self.reading = self.requests.try_send((agents, last)).is_ok();
         self.reading
     }
 }
@@ -80,17 +85,26 @@ struct Cursor {
     identity: Option<(u64, u64)>,
     offset: u64,
     closed: bool,
+    partial: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadMode {
+    Live,
+    Final,
+    Snapshot,
 }
 
 struct Budget {
     remaining: u64,
     rows: usize,
     more: bool,
-    snapshot: bool,
+    mode: ReadMode,
 }
 
 impl Cursor {
     fn read(&mut self, root: &Path, path: &Path, budget: &mut Budget, mut row: impl FnMut(Value)) {
+        self.partial = false;
         if self.closed {
             return;
         }
@@ -120,8 +134,11 @@ impl Cursor {
                 self.closed = true;
                 break;
             }
-            if n == 0 || (!budget.snapshot && !line.ends_with(b"\n")) || budget.snapshot && n as u64 > budget.remaining
-            {
+            if n == 0 || budget.mode == ReadMode::Snapshot && n as u64 > budget.remaining {
+                break;
+            }
+            if budget.mode != ReadMode::Snapshot && !line.ends_with(b"\n") {
+                self.partial = budget.mode == ReadMode::Live;
                 break;
             }
             self.offset += n as u64;
@@ -136,6 +153,7 @@ impl Cursor {
 
 #[derive(Default)]
 struct Files {
+    resumed: bool,
     directory: Option<PathBuf>,
     journal: Cursor,
     readers: BTreeMap<String, Transcript>,
@@ -170,7 +188,7 @@ pub(in crate::claude) fn snapshot(
         remaining: *remaining,
         rows: 65_536,
         more: false,
-        snapshot: true,
+        mode: ReadMode::Snapshot,
     };
     let batch = files.read(root, home, session, Vec::new(), &mut budget);
     *remaining = budget.remaining;
@@ -181,11 +199,16 @@ impl Files {
     fn read(&mut self, root: &Path, home: &Path, session: &str, agents: Vec<String>, budget: &mut Budget) -> Batch {
         let mut changes = Vec::new();
         let Some(folder) = self.directory.as_deref() else {
-            return Batch { changes, drained: true };
+            return Batch {
+                changes,
+                drained: true,
+                journal_partial: false,
+                partial_readers: HashSet::new(),
+            };
         };
         for id in agents.into_iter().take(MAX_READERS) {
-            if self.readers.len() < MAX_READERS {
-                self.readers.entry(id).or_default();
+            if self.readers.len() < MAX_READERS || self.readers.contains_key(&id) {
+                self.readers.entry(id).or_default().reported = true;
             }
         }
         self.journal.read(root, &folder.join("journal.jsonl"), budget, |row| {
@@ -202,7 +225,9 @@ impl Files {
                 let reader = self.readers.entry(id.into()).or_default();
                 if !reader.started {
                     reader.started = true;
-                    changes.push((id.into(), Change::Started(row["label"].as_str().unwrap_or("").into())));
+                    if !self.resumed {
+                        changes.push((id.into(), Change::Started(row["label"].as_str().unwrap_or("").into())));
+                    }
                 }
             } else if let Some(reader) = self.readers.get_mut(id) {
                 match row["type"].as_str() {
@@ -212,8 +237,9 @@ impl Files {
                 }
             }
         });
+        let mut partial_readers = HashSet::new();
         for (id, reader) in &mut self.readers {
-            if reader.finished {
+            if reader.finished || self.resumed && !reader.reported {
                 continue;
             }
             let path = folder.join(format!("agent-{id}.jsonl"));
@@ -224,6 +250,10 @@ impl Files {
                         .message(&row, home, |change| changes.push((id.clone(), change)));
                 }
             });
+            if reader.cursor.partial {
+                partial_readers.insert(id.clone());
+                continue;
+            }
             if !budget.more
                 && let Some((mut state, result)) = reader.end.take()
             {
@@ -246,6 +276,8 @@ impl Files {
         Batch {
             changes,
             drained: !budget.more,
+            journal_partial: self.journal.partial,
+            partial_readers,
         }
     }
 }
@@ -263,6 +295,7 @@ struct Transcript {
     cursor: Cursor,
     content: Content,
     started: bool,
+    reported: bool,
     finished: bool,
     end: Option<(&'static str, Option<String>)>,
 }

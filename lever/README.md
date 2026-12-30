@@ -2711,11 +2711,13 @@ ACP today:
     64 MiB budget. A `Workflow` call also keeps a group. Its launch result
     must name a single local run. Lever reads its journal and the files of
     the readers it started from that session’s `subagents/workflows/<run>/`
-    folder. It ignores the script and any path in the result. Imported
-    readers have no live controls. Each helper file must match just one call, and each
-    call just one helper file. If the links conflict, a helper file is
-    missing or incomplete, or the subagents folder has more than 1,024
-    entries, Lever keeps the result available in the parent transcript.
+    folder. It ignores the script and any path in the result. When a call
+    explicitly resumes the same run, the last such call owns the shared
+    journal. Imported readers have no live controls. Each helper file must
+    match just one call, and each call just one helper file. If the links
+    conflict, a helper file is missing or incomplete, or the subagents
+    folder has more than 1,024 entries, Lever keeps the result available
+    in the parent transcript.
     Lever removes private share blocks even when a marker spans several
     pieces of text. It hides known session, tool and helper IDs before
     placing acts in the reply. Lever can index up to 1 MiB of IDs. If
@@ -10364,15 +10366,24 @@ and the [live Claude Code workflow check](../docs/development/lever-workflow-liv
 
 Claude Code forwards ordinary helpers’ messages and acts. For a workflow,
 Lever follows complete records in the reader files while the workflow
-runs, then reads the last records before announcing completion. Only a
-reader identified in live progress on the checked version can receive
-Stop. File contents alone grant no controls. With ACP, only an explicit
+runs, then reads the last records before announcing completion. To stop
+one reader, Claude Code must be at least 2.1.358 and name that reader in
+live progress. If Claude Code declines Stop, Lever removes it for that
+reader. File contents alone grant no controls. With ACP, only an explicit
 cancel grant on that child session permits Stop.
+
+A reader’s permission request can arrive before its first progress update.
+Lever waits up to two seconds for Claude Code to identify the reader in
+a workflow that was running when it asked. Lever refuses an unresolved
+request. Stopping the reader withdraws its own requests. Other readers’
+requests stay open.
 
 Lever follows up to 1,024 readers per workflow and watches files for up
 to 16 workflows at once in one Claude Code session. It skips files over
 64 MiB and stops reading at a line over 8 MiB. Without a readable file
-it can show only what the harness reports in progress updates.
+it can show only what the harness reports in progress updates. When a
+workflow resumes, only readers in its progress updates appear under the
+new launch. They keep the work in their shared transcripts.
 
 The reader’s parent is part of the [database schema](#which-databases-lever-opens).
 On the first start with this schema, Lever opens an empty database.

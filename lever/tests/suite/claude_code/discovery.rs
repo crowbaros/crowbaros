@@ -1245,3 +1245,122 @@ fn native_controls_import_keeps_workflow_readers_and_ignores_unrelated_transcrip
         ],
     );
 }
+
+#[test]
+fn native_controls_import_uses_a_shared_journal_once_and_only_for_an_explicit_resume() {
+    for resumed in [true, false] {
+        let dir = TempDir::new();
+        let cwd = dir.0.join("books");
+        fs::create_dir(&cwd).unwrap();
+        let path = session(&dir.0.join("account"), &cwd, FIRST);
+        let run = "wf_01234567-abc";
+        let folder = path.with_extension("").join("subagents/workflows").join(run);
+        fs::create_dir_all(&folder).unwrap();
+        let message = |role: &str, content: Value| json!({"type":role,"cwd":cwd,"sessionId":FIRST,"message":{"role":role,"content":content}});
+        let mut session = vec![message("user", json!("Check both books."))];
+        for name in ["Survey", "Index"] {
+            let id = format!("toolu_{name}");
+            let mut input = json!({"script":"return 1"});
+            if resumed && name == "Index" {
+                input["resumeFromRunId"] = json!(run);
+            }
+            session.push(message(
+                "assistant",
+                json!([{"type":"tool_use","name":"Workflow","id":id,"input":input}]),
+            ));
+            let mut result = message(
+                "user",
+                json!([{"type":"tool_result","tool_use_id":id,"content":"Started"}]),
+            );
+            result["toolUseResult"] = json!({"taskId":format!("w_{name}"),"status":"async_launched","taskType":"local_workflow","workflowName":name,"runId":run});
+            session.push(result);
+        }
+        session.push(message("assistant", json!("Finished.")));
+        fs::write(&path, lines(&session)).unwrap();
+        let reader = "a1000000000000001";
+        fs::write(
+            folder.join("journal.jsonl"),
+            lines(&[
+                json!({"type":"started","agentId":reader,"label":"Check red"}),
+                json!({"type":"started","agentId":reader,"label":"Check red"}),
+                json!({"type":"result","agentId":reader,"result":"Checked red."}),
+            ]),
+        )
+        .unwrap();
+        let (_lever, mut peer) = configured_parent(&dir.0, json!({}));
+        let listed = list(&mut peer, 1);
+        let saved = resume(&mut peer, listed[0]["thread"].as_str().unwrap());
+        let rows = saved["turns"][0]["subagents"].as_array().unwrap();
+        assert_eq!(rows.len(), if resumed { 3 } else { 2 }, "{rows:?}");
+        if resumed {
+            assert_eq!(rows[2]["parent"], rows[1]["subagent"]);
+            assert_eq!(rows[2]["messages"][0]["text"], "Checked red.");
+        }
+    }
+}
+
+#[test]
+fn native_controls_an_oversized_reader_id_set_keeps_the_session_and_smaller_readers() {
+    use std::io::Write;
+    let dir = TempDir::new();
+    let cwd = dir.0.join("books");
+    fs::create_dir(&cwd).unwrap();
+    let path = session(&dir.0.join("account"), &cwd, FIRST);
+    let folder = path.with_extension("").join("subagents/workflows/wf_01234567-abc");
+    fs::create_dir_all(&folder).unwrap();
+    let message = |role: &str, content: Value| json!({"type":role,"cwd":cwd,"sessionId":FIRST,"message":{"role":role,"content":content}});
+    let mut result = message(
+        "user",
+        json!([{"type":"tool_result","tool_use_id":"find","content":"Workflow running"}]),
+    );
+    result["toolUseResult"] = json!({"taskId":"w10000000","status":"async_launched","taskType":"local_workflow","workflowName":"Survey","runId":"wf_01234567-abc"});
+    fs::write(
+        &path,
+        lines(&[
+            message("user", json!("Review the books.")),
+            message(
+                "assistant",
+                json!([{"type":"tool_use","id":"find","name":"Workflow","input":{"script":"return 1"}}]),
+            ),
+            result,
+            message("assistant", json!([{"type":"text","text":"Both readers finished."}])),
+        ]),
+    )
+    .unwrap();
+    let large = "a1000000000000001";
+    let small = "a2000000000000002";
+    fs::write(
+        folder.join("journal.jsonl"),
+        lines(&[
+            json!({"type":"started","label":"Large volume","agentId":large}),
+            json!({"type":"result","agentId":large,"result":"Long answer."}),
+            json!({"type":"started","label":"Short volume","agentId":small}),
+            json!({"type":"result","agentId":small,"result":"Short answer."}),
+        ]),
+    )
+    .unwrap();
+    let mut out = std::io::BufWriter::new(fs::File::create(folder.join(format!("agent-{large}.jsonl"))).unwrap());
+    for n in 0..4200 {
+        let id = format!("toolu_{n:0245}");
+        for (role, block) in [
+            (
+                "assistant",
+                json!({"type":"tool_use","name":"Read","id":id,"input":{"file_path":"chapter"}}),
+            ),
+            ("user", json!({"type":"tool_result","tool_use_id":id,"content":"Page."})),
+        ] {
+            writeln!(out,"{}",json!({"sessionId":FIRST,"agentId":large,"isSidechain":true,"type":role,"message":{"role":role,"content":[block]}})).unwrap();
+        }
+    }
+    out.flush().unwrap();
+    let (_lever, mut peer) = configured_parent(&dir.0, json!({}));
+    let rows = list(&mut peer, 1);
+    let saved = resume(&mut peer, rows[0]["thread"].as_str().unwrap());
+    assert_eq!(saved["reply"], "resumed", "{saved}");
+    let helpers = &saved["turns"][0]["subagents"];
+    assert_eq!(helpers[0]["title"], "Survey");
+    assert_eq!(helpers[1]["title"], "Large volume");
+    assert_eq!(helpers[1]["state"], "done");
+    assert!(helpers[1]["acts"].as_array().unwrap().is_empty());
+    assert_eq!(helpers[2]["messages"][0]["text"], "Short answer.");
+}

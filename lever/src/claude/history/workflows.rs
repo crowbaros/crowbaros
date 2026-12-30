@@ -9,6 +9,7 @@ pub(super) fn load<'a>(
     root: &Path,
     dir: &Path,
     remaining: &mut u64,
+    id_budget: &mut usize,
     children: &mut HashMap<String, Replay<'a>>,
 ) {
     if replay.workflows.by_call.is_empty() {
@@ -38,9 +39,10 @@ pub(super) fn load<'a>(
             let mut index = HashMap::new();
             for (id, change) in changes {
                 if let Change::Started(label) = change {
-                    if children.len() == MAX_HELPER_FILES {
+                    if children.len() == MAX_HELPER_FILES || *id_budget < id.len() {
                         continue;
                     }
+                    *id_budget -= id.len();
                     let key = format!("claude-reader-{run}-{id}");
                     let mut child = Replay::new(replay.home, replay.session);
                     child.turns.push(PendingTurn::default());
@@ -63,6 +65,22 @@ pub(super) fn load<'a>(
                     if let Some(child) = children.get_mut(&sub.harness_session_id) {
                         reader_change(child, sub, change);
                     }
+                }
+            }
+            for reader in &mut readers {
+                let Some(child) = children.get_mut(&reader.harness_session_id) else {
+                    continue;
+                };
+                let call_bytes = child.calls.keys().map(String::len).sum::<usize>();
+                if let Some(left) = id_budget.checked_sub(call_bytes) {
+                    *id_budget = left;
+                } else {
+                    if child.calls.keys().any(|call| reader.title.contains(call)) {
+                        reader.title = "Reader".into();
+                    }
+                    child.calls.clear();
+                    child.turns.clear();
+                    reader.prompt = None;
                 }
             }
             if !readers.is_empty() && readers.iter().all(|sub| sub.state != "interrupted") {

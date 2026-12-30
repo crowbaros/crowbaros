@@ -334,6 +334,8 @@ struct Script {
     #[serde(default)]
     startup_stderr: Option<String>,
     #[serde(default)]
+    refuse_stop: bool,
+    #[serde(default)]
     init_exit_after_error: bool,
     #[serde(default)]
     lists_tools: bool,
@@ -2468,6 +2470,14 @@ fn main() -> ExitCode {
                         cv.notify_all();
                     }
                     "stop_task" => {
+                        if guard.script.refuse_stop {
+                            emit(
+                                &out,
+                                &json!({"type":"control_response","response":{
+                                "subtype":"error","request_id":req_id,"error":"The task can’t be stopped."}}),
+                            );
+                            continue;
+                        }
                         if let Some(tid) = req.get("task_id").and_then(Value::as_str) {
                             append_log(
                                 guard.log_path.as_deref(),
@@ -2504,6 +2514,12 @@ fn main() -> ExitCode {
                     let mut guard = lock.lock().unwrap();
                     if limited {
                         append_log(guard.log_path.as_deref(), &json!({"event":"permission","answer":inner}));
+                    }
+                    if inner["behavior"] == "deny" {
+                        append_log(
+                            guard.log_path.as_deref(),
+                            &json!({"event":"denied","request_id":req_id}),
+                        );
                     }
                     guard.control_replies.insert(req_id.to_string(), inner);
                     cv.notify_all();

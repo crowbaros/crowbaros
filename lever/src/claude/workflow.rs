@@ -13,24 +13,39 @@ use std::time::{Duration, Instant};
 
 const MAX_READERS: usize = 1024;
 
-fn agent_id(row: &Value) -> Option<&str> {
-    let id = row["agentId"].as_str()?;
-    (id.len() == 17 && id.starts_with('a') && id.bytes().all(|b| b.is_ascii_hexdigit())).then_some(id)
+pub(super) fn reader_call(session: &str, call: &str) -> String {
+    format!("{session}-{call}")
 }
 
-pub(super) fn folder(result: &Value) -> Option<&str> {
-    let id = result["runId"].as_str()?;
-    (result["status"] == "async_launched"
-        && result["taskType"] == "local_workflow"
-        && id.starts_with("wf_")
+pub(super) fn is_reader_id(id: &str) -> bool {
+    id.len() == 17 && id.starts_with('a') && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn agent_id(row: &Value) -> Option<&str> {
+    row["agentId"].as_str().filter(|id| is_reader_id(id))
+}
+
+fn run_id(value: &Value) -> Option<&str> {
+    let id = value.as_str()?;
+    (id.starts_with("wf_")
         && (4..=64).contains(&id.len())
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
     .then_some(id)
 }
 
+pub(super) fn resume_from(input: &Value) -> Option<String> {
+    run_id(&input["resumeFromRunId"]).map(str::to_owned)
+}
+
+pub(super) fn folder(result: &Value) -> Option<&str> {
+    run_id(&result["runId"]).filter(|_| result["status"] == "async_launched" && result["taskType"] == "local_workflow")
+}
+
 #[derive(Default)]
 pub(super) struct Workflow {
     readers: HashMap<String, Reader>,
+    resume: Option<String>,
+    folder: Option<String>,
     watch: Option<Watch>,
     next: Option<Instant>,
     finishing: Option<HarnessEvent>,
@@ -49,35 +64,52 @@ struct Reader {
     confirming: bool,
 }
 
-pub(super) fn bind(harness: &mut ClaudeHarness, thread: &str, launcher: &str, value: &Value) {
+pub(super) fn bind(
+    harness: &mut ClaudeHarness,
+    thread: &str,
+    launcher: &str,
+    value: &Value,
+    events: &mut Vec<HarnessEvent>,
+) {
     let result = &value["tool_use_result"];
     let Some(run) = folder(result) else { return };
     let Some(session) = harness
         .thread_to_session
         .get(thread)
         .filter(|id| is_valid_uuid(id) && value["session_id"] == **id)
+        .cloned()
     else {
         return;
     };
-    let Some(parent) = harness.launcher_to_task.get(launcher) else {
+    let Some(parent) = harness.launcher_to_task.get(launcher).cloned() else {
         return;
     };
-    if !harness.task_to_thread.get(parent).is_some_and(|owner| {
+    if !harness.task_to_thread.get(&parent).is_some_and(|owner| {
         owner.thread == thread && owner.state == RunState::Working && result["taskId"] == owner.native_task
-    }) || harness.workflows.values().filter(|w| w.watch.is_some()).count() >= 16
-    {
+    }) {
         return;
     }
-    let Some(workflow) = harness.workflows.get_mut(parent).filter(|w| w.watch.is_none()) else {
+    if let Some((previous, workflow)) = harness.workflows.iter().find(|(_, w)| w.folder.as_deref() == Some(run)) {
+        if workflow.finishing.is_none() || previous == &parent {
+            return;
+        }
+        flush(harness, &previous.clone(), events);
+    }
+    if harness.workflows.values().filter(|w| w.watch.is_some()).count() >= 16 {
+        return;
+    }
+    let Some(workflow) = harness.workflows.get_mut(&parent).filter(|w| w.folder.is_none()) else {
         return;
     };
     workflow.watch = Watch::start(
         configured_dir(&harness.config).join("projects"),
         harness.home.clone(),
-        session.clone(),
+        session,
         run.into(),
+        workflow.resume.as_deref() == Some(run),
     );
     if workflow.watch.is_some() {
+        workflow.folder = Some(run.into());
         harness
             .thread_subagent_ids
             .entry(thread.into())
@@ -103,7 +135,41 @@ pub(super) fn poll_due(harness: &mut ClaudeHarness, events: &mut Vec<HarnessEven
     }
 }
 
+fn flush(harness: &mut ClaudeHarness, id: &str, events: &mut Vec<HarnessEvent>) {
+    if let Some(mut workflow) = harness.workflows.remove(id) {
+        workflow.watch = None;
+        workflow.poll(harness, id, events);
+    }
+}
+
+pub(super) fn finishing_at_exit(harness: &mut ClaudeHarness, events: &mut Vec<HarnessEvent>) -> bool {
+    let pending = harness
+        .workflows
+        .iter()
+        .filter(|(_, workflow)| workflow.finishing.is_some())
+        .map(|(id, _)| id.clone())
+        .collect::<Vec<_>>();
+    if !pending.is_empty() {
+        let started = harness.workflow_exit.get_or_insert_with(Instant::now);
+        if started.elapsed() < Duration::from_secs(1) {
+            return true;
+        }
+        for id in pending {
+            flush(harness, &id, events);
+        }
+    }
+    harness.workflow_exit = None;
+    false
+}
+
 impl Workflow {
+    pub(super) fn new(resume: Option<String>) -> Self {
+        Self {
+            resume,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn timeout(&self) -> Option<Duration> {
         self.next.map(|when| when.saturating_duration_since(Instant::now()))
     }
@@ -115,6 +181,7 @@ impl Workflow {
 
     fn poll(&mut self, harness: &mut ClaudeHarness, parent: &str, events: &mut Vec<HarnessEvent>) -> bool {
         let mut drain = false;
+        let mut last = false;
         if let Some(watch) = self.watch.as_mut().filter(|watch| watch.reading) {
             match watch.results.try_recv() {
                 Ok(batch) => {
@@ -122,16 +189,22 @@ impl Workflow {
                     for (id, change) in batch.changes {
                         self.change(harness, parent, &id, change, events);
                     }
-                    if batch.drained {
-                        for reader in self.readers.values_mut() {
+                    if batch.drained && self.final_read {
+                        if batch.journal_partial || !batch.partial_readers.is_empty() {
+                            last = true;
+                        } else {
+                            self.watch = None;
+                        }
+                    } else if batch.drained && !batch.journal_partial {
+                        for (id, reader) in &mut self.readers {
                             if reader.confirming
+                                && !batch.partial_readers.contains(id)
+                                && (reader.prompted || reader.prompt.is_none())
+                                && (reader.answered || reader.answer.is_none())
                                 && let Some(state) = reader.pending_end
                             {
                                 reader.end(harness, state, events);
                             }
-                        }
-                        if self.final_read {
-                            self.watch = None;
                         }
                     }
                     drain = !batch.drained;
@@ -143,13 +216,16 @@ impl Workflow {
             drain = true;
         }
         if let Some(watch) = self.watch.as_mut() {
-            let pending = self.readers.values().any(|reader| reader.pending_end.is_some());
+            let pending = self
+                .readers
+                .values()
+                .any(|reader| reader.pending_end.is_some() && !reader.confirming);
             if !watch.reading && (drain || pending || self.finishing.is_some()) {
                 self.final_read = self.finishing.is_some();
                 for reader in self.readers.values_mut() {
                     reader.confirming = reader.pending_end.is_some();
                 }
-                if !watch.read(self.readers.keys().cloned().collect()) {
+                if !watch.read(self.readers.keys().cloned().collect(), last) {
                     self.watch = None;
                 }
             }
@@ -209,7 +285,7 @@ impl Workflow {
             };
             let follow = self.watch.is_some();
             let label = row["label"].as_str().unwrap_or("");
-            let Some(reader) = self.reader(harness, parent, id, label, true, events) else {
+            let Some(reader) = self.reader(harness, parent, id, label, end.is_none(), events) else {
                 continue;
             };
             if let Some(text) = row["promptPreview"].as_str() {
@@ -221,8 +297,19 @@ impl Workflow {
             if let Some(state) = end {
                 if follow && reader.ended.is_none() {
                     reader.pending_end = Some(state);
-                    if let Some(owner) = harness.task_to_thread.get_mut(&reader.session) {
+                    if let Some(owner) = harness.task_to_thread.get_mut(&reader.session)
+                        && owner.state == RunState::Working
+                    {
                         owner.stop = false;
+                        owner.state = RunState::Finishing;
+                        events.push(HarnessEvent::SubagentUpdated {
+                            thread_id: owner.thread.clone(),
+                            harness_subagent_id: reader.session.clone(),
+                            title: None,
+                            state: None,
+                            error: None,
+                            launch: None,
+                        });
                     }
                     self.next = Some(Instant::now());
                 } else {
@@ -261,6 +348,7 @@ impl Workflow {
             harness.register_subagent(
                 session.clone(),
                 SubagentOwner {
+                    reported: live,
                     ambiguous: false,
                     thread: thread.clone(),
                     retired_turn: group.retired_turn,
@@ -295,6 +383,7 @@ impl Workflow {
         let owner = harness.task_to_thread.get_mut(&reader.session)?;
         let mut changed = !known;
         if live && reader.ended.is_none() && reader.pending_end.is_none() {
+            owner.reported = true;
             let stop = harness.workflow_stop && !owner.ambiguous;
             changed |= owner.stop != stop;
             owner.stop = stop;
@@ -304,6 +393,7 @@ impl Workflow {
             }
         }
         if changed {
+            harness.task_titles.insert(reader.session.clone(), reader.label.clone());
             events.push(HarnessEvent::SubagentUpdated {
                 thread_id: thread,
                 harness_subagent_id: reader.session.clone(),
@@ -353,7 +443,7 @@ impl Workflow {
                     thread_id: thread.clone(),
                     harness_subagent_id: reader.session.clone(),
                     subagent_title: None,
-                    harness_call_id: format!("{}-{call}", reader.session),
+                    harness_call_id: reader_call(&reader.session, &call),
                     kind: kind.map(String::from),
                     title: title.map(clean),
                     state: Some(state.into()),
