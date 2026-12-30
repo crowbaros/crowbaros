@@ -8452,7 +8452,8 @@ common sensitive names such as `.env`, `.ssh` and `*.pem`, and generated
 paths such as `build`, `target` and `node_modules`. What is committed comes
 along whatever its name. A generated name leaves out only files that Git
 doesn't track. A committed file with a sensitive name, or in a folder with
-one, comes as it was committed. An edit to it stays out of the working
+one, comes as it was committed. To compare it to the commit, Lever reads
+the working file up to 64 KiB at a time. An edit stays out of the working
 file, the index and every Git object of the copy, staged or not. So does a
 change of its executable bit, unless `core.fileMode` is `false`. The reason
 `sensitive-edit` names up to 16 such files. Local `.gitignore` files and Git's
@@ -8505,9 +8506,13 @@ as `key`, without a prefix. For example, to cancel the launch of
 An Agent's request IDs belong to its calling thread. Use Stop on that
 thread to cancel its pending launch.
 
-An `ok` accepts cancellation and the original request gets `cancelled`.
-Disconnecting the creator also cancels preparation. Once Lever has
-recorded the copy for publication, cancellation returns `refused`.
+An `ok` accepts cancellation. The original request gets `cancelled` when
+the worker finishes or its two-minute deadline arrives, whichever comes
+first. A worker waiting for a filesystem flush still counts toward the
+limit of four, even after that reply. When the flush returns, the worker
+discards the staging folder without publishing it. Disconnecting the
+creator also cancels preparation. Once Lever has recorded the copy for
+publication, cancellation returns `refused`.
 Check the list or retry the original request to learn the outcome.
 If publication fails after that, Lever forgets the record and removes the
 folder, and the key can be used again. This also holds when Lever ends
@@ -11137,7 +11142,11 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   `copies/.removing-<copy-id>` one set aside after a failed start. Lever's
   next start clears these two kinds of unfinished work. A copy under
   `copies/.preparing-<copy-id>` is complete and waits to be published.
-  Lever keeps it unless it was made for a delegate and no task took it.
+  Lever flushes the files before marking the copy prepared and its
+  database record before giving the copy its final name. See the
+  [copy measurements and recovery checks](../docs/development/lever-project-copies-2026-12-30.md).
+  Lever keeps a prepared copy unless it was made for a delegate and no
+  task took it.
   Lever can clear an unused delegate’s copy under either its prepared or
   its published name.
   For [removal on request](#review-copies-remove-copies), Lever first records
