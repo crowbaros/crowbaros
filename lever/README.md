@@ -8413,6 +8413,13 @@ archived thread is unavailable. If the point expired, the scan stopped
 early or a needed file is missing or damaged, choose another start.
 Lever never fills gaps from the live folder or restores anything there.
 
+If Lever stops before the copy is ready, repeat the request with the same
+key. Lever checks the point and the permitted files again. If those files
+changed, use a new request key. The unfinished copy stays private. You
+can [review and remove it](#review-copies-remove-copies) without starting
+a thread. Discarding unique work takes a separate confirmation. A retry
+after publication returns the existing copy with its edits intact.
+
 Recovery points leave out sensitive and generated names even when Git
 tracks them, as well as links, special files and nested projects. Lever
 also checks current ignore rules and `exclude`. The reply counts

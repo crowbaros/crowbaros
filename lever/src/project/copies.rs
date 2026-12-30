@@ -326,11 +326,30 @@ pub(crate) fn used_through_alias(copy: &ProjectCopy, paths: &BTreeSet<String>) -
     })
 }
 
+fn confirm_saved(copy: &ProjectCopy, stage: &File, saved: &SavedFiles) -> Result<()> {
+    let request = CreateProjectCopy {
+        project: copy.project.clone(),
+        folder: Some(copy.source.path.clone()),
+        key: copy.key.clone(),
+        start: copy.start.clone(),
+        exclude: copy.requested_exclusions.clone(),
+        branch: copy.git.as_ref().map(|git| git.branch.clone()),
+        compare_with: None,
+    };
+    let cancel = AtomicBool::new(false);
+    let mut progress = Progress::new(&request, None, &cancel, Instant::now() + TIME_LIMIT);
+    let root = verify(&copy.source)?;
+    if let Some(branch) = &request.branch {
+        git::saved_source(Path::new(&copy.source.path), branch, &mut progress)?;
+    }
+    saved::confirm(copy, stage, saved, &root, &mut progress)
+}
+
 fn publish_recorded(copy: &ProjectCopy, saved: Option<&ReadSaved>) -> Result<()> {
     let mut stage = stage::Stage::reopen(copy)?;
     if matches!(copy.start, CopyStart::RecoveryPoint(_)) {
         let files = saved.ok_or_else(unavailable)?(&copy.project, &copy.source)?;
-        saved::confirm(copy, &stage.directory, &files)?;
+        confirm_saved(copy, &stage.directory, &files)?;
     }
     if let Some(git) = &copy.git {
         git::verify_branch(&stage.staging_path(), &git.branch)?;

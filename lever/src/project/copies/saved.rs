@@ -4,7 +4,7 @@ use super::{
     CopyExclusion, CopyFolder, CopySource, File, Ignores, Path, PathBuf, Progress, ProjectError, Result, below,
     failure, files, identity,
 };
-use crowbar_protocol::lever::{CreateProjectCopy, ProjectCopy};
+use crowbar_protocol::lever::ProjectCopy;
 use git2::Repository;
 use rustix::fs::{AtFlags, FileType, statat};
 use rustix::io::Errno;
@@ -136,31 +136,22 @@ fn selected<'a>(root: &File, saved: &'a SavedFiles, progress: &mut Progress<'_>)
     Ok(selected)
 }
 
-pub(super) fn confirm(copy: &ProjectCopy, stage: &File, saved: &SavedFiles) -> Result<()> {
-    let request = CreateProjectCopy {
-        project: copy.project.clone(),
-        folder: Some(copy.source.path.clone()),
-        key: copy.key.clone(),
-        start: copy.start.clone(),
-        exclude: copy.requested_exclusions.clone(),
-        branch: copy.git.as_ref().map(|git| git.branch.clone()),
-        compare_with: None,
-    };
-    let cancel = std::sync::atomic::AtomicBool::new(false);
-    let mut progress = Progress::new(&request, None, &cancel, std::time::Instant::now() + super::TIME_LIMIT);
-    let root = super::verify(&copy.source)?;
+pub(super) fn confirm(
+    copy: &ProjectCopy,
+    stage: &File,
+    saved: &SavedFiles,
+    root: &File,
+    progress: &mut Progress<'_>,
+) -> Result<()> {
     let changed = || {
         failure(
             "The files allowed in this copy changed. Start a new request. Review the unfinished copy before removing it.",
         )
     };
-    if git_metadata(&root)? {
+    if git_metadata(root)? {
         return Err(changed());
     }
-    if let Some(branch) = &request.branch {
-        super::git::saved_source(Path::new(&copy.source.path), branch, &mut progress)?;
-    }
-    let entries = selected(&root, saved, &mut progress)?;
+    let entries = selected(root, saved, progress)?;
     let prepared = saved.book.prepared(copy)?;
     if !prepared
         .iter()
