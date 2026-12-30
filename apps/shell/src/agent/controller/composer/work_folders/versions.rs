@@ -112,6 +112,14 @@ impl VersionPicker {
 }
 
 impl Composer {
+    pub(in crate::agent::controller) fn version_unavailable(&mut self, state: &super::AgentState) {
+        let key = self.active_key(state);
+        if let Some(picker) = self.folders.pickers.iter_mut().find(|picker| picker.shown(state, &key)) {
+            picker.error =
+                Some("This version’s thread is unavailable. Check again. Your choice and copies were kept.".into());
+        }
+    }
+
     pub(in crate::agent::controller) fn leave_versions(&mut self, thread: String) {
         self.folders.close(&Owner::Thread(thread));
     }
@@ -163,6 +171,7 @@ impl Composer {
                 if !versions.toggle(&review, task) {
                     return false;
                 }
+                picker.error = None;
                 self.folders.keep(picker);
                 effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
                 return true;

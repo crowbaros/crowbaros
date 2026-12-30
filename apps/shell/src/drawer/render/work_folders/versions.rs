@@ -196,12 +196,21 @@ impl AgentSurface {
                 }
             }
             if !actions.is_empty() {
+                let name = if review
+                    .versions
+                    .iter()
+                    .any(|other| other.task != row.task && other.name == row.name)
+                {
+                    format!("{} · Copy {}", row.name, row.copy.copy_id)
+                } else {
+                    row.name.clone()
+                };
                 let buttons = actions.into_iter().map(|(label, action)| {
                     let action = ThreadAction::WorkFolder(action);
                     let id = SharedString::from(controls::control_id(&action));
                     let button = self
                         .button(id, label, action, connected, p, cx)
-                        .aria_label(format!("{label} · {}", row.name));
+                        .aria_label(format!("{label} · {name}"));
                     reveal_on_focus(button, &[self.project_review_scroll()], window, cx)
                 });
                 item = item.child(

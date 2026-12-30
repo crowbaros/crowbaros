@@ -658,8 +658,7 @@ impl AgentController {
                                     .is_some_and(|parent| !parent.independent && parent.thread == versions.thread)
                         })
                     {
-                        self.state
-                            .show_error("This version’s thread is unavailable. Check the versions again.");
+                        self.composer.version_unavailable(&self.state);
                         effects.push(AgentEffect::NotifyDrawer);
                         return false;
                     }

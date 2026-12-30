@@ -117,8 +117,8 @@ fn goal_alternatives_choose_again_from_the_keyboard_and_cancel_before_preview(cx
         win.simulate_keystrokes("ctrl-shift-g");
         win.run_until_parked();
         deliver(&view, win, listed(&goals(&commands)));
-        assert!(has(win, Role::Button, "Compare versions"));
-        assert!(!has(win, Role::Button, "Visit workspace"));
+        assert!(has(win, Role::Link, "Compare versions"));
+        assert!(!has(win, Role::Link, "Visit workspace"));
         win.simulate_keystrokes("a");
         let (key, first) = request(commands.try_iter());
         assert_eq!((first.review, first.selected), (None, None));
@@ -220,7 +220,14 @@ fn goal_alternatives_revisiting_an_attached_copy_returns_to_the_goal_and_its_dra
         task: "Long".into(),
     };
     assert!(commands(folder(&mut agent, visit.clone())).next().is_none());
-    assert!(agent.render_snapshot().folder_picker.is_some());
+    let unavailable = agent.render_snapshot().folder_picker.unwrap();
+    assert!(
+        unavailable
+            .error
+            .as_deref()
+            .is_some_and(|message| message.contains("thread is unavailable"))
+    );
+    assert_eq!(unavailable.versions.unwrap().selected, ["Short", "Long"]);
     let list = json!({"event":"threads","threads":[
         {"thread":"t-1","project":"one","conversation":true,"title":"Map","cwd":"/work/Books","turns":2},
         {"thread":"Long","project":"one","title":"Long","cwd":"/work/Long",
