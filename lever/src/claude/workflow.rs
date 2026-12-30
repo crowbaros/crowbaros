@@ -5,7 +5,7 @@ use super::events::usable_task_title;
 use super::{ClaudeHarness, HarnessEvent, RunState, SubagentOwner, configured_dir, is_valid_uuid};
 use crate::fulcrum::strip_share_fences;
 use crate::harness::SubagentLaunch;
-use files::Watch;
+use files::{ReadRequest, Watch};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::mpsc::TryRecvError;
@@ -71,10 +71,9 @@ struct Reader {
     confirming: bool,
 }
 
-#[derive(Clone, Copy)]
 struct ReaderEnd {
     state: &'static str,
-    deadline: Instant,
+    deadline: Option<Instant>,
 }
 
 pub(super) fn bind(harness: &mut ClaudeHarness, thread: &str, launcher: &str, value: &Value) {
@@ -175,11 +174,17 @@ pub(super) fn finishing_at_exit(harness: &mut ClaudeHarness, events: &mut Vec<Ha
         .collect::<Vec<_>>();
     if !pending.is_empty() {
         let started = harness.workflow_exit.get_or_insert_with(Instant::now);
-        if started.elapsed() < Duration::from_secs(1) {
-            return true;
-        }
+        let wait = started.elapsed() < Duration::from_secs(1);
+        let mut reading = false;
         for id in pending {
-            flush(harness, &id, events);
+            if wait && harness.workflows.get(&id).is_some_and(Workflow::watching) {
+                reading = true;
+            } else {
+                flush(harness, &id, events);
+            }
+        }
+        if reading {
+            return true;
         }
     }
     harness.workflow_exit = None;
@@ -211,6 +216,24 @@ impl Workflow {
         self.watch.is_some() || self.pending_watch.is_some()
     }
 
+    fn known_readers_only(&self, harness: &ClaudeHarness, parent: &str) -> bool {
+        let Some(owner) = harness.task_to_thread.get(parent) else {
+            return false;
+        };
+        let Some(run) = owner.workflow_folder.as_deref() else {
+            return false;
+        };
+        self.resumes(run)
+            || self.finishing.is_some()
+                && harness.workflows.iter().any(|(id, next)| {
+                    next.resumes(run)
+                        && harness.task_to_thread.get(id).is_some_and(|other| {
+                            other.thread == owner.thread
+                                && other.workflow_folder.as_deref().is_none_or(|folder| folder == run)
+                        })
+                })
+    }
+
     fn poll(&mut self, harness: &mut ClaudeHarness, parent: &str, events: &mut Vec<HarnessEvent>) -> bool {
         if let Some(start) = self.pending_watch.take() {
             if start.after.iter().any(|id| harness.workflows.contains_key(id)) {
@@ -218,16 +241,20 @@ impl Workflow {
                 self.next = Some(Instant::now() + Duration::from_millis(25));
                 return false;
             }
-            let resumed = self.resumes(&start.run);
+            for reader in self.readers.values_mut() {
+                if let Some(end) = &mut reader.pending_end {
+                    end.deadline = None;
+                }
+            }
             self.watch = Watch::start(
                 configured_dir(&harness.config).join("projects"),
                 harness.home.clone(),
                 start.session,
                 start.run,
-                resumed,
             );
         }
         let finishing = self.finishing.is_some() || harness.workflow_exit.is_some();
+        let known_only = self.known_readers_only(harness, parent);
         let mut drain = false;
         let mut last = false;
         if let Some(watch) = self.watch.as_mut().filter(|watch| watch.reading) {
@@ -235,7 +262,9 @@ impl Workflow {
                 Ok(batch) => {
                     watch.reading = false;
                     for (id, change) in batch.changes {
-                        self.change(harness, parent, &id, change, events);
+                        if !known_only || self.readers.contains_key(&id) {
+                            self.change(harness, parent, &id, change, events);
+                        }
                     }
                     if batch.drained && self.final_read {
                         if batch.journal_partial || !batch.partial_readers.is_empty() {
@@ -243,15 +272,14 @@ impl Workflow {
                         } else {
                             self.watch = None;
                         }
-                    } else if batch.drained && !batch.journal_partial {
+                    } else if batch.drained && !finishing {
                         for (id, reader) in &mut self.readers {
-                            if reader.confirming
-                                && !batch.partial_readers.contains(id)
-                                && (reader.prompted || reader.prompt.is_none())
-                                && (reader.answered_after_act || reader.answer.is_none())
-                                && let Some(end) = reader.pending_end
-                            {
-                                reader.end(harness, end.state, events);
+                            if reader.confirming {
+                                let ready = !batch.journal_partial
+                                    && !batch.partial_readers.contains(id)
+                                    && (reader.prompted || reader.prompt.is_none())
+                                    && (reader.answered_after_act || reader.answer.is_none());
+                                reader.finish_or_wait(harness, ready, events);
                             }
                         }
                     }
@@ -263,16 +291,6 @@ impl Workflow {
         } else {
             drain = true;
         }
-        if !finishing {
-            let now = Instant::now();
-            for reader in self.readers.values_mut() {
-                if let Some(end) = reader.pending_end
-                    && now >= end.deadline
-                {
-                    reader.end(harness, end.state, events);
-                }
-            }
-        }
         if let Some(watch) = self.watch.as_mut() {
             let pending = self
                 .readers
@@ -283,7 +301,11 @@ impl Workflow {
                 for reader in self.readers.values_mut() {
                     reader.confirming = reader.pending_end.is_some();
                 }
-                if !watch.read(self.readers.keys().cloned().collect(), last) {
+                if !watch.read(ReadRequest {
+                    agents: self.readers.keys().cloned().collect(),
+                    last,
+                    known_only,
+                }) {
                     self.watch = None;
                 }
             }
@@ -293,12 +315,16 @@ impl Workflow {
         if self.watch.is_some() {
             return false;
         }
-        self.next = None;
-        for reader in self.readers.values_mut() {
-            if let Some(end) = reader.pending_end {
-                reader.end(harness, end.state, events);
-            }
-        }
+        let can_bind = !finishing
+            && harness
+                .task_to_thread
+                .get(parent)
+                .is_some_and(|owner| owner.workflow_folder.is_none());
+        self.next = self
+            .readers
+            .values_mut()
+            .filter_map(|reader| reader.finish_or_wait(harness, !can_bind, events))
+            .min();
         let Some(update) = self.finishing.take() else {
             return false;
         };
@@ -337,7 +363,6 @@ impl Workflow {
                 Some("error") => Some("failed"),
                 _ => continue,
             };
-            let follow = self.watching();
             let label = row["label"].as_str().unwrap_or("");
             let Some(reader) = self.reader(harness, parent, id, label, end.is_none(), events) else {
                 continue;
@@ -349,13 +374,10 @@ impl Workflow {
                 reader.answer = Some(text.into());
             }
             if let Some(state) = end {
-                if follow && reader.ended.is_none() {
+                if reader.ended.is_none() {
                     reader
                         .pending_end
-                        .get_or_insert_with(|| ReaderEnd {
-                            state,
-                            deadline: Instant::now() + PREVIEW_WAIT,
-                        })
+                        .get_or_insert(ReaderEnd { state, deadline: None })
                         .state = state;
                     if let Some(owner) = harness.task_to_thread.get_mut(&reader.session)
                         && owner.state == RunState::Working
@@ -541,6 +563,25 @@ impl Reader {
             text,
             begins: true,
         });
+    }
+
+    fn finish_or_wait(
+        &mut self,
+        harness: &mut ClaudeHarness,
+        ready: bool,
+        events: &mut Vec<HarnessEvent>,
+    ) -> Option<Instant> {
+        let end = self.pending_end.as_mut()?;
+        if !ready {
+            let now = Instant::now();
+            let deadline = *end.deadline.get_or_insert(now + PREVIEW_WAIT);
+            if now < deadline {
+                return Some(deadline);
+            }
+        }
+        let state = end.state;
+        self.end(harness, state, events);
+        None
     }
 
     fn end(&mut self, harness: &mut ClaudeHarness, state: &'static str, events: &mut Vec<HarnessEvent>) {

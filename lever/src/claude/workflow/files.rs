@@ -34,23 +34,26 @@ pub(super) struct Batch {
 }
 
 pub(super) struct Watch {
-    requests: SyncSender<(Vec<String>, bool)>,
+    requests: SyncSender<ReadRequest>,
     pub(super) results: Receiver<Batch>,
     pub(super) reading: bool,
 }
 
+pub(super) struct ReadRequest {
+    pub(super) agents: Vec<String>,
+    pub(super) last: bool,
+    pub(super) known_only: bool,
+}
+
 impl Watch {
-    pub(super) fn start(root: PathBuf, home: PathBuf, session: String, run: String, resumed: bool) -> Option<Self> {
-        let (requests, work) = sync_channel(1);
+    pub(super) fn start(root: PathBuf, home: PathBuf, session: String, run: String) -> Option<Self> {
+        let (requests, work) = sync_channel::<ReadRequest>(1);
         let (publish, results) = sync_channel(1);
         std::thread::Builder::new()
             .name("claude-workflow".into())
             .spawn(move || {
-                let mut files = Files {
-                    resumed,
-                    ..Files::default()
-                };
-                while let Ok((agents, last)) = work.recv() {
+                let mut files = Files::default();
+                while let Ok(request) = work.recv() {
                     if files.directory.is_none() {
                         files.directory = directory(&root, &session, &run);
                     }
@@ -58,9 +61,9 @@ impl Watch {
                         remaining: MAX_LINE,
                         rows: 256,
                         more: false,
-                        mode: if last { ReadMode::Final } else { ReadMode::Live },
+                        mode: if request.last { ReadMode::Final } else { ReadMode::Live },
                     };
-                    let batch = files.read(&root, &home, &session, agents, &mut budget);
+                    let batch = files.read(&root, &home, &session, request.agents, request.known_only, &mut budget);
                     if publish.send(batch).is_err() {
                         break;
                     }
@@ -74,8 +77,8 @@ impl Watch {
         })
     }
 
-    pub(super) fn read(&mut self, agents: Vec<String>, last: bool) -> bool {
-        self.reading = self.requests.try_send((agents, last)).is_ok();
+    pub(super) fn read(&mut self, request: ReadRequest) -> bool {
+        self.reading = self.requests.try_send(request).is_ok();
         self.reading
     }
 }
@@ -153,7 +156,6 @@ impl Cursor {
 
 #[derive(Default)]
 struct Files {
-    resumed: bool,
     directory: Option<PathBuf>,
     journal: Cursor,
     readers: BTreeMap<String, Transcript>,
@@ -190,13 +192,21 @@ pub(in crate::claude) fn snapshot(
         more: false,
         mode: ReadMode::Snapshot,
     };
-    let batch = files.read(root, home, session, Vec::new(), &mut budget);
+    let batch = files.read(root, home, session, Vec::new(), false, &mut budget);
     *remaining = budget.remaining;
     batch.changes
 }
 
 impl Files {
-    fn read(&mut self, root: &Path, home: &Path, session: &str, agents: Vec<String>, budget: &mut Budget) -> Batch {
+    fn read(
+        &mut self,
+        root: &Path,
+        home: &Path,
+        session: &str,
+        agents: Vec<String>,
+        known_only: bool,
+        budget: &mut Budget,
+    ) -> Batch {
         let mut changes = Vec::new();
         let Some(folder) = self.directory.as_deref() else {
             return Batch {
@@ -225,7 +235,7 @@ impl Files {
                 let reader = self.readers.entry(id.into()).or_default();
                 if !reader.started {
                     reader.started = true;
-                    if !self.resumed {
+                    if !known_only {
                         changes.push((id.into(), Change::Started(row["label"].as_str().unwrap_or("").into())));
                     }
                 }
@@ -239,7 +249,7 @@ impl Files {
         });
         let mut partial_readers = HashSet::new();
         for (id, reader) in &mut self.readers {
-            if reader.finished || self.resumed && !reader.reported {
+            if reader.finished || known_only && !reader.reported {
                 continue;
             }
             let path = folder.join(format!("agent-{id}.jsonl"));

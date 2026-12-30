@@ -874,7 +874,7 @@ fn native_controls_commentary_before_a_tool_does_not_replace_the_final_preview()
 
 #[test]
 fn native_controls_a_finished_reader_uses_previews_when_files_never_arrive() {
-    for exit in [true, false] {
+    for (exit, bound) in [(true, true), (true, false), (false, true), (false, false)] {
         let dir = TempDir::new();
         let mut script = launch();
         let steps = script["rules"][0]["steps"].as_array_mut().unwrap();
@@ -882,6 +882,9 @@ fn native_controls_a_finished_reader_uses_previews_when_files_never_arrive() {
         if exit {
             steps.truncate(5);
             steps.push(json!({"step":"exit_mid_turn","code":1}));
+        }
+        if !bound {
+            steps.remove(2);
         }
         let (lever, mut peer, thread, turn) = own_turns::configured(&dir.0, &script, &[]);
         if exit {
@@ -965,51 +968,170 @@ fn relaunch(steps: &[Value], resume: bool) -> Vec<Value> {
     relaunch
 }
 
-#[test]
-fn native_controls_an_immediate_resume_preserves_the_previous_workflows_last_read() {
+fn cached_reader(first_progress: bool, backlog: usize) {
     let dir = TempDir::new();
     let mut script = launch();
     let steps = script["rules"][0]["steps"].as_array_mut().unwrap();
-    let mut second = relaunch(steps, true);
-    second[1]["message"]["workflow_name"] = json!("Second survey");
-    second[3]["message"]["workflow_progress"].as_array_mut().unwrap().pop();
-    let mut batch = steps[..4].to_vec();
-    batch.push(event("task_notification", json!({"status":"completed"})));
-    batch.extend(second);
-    batch.push(event(
-        "task_notification",
-        json!({"status":"completed","task_id":"next","run_id":"second-run","tool_use_id":"second"}),
-    ));
-    let frames = batch.iter().map(|step| &step["message"]).collect::<Vec<_>>();
-    let start = steps[5..7].to_vec();
-    *steps = start;
-    steps.push(json!({"step":"session_event","message":frames}));
-    steps.push(json!({"step":"text","text":"Both surveys finished."}));
+    steps[0]["message"]["message"]["content"][0]["input"]["resumeFromRunId"] = json!(RUN);
+    let result = steps[2].clone();
+    let pause = steps[5..7].to_vec();
+    let mut preview = preview_only();
+    let row = &mut preview["message"]["workflow_progress"][0];
+    row["cached"] = json!(true);
+    row["resultPreview"] = json!("Blue is…");
+    steps.truncate(2);
+    steps.extend(pause.clone());
+    if first_progress {
+        steps.push(preview);
+        steps.extend(pause.clone());
+        steps.push(result);
+    } else {
+        steps.extend([result, preview]);
+    }
+    steps.extend(pause);
     let (lever, mut peer, thread, _) = own_turns::configured(&dir.0, &script, &[]);
     read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "In progress.");
     let folder = read_blue(&dir.0, Some("Blue is complete."));
-    let journal = folder.join("journal.jsonl");
-    fs::write(&journal, "{\"type\":\"phase\"}\n".repeat(300)).unwrap();
-    for (id, answer) in [(BLUE, "Blue."), (RED, "Red is complete.")] {
-        append(&journal, &json!({"type":"started","agentId":id}));
-        append(&journal, &json!({"type":"result","agentId":id,"result":answer}));
-    }
+    fs::write(folder.join("journal.jsonl"), "{\"type\":\"phase\"}\n".repeat(backlog)).unwrap();
     let mut other = handshake(&lever.person);
     steer(&mut other, &thread, "Resume the survey");
+    if first_progress {
+        read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "In progress.");
+        let saved = resume(&mut other, &thread);
+        let reader = &saved["turns"][0]["subagents"][1];
+        assert_ne!(reader["controls"]["stop"], true, "{reader}");
+        assert_eq!(reader["state"], "working", "{reader}");
+        steer(&mut other, &thread, "Continue the survey");
+    }
     read_until(&mut peer, |v| {
-        v["event"] == "subagent" && v["title"] == "Second survey" && v["state"] == "done"
+        v["event"] == "subagent" && v["title"] == "Check blue" && v["state"] == "done"
     });
     let saved = resume(&mut other, &thread);
-    let rows = saved["turns"][0]["subagents"].as_array().unwrap();
-    assert_eq!(rows.len(), 5, "{rows:?}");
-    assert_eq!(rows[0]["state"], "done");
-    assert_eq!(rows[2]["parent"], rows[0]["subagent"]);
-    assert_eq!(rows[2]["state"], "done", "{rows:?}");
-    assert_eq!(rows[2]["messages"][2]["text"], "Blue is complete.");
-    assert_eq!(rows[2]["messages"].as_array().unwrap().len(), 3);
-    assert_eq!(rows[2]["acts"][0]["detail"], "Blue chapter.");
-    assert_eq!(rows[4]["parent"], rows[3]["subagent"]);
-    assert_eq!(rows[4]["messages"][0]["text"], "Red is complete.");
+    let rows = &saved["turns"][0]["subagents"];
+    assert_eq!(rows[0]["state"], "working");
+    let reader = &rows[1];
+    assert_eq!(reader["state"], "done");
+    assert_eq!(reader["acts"][0]["detail"], "Blue chapter.", "{reader}");
+    assert_eq!(reader["messages"][0]["text"], "Read blue.");
+    assert_eq!(reader["messages"][1]["text"], "Checking blue.");
+    assert_eq!(reader["messages"][2]["text"], "Blue is complete.");
+    assert_eq!(reader["messages"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn native_controls_cached_completion_before_the_launch_result_keeps_the_full_read() {
+    cached_reader(true, 0);
+}
+
+#[test]
+fn native_controls_cached_completion_waits_for_a_large_journal_to_drain() {
+    cached_reader(false, 32_768);
+}
+
+#[test]
+fn native_controls_an_immediate_resume_preserves_the_previous_workflows_last_read() {
+    for (replacement, progress_first) in [(false, false), (true, false), (true, true)] {
+        let dir = TempDir::new();
+        let mut script = launch();
+        let steps = script["rules"][0]["steps"].as_array_mut().unwrap();
+        let mut second = relaunch(steps, true);
+        second[1]["message"]["workflow_name"] = json!("Second survey");
+        second[3]["message"]["workflow_progress"].as_array_mut().unwrap().pop();
+        let green = "a3000000000000003";
+        let mut batch = steps[..4].to_vec();
+        if replacement {
+            batch.push(readers("error", "done"));
+            second[3]["message"]["workflow_progress"][1] = json!({
+                "type":"workflow_agent","index":1,"agentId":green,"label":"Check green","state":"start"
+            });
+        }
+        batch.push(event("task_notification", json!({"status":"completed"})));
+        let delayed_result = progress_first.then(|| second.remove(2));
+        batch.extend(second);
+        let finished = event(
+            "task_notification",
+            json!({"status":"completed","task_id":"next","run_id":"second-run","tool_use_id":"second"}),
+        );
+        let mut after = Vec::new();
+        if let Some(result) = delayed_result {
+            after.extend([steps[6].clone(), result, finished]);
+        } else {
+            batch.push(finished);
+        }
+        let frames = batch.iter().map(|step| &step["message"]).collect::<Vec<_>>();
+        *steps = steps[5..7].to_vec();
+        steps.push(json!({"step":"session_event","message":frames}));
+        steps.extend(after);
+        steps.push(json!({"step":"text","text":"Both surveys finished."}));
+        let (lever, mut peer, thread, _) = own_turns::configured(&dir.0, &script, &[]);
+        read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "In progress.");
+        let folder = read_blue(&dir.0, Some("Blue is complete."));
+        let journal = folder.join("journal.jsonl");
+        fs::write(&journal, "{\"type\":\"phase\"}\n".repeat(300)).unwrap();
+        let second_answer = if replacement {
+            (green, "Green.")
+        } else {
+            (RED, "Red is complete.")
+        };
+        for (id, answer) in [(BLUE, "Blue."), second_answer] {
+            append(&journal, &json!({"type":"started","agentId":id}));
+            append(&journal, &json!({"type":"result","agentId":id,"result":answer}));
+        }
+        if replacement {
+            let (session, _) = files(&dir.0);
+            let path = folder.join(format!("agent-{green}.jsonl"));
+            for (role, content) in [
+                (
+                    "assistant",
+                    json!([{"type":"tool_use","id":"read-green","name":"Read","input":{"file_path":"green"}}]),
+                ),
+                (
+                    "user",
+                    json!([{"type":"tool_result","tool_use_id":"read-green","content":"Green chapter."}]),
+                ),
+                ("assistant", json!("Green is complete.")),
+            ] {
+                append(
+                    &path,
+                    &json!({"sessionId":session,"isSidechain":true,"agentId":green,"type":role,
+                "message":{"role":role,"content":content}}),
+                );
+            }
+        }
+        let mut other = handshake(&lever.person);
+        steer(&mut other, &thread, "Resume the survey");
+        if progress_first {
+            read_until(&mut peer, |v| {
+                v["event"] == "subagent" && v["title"] == "Survey" && v["state"] == "done"
+            });
+            let saved = resume(&mut other, &thread);
+            let rows = saved["turns"][0]["subagents"].as_array().unwrap();
+            assert_eq!(rows.len(), 5, "{rows:?}");
+            assert!(rows[4]["acts"].as_array().unwrap().is_empty());
+            steer(&mut other, &thread, "Confirm the launch");
+        }
+        read_until(&mut peer, |v| {
+            v["event"] == "subagent" && v["title"] == "Second survey" && v["state"] == "done"
+        });
+        let saved = resume(&mut other, &thread);
+        let rows = saved["turns"][0]["subagents"].as_array().unwrap();
+        assert_eq!(rows.len(), 5, "{rows:?}");
+        assert_eq!(rows[0]["state"], "done");
+        assert_eq!(rows[2]["parent"], rows[0]["subagent"]);
+        assert_eq!(rows[2]["state"], "done", "{rows:?}");
+        assert_eq!(rows[2]["messages"][2]["text"], "Blue is complete.");
+        assert_eq!(rows[2]["messages"].as_array().unwrap().len(), 3);
+        assert_eq!(rows[2]["acts"][0]["detail"], "Blue chapter.");
+        assert_eq!(rows[4]["parent"], rows[3]["subagent"]);
+        if replacement {
+            assert_eq!(rows[1]["state"], "stopped");
+            assert_eq!(rows[4]["title"], "Check green");
+            assert_eq!(rows[4]["acts"][0]["detail"], "Green chapter.");
+            assert_eq!(rows[4]["messages"][0]["text"], "Green is complete.");
+        } else {
+            assert_eq!(rows[4]["messages"][0]["text"], "Red is complete.");
+        }
+    }
 }
 
 #[test]

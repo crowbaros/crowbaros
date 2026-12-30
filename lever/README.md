@@ -10388,13 +10388,17 @@ own requests. Other readers’ requests stay open.
 Lever follows up to 1,024 readers per workflow and watches files for up
 to 16 workflows at once in one Claude Code session. It skips files over
 64 MiB and stops reading at a line over 8 MiB. Without a readable file
-it can show only what the harness reports in progress updates. After
-progress reports a reader’s completion, Lever waits up to three seconds
-for missing text before using the previews. If the workflow ends first,
-Lever reads the last records and fills any gaps from progress. A resumed
-workflow starts reading after the previous one finishes its last read.
-Only readers in the new launch’s progress updates appear under it. They
-keep the work in their shared transcripts.
+it can show only what the harness reports in progress updates. When a
+reader finishes before the launch result arrives, Lever waits up to
+three seconds for that result to identify the folder. Once it knows the
+folder, Lever reads the available records before allowing three seconds
+for missing text. It fills any gaps from progress previews when the
+wait expires or the workflow ends.
+
+A resumed workflow starts reading after the previous one finishes its
+last read. During that handoff the previous workflow keeps only the
+readers it already knows. Only readers in the new launch’s progress
+updates appear under it. They keep the work in their shared transcripts.
 
 The reader’s parent is part of the [database schema](#which-databases-lever-opens).
 On the first start with this schema, Lever opens an empty database.
