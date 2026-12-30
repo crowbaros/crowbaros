@@ -6,6 +6,33 @@ const UNCONFIRMED: &str =
     "Lever can’t confirm the parent’s access in this folder. Check its mode in the parent thread, then try again.";
 
 #[test]
+fn a_waiting_assignment_keeps_its_approved_role_once_across_a_personal_edit() {
+    let mut parent = parent_on(HarnessKind::OpenCode, FULL);
+    super::super::roles::use_home(&mut parent.pair);
+    let file = "global/roles/reviewer.md";
+    let approved = "Check the original references.";
+    let newer = "Read the acknowledgements.";
+    let revision = super::super::roles::save(&mut parent.pair, file, approved, None);
+    let mut review = step("fake", "Review", &[1]);
+    review["role"] = json!("reviewer");
+    let mut plan = Plan::on(parent, "group", &[step("fake", "Read", &[]), review]);
+    plan.waits(1);
+    let waiting = plan.row(1);
+    assert_eq!(waiting["role"]["revision"], revision);
+    assert_eq!(waiting["role"]["supplied"], false);
+    super::super::roles::save(&mut plan.working.pair, file, newer, Some(&revision));
+    plan.finish(0, "Found four sources.");
+    let prompt = plan.open(1);
+    assert_eq!(prompt.matches(approved).count(), 1, "{prompt}");
+    assert!(!prompt.contains(newer));
+    assert!(prompt.contains("Found four sources."));
+    plan.ends(1, "Two sources confirmed.", TurnOutcome::Done);
+    let finished = plan.row(1);
+    assert_eq!(finished["role"]["revision"], revision);
+    assert_eq!(finished["role"]["supplied"], true);
+}
+
+#[test]
 fn one_card_shows_the_order_and_the_last_task_starts_once_with_what_the_others_found() {
     for first in [0, 1] {
         let mut plan = Plan::new("ask-first", "group", &three([&[], &[], &[2, 1, 1]]));

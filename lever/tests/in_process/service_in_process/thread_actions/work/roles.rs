@@ -12,11 +12,11 @@ fn service_request(pair: &mut Pair, request: &Value) -> Value {
         .unwrap_or_else(|| project_reply(&mut pair.service, &mut pair.log, PERSON))
 }
 
-fn use_home(pair: &mut Pair) {
+pub(super) fn use_home(pair: &mut Pair) {
     pair.service.use_agent_home_for_test(pair._dir.0.clone());
 }
 
-fn save(pair: &mut Pair, path: &str, text: &str, expected: Option<&str>) -> String {
+pub(super) fn save(pair: &mut Pair, path: &str, text: &str, expected: Option<&str>) -> String {
     let mut request = json!({"op":"agent-home","action":"edit","path":path,"text":text});
     if let Some(revision) = expected {
         request["expected"] = json!(revision);
