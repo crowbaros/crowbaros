@@ -406,7 +406,7 @@ fn native_controls_reader_titles_do_not_publish_their_native_ids() {
 #[test]
 fn native_controls_reader_keeps_the_journal_answer_when_the_transcript_ends_at_a_tool() {
     let dir = TempDir::new();
-    let (_lever, mut peer, thread, _) = own_turns::configured(&dir.0, &launch(), &[]);
+    let (lever, mut peer, thread, _) = own_turns::configured(&dir.0, &launch(), &[]);
     read_until(&mut peer, |f| f["event"] == "text" && f["text"] == "In progress.");
     let path = transcripts(&dir.0.join("claude-cfg")).pop().unwrap();
     let session = path.file_stem().unwrap().to_str().unwrap();
@@ -440,8 +440,18 @@ fn native_controls_reader_keeps_the_journal_answer_when_the_transcript_ends_at_a
     read_until(&mut peer, |f| {
         f["event"] == "subagent" && f["title"] == "Check blue" && f["state"] == "done"
     });
-    let saved = resume(&mut peer, &thread);
+    append(
+        &folder.join("journal.jsonl"),
+        &json!({"type":"result","agentId":BLUE,"result":"Found the answer.","sessionId":session}),
+    );
+    let mut other = handshake(&lever.person);
+    steer(&mut other, &thread, "Finish the survey");
+    read_until(&mut peer, |f| {
+        f["event"] == "subagent" && f["title"] == "Survey" && f["state"] == "done"
+    });
+    let saved = resume(&mut other, &thread);
     let row = &saved["turns"][0]["subagents"][2];
+    assert_eq!(row["messages"].as_array().unwrap().len(), 3, "{row}");
     assert_eq!(row["messages"][1]["text"], "Looking.");
     assert_eq!(row["acts"][0]["state"], "done");
     assert_eq!(row["messages"][2]["text"], "Found the answer.");

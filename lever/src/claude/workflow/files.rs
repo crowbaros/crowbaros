@@ -190,7 +190,12 @@ impl Files {
         }
         self.journal.read(root, &folder.join("journal.jsonl"), budget, |row| {
             let Some(id) = agent_id(&row) else { return };
-            if row.get("sessionId").is_some_and(|owner| owner != session) {
+            if row.get("sessionId").is_some_and(|owner| owner != session)
+                || self
+                    .readers
+                    .get(id)
+                    .is_some_and(|reader| reader.finished || reader.end.is_some())
+            {
                 return;
             }
             if row["type"] == "started" && self.readers.len() < MAX_READERS {
@@ -208,6 +213,9 @@ impl Files {
             }
         });
         for (id, reader) in &mut self.readers {
+            if reader.finished {
+                continue;
+            }
             let path = folder.join(format!("agent-{id}.jsonl"));
             reader.cursor.read(root, &path, budget, |row| {
                 if row["isSidechain"] == true && row["sessionId"] == session && row["agentId"] == *id {
@@ -230,7 +238,7 @@ impl Files {
                         changes.push((id.clone(), Change::Message { role: "answer", text }));
                     }
                 }
-                reader.cursor.closed = true;
+                reader.finished = true;
                 reader.content.calls.clear();
                 changes.push((id.clone(), Change::Ended(state)));
             }
@@ -255,6 +263,7 @@ struct Transcript {
     cursor: Cursor,
     content: Content,
     started: bool,
+    finished: bool,
     end: Option<(&'static str, Option<String>)>,
 }
 
