@@ -39,7 +39,7 @@ fn reference_end(source: &str) -> Option<&str> {
     }
     if source.starts_with("op://") {
         let end = source
-            .find(|ch: char| ch.is_whitespace() || matches!(ch, '"' | '\'' | '`' | '\\' | ',' | '[' | ']'))
+            .find(|ch: char| ch.is_whitespace() || matches!(ch, '"' | '\'' | '`' | '\\' | ',' | '[' | ']' | ')'))
             .unwrap_or(source.len());
         return vault_reference(&source[..end]).then_some(&source[end..]);
     }
@@ -264,12 +264,11 @@ fn assignment<'a>(previous: &str, word: Word<'a>, following: impl Iterator<Item 
             continue;
         }
         let form = inline
-            && unwrapped(name).bytes().any(|b| b.is_ascii_lowercase())
             && reference_end(value.source)
                 .and_then(|rest| rest.strip_prefix('&'))
                 .is_some_and(starts_assignment)
-            && (word.form() || value.form());
-        if form || name == "--header" && header_argument(value) {
+            && word.form(name);
+        if form || unwrapped(name) == "--header" && header_argument(value) {
             continue;
         }
         if value.literal() {

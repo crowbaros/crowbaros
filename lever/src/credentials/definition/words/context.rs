@@ -1,4 +1,7 @@
-use super::super::starts_assignment;
+mod command;
+
+use super::super::{starts_assignment, variable_end};
+use command::{Content, content, continued, form_option};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Quote {
@@ -29,13 +32,6 @@ impl Quote {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Content {
-    Value,
-    Command,
-    Connection,
-}
-
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Frame {
     #[default]
@@ -53,63 +49,18 @@ pub(super) struct Context<'a> {
     frames: [Frame; 12],
 }
 
-fn command(before: &str) -> &str {
-    for (at, separator) in before.rmatch_indices(['\n', '\r', ';', '|']) {
-        let prefix = &before[..at];
-        if separator == "\n" && prefix.ends_with('\r') {
-            continue;
-        }
-        if matches!(separator, "\r" | "\n") && prefix.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1 {
-            continue;
-        }
-        return before[at + 1..].trim_start_matches('\n');
-    }
-    before
-}
-
-fn previous_arguments(before: &str) -> impl Iterator<Item = &str> {
-    command(before)
-        .rsplit(|c: char| c.is_whitespace() || matches!(c, '`' | '"' | '\'' | '(' | ',' | '[' | ':'))
-        .filter(|s| !s.is_empty() && *s != "\\")
-}
-
-fn form_option(before: &str) -> bool {
-    let mut args = previous_arguments(before);
-    args.next()
-        .is_some_and(|arg| matches!(arg.split('=').next(), Some("-d" | "--data" | "--data-raw")))
-        && args
-            .take_while(|arg| !matches!(*arg, "&&" | "&"))
-            .any(|arg| !arg.starts_with('-'))
-}
-
-fn content(before: &str, outer: Frame) -> Content {
-    if outer == Frame::Object
-        && let Some(key) = before.trim_end().strip_suffix(':')
-        && key.trim_end().ends_with(r#""command""#)
-    {
-        return Content::Command;
-    }
-    let mut args = previous_arguments(before);
-    let first = args.next().unwrap_or_default();
-    let second = args.next().unwrap_or_default().rsplit('/').next().unwrap_or_default();
-    if (first.starts_with('-') && first.ends_with('c') && matches!(second, "sh" | "bash" | "dash" | "zsh" | "ksh"))
-        || (second == "alias" && first.ends_with('='))
-        || second == "ssh"
-    {
-        return Content::Command;
-    }
-    if first == "psql" || (first == "-d" && second == "psql") {
-        return Content::Connection;
-    }
-    Content::Value
-}
-
 fn word_end(rest: &str) -> bool {
     rest.is_empty() || rest.starts_with(char::is_whitespace)
 }
 
 fn argument_end(rest: &str) -> bool {
     word_end(rest.strip_prefix(';').unwrap_or(rest))
+}
+
+fn prose_continues(rest: &str) -> bool {
+    rest.strip_prefix(',')
+        .and_then(|next| next.strip_prefix([' ', '\t']))
+        .is_some_and(|next| next.trim_start_matches([' ', '\t']).starts_with(char::is_alphabetic))
 }
 
 fn next_field(rest: &str, frame: Frame) -> bool {
@@ -119,11 +70,39 @@ fn next_field(rest: &str, frame: Frame) -> bool {
 }
 
 fn opens_collection(before: &str, after: &str, outer: Frame, opener: char) -> bool {
+    if before.ends_with('/') {
+        return false;
+    }
     let inner = after.trim_start();
     if let Some(mark) = Quote::at(inner) {
         return !matches!(outer, Frame::Quoted(active, _) if active == mark);
     }
-    inner.starts_with(['{', '[']) || (opener == '{' && before.trim_end().ends_with('='))
+    inner.starts_with(['{', '['])
+        || (opener == '[' && inner.starts_with("--"))
+        || (opener == '{' && variable_end(inner).is_some_and(|tail| tail.trim_start().starts_with([':', '='])))
+}
+
+fn member(before: &str, frame: Frame) -> bool {
+    let before = before.trim_end();
+    if frame == Frame::List {
+        return before.rsplit_once(['[', ',']).is_some_and(|(_, prefix)| {
+            let prefix = prefix.trim();
+            prefix.is_empty()
+                || prefix.strip_prefix("--").is_some_and(|flag| {
+                    flag.trim_end_matches('=')
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                })
+        });
+    }
+    before
+        .strip_suffix([':', '='])
+        .and_then(|key| key.rsplit_once(['{', ',']))
+        .is_some_and(|(_, key)| {
+            let key = key.trim();
+            Quote::at(key).is_some_and(|mark| key.ends_with(mark.mark()))
+                || variable_end(key).is_some_and(str::is_empty)
+        })
 }
 
 impl<'a> Context<'a> {
@@ -149,18 +128,33 @@ impl<'a> Context<'a> {
     }
 
     fn close_quote(&mut self, mark: Quote) -> bool {
-        let depth = self
+        let Some(depth) = self
             .frames
             .iter()
-            .take_while(|frame| matches!(frame, Frame::Object | Frame::List))
-            .count();
-        if matches!(self.frames.get(depth), Some(Frame::Quoted(found, _)) if *found == mark) {
+            .take_while(|frame| matches!(frame, Frame::Object | Frame::List | Frame::Quoted(..)))
+            .position(|frame| matches!(frame, Frame::Quoted(found, _) if *found == mark))
+        else {
+            return false;
+        };
+        for _ in 0..=depth {
+            self.pop();
+        }
+        true
+    }
+
+    fn finish_line(&mut self) {
+        if let Some(depth) = self
+            .frames
+            .iter()
+            .rposition(|frame| matches!(frame, Frame::Quoted(..) | Frame::Overflow))
+        {
             for _ in 0..=depth {
                 self.pop();
             }
-            return true;
         }
-        false
+        while self.frames[0] == Frame::Parentheses {
+            self.pop();
+        }
     }
 
     pub(super) fn through(mut self, source: &str, bytes: usize) -> Self {
@@ -170,8 +164,8 @@ impl<'a> Context<'a> {
             let before = &self.text[..end - part.len()];
             let top = self.frames[0];
             if matches!(ch, '\n' | '\r') {
-                while !matches!(self.frames[0], Frame::Root | Frame::Object | Frame::List) {
-                    self.pop();
+                if !continued(before) {
+                    self.finish_line();
                 }
             } else if top != Frame::Overflow {
                 if let Some(mark) = Quote::at(part) {
@@ -179,7 +173,7 @@ impl<'a> Context<'a> {
                         mark == Quote::Single && before.ends_with('`') && part[1..].starts_with(char::is_alphabetic);
                     if !possessive
                         && !self.close_quote(mark)
-                        && (mark == Quote::Code || !before.ends_with(char::is_alphanumeric))
+                        && (mark == Quote::Code || !before.ends_with(char::is_alphanumeric) || before.ends_with("-d"))
                     {
                         self.push(Frame::Quoted(mark, before.len()));
                     }
@@ -200,12 +194,7 @@ impl<'a> Context<'a> {
                     }
                     ']' if top == Frame::List => self.pop(),
                     '}' if top == Frame::Object => self.pop(),
-                    '(' if before.is_empty()
-                        || before.ends_with(char::is_whitespace)
-                        || before.ends_with(['(', ';', '&', '|', '`']) =>
-                    {
-                        self.push(Frame::Parentheses);
-                    }
+                    '(' if !matches!(top, Frame::Quoted(..)) => self.push(Frame::Parentheses),
                     ')' if top == Frame::Parentheses => self.pop(),
                     _ => (),
                 }
@@ -215,21 +204,26 @@ impl<'a> Context<'a> {
         self
     }
 
-    pub(super) fn form(&self, source: &str) -> bool {
-        let before = self.text.len() - source.len();
-        form_option(&self.text[..before])
-            || matches!(self.frames[0], Frame::Quoted(_, at) if form_option(&self.text[..at]))
+    pub(super) fn form(&self, source: &str, field: &str) -> bool {
+        let start = self.text.len() - source.len();
+        let attached = ["--data=", "--data-raw=", "-d"]
+            .into_iter()
+            .find(|flag| source.starts_with(flag))
+            .map_or(0, str::len);
+        form_option(&self.text[..start + attached], field)
+            || matches!(self.frames[0], Frame::Quoted(_, at) if form_option(&self.text[..at], field))
     }
 
-    pub(super) fn ends(&self, mut rest: &str, mut closed: Option<Quote>) -> bool {
+    pub(super) fn ends(&self, source: &str, mut rest: &str, mut closed: Option<Quote>) -> bool {
+        let mut start = self.text.len() - source.len();
         let mut structured = false;
-        for &frame in &self.frames {
+        for (index, &frame) in self.frames.iter().enumerate() {
             match frame {
                 Frame::Overflow => return false,
                 Frame::Root => break,
                 Frame::Parentheses => return rest.starts_with(')') || argument_end(rest),
                 Frame::List | Frame::Object => {
-                    if closed.is_none() {
+                    if !structured && !member(&self.text[..start], frame) {
                         break;
                     }
                     let closer = if frame == Frame::List { ']' } else { '}' };
@@ -250,12 +244,14 @@ impl<'a> Context<'a> {
                     if let Some(tail) = rest.strip_prefix(mark.mark()) {
                         closed = Some(mark);
                         rest = tail;
+                        start = at;
                         continue;
                     }
-                    if closed.is_some() || structured || mark == Quote::Code {
+                    if structured || mark == Quote::Code {
                         break;
                     }
-                    return match content(&self.text[..at], self.frames[1]) {
+                    let outer = self.frames.get(index + 1).copied().unwrap_or_default();
+                    return match content(&self.text[..at], outer) {
                         Content::Command => argument_end(rest),
                         Content::Connection => {
                             rest.starts_with(char::is_whitespace) && starts_assignment(rest.trim_start())
@@ -267,7 +263,9 @@ impl<'a> Context<'a> {
         }
         match closed {
             Some(Quote::Code) => word_end(rest.trim_start_matches(['.', ';', '!', '?', ')', ','])),
-            _ if closed.is_none() || structured => word_end(rest.trim_start_matches(['.', ';', '?', ')'])),
+            _ if closed.is_none() || structured => {
+                prose_continues(rest) || word_end(rest.trim_start_matches(['.', ';', '?', ')']))
+            }
             _ => argument_end(rest),
         }
     }

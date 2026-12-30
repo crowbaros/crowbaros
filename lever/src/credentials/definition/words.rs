@@ -94,8 +94,8 @@ impl<'a> Word<'a> {
         }
     }
 
-    pub(super) fn form(self) -> bool {
-        self.context.form(self.source)
+    pub(super) fn form(self, field: &str) -> bool {
+        self.context.form(self.source, field)
     }
 
     pub(super) fn starts_quoted(self) -> bool {
@@ -106,7 +106,7 @@ impl<'a> Word<'a> {
         let quote = Quote::at(self.raw)?;
         let mark = quote.mark();
         let (value, rest) = self.source[mark.len()..].split_once(mark)?;
-        (!value.contains(['\r', '\n']) && self.context.ends(rest, Some(quote))).then_some(value)
+        (!value.contains(['\r', '\n']) && self.context.ends(self.source, rest, Some(quote))).then_some(value)
     }
 
     pub(super) fn literal(self) -> bool {
@@ -114,8 +114,9 @@ impl<'a> Word<'a> {
             return self.quoted().is_none_or(|value| !value.is_empty() && !reference(value));
         }
         if let Some(rest) = reference_end(self.source) {
-            return !self.context.ends(rest, None);
+            return !self.context.ends(self.source, rest, None);
         }
-        !self.raw.is_empty() && (!emphasized(self.raw) || !self.context.ends(&self.source[self.raw.len()..], None))
+        !self.raw.is_empty()
+            && (!emphasized(self.raw) || !self.context.ends(self.source, &self.source[self.raw.len()..], None))
     }
 }
