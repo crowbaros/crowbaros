@@ -350,6 +350,22 @@ impl Integrations {
             if plan.sources.iter().any(|source| source.copy.id == copy))
         })
     }
+
+    pub(in crate::service::mcp_tools) fn applying_choice(&self, group: &str) -> bool {
+        self.running.iter().any(|job| {
+            let (Operation::Integrate(request, _), Plan::Integrate(plan)) = (&job.pending.operation, &job.pending.plan)
+            else {
+                return false;
+            };
+            request.action.changes_files()
+                && plan.sources.iter().any(|source| {
+                    source
+                        .version
+                        .as_ref()
+                        .is_some_and(|version| version.selection.group == group)
+                })
+        })
+    }
 }
 
 impl PendingProjectAction {

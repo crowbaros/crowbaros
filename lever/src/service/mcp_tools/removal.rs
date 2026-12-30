@@ -263,6 +263,12 @@ impl Service {
             Err(reason) => return refused(false, reason),
         };
         let broadcasts = if save {
+            if self.mcp.integrations.applying_choice(&review.group) {
+                return refused(
+                    false,
+                    "Lever is applying changes from this choice. Review the versions again when it finishes.",
+                );
+            }
             let Ok(events) = self.record().save_versions(&review) else {
                 return refused(false, "Lever couldn’t save your choice. Compare the versions again.");
             };

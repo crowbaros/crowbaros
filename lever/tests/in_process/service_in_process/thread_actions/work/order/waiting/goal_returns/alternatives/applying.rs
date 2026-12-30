@@ -63,6 +63,12 @@ fn goal_alternatives_cannot_clear_the_choice_as_its_final_write_is_authorized() 
         answer["reply"], "error",
         "Clear succeeded on the same wake as authorization: {answer}"
     );
+    assert!(
+        answer["message"]
+            .as_str()
+            .unwrap()
+            .contains("applying changes from this choice")
+    );
     assert_eq!(versions.review(), saved);
     let cleared = versions.choose(&saved, &[]);
     assert_eq!(cleared["reply"], "versions", "{cleared}");
