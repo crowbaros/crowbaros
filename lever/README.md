@@ -997,6 +997,13 @@ it and goes on answering its peers, then starts the harness on the wake that
 sees the old one end. Lever told to stop exits only once every harness it
 stopped has gone.
 
+Between two calls to `poll`, harness cleanup shares one view of the
+[process tree](src/sys/process.rs). It reads the top of `/proc` only
+when needed, at most once. Before sending signals Lever rechecks the
+target processes and follows their child lists where Linux provides
+them. The [cleanup measurements](../docs/development/lever-harness-cleanup-2026-12-30.md)
+cover control groups and the process-group fallback.
+
 Each thread's harness is spawned into its own Linux v2 control group
 `<cgroup-dir>/threads/<thread_id>` (default `--cgroup-dir` is
 `/sys/fs/cgroup/crowbar-lever`), as the leader of its own session and POSIX
@@ -1942,7 +1949,11 @@ ACP today:
     `CROWBAR_MCP_META_SESSION_KEY` are never placed on `claude`'s argv or in
     `claude`'s own process `environ`; Lever writes them solely inside a fresh
     `O_NOFOLLOW` `0600` file under a `0700` runtime directory passed to
-    `--mcp-config` and removes that file on drop/stop/kill.
+    `--mcp-config`. On stop or kill, Lever hands the file and its verified
+    directory descriptor to a worker for removal. Lever revokes the
+    bridge's access as soon as it drops the harness slot. It removes
+    the file itself if the worker is unavailable, its queue is full
+    or the transport is dropped without a stop.
   - *Five modes, models, effort, steers, subagents.* Lever maps the five
     canonical modes (`ask-first` ↔ `default`, `accept-edits` ↔ `acceptEdits`,
     `auto` ↔ `auto`, `plan` ↔ `plan`, `full-access` ↔ `bypassPermissions`) via
@@ -11701,6 +11712,11 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   explicit choices, its queue ID if it waited and whether it was withdrawn.
   A receipt survives thread deletion so that a delayed send cannot recreate
   the thread. Unsent drafts stay with the client.
+  After a write, a worker checks the size of SQLite's write-ahead log
+  and copies pages back to the database at SQLite's usual threshold.
+  It uses a separate connection and a passive checkpoint so a reader can
+  keep its place. If the worker cannot start, SQLite keeps its automatic
+  checkpoints. Lever waits for the worker before closing the database.
   SQLite indexes waiting requests by thread so the thread list can skip
   answered and withdrawn requests. It indexes each subagent's messages
   in sequence so Lever can append text or reopen a thread without scanning
