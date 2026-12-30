@@ -318,6 +318,7 @@ class Idleness(unittest.TestCase):
 
 class Room(unittest.TestCase):
     def setUp(self):
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(mock.patch.dict(os.environ))
         for name in (capacity.HELD, 'GITHUB_ACTIONS', 'CROWBAR_CAPACITY', *capacity.JOB_SETTINGS):
