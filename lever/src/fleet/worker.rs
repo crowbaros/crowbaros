@@ -52,18 +52,20 @@ enum Pairing {
 }
 
 fn confirmed_report(pair: &FleetPair, call: &FleetCall, received: Result<FleetReport>) -> Result<FleetReport> {
-    if let Ok(FleetReport::Task(report)) = &received
-        && let crowbar_protocol::lever::FleetTaskReport::Targets {
-            thread,
-            linked: Some(target),
-            ..
-        } = report.as_ref()
-        && super::linked_target_id(&pair.reversed(), thread, &target.place, target.copy.as_ref())? != target.id
-    {
-        return Err(Failure::Verification);
-    }
     match received {
-        Ok(report) if call.accepts(pair, &report) => Ok(report),
+        Ok(report) if call.accepts(pair, &report) => {
+            if let FleetReport::Task(answer) = &report
+                && let FleetTaskReport::Targets {
+                    thread,
+                    linked: Some(target),
+                    ..
+                } = answer.as_ref()
+                && super::linked_target_id(&pair.reversed(), thread, &target.place, target.copy.as_ref())? != target.id
+            {
+                return Err(Failure::Verification);
+            }
+            Ok(report)
+        }
         _ if call.is_answer() => Err(Failure::UnknownAnswer),
         Ok(FleetReport::Task(report))
             if matches!(call, FleetCall::Task(_)) && matches!(report.as_ref(), FleetTaskReport::Busy {}) =>
