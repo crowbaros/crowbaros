@@ -328,6 +328,11 @@ fn empty_thread_notice(state: &agent::AgentState) -> Option<(&'static str, Strin
             "No harness is on",
             "You can keep editing. Turn on a harness in Lever Settings to send.".into(),
         ))
+    } else if state.sign_in_unknown() {
+        Some((
+            "Lever couldn’t check sign-in",
+            "Choose Check harnesses in Lever Settings to try again.".into(),
+        ))
     } else if let Some(harness) = state.no_harness_signed_in() {
         Some((
             "No harness is signed in",
@@ -871,15 +876,15 @@ impl Render for AgentSurface {
                     "No harness is on",
                     "Switch a harness on in Lever Settings to start a thread.".to_owned(),
                 )
-            } else if let Some(harness) = sign_in {
-                (
-                    "No harness is signed in",
-                    format!("Sign in to {} in a terminal to start a thread.", harness.config.name),
-                )
             } else if state.sign_in_unknown() {
                 (
                     "Lever couldn’t check sign-in",
                     "Choose Check harnesses in Lever Settings to try again.".to_owned(),
+                )
+            } else if let Some(harness) = sign_in {
+                (
+                    "No harness is signed in",
+                    format!("Sign in to {} in a terminal to start a thread.", harness.config.name),
                 )
             } else {
                 (
@@ -1089,6 +1094,8 @@ impl Render for AgentSurface {
         } else if let Some((title, says)) = empty_thread_notice(state) {
             let settings = if state.in_side() || !state.connected() || state.no_harness_signed_in().is_some() {
                 None
+            } else if state.sign_in_unknown() {
+                Some("empty-open-settings")
             } else if state.no_harness() {
                 (!state.thread_options_available()).then_some("empty-open-settings")
             } else if state.missing_model().is_some() || state.no_models_available() {

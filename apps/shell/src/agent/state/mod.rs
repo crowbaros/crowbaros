@@ -18,8 +18,8 @@ mod test_support;
 
 use super::types::{
     Act, ActState, Attachments, CatalogScope, CommandInfo, EffortInfo, LastPick, Mark, ModeInfo, ModelInfo,
-    NewThreadStart, Offer, PendingMoveWire, RequestView, ResumedThread, StatusInfo, Subagent, ThreadMoveWire,
-    ThreadSummary, Turn, TurnState, WaitWire, request_view, share_request_view,
+    NewThreadStart, Offer, PendingMoveWire, RequestView, ResumedThread, SignInChecks, StatusInfo, Subagent,
+    ThreadMoveWire, ThreadSummary, Turn, TurnState, WaitWire, request_view, share_request_view,
 };
 use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance};
 use crowbar_protocol::lever::DelegateTarget;
@@ -279,7 +279,7 @@ struct DelegateTargetsCache {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct InstanceCatalog {
     items: Vec<HarnessInstanceStatus>,
-    pending_sign_in: Vec<String>,
+    sign_in: SignInChecks,
     known: bool,
     delegate_targets: DelegateTargetsCache,
 }
@@ -291,22 +291,26 @@ impl InstanceCatalog {
 
     fn reset(&mut self) {
         self.items.clear();
-        self.pending_sign_in.clear();
+        self.sign_in = SignInChecks::default();
         self.known = false;
         self.clear_delegate_targets();
     }
 
     fn checking_sign_in(&self) -> bool {
-        !self.pending_sign_in.is_empty()
+        !self.sign_in.pending.is_empty()
     }
 
     fn checking(&self, id: &str) -> bool {
-        self.pending_sign_in.iter().any(|pending| pending == id)
+        self.sign_in.pending.iter().any(|pending| pending == id)
     }
 
-    fn update_sign_in(&mut self, pending: Vec<String>) -> bool {
-        let changed = self.pending_sign_in != pending;
-        self.pending_sign_in = pending;
+    fn unknown(&self, id: &str) -> bool {
+        self.sign_in.unknown.iter().any(|unknown| unknown == id)
+    }
+
+    fn update_sign_in(&mut self, checks: SignInChecks) -> bool {
+        let changed = self.sign_in != checks;
+        self.sign_in = checks;
         changed
     }
 
@@ -945,6 +949,11 @@ impl AgentState {
     }
 
     fn target_problem(&self, target: &str, has_models: impl FnOnce() -> bool) -> Option<InstanceUnusable> {
+        if self.instances.unknown(target) {
+            return Some(InstanceUnusable::SignInUnknown {
+                name: self.enabled_harness_name(target).unwrap_or(target).to_owned(),
+            });
+        }
         if self.instances.checking(target) {
             return (!has_models()).then(|| InstanceUnusable::CheckingSignIn {
                 name: self.enabled_harness_name(target).unwrap_or(target).to_owned(),
@@ -1025,10 +1034,7 @@ impl AgentState {
 
     pub(crate) fn no_harness_signed_in(&self) -> Option<&HarnessInstanceStatus> {
         let enabled = self.enabled_instances();
-        if self.instances.checking_sign_in()
-            || self.sign_in_unknown()
-            || enabled.iter().any(|instance| self.unusable(instance).is_none())
-        {
+        if self.instances.checking_sign_in() || enabled.iter().any(|instance| self.unusable(instance).is_none()) {
             return None;
         }
         let signed_out = || enabled.iter().filter(|instance| self.signs_in(instance));
@@ -1040,9 +1046,10 @@ impl AgentState {
     }
 
     pub(crate) fn sign_in_unknown(&self) -> bool {
-        self.instances
-            .iter()
-            .any(|i| i.config.enabled && i.state == InstanceState::SignInUnknown)
+        !self.instances.sign_in.unknown.is_empty()
+            && !self.instances.sign_in.ready
+            && !self.instances.checking_sign_in()
+            && !self.enabled_instances().iter().any(|i| self.unusable(i).is_none())
     }
 
     pub(crate) fn can_sign_in_to(&self, id: &str) -> bool {
@@ -1078,7 +1085,10 @@ impl AgentState {
             return Some(InstanceUnusable::NoInstanceOn);
         }
         let target_id = self.active_instance()?;
-        if self.instances.checking(target_id) || self.instances.iter().any(|i| i.config.id == target_id) {
+        if self.instances.checking(target_id)
+            || self.instances.unknown(target_id)
+            || self.instances.iter().any(|i| i.config.id == target_id)
+        {
             return self.target_problem(target_id, || {
                 self.confirmed_hidden_model().is_some()
                     || self.offer_models(target_id).is_some_and(|models| !models.is_empty())
@@ -1517,7 +1527,7 @@ impl AgentState {
         self.harness_started = status.harness_started;
         self.harnesses = status.harnesses;
         self.enabled_instance_ids = status.harness_ids;
-        changed |= self.instances.update_sign_in(status.pending_sign_in);
+        changed |= self.instances.update_sign_in(status.sign_in);
         self.models_chosen = status.models_chosen;
         self.no_harness = no_harness;
         self.settings_error = status.settings_error;

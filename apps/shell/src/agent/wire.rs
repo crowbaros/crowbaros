@@ -87,11 +87,10 @@ pub(crate) fn parse_agent_event(msg: &serde_json::Value) -> Option<AgentEvent> {
 }
 
 pub(super) fn status_from_wire(status: crowbar_protocol::lever::StatusInfo) -> StatusInfo {
-    let pending_sign_in = status
+    let sign_in = status
         .harnesses
         .iter()
-        .filter(|h| h.state == Some(crowbar_protocol::lever::InstanceState::CheckingSignIn))
-        .map(|h| h.id.clone())
+        .filter_map(|h| Some((h.id.as_str(), h.state?)))
         .collect();
     let harness_ids = status.harnesses.iter().map(|h| h.id.clone()).collect();
     let harnesses = status.harnesses.into_iter().map(|h| h.name).collect();
@@ -100,7 +99,7 @@ pub(super) fn status_from_wire(status: crowbar_protocol::lever::StatusInfo) -> S
         harness_started: status.harness_started,
         harnesses,
         harness_ids,
-        pending_sign_in,
+        sign_in,
         free_hosted_models: status.free_hosted_models,
         models_chosen: status.models_chosen,
         default_mode: status.default_mode,

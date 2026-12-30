@@ -1024,7 +1024,7 @@ pub(super) fn scene(name: &str) -> Scene {
                     harness_started: false,
                     harnesses: Vec::new(),
                     harness_ids: Vec::new(),
-                    pending_sign_in: Vec::new(),
+                    sign_in: Default::default(),
                     free_hosted_models: false,
                     models_chosen: false,
                     ..status(false)
@@ -1980,7 +1980,7 @@ pub(super) fn scene(name: &str) -> Scene {
                             harness_started: false,
                             harnesses: Vec::new(),
                             harness_ids: Vec::new(),
-                            pending_sign_in: Vec::new(),
+                            sign_in: Default::default(),
                             free_hosted_models: false,
                             models_chosen: false,
                             ..status(false)

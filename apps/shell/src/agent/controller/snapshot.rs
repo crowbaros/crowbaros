@@ -208,6 +208,8 @@ impl AgentRenderSnapshot {
             Some(unusable.fixed_harness_hint())
         } else if state.no_harness() {
             Some("Turn on a harness in Lever Settings")
+        } else if state.needs_first_run_card() && state.sign_in_unknown() {
+            Some("Choose Check harnesses in Lever Settings")
         } else if state.needs_first_run_card()
             && let Some(progress) = state.setup_progress()
         {
