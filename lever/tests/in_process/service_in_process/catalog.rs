@@ -121,7 +121,7 @@ fn a_model_lookup_releases_a_wedged_probe_once_an_effort_reply_arrives() {
     assert_eq!(expired.replies[0].peer_id, 2);
     assert!(!handle.calls().contains(&RecordedCall::KilledTree));
     handle.push_event(HarnessEvent::EffortsProbed {
-        target: EffortTarget::new(&common::home_dir(), "shared"),
+        target: EffortTarget::new(common::home_dir(), "shared"),
         result: Ok(levels("high")),
     });
     let read = svc.on_harness_readable(&mut log);
