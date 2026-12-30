@@ -1,4 +1,4 @@
-use super::{Lab, applying};
+use super::{CLAUDE_REPLY, Lab, applying};
 use crate::common::{live_log_entries, read_until, resume, text_of, turn_events};
 use crowbar_protocol::lever::MAX_DEFINITION_BYTES;
 use serde_json::{Value, json};
@@ -187,6 +187,9 @@ fn personal_skills_load_on_demand_without_changing_same_named_repository_or_harn
     assert!(!record.to_string().contains("Read the saved wording."));
     for (thread, instance) in [(codex, "fixture"), (claude, "claude"), (opencode, "opencode")] {
         let text = lab.skill_catalog(instance, &thread);
+        if instance == "claude" {
+            assert!(text.starts_with(&format!("{CLAUDE_REPLY}\n\n## Personal skills\n")));
+        }
         assert!(text.contains(DESCRIPTION) && text.contains(READ), "{text}");
         assert!(!text.contains("Unsaved.") && !text.contains("native version") && !text.contains("Read the saved"));
     }

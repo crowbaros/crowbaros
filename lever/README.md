@@ -1298,13 +1298,15 @@ runs no commands and grants no access.
 Lever gives each ordinary session the person's instructions and a list of
 personal skills. It reads them at one saved revision, off the event loop,
 when a session is new, when its harness starts again and after a move.
-A thread with neither gets no added text.
+Without instructions or a skill list, only Claude Code gets an extra
+note on where to put text the person needs to read.
 
 - **Instructions** come first, with the [resolved](#personal-instructions-and-skills)
   file for each name, from the general scopes to the specific ones. Different
   names add up. Each file follows a heading with its path, in the person's
-  own words. One session takes up to 128 KiB, headings and skill list
-  included. More specific instructions have priority when space runs out.
+  own words. One session takes up to 128 KiB of personal guidance,
+  including headings and the skill list. More specific instructions have
+  priority when space runs out.
   Lever leaves out whole files, names as many of those as 1 KiB holds and
   counts the rest.
 - **Personal skills** use the same scopes. Lever lists each selected name
@@ -1318,10 +1320,15 @@ A thread with neither gets no added text.
   has changed or no longer applies. A fork from an earlier reply is compared
   with what the thread had been told by then. The session opens only once
   Codex has taken the message.
-- **Claude Code** gets them as `appendSystemPrompt` at initialization.
-  Claude Code records a session's system prompt and sends the recorded one
-  on resume. Lever turns that off for a session with instructions, so a
-  change reaches it.
+- **Claude Code** gets the instructions and skill list as
+  `appendSystemPrompt` at initialization, after a short note about
+  where to put text the person needs to read. That field takes
+  precedence over the instance’s own text and prompt file. When there
+  are no instructions or skills to send, Lever puts the note in
+  `--append-system-prompt`, keeping the instance’s own text and file.
+  Claude Code records a session's system prompt
+  and sends the recorded one on resume. Lever turns that off for threads
+  so a change or removal reaches the session.
 - **OpenCode** reads them from a private file in Lever's runtime folder
   that its `instructions` setting names. Lever writes the file just before
   the session opens and removes it with the harness. OpenCode keeps
@@ -1979,6 +1986,12 @@ ACP today:
     `preview`, answering via `updatedInput.answers` keyed by verbatim question
     text). A [check with two hosted Models](../docs/development/lever-claude-drafts-2026-12-26.md)
     found the full draft in the answer while the question waited.
+    [After a command](../docs/development/lever-claude-drafts-2026-12-30.md),
+    the draft could go missing. Lever asks Claude Code to put text the
+    person needs to read in the final answer or, when needed for a choice,
+    in the question itself. For ordinary threads Lever requests summaries
+    with `--thinking-display=summarized` unless the instance already sets
+    that option. Summaries stay separate from the answer.
     `ExitPlanMode` surfaces as `kind: "plan"` (`Approve plan` / `Refuse`).
 - **Lever tools over MCP (stdio, no network port).** On every thread session
   Lever starts or loads (and never on probe sessions), Lever gives the ACP
