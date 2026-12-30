@@ -2395,13 +2395,7 @@ impl Service {
         }
     }
 
-    /// Whether `mode` is one Lever offers for `instance_id`.
-    pub(super) fn check_mode(
-        &self,
-        instance_id: Option<&str>,
-        cwd: Option<&str>,
-        mode: &str,
-    ) -> Result<(), RequestOutcome> {
+    pub(super) fn check_mode_kind(&self, instance_id: Option<&str>, mode: &str) -> Result<(), RequestOutcome> {
         if !harness::is_mode(mode) {
             return Err(error_outcome(
                 ErrorCode::InvalidMode,
@@ -2418,6 +2412,17 @@ impl Service {
                 "Choose a mode offered by this harness.",
             ));
         }
+        Ok(())
+    }
+
+    /// Whether `mode` is one Lever offers for `instance_id`.
+    pub(super) fn check_mode(
+        &self,
+        instance_id: Option<&str>,
+        cwd: Option<&str>,
+        mode: &str,
+    ) -> Result<(), RequestOutcome> {
+        self.check_mode_kind(instance_id, mode)?;
         if let Some(catalog) = instance_id.and_then(|id| self.model_catalog(id, &self.models_dir(id, cwd)))
             && !catalog.modes.is_empty()
             && !catalog.modes.iter().any(|m| m == mode)

@@ -3055,6 +3055,13 @@ impl Service {
                 .map(str::to_string)
                 .or_else(|| self.default_instance_id())
                 .ok_or_else(|| error_outcome(ErrorCode::NoHarness, "No harness is available."))?;
+            if let Some(mode) = request.mode.as_deref()
+                && self
+                    .instance_config(&instance_id)
+                    .is_some_and(|instance| instance.enabled)
+            {
+                self.check_mode_kind(Some(&instance_id), mode)?;
+            }
             let inst = self.resolve_send_instance(&instance_id, false, None)?;
             if let (Some(cwd), Some(folder)) = (parsed.requested_cwd, request.catalog_folder) {
                 self.select_catalog_folder(&instance_id, cwd, folder);
