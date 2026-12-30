@@ -164,6 +164,31 @@ fn file(name: &str) -> ClipboardItem {
 }
 
 #[test]
+fn clipboard_and_primary_markers_match_the_shape_fulcrum_keeps_private() {
+    let mut seat = Seat::new().unwrap();
+    let offers = [
+        seat.copy(file("one")),
+        seat.copy(file("one")),
+        seat.primary("one"),
+        Seat::new().unwrap().copy(file("one")),
+    ];
+    let [first, second, primary, other] = offers.each_ref().map(|offer| {
+        let marker = offer.marker.strip_prefix("application/x-gpui-").unwrap();
+        let (connection, source) = marker.split_once('-').unwrap();
+        for part in [connection, source] {
+            assert_eq!(part.len(), 32);
+            assert!(part.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')));
+        }
+        (connection, source)
+    });
+    assert_eq!(first.0, second.0);
+    assert_eq!(first.0, primary.0);
+    assert_ne!(first.0, other.0);
+    assert_ne!(first.1, second.1);
+    assert_ne!(first.1, primary.1);
+}
+
+#[test]
 fn live_sources_send_their_own_bytes_in_either_order() {
     for [first, second] in [["one", "two"], ["two", "one"]] {
         let mut seat = Seat::new().unwrap();

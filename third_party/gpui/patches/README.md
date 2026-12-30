@@ -410,8 +410,11 @@ drive the Caps Lock indicator.
 
 A person and several Agent threads can each have a copy from the same
 Wayland connection. Each clipboard or primary selection source carries a
-fresh random MIME marker. GPUI uses that marker to find the original item
-when Wayland asks it to send a format or offers the item back to the app.
+fresh random MIME marker. Fulcrum offers the marker only to the connection
+that created it. It begins with `application/x-gpui-`, followed by the
+connection and source IDs, each 32 lowercase hexadecimal digits, with a
+hyphen between them. GPUI uses that marker to find the original item when
+Wayland asks it to send a format or offers the item back to the app.
 A local offer must match the source's formats. Cancelling a source releases
 its item. A connection can hold 128 live sources of each kind, enough for
 the person, all 64 threads and pending replacements. At the limit GPUI
