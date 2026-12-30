@@ -128,6 +128,8 @@ fn parentheses_allow_sentence_endings_after_a_complete_reference() {
         "(Set GH_TOKEN=$GITHUB_TOKEN, then run gh pr list.)",
         r#"(Send {"token":"$TOKEN"}, then read the reply.)"#,
         r#"login(token="$TOKEN", mode="read")"#,
+        r#"login(token="$TOKEN", mode = "read")"#,
+        r#"login(user="example", token="$TOKEN",)"#,
     ]
     .into_iter()
     .filter(|text| in_definition(text))
@@ -148,11 +150,25 @@ fn closing_a_call_or_subshell_must_not_hide_a_suffix() {
         r#"login(token="$TOKEN")example-private"#,
         r#"RESULT=$(tool --password "$TOKEN")example-private"#,
         r#"RESULT="$(tool --password "$TOKEN")example-private""#,
+        r#"login(token="$TOKEN" "example-private")"#,
+        r#"login(token="$TOKEN" + "example-private")"#,
+        r#"login(user="example", token = "$TOKEN" + "example-private")"#,
     ]
     .into_iter()
     .filter(|text| !in_definition(text))
     .collect();
     assert!(missed.is_empty(), "{missed:?}");
+}
+
+proptest! {
+    #[test]
+    fn a_database_user_name_cannot_make_a_password_a_form(
+        user in "[a-zA-Z]{1,16}",
+        suffix in "[a-zA-Z0-9_-]{1,20}",
+    ) {
+        let text = format!("psql -U {user} -d 'password=$TOKEN&mode={suffix}'");
+        prop_assert!(in_definition(&text), "{}", text);
+    }
 }
 
 #[test]
