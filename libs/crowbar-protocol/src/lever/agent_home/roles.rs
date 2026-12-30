@@ -71,6 +71,18 @@ pub struct SavedDelegates {
     pub roles: BTreeMap<String, Vec<RoleOffer>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub teams: Vec<super::TeamOffer>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<Teammate>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Teammate {
+    pub team: Option<String>,
+    pub role: String,
+    pub child: String,
+    pub task: String,
+    pub access: DelegateAccess,
+    pub target: super::MemberTarget,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

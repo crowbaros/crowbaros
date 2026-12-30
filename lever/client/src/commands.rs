@@ -1616,6 +1616,17 @@ pub(crate) fn targets(lever: &mut Connection, thread: &str, instance: Option<&st
     };
     println!("{} · {}", plain(&thread), mode_name(&parent_mode));
     if let Some(saved) = saved {
+        for member in saved.members {
+            println!(
+                "Return · {} · {} · {} · {} · {} · --child {}",
+                plain(&member.role),
+                plain(&member.target.instance),
+                plain(&member.target.model),
+                plain(&member.target.effort),
+                plain(&member.task),
+                plain(&member.child)
+            );
+        }
         for team in saved.teams {
             let members = team
                 .members

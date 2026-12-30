@@ -1,0 +1,161 @@
+use super::*;
+use crate::common::wait_until;
+use std::fs;
+
+fn start_project(peer: &mut UnixStream, folder: &Path, text: &str) -> String {
+    fs::create_dir_all(folder).unwrap();
+    let opened = call(peer, json!({"op":"open-project","path":folder}));
+    assert_eq!(opened["reply"], "project-saved", "{opened}");
+    let sent = call(
+        peer,
+        json!({"op":"send","project":opened["project"],"cwd":folder,"instance":"fixture","text":text}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let parent = sent["thread"].as_str().unwrap().to_owned();
+    turn_events(peer, &parent, 1);
+    wait_until("the parent to match its project", || {
+        let list = call(peer, json!({"op":"list"}));
+        list["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|thread| thread["thread"] == parent && thread["project"] == opened["project"])
+    });
+    read_models(peer, folder);
+    parent
+}
+
+fn read_models(peer: &mut UnixStream, folder: &Path) {
+    call(peer, json!({"op":"instances"}));
+    let models = call(peer, json!({"op":"models","instance":"fixture","cwd":folder}));
+    assert_eq!(models["reply"], "models", "{models}");
+}
+
+fn reviewer(parent: &str, key: &str, child: Option<&str>) -> Value {
+    let mut request = limited_task(parent, key, "Check the figures in this edition.");
+    request["assignments"][0]["role"] = json!("reviewer");
+    if let Some(child) = child {
+        request["assignments"][0]["continue_child"] = json!(child);
+    } else {
+        request["team"] = json!("proof");
+    }
+    request
+}
+
+fn members(peer: &mut UnixStream, parent: &str) -> Vec<Value> {
+    let choices = call(peer, json!({"op":"delegate-targets","thread":parent}));
+    assert_eq!(choices["reply"], "delegate-targets", "{choices}");
+    let saved = &choices["saved"];
+    assert!(
+        saved["teams"]
+            .as_array()
+            .is_some_and(|teams| teams.iter().any(|team| team["name"] == "proof")),
+        "{choices}"
+    );
+    saved["members"].as_array().cloned().unwrap_or_default()
+}
+
+fn run_review(peer: &mut UnixStream, parent: &str, key: &str, reuse: Option<&str>, next_turn: u64) -> Value {
+    resume(peer, parent);
+    let receipt = call(peer, reviewer(parent, key, reuse));
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
+    let task = task_ended(peer, &receipt);
+    assert_eq!(task["state"], "done", "{task}");
+    assert_eq!(task["role"]["team"], "proof", "{task}");
+    assert_eq!(task["role"]["name"], "reviewer", "{task}");
+    assert_eq!(task["role"]["supplied"], true, "{task}");
+    turn_events(peer, parent, next_turn);
+    receipt["tasks"][0].clone()
+}
+
+#[test]
+fn a_saved_teammate_keeps_only_its_own_project_and_parent_across_restart() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    fs::create_dir_all(dir.0.join("lever-home")).unwrap();
+    fs::write(dir.0.join("full"), "").unwrap();
+    fs::write(dir.0.join("workspace"), "example").unwrap();
+    let mut lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let definition = r#"{"members":[{"role":"reviewer"}]}"#;
+    let saved = call(
+        &mut peer,
+        json!({"op":"agent-home","action":"edit","path":"global/teams/proof.json","text":definition}),
+    );
+    assert_eq!(saved["result"], "saved", "{saved}");
+    let parent = start_project(&mut peer, &book, "Edit the first book");
+    fs::write(dir.0.join("finding"), "One pear").unwrap();
+    let first = run_review(&mut peer, &parent, "first", None, 2);
+    let child = first["child"].as_str().unwrap();
+    lever.kill_and_wait();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    read_models(&mut peer, &book);
+    let saved = members(&mut peer, &parent);
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    assert_eq!(saved[0]["team"], "proof");
+    assert_eq!(saved[0]["role"], "reviewer");
+    assert_eq!(saved[0]["task"], first["task"]);
+    assert_eq!(saved[0]["child"], child);
+    for (field, wrong) in [("role", "researcher"), ("model", "other"), ("effort", "low")] {
+        let mut change = reviewer(&parent, "wrong", Some(child));
+        change["assignments"][0][field] = json!(wrong);
+        let reply = call(&mut peer, change);
+        assert_eq!(reply["code"], "refused", "{reply}");
+        assert!(
+            reply["message"].as_str().unwrap().to_lowercase().contains("fresh"),
+            "{reply}"
+        );
+    }
+    let plain = another_assignment(&parent, child, "plain", "Continue without the role");
+    assert_eq!(call(&mut peer, plain)["code"], "refused");
+    fs::write(dir.0.join("finding"), "Two plums").unwrap();
+    let next = run_review(&mut peer, &parent, "next", Some(child), 3);
+    assert_eq!(next["child"], child);
+    assert_ne!(first["task"], next["task"]);
+    let read = |task: &Value| json!({"name":"task_result","arguments":{"task":task["task"]}});
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([read(&first), read(&next)]));
+    let answers = tool_results(&mut peer, &parent, n);
+    for (index, answer) in ["One pear", "Two plums"].iter().enumerate() {
+        assert_eq!(answers["replies"][index]["answer"], *answer, "{answers}");
+        assert_eq!(answers["replies"][index]["child"]["turn"], index + 1);
+    }
+    let sibling = start_project(&mut peer, &book, "Another parent");
+    assert!(members(&mut peer, &sibling).is_empty());
+    assert_eq!(
+        call(&mut peer, reviewer(&sibling, "cross", Some(child)))["code"],
+        "refused"
+    );
+    let other = start_project(&mut peer, &dir.0.join("Magazine"), "Review a different project");
+    assert!(members(&mut peer, &other).is_empty());
+    assert_eq!(
+        call(&mut peer, reviewer(&other, "cross", Some(child)))["code"],
+        "refused"
+    );
+    fs::write(dir.0.join("finding"), "Three dates").unwrap();
+    let other_task = run_review(&mut peer, &other, "other", None, 2);
+    let fresh = run_review(&mut peer, &parent, "fresh", None, n + 1);
+    for task in [&other_task, &fresh] {
+        let other_child = task["child"].as_str().unwrap();
+        assert_ne!(other_child, child);
+        let record = resume(&mut peer, other_child);
+        assert_eq!(record["turns"].as_array().unwrap().len(), 1);
+        let message = record["turns"][0]["message"].as_str().unwrap();
+        assert!(!message.contains("One pear") && !message.contains("Two plums"));
+    }
+    assert_ne!(other_task["child"], fresh["child"]);
+    let recent = members(&mut peer, &parent);
+    assert_eq!(recent.len(), 1);
+    assert_eq!(recent[0]["child"], fresh["child"]);
+    let deleted = call(&mut peer, json!({"op":"delete","thread":fresh["child"]}));
+    assert_eq!(deleted["reply"], "deleted", "{deleted}");
+    assert!(members(&mut peer, &parent).is_empty());
+    let request = reviewer(&parent, "gone", Some(fresh["child"].as_str().unwrap()));
+    assert_eq!(call(&mut peer, request)["code"], "refused");
+    let unchanged = call(
+        &mut peer,
+        json!({"op":"agent-home","action":"read","path":"global/teams/proof.json"}),
+    );
+    assert_eq!(unchanged["text"], definition);
+    drop(lever);
+}

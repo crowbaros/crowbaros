@@ -302,7 +302,7 @@ impl Service {
                 let roles = roster.offers(&context).ok()?;
                 saved.roles.insert(target.instance.clone(), roles);
             }
-            let context = self.definition_context(&giving.instance.id, project);
+            let context = self.definition_context(&giving.instance.id, project.clone());
             let mut teams = roster.teams(&context).ok()?;
             for team in &mut teams {
                 if team.problem.is_none() {
@@ -313,6 +313,20 @@ impl Service {
                 }
             }
             saved.teams = teams;
+            if let Some((thread, project)) = query.thread.zip(project.as_deref()) {
+                saved.members = self
+                    .recorded()
+                    .teammates(thread, project)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|member| {
+                        self.idle_child(thread, &member.child).ok() == Some(member.access)
+                            && saved
+                                .check_role(&member.role, &member.target, member.access, &targets)
+                                .is_ok()
+                    })
+                    .collect();
+            }
             Some(Box::new(saved))
         });
         reply(Reply::DelegateTargets {

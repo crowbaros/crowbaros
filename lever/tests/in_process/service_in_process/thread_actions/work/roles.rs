@@ -294,3 +294,63 @@ fn project_restrictions_take_precedence_over_team_roles_and_briefs() {
     assert_eq!(reply["ok"], false, "{reply}");
     no_tasks(&pair);
 }
+
+#[test]
+fn a_return_requires_the_same_project_and_current_model_and_an_attached_child() {
+    let mut pair = two_models(FULL);
+    let call = call_for(&pair, "begin", &[assignment("reviewer", MODEL)]);
+    let child = accepted(&pair.response(&call));
+    let mut work = Working {
+        parent: pair.caller.clone(),
+        pair,
+        child: child.clone(),
+    };
+    work.open(1, FULL).unwrap();
+    let listed = |work: &mut Working| {
+        let reply = targets(&mut work.pair);
+        reply["saved"]["members"]
+            .as_array()
+            .is_some_and(|choices| choices.iter().any(|member| member["child"] == child))
+    };
+    assert!(!listed(&mut work));
+    work.end(&child, 1);
+    assert!(listed(&mut work));
+    let mut again = assignment("reviewer", MODEL);
+    again["continue_child"] = json!(child);
+    let follow = call_for(&work.pair, "continue", &[again]);
+    let project = project(&work.pair);
+    work.pair
+        .db
+        .execute(
+            "UPDATE threads SET project_id=NULL,project_state='pending' WHERE id=?1",
+            [&work.parent],
+        )
+        .unwrap();
+    assert!(!listed(&mut work));
+    refused(&work.pair.response(&follow), "fresh");
+    work.pair
+        .db
+        .execute(
+            "UPDATE threads SET project_id=?1,project_state='chosen' WHERE id=?2",
+            [&project, &work.parent],
+        )
+        .unwrap();
+    work.pair
+        .db
+        .execute("UPDATE threads SET model=?1 WHERE id=?2", [OTHER, &child])
+        .unwrap();
+    assert!(!listed(&mut work));
+    assert_eq!(work.pair.response(&follow)["ok"], false);
+    work.pair
+        .db
+        .execute("UPDATE threads SET model=?1 WHERE id=?2", [MODEL, &child])
+        .unwrap();
+    assert!(listed(&mut work));
+    assert_eq!(work.promote()["reply"], "ok");
+    assert!(!listed(&mut work));
+    refused(&work.pair.response(&follow), "fresh");
+    assert_eq!(
+        work.text("SELECT CAST(count(*) AS TEXT) FROM tasks WHERE child_thread=?1", &child),
+        "1"
+    );
+}

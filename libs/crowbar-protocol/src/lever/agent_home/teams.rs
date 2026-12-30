@@ -1,6 +1,7 @@
 use crate::lever::{
     Assignment, DefinitionPath, DelegateAccess, DelegateModel, DelegateStatus, DelegateTarget, MAX_ACTIVE_DELEGATES,
-    ResolvedDefinition, RoleOffer, SavedDelegates, is_valid_instance_id, is_valid_model_id,
+    ResolvedDefinition, RoleOffer, SavedDelegates, SendDelegate, is_valid_instance_id, is_valid_model_id,
+    resolve_delegate_target,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeSet;
@@ -46,6 +47,15 @@ pub struct MemberTarget {
 }
 
 impl MemberTarget {
+    pub fn request(&self, access: DelegateAccess) -> SendDelegate {
+        SendDelegate::Exact {
+            access,
+            instance: self.instance.clone(),
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+        }
+    }
+
     pub fn matches(&self, instance: &str, model: &str, effort: &str) -> bool {
         self.instance == instance && self.model == model && self.effort == effort
     }
@@ -127,6 +137,31 @@ impl TeamOffer {
 impl SavedDelegates {
     pub fn role(&self, instance: &str, name: &str) -> Option<&RoleOffer> {
         self.roles.get(instance)?.iter().find(|role| role.name == name)
+    }
+
+    pub fn check_role(
+        &self,
+        role: &str,
+        choice: &MemberTarget,
+        access: DelegateAccess,
+        targets: &[DelegateTarget],
+    ) -> Result<(), String> {
+        let offer = self
+            .role(&choice.instance, role)
+            .ok_or_else(|| format!("Role {role} is unavailable here."))?;
+        if let Some(reason) = &offer.problem {
+            return Err(reason.clone());
+        }
+        resolve_delegate_target(targets, &choice.request(access))?;
+        let mode = targets
+            .iter()
+            .find(|target| target.instance == choice.instance)
+            .and_then(|target| target.mode.as_deref())
+            .unwrap_or_default();
+        if let Some(reason) = offer.requires.refusal(access, mode) {
+            return Err(format!("{role}. {reason}"));
+        }
+        Ok(())
     }
 
     pub fn member_problem(&self, member: &TeamMember, targets: &[DelegateTarget]) -> Option<String> {

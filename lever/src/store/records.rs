@@ -242,6 +242,15 @@ pub(crate) enum FleetGroup {
     },
 }
 
+pub(crate) const DIFFERENT_MEMBER: &str =
+    "This teammate needs the same parent, project, role, harness, Model and effort. Start fresh to change them.";
+
+pub(crate) enum PreviousRole {
+    Ordinary,
+    Same(Box<crowbar_protocol::lever::TaskRole>),
+    Different,
+}
+
 pub(crate) struct ResolvedRole {
     pub context: crowbar_protocol::lever::DefinitionContext,
     pub offer: crowbar_protocol::lever::RoleOffer,

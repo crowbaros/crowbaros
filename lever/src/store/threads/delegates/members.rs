@@ -1,0 +1,93 @@
+use super::{Assignment, DelegateGroup, Store, from_json, limited_to};
+use crate::store::PreviousRole;
+use crowbar_protocol::lever::{MemberTarget, TaskRole, Teammate};
+use rusqlite::{OptionalExtension, params};
+
+fn failed(error: rusqlite::Error) -> String {
+    format!("could not check previous teammates: {error}")
+}
+
+impl Store {
+    pub(crate) fn previous_role(&self, request: &DelegateGroup, choice: &Assignment) -> Result<PreviousRole, String> {
+        let Some(child) = &choice.continue_child else {
+            return Ok(PreviousRole::Ordinary);
+        };
+        let row = self
+            .conn
+            .prepare_cached(
+                "SELECT m.value AS saved_role,p.value,
+                    t.instance=?3 AND t.model=?4 AND t.effort=?5 AS same_target
+             FROM tasks t JOIN task_groups g ON g.id=t.group_id
+             LEFT JOIN meta m ON m.key='task_role:'||t.id
+             LEFT JOIN meta p ON p.key='task_project:'||g.id
+             WHERE t.child_thread=?1 AND g.parent_thread=?2 ORDER BY t.child_turn DESC LIMIT 1",
+            )
+            .and_then(|mut query| {
+                query
+                    .query_row(
+                        params![child, request.thread, choice.instance, choice.model, choice.effort],
+                        |row| {
+                            let saved: Option<Box<TaskRole>> = row
+                                .get::<_, Option<String>>("saved_role")?
+                                .map(|data| from_json(row, "saved_role", &data))
+                                .transpose()?;
+                            Ok((saved, row.get::<_, Option<String>>(1)?, row.get::<_, bool>(2)?))
+                        },
+                    )
+                    .optional()
+            })
+            .map_err(failed)?;
+        match (row, &choice.role) {
+            (Some((None, _, _)), None) => Ok(PreviousRole::Ordinary),
+            (Some((Some(saved), Some(project), true)), Some(role))
+                if role == &saved.role.name
+                    && (request.team.is_none() || request.team == saved.team)
+                    && self.delegation_project(&request.thread)?.as_ref() == Some(&project) =>
+            {
+                Ok(PreviousRole::Same(saved))
+            }
+            _ => Ok(PreviousRole::Different),
+        }
+    }
+
+    pub(crate) fn teammates(&self, parent: &str, project: &str) -> Result<Vec<Teammate>, String> {
+        let mut query = self.conn.prepare_cached(
+            "WITH ranked AS (
+                SELECT t.id,t.child_thread,t.child_turn,t.limited_to,t.instance,t.model,t.effort,t.ended_at,t.cwd,
+                       m.value->>'$.team' AS team,m.value->>'$.name' AS role,g.seq,
+                       row_number() OVER (PARTITION BY m.value->>'$.team',m.value->>'$.name' ORDER BY g.seq DESC,t.position) AS number
+                FROM task_groups g JOIN tasks t ON g.id=t.group_id
+                JOIN meta m ON m.key='task_role:'||t.id
+                JOIN meta p ON p.key='task_project:'||g.id AND p.value=?2
+                WHERE g.parent_thread=?1 AND t.state<>'refused'
+            )
+            SELECT r.team,r.role,r.child_thread,r.id,r.limited_to,r.instance,r.model,r.effort
+            FROM ranked r JOIN threads c ON c.id=r.child_thread JOIN threads giver ON giver.id=?1
+            WHERE r.number=1 AND r.ended_at IS NOT NULL AND r.cwd=giver.cwd
+              AND NOT c.archived AND NOT c.waits_stopped AND NOT c.needs_history AND NOT c.needs_handoff
+              AND c.harness_instance=r.instance AND c.session_instance=r.instance AND c.harness_session_id<>''
+              AND c.model=r.model AND c.effort=r.effort
+              AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=c.id)
+              AND NOT EXISTS (SELECT 1 FROM tasks WHERE child_thread=c.id AND child_turn>r.child_turn)
+            ORDER BY r.seq DESC,r.role LIMIT 24"
+        ).map_err(failed)?;
+        query
+            .query_map(params![parent, project], |row| {
+                Ok(Teammate {
+                    team: row.get(0)?,
+                    role: row.get(1)?,
+                    child: row.get(2)?,
+                    task: row.get(3)?,
+                    access: limited_to(row)?,
+                    target: MemberTarget {
+                        instance: row.get(5)?,
+                        model: row.get(6)?,
+                        effort: row.get(7)?,
+                    },
+                })
+            })
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+}

@@ -230,7 +230,13 @@ impl Service {
         }
         let earlier = match &choice.continue_child {
             Some(child) if self.review_reserved(child, self.slot(request, member)) => return Err(denied(BUSY)),
-            Some(child) => Some((child, self.idle_child(&request.thread, child)?)),
+            Some(child) => {
+                let access = self.idle_child(&request.thread, child)?;
+                if !self.recorded().same_member(request, choice).map_err(storage)? {
+                    return Err(denied(crate::store::DIFFERENT_MEMBER));
+                }
+                Some((child, access))
+            }
             None => None,
         };
         let asked = match earlier {
@@ -684,7 +690,7 @@ impl Service {
             })
     }
 
-    fn idle_child(&self, parent: &str, child: &str) -> Result<DelegateAccess, Refusal> {
+    pub(super) fn idle_child(&self, parent: &str, child: &str) -> Result<DelegateAccess, Refusal> {
         let record = self.recorded();
         if child == parent
             || record

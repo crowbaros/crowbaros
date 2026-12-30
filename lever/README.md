@@ -5003,6 +5003,23 @@ the entire team from starting. A later runtime failure still belongs to
 its own task. Use a new key to give new work. Omitting `team` keeps the
 ordinary single assignment and group paths available.
 
+**Return to a teammate.** Ask to return to the reviewer from this thread.
+`delegate_targets` lists the latest idle teammate for each team and role
+under `saved.members`, including the earlier task, child thread and exact
+choice. An individual role can also have an idle teammate. Pass that
+`child` as `continue_child`, with the same `role`, instance, Model, effort
+and access. A single returning member needs no `team`. The task still
+records the team it came from. Lever checks the current role and project
+rules again. The child resumes its own session even after Lever restarts.
+Use `task_result` with either task ID to inspect that assignment.
+
+A different parent, even in the same project, gets a fresh child. A
+different project, role, harness, Model or effort also requires a fresh
+start. Omit `continue_child` for that, or whenever a review should be
+independent. A promoted, busy or deleted child cannot take a follow-up.
+Deleting the latest child does not bring an older one back into the list.
+Personal roles and teams carry no record of any of these assignments.
+
 The receipt confirms that Lever saved the assignments together with the
 first turn of each child starting right away. Follow [tasks](#tasks) to see how they end. A failed launch ends
 only its own task. Repeat the same request with the same key on that turn to

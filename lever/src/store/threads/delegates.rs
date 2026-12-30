@@ -1,4 +1,5 @@
 mod fleet;
+mod members;
 
 use super::returns::{Arrival, CHOICE_CAN_STAND, HOLD_RETURNS, STILL_REPORTS, TO_REPORT};
 use super::{
@@ -1117,6 +1118,15 @@ impl Store {
                         *free = free.saturating_sub(1);
                     }
                 }
+                let prior = if matches!(plan, DelegatePlan::Refused { .. }) {
+                    None
+                } else {
+                    match self.previous_role(request, choice)? {
+                        crate::store::PreviousRole::Ordinary => None,
+                        crate::store::PreviousRole::Same(role) => Some(role),
+                        crate::store::PreviousRole::Different => return Err(crate::store::DIFFERENT_MEMBER.into()),
+                    }
+                };
                 self.check_continued(request, folder, choice, plan, now)?;
                 let (child, turn) = self
                     .begin_child(&request.thread, cwd, choice, &request.prompt(choice), plan, now)?
@@ -1162,8 +1172,11 @@ impl Store {
                     .map_err(|e| format!("could not save the task: {e}"))?;
                 if let Some(role) = request.role(choice) {
                     let saved = crowbar_protocol::lever::TaskRole {
-                        team: request.team.clone(),
-                        team_source: request.team_offer.as_ref().and_then(|team| team.source.clone()),
+                        team: request.team.clone().or_else(|| prior.as_ref()?.team.clone()),
+                        team_source: match &request.team_offer {
+                            Some(team) => team.source.clone(),
+                            None => prior.and_then(|role| role.team_source),
+                        },
                         role: role.offer.clone(),
                         revision: role.revision.clone(),
                         supplied: None,
