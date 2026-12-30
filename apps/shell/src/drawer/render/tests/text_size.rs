@@ -298,6 +298,49 @@ impl Nodes {
 }
 
 #[test]
+fn a_return_shows_both_the_access_and_messages_in_a_narrow_drawer_at_large_text() {
+    use crate::agent::{AgentIntent, slash::Run};
+    use crowbar_protocol::lever::TurnDelegate;
+    let (mut cx, model) = super::large_text_drawer(new_thread_before_inventory);
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 1080., false, cx));
+    win.simulate_resize(size(px(360.), px(960.)));
+    let target = json!({"instance":"work","model":"one","effort":"high"});
+    let mut data = target.clone();
+    data["access"] = json!("commands");
+    data["saved"] = json!({"messages":true,"members":[
+        {"target":target,"role":"reviewer","access":"commands","continue_child":"first"}
+    ]});
+    let delegate: TurnDelegate = serde_json::from_value(data).unwrap();
+    let description = delegate.saved.as_ref().unwrap().details();
+    win.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            v.dispatch_intent(
+                AgentIntent::Pick(Run::PickDelegate {
+                    prefix: "Check again ".into(),
+                    delegate,
+                }),
+                w,
+                cx,
+            );
+        });
+    });
+    win.run_until_parked();
+    let tools = Nodes::shown(win).named(Role::Label, &description);
+    let row = win.debug_bounds("staged-delegate-model").unwrap();
+    let remove = control_bounds(&view, win, "remove-staged-delegate").unwrap();
+    assert!(inside(tools, win.debug_bounds("staged-material").unwrap()), "{tools:?}");
+    assert!(!overlap(tools, row) && !overlap(tools, remove));
+    let text = "Read-only commands · Messages on";
+    let width = shaped(&view, win, text, text_size(20).scale(style::META), FontWeight::NORMAL);
+    assert!(
+        tools.size.width >= px(width) || tools.size.height >= row.size.height * 2.,
+        "{width} in {tools:?}"
+    );
+}
+
+#[test]
 fn the_delegate_picker_keeps_keyboard_help_in_a_narrow_drawer_at_large_text() {
     let (mut cx, model) = super::large_text_drawer(new_thread_before_inventory);
     cx.update(crate::ui::bind_keys);

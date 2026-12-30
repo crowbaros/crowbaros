@@ -236,7 +236,7 @@ impl Tray<'_, '_> {
                 };
                 title = format!("{} · {title}", member.role);
                 if choice.messages {
-                    tools.push_str(" · Messages on");
+                    tools.push_str("\nMessages on");
                 }
             }
         }
@@ -323,7 +323,6 @@ impl Tray<'_, '_> {
                             .role(Role::Label)
                             .aria_label(description.clone())
                             .w_full()
-                            .truncate()
                             .text_size(p.interface.px(style::META))
                             .line_height(p.interface.line(16.))
                             .text_color(rgb(p.muted))
