@@ -3767,6 +3767,16 @@ from what [Lever supports today](../lever/README.md#delegate).
   state immediately before writing and keeps its receipt and recovery files
   independently of turn retention. Both operations use the same file store,
   conflict checks and staged, recoverable file swaps.
+- **Undo follows the selected work.** Resolve tasks through their parent
+  and assigned turns, groups through their tasks and threads through
+  their own turns. Check each saved folder against its current project
+  or copy. A comparison establishes which files differ. Ownership needs
+  a reliable edit report too. Use the recorded order of point starts
+  and ends to separate later work from concurrent edits. Reverse selected
+  contributions in memory newest first, leaving a whole file in place on
+  an inseparable change. Bind the preview to the selection and all the
+  files checked. Journal a restore under that selection before writing so
+  the person can review an interrupted undo or take it back.
 
 ### Capabilities and specialized Models
 
