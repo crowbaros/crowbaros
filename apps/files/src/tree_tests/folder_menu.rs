@@ -314,8 +314,7 @@ fn a_folder_that_refuses_changes_says_so_after_new_folder_and_paste(cx: &mut Tes
     let folder_refused = alerts(win);
     app.update(win, |app, cx| {
         app.controller.error = None;
-        let paste = app.controller.start_paste(0).unwrap();
-        app.spawn_mutation(paste, cx);
+        app.paste_into_active(cx);
     });
     win.run_until_parked();
     let paste_refused = alerts(win);
@@ -352,8 +351,14 @@ fn paste_is_offered_only_while_the_clipboard_holds_files(cx: &mut TestAppContext
         press(win, MouseButton::Right, at);
         choose(win, "Paste");
         assert!(!menu_is_open(win), "{take}");
-        let said = app.update(win, |app, _| app.controller.error.take());
-        assert_eq!(said.as_deref(), Some("The clipboard contains no files."), "{take}");
+        win.run_until_parked();
+        assert_eq!(
+            app.read_with(win, |app, _| app.controller.error.clone()),
+            None,
+            "{take}"
+        );
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3, "{take}");
+        assert_eq!(offered(win), take == "ctrl-c");
         win.simulate_keystrokes("ctrl-alt-c");
         assert!(!offered(win), "a path as text");
     }

@@ -59,9 +59,13 @@ impl Seat {
     }
 
     fn copy(&mut self, item: ClipboardItem) -> Offer {
+        self.copy_with_data(item, None)
+    }
+
+    fn copy_with_data(&mut self, item: ClipboardItem, data: Option<Rc<dyn std::any::Any>>) -> Offer {
         let marker = self
             .clipboard
-            .set(item)
+            .set(item, data)
             .unwrap_or_else(|| panic!("clipboard refused the copy"));
         let types = self
             .clipboard
@@ -296,7 +300,7 @@ fn no_live_source_is_evicted_when_cancellations_are_missing() {
         seat.copy(file(&i.to_string()));
         seat.primary(&i.to_string());
     }
-    assert!(seat.clipboard.set(file("extra")).is_none());
+    assert!(seat.clipboard.set(file("extra"), None).is_none());
     assert!(seat.clipboard.set_primary("extra".to_owned().into()).is_none());
     assert_eq!(seat.receive(&first, "text/uri-list"), b"file:///first\r\n");
     assert_eq!(seat.receive(&primary, "text/plain"), b"primary");
@@ -403,4 +407,33 @@ fn an_app_can_finish_a_copy_after_encoding_on_a_worker(cx: &mut gpui::TestAppCon
     cx.run_until_parked();
     let expected = Image::from_bytes(ImageFormat::Png, vec![0, 5, 255]);
     assert_eq!(cx.read_from_clipboard(), Some(ClipboardItem::new_image(&expected)));
+}
+
+#[test]
+fn only_the_offered_source_returns_its_private_state_until_cancelled() {
+    let mut seat = Seat::new().unwrap();
+    let state = Rc::new("private");
+    let weak = Rc::downgrade(&state);
+    let changes = Rc::new(std::cell::Cell::new(0));
+    let observed = changes.clone();
+    seat.clipboard
+        .on_change(Box::new(move || observed.set(observed.get() + 1)));
+    let a = seat.copy_with_data(file("same"), Some(state));
+    let b = seat.copy(file("same"));
+    assert_eq!(a.types, b.types);
+    assert!(seat.clipboard.local_data().is_none());
+    seat.select(&a);
+    let data = seat.clipboard.local_data().unwrap().downcast::<&str>().unwrap();
+    assert!(Rc::ptr_eq(&data, &weak.upgrade().unwrap()));
+    drop(data);
+    seat.select(&b);
+    assert!(seat.clipboard.local_data().is_none());
+    seat.select(&Seat::new().unwrap().copy(file("same")));
+    assert!(seat.clipboard.local_data().is_none());
+    seat.select(&a);
+    assert!(seat.clipboard.local_data().is_some());
+    seat.clipboard.cancel(&a.marker);
+    assert!(seat.clipboard.local_data().is_none());
+    assert!(weak.upgrade().is_none());
+    assert_eq!(changes.get(), 5);
 }

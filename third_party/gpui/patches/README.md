@@ -420,9 +420,17 @@ its item. A connection can hold 128 live sources of each kind, enough for
 the person, all 64 threads and pending replacements. At the limit GPUI
 refuses a new copy until a source is cancelled.
 
-For an image or frame that takes time to encode, call
-`App::clipboard_writer` during the input and use its writer once the
-bytes are ready. It keeps the initiating Wayland serial and a weak reference
+`App::write_to_clipboard_with_local_data` keeps app state alongside the
+source. Only `App::local_clipboard_data` on that source's own offer can
+retrieve it. Files uses it to track which cuts have been used or dismissed,
+even when two cuts contain the same files. It reads the paths and file
+identities from the offered bytes. `App::refresh_on_clipboard_change`
+keeps the cut marks and an open Paste menu current when the offer changes.
+
+For a write that will finish later, call `App::clipboard_writer` during
+the input and use its writer once the bytes are ready. Files uses this
+writer to clear a completed cut if the clipboard revision still matches.
+The writer keeps the initiating Wayland serial and a weak reference
 to the connection. The writer reports whether it submitted the request.
 Only the compositor knows whether it accepted it.
 

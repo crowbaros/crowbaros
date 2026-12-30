@@ -31,14 +31,15 @@ fn a_tree_act_supplies_a_selection_serial_only_during_dispatch() {
     assert!(selection.contains("super::clipboard::selection_serial("));
     assert!(selection.contains("self.tree_serial,"));
     assert!(selection.contains("self.serial_tracker.selection_serial()"));
-    for kind in ["primary", "clipboard"] {
+    assert!(client.contains("self.write_to_clipboard_with_local_data(item, None);"));
+    for kind in ["primary", "clipboard_with_local_data"] {
         let write = between(&client, &format!("fn write_to_{kind}("), "\n    }");
         assert!(write.contains("state.selection_serial()"));
     }
     let writer = between(&client, "fn clipboard_writer(", "\n    }");
     assert!(writer.contains("super::clipboard::clipboard_writer("));
     assert!(writer.contains("WaylandClientState::selection_serial,"));
-    assert!(writer.contains("WaylandClientState::offer_clipboard,"));
+    assert!(writer.contains("state.offer_clipboard(serial, item, None)"));
     assert!(source("gpui/src/app.rs").contains("self.platform.clone().clipboard_writer()"));
     assert!(source("gpui_linux/src/linux/platform.rs").contains("return connection.clipboard_writer();"));
 }
@@ -94,6 +95,7 @@ fn a_stretched_layer_axis_is_asked_for_at_zero_again() {
 fn wayland_image_clipboard_routes_offers_and_transfers_through_the_tested_selector() {
     let client = source("gpui_linux/src/linux/wayland/client.rs");
     let write = between(&client, "    fn offer_clipboard(", "\n    }");
+    assert!(write.contains("self.clipboard.set(item, data)"));
     assert!(write.contains("DataSourceKind::Clipboard(source.clone())"));
     assert!(write.contains("for mime_type in self.clipboard.mime_types(&source)"));
     assert!(write.contains("data_source.offer(source)"));
@@ -107,8 +109,8 @@ fn wayland_image_clipboard_routes_offers_and_transfers_through_the_tested_select
         assert!(client.contains(&format!("state.clipboard.cancel{suffix}(source);")));
     }
     let clipboard = source("gpui_linux/src/linux/wayland/clipboard.rs");
-    assert!(clipboard.contains("data::mime_types(contents.entries())"));
-    assert!(clipboard.contains("data::bytes_for_mime(contents.entries(), &mime_type, source)"));
+    assert!(clipboard.contains("data::mime_types(contents.item.entries())"));
+    assert!(clipboard.contains("data::bytes_for_mime(contents.item.entries(), &mime_type, source)"));
     assert!(clipboard.contains("self.send_bytes(fd, bytes)"));
 }
 
@@ -126,7 +128,7 @@ fn files_clipboard_and_drag_reach_the_app() {
     let clipboard = source("gpui_linux/src/linux/wayland/clipboard.rs");
     let set = between(
         &clipboard,
-        "    pub fn set(&mut self, item: ClipboardItem) -> Option<String> {",
+        "    pub fn set(&mut self, item: ClipboardItem, data:",
         "\n    }\n",
     );
     assert!(set.contains("self.revision += 1;"));
