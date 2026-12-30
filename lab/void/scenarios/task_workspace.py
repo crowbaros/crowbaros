@@ -145,10 +145,11 @@ def run(session):
             stub.click_control('task-preview:' + task['task'], click=session.click)
             previews.add('task-preview-visit:' + task['task'])
             session.wait(f'{app} has a live preview and the draft has no shares', ready)
-        start = session.wait('Both previews fit beside their workspace controls', ready)
-        session.scroll(1080, 420, direction='up')
-        before = session.wait('The drawer is partway up the record',
-                              lambda: (place := ready()) and place[visit] > start[visit] and place)
+        session.scroll(1080, 420, direction='up', count=12)
+        session.wait('Scrolling away hides both assignments and pictures',
+                     lambda: controls(session.agent_view(), parent, pair, NOTE) == {})
+        session.scroll(1080, 420, direction='down', count=12)
+        before = session.wait('Both pictures return with their workspace controls without another press', ready)
         session.check('Both live owners match their receipts', at(session.snapshot(), home, None, initial))
         drawer.frame(session, 'workspace-02-previews', min_canvas=0.20)
         stub.click_control('task-preview-visit:' + right['task'], click=session.click)
@@ -162,7 +163,16 @@ def run(session):
         for task in pair:
             stub.click_control('task-preview:' + task['task'], click=session.click)
         previews.clear()
-        session.wait('Hiding both previews leaves the original controls and draft', ready)
+        start = session.wait('Hiding both previews leaves the original controls and draft', ready)
+        session.scroll(1080, 420, direction='up')
+        before = session.wait('The drawer is partway up the record',
+                              lambda: (place := ready()) and place[visit] > start[visit] and place)
+        stub.click_control(visit, click=session.click)
+        session.wait('Visit works without previews and keeps the reading position',
+                     lambda: at(session.snapshot(), home, right['child'], initial) and ready() == before)
+        stub.click_control(visit, click=session.click)
+        session.wait('Back keeps the same position without previews',
+                     lambda: at(session.snapshot(), home, None, initial) and ready() == before)
         session.type(' here')
         session.wait('The keyboard continues the unsent parent draft',
                      lambda: controls(session.agent_view(), parent, pair, NOTE + ' here'))
