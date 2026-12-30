@@ -488,6 +488,8 @@ fn reply_before(stream: &mut FramedStream, deadline: Instant) -> Option<Reply> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    mod paired;
+
     use super::*;
     use crowbar_ipc::frames::{encode_frame, state_version};
     use crowbar_protocol::lever::{CopyStart, ProjectInfo, ProjectPage, ProjectScript, ProjectScriptStatus};

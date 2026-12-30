@@ -1,0 +1,241 @@
+use super::*;
+use crowbar_protocol::lever::FleetTaskId;
+
+#[test]
+fn a_new_goal_from_a_scoped_message_can_send_work_before_and_after_the_messages_goal_stops() {
+    let mut work = Linked::new();
+    let (_route, address) = work.owner.route(&work.pair);
+    let second = call(
+        &mut work.origin.person,
+        json!({
+            "op":"change-goal","version":1,"project":work.read["project"],"thread":work.origin.thread,
+            "key":format!("{:032x}",3),"change":{"kind":"add","turn":2,"text":"Check the second edition"}
+        }),
+    );
+    assert_eq!(second["reply"], "goal-changed", "{second}");
+    let goal = second["goal"]["goal"].as_str().unwrap();
+    let original = work.stop["change"]["goal"].as_str().unwrap();
+    let mut assigned = Vec::new();
+    for key in ["before", "after"] {
+        let mut request = work.request(key, "wait");
+        request["operation"]["turn"] = json!(2);
+        request["operation"]["assignment"]["goal"]["goal"] = json!(goal);
+        let saved = call(&mut work.origin.person, request);
+        assert_eq!(saved["result"], "assigned", "{saved}");
+        let task = saved["tasks"][0].as_str().unwrap();
+        let receipt = work.sync(task, address);
+        assert_eq!(receipt["response"]["state"], "working", "{receipt}");
+        assigned.push(task.to_owned());
+        if key == "before" {
+            stop_goal(&mut work.origin, &work.stop);
+        }
+        let page = call(&mut work.origin.person, work.read.clone());
+        assert!(page["status"][original]["tasks"].as_array().is_none_or(Vec::is_empty));
+        let tasks = page["status"][goal]["tasks"].as_array().unwrap();
+        assert_eq!(tasks.len(), assigned.len());
+        for id in &assigned {
+            assert!(
+                tasks
+                    .iter()
+                    .any(|row| row["id"] == *id && row["paired"]["view"]["state"] == "working")
+            );
+        }
+    }
+    let mut stop = work.stop.clone();
+    stop["key"] = json!(format!("{:032x}", 4));
+    stop["change"]["goal"] = json!(goal);
+    stop_goal(&mut work.origin, &stop);
+    for task in &assigned {
+        work.sync(task, address);
+    }
+    work.owner.wait_for("stopped", 2);
+}
+
+fn unconfirmed(unlink: bool) {
+    let mut work = Linked::new();
+    let task = work.assign("check", "wait");
+    lifecycle::miss_contact(&mut work.origin, &task);
+    if unlink {
+        let reply = call(
+            &mut work.origin.person,
+            json!({"op":"linked-project","action":"unlink","link":work.link}),
+        );
+        assert_eq!(reply["result"], "unlinked", "{reply}");
+    } else {
+        let edited = call(
+            &mut work.origin.person,
+            json!({
+                "op":"change-goal","version":1,"project":work.read["project"],"thread":work.origin.thread,
+                "key":format!("{:032x}",3),"change":{"kind":"edit","goal":work.stop["change"]["goal"],
+                "expected_revision":1,"text":"Only the second edition"}
+            }),
+        );
+        assert_eq!(edited["goal"]["revision"], 2, "{edited}");
+    }
+    let (_route, address) = work.owner.route(&work.pair);
+    let unknown = work.sync(&task, address);
+    assert_eq!(unknown["response"]["state"], "unconfirmed", "{unknown}");
+    assert!(work.owner.tasks().is_empty());
+    let row = task_on_goal(&mut work.origin, &work.read, &task);
+    let group = row["group"].as_str().unwrap();
+    let parent = work.origin.thread.clone();
+    let directory = work.origin.directory.0.clone();
+    let terminal = crate::codex::promotion::terminal(&directory, &work.origin.lever);
+    let (ok, status) = terminal(&["project", work.read["project"].as_str().unwrap(), "--status"], "");
+    assert!(
+        ok && status.contains(&format!("crowbar-agent stop-group {parent} {group}")),
+        "{status}"
+    );
+    let (ok, report) = terminal(&["stop-group", &parent, group], "");
+    assert!(ok, "{report}");
+    assert_eq!(work.sync(&task, address)["response"]["state"], "stopped");
+    assert!(work.owner.tasks().is_empty());
+}
+
+#[test]
+fn after_an_edit_the_person_can_end_an_unconfirmed_assignment_that_never_arrived() {
+    unconfirmed(false);
+}
+
+#[test]
+fn after_unlinking_the_person_can_end_an_unconfirmed_assignment_that_never_arrived() {
+    unconfirmed(true);
+}
+
+#[test]
+fn repeating_a_terminal_assignment_after_it_took_the_last_place_recovers_the_same_member() {
+    let mut work = Linked::new();
+    let (_route, address) = work.owner.route(&work.pair);
+    let offer = call(&mut work.origin.person, targets(&work.link, address));
+    let room = offer["response"]["capacity"]["available"].as_u64().unwrap();
+    assert!((1..=3).contains(&room));
+    for n in 1..room {
+        let task = work.assign(&format!("other-{n}"), "wait");
+        assert_eq!(work.sync(&task, address)["response"]["state"], "working");
+    }
+    let directory = work.origin.directory.0.clone();
+    let terminal = crate::codex::promotion::terminal(&directory, &work.origin.lever);
+    let address_text = address.to_string();
+    let args = [
+        "fleet",
+        "assign-goal",
+        work.read["project"].as_str().unwrap(),
+        &work.pair.peer.id.0,
+        &address_text,
+        offer["response"]["linked"]["id"].as_str().unwrap(),
+        work.stop["change"]["goal"].as_str().unwrap(),
+        "1",
+        "last",
+        "fixture",
+        "fixture",
+        "high",
+        "commands",
+        "wait",
+    ];
+    let (ok, first) = terminal(&args, "");
+    assert!(ok, "{first}");
+    let task = first
+        .lines()
+        .find_map(|line| line.strip_prefix("Task "))
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap();
+    let filled = call(&mut work.origin.person, targets(&work.link, address));
+    assert_eq!(filled["response"]["capacity"]["available"], 0);
+    let (ok, second) = terminal(&args, "");
+    assert!(
+        ok && second.contains(task) && !second.contains("Nothing sent"),
+        "{second}"
+    );
+    assert_eq!(work.owner.tasks().len(), room as usize);
+    assert_eq!(work.origin.tasks().len(), room as usize);
+}
+
+#[test]
+fn a_brief_that_is_too_large_is_distinct_from_a_private_brief() {
+    let mut work = Linked::new();
+    let big = work.request("big", &"a".repeat(50 * 1024));
+    let reply = call(&mut work.origin.person, big);
+    assert_eq!(reply["reply"], "error");
+    let message = reply["message"].as_str().unwrap();
+    assert!(
+        message.contains("brief") && message.contains("KiB") && !message.contains("private"),
+        "{message}"
+    );
+    assert!(work.origin.tasks().is_empty() && work.owner.tasks().is_empty());
+}
+
+fn sized_start(work: &Linked, task: &str, bytes: usize) -> FleetTaskCall {
+    let binding: String = work
+        .origin
+        .db()
+        .query_row("SELECT binding FROM fleet_outbox WHERE task=?1", [task], |r| r.get(0))
+        .unwrap();
+    let id: FleetTaskId = serde_json::from_str(&binding).unwrap();
+    let call_for = |brief: &str| FleetTaskCall::Start {
+        id: id.clone(),
+        work: member(&work.pair, &work.owner, brief).work,
+    };
+    let size = |call: &FleetTaskCall| {
+        serde_json::to_vec(&FleetCall::Task(Box::new(call.clone())))
+            .unwrap()
+            .len()
+    };
+    let len = bytes - size(&call_for(""));
+    let brief = format!("{}{}", r#"""#.repeat(len / 2), "a".repeat(len % 2));
+    let start = call_for(&brief);
+    assert!(serde_json::to_vec(&start).unwrap().len() <= 40 * 1024);
+    assert_eq!(size(&start), bytes);
+    start
+}
+
+#[test]
+fn refusing_an_oversized_saved_operation_leaves_it_unsent_and_locally_stoppable() {
+    let mut work = Linked::new();
+    let task = work.assign("read", "wait");
+    let FleetTaskCall::Start { work: oversized, .. } = sized_start(&work, &task, 40 * 1024 + 1) else {
+        panic!()
+    };
+    let db = work.origin.db();
+    db.execute(
+        "UPDATE fleet_outbox SET work=?2 WHERE task=?1",
+        [&task, &serde_json::to_string(&oversized).unwrap()],
+    )
+    .unwrap();
+    let (_route, address) = work.owner.route(&work.pair);
+    assert_eq!(work.sync(&task, address)["reply"], "error");
+    assert!(work.owner.tasks().is_empty());
+    let contact: i64 = db
+        .query_row("SELECT contact FROM fleet_outbox WHERE task=?1", [&task], |r| r.get(0))
+        .unwrap();
+    assert_eq!(contact, 0);
+    assert_eq!(work.paired(&task)["view"]["unconfirmed"], false);
+    stop_goal(&mut work.origin, &work.stop);
+    assert_eq!(work.paired(&task)["view"]["state"], "stopped");
+}
+
+#[test]
+fn the_whole_start_call_must_fit_before_saving_or_recording_a_contact() {
+    let mut work = Linked::new();
+    let probe = work.assign("probe", "wait");
+    for extra in [1, 0] {
+        let FleetTaskCall::Start { work: assignment, .. } = sized_start(&work, &probe, 40 * 1024 + extra) else {
+            panic!()
+        };
+        let key = if extra > 0 { "too-large" } else { "fits" };
+        let request = work.request(key, &assignment.brief);
+        assert!(serde_json::to_vec(&request["operation"]["assignment"]).unwrap().len() <= 40 * 1024);
+        let saved = call(&mut work.origin.person, request);
+        if extra > 0 {
+            assert_eq!(saved["reply"], "error", "{saved}");
+            assert_eq!(work.origin.tasks().len(), 1);
+            continue;
+        }
+        assert_eq!(saved["result"], "assigned", "{saved}");
+        let task = saved["tasks"][0].as_str().unwrap();
+        let (_route, address) = work.owner.route(&work.pair);
+        assert_ne!(work.sync(task, address)["reply"], "error");
+        assert_eq!(work.owner.tasks().len(), 1);
+    }
+}

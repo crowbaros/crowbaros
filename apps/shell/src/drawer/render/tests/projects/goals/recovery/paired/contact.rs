@@ -1,0 +1,82 @@
+use super::*;
+
+fn inspect(d: &mut Drawer<'_>) -> u64 {
+    d.keys("l");
+    let (serial, _, None) = next(d) else { panic!() };
+    deliver_event(&d.view, d.win, response(serial, Ok(PairedAnswer::Links(vec![link()]))));
+    d.click("goal-machine:pair");
+    d.win.simulate_input("127.0.0.1:4567");
+    d.keys("enter");
+    let (serial, _, None) = next(d) else { panic!() };
+    serial
+}
+
+#[gpui::test]
+fn retry_after_a_failed_inspection_uses_the_address_the_person_sees(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    let serial = inspect(&mut d);
+    d.keys("backspace");
+    d.win.simulate_input("8");
+    d.win.run_until_parked();
+    deliver_event(&d.view, d.win, response(serial, Err("Check the address.".into())));
+    let displayed = d
+        .view
+        .read_with(d.win, |view, cx| view.project_search.read(cx).text().to_owned());
+    assert!(
+        matches!(displayed.as_str(), "127.0.0.1:4567" | "127.0.0.1:4568"),
+        "{displayed}"
+    );
+    d.keys("enter");
+    let (_, Request::GoalTask { operation }, None) = next(&d) else {
+        panic!()
+    };
+    let LinkedGoalTask::Targets { address, .. } = *operation else {
+        panic!()
+    };
+    assert_eq!(address.to_string(), displayed);
+}
+
+#[gpui::test]
+fn a_fifty_kibibyte_paste_cannot_replace_or_send_the_existing_paired_brief(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    let serial = inspect(&mut d);
+    deliver_event(&d.view, d.win, response(serial, Ok(offer())));
+    d.click("goal-harness:0");
+    d.win.simulate_input("Read the index");
+    d.keys("ctrl-a");
+    d.win
+        .update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("é".repeat(25 * 1024))));
+    d.keys("ctrl-v");
+    let field = d.view.read_with(d.win, |v, _| v.goal_form().brief.clone());
+    let (bytes, error) = field.read_with(d.win, |field, _| (field.text().len(), field.unresolved_paste()));
+    assert_eq!(bytes, "Read the index".len());
+    assert_eq!(error, Some(crate::agent::controller::PasteFailure::TooLong));
+    d.keys("ctrl-enter");
+    assert!(
+        d.commands
+            .try_iter()
+            .all(|cmd| !matches!(cmd, AgentCommand::PairedGoal { .. }))
+    );
+}
+
+#[gpui::test]
+fn a_missing_link_can_only_check_an_uncertain_start_and_never_offers_to_send_it(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    let mut data = pending_stop(&mut d);
+    let goal = &mut data["goals"][0];
+    goal["revision"] = json!(1);
+    goal["state"] = json!("open");
+    goal["change"] = json!("add");
+    goal["pending_stops"] = json!([]);
+    let status = &mut data["status"]["g-map"];
+    status["kind"] = json!("waiting");
+    let paired = &mut status["tasks"][0]["paired"];
+    paired["unlinked"] = json!(true);
+    paired["view"]["state"] = json!("unsent");
+    paired["view"].as_object_mut().unwrap().remove("child");
+    deliver(&d.view, d.win, data);
+    tab_to(&mut d, "goal-reconnect:remote", "Reconnect");
+    d.keys("enter");
+    assert!(has(d.win, Role::Button, "Check assignment"));
+    assert!(!has(d.win, Role::Button, "Retry contact"));
+}

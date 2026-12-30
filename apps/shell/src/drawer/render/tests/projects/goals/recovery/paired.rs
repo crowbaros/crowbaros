@@ -1,3 +1,5 @@
+mod contact;
+
 use super::*;
 use crate::agent::controller::PairedAction as Pick;
 use crate::agent::types::{GoalsEvent, PairedAnswer};
