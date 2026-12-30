@@ -8517,8 +8517,10 @@ Check the list or retry the original request to learn the outcome.
 
 If publication fails after that, a worker gives the folder a removal
 name and syncs its parent directory. The key stays reserved while the
-worker waits. Lever then deletes the database record and flushes that
-deletion to disk before removing the folder. The key can be used again.
+worker waits. If the deadline arrives during this wait, Lever reports
+the publication error. After the sync succeeds, Lever deletes the
+database record and flushes that deletion to disk before removing the
+folder. The key can be used again.
 
 If Lever stops during removal, its next start syncs the directory before
 finishing the removal. If either directory sync fails, Lever keeps the
@@ -8549,8 +8551,9 @@ folder is still the one it made. If one of these checks fails, or Lever
 can't rename the folder for its removal, Lever keeps the folder and ends the
 hold, so the copy is then like any other. Before the delegate can work,
 Lever saves the task and its claim on the copy together and flushes them
-to disk. This also applies to a task that waited to start. A copy that a
-task took is never removed this way.
+to disk. This also applies to a task that waited to start. A task's
+copy appears in the list as soon as the task takes it, even if Lever is
+still removing another copy. Lever never removes a claimed copy this way.
 
 Lever prepares at most four copies at a time, also of one project. A fifth
 creation returns `working`, and so does a `key` whose copy is still being made or cancelled.
