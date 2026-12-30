@@ -13,7 +13,7 @@ use crate::settings;
 use crate::sys::{WakePipe, WakeSender};
 pub use crate::version::parse_semver;
 use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind, InstanceState};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Read};
 use std::os::fd::RawFd;
 use std::path::Path;
@@ -580,6 +580,7 @@ pub struct ProbeRunner {
     pending: Arc<Mutex<Option<ProbeBatch>>>,
     next_gen: u64,
     in_flight_gen: Option<u64>,
+    awaiting_full: HashSet<String>,
     queued: Option<(ProbeMode, Vec<HarnessInstanceConfig>)>,
 }
 
@@ -592,6 +593,7 @@ impl ProbeRunner {
             pending: Arc::new(Mutex::new(None)),
             next_gen: 0,
             in_flight_gen: None,
+            awaiting_full: HashSet::new(),
             queued: None,
         })
     }
@@ -606,6 +608,10 @@ impl ProbeRunner {
 
     pub fn in_flight(&self) -> bool {
         self.in_flight_gen.is_some()
+    }
+
+    pub(crate) fn awaiting_full_result(&self, id: &str, since: u64) -> bool {
+        self.in_flight_gen.is_some_and(|generation| generation >= since) && self.awaiting_full.contains(id)
     }
 
     pub fn quick_probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {
@@ -667,6 +673,9 @@ impl ProbeRunner {
 
     fn spawn_batch(&mut self, generation: u64, mode: ProbeMode, instances: Vec<HarnessInstanceConfig>) {
         self.in_flight_gen = Some(generation);
+        if mode == ProbeMode::Full {
+            self.awaiting_full.extend(instances.iter().map(|inst| inst.id.clone()));
+        }
         let prober = Arc::clone(&self.prober);
         let outbox = ProbeOutbox {
             generation,
@@ -709,9 +718,15 @@ impl ProbeRunner {
         self.wake.drain();
         let batch = self.pending.lock().ok().and_then(|mut g| g.take())?;
         if !batch.finished {
+            if let ProbeBatchResults::Full(results) = &batch.results {
+                for id in results.keys() {
+                    self.awaiting_full.remove(id);
+                }
+            }
             return Some(batch);
         }
         self.in_flight_gen = None;
+        self.awaiting_full.clear();
         if let Some((next_mode, next_instances)) = self.queued.take() {
             let generation = self.next_gen;
             self.spawn_batch(generation, next_mode, next_instances);
@@ -958,9 +973,13 @@ mod tests {
         let first = next_batch(&mut runner);
         assert!(!first.finished && runner.in_flight());
         assert_eq!(probed(&first), ["quick"]);
+        assert!(runner.awaiting_full_result("slow", generation));
+        assert!(!runner.awaiting_full_result("slow", generation + 1));
+        assert!(!runner.awaiting_full_result("quick", generation));
         drop(held);
         assert_eq!(finish(&mut runner), (generation, vec!["slow".to_string()]));
         assert!(!runner.in_flight());
+        assert!(!runner.awaiting_full_result("slow", generation));
     }
 
     #[test]

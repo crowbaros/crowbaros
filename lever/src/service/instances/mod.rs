@@ -53,7 +53,7 @@ pub(super) struct InstanceCoordinator {
     probe_runner: Option<ProbeRunner>,
     probed: HashMap<String, ProbeResult>,
     before_lock: HashMap<String, ProbeResult>,
-    first_checks: HashMap<String, u64>,
+    first_checks: HashMap<String, FirstCheck>,
     changed_names: HashSet<String>,
     /// Peers waiting for an `instances` or `check-instances` reply once the
     /// probe generation `>= target_gen` finishes: `(peer_id, is_person, target_gen)`.
@@ -97,6 +97,12 @@ pub(super) struct InstanceCoordinator {
     mcp_preview: Option<crate::shared_mcp::import::Lease>,
     provider_keys: ProviderKeys,
     last_capabilities: Option<CapabilityStatus>,
+}
+
+enum FirstCheck {
+    Pending,
+    Launched,
+    Replacement(u64),
 }
 
 fn checks_sign_in(inst: &HarnessInstanceConfig) -> bool {
@@ -221,7 +227,7 @@ impl InstanceCoordinator {
                     .instances
                     .iter()
                     .filter(|inst| checks_sign_in(inst))
-                    .map(|inst| (inst.id.clone(), 0)),
+                    .map(|inst| (inst.id.clone(), FirstCheck::Pending)),
             );
             requested_gen = runner.request_probe(settings.settings().instances.clone());
             if settings_probe_gen == 0 {
@@ -390,7 +396,43 @@ impl InstanceCoordinator {
     }
 
     fn predates_launch(&self, id: &str, generation: u64) -> bool {
-        self.first_checks.get(id).is_some_and(|first| generation < *first)
+        matches!(self.first_checks.get(id), Some(FirstCheck::Replacement(first)) if generation < *first)
+    }
+
+    fn launched_during_check(&self, id: &str) -> bool {
+        matches!(self.first_checks.get(id), Some(FirstCheck::Launched))
+    }
+
+    fn request_launch_check(&mut self, id: &str) {
+        if let Some(inst) = self.settings.settings().instance(id)
+            && let Some(runner) = self.probe_runner.as_mut()
+        {
+            self.requested_gen = runner.request_probe(vec![inst.clone()]);
+            self.first_checks
+                .insert(id.to_owned(), FirstCheck::Replacement(self.requested_gen));
+            for (_, _, target) in &mut self.pending_checks {
+                *target = self.requested_gen;
+            }
+        }
+    }
+
+    fn check_launch_keys(&mut self, id: &str, result: &mut ProbeResult) -> bool {
+        let Some(launch) = self.probed.get(id) else {
+            return true;
+        };
+        if result.keyring_locked || !same_keys(&launch.sensitive_env_set, &result.sensitive_env_set) {
+            self.request_launch_check(id);
+            return false;
+        }
+        if launch.has_account_answer
+            && matches!(
+                result.state,
+                InstanceState::SignedIn | InstanceState::NotSignedIn | InstanceState::SignInUnknown
+            )
+        {
+            keep_account_answer(result, launch.clone());
+        }
+        true
     }
 
     fn reconcile_sign_in_keys(&mut self, id: &str, locked: bool, keys: &[String]) -> (bool, Option<ProbeResult>) {
@@ -424,7 +466,7 @@ impl InstanceCoordinator {
                 .is_some_and(|probe| matches!(probe.state, InstanceState::NotSignedIn | InstanceState::SignedIn))
             && let std::collections::hash_map::Entry::Vacant(check) = self.first_checks.entry(inst.id.clone())
         {
-            check.insert(0);
+            check.insert(FirstCheck::Pending);
             return true;
         }
         false
@@ -466,14 +508,21 @@ impl InstanceCoordinator {
         if known {
             clear_account_answer(probe);
         }
-        if (known || self.first_checks.contains_key(id))
-            && let Some(runner) = self.probe_runner.as_mut()
-        {
-            self.requested_gen = runner.request_probe(vec![inst.clone()]);
-            self.first_checks.insert(id.to_owned(), self.requested_gen);
-            for (_, _, target) in &mut self.pending_checks {
-                *target = self.requested_gen;
+        let awaiting = match self.first_checks.get(id) {
+            Some(FirstCheck::Pending) => true,
+            Some(FirstCheck::Launched | FirstCheck::Replacement(_)) => false,
+            None => {
+                known
+                    && self
+                        .probe_runner
+                        .as_ref()
+                        .is_some_and(|runner| runner.awaiting_full_result(id, self.settings_probe_gen))
             }
+        };
+        if awaiting {
+            self.first_checks.insert(id.to_owned(), FirstCheck::Launched);
+        } else if known {
+            self.request_launch_check(id);
         }
         known
     }
@@ -860,7 +909,10 @@ impl Service {
             match batch.results {
                 ProbeBatchResults::Full(results) => {
                     for (id, mut res) in results {
-                        if self.instances.predates_launch(&id, batch.generation) {
+                        if self.instances.predates_launch(&id, batch.generation)
+                            || self.instances.launched_during_check(&id)
+                                && !self.instances.check_launch_keys(&id, &mut res)
+                        {
                             continue;
                         }
                         let first = self.instances.first_checks.remove(&id).is_some();
@@ -912,7 +964,9 @@ impl Service {
                 }
                 ProbeBatchResults::KeyringOnly(results) => {
                     for (id, kr) in results {
-                        if self.instances.predates_launch(&id, batch.generation) {
+                        if self.instances.predates_launch(&id, batch.generation)
+                            || self.instances.launched_during_check(&id)
+                        {
                             continue;
                         }
                         let Some(inst) = self.instance_config(&id).cloned() else {
@@ -1177,7 +1231,7 @@ impl Service {
                 new_probed.insert(inst.id.clone(), existing.clone());
             } else if let Some(runner) = self.instances.probe_runner.as_ref() {
                 if checks_sign_in(inst) {
-                    self.instances.first_checks.insert(inst.id.clone(), 0);
+                    self.instances.first_checks.insert(inst.id.clone(), FirstCheck::Pending);
                 } else {
                     self.instances.first_checks.remove(&inst.id);
                 }

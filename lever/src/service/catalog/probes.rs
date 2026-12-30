@@ -11,9 +11,12 @@ use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, mpsc};
 
-pub(super) struct ReadingKeys {
-    wake: UnixStream,
-    result: mpsc::Receiver<Option<LaunchSecrets>>,
+pub(super) enum ReadingKeys {
+    AfterCheck,
+    Reading {
+        wake: UnixStream,
+        result: mpsc::Receiver<Option<LaunchSecrets>>,
+    },
 }
 
 impl ReadingKeys {
@@ -28,7 +31,7 @@ impl ReadingKeys {
                 drop(signal);
             })
             .map_err(|_| failed)?;
-        Ok(Self { wake, result })
+        Ok(Self::Reading { wake, result })
     }
 }
 
@@ -432,7 +435,10 @@ impl Service {
         self.catalog
             .by_instance
             .values()
-            .filter_map(|cat| Some(cat.reading_keys.as_ref()?.wake.as_raw_fd()))
+            .filter_map(|cat| match cat.reading_keys.as_ref()? {
+                ReadingKeys::AfterCheck => None,
+                ReadingKeys::Reading { wake, .. } => Some(wake.as_raw_fd()),
+            })
     }
 
     pub(super) fn start_catalog_harnesses(&mut self, wanted: impl Fn(&Reader) -> bool, log: &mut Log) {
@@ -441,10 +447,13 @@ impl Service {
             if let Some(keys) = &cat.reading_keys
                 && cat.probes.iter().any(|p| p.readers.iter().any(&wanted))
             {
-                match keys.result.try_recv() {
-                    Err(mpsc::TryRecvError::Empty) => continue,
-                    Ok(Some(values)) => ready.push((id.clone(), values)),
-                    _ => cat.forget_lookups(),
+                match keys {
+                    ReadingKeys::AfterCheck => ready.push((id.clone(), None)),
+                    ReadingKeys::Reading { result, .. } => match result.try_recv() {
+                        Err(mpsc::TryRecvError::Empty) => continue,
+                        Ok(Some(values)) => ready.push((id.clone(), Some(values))),
+                        _ => cat.forget_lookups(),
+                    },
                 }
                 cat.reading_keys = None;
             }
@@ -461,6 +470,12 @@ impl Service {
             if !self.harness_would_start(&key, &id) {
                 continue;
             }
+            let Some(values) = values else {
+                if self.open_probe_harness(&id, log).is_err() {
+                    self.catalog.instance_mut(&id).forget_lookups();
+                }
+                continue;
+            };
             let starting: Vec<_> = self
                 .catalog
                 .instance_mut(&id)
@@ -541,10 +556,13 @@ impl Service {
             if self.probe_harness(instance).is_some() {
                 self.stop_harness_slot(&key, "after harness settings changed", log);
             }
-            let keyring = self.instances.keyring();
             let cat = self.catalog.instance_mut(instance);
             if cat.reading_keys.is_none() {
-                cat.reading_keys = Some(ReadingKeys::start(keyring, id, names)?);
+                cat.reading_keys = Some(if self.instances.checking() {
+                    ReadingKeys::AfterCheck
+                } else {
+                    ReadingKeys::start(self.instances.keyring(), id, names)?
+                });
             }
         } else {
             self.ensure_harness(key.clone(), instance, log)
