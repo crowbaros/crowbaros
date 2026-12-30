@@ -6,6 +6,19 @@ pub(super) struct Part<'a> {
     pub(super) reported: Reported,
 }
 
+impl Part<'_> {
+    pub(super) fn other_threads(&self, path: &str) -> impl Iterator<Item = String> {
+        self.reported
+            .during
+            .get(path)
+            .into_iter()
+            .chain(self.reported.since.get(path))
+            .flatten()
+            .filter(|thread| !thread.is_empty() && **thread != self.member.thread)
+            .cloned()
+    }
+}
+
 pub(super) struct Selection<'a> {
     pub(super) parts: Vec<Part<'a>>,
     pub(super) current: Vec<&'a Scope>,

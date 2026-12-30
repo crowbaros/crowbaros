@@ -10168,8 +10168,11 @@ integration's receipt to recover the destination.
 
 The preview processes each file once, undoing selected edits newest first.
 It uses the turns that reported the file. A concurrent turn that merely
-observed a change cannot claim it. If any selected edit in the file cannot
-be separated, the whole file stays. A later assignment whose recovery point
+observed a change cannot claim it. When one verified turn left exactly
+what the next one started with, Lever checks their combined change.
+If the person later chose a middle version, the preview leaves it alone.
+If any selected edit in the file cannot be separated, the whole file
+stays. A later assignment whose recovery point
 began after the first comparison counts as later even in the same second.
 Without that ordering, overlapping reports remain uncertain. `turns` counts
 the points reviewed. Missing history sets `incomplete`.
@@ -10190,7 +10193,7 @@ To cancel, leave the preview without sending a restore.
 | --- | --- |
 | `restores` | It goes back to how it was before the turn. A file the turn added is removed. |
 | `keeps-later-edits` | The turn's lines go back and later edits to other lines stay. |
-| `unchanged` | It already is as it was. |
+| `unchanged` | There is no remaining change to undo. |
 | `conflict` | It stays as it is, for the reason in `conflict`. |
 
 | Conflict | Meaning | Can include in a whole-turn restore |
@@ -10217,7 +10220,7 @@ tools recorded for the selection. `effects` names up to eight by thread,
 turn and short title. Sending a message, publishing or changing an outside
 service cannot be undone by restoring files. The preview lists up to 1,000
 files with those that can go back first. `more` counts the rest. Only files
-shown can go back. Review again for the next ones.
+shown can go back. After a restore, review again for the next ones.
 
 To restore, send the `digest` of the preview the person saw. It covers
 the selection, the effects, the earlier restores and every candidate,

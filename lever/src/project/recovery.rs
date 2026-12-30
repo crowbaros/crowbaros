@@ -264,6 +264,23 @@ impl RecoveryJob {
         ))
     }
 
+    fn uncertain(&self, part: &selection::Part<'_>, path: &str, file: &Candidate) -> Option<RecoveryConflict> {
+        if file.after.is_none() {
+            Some(RecoveryConflict::Interrupted)
+        } else if part
+            .reported
+            .during
+            .get(path)
+            .is_some_and(|threads| !threads.is_empty())
+        {
+            Some(RecoveryConflict::Shared)
+        } else if self.restore.is_none() && !part.reported.own.contains(path) {
+            Some(RecoveryConflict::Unattributed)
+        } else {
+            None
+        }
+    }
+
     fn step(
         &self,
         book: &Book,
@@ -273,22 +290,11 @@ impl RecoveryJob {
         now: &Now,
         file: Candidate,
     ) -> Result<Planned, ProjectError> {
-        let reported = &part.reported;
-        let named = |by: &BTreeMap<String, BTreeSet<String>>| by.get(full).cloned().unwrap_or_default();
-        let (during, since) = (named(&reported.during), named(&reported.since));
         let kept = file
             .before
             .map_or(Ok(true), |before| book.has(&before.digest))
             .map_err(|error| storage(&error))?;
-        let who = if file.after.is_none() {
-            Some(RecoveryConflict::Interrupted)
-        } else if !during.is_empty() {
-            Some(RecoveryConflict::Shared)
-        } else if self.restore.is_none() && !reported.own.contains(full) {
-            Some(RecoveryConflict::Unattributed)
-        } else {
-            None
-        };
+        let who = self.uncertain(part, full, &file);
         let mut lines = Vec::new();
         let mut selected = None;
         if self.restore.is_none()
@@ -324,7 +330,7 @@ impl RecoveryJob {
             ..before
         });
         let mut then = Then::Kept(before);
-        let (outcome, conflict) = if now.holds(file.before) {
+        let (outcome, conflict) = if now.holds(file.before) || file.after == Some(file.before) {
             (RecoveryOutcome::Unchanged, None)
         } else if matches!(now, Now::Unusable)
             || now
@@ -337,7 +343,10 @@ impl RecoveryJob {
         } else {
             let as_left = match file.after {
                 Some(after) => now.holds(after),
-                None => since.is_empty() && during.is_empty(),
+                None => {
+                    part.reported.since.get(full).is_none_or(BTreeSet::is_empty)
+                        && part.reported.during.get(full).is_none_or(BTreeSet::is_empty)
+                }
             };
             let settled = |outcome| match who {
                 Some(conflict) => (RecoveryOutcome::Conflict, Some(conflict)),
@@ -389,11 +398,7 @@ impl RecoveryJob {
                 outcome,
                 conflict,
                 lines,
-                threads: during
-                    .union(&since)
-                    .filter(|thread| !thread.is_empty() && **thread != part.member.thread)
-                    .cloned()
-                    .collect(),
+                threads: part.other_threads(full).collect(),
             },
             now: now.entry(),
             group: now.group(),
@@ -417,25 +422,26 @@ impl RecoveryJob {
         let original = now.entry();
         let group = now.group();
         let combined = steps.len() > 1;
-        let as_before = combined
-            && steps.last().is_some_and(|(_, first)| now.holds(first.before))
-            && steps.windows(2).all(|pair| pair[1].1.after == Some(pair[0].1.before));
         let mut threads = BTreeSet::new();
         let mut keeps = false;
         let mut changed = false;
         let mut steps = steps.into_iter().peekable();
-        while let Some((part, file)) = steps.next() {
+        while let Some((part, mut file)) = steps.next() {
+            if combined && self.uncertain(part, full, &file).is_none() {
+                while let Some((earlier, prior)) = steps.next_if(|(earlier, prior)| {
+                    prior.after == Some(file.before) && self.uncertain(earlier, full, prior).is_none()
+                }) {
+                    threads.extend(earlier.other_threads(full));
+                    file.before = prior.before;
+                }
+            }
             let mut plan = self.step(book, places, part, full, &now, file)?;
             threads.extend(plan.shown.threads);
             keeps |= plan.shown.outcome == RecoveryOutcome::KeepsLaterEdits;
             changed |= plan.shown.outcome != RecoveryOutcome::Unchanged;
-            if as_before || plan.shown.conflict.is_some() || steps.peek().is_none() {
+            if plan.shown.conflict.is_some() || steps.peek().is_none() {
                 plan.shown.threads = threads.into_iter().collect();
-                if as_before {
-                    plan.then = Then::Kept(original);
-                    plan.shown.outcome = RecoveryOutcome::Unchanged;
-                    plan.shown.conflict = None;
-                } else if plan.shown.conflict.is_none() && changed {
+                if plan.shown.conflict.is_none() && changed {
                     if plan.shown.outcome == RecoveryOutcome::Unchanged {
                         plan.then = match now {
                             Now::File(found) => Then::Prepared(found),

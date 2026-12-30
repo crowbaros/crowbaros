@@ -185,6 +185,21 @@ impl Kit {
         }
     }
 
+    fn two_turns(&self) -> RecoveryJob {
+        let mut job = self.job(None, Act::Preview);
+        job.turn = 0;
+        job.selection = RecoveryScope::Thread;
+        job.members.insert(
+            0,
+            Member {
+                point: "second".into(),
+                turn: 2,
+                ..job.members[0].clone()
+            },
+        );
+        job
+    }
+
     fn preview(&self) -> RecoveryPreview {
         self.preview_of(None)
     }
@@ -1345,17 +1360,7 @@ fn selective_undo_describes_the_combined_effect_of_a_thread_including_a_later_de
     kit.write("map", "new map");
     kit.end("second", &between);
     kit.restart();
-    let mut job = kit.job(None, Act::Preview);
-    job.turn = 0;
-    job.selection = RecoveryScope::Thread;
-    job.members.insert(
-        0,
-        Member {
-            point: "second".into(),
-            turn: 2,
-            ..job.members[0].clone()
-        },
-    );
+    let job = kit.two_turns();
     let Recovery::Preview(seen) = job.clone().run().unwrap() else {
         panic!()
     };
@@ -1385,4 +1390,117 @@ fn selective_undo_describes_the_combined_effect_of_a_thread_including_a_later_de
             .all(|file| file.outcome == RecoveryOutcome::Unchanged),
         "{again:?}"
     );
+}
+
+#[test]
+fn selective_undo_keeps_every_later_replacement_or_deletion_of_a_single_line() {
+    let mut kit = Kit::new();
+    let states = [None, Some("first\n"), Some("second\n"), Some("third\n")];
+    let cases = (0..256)
+        .map(|i: usize| {
+            let versions: [_; 4] = std::array::from_fn(|n| states[(i >> (n * 2)) & 3]);
+            (format!("page-{i:03}"), versions)
+        })
+        .collect::<Vec<_>>();
+    let set = |index: usize| {
+        for (path, versions) in &cases {
+            if let Some(text) = versions[index] {
+                kit.write(path, text);
+            } else if kit.root.join(path).exists() {
+                fs::remove_file(kit.root.join(path)).unwrap();
+            }
+        }
+    };
+    set(0);
+    for (point, version) in [("point", 1), ("second", 2)] {
+        let before = kit.begin(point);
+        set(version);
+        kit.end(point, &before);
+    }
+    set(3);
+    kit.reported.own = cases.iter().map(|(path, _)| kit.full(path)).collect();
+    kit.restart();
+    let mut job = kit.two_turns();
+    let Recovery::Preview(seen) = job.clone().run().unwrap() else {
+        panic!()
+    };
+    for (path, versions) in &cases {
+        let [start, middle, end, current] = *versions;
+        let expected = if start == middle && middle == end {
+            None
+        } else if start == end || current == start {
+            Some(RecoveryOutcome::Unchanged)
+        } else if current == end {
+            Some(RecoveryOutcome::Restores)
+        } else {
+            Some(RecoveryOutcome::Conflict)
+        };
+        let file = seen.files.iter().find(|f| f.path == *path);
+        assert_eq!(file.map(|f| f.outcome), expected, "{path} {versions:?}");
+        assert_eq!(kit.read(path).as_deref(), current.map(str::as_bytes));
+    }
+    job.act = Act::Restore {
+        digest: seen.digest,
+        include: BTreeSet::new(),
+    };
+    let Recovery::Done(done) = job.run().unwrap() else {
+        panic!()
+    };
+    assert!(done.left.is_empty(), "{done:?}");
+    for (path, [start, _, end, current]) in cases {
+        let expected = if current == end { start } else { current };
+        assert_eq!(kit.read(&path).as_deref(), expected.map(str::as_bytes), "{path}");
+    }
+}
+
+#[test]
+fn selective_undo_respects_a_later_edit_even_when_it_matches_an_intermediate_version() {
+    let mut kit = Kit::new();
+    let names = ["choice", "separate", "returned"];
+    for name in names {
+        kit.write(name, "original\ngap\nnotes\n");
+    }
+    kit.turn(&names.map(|name| (name, Some(b"draft\ngap\nnotes\n".as_slice()))));
+    let between = kit.begin("second");
+    for name in names {
+        kit.write(name, "published\ngap\nnotes\n");
+    }
+    kit.end("second", &between);
+    kit.restart();
+    kit.write("choice", "draft\ngap\nnotes\n");
+    kit.write("separate", "published\ngap\nmine\n");
+    kit.write("returned", "original\ngap\nmine\n");
+    let job = kit.two_turns();
+    let Recovery::Preview(seen) = job.clone().run().unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        outcomes(&seen),
+        [
+            ("separate", RecoveryOutcome::KeepsLaterEdits, None),
+            (
+                "choice",
+                RecoveryOutcome::Conflict,
+                Some(RecoveryConflict::ChangedSince)
+            ),
+            ("returned", RecoveryOutcome::Unchanged, None),
+        ]
+    );
+    let mut put_back = job.clone();
+    put_back.act = Act::Restore {
+        digest: seen.digest,
+        include: BTreeSet::new(),
+    };
+    let Recovery::Done(done) = put_back.run().unwrap() else {
+        panic!()
+    };
+    assert_eq!(done.restored, ["separate"]);
+    assert_eq!(kit.text("choice"), "draft\ngap\nnotes\n");
+    for name in ["separate", "returned"] {
+        assert_eq!(kit.text(name), "original\ngap\nmine\n");
+    }
+    let Recovery::Preview(again) = job.run().unwrap() else {
+        panic!()
+    };
+    assert!(!again.can_restore(), "{again:?}");
 }

@@ -32,7 +32,7 @@ fn result(file: &RecoveryFile, single_change: bool) -> &'static str {
             ChangeKind::Modified => "Put back the earlier contents",
         },
         RecoveryOutcome::KeepsLaterEdits => "Undo these changes and keep later edits",
-        RecoveryOutcome::Unchanged => "Already as it was",
+        RecoveryOutcome::Unchanged => "Nothing left to undo",
         RecoveryOutcome::Conflict => match file.conflict {
             Some(RecoveryConflict::ChangedSince) => "Stays · the edits overlap",
             Some(RecoveryConflict::Shared) => "Stays · another thread changed it at the same time",
@@ -356,11 +356,9 @@ impl AgentSurface {
             }
         }
         if preview.more > 0 {
+            let unit = if preview.more == 1 { "file stays" } else { "files stay" };
             page = page.child(note(
-                format!(
-                    "{} more files stay in place. Review again to see the next files.",
-                    preview.more
-                ),
+                format!("{} more {unit} in place outside this preview.", preview.more),
                 p,
             ));
         }

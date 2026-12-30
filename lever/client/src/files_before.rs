@@ -28,7 +28,7 @@ fn line(file: &RecoveryFile) -> String {
         (RecoveryOutcome::Restores, ChangeKind::Deleted) => "bring back".to_owned(),
         (RecoveryOutcome::Restores, ChangeKind::Modified) => "put back".to_owned(),
         (RecoveryOutcome::KeepsLaterEdits, _) => "put back, keeping later edits".to_owned(),
-        (RecoveryOutcome::Unchanged, _) => "already as it was".to_owned(),
+        (RecoveryOutcome::Unchanged, _) => "nothing left to undo".to_owned(),
         (RecoveryOutcome::Conflict, _) => format!("stays: {}", why(file.conflict)),
     };
     let mut line = format!("  {}  {what}", plain(&file.path));
@@ -104,11 +104,7 @@ fn describe(preview: &RecoveryPreview) -> String {
         }
     }
     if preview.more > 0 {
-        let _ = writeln!(
-            text,
-            "  and {} more, which another preview shows after this one",
-            preview.more
-        );
+        let _ = writeln!(text, "  and {} more outside this preview", preview.more);
     }
     if preview.incomplete {
         text.push_str("Some files could not be checked, so other changes may be missing here.\n");
