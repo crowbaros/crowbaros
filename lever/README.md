@@ -1001,7 +1001,13 @@ Between two calls to `poll`, harness cleanup shares one view of the
 [process tree](src/sys/process.rs). It reads the top of `/proc` only
 when needed, at most once. Before sending signals Lever rechecks the
 target processes and follows their child lists where Linux provides
-them. The [cleanup measurements](../docs/development/lever-harness-cleanup-2026-12-30.md)
+them. Without those lists, Lever checks which recorded descendants it
+can reap. If a fallback process group still exists after a forced stop,
+Lever keeps its group ID and original start time and checks again on a
+later wake. That catches a child forked after the scan and leaves a
+new harness on the same thread alone. The
+[cleanup measurements](../docs/development/lever-harness-cleanup-2026-12-30.md)
+and [checks of late forks and shutdown](../docs/development/lever-cleanup-late-forks-2026-12-30.md)
 cover control groups and the process-group fallback.
 
 Each thread's harness is spawned into its own Linux v2 control group
@@ -1953,7 +1959,8 @@ ACP today:
     directory descriptor to a worker for removal. Lever revokes the
     bridge's access as soon as it drops the harness slot. It removes
     the file itself if the worker is unavailable, its queue is full
-    or the transport is dropped without a stop.
+    or the transport is dropped without a stop. On shutdown, Lever
+    waits for queued removals before releasing the lock on its state.
   - *Five modes, models, effort, steers, subagents.* Lever maps the five
     canonical modes (`ask-first` ↔ `default`, `accept-edits` ↔ `acceptEdits`,
     `auto` ↔ `auto`, `plan` ↔ `plan`, `full-access` ↔ `bypassPermissions`) via
@@ -11716,7 +11723,9 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   and copies pages back to the database at SQLite's usual threshold.
   It uses a separate connection and a passive checkpoint so a reader can
   keep its place. If the worker cannot start, SQLite keeps its automatic
-  checkpoints. Lever waits for the worker before closing the database.
+  checkpoints. A write that restarts the log after a full checkpoint
+  can still wait on the service thread for SQLite to sync the new log
+  header. Lever waits for the worker before closing the database.
   SQLite indexes waiting requests by thread so the thread list can skip
   answered and withdrawn requests. It indexes each subagent's messages
   in sequence so Lever can append text or reopen a thread without scanning
