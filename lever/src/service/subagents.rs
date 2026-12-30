@@ -403,16 +403,24 @@ impl Service {
         let now = unix_now();
         let title = title.map(|value| self.redact_private(thread_id, value));
         let error = error.map(|value| self.redact_private(thread_id, value));
-        let parent = self
-            .launcher(thread_id, harness_subagent_id)
-            .filter(|sub| sub.turn == turn)
-            .map(|sub| sub.subagent_id.clone());
-        let origin = match (origin, parent.as_deref()) {
-            (SubagentOrigin::Launch, Some(parent)) if effective_state == Some(SubagentState::Working) => {
-                SubagentOrigin::Nested(parent)
-            }
-            _ => origin,
+        let parent = match (origin, &effective_state) {
+            (SubagentOrigin::Launch, Some(SubagentState::Working)) => self
+                .launcher_session(thread_id, harness_subagent_id)
+                .and_then(|session| {
+                    let record = self.recorded();
+                    if let Some(parent) = record.working_subagent_of_session(thread_id, session) {
+                        return (parent.turn == turn).then(|| parent.subagent_id.clone());
+                    }
+                    if launch?.turn.is_some() {
+                        return None;
+                    }
+                    record
+                        .launched_subagent(thread_id, session, turn, None)
+                        .map(|(_, id)| id)
+                }),
+            _ => None,
         };
+        let origin = parent.as_deref().map_or(origin, SubagentOrigin::Nested);
         let patch = SubagentPatch {
             thread_id,
             turn_number: turn,

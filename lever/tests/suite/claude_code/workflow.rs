@@ -1053,21 +1053,33 @@ fn rejected_resume(call: &str, replay: bool) -> Value {
 
 #[test]
 fn native_controls_a_rejected_resume_keeps_the_original_workflows_journal_only_reader() {
+    rejected_resume_reader(false);
+}
+
+#[test]
+fn native_controls_a_late_rejection_keeps_the_reader_under_its_completed_workflow() {
+    rejected_resume_reader(true);
+}
+
+fn rejected_resume_reader(late: bool) {
     let dir = TempDir::new();
     let mut script = launch();
     let steps = script["rules"][0]["steps"].as_array_mut().unwrap();
     let mut batch = steps[..3].to_vec();
     let mut red = readers("done", "start");
     red["message"]["workflow_progress"].as_array_mut().unwrap().pop();
-    batch.extend([
-        red,
-        relaunch(steps, true)[0].clone(),
-        rejected_resume("second", false),
-        event("task_notification", json!({"status":"completed"})),
-    ]);
+    batch.extend([red, relaunch(steps, true)[0].clone()]);
+    if !late {
+        batch.push(rejected_resume("second", false));
+    }
+    batch.push(event("task_notification", json!({"status":"completed"})));
     let frames = batch.iter().map(|step| &step["message"]).collect::<Vec<_>>();
     *steps = steps[5..7].to_vec();
     steps.push(json!({"step":"session_event","message":frames}));
+    if late {
+        steps.push(steps[1].clone());
+        steps.push(rejected_resume("second", false));
+    }
     let (lever, mut peer, thread, _) = own_turns::configured(&dir.0, &script, &[]);
     read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "In progress.");
     let journal = read_blue(&dir.0, Some("Blue is complete.")).join("journal.jsonl");
@@ -1079,6 +1091,14 @@ fn native_controls_a_rejected_resume_keeps_the_original_workflows_journal_only_r
     read_until(&mut peer, |v| {
         v["event"] == "subagent" && v["title"] == "Survey" && v["state"] == "done"
     });
+    if late {
+        let original = resume(&mut other, &thread);
+        assert_eq!(original["turns"][0]["subagents"].as_array().unwrap().len(), 2);
+        steer(&mut other, &thread, "Resolve the resume");
+        read_until(&mut peer, |v| {
+            v["event"] == "subagent" && v["title"] == "Check blue" && v["state"] == "done"
+        });
+    }
     let saved = resume(&mut other, &thread);
     let rows = saved["turns"][0]["subagents"].as_array().unwrap();
     assert_eq!(rows.len(), 3, "{rows:?}");
