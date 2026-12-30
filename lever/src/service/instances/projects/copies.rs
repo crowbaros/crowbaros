@@ -265,7 +265,7 @@ impl PendingCopy {
                     match result {
                         Ok(prepared) => {
                             let (review, journal) = prepared;
-                            let step = match integration::remember(&state, &review.copy, &review.copy.working) {
+                            let step = match integration::remember(&state, &review.copy, &review.copy.working, None) {
                                 Ok(()) => Step::Updated(Arc::new(review)),
                                 Err(error) => {
                                     drop(review);
@@ -282,8 +282,9 @@ impl PendingCopy {
                         }
                     }
                 } else {
-                    let result = copies::create(&request, source, &state, &cancel, deadline, &changed, |copy| {
-                        integration::remember(&state, &copy, &copies::prepared_folder(&copy)?)?;
+                    let result = copies::create(&request, source, &state, &cancel, deadline, &changed, |prepared| {
+                        let copy = prepared.copy;
+                        integration::remember(&state, &copy, &copies::prepared_folder(&copy)?, prepared.paths)?;
                         ask(Step::Prepared(copy, permit), answer)
                     });
                     let _ = tx.send(Step::Finished(result));

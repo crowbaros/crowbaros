@@ -35,6 +35,10 @@ CREATE TABLE IF NOT EXISTS copy_coverage (
     partial INTEGER NOT NULL,
     omissions TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS prepared_copies (
+    point TEXT PRIMARY KEY REFERENCES points(id) ON DELETE CASCADE,
+    paths BLOB NOT NULL
+);
 CREATE TABLE IF NOT EXISTS contents (
     digest BLOB PRIMARY KEY NOT NULL,
     data BLOB NOT NULL
@@ -336,6 +340,10 @@ impl Book {
     }
 
     pub(super) fn save_start(&mut self, start: &Start) -> Result<(), ProjectError> {
+        self.save_start_with_paths(start, None)
+    }
+
+    pub(super) fn save_start_with_paths(&mut self, start: &Start, paths: Option<Digest>) -> Result<(), ProjectError> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -378,6 +386,12 @@ impl Book {
                 stopped: snapshot.is_stopped(),
             }
             .insert(&tx)?;
+            if let Some(paths) = paths {
+                tx.execute(
+                    "INSERT INTO prepared_copies(point,paths) VALUES (?1,?2)",
+                    params![start.point, paths],
+                )?;
+            }
             tx.execute(
                 "INSERT INTO copy_coverage(point,partial,omissions) VALUES (?1,?2,?3)",
                 params![

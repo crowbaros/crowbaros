@@ -71,7 +71,8 @@ impl Fixture {
             &self.cancel,
             Instant::now() + TIME_LIMIT,
             &OnceLock::new(),
-            |copy| {
+            |prepared| {
+                let copy = prepared.copy;
                 save(copy.clone())?;
                 recorded = Some(copy);
                 Ok(())

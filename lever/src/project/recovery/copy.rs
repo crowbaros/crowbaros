@@ -202,17 +202,18 @@ impl SavedBook for Book {
             .ok_or_else(incomplete)
     }
 
-    fn prepared(&self, copy: &ProjectCopy) -> Result<BTreeMap<PathBuf, bool>> {
-        let id = super::integration::start_id(copy);
-        let files = self.starting(&id).map_err(|error| storage(&error))?;
-        let mut folders = self.folders(&id).map_err(|error| storage(&error))?;
-        if folders.remove("").is_none() || files.len() as u64 != copy.files {
+    fn prepared(&self, copy: &ProjectCopy) -> Result<[u8; 32]> {
+        if !self.conn.table_exists(None, "prepared_copies")? {
             return Err(incomplete());
         }
-        Ok(files
-            .into_keys()
-            .map(|p| (PathBuf::from(p), false))
-            .chain(folders.into_keys().map(|p| (PathBuf::from(p), true)))
-            .collect())
+        self.conn
+            .query_row(
+                "SELECT c.paths FROM prepared_copies c JOIN points p ON p.id=c.point
+             WHERE c.point=?1 AND p.project=?2",
+                params![super::integration::start_id(copy), copy.project],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(incomplete)
     }
 }

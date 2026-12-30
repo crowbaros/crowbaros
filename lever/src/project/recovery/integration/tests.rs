@@ -88,8 +88,9 @@ impl Kit {
                 &AtomicBool::new(false),
                 Instant::now() + copies::TIME_LIMIT,
                 &OnceLock::new(),
-                |copy| {
-                    remember(&state, &copy, &copies::prepared_folder(&copy)?)?;
+                |prepared| {
+                    let copy = prepared.copy;
+                    remember(&state, &copy, &copies::prepared_folder(&copy)?, prepared.paths)?;
                     sources.push(Source {
                         copy: *copy,
                         thread: Some(format!("t-{index}")),

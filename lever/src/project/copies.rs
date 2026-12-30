@@ -69,6 +69,11 @@ pub(crate) struct CopySource {
     pub(crate) task: Option<CopyTask>,
 }
 
+pub(crate) struct PreparedCopy {
+    pub(crate) copy: Box<ProjectCopy>,
+    pub(crate) paths: Option<[u8; 32]>,
+}
+
 pub(crate) struct CopyTask {
     pub(crate) parent: String,
     pub(crate) from: CopyFolder,
@@ -447,7 +452,7 @@ pub(crate) fn create(
     cancel: &AtomicBool,
     deadline: Instant,
     changed: &OnceLock<ProjectError>,
-    save: impl FnOnce(Box<ProjectCopy>) -> Result<()>,
+    save: impl FnOnce(PreparedCopy) -> Result<()>,
 ) -> Result<Option<Observation>> {
     let source = source.into();
     let made = make(request, &source, state, (cancel, deadline), changed, save);
@@ -463,7 +468,7 @@ fn make(
     state: &Path,
     (cancel, deadline): (&AtomicBool, Instant),
     changed: &OnceLock<ProjectError>,
-    save: impl FnOnce(Box<ProjectCopy>) -> Result<()>,
+    save: impl FnOnce(PreparedCopy) -> Result<()>,
 ) -> Result<Option<Observation>> {
     let state = std::path::absolute(state)?;
     let mut tries = 0;
@@ -480,7 +485,7 @@ fn make(
             prepared => break prepared?,
         }
     };
-    save(Box::new(copy))?;
+    save(copy)?;
     stage.recorded();
     check(cancel, deadline)?;
     source.verify()?;
@@ -514,7 +519,7 @@ fn prepare(
     source: &CopySource,
     state: &Path,
     progress: &mut Progress<'_>,
-) -> Result<(stage::Stage, ProjectCopy, Option<Observation>)> {
+) -> Result<(stage::Stage, PreparedCopy, Option<Observation>)> {
     progress.check()?;
     let root = source.verify()?;
     check_places(source, state, progress)?;
@@ -561,7 +566,11 @@ fn prepare(
         requested_exclusions: request.exclude.clone(),
         exclusions: progress.exclusions(),
     };
-    Ok((stage, copy, read))
+    let prepared = PreparedCopy {
+        copy: Box::new(copy),
+        paths: progress.prepared_paths,
+    };
+    Ok((stage, prepared, read))
 }
 
 fn below<V>(paths: &BTreeMap<PathBuf, V>, path: &Path, kind: FileType) -> bool {
@@ -626,6 +635,7 @@ struct Progress<'a> {
     seen: BTreeMap<PathBuf, Seen>,
     kept: BTreeSet<PathBuf>,
     written: Vec<Written>,
+    prepared_paths: Option<[u8; 32]>,
     info_exclude: Option<String>,
     ignores: Ignores,
     has_own_git: bool,
@@ -657,6 +667,7 @@ impl<'a> Progress<'a> {
             seen: BTreeMap::new(),
             kept: BTreeSet::new(),
             written: Vec::new(),
+            prepared_paths: None,
             info_exclude: None,
             ignores: Ignores::default(),
             has_own_git: false,

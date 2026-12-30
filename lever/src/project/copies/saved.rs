@@ -8,6 +8,7 @@ use crowbar_protocol::lever::ProjectCopy;
 use git2::Repository;
 use rustix::fs::{AtFlags, FileType, statat};
 use rustix::io::Errno;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::sync::Arc;
@@ -16,7 +17,7 @@ pub(crate) type ReadSaved = Arc<dyn Fn(&str, &CopyFolder) -> Result<SavedFiles> 
 
 pub(in crate::project) trait SavedBook {
     fn bytes(&self, digest: &[u8; 32]) -> Result<Vec<u8>>;
-    fn prepared(&self, copy: &ProjectCopy) -> Result<BTreeMap<PathBuf, bool>>;
+    fn prepared(&self, copy: &ProjectCopy) -> Result<[u8; 32]>;
 }
 
 pub(in crate::project) struct SavedFile {
@@ -136,6 +137,17 @@ fn selected<'a>(root: &File, saved: &'a SavedFiles, progress: &mut Progress<'_>)
     Ok(selected)
 }
 
+fn fingerprint(entries: &[(&Path, bool)]) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    for &(path, folder) in entries {
+        let bytes = path.as_os_str().as_encoded_bytes();
+        hash.update([u8::from(folder)]);
+        hash.update((bytes.len() as u64).to_le_bytes());
+        hash.update(bytes);
+    }
+    hash.finalize().into()
+}
+
 pub(super) fn confirm(
     copy: &ProjectCopy,
     stage: &File,
@@ -152,12 +164,7 @@ pub(super) fn confirm(
         return Err(changed());
     }
     let entries = selected(root, saved, progress)?;
-    let prepared = saved.book.prepared(copy)?;
-    if !prepared
-        .iter()
-        .map(|(name, folder)| (name.as_path(), *folder))
-        .eq(entries)
-    {
+    if saved.book.prepared(copy)? != fingerprint(&entries) {
         return Err(changed());
     }
     for path in progress.excluded.values().flatten().chain(&saved.separate) {
@@ -204,6 +211,7 @@ pub(super) fn write(
     if selected(root, &saved, progress)? != entries {
         return Err(changed());
     }
+    progress.prepared_paths = Some(fingerprint(&entries));
     progress.omissions = saved.omissions;
     Ok(())
 }
