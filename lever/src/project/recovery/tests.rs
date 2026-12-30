@@ -1857,9 +1857,8 @@ fn selective_undo_keeps_the_location_of_a_displaced_edit_under_storage_pressure(
     kept_beside_in_copy(i64::MAX, 0);
 }
 
-fn kept_beside_in_copy(points: i64, bytes: i64) {
-    let mut kit = Kit::new();
-    let mut job = copies(&mut kit);
+fn interrupted_copy_undo(kit: &mut Kit) -> RecoveryJob {
+    let job = copies(kit);
     let Recovery::Preview(seen) = job.clone().run().unwrap() else {
         panic!()
     };
@@ -1872,6 +1871,76 @@ fn kept_beside_in_copy(points: i64, bytes: i64) {
     staging::interrupt(staging::Stop::Written);
     let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| apply.run()));
     assert!(stopped.is_err());
+    job
+}
+
+#[test]
+fn selective_undo_never_credits_an_unwritten_step_after_a_copy_is_replaced() {
+    let mut kit = Kit::new();
+    let mut job = interrupted_copy_undo(&mut kit);
+    fs::rename(kit.root.join("copy-0"), kit.outer.join("saved")).unwrap();
+    kit.write("copy-0/pages/draft", "replacement");
+    fs::remove_file(kit.root.join("copy-1/pages/draft")).unwrap();
+    kit.restart();
+    job.keeper = kit.keeper.clone();
+    let Recovery::Preview(group) = job.clone().run().unwrap() else {
+        panic!()
+    };
+    assert!(group.incomplete);
+    assert!(group.restores[0].interrupted);
+    let mut undo = job.clone();
+    undo.restore = Some(group.restores[0].id.clone());
+    let Recovery::Preview(seen) = undo.run().unwrap() else {
+        panic!()
+    };
+    assert!(seen.files.is_empty(), "{seen:?}");
+    assert_eq!(group.restores[0].files, 0);
+    assert_eq!(kit.text("copy-0/pages/draft"), "replacement");
+    assert!(kit.read("copy-1/pages/draft").is_none());
+    fs::rename(kit.root.join("copy-0"), kit.outer.join("replacement")).unwrap();
+    fs::rename(kit.outer.join("saved"), kit.root.join("copy-0")).unwrap();
+    let Recovery::Preview(group) = job.run().unwrap() else {
+        panic!()
+    };
+    assert_eq!(group.restores[0].files, 1);
+    assert!(kit.holds_no_temporary_file_in("copy-0/pages"));
+    assert!(kit.read("copy-1/pages/draft").is_none());
+}
+
+#[test]
+fn selective_undo_settles_the_written_step_even_when_the_other_copy_is_gone() {
+    let mut kit = Kit::new();
+    let mut job = interrupted_copy_undo(&mut kit);
+    fs::rename(kit.root.join("copy-1"), kit.outer.join("saved")).unwrap();
+    kit.restart();
+    job.keeper = kit.keeper.clone();
+    let Recovery::Preview(group) = job.clone().run().unwrap() else {
+        panic!()
+    };
+    assert!(group.incomplete);
+    assert!(group.restores[0].interrupted);
+    assert_eq!(group.restores[0].files, 1);
+    assert!(kit.holds_no_temporary_file_in("copy-0/pages"));
+    job.restore = Some(group.restores[0].id.clone());
+    let Recovery::Preview(seen) = job.clone().run().unwrap() else {
+        panic!()
+    };
+    assert_eq!(outcomes(&seen), [("pages/draft", RecoveryOutcome::Restores, None)]);
+    job.act = Act::Restore {
+        digest: seen.digest,
+        include: BTreeSet::new(),
+    };
+    let Recovery::Done(done) = job.run().unwrap() else {
+        panic!()
+    };
+    assert_eq!(done.restored, ["pages/draft"]);
+    assert_eq!(kit.text("copy-0/pages/draft"), "addition");
+    assert!(!kit.root.join("copy-1").exists());
+}
+
+fn kept_beside_in_copy(points: i64, bytes: i64) {
+    let mut kit = Kit::new();
+    let mut job = interrupted_copy_undo(&mut kit);
     let path = fs::read_dir(kit.root.join("copy-0/pages"))
         .unwrap()
         .next()
