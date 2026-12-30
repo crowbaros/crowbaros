@@ -2525,6 +2525,25 @@ impl Service {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn age_model_lookup_for_test(&mut self, peer: u64, elapsed: Duration) {
+        for reader in self
+            .catalog
+            .by_instance
+            .values_mut()
+            .flat_map(|c| &mut c.probes)
+            .flat_map(|p| &mut p.readers)
+        {
+            if let Reader::SetModel(change) = reader
+                && change.peer_id == peer
+            {
+                change.asked -= elapsed;
+                return;
+            }
+        }
+        panic!("missing model lookup for peer {peer}");
+    }
+
     /// Ends the harness of each thread that did not answer a change of Model,
     /// mode, effort or switches within the time a harness has to. The thread
     /// is held until then, and what its session is on is not known.

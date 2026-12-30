@@ -16,44 +16,160 @@ fn levels(level: &str) -> Vec<EffortOption> {
     }]
 }
 
+fn saved_thread(dir: &TempDir, session: &str) -> String {
+    let (mut svc, handle, mut log, _) = build_service(dir, full_capabilities(), None);
+    let sent = svc.handle_request(1, true, false, &json!({"op":"send","text":"hello"}), &mut log);
+    let thread = sent.reply.unwrap()["thread"].as_str().unwrap().to_owned();
+    drive_harness_start(&mut svc, &mut log, &thread);
+    handle.set_session_mode(session, "ask-first");
+    handle.set_session_model(session, "m/kept");
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    handle.push_event(HarnessEvent::SessionReady {
+        thread_id: thread.clone(),
+        session_id: session.into(),
+        afresh: false,
+        catalog: None,
+        current_model: Some("m/kept".into()),
+    });
+    svc.on_harness_readable(&mut log);
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: thread.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    svc.on_harness_readable(&mut log);
+    svc.shutdown(&mut log).unwrap();
+    thread
+}
+
+fn change_model(service: &mut Service, log: &mut Log, thread: &str) {
+    let change = json!({"op":"set-model","thread":thread,"model":"m/wanted"});
+    assert!(service.handle_request(2, true, false, &change, log).reply.is_none());
+}
+
+#[test]
+fn a_model_lookup_allows_a_cold_start_past_the_stop_timeout() {
+    let dir = TempDir::new();
+    let thread = saved_thread(&dir, "s-1");
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    change_model(&mut svc, &mut log, &thread);
+    svc.age_model_lookup_for_test(2, Duration::from_secs(6));
+    assert!(svc.poll_timeout_ms() > 0);
+    assert!(svc.on_wake(&mut log).replies.is_empty());
+    handle.push_events([
+        HarnessEvent::Initialized,
+        HarnessEvent::ModelsProbed {
+            cwd: common::home_dir(),
+            result: Ok(one_model_catalog("m/wanted")),
+        },
+    ]);
+    let result = svc.on_harness_readable(&mut log);
+    let reply = result.replies.iter().find(|r| r.peer_id == 2).unwrap();
+    assert_eq!(reply.message["reply"], "model-set", "{}", reply.message);
+}
+
+#[test]
+fn a_model_lookup_timeout_does_not_interrupt_the_deletion_of_another_session() {
+    let dir = TempDir::new();
+    let thread = saved_thread(&dir, "s-1");
+    let other = saved_thread(&dir, "s-2");
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    change_model(&mut svc, &mut log, &thread);
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    let delete = json!({"op":"delete","thread":other});
+    assert!(svc.handle_request(3, true, false, &delete, &mut log).reply.is_none());
+    assert!(handle.calls().contains(&RecordedCall::DeleteSession {
+        thread_id: other.clone(),
+        session_id: "s-2".into()
+    }));
+    svc.age_model_lookup_for_test(2, Duration::from_secs(24));
+    let expired = svc.on_wake(&mut log);
+    assert!(!handle.calls().contains(&RecordedCall::KilledTree));
+    assert_eq!(expired.replies.len(), 1);
+    assert_eq!(expired.replies[0].peer_id, 2);
+    handle.push_event(HarnessEvent::SessionDeleted {
+        thread_id: other,
+        result: Ok(()),
+    });
+    let deleted = svc.on_harness_readable(&mut log);
+    assert!(
+        deleted
+            .replies
+            .iter()
+            .any(|r| r.peer_id == 3 && r.message["reply"] == "deleted")
+    );
+    svc.on_wake(&mut log);
+    assert!(handle.calls().contains(&RecordedCall::KilledTree));
+}
+
+#[test]
+fn a_model_lookup_releases_a_wedged_probe_once_an_effort_reply_arrives() {
+    let dir = TempDir::new();
+    let thread = saved_thread(&dir, "s-1");
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    change_model(&mut svc, &mut log, &thread);
+    let efforts = json!({"op":"efforts","model":"m/kept"});
+    assert!(svc.handle_request(3, true, false, &efforts, &mut log).reply.is_none());
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    svc.age_model_lookup_for_test(2, Duration::from_secs(24));
+    let expired = svc.on_wake(&mut log);
+    assert_eq!(expired.replies.len(), 1);
+    assert_eq!(expired.replies[0].peer_id, 2);
+    assert!(!handle.calls().contains(&RecordedCall::KilledTree));
+    handle.push_event(HarnessEvent::EffortsProbed {
+        target: EffortTarget::new(&common::home_dir(), "m/kept"),
+        result: Ok(levels("high")),
+    });
+    let read = svc.on_harness_readable(&mut log);
+    assert!(
+        read.replies
+            .iter()
+            .any(|r| r.peer_id == 3 && r.message["efforts"][0]["id"] == "high")
+    );
+    svc.on_wake(&mut log);
+    assert!(handle.calls().contains(&RecordedCall::KilledTree));
+}
+
+#[test]
+fn a_model_lookup_with_a_background_reader_allows_a_fresh_retry() {
+    let dir = TempDir::new();
+    let thread = saved_thread(&dir, "s-1");
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let reply = svc
+        .handle_request(3, true, false, &json!({"op":"commands"}), &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(reply["reply"], "commands");
+    change_model(&mut svc, &mut log, &thread);
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    svc.age_model_lookup_for_test(2, Duration::from_secs(24));
+    let expired = svc.on_wake(&mut log);
+    assert!(
+        expired
+            .replies
+            .iter()
+            .any(|r| r.peer_id == 2 && r.message["code"] == "harness-error")
+    );
+    assert!(handle.take_calls().contains(&RecordedCall::KilledTree));
+    change_model(&mut svc, &mut log, &thread);
+    assert!(handle.calls().iter().any(|c| matches!(c, RecordedCall::Spawn { .. })));
+}
+
 #[test]
 fn a_model_lookup_with_no_running_session_times_out_without_changing_the_thread() {
     for shared in [false, true] {
         let dir = TempDir::new();
-        let thread = {
-            let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
-            let sent = svc.handle_request(1, true, false, &json!({"op":"send","text":"hello"}), &mut log);
-            let thread = sent.reply.unwrap()["thread"].as_str().unwrap().to_owned();
-            drive_harness_start(&mut svc, &mut log, &thread);
-            handle.set_session_mode("s-1", "ask-first");
-            handle.set_session_model("s-1", "m/kept");
-            handle.push_event(HarnessEvent::Initialized);
-            svc.on_harness_readable(&mut log);
-            handle.push_event(HarnessEvent::SessionReady {
-                thread_id: thread.clone(),
-                session_id: "s-1".into(),
-                afresh: false,
-                catalog: None,
-                current_model: Some("m/kept".into()),
-            });
-            svc.on_harness_readable(&mut log);
-            handle.push_event(HarnessEvent::PromptFinished {
-                thread_id: thread.clone(),
-                turn: 1,
-                outcome: TurnOutcome::Done,
-            });
-            svc.on_harness_readable(&mut log);
-            svc.shutdown(&mut log).unwrap();
-            thread
-        };
-        let (mut svc, handle, mut log, _) =
-            build_with_stop_timeout(&dir, full_capabilities(), None, fake_config(), Duration::ZERO);
+        let thread = saved_thread(&dir, "s-1");
+        let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
         let resume = json!({"op":"resume","thread":thread});
         let before = svc.handle_request(1, true, false, &resume, &mut log).reply.unwrap();
         assert_eq!(before["reply"], "resumed", "{before}");
         assert_eq!(before["model"], "m/kept", "{before}");
-        let change = json!({"op":"set-model","thread":thread,"model":"m/wanted"});
-        assert!(svc.handle_request(2, true, false, &change, &mut log).reply.is_none());
+        change_model(&mut svc, &mut log, &thread);
         if shared {
             assert!(
                 svc.handle_request(3, true, false, &json!({"op":"models"}), &mut log)
@@ -66,6 +182,7 @@ fn a_model_lookup_with_no_running_session_times_out_without_changing_the_thread(
         let next = json!({"op":"send","thread":thread,"text":"continue"});
         let busy = svc.handle_request(4, true, false, &next, &mut log).reply.unwrap();
         assert_eq!(busy["code"], "working", "{busy}");
+        svc.age_model_lookup_for_test(2, Duration::from_secs(24));
         assert_eq!(svc.poll_timeout_ms(), 0);
         let expired = svc.on_wake(&mut log);
         let [refusal] = expired.replies.as_slice() else {
