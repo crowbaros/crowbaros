@@ -13661,7 +13661,20 @@ fn a_tree_act_uses_the_pending_share_or_the_windows_own_thread_once() {
     drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-tree-alias", "ask-first");
     let (auth, session) = mcp_credentials(&handle, &tid);
     fulcrum.set_owner("0x4", &tid);
-    for (id, expected, locked) in [("0x3", alias, false), ("0x4", tid.as_str(), true)] {
+    for (id, expected, locked) in [
+        ("0x3", alias, false),
+        ("0x3", tid.as_str(), false),
+        ("0x4", tid.as_str(), true),
+    ] {
+        if id == "0x3" && expected == tid {
+            fulcrum
+                .state
+                .lock()
+                .unwrap()
+                .use_grants
+                .remove(&(alias.into(), id.into()));
+            fulcrum.grant_use(&tid, id, "once");
+        }
         fulcrum.set_locked(locked);
         let before = fulcrum.input_requests().len();
         let (reply, broadcasts, _) = request_with_capture(
@@ -13682,8 +13695,9 @@ fn a_tree_act_uses_the_pending_share_or_the_windows_own_thread_once() {
             assert_eq!(reply["image"]["mime_type"], "image/png", "{reply}");
         }
         let inputs = fulcrum.input_requests();
-        assert_eq!(inputs.len(), before + 1);
-        assert_eq!(inputs[before]["thread"], expected);
+        let mut acts = inputs[before..].iter().filter(|request| request["op"] == "act_on_tree");
+        assert_eq!(acts.next().unwrap()["thread"], expected);
+        assert!(acts.next().is_none());
     }
     svc.shutdown(&mut log).unwrap();
 }

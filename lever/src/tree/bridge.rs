@@ -799,6 +799,71 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_capped_name_keeps_its_full_identity_until_the_act() {
+        let (mut core, _, node) = offered_button();
+        let button = key(":1.7", "/w/button");
+        let prefix = "a".repeat(NAME_BYTES);
+        core.bus.nodes.get_mut(&button).unwrap().name = format!("{prefix}A");
+        let outputs = core.refresh(None);
+        let [Output::Give { stamp, .. }] = outputs.as_slice() else {
+            panic!()
+        };
+        let ready = core.prepare("0x5", *stamp, node, action::CLICK).unwrap();
+        core.bus.nodes.get_mut(&button).unwrap().name = prefix.clone();
+        assert_eq!(core.invoke(ready), 0);
+        core.bus.nodes.get_mut(&button).unwrap().name = format!("{prefix}B");
+        assert!(core.prepare("0x5", *stamp, node, action::CLICK).is_none());
+        let updates = core.refresh(None);
+        let [Output::Give { stamp: next, .. }] = updates.as_slice() else {
+            panic!()
+        };
+        assert_ne!(stamp, next);
+        assert!(core.prepare("0x5", *next, node, action::CLICK).is_some());
+        assert!(core.bus.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_visible_control_on_a_frame_without_visibility_flags_keeps_its_offer() {
+        let (mut core, _, node) = offered_button();
+        core.bus.nodes.get_mut(&key(":1.7", "/w")).unwrap().states = AtspiStates::of(&[st::SENSITIVE]);
+        core.refresh(None);
+        let stamp = core.windows["0x5"].stamp;
+        assert!(core.prepare("0x5", stamp, node, action::CLICK).is_some());
+    }
+
+    #[test]
+    fn embedded_content_is_readable_but_cannot_offer_acts_across_a_connection_boundary() {
+        let (mut core, _, _) = offered_button();
+        let embedded = key(":1.8", "/content");
+        let button = key(":1.7", "/w/button");
+        let mut other = core.bus.nodes[&button].clone();
+        other.name = "Embedded content".into();
+        other.children.push(button);
+        core.bus.nodes.insert(embedded.clone(), other);
+        core.bus.nodes.get_mut(&key(":1.7", "/w")).unwrap().children[0] = embedded.clone();
+        core.refresh(None);
+        let sent = &core.windows["0x5"].sent;
+        for label in ["Embedded content", "Press Notes"] {
+            let node = sent.values().find(|node| node.name == label).unwrap();
+            assert_eq!(node.actions & vocab::INVOKABLE, 0);
+            assert!(!core.windows["0x5"].bindings.contains_key(&node.id));
+        }
+        core.bus
+            .nodes
+            .get_mut(&key(":1.7", "/root"))
+            .unwrap()
+            .children
+            .push(embedded);
+        core.refresh(None);
+        assert!(
+            core.windows["0x5"]
+                .sent
+                .values()
+                .any(|node| node.name == "Embedded content")
+        );
+    }
+
+    #[test]
     fn prepare_matches_the_live_window_owner_path_and_exact_toolkit_action_then_invokes_its_index() {
         let (mut core, stamp, node) = offered_button();
         assert!(core.prepare("0x6", stamp, node, action::CLICK).is_none());
@@ -950,6 +1015,8 @@ pub(crate) mod tests {
         let [Output::Give { stamp, .. }] = outputs.as_slice() else {
             panic!()
         };
+        assert_eq!(core.windows["0x5"].sent[&node].actions & action::CLICK, 0);
+        assert_ne!(core.windows["0x5"].sent[&node].actions & action::SHOW_CONTEXT_MENU, 0);
         assert!(core.prepare("0x5", *stamp, node, action::CLICK).is_none());
     }
 
