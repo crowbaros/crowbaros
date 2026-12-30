@@ -1545,6 +1545,16 @@ fn retention_review_after_showing_a_diff_finds_no_temporary_index_or_loose_blobs
     assert!(!diff.contains("kept.log"), "{diff}");
     assert_eq!(git_files(&copy.working).unwrap(), original);
     assert!(fs::read_dir(&tmp).unwrap().next().is_none());
+    let nested = path.join("another");
+    fs::create_dir(&nested).unwrap();
+    git(&nested, &["init", "-q"]);
+    let partial = show();
+    let diff = String::from_utf8(partial.stdout).unwrap();
+    assert!(partial.status.success());
+    assert!(String::from_utf8_lossy(&partial.stderr).contains("error: 'another/'"));
+    assert!(diff.contains("+revised") && diff.contains("+new page"), "{diff}");
+    assert!(!diff.contains("another") && !diff.contains("kept.log"), "{diff}");
+    assert_eq!(git_files(&copy.working).unwrap(), original);
     git(path, &["update-ref", "-d", "refs/lever-start"]);
     let missing = git_files(&copy.working).unwrap();
     assert!(!show().status.success());

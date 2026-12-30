@@ -5282,15 +5282,17 @@ its full path. Lever doesn't see what a command of the child changes there.
 **Seeing the changes.** A delegate's Git copy has its first files as
 `refs/lever-start`, untracked ones included. Run in the copy, this shows every
 file that differs between then and now, also what the child staged or committed.
-The command marks new files in a temporary index and uses a temporary
+The command adds new files to a temporary index and uses a temporary
 object store so inspecting the changes leaves the copy’s Git files alone.
 
 ```sh
 (d=$(mktemp -d) && trap 'rm -rf -- "$d"' EXIT &&
   export GIT_INDEX_FILE="$d/index" &&
   git read-tree lever-start $(git rev-parse -q --verify HEAD) &&
+  git ls-files -oz --exclude-standard >"$d/new" &&
   export GIT_OBJECT_DIRECTORY="$d" &&
-  { git add -AN --ignore-errors; GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects git diff lever-start; })
+  { test ! -s "$d/new" || git --literal-pathspecs add --ignore-errors --pathspec-from-file="$d/new" --pathspec-file-nul;
+    GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects git diff lever-start; })
 ```
 
 An error above the diff names what Git could not read, such as a nested

@@ -13,8 +13,11 @@ const SHOWS: &str = concat!(
     r#"(d=$(mktemp -d) && trap 'rm -rf -- "$d"' EXIT && "#,
     r#"export GIT_INDEX_FILE="$d/index" && "#,
     "git read-tree lever-start $(git rev-parse -q --verify HEAD) && ",
+    r#"git ls-files -oz --exclude-standard >"$d/new" && "#,
     r#"export GIT_OBJECT_DIRECTORY="$d" && "#,
-    "{ git add -AN --ignore-errors; GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects git diff --name-status --no-renames lever-start; })",
+    r#"{ test ! -s "$d/new" || git --literal-pathspecs add --ignore-errors "#,
+    r#"--pathspec-from-file="$d/new" --pathspec-file-nul; "#,
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects git diff --name-status --no-renames lever-start; })",
 );
 
 pub(in crate::codex) fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {

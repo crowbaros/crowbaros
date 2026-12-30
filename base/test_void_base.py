@@ -1253,8 +1253,11 @@ class Desktop(BuildFixture):
             '(d=$(mktemp -d) && trap \'rm -rf -- "$d"\' EXIT && '
             'export GIT_INDEX_FILE="$d/index" && '
             'git read-tree lever-start $(git rev-parse -q --verify HEAD) && '
+            'git ls-files -oz --exclude-standard >"$d/new" && '
             'export GIT_OBJECT_DIRECTORY="$d" && '
-            '{ git add -AN --ignore-errors; GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects git diff lever-start; })'
+            '{ test ! -s "$d/new" || git --literal-pathspecs add --ignore-errors '
+            '--pathspec-from-file="$d/new" --pathspec-file-nul; '
+            'GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects git diff lever-start; })'
         )
         self.assertIn(shows, told)
         self.assertIn('Never delete a file here only because a copy lacks it.', ' '.join(delegation.split()))

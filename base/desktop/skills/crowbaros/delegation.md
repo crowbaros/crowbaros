@@ -294,8 +294,10 @@ For an independent inspection of a Git copy, run this in its `copy_path`.
 (d=$(mktemp -d) && trap 'rm -rf -- "$d"' EXIT &&
   export GIT_INDEX_FILE="$d/index" &&
   git read-tree lever-start $(git rev-parse -q --verify HEAD) &&
+  git ls-files -oz --exclude-standard >"$d/new" &&
   export GIT_OBJECT_DIRECTORY="$d" &&
-  { git add -AN --ignore-errors; GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects git diff lever-start; })
+  { test ! -s "$d/new" || git --literal-pathspecs add --ignore-errors --pathspec-from-file="$d/new" --pathspec-file-nul;
+    GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects git diff lever-start; })
 ```
 
 An error names what Git could not read. The diff leaves out new files that Git
