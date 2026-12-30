@@ -1786,9 +1786,11 @@ exercise the choices and verify which prompts reach the harness.
   with an explanation in the header and no mode control.
   [Overlapping edits](../../lever/README.md#overlapping-edits) appear below
   the header, with **Stop** in reach. Each warning names the file and the other
-  thread. It updates without taking keyboard focus. An unavailable parent
-  leaves no old warnings on display. Restoring the parent refreshes the
-  assignment and its warnings.
+  thread. It updates without taking keyboard focus. When the list needs
+  scrolling, Tab from **Stop** reaches it. If it disappears while you’re
+  reading it with the keyboard, focus returns to the draft. An unavailable
+  parent leaves no old warnings on display. Restoring the parent refreshes
+  the assignment and its warnings, and checks the evidence for an idle child.
   **Back** (`review-back`) returns to the parent. At 760 pixels wide the
   drawer shows the parent conversation beside the child. Read replies as
   they arrive or open a sibling. **Reply in parent** returns to the parent

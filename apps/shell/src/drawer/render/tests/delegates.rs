@@ -115,6 +115,71 @@ fn an_open_delegate_keeps_the_answer_and_stop_in_reach_when_edits_overlap(cx: &m
     );
 }
 
+fn three_warnings() -> Value {
+    json!([
+        {"thread":"sibling","title":"Add a restart test","evidence":"reported","files":["worker/store.rs"],"count":3},
+        {"thread":"parent","evidence":"unattributed","files":["worker/store.rs"],"count":1},
+        {"thread":"other","title":"Handle a second attempt after a restart","evidence":"expected",
+            "files":["worker/retry.rs"],"count":1}
+    ])
+}
+
+#[test]
+fn an_open_delegate_keeps_the_composer_in_view_beside_a_long_approval_and_warnings() {
+    for independent in [false, true] {
+        let (mut cx, model) = large_text_drawer(child_drawer);
+        let mut drawer = Drawer::with_model(&mut cx, 360., model);
+        drawer.happens(super::picker_instances(true));
+        drawer.open_child();
+        drawer.hear(&json!({"reply":"resumed","thread":"child","working":true,"mode":"full-access","instance":"work",
+            "parent":{"access":"parent","thread":"parent","turn":1,"group":"retry","task":"fix","independent":independent},
+            "turns":[{"turn":1,"state":"working","message":"Fix the limit","answer":"Reviewing the tests. ".repeat(40),
+                "requests":[{"request":"ask","kind":"command","state":"waiting","title":"Run a command",
+                    "detail":"printf 'Another line'\n".repeat(30),
+                    "answers":[{"answer":"once","name":"Allow once"},{"answer":"always","name":"Always allow"},
+                               {"answer":"no","name":"Reject"}]}]}]}));
+        let mut row = task("working");
+        row["independent"] = json!(independent);
+        row["overlaps"] = three_warnings();
+        drawer.hear(&json!({"reply":"task-parent","thread":"child","parent":parent(&[row])}));
+        let scale = drawer.win.update(|w, _| f64::from(w.scale_factor()));
+        let mut full = None;
+        for height in [960., 689., 690., 700., 710., 720., 760., 560.] {
+            drawer.win.simulate_resize(size(px(360.), px(height)));
+            drawer.win.run_until_parked();
+            let send = shown(drawer.win, Role::Button, "Send message")
+                .first()
+                .copied()
+                .unwrap_or_else(|| panic!("Send missing at {height}: {:?}", drawer.labels()));
+            let expected = *full.get_or_insert(send.y1 - send.y0);
+            assert!(
+                send.y1 <= f64::from(height) * scale && send.y1 - send.y0 + scale >= expected,
+                "{height}, independent={independent}: {send:?}, expected {expected}"
+            );
+            let composer = drawer.win.debug_bounds("composer-surround").unwrap();
+            assert!(composer.bottom() <= px(height), "{height}: {composer:?}");
+            let stop = if independent { "Stop thread" } else { "Stop task" };
+            let stop = shown(drawer.win, Role::Button, stop)[0];
+            let warnings = shown(drawer.win, Role::Group, "Overlapping edits")[0];
+            assert!(stop.y1 <= warnings.y0);
+            for label in [
+                "Allow once",
+                "Always allow\nFuture commands may run without asking.",
+                "Reject",
+            ] {
+                let button = shown(drawer.win, Role::Button, label)
+                    .first()
+                    .copied()
+                    .unwrap_or_else(|| panic!("{label} missing at {height}: {:?}", drawer.labels()));
+                assert!(
+                    warnings.y1 <= button.y0 && button.y1 <= send.y0,
+                    "{height}, independent={independent}: {label} {button:?} {warnings:?} {send:?}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn an_open_delegate_keeps_large_question_options_in_reach_when_edits_overlap() {
     for independent in [false, true] {
@@ -162,12 +227,7 @@ fn question_with_warnings(mut drawer: Drawer<'_>, sizes: &[(f32, f32)], independ
     let scale = drawer.win.update(|w, _| f64::from(w.scale_factor()));
     assert!(drawer.composer_focused());
     assert!(shown(drawer.win, Role::Button, "Submit answer")[0].y1 <= f64::from(sizes[0].1) * scale);
-    row["overlaps"] = json!([
-        {"thread":"sibling","title":"Add a restart test","evidence":"reported","files":["worker/store.rs"],"count":3},
-        {"thread":"parent","evidence":"unattributed","files":["worker/store.rs"],"count":1},
-        {"thread":"other","title":"Handle a second attempt after a restart","evidence":"expected",
-            "files":["worker/retry.rs"],"count":1}
-    ]);
+    row["overlaps"] = three_warnings();
     drawer.hear(&json!({"event":"task","thread":"parent","task":row}));
     for &(width, height) in sizes {
         drawer.win.simulate_resize(size(px(width), px(height)));
