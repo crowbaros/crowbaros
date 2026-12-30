@@ -336,7 +336,7 @@ impl Details<'_> {
             body = body.child(line(format!("Copy {copy}"), p.muted, p));
         }
         if let Some(version) = &task.version {
-            let label = version.label(self.goal.revision);
+            let label = version.label(self.goal);
             body = body.child(
                 line(label.clone(), p.text, p)
                     .id(SharedString::from(format!("goal-choice:{}", task.id)))

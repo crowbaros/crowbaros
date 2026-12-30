@@ -117,7 +117,7 @@ pub(super) fn show(thread: &str, status: &GoalStatus, queue: Option<&super::Proj
             println!("  Copy  {}", plain(copy));
         }
         if let Some(version) = &task.version {
-            println!("  {}", version.label(goal.revision));
+            println!("  {}", version.label(goal));
         }
         if assigned.is_none()
             && let Some(reason) = &task.waiting

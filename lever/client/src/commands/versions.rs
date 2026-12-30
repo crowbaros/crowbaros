@@ -9,7 +9,9 @@ fn show(review: &VersionReview, row: &ProjectVersion) {
         plain(row.assigned.as_str())
     );
     if let Some(choice) = &row.alternative.chosen {
-        let status = if review.current(row) {
+        let status = if !review.can_choose() {
+            "Recorded choice"
+        } else if review.current(row) {
             "Chosen"
         } else {
             "Earlier choice · changed or unavailable"
@@ -80,7 +82,7 @@ fn compare(review: &VersionReview) {
             goal.state.label(),
             plain(&goal.text)
         );
-        if goal.revision != goal.current_revision {
+        if goal.revision != goal.current_revision && review.can_choose() {
             println!(
                 "Assigned at revision {}. Review the current instructions before choosing.",
                 goal.revision
@@ -103,7 +105,11 @@ fn compare(review: &VersionReview) {
     for row in &review.versions {
         show(review, row);
     }
-    println!("Visiting a workspace needs a display. You can inspect, revise and choose here.");
+    if review.can_choose() {
+        println!("Visiting a workspace needs a display. You can inspect, revise and choose here.");
+    } else {
+        println!("Visiting a workspace needs a display.");
+    }
     if let Some(first) = review.versions.first() {
         let project = plain(&first.alternative.project);
         if let Some(goal) = &review.goal {

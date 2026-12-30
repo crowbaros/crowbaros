@@ -1,7 +1,7 @@
 mod evidence;
 pub use evidence::*;
 
-use super::GoalRevision;
+use super::{GoalRevision, GoalState};
 use crate::lever::{ActState, ChosenVersion, RequestLink, TaskChild, TaskState, TurnState};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -141,12 +141,16 @@ pub struct GoalVersion {
 }
 
 impl GoalVersion {
-    pub fn label(&self, current_revision: u64) -> String {
+    pub fn label(&self, goal: &GoalRevision) -> String {
         let Some(choice) = &self.chosen else {
             return format!("Alternative · assigned at revision {}", self.assigned_revision);
         };
-        let saved = choice.goal_revision.unwrap_or(self.assigned_revision);
-        let status = if choice.goal_revision == Some(current_revision) {
+        let Some(saved) = choice.goal_revision else {
+            return format!("Recorded choice · turn {} · goal revision unavailable", choice.turn);
+        };
+        let status = if goal.state != GoalState::Open {
+            "Recorded choice"
+        } else if saved == goal.revision {
             "Saved choice"
         } else {
             "Earlier choice · review again"

@@ -15,7 +15,12 @@ fn details(review: &VersionReview, row: &ProjectVersion, picked: bool) -> Vec<St
         }
     }
     if let Some(choice) = &row.alternative.chosen {
-        if review.current(row) {
+        if !review.can_choose() {
+            lines.push(match choice.goal_revision {
+                Some(revision) => format!("Recorded choice · turn {} · goal revision {revision}", choice.turn),
+                None => format!("Recorded choice · turn {}", choice.turn),
+            });
+        } else if review.current(row) {
             lines.push(format!("Saved choice · turn {}", choice.turn));
         } else if let Some(revision) = choice.goal_revision {
             lines.push(format!(
@@ -111,7 +116,7 @@ impl AgentSurface {
                 )
                 .children(goal.done_when.as_ref().map(|done| format!("Done when · {done}")))
                 .children(goal.stop_when.as_ref().map(|stop| format!("Stop when · {stop}")));
-            if goal.revision != goal.current_revision {
+            if goal.revision != goal.current_revision && review.can_choose() {
                 list = list.child(format!(
                     "Assigned at revision {}. Check the current instructions before choosing.",
                     goal.revision
