@@ -14,7 +14,9 @@ mod clone;
 mod goals;
 mod linked;
 mod moves;
+mod paired;
 pub(crate) use linked::{LinkedPage, LinkedProjects, LinkedView, PeerThreads};
+pub(crate) use paired::{OwnerList, PairedPage, PairedView};
 mod note_drafts;
 mod notes;
 
@@ -59,6 +61,7 @@ pub(crate) enum ProjectPanel {
     },
     Add,
     Hidden,
+    Paired(Box<PairedView>),
     Archived,
     ArchivedProject(String),
     ArchivedThread {
@@ -99,6 +102,7 @@ pub(crate) struct ProjectFormState {
     pub(crate) waiting_archives: Vec<(String, String)>,
     pub(crate) archive_sequence: u64,
     pub(crate) linked: LinkedProjects,
+    pub(crate) paired_sequence: u64,
     pub(crate) goal_sequence: u64,
     pub(crate) goal_drafts: goals::GoalDrafts,
     pub(crate) note_drafts: NoteDrafts,
@@ -520,6 +524,7 @@ impl ProjectFormState {
             archive_request: self.archive_request.take(),
             waiting_archives: std::mem::take(&mut self.waiting_archives),
             archive_sequence: self.archive_sequence,
+            paired_sequence: self.paired_sequence,
             goal_sequence: self.goal_sequence,
             folder_request: self.folder_request,
             browse_loading: self.browse_loading,
@@ -816,7 +821,7 @@ impl ProjectFormState {
     }
 
     pub(super) fn disconnected(&mut self) -> bool {
-        let linked = self.linked.disconnected();
+        let linked = self.linked.disconnected() || self.disconnect_paired();
         let lost = self.note_drafts.disconnected();
         let noted = self.notes_mut().is_some_and(|notes| notes.disconnected(lost));
         let reviewing = if let ProjectPanel::ReviewArchive { request, preview, .. } = &mut self.panel {

@@ -1784,6 +1784,17 @@ impl Render for AgentSurface {
                     return;
                 }
                 if !form_open
+                    && key == "t"
+                    && *modifiers == Modifiers::alt()
+                    && !event.is_held
+                    && !this.picker_open
+                    && this.renaming.is_none()
+                {
+                    cx.stop_propagation();
+                    this.action(ThreadAction::PairedThreads, w, cx);
+                    return;
+                }
+                if !form_open
                     && key == "p"
                     && modifiers.control
                     && !modifiers.platform
@@ -1815,6 +1826,12 @@ impl Render for AgentSurface {
                         ThreadAction::AddProject
                     };
                     this.action(action, w, cx);
+                    return;
+                }
+                if form_open && this.model.read(cx).agent.project().paired().is_some() {
+                    if this.paired_key(event, w, cx) {
+                        cx.stop_propagation();
+                    }
                     return;
                 }
                 if form_open && this.model.read(cx).agent.project().linked.view.is_some() {

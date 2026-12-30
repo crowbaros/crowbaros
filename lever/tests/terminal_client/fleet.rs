@@ -1,5 +1,7 @@
 #[path = "fleet/projects.rs"]
 mod projects;
+#[path = "fleet/threads.rs"]
+mod threads;
 
 use super::{Lab, Ran, Running, read_framed, screen_until, terminal, uid, write_framed};
 use serde_json::json;

@@ -13,6 +13,7 @@ mod launches;
 mod links;
 mod order;
 mod ownership;
+mod paired;
 mod project_queue;
 mod projects;
 mod recovery;

@@ -64,7 +64,7 @@ pub(super) fn ask(machine: &RunningLever, action: Request) -> Result<Answer, Str
     }
 }
 
-fn inspect(machine: &RunningLever, destination: &FleetDestination) -> (ProjectOffer, Vec<String>) {
+pub(super) fn inspect(machine: &RunningLever, destination: &FleetDestination) -> (ProjectOffer, Vec<String>) {
     let Answer::Inspected { offer, suggestions } = ask(
         machine,
         Request::Inspect {
@@ -78,7 +78,12 @@ fn inspect(machine: &RunningLever, destination: &FleetDestination) -> (ProjectOf
     (offer, suggestions)
 }
 
-fn link(machine: &RunningLever, local: &str, destination: &FleetDestination, offer: &ProjectOffer) -> LinkedProject {
+pub(super) fn link(
+    machine: &RunningLever,
+    local: &str,
+    destination: &FleetDestination,
+    offer: &ProjectOffer,
+) -> LinkedProject {
     let action = Request::Link {
         local: local.into(),
         destination: destination.clone(),

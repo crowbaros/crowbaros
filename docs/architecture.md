@@ -2409,6 +2409,17 @@ Lever to inspect or settle a request on its service loop.
   peer may verify it, ask for a waiting question or answer the exact
   question offered. The owner checks the live turn and request again,
   then uses its usual answer path. Protected decisions stay local.
+- A [thread route](../lever/paired-threads.md) lets one peer see the
+  owner's thread list and read ordinary messages. The visitor keys
+  cached rows by pairing and local thread ID. An owner without a route
+  remains visible offline. Only a person can initiate a reviewed move
+  from the source, and the receiving route must allow it. The source
+  rechecks the thread and commits a read-only archive and pending
+  delivery before sending history. The destination commits ordinary
+  text and a receipt under a fresh local ID in one transaction. The
+  same transfer can recover the receipt after interruption. A received
+  thread starts with no project or granted access. Protected decisions,
+  local authority and harness sessions stay on the original machine.
 - A [project route](../lever/linked-projects.md) serves the chosen
   project's primary folder. A person using the terminal or drawer can
   inspect it, explicitly associate it with a local project and visit it

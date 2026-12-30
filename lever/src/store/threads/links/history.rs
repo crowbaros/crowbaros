@@ -6,7 +6,7 @@ use rusqlite::{Row, params};
 use std::path::Path;
 use unicase::UniCase;
 
-const PUBLIC_TURNS: &str = "r.from_person AND r.origin IS NULL AND NOT r.import_pending
+pub(in crate::store::threads) const PUBLIC_TURNS: &str = "r.from_person AND r.origin IS NULL AND NOT r.import_pending
     AND r.images IS NULL AND r.documents IS NULL AND r.shares IS NULL
     AND r.sent_by IS NULL AND r.sender IS NULL AND r.delegate IS NULL
     AND NOT EXISTS (SELECT 1 FROM requests q WHERE q.thread_id=r.thread_id AND q.turn_number=r.turn_number)
@@ -21,7 +21,7 @@ pub(super) fn shared_title() -> String {
     )
 }
 
-fn projected(row: &Row<'_>) -> rusqlite::Result<LinkedTurn> {
+pub(in crate::store::threads) fn projected(row: &Row<'_>) -> rusqlite::Result<LinkedTurn> {
     let mut message: String = row.get(1)?;
     let mut answer: String = row.get(2)?;
     let partial = message.len() > 8192 || answer.len() > 8192;

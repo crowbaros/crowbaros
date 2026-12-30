@@ -29,6 +29,7 @@ pub(super) struct PeerState {
     searches: search::Searches,
     fleet: crate::fleet::Fleet,
     linked: fleet::Projects,
+    paired_threads: HashMap<u64, crowbar_protocol::lever::PairedThreadsRequest>,
     task_contacts: HashMap<u64, fleet::TaskContact>,
     awaiting_auto: Vec<AutoReceipt>,
     pending_replies: Vec<wire::PeerReply>,
@@ -695,6 +696,7 @@ impl Service {
                 self.handle_set_project_delegation(peer_id, expected, projects, log)
             }
             ClientRequest::SetTitleModel { titles } => self.handle_set_title_model(titles, log),
+            ClientRequest::PairedThreads(request) => self.handle_paired_threads(peer_id, *request, log),
             ClientRequest::LinkedProject(request) => self.handle_linked_project(peer_id, *request),
             ClientRequest::Fleet(request) => self.handle_fleet(peer_id, *request),
             ClientRequest::McpServers => self.manage_mcp(peer_id, super::instances::McpOperation::List),
@@ -1050,6 +1052,7 @@ impl Service {
         self.peers.awaiting_auto.retain(|held| held.reply.peer_id != peer_id);
         self.peers.fleet.disconnect(peer_id);
         self.peers.linked.remove(peer_id);
+        self.peers.paired_threads.remove(&peer_id);
         self.peers.task_contacts.remove(&peer_id);
         self.peers.searches.cancel(peer_id);
         let was_surface = self.peers.forget_surface_peer(peer_id);

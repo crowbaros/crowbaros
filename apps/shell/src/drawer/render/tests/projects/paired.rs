@@ -1,0 +1,231 @@
+use super::super::focus_button;
+use super::*;
+use crate::agent::types::{PairedAnswer as Answer, PairedJob as Job};
+use crowbar_protocol::lever::{
+    FleetMachine, FleetPair, MachineId, PairedOwner, PairedThread, PairedThreadRead, PairedThreadsReply as Reply,
+    PairedThreadsRequest as Request, ReviewThreadMove, ThreadListing, ThreadState, ThreadTransfer,
+};
+use std::sync::mpsc::Receiver;
+
+fn owner() -> PairedOwner {
+    let machine = |letter: &str| FleetMachine {
+        name: "Desk".into(),
+        id: MachineId(letter.repeat(43)),
+    };
+    PairedOwner {
+        pair: FleetPair {
+            local: machine("A"),
+            peer: machine("B"),
+            pairing: "pair".into(),
+        },
+        address: Some("127.0.0.1:1234".parse().unwrap()),
+    }
+}
+
+fn take(commands: &Receiver<AgentCommand>) -> (u64, Job) {
+    commands
+        .try_iter()
+        .find_map(|c| match c {
+            AgentCommand::PairedThreads { serial, job } => Some((serial, *job)),
+            _ => None,
+        })
+        .expect("paired request")
+}
+
+fn answer(view: &Entity<AgentSurface>, win: &mut VisualTestContext, serial: u64, answer: Answer) {
+    deliver_event(
+        view,
+        win,
+        AgentEvent::PairedThreads {
+            serial,
+            outcome: Ok(Box::new(answer)),
+        },
+    );
+}
+
+fn fill(view: &Entity<AgentSurface>, win: &mut VisualTestContext, commands: &Receiver<AgentCommand>, online: bool) {
+    let (serial, job) = take(commands);
+    assert!(matches!(job, Job::Call(Request::Owners {})));
+    let reply = Reply::Owners {
+        local: Some(owner().pair.local),
+        peers: vec![owner()],
+    };
+    answer(view, win, serial, Answer::Reply(reply));
+    for expected in [None, Some(owner())] {
+        let (serial, Job::List(peer)) = take(commands) else {
+            panic!("missing inventory")
+        };
+        assert_eq!(peer, expected);
+        let local = peer.is_none();
+        let row = PairedThread {
+            thread: "t-same".into(),
+            title: if local { "Check the draft" } else { "Remote edit" }.into(),
+            project: None,
+            state: ThreadState::Done,
+            updated: 1,
+            waiting: false,
+            archived: false,
+        };
+        answer(
+            view,
+            win,
+            serial,
+            Answer::List(ThreadListing {
+                owner: peer,
+                threads: vec![row],
+                departures: vec![],
+                online: local || online,
+            }),
+        );
+    }
+}
+
+fn choose(win: &mut VisualTestContext, label: &str) {
+    focus_button(win, label);
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+}
+
+#[gpui::test]
+fn a_blank_thread_reaches_the_owner_list_and_review_by_keyboard_at_large_text(cx: &mut TestAppContext) {
+    bind(cx);
+    for (width, theme) in [(320., nullkeel_light()), (360., nullkeel_dark())] {
+        let model = new_thread_before_inventory(cx);
+        let (tx, sent) = CommandSender::capture_commands();
+        model.update(cx, |m, _| {
+            let mut catalog = crate::theme_catalog::showing(&theme);
+            catalog.active.text_size = super::super::text_size(20);
+            m.themes = Some(catalog);
+            m.agent_tx = Some(tx);
+        });
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., width, false, cx));
+        win.simulate_resize(size(px(width), px(560.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.simulate_input("Local draft stays");
+        win.simulate_keystrokes("alt-t");
+        assert!(has(win, Role::Dialog, "Paired threads"));
+        fill(&view, win, &sent, false);
+        let search = view.read_with(win, |v, _| v.project_search.clone());
+        win.update(|w, cx| assert!(search.focus_handle(cx).is_focused(w)));
+        assert!(!has(win, Role::Button, "Read"));
+        win.simulate_input("Remote edit");
+        assert!(!has(win, Role::Button, "Open here"));
+        win.simulate_keystrokes("ctrl-a backspace");
+        choose(win, "Refresh");
+        fill(&view, win, &sent, true);
+        choose(win, "Read");
+        let (
+            key,
+            Job::Call(Request::Open {
+                destination,
+                thread,
+                before: None,
+            }),
+        ) = take(&sent)
+        else {
+            panic!("expected a remote read")
+        };
+        assert_eq!(destination, owner().destination().unwrap());
+        assert_eq!(thread, "t-same");
+        let record = PairedThreadRead {
+            row: PairedThread {
+                thread,
+                title: "Remote edit".into(),
+                project: None,
+                state: ThreadState::Done,
+                updated: 1,
+                waiting: false,
+                archived: false,
+            },
+            turns: Vec::new(),
+            before: None,
+            withheld: true,
+        };
+        answer(
+            &view,
+            win,
+            key,
+            Answer::Reply(Reply::Opened {
+                destination: destination.clone(),
+                record: Box::new(record),
+            }),
+        );
+        assert!(has(win, Role::Dialog, "Read on the owner"));
+        assert!(!has(win, Role::Button, "Move…"));
+        win.simulate_keystrokes("escape");
+        choose(win, "Move…");
+        assert!(has(win, Role::Dialog, "Choose a destination"));
+        choose(win, "Review move");
+        let (key, job) = take(&sent);
+        assert_eq!(
+            job,
+            Job::Call(Request::Review {
+                destination: destination.clone(),
+                thread: "t-same".into()
+            })
+        );
+        let pair = &destination.pair;
+        let review = Box::new(ReviewThreadMove {
+            destination: destination.clone(),
+            transfer: ThreadTransfer {
+                source: pair.local.id.clone(),
+                destination: pair.peer.id.clone(),
+                pairing: pair.pairing.clone(),
+                thread: "t-same".into(),
+                instance: "writer".into(),
+                revision: "0".repeat(64),
+            },
+            source_revision: "1".repeat(64),
+            title: "Check the draft".into(),
+            project: None,
+            turns: 4,
+            withheld: 1,
+        });
+        answer(
+            &view,
+            win,
+            key,
+            Answer::Reply(Reply::Review {
+                review: review.clone(),
+                retry: false,
+            }),
+        );
+        assert!(has(win, Role::Dialog, "Move this thread?"));
+        win.simulate_keystrokes("enter");
+        assert!(
+            !sent
+                .try_iter()
+                .any(|cmd| matches!(cmd, AgentCommand::PairedThreads { .. }))
+        );
+        focus_button(win, "Move thread");
+        let bounds = control_bounds(&view, win, "paired-confirm").expect("visible confirmation");
+        assert!(
+            bounds.left() >= px(0.)
+                && bounds.right() <= px(width)
+                && bounds.top() >= px(0.)
+                && bounds.bottom() <= px(560.),
+            "{bounds:?}"
+        );
+        win.simulate_keystrokes("enter");
+        let (key, job) = take(&sent);
+        assert_eq!(job, Job::Call(Request::Move { review: review.clone() }));
+        answer(
+            &view,
+            win,
+            key,
+            Answer::Reply(Reply::Moved {
+                transfer: review.transfer,
+                thread: "t-arrived".into(),
+            }),
+        );
+        assert!(has(win, Role::Dialog, "Thread moved"));
+        win.simulate_keystrokes("escape");
+        fill(&view, win, &sent, true);
+        win.simulate_keystrokes("escape");
+        win.update(|w, cx| {
+            assert!(view.read(cx).input.focus_handle(cx).is_focused(w));
+            assert_eq!(model.read(cx).agent.current_draft(), "Local draft stays");
+        });
+    }
+}

@@ -16,6 +16,19 @@ impl Service {
         self.fetch_fulcrum_snapshot().is_some() || self.fulcrum.is_gone()
     }
 
+    pub(super) fn check_departure_windows(&mut self, thread: &str) -> Result<(), crate::project::ProjectError> {
+        if !self.looks_for_windows() {
+            return Err(crate::project::ProjectError::Refused(NOT_ANSWERING));
+        }
+        let windows = self.fulcrum.windows_of(&[thread.to_owned()]);
+        if windows.is_none_or(|open| !open.waited.is_empty()) {
+            return Err(crate::project::ProjectError::Refused(
+                "Close this thread’s windows before moving it.",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn wait_for_windows(
         &mut self,
         peer: u64,

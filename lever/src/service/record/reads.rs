@@ -1,5 +1,6 @@
 mod decisions;
 mod links;
+mod paired;
 mod search;
 
 use super::super::turns::ThreadRead;

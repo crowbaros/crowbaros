@@ -9,13 +9,13 @@ fn person(lab: &Lab) -> UnixStream {
     control
 }
 
-fn request(lab: &Lab, action: &Value) -> Value {
+pub(super) fn request(lab: &Lab, action: &Value) -> Value {
     let mut peer = person(lab);
     write_framed(&mut peer, action);
     read_framed(&mut peer)
 }
 
-fn pair(owner: &Lab, visitor: &Lab) -> (String, String) {
+pub(super) fn pair(owner: &Lab, visitor: &Lab) -> (String, String) {
     let mut a = person(owner);
     let mut b = person(visitor);
     write_framed(
@@ -49,7 +49,7 @@ fn project(lab: &Lab, folder: &str) -> String {
     opened["project"].as_str().unwrap().into()
 }
 
-fn works(lab: &Lab, args: &[&str]) -> String {
+pub(super) fn works(lab: &Lab, args: &[&str]) -> String {
     let result = lab.run(args, "");
     assert_eq!(result.status, 0, "{result:?}");
     result.out
@@ -70,7 +70,7 @@ fn route(owner: &Lab, peer: &str, there: &str) -> (Running, String) {
     (sharing, address.to_owned())
 }
 
-fn review_link(visitor: &Lab, args: &[&str], queued: &[u8], answer: &[u8]) -> String {
+pub(super) fn review_in_terminal(visitor: &Lab, args: &[&str], queued: &[u8], answer: &[u8]) -> String {
     let (mut keys, screen) = terminal();
     keys.write_all(queued).unwrap();
     let mut child = visitor
@@ -94,7 +94,7 @@ fn connect(owner: &Lab, visitor: &Lab, here: &str, there: &str) -> (Running, Str
     let inspected = works(visitor, &["fleet", "inspect", &id, &address]);
     assert!(inspected.contains(there));
     let args = ["fleet", "link", here, &id, &address, there];
-    let review = review_link(visitor, &args, b"", b"yes\n");
+    let review = review_in_terminal(visitor, &args, b"", b"yes\n");
     assert!(
         review.contains(here) && review.contains(there) && review.contains("Folder ID"),
         "{review}"

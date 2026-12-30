@@ -19,6 +19,10 @@ pub(crate) struct Fleet {
 }
 
 pub(crate) enum Update {
+    Transfer {
+        peer: u64,
+        transfer: Box<super::Transfer>,
+    },
     Reply {
         peer: u64,
         result: Result<FleetReply>,
@@ -93,6 +97,7 @@ impl Fleet {
         let pair = match &request {
             FleetRequest::AcceptTasks { pair, .. }
             | FleetRequest::Revoke { pair }
+            | FleetRequest::ShareThreads { pair, .. }
             | FleetRequest::ShareProject { pair, .. }
             | FleetRequest::Listen { pair, .. }
             | FleetRequest::Route { pair, .. } => Some(pair.clone()),
@@ -170,6 +175,7 @@ impl Fleet {
                     call,
                     reply,
                 }),
+                Ok(News::Transfer(transfer)) => updates.push(Update::Transfer { peer, transfer }),
                 Ok(News::Project(contact)) => updates.push(Update::Project { peer, contact }),
                 Ok(News::Done(result, suggestions)) => {
                     if job.pending {

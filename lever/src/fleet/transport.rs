@@ -295,18 +295,28 @@ impl<'a> Channel<'a> {
 
     pub(super) fn send(&mut self, value: &impl Serialize) -> Result<()> {
         let body = Zeroizing::new(serde_json::to_vec(value).map_err(|_| Failure::Verification)?);
+        self.send_bytes(&body)
+    }
+
+    pub(super) fn send_bytes(&mut self, body: &[u8]) -> Result<()> {
         if body.len() > MAX_BODY {
             return Err(Failure::Size);
         }
         let mut bytes = vec![0; body.len() + 16];
-        let len = self.state.write_message(&body, &mut bytes)?;
+        let len = self.state.write_message(body, &mut bytes)?;
         self.frames.write(&bytes[..len])
     }
 
     pub(super) fn receive<T: DeserializeOwned>(&mut self) -> Result<T> {
+        let body = self.receive_bytes()?;
+        serde_json::from_slice(&body).map_err(|_| Failure::Verification)
+    }
+
+    pub(super) fn receive_bytes(&mut self) -> Result<Zeroizing<Vec<u8>>> {
         let encrypted = self.frames.read(MAX_BODY + 16)?;
         let mut body = Zeroizing::new(vec![0; encrypted.len()]);
         let len = self.state.read_message(&encrypted, &mut body)?;
-        serde_json::from_slice(&body[..len]).map_err(|_| Failure::Verification)
+        body.truncate(len);
+        Ok(body)
     }
 }

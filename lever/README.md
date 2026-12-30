@@ -3569,7 +3569,7 @@ The person socket also carries [fleet requests](fleet.md). A person can
 pair two machines and open a direct route for questions from one local
 thread or [share one project](linked-projects.md) with a selected peer.
 A person using the surface or person socket can inspect and visit a
-linked project. Peers use a separate authenticated protocol with a narrow
+linked project, [browse paired threads or move one](paired-threads.md). Peers use a separate authenticated protocol with a narrow
 set of operations. They never receive a connection to either local socket.
 
 Every message on both sockets is framed with a 4-byte unsigned big-endian

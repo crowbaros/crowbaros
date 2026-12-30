@@ -71,7 +71,21 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     super::connection::text::prepare(conn).map_err(failed)?;
 
     conn.execute_batch(&format!(
-        "CREATE TEMP TRIGGER leave_auto AFTER UPDATE OF mode,planning_session,pre_move_mode ON main.threads
+        "CREATE TEMP TRIGGER keep_departure_archived BEFORE UPDATE OF archived ON main.threads
+         WHEN NOT NEW.archived AND EXISTS(SELECT 1 FROM meta WHERE key='thread_departure:'||OLD.id)
+         BEGIN
+             SELECT RAISE(ABORT,'This conversation moved to a paired machine.');
+         END;
+         CREATE TEMP TRIGGER keep_pending_delivery BEFORE DELETE ON main.threads
+         WHEN EXISTS(SELECT 1 FROM meta WHERE key='thread_delivery:'||OLD.id)
+         BEGIN
+             SELECT RAISE(ABORT,'Check the receipt for the move before deleting this record.');
+         END;
+         CREATE TEMP TRIGGER forget_departure AFTER DELETE ON main.threads
+         BEGIN
+             DELETE FROM meta WHERE key='thread_departure:'||OLD.id;
+         END;
+         CREATE TEMP TRIGGER leave_auto AFTER UPDATE OF mode,planning_session,pre_move_mode ON main.threads
          WHEN NEW.mode NOT IN ('auto','{0}') OR NEW.planning_session IS NOT NULL
            OR NEW.pre_move_mode NOT IN ('auto','{0}')
          BEGIN

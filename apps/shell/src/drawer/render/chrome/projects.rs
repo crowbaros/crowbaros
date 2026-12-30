@@ -14,6 +14,7 @@ mod linked;
 mod moves;
 mod new_folder;
 mod notes;
+mod paired;
 
 use new_folder::FieldNote;
 
@@ -239,7 +240,11 @@ fn project_items(
         pick: Pick::Action(action),
     };
     match &proj.panel {
-        ProjectPanel::Closed | ProjectPanel::Clone(_) | ProjectPanel::Goals(_) | ProjectPanel::Notes(_) => Vec::new(),
+        ProjectPanel::Closed
+        | ProjectPanel::Paired(_)
+        | ProjectPanel::Clone(_)
+        | ProjectPanel::Goals(_)
+        | ProjectPanel::Notes(_) => Vec::new(),
         ProjectPanel::Destination { .. } | ProjectPanel::Move { .. } | ProjectPanel::Launch { .. } => {
             let destination = |project: Option<&ProjectSummary>| {
                 if matches!(proj.panel, ProjectPanel::Launch { .. }) {
@@ -330,6 +335,12 @@ fn project_items(
                     ThreadAction::Archived,
                 ));
             }
+            items.push(action(
+                "link",
+                "Paired threads",
+                "Browse all machines or move a thread · Alt+T",
+                ThreadAction::PairedThreads,
+            ));
             items
         }
         ProjectPanel::Hidden => proj
@@ -806,6 +817,7 @@ impl AgentSurface {
         let available = state.connected() && !busy && (!proj.making() || !state.mode_locked());
         let label = |text| project_label(text, p);
         let linked = proj.linked.view.as_deref();
+        let paired = proj.paired();
         let thread_work = step == ProjectStep::Goals
             && available
             && state.configured()
@@ -815,7 +827,7 @@ impl AgentSurface {
                     && !goals.editing()
                     && agent::controller::goal_conversation(state, proj) == Some((&goals.project, &goals.thread))
             });
-        let stop = (linked.is_none() && (state.can_stop() || thread_work)).then(|| {
+        let stop = (paired.is_none() && linked.is_none() && (state.can_stop() || thread_work)).then(|| {
             if step == ProjectStep::Goals {
                 self.stop_button(state, Some("Stop thread"), "Stop thread", AgentIntent::StopTurn, p, cx)
             } else {
@@ -829,6 +841,7 @@ impl AgentSurface {
         let field = |input, control, glyph| project_field(&self.frame, input, control, glyph, p, window, cx);
         let inspecting = matches!(proj.panel, ProjectPanel::Inspect(_));
         let title = match (step, &proj.panel) {
+            (_, ProjectPanel::Paired(view)) => paired::title(view).into(),
             _ if let Some(view) = linked => linked::title(view),
             (ProjectStep::Sources, ProjectPanel::Make(_)) => "Make this thread a project".to_string(),
             (ProjectStep::Sources, ProjectPanel::Choose { .. }) => "Choose project".into(),
@@ -874,7 +887,8 @@ impl AgentSurface {
             (ProjectStep::Folder, _) if proj.choosing_parent => "Choose parent folder".into(),
             (ProjectStep::Folder, _) => "Open folder".into(),
         };
-        let back = linked.is_some()
+        let back = paired.is_some_and(|view| !matches!(view.page, agent::controller::PairedPage::Index))
+            || linked.is_some()
             || !matches!(step, ProjectStep::Sources | ProjectStep::Notes | ProjectStep::Goals)
             || proj.goals().is_some_and(GoalsPanel::back)
             || proj.note_drafts.form().is_some()
@@ -895,7 +909,7 @@ impl AgentSurface {
             ProjectPanel::Run(_) => actions::TIGHT_RUN_BELOW,
             _ => actions::TIGHT_BELOW,
         };
-        let tight = (acting || linked.is_some()) && style::shorter_than(window, short, p);
+        let tight = (acting || paired.is_some() || linked.is_some()) && style::shorter_than(window, short, p);
         if acting {
             let now = cx.background_executor().now();
             self.project_row.opened.get_or_insert(now);
@@ -904,7 +918,7 @@ impl AgentSurface {
             .w_full()
             .h(p.grow(44.))
             .when(
-                acting || step == ProjectStep::Goals || linked.is_some(),
+                acting || step == ProjectStep::Goals || paired.is_some() || linked.is_some(),
                 Styled::flex_none,
             )
             .pl(px(if back { 6. } else { 14. }))
@@ -960,6 +974,8 @@ impl AgentSurface {
                     "close",
                     if step == ProjectStep::Goals {
                         "Close goals"
+                    } else if paired.is_some() {
+                        "Close paired threads"
                     } else {
                         "Close projects"
                     },
@@ -1002,6 +1018,9 @@ impl AgentSurface {
 
         let mut source_keys: &[&str] = &["↑↓ move", "Enter pick", "Esc close"];
         match step {
+            _ if let Some(view) = paired => {
+                card = card.child(paired::body(self, view, p, window, cx));
+            }
             _ if let Some(view) = linked => {
                 card = card.child(linked::body(self, proj, view, p, window, cx));
             }
@@ -1615,7 +1634,7 @@ impl AgentSurface {
             {
                 &["Tab next", "Ctrl+Enter send", "Esc back"]
             }
-            _ if linked.is_some() => &["Tab next", "Enter choose", "Esc back"],
+            _ if paired.is_some() || linked.is_some() => &["Tab next", "Enter choose", "Esc back"],
             ProjectStep::Sources
                 if matches!(
                     proj.panel,

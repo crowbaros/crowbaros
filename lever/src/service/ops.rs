@@ -3306,11 +3306,13 @@ impl Service {
             } else {
                 inst.kind.configured_access() || self.configured_access(&meta.harness_instance)
             };
-        if parsed.requested_mode.is_none()
-            && (moving_access
-                || !requested_different_target
-                    && (meta.mode == CHOOSE_ACCESS
-                        || inst.kind.configured_access() && AccessMode::parse(&meta.mode).is_none()))
+        if meta.mode == CHOOSE_ACCESS && !origin.can_choose_access()
+            || parsed.requested_mode.is_none()
+                && (moving_access
+                    || meta.mode == CHOOSE_ACCESS
+                    || !requested_different_target
+                        && inst.kind.configured_access()
+                        && AccessMode::parse(&meta.mode).is_none())
         {
             return Err(error_outcome(ErrorCode::InvalidMode, CHOOSE_FIRST));
         }

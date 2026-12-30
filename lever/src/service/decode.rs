@@ -403,6 +403,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::Instances
         | ClientRequest::AgentHome(_)
         | ClientRequest::Fleet(_)
+        | ClientRequest::PairedThreads(_)
         | ClientRequest::LinkedProject(_)
         | ClientRequest::Guidance(_)
         | ClientRequest::CapabilityStatus
@@ -802,6 +803,10 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
         "stop" | "stop-all" if value.get("act").is_some() => return refused("Use stop-command to stop one command."),
         "stop-all" => ClientRequest::StopAll,
         "instances" => ClientRequest::Instances,
+        "paired-threads" => match ClientRequest::deserialize(value) {
+            Ok(request @ ClientRequest::PairedThreads(_)) => request,
+            _ => return refused("Check the machine, thread and action."),
+        },
         "linked-project" => match ClientRequest::deserialize(value) {
             Ok(request @ ClientRequest::LinkedProject(_)) => request,
             _ => return refused("Check the linked project, destination and action."),

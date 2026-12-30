@@ -1,6 +1,8 @@
 mod projects;
 mod tasks;
+mod threads;
 pub use tasks::*;
+pub use threads::*;
 
 use super::harness::SecretValue;
 pub use projects::*;
@@ -126,6 +128,7 @@ pub enum FleetAnswer {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "call", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum FleetCall {
+    Threads(Box<FleetThreadCall>),
     Project(Box<FleetProjectCall>),
     Task(Box<FleetTaskCall>),
     Verify {},
@@ -136,6 +139,7 @@ pub enum FleetCall {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "report", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum FleetReport {
+    Threads(Box<FleetThreadReport>),
     Project(Box<FleetProjectReport>),
     Task(Box<FleetTaskReport>),
     Verified {},
@@ -157,6 +161,7 @@ impl FleetCall {
     /// Matches a report to this operation on an authenticated connection.
     pub fn accepts(&self, pair: &FleetPair, report: &FleetReport) -> bool {
         match (self, report) {
+            (Self::Threads(call), FleetReport::Threads(answer)) => call.accepts(pair, answer),
             (Self::Project(call), FleetReport::Project(answer)) => call.accepts(pair, answer),
             (Self::Project(_), FleetReport::VerificationOnly {} | FleetReport::Stale {}) => true,
             (Self::Task(call), FleetReport::Task(report)) => call.accepts(pair, report),
@@ -205,6 +210,11 @@ pub enum FleetRequest {
         pair: FleetPair,
         thread: String,
         listen: SocketAddr,
+    },
+    ShareThreads {
+        pair: FleetPair,
+        listen: SocketAddr,
+        accept_moves: bool,
     },
     ShareProject {
         pair: FleetPair,
@@ -288,6 +298,11 @@ pub enum FleetReply {
         pair: FleetPair,
         thread: String,
         address: SocketAddr,
+    },
+    SharingThreads {
+        pair: FleetPair,
+        address: SocketAddr,
+        accept_moves: bool,
     },
     SharingProject {
         pair: FleetPair,

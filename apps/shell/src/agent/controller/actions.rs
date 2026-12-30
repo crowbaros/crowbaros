@@ -1000,6 +1000,7 @@ impl AgentController {
             }
             ThreadAction::AddProject
             | ThreadAction::HiddenProjects
+            | ThreadAction::PairedThreads
             | ThreadAction::Archived
             | ThreadAction::ArchivedProject(_)
             | ThreadAction::ArchivedThread(_)
@@ -1019,6 +1020,7 @@ impl AgentController {
                     ThreadAction::HiddenProjects if self.project.hidden.iter().any(|p| p.archive.is_none()) => {
                         ProjectPanel::Hidden
                     }
+                    ThreadAction::PairedThreads => self.project.start_paired(effects),
                     ThreadAction::Archived => ProjectPanel::Archived,
                     ThreadAction::ArchivedProject(id) if self.project.archived(&id).is_some() => {
                         ProjectPanel::ArchivedProject(id)

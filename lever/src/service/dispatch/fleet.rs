@@ -1,5 +1,6 @@
 mod projects;
 mod tasks;
+mod threads;
 
 pub(super) use projects::Projects;
 pub(super) use tasks::TaskContact;
@@ -110,6 +111,15 @@ impl Service {
         }
         match request {
             FleetRequest::Contact {
+                operation: FleetCall::Threads(_),
+                ..
+            } => {
+                return wire::error_outcome(
+                    ErrorCode::Unauthorized,
+                    "Use the paired thread list to read or move a thread.",
+                );
+            }
+            FleetRequest::Contact {
                 operation: FleetCall::Task(_),
                 ..
             } => {
@@ -157,6 +167,7 @@ impl Service {
             Ok(stopped) => {
                 for (peer, reason) in stopped {
                     self.withdraw_project_route(peer);
+                    self.peers.paired_threads.remove(&peer);
                     self.peers.task_contacts.remove(&peer);
                     self.peers.keep_reply(reply(peer, Err(reason)));
                 }
@@ -185,7 +196,15 @@ impl Service {
                     peer,
                     result,
                     suggestions,
-                } => self.complete_fleet_contact(peer, result, suggestions, &mut effects),
+                } => {
+                    if let Some(request) = self.peers.paired_threads.remove(&peer) {
+                        let outcome = self.paired_answer(request, result, log);
+                        effects.push_outcome(Some(peer), outcome);
+                    } else {
+                        self.complete_fleet_contact(peer, result, suggestions, &mut effects);
+                    }
+                }
+                Update::Transfer { peer, transfer } => self.transfer_thread(peer, *transfer, log, &mut effects),
                 Update::Project { peer, contact } => self.project_contact(peer, *contact, log, &mut effects),
                 Update::Incoming {
                     peer,
@@ -199,6 +218,7 @@ impl Service {
                             self.receive_fleet_task(peer, task, log, &mut effects);
                             continue;
                         }
+                        FleetCall::Threads(call) => self.share_threads(peer, &route.pair, *call),
                         FleetCall::Project(_) => FleetReport::VerificationOnly {},
                         FleetCall::Pending {} => self.pending_for_peer(&route),
                         FleetCall::Answer { ticket, answer } => {

@@ -355,6 +355,7 @@ pub(crate) enum ThreadAction {
         finished: bool,
     },
     RestoreThread(String),
+    PairedThreads,
     Archived,
     ArchivedProject(String),
     ArchivedThread(String),
@@ -1239,6 +1240,23 @@ pub(crate) enum LinkedAction {
     Revise,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PairedAction {
+    Refresh,
+    Back,
+    Address(String),
+    Input(String),
+    Connect,
+    Local(String),
+    Read { pairing: String, thread: String },
+    Earlier,
+    Latest,
+    Choose(String),
+    Review(String),
+    Confirm(u64),
+    More(Option<String>),
+}
+
 /// All intents from the person or shell handled by [`AgentController`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AgentIntent {
@@ -1264,6 +1282,7 @@ pub(crate) enum AgentIntent {
         caret: Option<usize>,
     },
     AcceptSuggestion(String),
+    Paired(PairedAction),
     Linked(LinkedAction),
     ProjectNameChanged(String),
     ProjectRemoteChanged(String),

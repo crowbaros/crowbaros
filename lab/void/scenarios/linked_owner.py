@@ -68,7 +68,7 @@ def wait_for(file, lever):
         time.sleep(0.1)
 
 
-def serve(root, visitor):
+def serve(root, visitor, route):
     folder = root / 'Stories'
     runtime = root / 'runtime'
     owner = runtime / 'crowbar-lever/person'
@@ -91,7 +91,12 @@ def serve(root, visitor):
             with person(owner) as (send, receive):
                 send(op='open-project', path=str(folder))
                 project = receive()['project']
-                send(op='fleet', action='share-project', project=project, pair=selected, listen='127.0.0.1:0')
+                if route == 'threads':
+                    send(op='fleet', action='share-threads', pair=selected, listen='127.0.0.1:0', accept_moves=True)
+                elif route == 'project':
+                    send(op='fleet', action='share-project', project=project, pair=selected, listen='127.0.0.1:0')
+                else:
+                    raise ValueError('Expected a thread or project route')
                 address = receive()['address']
                 if not address.startswith('127.0.0.1:'):
                     raise ValueError('Expected a loopback route')
@@ -113,4 +118,4 @@ def serve(root, visitor):
 
 
 if __name__ == '__main__':
-    serve(Path(sys.argv[1]), sys.argv[2])
+    serve(Path(sys.argv[1]), sys.argv[2], sys.argv[3])

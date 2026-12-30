@@ -4,7 +4,7 @@ mod trust;
 mod worker;
 
 pub(crate) use hub::{Fleet, Update};
-pub(crate) use worker::{ProjectContact, ProjectJob, Route};
+pub(crate) use worker::{ProjectContact, ProjectJob, Route, Transfer};
 
 use crowbar_protocol::lever::ErrorCode;
 

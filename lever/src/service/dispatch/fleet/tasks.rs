@@ -343,7 +343,12 @@ impl Service {
                     }
                 }
             }
-            (None, Ok(FleetReply::Revoked { pair })) => match self.record().fleet_revoked(pair) {
+            (None, Ok(FleetReply::Revoked { pair })) => match self
+                .record()
+                .forget_thread_route(pair)
+                .map_err(|error| error.message().to_owned())
+                .and_then(|()| self.record().fleet_revoked(pair))
+            {
                 Ok(changes) => effects.broadcasts.extend(changes),
                 Err(_) => {
                     effects.push_outcome(Some(peer),wire::error_outcome(ErrorCode::StorageError,

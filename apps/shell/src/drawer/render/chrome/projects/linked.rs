@@ -42,22 +42,22 @@ fn choices(start: &ProjectStart) -> String {
     settings
 }
 
-fn group() -> Div {
+pub(super) fn group() -> Div {
     div().w_full().flex_none().flex().flex_col().gap(px(6.))
 }
 
-fn actions() -> Div {
+pub(super) fn actions() -> Div {
     div().w_full().flex_none().flex().flex_wrap().gap(px(6.))
 }
 
-fn heading(label: impl Into<SharedString>, p: Palette) -> Div {
+pub(super) fn heading(label: impl Into<SharedString>, p: Palette) -> Div {
     line(label, p.text, p)
         .text_size(p.interface.px(style::BODY))
         .line_height(p.interface.line(20.))
         .font_weight(FontWeight::SEMIBOLD)
 }
 
-fn machine(pair: &FleetPair, p: Palette) -> Div {
+pub(super) fn machine(pair: &FleetPair, p: Palette) -> Div {
     group()
         .child(heading(pair.peer.name.clone(), p))
         .child(line(pair.peer.id.0.clone(), p.muted, p).font(literal_font(p.mono)))

@@ -1095,6 +1095,14 @@ IP:PORT` opens a route until Ctrl+C. At the other terminal,
 [fleet guide](../fleet.md) for cancellation, reconnecting and the decisions
 that stay on their own machine.
 
+For [paired threads](../paired-threads.md), use `fleet share-threads ID
+IP:PORT` on the owner and `fleet connect ID IP:PORT` on the visitor.
+`fleet all` includes every paired machine, offline rows and No project.
+`fleet read ID THREAD` reads on the owner. To move a local thread, open
+the destination route with `--accept-moves`, then run `fleet move THREAD
+ID` here. Check the IDs and type `yes` at the prompt. After a disconnect
+check `fleet all` here. Repeat the same move to recover its receipt.
+
 For [linked projects](../linked-projects.md), the owner opens
 `crowbar-agent fleet share-project ID PROJECT IP:PORT`. On the visitor,
 use `fleet inspect ID IP:PORT` to check the folder, then

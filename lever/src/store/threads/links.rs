@@ -1,4 +1,4 @@
-mod history;
+pub(super) mod history;
 
 use super::{Store, read_switches};
 use crate::project::ProjectError;

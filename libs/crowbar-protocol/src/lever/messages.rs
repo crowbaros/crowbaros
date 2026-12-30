@@ -723,6 +723,7 @@ pub enum ClientRequest {
     },
     AgentHome(super::AgentHomeRequest),
     Fleet(Box<super::FleetRequest>),
+    PairedThreads(Box<super::PairedThreadsRequest>),
     LinkedProject(Box<super::LinkedProjectRequest>),
     Guidance(super::GuidanceTarget),
     CapabilityStatus,
@@ -819,7 +820,11 @@ impl ClientRequest {
             crowbar_ipc::frames::write_private_frame(stream, self, SURFACE_MAX_FRAME)
         } else if matches!(
             self,
-            Self::AnswerSecret { .. } | Self::ChangeMcpServers(_) | Self::Fleet(_) | Self::LinkedProject(_)
+            Self::AnswerSecret { .. }
+                | Self::ChangeMcpServers(_)
+                | Self::Fleet(_)
+                | Self::LinkedProject(_)
+                | Self::PairedThreads(_)
         ) {
             crowbar_ipc::frames::write_private_frame(stream, self, 512 * 1024)
         } else {
@@ -1153,6 +1158,7 @@ pub enum Reply {
     },
     AgentHome(super::AgentHomeReply),
     Fleet(Box<super::FleetReply>),
+    PairedThreads(Box<super::PairedThreadsReply>),
     LinkedProject(Box<super::LinkedProjectReply>),
     Guidance(super::Guidance),
     /// Lever could not say what applies to this target.
