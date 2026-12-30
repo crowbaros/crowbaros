@@ -4951,6 +4951,8 @@ even after a restart. Adding a subfolder to the project leaves the source
 and the paths you excluded unchanged. If a place fills while Lever is making
 or checking the copy, Lever releases the unused copy and its branch name.
 It makes a fresh copy even if the place reopens before that work ends.
+If a task waiting for a project place needs a branch still held by a
+copy Lever is removing, Lever checks again after the removal.
 A copy of current work includes the files in the source folder at that
 time. You can still
 [withdraw the task](#withdraw-task) while Lever makes its copy. Lever removes
@@ -8464,7 +8466,8 @@ common sensitive names such as `.env`, `.ssh` and `*.pem`, and generated
 paths such as `build`, `target` and `node_modules`. What is committed comes
 along whatever its name. A generated name leaves out only files that Git
 doesn't track. A committed file with a sensitive name, or in a folder with
-one, comes as it was committed. An edit to it stays out of the working
+one, comes as it was committed. To compare it to the commit, Lever reads
+the working file up to 64 KiB at a time. An edit stays out of the working
 file, the index and every Git object of the copy, staged or not. So does a
 change of its executable bit, unless `core.fileMode` is `false`. The reason
 `sensitive-edit` names up to 16 such files. Local `.gitignore` files and Git's
@@ -8517,19 +8520,35 @@ as `key`, without a prefix. For example, to cancel the launch of
 An Agent's request IDs belong to its calling thread. Use Stop on that
 thread to cancel its pending launch.
 
-An `ok` accepts cancellation and the original request gets `cancelled`.
-Disconnecting the creator also cancels preparation. Once Lever has
-recorded the copy for publication, cancellation returns `refused`.
+An `ok` accepts cancellation. The original request gets `cancelled` when
+the worker finishes or its two-minute deadline arrives, whichever comes
+first. A worker waiting for a filesystem flush still counts toward the
+limit of four, even after that reply. When the flush returns, the worker
+discards the staging folder without publishing it. Disconnecting the
+creator also cancels preparation. Once Lever has recorded the copy for
+publication, cancellation returns `refused`.
 Check the list or retry the original request to learn the outcome.
-If publication fails after that, Lever forgets the record and removes the
-folder, and the key can be used again. This also holds when Lever ends
-during the removal: its next start finishes it. If Lever can't rename the
-folder for its removal, it deletes nothing and keeps the record. Repeat the
-request to publish that copy.
+
+If publication fails after that, a worker gives the folder a removal
+name and syncs its parent directory. The key stays reserved while the
+worker waits. If the deadline arrives during this wait, Lever reports
+the publication error. After the sync succeeds, Lever deletes the
+database record and flushes that deletion to disk before removing the
+folder. The key can be used again.
+
+If Lever stops during removal, its next start syncs the directory before
+finishing the removal. If either directory sync fails, Lever keeps the
+record and the folder under its removal name. The key stays unavailable
+until Lever finishes the removal on a later start. If the rename itself
+fails, the folder keeps its prepared name. Repeat the request to publish
+that copy.
+
 If Lever stopped after recording a copy but before publishing it, the
 list can show the working folder as unavailable. Repeat the request to
-finish publication. Lever checks the original staging folder, source
-and Git branch and keeps any edits. A replacement or an occupied
+finish publication. Lever flushes the record again and checks the original
+staging folder, source and Git branch. If the five-second folder check
+expires before the final rename, the prepared copy stays available for
+another retry. Lever keeps any edits. A replacement or an occupied
 destination blocks recovery. If the copy's folder is gone, the refusal names
 where it was. Put it back there, or use a new key for another copy. Lever never overwrites another folder. It
 never deletes a published copy by itself either, except a copy made for a
@@ -8538,13 +8557,17 @@ delegate that no task took.
 A copy made for a delegate is held for its task from the moment it is
 recorded. Until the task takes it, no launch, direct start, fork or project
 action can use it, and its setup can't be trusted. If no task takes it,
-Lever removes the copy and its record, published or not: at once when the
-work is cancelled or its caller is lost, otherwise at Lever's next start.
+Lever queues the copy for removal when the work is cancelled or its
+caller is lost. Otherwise cleanup runs at Lever's next start. This
+applies to both prepared and published copies.
 Lever first checks that no thread or launch uses the copy and that its
 folder is still the one it made. If one of these checks fails, or Lever
 can't rename the folder for its removal, Lever keeps the folder and ends the
-hold, so the copy is then like any other. A copy that a task took is never
-removed this way.
+hold, so the copy is then like any other. Before the delegate can work,
+Lever saves the task and its claim on the copy together and flushes them
+to disk. This also applies to a task that waited to start. You can
+inspect the copy by `id` as soon as the task takes it, even if Lever is
+still removing another copy. Lever never removes a claimed copy this way.
 
 Lever prepares at most four copies at a time, also of one project. A fifth
 creation returns `working`, and so does a `key` whose copy is still being made or cancelled.
@@ -11149,7 +11172,15 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   `copies/.removing-<copy-id>` one set aside after a failed start. Lever's
   next start clears these two kinds of unfinished work. A copy under
   `copies/.preparing-<copy-id>` is complete and waits to be published.
-  Lever keeps it unless it was made for a delegate and no task took it.
+  Lever flushes the files before marking the copy prepared and its
+  database record before giving the copy its final name. To publish
+  the copy, the worker syncs the prepared directory, checks the source
+  and the prepared folder's identity, then checks permission to publish
+  just before the rename. See the
+  [copy measurements](../docs/development/lever-project-copies-2026-12-30.md)
+  and [recovery and task start checks](../docs/development/lever-copy-recovery-2026-12-30.md).
+  Lever keeps a prepared copy unless it was made for a delegate and no
+  task took it.
   Lever can clear an unused delegate’s copy under either its prepared or
   its published name.
   For [removal on request](#review-copies-remove-copies), Lever first records
