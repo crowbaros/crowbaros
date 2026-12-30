@@ -288,7 +288,7 @@ fn a_saved_delegate_explains_why_ignored_settings_cannot_come_from_live_files() 
 
 #[test]
 fn tracked_links_do_not_make_an_ignored_file_part_of_a_saved_start() {
-    for ignored_when_saved in [false, true] {
+    for ignored_when_saved in [true, false] {
         let fixture = Fixture::repository();
         let root = &fixture.source;
         fs::create_dir(root.join("out")).unwrap();
