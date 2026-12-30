@@ -131,27 +131,38 @@ fn readiness_rechecks_the_selected_harness_after_a_missed_first_account_reply() 
     let lever = start(&dir.0);
     let mut peer = handshake(&lever.person);
     let initial = call(&mut peer, json!({"op":"instances"}));
-    let fixture = initial["instances"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|instance| instance["id"] == "fixture")
-        .unwrap();
-    assert_ne!(fixture["state"], "signed-in");
+    assert_ne!(instance_state(&initial, "fixture"), "signed-in");
     fs::remove_file(marker).unwrap();
     let models = instance_ready(&mut peer, &dir.0, "fixture", "signed-in");
     assert_eq!(models["models"][0]["id"], "fixture");
 }
 
+fn instance_state<'a>(snapshot: &'a Value, id: &str) -> &'a str {
+    assert_eq!(snapshot["reply"], "instances");
+    snapshot["instances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|instance| instance["id"] == id)
+        .expect("the configured harness")["state"]
+        .as_str()
+        .expect("a harness state")
+}
+
 pub(super) fn instance_ready(peer: &mut UnixStream, cwd: &Path, id: &str, state: &str) -> Value {
     peer.set_read_timeout(Some(PATIENCE)).unwrap();
-    wait_within(PATIENCE, "the real harness to be ready", || {
-        call(peer, json!({"op":"instances"}))["instances"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|instance| instance["id"] == id && instance["state"] == state)
-    });
+    let started = std::time::Instant::now();
+    let snapshot = call(peer, json!({"op":"instances"}));
+    let first = instance_state(&snapshot, id);
+    if first != state {
+        let remaining = PATIENCE
+            .checked_sub(started.elapsed())
+            .expect("time to recheck the harness");
+        peer.set_read_timeout(Some(remaining)).unwrap();
+        let checked = call(peer, json!({"op":"check-instances","id":id}));
+        peer.set_read_timeout(Some(PATIENCE)).unwrap();
+        assert_eq!(instance_state(&checked, id), state, "{id} first reported {first}");
+    }
     let models = call(peer, json!({"op":"models","instance":id,"cwd":cwd}));
     assert_eq!(models["reply"], "models", "{models}");
     models
