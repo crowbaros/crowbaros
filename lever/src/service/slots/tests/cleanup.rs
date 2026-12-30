@@ -118,6 +118,11 @@ fn one_cleanup_pass_stop_all_follows_the_replacement_of_a_retired_command() {
 }
 
 #[test]
+fn one_cleanup_pass_stop_follows_a_second_replacement_during_the_recheck() {
+    stop_replacement(Replacement::Twice);
+}
+
+#[test]
 fn one_cleanup_pass_rechecks_a_hidden_bridge_without_stopping_the_new_harness() {
     stop_replacement(Replacement::Bridge);
 }
@@ -125,7 +130,19 @@ fn one_cleanup_pass_rechecks_a_hidden_bridge_without_stopping_the_new_harness() 
 enum Replacement {
     Stop,
     StopAll,
+    Twice,
     Bridge,
+}
+
+fn replace_after_scan(dir: &Path, parent: u32, gate: &str, output: &str) -> u32 {
+    let exit = sys::PidFd::open(parent).unwrap();
+    let group = sys::process_group(parent).unwrap();
+    sys::descendants(parent);
+    fs::write(dir.join(gate), "").unwrap();
+    until(|| exit.has_exited());
+    let child = fs::read_to_string(dir.join(output)).unwrap().trim().parse().unwrap();
+    assert_eq!(sys::process_group(child), Some(group));
+    child
 }
 
 fn stop_replacement(case: Replacement) {
@@ -151,6 +168,15 @@ fn stop_replacement(case: Replacement) {
         .unwrap();
     let program = match case {
         Replacement::Bridge => r#"sh -c "printf crowbar-lever > /proc/self/comm; kill -STOP \$\$""#,
+        Replacement::Twice => {
+            fs::write(
+                dir.join("next"),
+                r#"while [ ! -e "$WORK/again" ]; do sleep 0.01; done
+sleep 30 & echo $! > "$WORK/last""#,
+            )
+            .unwrap();
+            r#"sh "$WORK/next""#
+        }
         _ => "sleep 30",
     };
     let script = format!(
@@ -158,16 +184,10 @@ fn stop_replacement(case: Replacement) {
 {program} & echo $! > "$WORK/child""#
     );
     let [parent] = detached_commands(&mut service, "thread", &script, &dir);
-    let parent_exit = sys::PidFd::open(parent).unwrap();
-    let group = sys::process_group(parent).unwrap();
     service.cgroups.prune_fallback_groups("thread", &[]);
     sys::take_process_scans_for_test();
     let pass = sys::cleanup_pass();
-    sys::descendants(parent);
-    fs::write(dir.join("start"), "").unwrap();
-    until(|| parent_exit.has_exited());
-    let child = fs::read_to_string(dir.join("child")).unwrap().trim().parse().unwrap();
-    assert_eq!(sys::process_group(child), Some(group));
+    let child = replace_after_scan(&dir, parent, "start", "child");
     let mut replacement = sys::spawn_harness("cat", &[], &[], &[]).unwrap();
     let key = HarnessKey::Thread("thread".into());
     let install = |service: &mut Service| {
@@ -195,7 +215,17 @@ fn stop_replacement(case: Replacement) {
     drop(pass);
     if !matches!(case, Replacement::Bridge) {
         install(&mut service);
-        check_reaped(&mut service, &mut log, parent, child);
+        if matches!(case, Replacement::Twice) {
+            assert_eq!(sys::take_process_scans_for_test(), 1);
+            std::thread::sleep(service.next_departure_wait().unwrap());
+            let pass = sys::cleanup_pass();
+            let last = replace_after_scan(&dir, child, "again", "last");
+            service.advance_departures(&mut log);
+            drop(pass);
+            check_reaped(&mut service, &mut log, child, last);
+        } else {
+            check_reaped(&mut service, &mut log, parent, child);
+        }
     } else {
         assert_eq!(sys::take_process_scans_for_test(), 1);
         finish(&mut service, &mut log);
