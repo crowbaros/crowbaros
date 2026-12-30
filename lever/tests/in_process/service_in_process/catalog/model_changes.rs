@@ -233,24 +233,65 @@ fn a_model_lookup_cannot_start_if_the_harness_initializes_after_the_deadline() {
 
 #[test]
 fn a_model_lookup_answer_after_the_deadline_cannot_apply_before_the_next_wake() {
+    let mut empty = one_model_catalog("m/wanted");
+    empty.models.clear();
+    empty.default_model = None;
+    for answer in [one_model_catalog("m/wanted"), empty] {
+        let dir = TempDir::new();
+        let thread = saved_thread(&dir, "s-1");
+        let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+        change_model(&mut svc, &mut log, &thread);
+        handle.push_event(HarnessEvent::Initialized);
+        svc.on_harness_readable(&mut log);
+        svc.age_model_lookup_for_test(2, Duration::from_secs(24));
+        handle.push_event(HarnessEvent::ModelsProbed {
+            cwd: common::home_dir(),
+            result: Ok(answer),
+        });
+        let mut replies = svc.on_harness_readable(&mut log).replies;
+        replies.extend(svc.on_wake(&mut log).replies);
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].message["code"], "harness-error", "{}", replies[0].message);
+        let resume = json!({"op":"resume","thread":thread});
+        let saved = svc.handle_request(1, true, false, &resume, &mut log).reply.unwrap();
+        assert_eq!(saved["model"], "m/kept");
+        let next = json!({"op":"send","thread":thread,"text":"continue"});
+        let sent = svc.handle_request(4, true, false, &next, &mut log).reply.unwrap();
+        assert_eq!(sent["reply"], "sent", "{sent}");
+    }
+}
+
+#[test]
+fn a_model_lookup_retry_after_an_abandoned_read_waits_for_a_fresh_answer() {
     let dir = TempDir::new();
     let thread = saved_thread(&dir, "s-1");
     let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
     change_model(&mut svc, &mut log, &thread);
+    let efforts = json!({"op":"efforts","model":"shared"});
+    assert!(svc.handle_request(3, true, false, &efforts, &mut log).reply.is_none());
     handle.push_event(HarnessEvent::Initialized);
     svc.on_harness_readable(&mut log);
-    svc.age_model_lookup_for_test(2, Duration::from_secs(24));
+    let probe = RecordedCall::ProbeModels {
+        cwd: common::home_dir(),
+    };
+    assert!(handle.take_calls().contains(&probe));
+    expire_model_lookup(&mut svc, &mut log);
+    change_model(&mut svc, &mut log, &thread);
+    handle.push_event(HarnessEvent::ModelsProbed {
+        cwd: common::home_dir(),
+        result: Ok(one_model_catalog("abandoned")),
+    });
+    let late = svc.on_harness_readable(&mut log);
+    assert!(late.replies.is_empty());
+    assert!(handle.take_calls().contains(&probe));
     handle.push_event(HarnessEvent::ModelsProbed {
         cwd: common::home_dir(),
         result: Ok(one_model_catalog("m/wanted")),
     });
-    let mut replies = svc.on_harness_readable(&mut log).replies;
-    replies.extend(svc.on_wake(&mut log).replies);
-    assert_eq!(replies.len(), 1);
-    assert_eq!(replies[0].message["code"], "harness-error", "{}", replies[0].message);
-    let resume = json!({"op":"resume","thread":thread});
-    let saved = svc.handle_request(1, true, false, &resume, &mut log).reply.unwrap();
-    assert_eq!(saved["model"], "m/kept");
+    let read = svc.on_harness_readable(&mut log);
+    assert_eq!(read.replies.len(), 1);
+    assert_eq!(read.replies[0].peer_id, 2);
+    assert_eq!(read.replies[0].message["reply"], "model-set");
 }
 
 fn expire_during_folder_check(svc: &mut Service, log: &mut Log, idle: usize, ready: bool) {
