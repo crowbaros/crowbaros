@@ -456,7 +456,7 @@ fn routine_skill_examples_switches_and_long_public_ids_can_be_offered_and_read()
         ),
         (
             "software",
-            include_str!("../../../../../base/desktop/skills/crowbaros/software.md"),
+            "Pass a secret to a program with `op run` alone, as in\n`KEY=op://vault/item/field op run -- program`.",
         ),
     ] {
         examples.push((
@@ -472,14 +472,13 @@ fn routine_skill_examples_switches_and_long_public_ids_can_be_offered_and_read()
     let project = "project/guide/project.json";
     let preferences =
         json!({"name":"Guide","icon":"pencil","pinned":false,"switches":{"fast_pass":true,"show_headers":false}});
-    let revision = save(
+    save(
         &m.owner,
         project,
         &serde_json::to_string_pretty(&preferences).unwrap(),
         None,
     );
     let compact = "project/compact/project.json";
-    let _ = m.share(selection(&revision, &[project]));
     let revision = save(&m.owner, compact, &preferences.to_string(), None);
     let mut paths: Vec<_> = examples.iter().map(|(path, _)| path.as_str()).collect();
     paths.extend([project, compact]);
