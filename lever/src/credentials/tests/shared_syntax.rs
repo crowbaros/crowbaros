@@ -122,3 +122,25 @@ fn adjacent_quoted_text_remains_part_of_a_shell_argument() {
     .collect();
     assert!(missed.is_empty(), "{missed:?}");
 }
+
+#[test]
+fn a_quote_after_a_bare_environment_reference_cannot_hide_more_of_the_argument() {
+    let missed: Vec<_> = [
+        "export PASSWORD=$TOKEN' example-private'",
+        r#"export PASSWORD=$TOKEN"! example-private""#,
+        r#"PASSWORD=${TOKEN}" example-private""#,
+        r#"--password $TOKEN" example-private""#,
+        "PASSWORD=$TOKEN'! example-private'",
+    ]
+    .into_iter()
+    .filter(|text| !in_definition(text))
+    .collect();
+    assert!(missed.is_empty(), "{missed:?}");
+    for text in [
+        r#"curl -d "client_secret=$CLIENT_SECRET""#,
+        r#"curl -d "grant_type=client_credentials&client_secret=${CLIENT_SECRET}""#,
+        r#"curl -H "Authorization: Bearer $TOKEN" -d "name=example""#,
+    ] {
+        assert!(!in_definition(text), "{text}");
+    }
+}
