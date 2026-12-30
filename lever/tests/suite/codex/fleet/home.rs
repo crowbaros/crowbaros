@@ -422,6 +422,7 @@ fn a_private_selection_is_refused_as_a_whole_without_echoing_its_contents() {
     let mut latest = None;
     for text in [
         "Use token=example-private.",
+        r#"PGAPPNAME="curl" psql -d 'password=$TOKEN&mode=example-private'"#,
         "psql -U http -d 'password=$TOKEN&mode=example-private'",
         "deploy() {\n  PASSWORD=\"$TOKEN\",\"example-private\"\n}",
         "Use `$(`.\n\npassword: ${TOKEN})example-private",
