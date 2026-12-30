@@ -1,3 +1,4 @@
+mod shared_syntax;
 mod shared_values;
 
 use super::*;
