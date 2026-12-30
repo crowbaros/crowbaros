@@ -97,6 +97,29 @@ fn goal_alternatives_editing_the_instructions_during_the_final_copy_check_withdr
     change_during_scan("edit", true);
 }
 
+#[test]
+fn goal_alternatives_a_closed_connection_withdraws_a_granted_write_during_the_final_copy_check() {
+    let mut versions = Versions::returned(false);
+    versions.saved();
+    let idle = versions.work.pair.service.wait_poll_fds();
+    reach_final_copy_check(&mut versions);
+    let pair = &mut versions.work.pair;
+    let wake = pair.service.on_wake(&mut pair.log);
+    assert!(wake.replies.iter().all(|reply| reply.peer_id != 40));
+    ready(pair, &idle);
+    let release = pair.service.hold_write_authorization_for_test();
+    pair.service.on_peer_gone(40);
+    release();
+    let history = by_person(
+        pair,
+        &json!({"op":"integrate-copies","project":versions.project,"action":{"type":"history"}}),
+    );
+    let receipt = &history["receipts"][0];
+    assert_eq!(receipt["state"], "unchanged", "wrote {}", receipt["written"]);
+    assert_eq!(receipt["written"], json!([]));
+    assert_eq!(fs::read_to_string(pair.project.join("text")).unwrap(), ORIGINAL);
+}
+
 fn change_choice_during_apply(after_scan: bool) {
     let mut versions = Versions::returned(false);
     let saved = versions.saved();
