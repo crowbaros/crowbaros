@@ -1,6 +1,7 @@
 mod delegates;
 mod forks;
 mod ownership;
+mod recovery;
 
 use super::*;
 use crate::projects::copies::{git, repo};

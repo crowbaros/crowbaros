@@ -15,6 +15,7 @@ fn found(project: &str, folder: &str) -> WorkFolder {
         folder: folder.into(),
         copy_by_default: false,
         earlier: None,
+        recovery_points: Vec::new(),
         git: None,
         setup: Vec::new(),
         writers: Vec::new(),

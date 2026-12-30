@@ -91,6 +91,9 @@ fn thread_copy_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Box<crowb
         copy_path: row.get("copy_path")?,
         copy_source: row.get("copy_source")?,
         copy_branch: row.get("copy_branch")?,
+        copy_recovery: row
+            .get::<_, Option<String>>("copy_recovery")?
+            .and_then(|point| serde_json::from_str(&point).ok()),
         copy_removed: row.get("copy_removed")?,
     })))
 }
@@ -3494,6 +3497,7 @@ impl Store {
                         {last_reply} AS last_reply, f.source, f.boundary, f.message, f.before, f.native,
                         c.id AS copy_id, c.details->>'$.working.path' AS copy_path,
                         coalesce(c.branch,c.details->>'$.git.branch') AS copy_branch, c.details->>'$.source.path' AS copy_source,
+                        c.details->>'$.start.recovery-point' AS copy_recovery,
                         json_extract(c.setup,'$') IS 'removed' AS copy_removed,
                         s.parent AS side_parent,s.parent_turn AS side_turn,s.independent AS side_independent,s.context AS side_context,
                         t.finished, {result_on_hold} AS result_on_hold,
@@ -3801,6 +3805,7 @@ impl Store {
                         pre_move_model, pre_move_mode, pre_move_effort, pending_mode_tightened, \
                         f.source, f.boundary, f.message, f.before, f.native, c.id AS copy_id, c.details->>'$.working.path' AS copy_path,
                         coalesce(c.branch,c.details->>'$.git.branch') AS copy_branch, c.details->>'$.source.path' AS copy_source,
+                        c.details->>'$.start.recovery-point' AS copy_recovery,
                         json_extract(c.setup,'$') IS 'removed' AS copy_removed, \
                         CASE WHEN project_state IN ('chosen','matched') AND project_choices IS NULL THEN project_id END AS owner, \
                         t.needs_history AND coalesce(t.harness_session_id,'')<>'' AS needs_history, switches \

@@ -7,6 +7,7 @@ use crate::drawer::focus::{reveal_picker_row, track_picker_focus_with};
 use crowbar_protocol::lever::{CopyStart, GitStarts, ProjectCopy, ProjectCopyStatus, ReviewCopies};
 
 const SHOWN_BRANCHES: usize = 5;
+const SHOWN_POINTS: usize = 3;
 
 struct Choice {
     id: SharedString,
@@ -530,6 +531,53 @@ impl AgentSurface {
                     .child(kept),
             ),
         );
+        if let Some(points) = picker
+            .folder
+            .as_ref()
+            .map(|folder| &folder.recovery_points)
+            .filter(|points| !points.is_empty())
+        {
+            let mut earlier = section("New copy from a recovery point", p);
+            let note = if git.is_some() {
+                "Only saved files, without Git history. Sensitive and generated files stay out, even if committed."
+            } else {
+                "Only saved files. Sensitive and generated files and links stay out."
+            };
+            earlier = earlier.child(
+                div()
+                    .id("copy-point-note")
+                    .role(Role::Label)
+                    .aria_label(note)
+                    .px(px(8.))
+                    .pb(px(4.))
+                    .child(note),
+            );
+            let most = if picker.all_points { points.len() } else { SHOWN_POINTS };
+            for (index, item) in points.iter().take(most).enumerate() {
+                let point = &item.point;
+                let mut choice = Choice::new(
+                    format!("copy-new:before:{}:{}", point.thread, point.turn),
+                    format!("Before turn {} · {}", point.turn, item.title),
+                    FolderAction::Create(CopyStart::RecoveryPoint(point.clone())),
+                )
+                .detail(point.thread.clone());
+                if index == SHOWN_POINTS {
+                    choice.focus = Some(self.project_folder_input.recovery_points.clone());
+                }
+                earlier = earlier.child(self.choice_row(choice, connected, p, window, cx));
+            }
+            if points.len() > most {
+                earlier = earlier.child(div().flex().child(self.button(
+                    "copy-points",
+                    format!("Show all {} recovery points", points.len()),
+                    ThreadAction::WorkFolder(FolderAction::RecoveryPoints),
+                    connected,
+                    p,
+                    cx,
+                )));
+            }
+            list = list.child(earlier);
+        }
         let saved: Vec<_> = picker
             .copies
             .iter()
@@ -844,6 +892,9 @@ impl AgentSurface {
                 glyph = icon("copy", p.muted, 14.);
                 let path = display_folder_path(&copy.working.path, controller.project.browse_home.as_deref());
                 let mut about = copy_leaves_out(copy);
+                if let CopyStart::RecoveryPoint(point) = &copy.start {
+                    about = format!("{}. {about}", point.describe());
+                }
                 if short {
                     whole_place = Some(format!("Works in a separate copy of {folder}, in {path}"));
                 } else {

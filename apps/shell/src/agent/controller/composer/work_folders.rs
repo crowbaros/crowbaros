@@ -104,6 +104,7 @@ pub(crate) struct FolderPicker {
     pub(crate) removed: Option<String>,
     pub(crate) before: Option<String>,
     pub(crate) all_branches: bool,
+    pub(crate) all_points: bool,
     pub(crate) error: Option<String>,
     pending: Option<AgentCommand>,
 }
@@ -165,6 +166,7 @@ impl FolderPicker {
             removed: None,
             before: None,
             all_branches: false,
+            all_points: false,
             error: None,
             pending: None,
         }
@@ -659,6 +661,10 @@ impl Composer {
                 picker.all_branches = true;
                 effects.push(AgentEffect::Focus(FocusTarget::Branches));
             }
+            FolderAction::RecoveryPoints => {
+                picker.all_points = true;
+                effects.push(AgentEffect::Focus(FocusTarget::RecoveryPoints));
+            }
             FolderAction::Root(folder) => {
                 if !picker.roots.contains(&folder) || picker.source.as_ref() == Some(&folder) {
                     return false;
@@ -668,6 +674,7 @@ impl Composer {
                 picker.unchecked = None;
                 picker.checking = false;
                 picker.all_branches = false;
+                picker.all_points = false;
             }
             FolderAction::Folder => match picker.owner {
                 Owner::Thread(_) => return false,

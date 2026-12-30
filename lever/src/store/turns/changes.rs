@@ -2,7 +2,7 @@ use super::{ChangeData, ChangeTarget, Store};
 use crate::project::history::{Comparison, Scope, common_base};
 use crate::project::recovery::{ReadReports, Reported};
 use crate::project::{Folder, ProjectError};
-use crowbar_protocol::lever::ChangeSummary;
+use crowbar_protocol::lever::{ChangeSummary, RecoveryChoice, RecoveryStart};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
@@ -170,6 +170,29 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?)
+    }
+
+    pub(crate) fn copy_choices(&self, project: &str, points: &[String]) -> Result<Vec<RecoveryChoice>, ProjectError> {
+        if points.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut query = self.conn.prepare_cached(
+            "SELECT h.id,t.turn_number,h.title FROM json_each(?1) ids
+             JOIN recovery_points r ON r.point=ids.value JOIN turns t ON t.id=r.turn_id
+             JOIN threads h ON h.id=t.thread_id WHERE r.project=?2 AND h.project_id=r.project
+             AND h.archived=0 AND h.project_choices IS NULL AND h.project_state IN ('chosen','matched','pending')
+             ORDER BY ids.key",
+        )?;
+        let choices = query.query_map(params![serde_json::json!(points).to_string(), project], |row| {
+            Ok(RecoveryChoice {
+                point: RecoveryStart {
+                    thread: row.get(0)?,
+                    turn: row.get::<_, i64>(1)? as u64,
+                },
+                title: row.get(2)?,
+            })
+        })?;
+        Ok(choices.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Reads who reported edits during a turn and after it on a connection of

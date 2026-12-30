@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const MAX_POINTS: i64 = 32;
+pub(super) const MAX_POINTS: i64 = 32;
 const MAX_KEPT: i64 = 1 << 30;
 const MIN_FREE: u64 = 512 << 20;
 const BUSY_TIME: Duration = Duration::from_secs(4);
@@ -30,6 +30,11 @@ CREATE TABLE IF NOT EXISTS points (
     interrupted INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS points_by_parent ON points(parent);
+CREATE TABLE IF NOT EXISTS copy_coverage (
+    point TEXT PRIMARY KEY REFERENCES points(id) ON DELETE CASCADE,
+    partial INTEGER NOT NULL,
+    omissions TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS contents (
     digest BLOB PRIMARY KEY NOT NULL,
     data BLOB NOT NULL
@@ -356,6 +361,14 @@ impl Book {
                 stopped: snapshot.is_stopped(),
             }
             .insert(&tx)?;
+            tx.execute(
+                "INSERT INTO copy_coverage(point,partial,omissions) VALUES (?1,?2,?3)",
+                params![
+                    start.point,
+                    snapshot.is_partial(),
+                    serde_json::json!(snapshot.omissions).to_string()
+                ],
+            )?;
             for (path, mode) in &snapshot.folders {
                 if let Some(path) = path.to_str() {
                     keep_folder(&tx, &start.point, path, *mode)?;

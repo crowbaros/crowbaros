@@ -196,6 +196,7 @@ pub(super) fn reference(common: &Path, name: &str) -> Result<Option<Oid>> {
 
 pub(super) fn selection(admin: &Path, common: &Path, start: &CopyStart) -> Result<(Option<String>, Option<Oid>)> {
     let (branch, id) = match start {
+        CopyStart::RecoveryPoint(_) => return Ok((None, None)),
         CopyStart::Revision(id) if id != "HEAD" => (None, Some(oid(id)?)),
         CopyStart::Current | CopyStart::Revision(_) => {
             let head = line(&admin.join("HEAD"))?;

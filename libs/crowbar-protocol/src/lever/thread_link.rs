@@ -9,7 +9,7 @@ pub enum LinkTarget<'a> {
     Other,
 }
 
-fn valid_thread_id(id: &str) -> bool {
+pub(super) fn valid_thread_id(id: &str) -> bool {
     id.strip_prefix("t-")
         .is_some_and(|key| !key.is_empty() && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()))
 }

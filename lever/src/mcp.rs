@@ -333,6 +333,7 @@ pub(crate) fn copy_start_label(start: &CopyStart) -> String {
         CopyStart::Revision(id) => format!("Clean revision {id}"),
         CopyStart::Branch(name) => format!("Clean local branch {name}"),
         CopyStart::RemoteDefault => "Last locally fetched origin default branch".into(),
+        CopyStart::RecoveryPoint(point) => point.describe(),
     }
 }
 
@@ -436,7 +437,12 @@ fn copy_start_schema() -> Value {
     json!({"anyOf":[
         {"type":"string","enum":["current","remote-default"]},
         {"type":"object","additionalProperties":false,"properties":{"revision":choice},"required":["revision"]},
-        {"type":"object","additionalProperties":false,"properties":{"branch":choice},"required":["branch"]}
+        {"type":"object","additionalProperties":false,"properties":{"branch":choice},"required":["branch"]},
+        {"type":"object","additionalProperties":false,"required":["recovery-point"],"properties":{
+            "recovery-point":{"type":"object","additionalProperties":false,"required":["thread","turn"],
+                "description":"Files saved before a turn in this project folder. Use the thread ID and turn number. No Git history or comparison commit.",
+                "properties":{"thread":choice,"turn":{"type":"integer","minimum":1}}}
+        }}
     ]})
 }
 

@@ -412,6 +412,25 @@ pub(super) fn confirm(
     if found(root, source, copies, progress)? != *settings {
         return Err(changed());
     }
+    if matches!(progress.request.start, CopyStart::RecoveryPoint(_)) {
+        let mut paths: BTreeSet<_> = settings.kept().cloned().collect();
+        for name in task
+            .settings
+            .limiting()
+            .chain(task.settings.loads.iter().map(Path::new))
+        {
+            let mut files = Vec::new();
+            collect(root, name, task, progress, &mut files)?;
+            collect(dest, name, task, progress, &mut files)?;
+            paths.extend(files);
+        }
+        for path in paths {
+            if !same(root, dest, &path, progress)? {
+                return Err(refused(&path, task));
+            }
+        }
+        return Ok(());
+    }
     let is_current = progress.request.start == CopyStart::Current;
     for path in settings
         .files

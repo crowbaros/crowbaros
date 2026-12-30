@@ -6,7 +6,7 @@ mod unique;
 
 use super::{
     Committed, CopyExclusion, CopySource, CopyStart, File, MAX_BLOB, Path, PathBuf, Progress, ProjectError, Result,
-    below, excluded_name, failure, files, invalid, seen, settings, shown, stage::pinned,
+    below, excluded_name, failure, files, invalid, saved, seen, settings, shown, stage::pinned,
 };
 use crowbar_protocol::lever::{ComparedCommit, CopyGit};
 use git2::{
@@ -465,6 +465,30 @@ fn bad_name() -> ProjectError {
     failure("The Git revision contains an invalid path.")
 }
 
+fn saved_commit(repository: &Repository, reference: &str, progress: &Progress<'_>) -> Result<Oid> {
+    let mut index = repository.index()?;
+    for file in &progress.written {
+        progress.check()?;
+        let mode = if file.executable { 0o100755 } else { 0o100644 };
+        index.add(&entry(&file.path, file.known.ok_or_else(bad_name)?, mode))?;
+    }
+    index.write()?;
+    let tree = repository.find_tree(index.write_tree()?)?;
+    let author = Signature::now("Lever", "lever@example.org")?;
+    let commit = repository.commit(
+        Some(reference),
+        &author,
+        &author,
+        "The files this copy started with",
+        &tree,
+        &[],
+    )?;
+    if progress.task.is_some() {
+        repository.reference("refs/lever-start", commit, false, "start of the copy")?;
+    }
+    Ok(commit)
+}
+
 pub(super) fn prepare(
     root: &File,
     source: &CopySource,
@@ -477,9 +501,12 @@ pub(super) fn prepare(
     let path = Path::new(&source.read().path);
     let branch = request.branch.clone().unwrap_or_else(|| format!("lever/{id}"));
     let Some(git) = GitSource::open(path, &request.start, &branch, progress)? else {
-        if request.branch.is_some() || request.compare_with.is_some() || request.start != CopyStart::Current {
+        if request.branch.is_some()
+            || request.compare_with.is_some()
+            || !matches!(request.start, CopyStart::Current | CopyStart::RecoveryPoint(_))
+        {
             return Err(invalid(
-                "Git choices require a repository root. Choose current work for an ordinary folder.",
+                "Git choices require a repository root. Choose current work or a recovery point for an ordinary folder.",
             ));
         }
         return Ok(None);
@@ -494,6 +521,26 @@ pub(super) fn prepare(
         .mkdir(false)
         .mkpath(false);
     let repository = Repository::init_opts(pinned(dest), &options)?;
+    if matches!(request.start, CopyStart::RecoveryPoint(_)) {
+        saved::write(source, root, dest, Some(&repository), progress)?;
+        let info = repository.path().join("info");
+        std::fs::create_dir_all(&info)?;
+        std::fs::write(
+            info.join("attributes"),
+            "* -text !eol !working-tree-encoding -ident -filter\n",
+        )?;
+        let commit = saved_commit(&repository, &reference, progress)?;
+        git.recheck(path, &branch, None, progress)?;
+        return Ok(Some(CopyGit {
+            branch,
+            source_branch: None,
+            source_revision: None,
+            base_revision: Some(commit.to_string()),
+            previous_revision: None,
+            start_revision: None,
+            compared: None,
+        }));
+    }
     progress.ignores_modes = git.ignores_modes();
     if progress.ignores_modes {
         repository.config()?.set_bool("core.filemode", false)?;

@@ -2695,6 +2695,7 @@ mod proofs {
                 made: Some(ThreadCopy {
                     copy_id: String::new(),
                     copy_path: String::new(),
+                    copy_recovery: None,
                     copy_source: String::new(),
                     copy_branch: None,
                     copy_removed,

@@ -320,6 +320,62 @@ fn a_delegates_copy_starts_from_the_point_that_was_asked_for() {
 }
 
 #[test]
+fn a_delegate_uses_the_requested_recovery_point_or_never_receives_the_brief() {
+    for git_folder in [false, true] {
+        let dir = TempDir::new();
+        let book = dir.0.join("Book");
+        if git_folder {
+            repo(&book);
+        } else {
+            fs::create_dir(&book).unwrap();
+        }
+        fs::write(book.join("text"), "draft").unwrap();
+        fs::write(book.join("idea"), "untracked").unwrap();
+        fs::write(book.join("private"), "omit").unwrap();
+        fs::write(book.join(".env"), "omit").unwrap();
+        let (_lever, mut peer, parent) = at_work(&dir.0, Vec::new(), &book);
+        let sent = call(&mut peer, json!({"op":"send","thread":parent,"text":"Read the draft"}));
+        let turn = sent["turn"].as_u64().unwrap();
+        turn_events(&mut peer, &parent, turn);
+        fs::write(book.join("text"), "later").unwrap();
+        fs::remove_file(book.join("idea")).unwrap();
+        let before = files(&book);
+        let point = json!({"thread":parent,"turn":turn});
+        let choice = json!({"type":"copy","start":{"recovery-point":point},"exclude":["private"]});
+        let mut missing = choice.clone();
+        missing["start"]["recovery-point"]["turn"] = json!(9999);
+        let brief = "Run here: cat text idea; echo child > text";
+        let members = [
+            assignment("fixture", "fixture", brief, &choice),
+            assignment("fixture", "fixture", "Run here: echo wrong > text", &missing),
+        ];
+        let n = send_calls(&dir.0, &mut peer, &parent, json!([in_copies("earlier", &members)]));
+        let receipt = tool_results(&mut peer, &parent, n)["replies"][0].clone();
+        assert_eq!(receipt["reply"], "delegated", "{receipt}");
+        let task = &receipt["tasks"][0];
+        assert_eq!(task["copy"]["copy_recovery"], point, "{receipt}");
+        assert!(
+            receipt["tasks"][1]["refusal"]
+                .as_str()
+                .is_some_and(|text| text.contains("recovery point")),
+            "{receipt}"
+        );
+        let result = report(&mut peer, &parent, n);
+        assert_eq!(result[0]["answer"], "draftuntracked", "{result:?}");
+        let path = Path::new(task["copy"]["copy_path"].as_str().unwrap());
+        assert_eq!(fs::read(path.join("text")).unwrap(), b"child\n");
+        assert!(!path.join("private").exists());
+        assert!(!path.join(".env").exists());
+        if git_folder {
+            assert_eq!(git(path, &["show", "lever-start:text"]), "draft");
+            assert_eq!(changed(path), ["M text"]);
+        }
+        assert_eq!(files(&book), before);
+        assert_eq!(fs::read_to_string(dir.0.join("briefs")).unwrap().trim(), brief);
+    }
+}
+
+#[test]
 fn a_task_that_waited_works_in_a_copy_of_the_project_as_the_earlier_task_left_it() {
     let dir = TempDir::new();
     let book = dir.0.join("Book");

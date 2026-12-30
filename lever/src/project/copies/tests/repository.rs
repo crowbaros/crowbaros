@@ -115,6 +115,7 @@ pub(super) fn delegate(source: &Path) -> CopySource {
     CopySource {
         project: folder(source),
         managed: None,
+        saved: None,
         task: Some(CopyTask {
             parent: "t-parent".into(),
             from: folder(source),

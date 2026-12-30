@@ -137,6 +137,7 @@ impl Service {
                 };
                 let earlier = request.request_id.as_deref();
                 Ok(FolderVisit {
+                    state: record.state_dir().map(ToOwned::to_owned),
                     earlier: earlier
                         .map(|id| record.earlier_launch(&project.id, id))
                         .transpose()?
@@ -344,7 +345,10 @@ impl Service {
                 return self.apply_project_move(*request, &checked, returning.as_deref(), log);
             }
             CheckedFolders::Copies { copies, before } => return Ok(answer(Reply::ProjectCopies { copies, before })),
-            CheckedFolders::Visited(folder) => return Ok(answer(Reply::WorkFolder(folder))),
+            CheckedFolders::Visited(mut folder, points) => {
+                folder.recovery_points = self.recorded().copy_choices(&folder.project, &points)?;
+                return Ok(answer(Reply::WorkFolder(folder)));
+            }
             CheckedFolders::Recovery(Recovery::Preview(preview)) => {
                 return Ok(answer(Reply::RecoveryPreview(preview)));
             }

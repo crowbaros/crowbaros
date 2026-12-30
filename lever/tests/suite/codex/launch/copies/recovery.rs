@@ -1,0 +1,160 @@
+use super::*;
+use crate::codex::groups::copies::files;
+use std::os::unix::fs::PermissionsExt;
+
+fn choices(peer: &mut UnixStream, project: &str, folder: &Path) -> Vec<Value> {
+    let reply = call(
+        peer,
+        json!({"op":"check-work-folder","project":project,"folder":folder}),
+    );
+    assert_eq!(reply["reply"], "work-folder", "{reply}");
+    reply["recovery_points"].as_array().cloned().unwrap_or_default()
+}
+
+fn record(peer: &mut UnixStream, project: &str, folder: &Path) -> Value {
+    let saved = call(
+        peer,
+        request(json!({"project":project,"instance":"fixture","title":"First draft",
+        "workspace":{"type":"root","folder":folder},"message":"Read this draft"})),
+    );
+    assert_eq!(saved["reply"], "thread-launched", "{saved}");
+    let thread = saved["thread_id"].as_str().unwrap();
+    finished(peer, thread);
+    let point = json!({"thread":thread,"turn":1});
+    wait_until("the recovery point in the folder choices", || {
+        choices(peer, project, folder)
+            .iter()
+            .any(|choice| choice["point"] == point && choice["title"] == "First draft")
+    });
+    point
+}
+
+#[test]
+fn recovery_point_launch_uses_only_the_saved_root_and_keeps_later_work_after_restart() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    let notes = dir.0.join("Notes");
+    fs::create_dir(&book).unwrap();
+    fs::create_dir_all(notes.join("pages/empty")).unwrap();
+    fs::write(book.join("text"), "other root").unwrap();
+    fs::write(notes.join("text"), "notes").unwrap();
+    fs::write(notes.join("pages/image"), [0, 1, 255, 2]).unwrap();
+    fs::write(notes.join("run"), "test").unwrap();
+    fs::set_permissions(notes.join("run"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(notes.join(".gitignore"), "ignored\n").unwrap();
+    for name in ["ignored", "left-out", "hidden-later", ".env"] {
+        fs::write(notes.join(name), "omit").unwrap();
+    }
+    fs::create_dir(notes.join("target")).unwrap();
+    symlink("text", notes.join("link")).unwrap();
+    let mut lever = start(&dir.0);
+    let mut peer = handshake(&lever.surface);
+    let project = open(&mut peer, &book);
+    let added = call(
+        &mut peer,
+        json!({"op":"add-project-folder","project":project,"path":notes}),
+    );
+    assert_eq!(added["reply"], "project-saved", "{added}");
+    let point = record(&mut peer, &project, &book);
+    lever.kill_and_wait();
+    fs::remove_dir_all(notes.join("pages")).unwrap();
+    fs::write(notes.join("text"), "later work").unwrap();
+    fs::write(notes.join("later"), "new").unwrap();
+    fs::write(notes.join(".gitignore"), "hidden-later\n").unwrap();
+    let originals = (files(&book), files(&notes));
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    assert_eq!(choices(&mut peer, &project, &notes)[0]["point"], point);
+    let start = json!({"recovery-point":point});
+    let args = request(
+        json!({"project":project,"request_id":"once","instance":"fixture","message":"Review the notes",
+        "workspace":{"type":"copy","folder":notes,"start":start,"exclude":["left-out"]}}),
+    );
+    let receipt = call(&mut peer, args.clone());
+    assert_eq!(receipt["reply"], "thread-launched", "{receipt}");
+    assert_eq!(receipt["copy_source"], json!(notes));
+    assert_eq!(receipt["copy_start"], start);
+    assert_eq!(receipt["cwd"], receipt["copy_path"]);
+    assert_eq!(
+        receipt["copy_exclusions"],
+        json!({"sensitive":1,"ignored":2,"requested":1,"generated":1,"link":1})
+    );
+    let path = Path::new(receipt["cwd"].as_str().unwrap());
+    let record = finished(&mut peer, receipt["thread_id"].as_str().unwrap());
+    assert_eq!(record["copy_recovery"], point);
+    assert_eq!(
+        files(path),
+        std::collections::BTreeMap::from([
+            ("text".into(), b"notes".to_vec()),
+            ("pages/image".into(), vec![0, 1, 255, 2]),
+            ("run".into(), b"test".to_vec()),
+            (".gitignore".into(), b"ignored\n".to_vec()),
+        ])
+    );
+    assert!(path.join("pages/empty").is_dir());
+    assert_eq!(
+        fs::metadata(path.join("run")).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    fs::write(path.join("text"), "kept in copy").unwrap();
+    assert_eq!(call(&mut peer, args)["thread_id"], receipt["thread_id"]);
+    assert_eq!(fs::read(path.join("text")).unwrap(), b"kept in copy");
+    assert_eq!((files(&book), files(&notes)), originals);
+    assert_eq!(copies(&mut peer, &project).len(), 1);
+}
+
+#[test]
+fn recovery_point_git_copy_has_one_clean_commit_with_saved_uncommitted_bytes_and_no_other_objects() {
+    let dir = TempDir::new();
+    let root = dir.0.join("Book");
+    repo(&root);
+    fs::write(root.join(".env"), "withheld").unwrap();
+    fs::write(root.join(".gitattributes"), "text text eol=lf\n").unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-m", "second"]);
+    fs::write(root.join("text"), "staged").unwrap();
+    git(&root, &["add", "text"]);
+    fs::write(root.join("text"), "draft\r\n").unwrap();
+    fs::write(root.join("idea"), "untracked").unwrap();
+    fs::remove_file(root.join("remove")).unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &root);
+    let point = record(&mut peer, &project, &root);
+    fs::write(root.join("text"), "later").unwrap();
+    fs::write(root.join("other"), "another turn").unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-m", "later"]);
+    let before = files(&root);
+    let draft = call(
+        &mut peer,
+        json!({"op":"create-project-copy","project":project,"key":"earlier",
+        "branch":"try-again","start":{"recovery-point":point}}),
+    );
+    assert_eq!(draft["reply"], "project-copy", "{draft}");
+    let copy = &draft["copy"];
+    let path = copy_path(copy);
+    assert_eq!(git(path, &["branch", "--show-current"]), "try-again");
+    assert_eq!(git(path, &["rev-list", "--all", "--count"]), "1");
+    assert_eq!(git(path, &["rev-parse", "HEAD"]), copy["git"]["base_revision"]);
+    assert!(git(path, &["status", "--porcelain"]).is_empty());
+    assert_eq!(git(path, &["ls-files"]), ".gitattributes\nidea\ntext");
+    assert_eq!(fs::read(path.join("text")).unwrap(), b"draft\r\n");
+    assert_eq!(git(path, &["show", "HEAD:idea"]), "untracked");
+    let objects = git(
+        path,
+        &["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"],
+    );
+    for source in ["HEAD", "HEAD:.env", "HEAD:text", "HEAD:other"] {
+        assert!(!objects.contains(&git(&root, &["rev-parse", source])));
+    }
+    let launched = call(
+        &mut peer,
+        request(json!({"project":project,"instance":"fixture",
+        "workspace":{"type":"existing_copy","id":copy["id"]},"message":"Review this revision"})),
+    );
+    assert_eq!(launched["reply"], "thread-launched", "{launched}");
+    assert_eq!(launched["cwd"], json!(path));
+    finished(&mut peer, launched["thread_id"].as_str().unwrap());
+    assert_eq!(files(&root), before);
+}

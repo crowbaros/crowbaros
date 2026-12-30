@@ -5,6 +5,7 @@ mod guards;
 mod limits;
 pub(crate) mod removal;
 mod rules;
+mod saved;
 mod seen;
 mod settings;
 mod stage;
@@ -14,6 +15,7 @@ pub(crate) mod version;
 
 use super::ProjectError;
 use super::entries::{Ignores, excluded_name};
+use super::recovery::{Keeper, copy::SavedStart};
 use crate::observation::Observation;
 use crowbar_fs::open_dir_beneath_nofollow;
 use crowbar_protocol::lever::{
@@ -34,8 +36,8 @@ use std::fs::{File, Metadata};
 use std::io;
 use std::ops::Bound::{Excluded, Unbounded};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 pub(crate) const TIME_LIMIT: Duration = Duration::from_secs(120);
@@ -62,6 +64,7 @@ type Result<T> = std::result::Result<T, ProjectError>;
 pub(crate) struct CopySource {
     pub(crate) project: CopyFolder,
     pub(crate) managed: Option<Box<ProjectCopy>>,
+    pub(crate) saved: Option<(Keeper, Arc<SavedStart>)>,
     pub(crate) task: Option<CopyTask>,
 }
 
@@ -93,6 +96,7 @@ impl From<CopyFolder> for CopySource {
         Self {
             project,
             managed: None,
+            saved: None,
             task: None,
         }
     }
@@ -196,7 +200,7 @@ fn shown(path: &Path) -> Option<&str> {
         .filter(|name| text(name, 512) && !name.contains(UpdateProject::unsafe_character))
 }
 
-fn relative(path: &str) -> bool {
+pub(super) fn relative(path: &str) -> bool {
     text(path, MAX_PATH) && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
 
@@ -234,6 +238,16 @@ pub(crate) fn validate(request: &CreateProjectCopy) -> Result<()> {
         return Err(invalid(
             "Choose a project, a registered folder and a request key of up to 128 bytes.",
         ));
+    }
+    if let CopyStart::RecoveryPoint(point) = &request.start {
+        if !point.valid() {
+            return Err(invalid(
+                "Choose a thread and a positive turn number for the recovery point.",
+            ));
+        }
+        if request.compare_with.is_some() {
+            return Err(invalid("Choose a recovery point without a comparison commit."));
+        }
     }
     if request.branch.as_deref().is_some_and(|b| !text(b, 200))
         || matches!(&request.start, CopyStart::Branch(b) | CopyStart::Revision(b) if !text(b,200))
@@ -471,8 +485,12 @@ fn prepare(
     let mut stage = stage::Stage::new(state, &id)?;
     let git = git::prepare(&root, source, &settings, &stage.directory, &id, progress)?;
     if git.is_none() {
-        files::copy_current(&root, &stage.directory, None, progress)?;
-        seen::confirm(&root, progress)?;
+        if matches!(request.start, CopyStart::RecoveryPoint(_)) {
+            saved::write(source, &root, &stage.directory, None, progress)?;
+        } else {
+            files::copy_current(&root, &stage.directory, None, progress)?;
+            seen::confirm(&root, progress)?;
+        }
     }
     settings::confirm(&settings, &root, source, &copies, &stage.directory, progress)?;
     giver::check_repository(source)?;
@@ -558,6 +576,7 @@ struct Progress<'a> {
     bytes: u64,
     remaining: u64,
     excluded: BTreeMap<CopyExclusion, BTreeSet<PathBuf>>,
+    omissions: BTreeMap<CopyExclusion, u64>,
     tracked: BTreeMap<PathBuf, Option<git::Indexed>>,
     committed: BTreeMap<PathBuf, Committed>,
     submodules: BTreeSet<PathBuf>,
@@ -588,6 +607,7 @@ impl<'a> Progress<'a> {
             bytes: 0,
             remaining: MAX_BYTES,
             excluded: BTreeMap::new(),
+            omissions: BTreeMap::new(),
             tracked: BTreeMap::new(),
             committed: BTreeMap::new(),
             submodules: BTreeSet::new(),
@@ -667,13 +687,21 @@ impl<'a> Progress<'a> {
     }
 
     fn exclusions(&self) -> Vec<CopyExclusions> {
-        self.excluded
+        let mut counts = self.omissions.clone();
+        for (&reason, paths) in &self.excluded {
+            *counts.entry(reason).or_default() += paths.len() as u64;
+        }
+        counts
             .iter()
-            .map(|(&reason, paths)| CopyExclusions {
+            .filter(|(_, count)| **count > 0)
+            .map(|(&reason, &count)| CopyExclusions {
                 reason,
-                count: paths.len() as u64,
-                examples: paths
-                    .iter()
+                count,
+                examples: self
+                    .excluded
+                    .get(&reason)
+                    .into_iter()
+                    .flatten()
                     .filter_map(|path| shown(path))
                     .take(match reason {
                         CopyExclusion::SensitiveEdit | CopyExclusion::Uncompared => NAMED_EXAMPLES,
