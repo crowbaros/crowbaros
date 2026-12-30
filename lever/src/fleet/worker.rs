@@ -8,7 +8,7 @@ use super::trust::{Trust, valid_name};
 use super::{Failure, Result};
 use crowbar_protocol::lever::{
     FleetCall, FleetDestination, FleetHomeReport, FleetMachine, FleetPair, FleetReply, FleetReport, FleetRequest,
-    FleetTaskReport, SecretValue,
+    FleetTaskReport, HomeOffer, SecretValue,
 };
 pub(crate) use projects::{ProjectContact, ProjectJob};
 use serde::{Deserialize, Serialize};
@@ -32,7 +32,7 @@ pub(crate) struct Route {
 pub(super) enum News {
     Continue(FleetReply),
     CheckHome {
-        offer: Box<crowbar_protocol::lever::HomeOffer>,
+        offer: Box<HomeOffer>,
         text: Option<String>,
         reply: mpsc::Sender<bool>,
     },
@@ -255,6 +255,28 @@ impl Worker {
         }
         self.trust.key_for(&pair)?;
         Ok(FleetReply::Paired { pair })
+    }
+
+    fn check_definition(&self, offer: &HomeOffer, text: Option<&str>) -> Result<()> {
+        if offer
+            .selection
+            .definitions
+            .iter()
+            .any(|entry| crate::credentials::in_definition(&entry.path.to_string()))
+        {
+            return Err(Failure::HomePrivate);
+        }
+        let (reply, result) = mpsc::channel();
+        self.notify(News::CheckHome {
+            offer: Box::new(offer.clone()),
+            text: text.map(str::to_owned),
+            reply,
+        })?;
+        if result.recv().map_err(|_| Failure::Cancelled)? {
+            Ok(())
+        } else {
+            Err(Failure::HomePrivate)
+        }
     }
 
     fn contact(&self, destination: FleetDestination, operation: FleetCall) -> Result<FleetReply> {
