@@ -19,10 +19,15 @@ struct Owner {
 }
 
 pub(in crate::service::dispatch::fleet) fn task_target() -> (Service, Log, Route, tempfile::TempDir) {
-    let owner = Owner::new();
+    let owner = Owner::with_harness(HarnessKind::Codex);
     let mut route = fixture().0;
     route.thread = "t-first".into();
     let connection = rusqlite::Connection::open(owner._dir.path().join("lever.sqlite")).unwrap();
+    connection.execute(
+        "UPDATE threads SET session_instance=harness_instance,harness_session_id='fixture-session',
+         access_instance=harness_instance,access_session_id='fixture-session',access_config='{}',access_cwd=cwd WHERE id=?1",
+        [&route.thread],
+    ).unwrap();
     connection.execute(
         "INSERT INTO turns (thread_id,turn_number,message,state,created_at) VALUES (?1,1,'Check the draft','done',1)",
         [&route.thread],
@@ -32,6 +37,10 @@ pub(in crate::service::dispatch::fleet) fn task_target() -> (Service, Log, Route
 
 impl Owner {
     fn new() -> Self {
+        Self::with_harness(HarnessKind::Acp)
+    }
+
+    fn with_harness(kind: HarnessKind) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("Book");
         std::fs::create_dir(&root).unwrap();
@@ -62,7 +71,7 @@ impl Owner {
                 args: vec![],
                 env: vec![],
                 watch_paths: vec![],
-                kind: HarnessKind::Acp,
+                kind,
             }),
             Box::new(ProductionHarnessFactory),
             None,

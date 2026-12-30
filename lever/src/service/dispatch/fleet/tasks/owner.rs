@@ -156,6 +156,12 @@ impl Service {
         outcome: &mut wire::RequestOutcome,
     ) {
         let Some(reply) = outcome.reply.take() else { return };
+        if reply.refusal_code() == Some(&ErrorCode::Working) {
+            let _ = incoming
+                .reply
+                .send(FleetReport::Task(Box::new(FleetTaskReport::Busy {})));
+            return;
+        }
         if !matches!(reply.as_reply(), Some(Reply::Delegated(_)))
             && let FleetTaskCall::Start { id, work } = incoming.call.as_ref()
             && self.record().close_incoming(id, Some(work)).is_err()

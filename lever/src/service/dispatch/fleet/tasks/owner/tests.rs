@@ -163,14 +163,10 @@ fn handoff(origin: &mut Service, log: &mut Log, assignment: FleetAssignment, key
     task.id
 }
 
-#[test]
-fn a_busy_status_check_does_not_interrupt_a_siblings_pending_stop() {
-    let (mut origin, mut log, parent, _from) = task_target();
-    let (mut owner, mut owner_log, target, _to) = task_target();
-    let destination = connect(&mut origin, &mut owner, &target.thread);
-    let assignment = FleetAssignment {
+fn work_for(destination: &FleetDestination, thread: &str) -> FleetAssignment {
+    FleetAssignment {
         pair: destination.pair.clone(),
-        thread: target.thread.clone(),
+        thread: thread.into(),
         work: FleetWork {
             instance: "fixture".into(),
             model: "example".into(),
@@ -181,7 +177,117 @@ fn a_busy_status_check_does_not_interrupt_a_siblings_pending_stop() {
             done_when: None,
             stop_when: None,
         },
+    }
+}
+
+fn deliver_start(origin: &mut Service, owner: &mut Service, log: &mut Log, start: FleetRequest) {
+    submit(origin, start);
+    let Update::Incoming {
+        peer,
+        route,
+        call: FleetCall::Task(call),
+        reply,
+    } = next(owner)
+    else {
+        panic!("expected a Start")
     };
+    assert!(matches!(call.as_ref(), FleetTaskCall::Start { .. }));
+    let mut effects = wire::Effects::default();
+    owner.receive_fleet_task(peer, IncomingTask { route, call, reply }, log, &mut effects);
+}
+
+fn completed_checks(service: &mut Service) -> Vec<(Option<u64>, ProjectCheck, ProjectResult)> {
+    let mut completed = Vec::new();
+    loop {
+        let mut ready: Vec<_> = service
+            .project_check_fds()
+            .map(|fd| libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            })
+            .collect();
+        if ready.is_empty() {
+            return completed;
+        }
+        assert!(crate::sys::poll(&mut ready, 10_000).unwrap() > 0);
+        completed.extend(service.checked_projects());
+    }
+}
+
+#[test]
+fn a_start_at_a_saturated_destination_can_be_retried_with_the_same_id() {
+    let (mut origin, mut log, _parent, _from) = task_target();
+    let (mut owner, mut owner_log, target, _to) = task_target();
+    let destination = connect(&mut origin, &mut owner, &target.thread);
+    let assignment = work_for(&destination, &target.thread);
+    let id = handoff(&mut origin, &mut log, assignment.clone(), "retry");
+    let work = assignment.work;
+    let start = super::super::request(
+        destination,
+        FleetTaskCall::Start {
+            id: id.clone(),
+            work: work.clone(),
+        },
+    );
+    saturate(&mut owner, &target);
+    deliver_start(&mut origin, &mut owner, &mut owner_log, start.clone());
+    assert!(matches!(
+        next(&mut origin),
+        Update::Reply {
+            result: Err(Failure::Busy),
+            ..
+        }
+    ));
+    assert!(matches!(
+        owner.recorded().incoming_task(&id, Some(&work)).unwrap(),
+        IncomingAssignment::Unknown
+    ));
+    assert_eq!(completed_checks(&mut owner).len(), 8);
+    deliver_start(&mut origin, &mut owner, &mut owner_log, start);
+    let mut checks = completed_checks(&mut owner);
+    assert_eq!(checks.len(), 1);
+    let (_, ProjectCheck::Assign(check), result) = checks.pop().unwrap() else {
+        panic!("the same Start should enter the destination's assignment checks")
+    };
+    assert!(check.incoming.is_some());
+    let child = "t-reviewed";
+    let plan = DelegatePlan::Limited {
+        child: child.into(),
+        name: "Fixture".into(),
+        access: work.access,
+        continuation_key: None,
+        session_id: None,
+        carries_tools: false,
+        why: None,
+    };
+    let admission = Admission {
+        by_person: true,
+        limits: BranchLimits::default(),
+        project_limit: DelegationSettings::DEFAULT_PER_PROJECT,
+        now: 2,
+    };
+    owner
+        .record()
+        .begin_group(
+            &check.request,
+            result.folder().unwrap(),
+            &[plan],
+            admission,
+            &mut owner_log,
+        )
+        .unwrap();
+    assert!(
+        matches!(owner.recorded().incoming_task(&id, Some(&work)).unwrap(), IncomingAssignment::Accepted(task) if task.child.as_ref().unwrap().thread == child)
+    );
+}
+
+#[test]
+fn a_busy_status_check_does_not_interrupt_a_siblings_pending_stop() {
+    let (mut origin, mut log, parent, _from) = task_target();
+    let (mut owner, mut owner_log, target, _to) = task_target();
+    let destination = connect(&mut origin, &mut owner, &target.thread);
+    let assignment = work_for(&destination, &target.thread);
     let first = handoff(&mut origin, &mut log, assignment.clone(), "one");
     let second = handoff(&mut origin, &mut log, assignment, "two");
     let offer = FleetReply::Received {
