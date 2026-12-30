@@ -151,9 +151,7 @@ fn assert_shared_edges(view: &Entity<AgentSurface>, win: &mut VisualTestContext,
         let dismiss = control_bounds(view, win, "dismiss-undo").unwrap();
         near(&at("undo notice"), dismiss.right() - px(8.), field.right());
     } else {
-        let start = win.debug_bounds("empty-commands").unwrap();
-        near(&at("start"), start.left(), field.left());
-        assert!(start.right() <= field.right() + px(1.), "{}", at("start"));
+        assert!(win.debug_bounds("empty-commands").is_none(), "{}", at("start"));
     }
 }
 
@@ -312,10 +310,8 @@ fn the_message_box_gives_way_beside_a_waiting_request(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn menus_and_the_start_rows_keep_their_width_in_a_wide_thread(cx: &mut TestAppContext) {
+fn the_model_menu_keeps_its_width_in_a_wide_thread(cx: &mut TestAppContext) {
     let (view, win) = drawer(cx, DEFAULT_TEXT);
-    let start = win.debug_bounds("empty-commands").unwrap();
-    assert_eq!(start.size.width, px(style::CARD_MAX));
     super::click_drawer_control(&view, win, "picker");
     let panel = win.debug_bounds("picker-panel").unwrap();
     let field = message_box(win);
@@ -328,7 +324,7 @@ fn menus_and_the_start_rows_keep_their_width_in_a_wide_thread(cx: &mut TestAppCo
 #[gpui::test]
 fn the_picker_opens_and_stays_over_the_control_that_opened_it(cx: &mut TestAppContext) {
     let (view, win) = drawer(cx, DEFAULT_TEXT);
-    for (id, at_end) in [("mode", true), ("picker", false), ("empty-mode", false), ("mode", true)] {
+    for (id, at_end) in [("mode", true), ("picker", false), ("mode", true)] {
         let control = control_bounds(&view, win, id).unwrap();
         super::click_drawer_control(&view, win, id);
         for switched in [false, true] {
