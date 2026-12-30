@@ -3437,7 +3437,15 @@ from what [Lever supports today](../lever/README.md#delegate).
   hold still prevents removal. Comparison stops at a promoted child.
   Verify ownership, outcomes and working files again before saving a
   choice. Save the entire selection together, naming the exact turn and
-  revision of each version. An older event cannot reverse the decision.
+  revision of each version. For a goal, bind the review and the choice
+  to the current instructions. Keep the original assignment revision
+  with the group. An older event cannot reverse the decision.
+  When bringing back alternatives for that goal, require the whole
+  saved choice for each group in the comparison. Recheck the attached
+  turns and the working files, including after a restart. Bind the
+  change IDs and preview to the decision and keep it with each selected
+  source in the receipt. A correction, a new choice or a change to a
+  chosen version invalidates the earlier selection.
   Selecting grants no authority to integrate or discard. Use the existing
   review and confirmation for removal, including a separate decision for
   unique work.

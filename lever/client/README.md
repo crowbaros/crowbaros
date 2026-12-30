@@ -800,6 +800,20 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   crowbar-agent versions t-book g-endings --review "$REVIEW" --choose task-quiet --choose task-practical
   ```
 
+  For a goal, `crowbar-agent project Book --status` gives the
+  `versions` command for each group in view. Check the current goal
+  revision and each copy’s latest turn. After a correction or a change
+  to a chosen copy, run `versions` again and choose the whole set for
+  the current instructions. A failed or unavailable version stays
+  unselected. Visiting a workspace needs a display. Reading a thread,
+  revising it, choosing and combining files all work in the terminal.
+
+  **Compare chosen changes** prints the [integration command](#keeping-changes-from-copies)
+  with those copy IDs, the goal and the expected revision. Add `--keep`
+  for each change to preview. Stop there to keep the project untouched.
+  After applying, use `integration` to check the result in the project
+  and `project Book --status` to see the evidence at the goal.
+
   This saves the choice for later. The project and every copy stay as
   they are. With a fresh review, use `--clear` in place of all the
   `--choose` options to clear the choice. If any version or the saved

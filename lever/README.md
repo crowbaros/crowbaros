@@ -7712,6 +7712,10 @@ leave the saved state and revision history unchanged.
 - `wait` gives an event and its source. `tasks` holds up to eight
   assignments, active ones first, with group and parent IDs, a child
   turn and copy when available, and a reason for a delayed start.
+  For [alternatives](#versions), `version` gives the assignment’s
+  `assigned_revision`, the group’s `decision` and any saved `chosen`
+  turn. That record survives later work. Use `versions` to check the
+  files and the current instructions before choosing.
   For a finished assignment in a copy, `changed_files` counts files
   with content changes when one complete turn covers the assignment.
   Zero requires a complete comparison of the same copy, including its
@@ -8585,6 +8589,13 @@ start still counts, even if a later rule ignores a whole folder. Lever
 checks the ignore rules themselves too. Rebuilding ignored output leaves
 a choice current.
 
+When the group belongs to a goal, the reply’s `goal` identifies the
+project conversation, the goal and the `revision` that gave the work.
+`current_revision`, the instructions and the stopping point describe
+the goal as it is when reviewed. Only an open goal accepts a new
+choice. Saving records `goal_revision` in each chosen version. A later
+revision leaves the old choice readable and requires a fresh review.
+
 Only successful work in a verified, idle copy can be chosen. If an
 assignment stops while waiting for another thread, its finished turn
 doesn’t make it successful. Ask for a revision in the same child. A
@@ -8650,6 +8661,17 @@ revision or selection needs a new preview. Normal access rules apply.
 When assignments for two revisions of one goal use the same copy,
 only the person can choose its changes. Name the current revision
 even when the latest assignment used it.
+
+To bring back [alternatives](#versions) for a goal, compare all the
+copies chosen from that group. Changing the set takes a new saved
+choice. The person can keep individual changes from any of those copies.
+On comparison, preview and application Lever checks the goal, the
+decision, each chosen turn and its working files again. Even clearing
+and choosing the same versions invalidates an earlier preview.
+Each selected source keeps a `version` with its group, original task,
+shared starting point, decision and chosen turn and file revision.
+The goal’s saved result can identify those versions after a copy goes
+away. Verification still requires a check at the destination.
 
 | Action type and fields | Result |
 | --- | --- |
