@@ -58,6 +58,18 @@ fn check_title(store: &Store, visitor: &Store, target: &OwnedThread, title: &str
     assert_eq!(store.title_source_known(THREAD).unwrap(), public);
 }
 
+fn linked_target(folder: Folder, project: String) -> OwnedThread {
+    OwnedThread {
+        thread: THREAD.into(),
+        place: ProjectPlace {
+            owner: pair("B").local.id,
+            project,
+            folder: folder.path,
+            identity: folder.identity,
+        },
+    }
+}
+
 fn check_idle_title(start: impl FnOnce(&Store, &Folder, &str)) {
     let store = store_in_temp("paired-title-owner");
     let visitor = store_in_temp("paired-title-visitor");
@@ -67,20 +79,14 @@ fn check_idle_title(start: impl FnOnce(&Store, &Folder, &str)) {
     };
     let project = store.open_project(&folder, None).unwrap();
     start(&store, &folder, &project);
-    let target = OwnedThread {
-        thread: THREAD.into(),
-        place: ProjectPlace {
-            owner: pair("B").local.id,
-            project,
-            folder: folder.path,
-            identity: folder.identity,
-        },
-    };
+    let target = linked_target(folder, project);
     check_title(&store, &visitor, &target, TITLE, 0, false);
     let turn = store.begin_turn(THREAD, None, "Read the chapter", None, 12).unwrap();
     store.finish_turn(THREAD, turn, &TurnState::Done, None, 13).unwrap();
     check_title(&store, &visitor, &target, TITLE, 1, false);
-    store.set_thread_title(THREAD, "Book", TitleBy::Person, 14).unwrap();
+    assert!(store.set_model_title(THREAD, TITLE, Some(turn), 14).unwrap());
+    check_title(&store, &visitor, &target, TITLE, 1, false);
+    store.set_thread_title(THREAD, "Book", TitleBy::Person, 15).unwrap();
     check_title(&store, &visitor, &target, "Book", 1, true);
     discard(visitor);
     discard(store);
@@ -166,4 +172,45 @@ fn paired_privacy_keeps_a_discovered_title_local_when_empty_history_omits_it() {
 #[test]
 fn paired_privacy_keeps_a_discovered_title_local_when_empty_history_repeats_it() {
     empty_history(Some(TITLE.into()));
+}
+
+#[test]
+fn paired_privacy_a_model_adopting_an_existing_title_keeps_its_source_across_all_routes() {
+    for writer in [
+        None,
+        Some(TitleBy::Harness),
+        Some(TitleBy::Model),
+        Some(TitleBy::Person),
+    ] {
+        let store = store_in_temp("paired-title-adoption");
+        let visitor = store_in_temp("paired-title-cache");
+        let folder = Folder {
+            path: "/tmp".into(),
+            identity: "folder".into(),
+        };
+        let project = store.open_project(&folder, None).unwrap();
+        let title = "Review the heading";
+        let turn = begin_thread(&store, THREAD, title);
+        store
+            .match_projects([(folder.path.clone(), Some(vec![folder.clone()]))].into())
+            .unwrap();
+        store.finish_turn(THREAD, turn, &TurnState::Done, None, 11).unwrap();
+        if let Some(by) = writer {
+            store.set_thread_title(THREAD, title, by, 12).unwrap();
+        }
+        let later = store.begin_turn(THREAD, None, "Read the window", None, 13).unwrap();
+        store.keep_turn_private(THREAD, later).unwrap();
+        store.finish_turn(THREAD, later, &TurnState::Done, None, 14).unwrap();
+        let target = linked_target(folder, project);
+        check_title(&store, &visitor, &target, title, 1, true);
+        assert!(store.set_model_title(THREAD, title, Some(later), 15).unwrap());
+        assert!(
+            !store
+                .set_thread_title(THREAD, "Later name", TitleBy::Harness, 16)
+                .unwrap()
+        );
+        check_title(&store, &visitor, &target, title, 1, true);
+        discard(visitor);
+        discard(store);
+    }
 }

@@ -3416,12 +3416,22 @@ impl Store {
         now: i64,
     ) -> Result<bool, String> {
         self.all_or_none("save the generated title", || {
+            let previous = self
+                .conn
+                .query_row(
+                    "SELECT title_through_turn FROM threads WHERE id=?1 AND title=?2",
+                    params![thread, super::strip_base64_png_payloads(title).as_ref()],
+                    |row| row.get::<_, Option<i64>>(0),
+                )
+                .optional()
+                .map_err(|e| format!("could not read the source of the title: {e}"))?;
+            let source = previous.unwrap_or_else(|| through_turn.and_then(|turn| i64::try_from(turn).ok()));
             let written = self.set_thread_title(thread, title, TitleBy::Model, now)?;
             if written {
                 self.conn
                     .execute(
                         "UPDATE threads SET title_through_turn=?2 WHERE id=?1",
-                        params![thread, through_turn.and_then(|turn| i64::try_from(turn).ok())],
+                        params![thread, source],
                     )
                     .map_err(|e| format!("could not save the source of the title: {e}"))?;
             }
