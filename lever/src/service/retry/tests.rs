@@ -82,6 +82,8 @@ fn request(state: RequestState) -> RequestRecord {
 
 fn subagent(title: &str) -> SubagentRecord {
     SubagentRecord {
+        parent: None,
+        controls: None,
         id: "sub-1".into(),
         title: title.into(),
         state: SubagentState::Done,

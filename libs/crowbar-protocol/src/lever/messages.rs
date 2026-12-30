@@ -428,6 +428,17 @@ pub enum ClientRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn: Option<u64>,
     },
+    StopSubagent {
+        thread: String,
+        subagent: String,
+        run: u64,
+    },
+    SteerSubagent {
+        thread: String,
+        subagent: String,
+        run: u64,
+        text: String,
+    },
     StopCommand {
         thread: String,
         act: String,

@@ -1730,9 +1730,47 @@ pub struct SubagentMessage {
     pub videos: Vec<super::VideoWire>,
 }
 
+/// Controls the harness offers for a particular live run of one subagent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentControls {
+    pub run: u64,
+    pub stop: bool,
+    pub steer: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopping: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl SubagentControls {
+    pub fn stopping(run: u64) -> Self {
+        Self {
+            run,
+            stop: false,
+            steer: false,
+            stopping: true,
+            reason: Some("Waiting for this subagent to stop.".into()),
+        }
+    }
+
+    pub fn stop_only(run: u64, reason: &str) -> Self {
+        Self {
+            run,
+            stop: true,
+            steer: false,
+            stopping: false,
+            reason: Some(reason.into()),
+        }
+    }
+}
+
 /// One subagent record on the wire (inside a resumed turn).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubagentWire {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controls: Option<SubagentControls>,
     #[serde(rename = "subagent")]
     pub id: String,
     #[serde(default = "default_subagent_title")]
@@ -1761,6 +1799,10 @@ pub struct SubagentWire {
 /// re-sending `messages` or `acts`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubagentEventWire {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controls: Option<SubagentControls>,
     #[serde(rename = "subagent")]
     pub id: String,
     #[serde(default = "default_subagent_title")]

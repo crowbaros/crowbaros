@@ -22,15 +22,11 @@ impl Service {
         thread_id: &str,
         recorded_turn: u64,
         harness_subagent_id: &str,
-        record: &SubagentRecord,
+        record: &mut SubagentRecord,
         stop_asked: Option<Instant>,
         launch: Option<SubagentLaunch>,
     ) -> bool {
         let is_new = self.recorded().working_subagent(&record.id).is_none();
-        let title_changed = self
-            .recorded()
-            .working_subagent(&record.id)
-            .is_some_and(|existing| existing.title != record.title);
         // Apply Stop to subagents first reported after their parent turn or thread was already stopped.
         let stop_asked = stop_asked.or_else(|| {
             if !is_new {
@@ -44,8 +40,19 @@ impl Service {
         if is_new && stop_asked.is_some() {
             self.cancel_late_subagent(thread_id, &record.id, harness_subagent_id);
         }
+        if stop_asked.is_none() {
+            record.controls = self
+                .thread_harness(thread_id)
+                .and_then(|h| h.subagent_controls(harness_subagent_id));
+        }
+        let changed = self
+            .recorded()
+            .working_subagent(&record.id)
+            .is_none_or(|existing| existing.title != record.title || existing.controls != record.controls);
         self.clear_idle_since(&HarnessKey::Thread(thread_id.to_string()));
         self.record().subagent_works(WorkingSubagent {
+            parent: record.parent.clone(),
+            controls: record.controls.clone(),
             thread_id: thread_id.to_string(),
             turn: recorded_turn,
             subagent_id: record.id.clone(),
@@ -54,7 +61,7 @@ impl Service {
             started: record.started,
             stop_asked,
         });
-        is_new || title_changed
+        changed
     }
 
     /// Whether a newly reported subagent belongs to work the person stopped.
@@ -121,7 +128,7 @@ impl Service {
             error: None,
         };
         let saved = self.record().subagent(&patch, unix_now());
-        let (recorded_turn, record, _) = match saved {
+        let (recorded_turn, mut record, _) = match saved {
             Ok(saved) => saved,
             Err(err) => {
                 self.record().could_not_save(thread_id, &err, log);
@@ -134,7 +141,14 @@ impl Service {
                 .recorded()
                 .working_subagent(&record.id)
                 .and_then(|existing| existing.stop_asked);
-            if self.track_working_subagent(thread_id, recorded_turn, harness_subagent_id, &record, prev_stop, None) {
+            if self.track_working_subagent(
+                thread_id,
+                recorded_turn,
+                harness_subagent_id,
+                &mut record,
+                prev_stop,
+                None,
+            ) {
                 broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
                     message: subagent_event(thread_id, recorded_turn, &record),
@@ -161,7 +175,8 @@ impl Service {
                 return effects;
             }
         };
-        for (session, turn, record) in records {
+        for (session, turn, mut record) in records {
+            record.controls = self.live_subagent_controls(thread, &record.id);
             effects.broadcasts.push(Broadcast {
                 thread_id: thread.into(),
                 message: subagent_event(thread, turn, &record),
@@ -179,7 +194,7 @@ impl Service {
                     .working_subagent(&record.id)
                     .is_some_and(|sub| sub.stop_asked.is_none())
             {
-                self.track_working_subagent(thread, turn, &session, &record, Some(stop), None);
+                self.track_working_subagent(thread, turn, &session, &mut record, Some(stop), None);
                 self.cancel_late_subagent(thread, &record.id, &session);
                 effects.broadcasts.extend(self.withdraw_requests(
                     |w| w.thread_id == thread && w.record.subagent.as_deref() == Some(&record.id),
@@ -281,6 +296,18 @@ impl Service {
         let now = unix_now();
         let title = title.map(|value| self.redact_private(thread_id, value));
         let error = error.map(|value| self.redact_private(thread_id, value));
+        let parent = self
+            .launcher(thread_id, harness_subagent_id)
+            .filter(|sub| sub.turn == turn)
+            .map(|sub| sub.subagent_id.clone());
+        let origin = match (origin, parent.as_deref()) {
+            (SubagentOrigin::Launch | SubagentOrigin::Update, Some(parent))
+                if effective_state == Some(SubagentState::Working) =>
+            {
+                SubagentOrigin::Nested(parent)
+            }
+            _ => origin,
+        };
         let patch = SubagentPatch {
             thread_id,
             turn_number: turn,
@@ -292,7 +319,7 @@ impl Service {
         };
         let mut broadcasts = Vec::new();
         let saved = self.record().subagent(&patch, now);
-        let (recorded_turn, record, ended_unsaved) = match saved {
+        let (recorded_turn, mut record, ended_unsaved) = match saved {
             Ok(saved) => saved,
             Err(err) => {
                 self.record().could_not_save(thread_id, &err, log);
@@ -335,6 +362,8 @@ impl Service {
                     ));
                     broadcasts.extend(self.stop_subagent_images(thread_id, &active.subagent_id));
                     let synthetic = SubagentRecord {
+                        parent: active.parent,
+                        controls: None,
                         id: active.subagent_id,
                         title: title
                             .as_deref()
@@ -369,7 +398,7 @@ impl Service {
                 thread_id,
                 recorded_turn,
                 harness_subagent_id,
-                &record,
+                &mut record,
                 stop_asked,
                 launch,
             )

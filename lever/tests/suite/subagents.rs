@@ -5476,3 +5476,36 @@ fn a_subagent_launched_again_shows_each_prompt_where_it_came_in_every_later_read
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
 }
+
+#[test]
+fn native_controls_acp_requires_and_rechecks_the_child_cancel_grant() {
+    let dir = TempDir::new();
+    let grant = |id: &str, capabilities: Value| {
+        json!({"kind":"unknown","update":{
+        "sessionUpdate":"subagent_update","sessionId":id,"capabilities":capabilities}})
+    };
+    let starts = |id: &str| json!({"kind":"subagent_start","protocol":"acp","id":id,"title":id.to_uppercase()});
+    let script = write_script(
+        &dir.0,
+        &json!({"turns":[{"steps":[
+        starts("red"),grant("red",json!({"cancel":{}})),
+        starts("blue"),grant("blue",json!({"cancel":{}})),grant("blue",Value::Null),
+        {"kind":"text","text":"Both reading."}
+    ],"after":[{"kind":"subagent_stall","protocol":"acp","subagent":"red"},
+    {"kind":"subagent_stall","protocol":"acp","subagent":"blue"}]}]}),
+    );
+    let lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, None, None);
+    let mut peer = handshake(&lever.person);
+    let (thread, turn) = send(&mut peer, None, "Check");
+    turn_events(&mut peer, &thread, turn);
+    let live = resume(&mut peer, &thread);
+    let rows = &live["turns"][0]["subagents"];
+    assert_eq!(rows[0]["controls"]["stop"], true, "{rows}");
+    assert_ne!(rows[1]["controls"]["stop"], true);
+    let stop = |n: usize| json!({"op":"stop-subagent","thread":thread,"subagent":rows[n]["subagent"],"run":rows[0]["controls"]["run"]});
+    assert_eq!(ask_lever(&mut peer, stop(1))["reply"], "error");
+    assert_eq!(ask_lever(&mut peer, stop(0))["reply"], "ok");
+    read_until(&mut peer, |v| v["event"] == "subagent" && v["state"] == "stopped");
+    let still = resume(&mut peer, &thread);
+    assert_eq!(still["turns"][0]["subagents"][1]["state"], "working");
+}

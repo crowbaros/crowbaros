@@ -1434,6 +1434,13 @@ for line in sys.stdin:
                 command.wait()
                 command = None
             done("", "interrupted")
+    elif method == "turn/steer" and params["threadId"] == "worker":
+        assert params["expectedTurnId"] == helper_turn
+        assert set(params) == {"threadId", "expectedTurnId", "input"}
+        assert len(params["input"]) == 1 and params["input"][0]["type"] == "text"
+        words = params["input"][0]["text"]
+        send(id=i, result={"turnId": "other" if words == "wrong turn" else helper_turn})
+        continue
     elif method == "turn/steer":
         assert params["expectedTurnId"] == str(turn)
         if is_limited:

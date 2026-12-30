@@ -6,6 +6,7 @@ mod forks;
 mod groups;
 mod instances;
 mod launch;
+mod native_controls;
 mod nested;
 mod opencode;
 mod promotion;

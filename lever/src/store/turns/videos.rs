@@ -131,7 +131,7 @@ impl Store {
         let messages: Vec<(i64, bool, i64)> = self
             .conn
             .prepare(
-                "SELECT id, role='prompt', length(CAST(text AS BLOB)) FROM subagent_messages
+                "SELECT id, role!='answer', length(CAST(text AS BLOB)) FROM subagent_messages
                  WHERE subagent_id=?1 ORDER BY seq",
             )
             .map_err(unread)?

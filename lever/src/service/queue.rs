@@ -520,11 +520,17 @@ impl Service {
                 }
                 Some(remaining)
             })
+            .chain(
+                self.turns
+                    .subagent_steers
+                    .values()
+                    .map(|s| s.deadline.saturating_duration_since(now)),
+            )
             .min()
     }
 
     pub(super) fn advance_steers(&mut self, now: Instant, log: &mut Log) -> Effects {
-        let mut effects = Effects::default();
+        let mut effects = self.unconfirmed_subagent_steers(|s| s.deadline <= now);
         for pending in self.turns.take_due_steers(now) {
             if pending.deadline().is_some_and(|deadline| deadline <= now) {
                 effects.extend(self.stop_action_steer(pending, log));
@@ -700,7 +706,7 @@ impl Service {
 
     pub(super) fn settle_unanswered_steers(&mut self, tid: &str, log: &mut Log) -> Effects {
         self.turns.forget_notices(tid);
-        let mut untaken = Effects::default();
+        let mut untaken = self.unconfirmed_subagent_steers(|s| s.thread == tid);
         self.secret_files().unanswered_inputs(tid);
         let mut remaining_steers = Vec::new();
         for mut pending in self.turns.take_pending_steers() {

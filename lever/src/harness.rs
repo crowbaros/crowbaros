@@ -1622,6 +1622,15 @@ pub trait Harness {
     fn cancel_prompt(&mut self, session_id: &str, _turn: Option<u64>) {
         self.cancel_session(session_id);
     }
+    fn subagent_controls(&self, _session_id: &str) -> Option<crowbar_protocol::lever::SubagentControls> {
+        None
+    }
+    fn stop_subagent(&mut self, _session_id: &str) -> bool {
+        false
+    }
+    fn steer_subagent(&mut self, _session_id: &str, _steer: u64, _text: &str) -> bool {
+        false
+    }
     /// Requests cancellation of an active turn or subagent session.
     fn cancel_session(&mut self, session_id: &str);
     /// Answers (or withdraws with `None`) a waiting permission request.

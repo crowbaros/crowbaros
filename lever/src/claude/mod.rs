@@ -20,6 +20,7 @@ pub(crate) use settings::import_mcp;
 mod switches;
 mod transcript;
 pub(crate) mod transport;
+mod workflow;
 
 #[cfg(test)]
 mod tests;
@@ -272,7 +273,7 @@ enum PendingControl {
         steer_id: u64,
         uuid: String,
     },
-    StopTask,
+    StopTask(Option<String>),
     MoveToBackground {
         call_id: String,
         task_id: String,
@@ -354,6 +355,10 @@ enum RunState {
 }
 
 struct SubagentOwner {
+    control_run: u64,
+    parent: Option<String>,
+    stop: bool,
+    refused: bool,
     thread: String,
     retired_turn: Option<u64>,
     native_task: String,
@@ -448,6 +453,8 @@ pub(crate) struct ClaudeHarness {
     pending_subagent_launches: HashMap<String, PendingSubagentLaunch>,
     launcher_to_task: HashMap<String, String>,
     task_to_thread: HashMap<String, SubagentOwner>,
+    workflows: HashMap<String, workflow::Workflow>,
+    workflow_stop: bool,
     task_titles: HashMap<String, String>,
     latest_subagents: HashMap<String, String>,
     subagent_stream_saw_text: HashMap<String, bool>,
@@ -555,6 +562,8 @@ impl ClaudeHarness {
             pending_subagent_launches: HashMap::new(),
             launcher_to_task: HashMap::new(),
             task_to_thread: HashMap::new(),
+            workflows: HashMap::new(),
+            workflow_stop: false,
             task_titles: HashMap::new(),
             latest_subagents: HashMap::new(),
             subagent_stream_saw_text: HashMap::new(),
@@ -650,6 +659,7 @@ impl Harness for ClaudeHarness {
         for msg in raw_messages {
             self.handle_message(msg, &mut events);
         }
+        self.poll_workflows(&mut events);
         self.schedule.expire(jiff::Timestamp::now().as_millisecond());
         let retried_during_messages = !retried_before && self.retried_fresh;
         if eof && self.transport.is_some() && !retried_during_messages {
@@ -754,11 +764,15 @@ impl Harness for ClaudeHarness {
     }
 
     fn has_pending_events(&self) -> bool {
-        !self.pending_events.is_empty() || self.schedule.timeout() == Some(std::time::Duration::ZERO)
+        !self.pending_events.is_empty() || self.next_timeout() == Some(std::time::Duration::ZERO)
     }
 
     fn next_timeout(&self) -> Option<std::time::Duration> {
-        self.schedule.timeout()
+        self.schedule
+            .timeout()
+            .into_iter()
+            .chain(self.workflows.values().filter_map(workflow::Workflow::timeout))
+            .min()
     }
 
     fn session_wait(&self) -> Option<std::sync::Arc<crowbar_protocol::lever::WaitWire>> {
@@ -944,8 +958,8 @@ impl Harness for ClaudeHarness {
         self.thread_to_session.values().cloned().collect()
     }
 
-    fn launcher_of(&self, _child_session_id: &str) -> Option<&str> {
-        None
+    fn launcher_of(&self, child_session_id: &str) -> Option<&str> {
+        self.task_to_thread.get(child_session_id)?.parent.as_deref()
     }
 
     fn retired_turn_of(&self, child_session_id: &str) -> Option<u64> {
@@ -1235,6 +1249,56 @@ impl Harness for ClaudeHarness {
         self.stop_main_run(false);
     }
 
+    fn subagent_controls(&self, session_id: &str) -> Option<crowbar_protocol::lever::SubagentControls> {
+        use crowbar_protocol::lever::SubagentControls;
+        let owner = self.task_to_thread.get(session_id)?;
+        let run = owner.control_run;
+        if owner.state == RunState::Ended {
+            return None;
+        }
+        if owner.state == RunState::Stopping {
+            return Some(SubagentControls::stopping(run));
+        }
+        if owner.stop && self.transport.is_some() && !owner.refused {
+            return Some(SubagentControls::stop_only(
+                run,
+                "Claude Code doesn’t take messages for individual subagents.",
+            ));
+        }
+        let reason = if owner.refused {
+            "Claude Code declined Stop and doesn’t take messages for this subagent."
+        } else if self.workflows.contains_key(session_id) {
+            "Open a reader to see its work. Claude Code can’t take messages for a workflow."
+        } else if owner.parent.is_some() && !self.workflow_stop {
+            "This version of Claude Code has no verified controls for individual readers."
+        } else if owner.parent.is_some() {
+            "Claude Code hasn’t identified this reader for Stop and doesn’t take messages for it."
+        } else {
+            "Claude Code hasn’t enabled Stop or messages for this subagent."
+        };
+        Some(SubagentControls {
+            run,
+            stop: false,
+            steer: false,
+            stopping: false,
+            reason: Some(reason.into()),
+        })
+    }
+
+    fn stop_subagent(&mut self, session_id: &str) -> bool {
+        if !self.subagent_controls(session_id).is_some_and(|controls| controls.stop) {
+            return false;
+        }
+        let Some(owner) = self.task_to_thread.get_mut(session_id) else {
+            return false;
+        };
+        owner.state = RunState::Stopping;
+        let task = owner.native_task.clone();
+        self.caller.retire_subagent(session_id);
+        self.send_task_stop(&task, Some(session_id.into()));
+        true
+    }
+
     fn cancel_session(&mut self, session_id: &str) {
         let Some(owner) = self.task_to_thread.get_mut(session_id) else {
             self.revoke_background_request(None);
@@ -1242,7 +1306,7 @@ impl Harness for ClaudeHarness {
             self.stop_moved_tasks(None);
             return;
         };
-        if owner.state == RunState::Working {
+        if owner.state == RunState::Working && (owner.parent.is_none() || owner.stop) {
             owner.state = RunState::Stopping;
             let native_task = owner.native_task.clone();
             self.caller.retire_subagent(session_id);

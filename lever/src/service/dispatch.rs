@@ -387,6 +387,8 @@ impl Service {
             | ClientRequest::SetEffort { .. }
             | ClientRequest::SetSwitch { .. }
             | ClientRequest::Stop { .. }
+            | ClientRequest::StopSubagent { .. }
+            | ClientRequest::SteerSubagent { .. }
             | ClientRequest::StopCommand { .. }
             | ClientRequest::WithdrawTask { .. }
             | ClientRequest::StopGroup { .. }
@@ -935,6 +937,23 @@ impl Service {
                 offset,
             ),
             ClientRequest::Stop { thread, turn } => self.handle_stop(&thread, turn, log),
+            ClientRequest::StopSubagent { .. } | ClientRequest::SteerSubagent { .. }
+                if !matches!(self.peers.request_sender(), Some(RequestSender::Person)) =>
+            {
+                error_outcome(
+                    ErrorCode::Unauthorized,
+                    "Only the person can stop or message a subagent.",
+                )
+            }
+            ClientRequest::StopSubagent { thread, subagent, run } => {
+                self.stop_one_subagent(&thread, &subagent, run, log)
+            }
+            ClientRequest::SteerSubagent {
+                thread,
+                subagent,
+                run,
+                text,
+            } => self.steer_one_subagent(peer_id, &thread, &subagent, run, text),
             ClientRequest::StopCommand { thread, act } => self.handle_stop_command(&thread, &act),
             ClientRequest::WithdrawTask { thread, task } => self.withdraw_task(&thread, task),
             ClientRequest::StopGroup { thread, group } => {

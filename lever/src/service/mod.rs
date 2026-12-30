@@ -50,6 +50,7 @@ mod slots;
 mod socket;
 mod starts;
 mod stop;
+mod subagent_controls;
 mod subagents;
 mod suggestions;
 mod terminal;

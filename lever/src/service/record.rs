@@ -1162,7 +1162,7 @@ impl<'a> Recorded<'a> {
     pub(super) fn subagent_stop_asked(&self, subagent_id: &str) -> bool {
         self.turns
             .working_subagent(subagent_id)
-            .is_some_and(|sub| sub.stop_asked.is_some())
+            .is_some_and(|sub| sub.stop_asked.is_some() || sub.controls.as_ref().is_some_and(|c| c.stopping))
     }
 
     /// Whether a request the harness asks for a thread, or for the subagent
@@ -1182,6 +1182,7 @@ impl<'a> Recorded<'a> {
                     .working_subagent_of_session(thread_id, session)
                     .is_some_and(|sub| {
                         sub.stop_asked.is_some()
+                            || sub.controls.as_ref().is_some_and(|c| c.stopping)
                             || stopped_turn == Some(sub.turn) && !self.launch_pending(thread_id, &sub.subagent_id)
                     }),
             }

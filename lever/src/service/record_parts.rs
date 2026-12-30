@@ -260,6 +260,8 @@ mod tests {
 
     fn subagent(state: SubagentState, text: &str) -> SubagentRecord {
         SubagentRecord {
+            parent: None,
+            controls: None,
             id: "sub-1".into(),
             title: "Look".into(),
             state,

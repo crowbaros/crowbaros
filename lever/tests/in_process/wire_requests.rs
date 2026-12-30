@@ -51,6 +51,8 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::Send { .. }
         | ClientRequest::ReadAttachment { .. }
         | ClientRequest::Stop { .. }
+        | ClientRequest::StopSubagent { .. }
+        | ClientRequest::SteerSubagent { .. }
         | ClientRequest::StopCommand { .. }
         | ClientRequest::WithdrawTask { .. }
         | ClientRequest::StopGroup { .. }
@@ -425,6 +427,17 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         ClientRequest::Stop {
             thread: thread(),
             turn: None,
+        },
+        ClientRequest::StopSubagent {
+            thread: thread(),
+            subagent: "sub-1".into(),
+            run: 1,
+        },
+        ClientRequest::SteerSubagent {
+            thread: thread(),
+            subagent: "sub-1".into(),
+            run: 1,
+            text: "Read chapter two.".into(),
         },
         ClientRequest::StopCommand {
             thread: thread(),

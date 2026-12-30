@@ -2971,6 +2971,11 @@ impl Service {
         };
         let deleting = self.recorded().being_deleted(thread_id);
         for turn in &mut record.turns {
+            for sub in &mut turn.subagents {
+                if sub.state == SubagentState::Working && !deleting && !self.request_from_thread() {
+                    sub.controls = self.live_subagent_controls(thread_id, &sub.id);
+                }
+            }
             for request in &mut turn.requests {
                 if let Some(choice) = &mut request.choice {
                     choice.readable = self.recorded().request_readable(thread_id, turn.turn, &request.id);

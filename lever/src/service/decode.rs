@@ -339,6 +339,8 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::OpenViewedImage(_)
         | ClientRequest::OpenVideo(_)
         | ClientRequest::Stop { .. }
+        | ClientRequest::StopSubagent { .. }
+        | ClientRequest::SteerSubagent { .. }
         | ClientRequest::StopCommand { .. }
         | ClientRequest::WithdrawTask { .. }
         | ClientRequest::StopGroup { .. }
@@ -1139,6 +1141,36 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 *request = key;
             }
             request
+        }
+        "stop-subagent" | "steer-subagent" => {
+            let steer = op == "steer-subagent";
+            let Some(subagent) = filled(value, "subagent")
+                .filter(|_| value.as_object().is_some_and(|v| v.len() == if steer { 5 } else { 4 }))
+            else {
+                return refused("Choose one working subagent and its thread.");
+            };
+            let Some(run) = value["run"].as_u64().filter(|n| *n != 0) else {
+                return refused("Choose the subagent’s current run.");
+            };
+            let thread = thread(value)?;
+            if steer {
+                let Some(text) = filled(value, "text").filter(|text| text.len() <= 65536 && !text.contains('\0'))
+                else {
+                    return refused("Write a message of up to 64 KiB for this subagent.");
+                };
+                ClientRequest::SteerSubagent {
+                    thread,
+                    subagent: subagent.into(),
+                    run,
+                    text: text.into(),
+                }
+            } else {
+                ClientRequest::StopSubagent {
+                    thread,
+                    subagent: subagent.into(),
+                    run,
+                }
+            }
         }
         "stop-command" => {
             let Some(act) = filled(value, "act").filter(|_| value.as_object().is_some_and(|v| v.len() == 3)) else {

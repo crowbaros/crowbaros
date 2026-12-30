@@ -1607,6 +1607,8 @@ mod tests {
                 thread: "t-1".into(),
                 turn: 1,
                 subagent: SubagentEventWire {
+                    parent: None,
+                    controls: None,
                     id: "sub-1".into(),
                     title: "Helper".into(),
                     state: SubagentState::Working,

@@ -626,6 +626,7 @@ impl ClaudeHarness {
                     return;
                 }
                 self.resuming_existing = false;
+                self.workflow_stop = body["claude_code_version"] == "2.1.358";
                 self.caller
                     .initialize(&session_id, requested_hooks, body["claude_code_version"].as_str());
                 let (_, who) = body.get("account").map_or((false, None), parse_account_auth);
@@ -829,7 +830,24 @@ impl ClaudeHarness {
                     }
                 }
             }
-            PendingControl::StopTask => {}
+            PendingControl::StopTask(session) => {
+                if !ok
+                    && let Some(session) = session
+                    && let Some(owner) = self.task_to_thread.get_mut(&session)
+                    && owner.state == RunState::Stopping
+                {
+                    owner.state = RunState::Working;
+                    owner.refused = true;
+                    events.push(HarnessEvent::SubagentUpdated {
+                        thread_id: owner.thread.clone(),
+                        harness_subagent_id: session,
+                        title: None,
+                        state: None,
+                        error: None,
+                        launch: None,
+                    });
+                }
+            }
         }
     }
 
@@ -1365,7 +1383,7 @@ impl ClaudeHarness {
                     if matches!(name, "AskUserQuestion" | "ExitPlanMode" | "EnterPlanMode") {
                         continue;
                     }
-                    if matches!(name, "Agent" | "Task") {
+                    if matches!(name, "Agent" | "Task" | "Workflow") {
                         let title = input
                             .get("description")
                             .or_else(|| input.get("subagent_type"))
@@ -1524,6 +1542,10 @@ impl ClaudeHarness {
         self.task_to_thread.insert(
             session.clone(),
             SubagentOwner {
+                control_run: crate::harness::SubagentLaunch::next_id(),
+                parent: None,
+                stop: false,
+                refused: false,
                 thread: thread.into(),
                 retired_turn,
                 native_task: native_task.into(),
@@ -1628,6 +1650,9 @@ impl ClaudeHarness {
                     .insert(plan_path.to_string_lossy().into_owned(), content);
             }
             self.step_work.answered(call_id);
+            if !is_replay && !is_error && blocks.len() == 1 {
+                self.bind_workflow(&thread_id, call_id, value);
+            }
             if self.pending_subagent_launches.contains_key(call_id) || self.launcher_to_task.contains_key(call_id) {
                 continue;
             }
@@ -1841,6 +1866,14 @@ impl ClaudeHarness {
                     return;
                 };
                 let launch = self.pending_subagent_launches.remove(tool_use_id);
+                let workflow = value["task_type"] == "local_workflow";
+                if workflow {
+                    self.workflows.insert(task_id.clone(), workflow::Workflow::default());
+                } else if let Some(owner) = self.task_to_thread.get_mut(&task_id) {
+                    owner.stop = value["task_type"] == "local_agent"
+                        && value["task_id"] == raw_task_id
+                        && value.get("session_id").is_none_or(|id| id == &session_id);
+                }
 
                 let desc = value
                     .get("description")
@@ -1855,7 +1888,11 @@ impl ClaudeHarness {
                     .filter(|s| !s.is_empty())
                     .map(str::to_string)
                     .or_else(|| launch.as_ref().and_then(|l| l.prompt.clone()));
-                let title = usable_task_title(desc.as_deref())
+                let prompt = prompt.filter(|_| !workflow);
+                let title = workflow
+                    .then(|| usable_task_title(value["workflow_name"].as_str()))
+                    .flatten()
+                    .or_else(|| usable_task_title(desc.as_deref()))
                     .or_else(|| usable_task_title(launch.as_ref().and_then(|l| l.title.as_deref())))
                     .or_else(|| usable_task_title(prompt.as_deref().and_then(|p| p.lines().next())))
                     .unwrap_or_else(|| "Subagent".to_string());
@@ -1899,6 +1936,16 @@ impl ClaudeHarness {
                 let Some(task_id) = self.current_subagent_run(value) else {
                     return;
                 };
+                if let Some(mut workflow) = self.workflows.remove(&task_id) {
+                    if value["session_id"] == session_id
+                        && value["task_id"].is_string()
+                        && value["tool_use_id"].is_string()
+                    {
+                        workflow.progress(self, &task_id, value, events);
+                    }
+                    self.workflows.insert(task_id, workflow);
+                    return;
+                }
                 let new_title = value
                     .get("patch")
                     .and_then(|p| p.get("description"))
@@ -1949,14 +1996,19 @@ impl ClaudeHarness {
                     .filter(|s| !s.is_empty())
                     .map(|s| self.redact_for_thread(Some(&thread_id), s));
                 let error = (state == "failed").then_some(summary).flatten();
-                events.push(HarnessEvent::SubagentUpdated {
+                let update = HarnessEvent::SubagentUpdated {
                     thread_id,
-                    harness_subagent_id: task_id,
+                    harness_subagent_id: task_id.clone(),
                     title: None,
                     state: Some(state.to_string()),
                     error,
                     launch: None,
-                });
+                };
+                if let Some(workflow) = self.workflows.get_mut(&task_id) {
+                    workflow.finish(update);
+                } else {
+                    events.push(update);
+                }
             }
             _ => {}
         }
@@ -2134,13 +2186,17 @@ impl ClaudeHarness {
     }
 
     pub(super) fn stop_task(&mut self, task_id: &str) {
+        self.send_task_stop(task_id, None);
+    }
+
+    pub(super) fn send_task_stop(&mut self, task_id: &str, session: Option<String>) {
         self.caller.stop_task(task_id);
         let Some(transport) = self.transport.as_mut() else {
             return;
         };
         let req_id = transport.next_request_id();
         transport.send_json(&stop_task_request(&req_id, task_id));
-        self.pending_controls.insert(req_id, PendingControl::StopTask);
+        self.pending_controls.insert(req_id, PendingControl::StopTask(session));
     }
 
     pub(super) fn stop_moved_tasks(&mut self, only: Option<&str>) {
@@ -2454,6 +2510,8 @@ impl ClaudeHarness {
         self.pending_subagent_launches.clear();
         self.launcher_to_task.clear();
         self.task_to_thread.clear();
+        self.workflows.clear();
+        self.workflow_stop = false;
         self.task_titles.clear();
         self.latest_subagents.clear();
         self.subagent_stream_saw_text.clear();

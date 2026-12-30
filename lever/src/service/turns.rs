@@ -327,6 +327,8 @@ pub(super) struct Waiting {
 /// A subagent currently working on a thread, tracked so the thread stays
 /// working and the harness stays alive even after the parent turn ends.
 pub(super) struct WorkingSubagent {
+    pub(super) parent: Option<String>,
+    pub(super) controls: Option<crowbar_protocol::lever::SubagentControls>,
     pub(super) thread_id: String,
     pub(super) turn: u64,
     pub(super) subagent_id: String,
@@ -519,6 +521,7 @@ pub(super) struct TurnTracker {
     /// Messages steered into turns under way, which the harness has yet to
     /// answer, and the number the next one gets.
     pending_steers: Vec<PendingSteer>,
+    pub(super) subagent_steers: HashMap<u64, super::subagent_controls::SubagentSteer>,
     next_steer: u64,
     pending_notices: Vec<PendingNotice>,
     /// Threads whose next queued message may go as its own turn once the
@@ -2506,6 +2509,8 @@ impl Service {
                 log,
             ));
             let record = SubagentRecord {
+                parent: sub.parent,
+                controls: None,
                 id: sub.subagent_id,
                 title: sub.title,
                 state,
@@ -4876,6 +4881,8 @@ mod tests {
     fn a_stop_only_marks_matching_launchers_until_their_session_is_resumed_or_forgotten() {
         let mut tracker = TurnTracker::default();
         let subagent = || WorkingSubagent {
+            parent: None,
+            controls: None,
             thread_id: "thread".into(),
             turn: 4,
             subagent_id: "subagent".into(),
@@ -4999,6 +5006,8 @@ mod tests {
 
     fn worker(id: &str, turn: u64) -> WorkingSubagent {
         WorkingSubagent {
+            parent: None,
+            controls: None,
             thread_id: "thread".into(),
             turn,
             subagent_id: id.into(),
@@ -5262,6 +5271,8 @@ mod tests {
         service.turns.hold_working_subagent(
             "sub".into(),
             WorkingSubagent {
+                parent: None,
+                controls: None,
                 thread_id: "thread".into(),
                 turn: 1,
                 subagent_id: "sub".into(),

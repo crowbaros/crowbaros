@@ -4054,7 +4054,7 @@ impl Store {
         let mut sub_stmt = self
             .conn
             .prepare(
-                "SELECT turn_number, id, title, state, error, created_at, ended_at, at, seq \
+                "SELECT turn_number, id, title, state, error, created_at, ended_at, at, seq, parent \
                  FROM subagents WHERE thread_id = ?1 AND turn_number BETWEEN ?2 AND ?3 ORDER BY seq ASC",
             )
             .map_err(|e| format!("could not prepare subagents query: {e}"))?;
@@ -4063,6 +4063,8 @@ impl Store {
                 Ok((
                     r.get::<_, i64>(0)? as u64,
                     SubagentRecord {
+                        parent: r.get(9)?,
+                        controls: None,
                         id: r.get(1)?,
                         title: r.get(2)?,
                         state: SubagentState::from(r.get::<_, String>(3)?),
