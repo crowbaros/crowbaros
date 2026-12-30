@@ -580,7 +580,12 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   Use the printed `crowbar-agent withdraw-task THREAD TASK` command to stop
   just that task before it starts. This also works for one that waits for
   other tasks. Use `--resume ID` on the
-  child to see the parent link and read the child's answer. Use
+  child to see the parent link and read the child's answer. Both
+  `tasks CHILD` and `--resume CHILD` show the child's current
+  [overlapping edits](../README.md#overlapping-edits). While following the
+  child, the terminal writes changed warnings to standard error and says
+  **No current overlap warnings.** when the last one clears. The parent's
+  conversation and requests stay in its own thread. Use
   `--stop CHILD` to stop that thread and the work it gave out, or
   `--stop PARENT` to stop the parent and all its attached work, even if the
   parent is idle.

@@ -19,7 +19,7 @@ use crowbar_protocol::lever::{
     GenerateImageRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig,
     InstancesSnapshot, LaunchThread, LaunchWorkspace, ModelInfo, NewThreadStart, ProviderKeyStatus, REPEAT_WARNING,
     RecoverTasks, RecoveryAction, RemoveCopies, Reply, ReviewCopies, SHARE_INSTEAD, TaskHistory, TaskOverlap,
-    TaskSummary, ThreadState, ThreadSummary, WindowsClosing, task_start_status,
+    TaskParent, TaskSummary, ThreadState, ThreadSummary, WindowsClosing, task_start_status,
 };
 pub(crate) use decisions::decisions;
 use std::collections::{BTreeMap, BTreeSet};
@@ -980,24 +980,69 @@ pub(crate) fn confirm(lever: &mut Connection, question: &str, repeat: Option<&Re
     }
 }
 
-fn task_page(lever: &mut Connection, thread: &str, before: Option<u64>) -> Result<Option<TaskHistory>> {
+fn read_tasks(lever: &mut Connection, thread: &str, before: Option<u64>, watch: bool) -> Result<Reply> {
     let reply = lever.request(&ClientRequest::Tasks {
         thread: thread.into(),
         before,
-        watch: false,
+        watch,
     })?;
+    if let Reply::Tasks(page) = &reply
+        && (page.thread != thread
+            || page
+                .before
+                .is_some_and(|cursor| cursor == 0 || before.is_some_and(|prev| cursor >= prev)))
+    {
+        return Err(std::io::Error::other("Lever returned an unexpected task history page."));
+    }
+    Ok(reply)
+}
+
+fn task_page(lever: &mut Connection, thread: &str, before: Option<u64>) -> Result<Option<TaskHistory>> {
+    let reply = read_tasks(lever, thread, before, false)?;
     let Reply::Tasks(page) = reply else {
         refused(&reply);
         return Ok(None);
     };
-    if page.thread != thread
-        || page
-            .before
-            .is_some_and(|cursor| cursor == 0 || before.is_some_and(|prev| cursor >= prev))
-    {
-        return Err(std::io::Error::other("Lever returned an unexpected task history page."));
-    }
     Ok(Some(page))
+}
+
+pub(crate) fn parent_task(
+    lever: &mut Connection,
+    child: &str,
+    parent: &TaskParent,
+    watch: bool,
+) -> Result<Option<TaskSummary>> {
+    if parent.access.limited() {
+        return Ok(None);
+    }
+    let mut before = None;
+    loop {
+        let reply = read_tasks(lever, &parent.thread, before, watch && before.is_none())?;
+        let Reply::Tasks(page) = reply else {
+            if !matches!(
+                reply,
+                Reply::Error {
+                    code: ErrorCode::NoThread,
+                    ..
+                }
+            ) {
+                refused(&reply);
+            }
+            return Ok(None);
+        };
+        if let Some(task) = page.tasks.into_iter().find(|row| {
+            row.turn == parent.turn
+                && row.group == parent.group
+                && row.id == parent.task
+                && row.child.as_ref().is_some_and(|link| link.thread == child)
+        }) {
+            return Ok(Some(task));
+        }
+        let Some(cursor) = page.before else {
+            return Ok(None);
+        };
+        before = Some(cursor);
+    }
 }
 
 pub(crate) fn recover(
@@ -1083,6 +1128,11 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
         if before.is_none() {
             if let Some(parent) = page.parent {
                 println!("{}", task_origin(&parent));
+                if let Some(task) = parent_task(lever, thread, &parent, false)? {
+                    for overlap in task.overlaps {
+                        println!("  {}", plain(&overlap.warning()));
+                    }
+                }
             } else if page.tasks.is_empty() {
                 println!("No tasks for this thread.");
             }

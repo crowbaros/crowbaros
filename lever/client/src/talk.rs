@@ -9,7 +9,7 @@ use crate::ended::Ended;
 use crate::onboarding::{self, Selection};
 use crate::render::{
     Answer, ThreadActivity, answers_of, message_line, no_answer, refused, show_act, show_delegate, show_move,
-    show_note, show_pending_move, show_request, show_subagent, switched_on, task_origin, write_answer,
+    show_note, show_pending_move, show_request, show_subagent, switched_on, write_answer,
 };
 use crate::thread_choice::{Picked, ThreadPicker};
 use crowbar_protocol::lever::{
@@ -321,6 +321,7 @@ fn wait_to_go(
     activity: &mut ThreadActivity,
 ) -> Result<Waited> {
     let mut went = false;
+    let mut answer = Answer::new();
     if state.awaits_harness() {
         eprintln!(
             "crowbar-agent: The Agent is working on this thread. It reads your message when its current step ends."
@@ -359,6 +360,10 @@ fn wait_to_go(
         let ServerMessage::Event(event) = msg else {
             continue;
         };
+        if event_thread(&event) != Some(thread) {
+            activity.parent_event(&mut answer, &event)?;
+            continue;
+        }
         match event {
             Event::ThreadUpdated {
                 thread: tid,
@@ -833,6 +838,7 @@ fn watch(
             Ok(event) => event,
         };
         if event_thread(&event) != Some(thread) {
+            activity.parent_event(&mut answer, &event)?;
             continue;
         }
         if activity.handle_shared_event(&mut answer, &event)? {
@@ -1206,7 +1212,8 @@ fn resume(
     }
     let mut answer = Answer::new();
     if let Some(parent) = &resumed.parent {
-        eprintln!("[task] {}", task_origin(parent));
+        let task = crate::commands::parent_task(lever, thread, parent, true)?;
+        activity.follow_assignment(parent, task);
     }
     for turn in &resumed.turns {
         for sub in &turn.subagents {
@@ -1496,9 +1503,8 @@ fn lines(
                 Happening::Server(msg) => match msg.into_event() {
                     Err(_) => {}
                     Ok(event) => {
-                        if let Event::Task { thread: parent, .. } = &event
-                            && thread.as_deref() != Some(parent.as_str())
-                        {
+                        if event_thread(&event) != thread.as_deref() {
+                            activity.parent_event(&mut answer, &event)?;
                             continue;
                         }
                         if activity.handle_shared_event(&mut answer, &event)? {
@@ -1596,6 +1602,7 @@ fn lines(
                                 }
                                 streaming = None;
                                 thread = None;
+                                activity = ThreadActivity::for_lines(prompted);
                                 match warning {
                                     Some(why) => eprintln!(
                                         "\ncrowbar-agent: The thread was deleted: {} Your next message starts a new thread.",

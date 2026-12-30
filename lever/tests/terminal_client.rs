@@ -484,17 +484,22 @@ fn resume_for_links(lab: &Lab, turns: Value) -> (Running, UnixStream) {
     resume_record(lab, json!({"turns":turns}))
 }
 
-fn resume_record(lab: &Lab, mut record: Value) -> (Running, UnixStream) {
+fn person_connection(lab: &Lab, args: &[&str]) -> (Running, UnixStream) {
     use std::os::unix::net::UnixListener;
 
     let socket = lab.directory.join("runtime/crowbar-lever");
     fs::create_dir_all(&socket).unwrap();
     let listener = UnixListener::bind(socket.join("person")).unwrap();
-    let client = Running::start(lab.agent(&["--resume", "t-1"]));
+    let client = Running::start(lab.agent(args));
     let (mut stream, _) = listener.accept().unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     assert_eq!(read_framed(&mut stream), json!({"version":1}));
     write_framed(&mut stream, &json!({"version":1}));
+    (client, stream)
+}
+
+fn resume_record(lab: &Lab, mut record: Value) -> (Running, UnixStream) {
+    let (client, mut stream) = person_connection(lab, &["--resume", "t-1"]);
     assert_eq!(read_framed(&mut stream), json!({"op":"resume","thread":"t-1"}));
     record["reply"] = json!("resumed");
     record["thread"] = json!("t-1");
@@ -502,6 +507,159 @@ fn resume_record(lab: &Lab, mut record: Value) -> (Running, UnixStream) {
     write_framed(&mut stream, &record);
     client.wait_for_err("Switched on: fast, ultracode\n");
     (client, stream)
+}
+
+#[test]
+fn a_delegates_task_history_shows_only_its_own_warnings_without_following_the_parent() {
+    let lab = Lab::empty();
+    let (mut client, mut stream) = person_connection(&lab, &["tasks", "child"]);
+    assert_eq!(read_framed(&mut stream), json!({"op":"tasks","thread":"child"}));
+    write_framed(
+        &mut stream,
+        &json!({"reply":"tasks","thread":"child","tasks":[],
+            "parent":{"thread":"parent","task":"fix","group":"drafts","turn":2,"access":"parent","mode":"plan"}}),
+    );
+    assert_eq!(read_framed(&mut stream), json!({"op":"tasks","thread":"parent"}));
+    let row = json!({"access":"parent","id":"fix","group":"drafts","turn":2,"position":0,
+        "state":"done","instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1},
+        "excerpt":"Other information","overlaps":[{"thread":"other","title":"Add a test","evidence":"reported",
+            "files":["worker/store.rs"],"count":1}]});
+    write_framed(&mut stream, &json!({"reply":"tasks","thread":"parent","tasks":[row]}));
+    drop(stream);
+    assert_eq!(client.ended(), 0);
+    let out = client.out.lock().unwrap();
+    assert!(out.contains("worker/store.rs also edited by “Add a test”."), "{out}");
+    assert!(!out.contains("Other information"), "{out}");
+}
+
+#[test]
+fn following_a_delegate_shows_its_current_overlaps_and_nothing_else_from_the_parent() {
+    let lab = Lab::empty();
+    let link = json!({"thread":"parent","task":"fix","group":"drafts","turn":2,"access":"parent","mode":"auto"});
+    let (mut client, mut stream) = resume_record(
+        &lab,
+        json!({"working":true,"parent":link,
+        "turns":[{"turn":1,"state":"working","message":"Fix the limit"}]}),
+    );
+    assert_eq!(
+        read_framed(&mut stream),
+        json!({"op":"tasks","thread":"parent","watch":true})
+    );
+    write_framed(
+        &mut stream,
+        &json!({"reply":"tasks","thread":"parent","tasks":[],"before":10}),
+    );
+    assert_eq!(
+        read_framed(&mut stream),
+        json!({"op":"tasks","thread":"parent","before":10})
+    );
+    let overlap = |kind: &str| {
+        json!({"thread":"other","title":"Add a test","evidence":kind,
+        "files":["worker/store.rs"],"count":1})
+    };
+    let mut row = json!({"access":"parent","mode":"auto","id":"fix","group":"drafts","turn":2,"position":0,
+        "state":"working","instance":"work","model":"example","started":1,"child":{"thread":"t-1","turn":1},
+        "overlaps":[overlap("expected")]});
+    let update = |row: &Value| json!({"event":"task","thread":"parent","task":row});
+    write_framed(&mut stream, &json!({"reply":"tasks","thread":"parent","tasks":[row]}));
+    let expected = "worker/store.rs may also be changed by “Add a test”.";
+    let reported = "worker/store.rs also edited by “Add a test”.";
+    let clear = "No current overlap warnings.";
+    client.wait_for_err(expected);
+    write_framed(&mut stream, &update(&row));
+    row["overlaps"] = json!([]);
+    write_framed(&mut stream, &update(&row));
+    client.wait_for_err(clear);
+    row["overlaps"] = json!([overlap("reported")]);
+    write_framed(&mut stream, &update(&row));
+    client.wait_for_err(reported);
+    write_framed(&mut stream, &json!({"event":"done","thread":"t-1","turn":1}));
+    let mut sibling = row.clone();
+    sibling["id"] = json!("sibling");
+    sibling["child"]["thread"] = json!("other");
+    sibling["overlaps"][0]["title"] = json!("Unrelated");
+    for event in [
+        update(&sibling),
+        json!({"event":"message","thread":"parent","turn":3,"text":"Unrelated request"}),
+        json!({"event":"text","thread":"parent","turn":3,"text":"Unrelated reply"}),
+        json!({"event":"request","thread":"parent","turn":3,"request":"other","title":"Unrelated decision",
+            "kind":"other","state":"waiting","answers":[{"answer":"once","name":"Allow once"}]}),
+        json!({"event":"done","thread":"parent","turn":3}),
+    ] {
+        write_framed(&mut stream, &event);
+    }
+    row["overlaps"] = json!([]);
+    write_framed(&mut stream, &update(&row));
+    wait_for("the other thread’s deletion to clear the warning", || {
+        client.err.lock().unwrap().matches(clear).count() == 2
+    });
+    let mut next = row.clone();
+    next["id"] = json!("again");
+    next["group"] = json!("later");
+    next["turn"] = json!(4);
+    next["child"]["turn"] = json!(2);
+    let current = json!({"thread":"parent","evidence":"unattributed","files":["other.rs"],"count":1});
+    let additional = json!({"thread":"third","title":"Notes","evidence":"expected","files":["draft.md"],"count":1});
+    next["overlaps"] = json!([current, additional]);
+    write_framed(&mut stream, &update(&next));
+    client.wait_for_err("draft.md may also be changed by “Notes”.");
+    next["overlaps"] = json!([current]);
+    write_framed(&mut stream, &update(&next));
+    client.wait_for_err("Current overlap warnings\n[task] other.rs changed while the parent worked too. Lever can’t tell who changed it.");
+    row["overlaps"] = json!([overlap("expected")]);
+    write_framed(&mut stream, &update(&row));
+    write_framed(&mut stream, &json!({"event":"deleted","thread":"parent"}));
+    wait_for("the parent’s deletion to clear the warning", || {
+        client.err.lock().unwrap().matches(clear).count() == 3
+    });
+    next["overlaps"] = json!([overlap("reported")]);
+    write_framed(&mut stream, &update(&next));
+    write_framed(
+        &mut stream,
+        &json!({"event":"text","thread":"t-1","turn":2,"text":"Still open"}),
+    );
+    client.wait_for_out("Still open");
+    drop(client.child.stdin.take());
+    assert_eq!(client.ended(), 0);
+    let err = client.err.lock().unwrap();
+    assert_eq!(err.matches(expected).count(), 1, "{err}");
+    assert_eq!(err.matches(reported).count(), 1, "{err}");
+    assert!(!err.contains("Unrelated"), "{err}");
+    let out = client.out.lock().unwrap();
+    assert!(!out.contains("Unrelated") && !out.contains("worker/store.rs"), "{out}");
+}
+
+#[test]
+fn following_a_delegate_without_its_parent_keeps_the_child_open_and_never_uses_another_assignment() {
+    for missing in [true, false] {
+        let lab = Lab::empty();
+        let link = json!({"thread":"parent","task":"fix","group":"work","turn":2,"access":"parent","independent":true});
+        let (mut client, mut stream) = resume_record(
+            &lab,
+            json!({"parent":link,"turns":[{"turn":1,"state":"done","message":"Fix","answer":"Fixed"}]}),
+        );
+        assert_eq!(
+            read_framed(&mut stream),
+            json!({"op":"tasks","thread":"parent","watch":true})
+        );
+        let reply = if missing {
+            json!({"reply":"error","code":"no-thread","message":"There is no such thread."})
+        } else {
+            let row = json!({"access":"parent","id":"fix","group":"work","turn":2,"position":0,
+                "state":"done","instance":"work","model":"example","started":1,"child":{"thread":"other","turn":1},
+                "overlaps":[{"thread":"parent","evidence":"reported","files":["unrelated.rs"],"count":1}]});
+            json!({"reply":"tasks","thread":"parent","tasks":[row]})
+        };
+        write_framed(&mut stream, &reply);
+        client.wait_for_out("Fixed");
+        drop(client.child.stdin.take());
+        assert_eq!(client.ended(), 0);
+        let err = client.err.lock().unwrap();
+        assert!(
+            err.contains("Independent") && !err.contains("unrelated.rs") && !err.contains("no such thread"),
+            "{err}"
+        );
+    }
 }
 
 #[test]

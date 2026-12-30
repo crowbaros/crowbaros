@@ -177,6 +177,22 @@ pub(crate) fn task_origin(parent: &TaskParent) -> String {
     )
 }
 
+fn continues_assignment(previous: &TaskSummary, next: &TaskSummary) -> bool {
+    !previous.independent
+        && next.id != previous.id
+        && previous
+            .child
+            .as_ref()
+            .zip(next.child.as_ref())
+            .is_some_and(|(old, new)| old.thread == new.thread && old.turn < new.turn)
+}
+
+fn show_overlaps(overlaps: &[TaskOverlap]) {
+    for overlap in overlaps {
+        eprintln!("[task] {}", plain(&overlap.warning()));
+    }
+}
+
 pub(crate) fn switched_on(switches: &Switches) -> Option<String> {
     let on: Vec<_> = switches
         .iter()
@@ -392,6 +408,7 @@ pub(crate) fn discussion_lines<'a>(
 #[derive(Default)]
 pub(crate) struct ThreadActivity {
     pub(crate) observed_mode: Option<(String, String)>,
+    assignment: Option<(String, Box<TaskSummary>)>,
     tasks: HashMap<String, TaskSummary>,
     /// Titles, by Lever ID.
     pub(crate) titles: HashMap<String, String>,
@@ -440,6 +457,45 @@ impl ThreadActivity {
             prompted,
             ..Self::default()
         }
+    }
+
+    pub(crate) fn follow_assignment(&mut self, parent: &TaskParent, task: Option<TaskSummary>) {
+        eprintln!("[task] {}", task_origin(parent));
+        if let Some(task) = &task {
+            show_overlaps(&task.overlaps);
+        }
+        self.assignment = task.map(|row| (parent.thread.clone(), Box::new(row)));
+    }
+
+    pub(crate) fn parent_event(&mut self, answer: &mut Answer, event: &Event) -> Result<()> {
+        let Some((parent, previous)) = &mut self.assignment else {
+            return Ok(());
+        };
+        let next = match event {
+            Event::Task { thread, task }
+                if thread == parent && (task.supersedes(previous) || continues_assignment(previous, task)) =>
+            {
+                task.child.as_ref().map(|_| task)
+            }
+            Event::Deleted { thread, .. } | Event::Archived { thread, archived: true } if thread == parent => None,
+            _ => return Ok(()),
+        };
+        let overlaps = next.map_or(&[][..], |task| task.overlaps.as_slice());
+        if overlaps != previous.overlaps {
+            answer.make_way()?;
+            if overlaps.is_empty() {
+                eprintln!("[task] No current overlap warnings.");
+            } else if !previous.overlaps.is_empty() {
+                eprintln!("[task] Current overlap warnings");
+            }
+            show_overlaps(overlaps);
+        }
+        if let Some(next) = next {
+            previous.clone_from(next);
+        } else {
+            self.assignment = None;
+        }
+        Ok(())
     }
 
     pub(crate) fn show_queued(&mut self, answer: &mut Answer, queued: &QueuedWire, thread: &str) -> Result<()> {

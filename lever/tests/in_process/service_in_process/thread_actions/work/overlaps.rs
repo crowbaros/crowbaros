@@ -129,6 +129,64 @@ fn separate_edits_are_quiet_and_a_shared_file_names_both_children_and_keeps_the_
 }
 
 #[test]
+fn an_open_delegate_gets_the_same_edits_in_both_clients_and_a_new_row_when_the_other_thread_goes_away() {
+    for reported in [false, true] {
+        let (mut two, _) = Two::new(&json!(["chapter.md"]));
+        let (first, second) = (two.working.child.clone(), two.second.clone());
+        let mut rows = two.edit(&first, "chapter.md", "one\n");
+        if reported {
+            rows = two.edit(&second, "chapter.md", "both\n");
+        }
+        let parent = two.working.parent.clone();
+        for (child, other) in [(&first, &second), (&second, &first)] {
+            let row = rows.iter().find(|t| t["child"]["thread"] == *child).unwrap();
+            assert_eq!(row["state"], "working", "{row}");
+            let warning = &row["overlaps"][0];
+            assert_eq!(warning["thread"], *other, "{row}");
+            assert_eq!(warning["files"], json!(["chapter.md"]));
+            assert_eq!(warning["evidence"], if reported { "reported" } else { "expected" });
+            let pair = &mut two.working.pair;
+            let snapshot = person(pair, &json!({"op":"task-parent","thread":child}));
+            let history = person(pair, &json!({"op":"tasks","thread":parent,"watch":true}));
+            for tasks in [&snapshot["parent"]["turns"][0]["tasks"], &history["tasks"]] {
+                let same = tasks
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|task| task["id"] == row["id"])
+                    .unwrap();
+                assert_eq!(same["overlaps"], row["overlaps"]);
+            }
+        }
+        let mut changed = two.working.finishes(&second, 1);
+        if reported {
+            let pair = &mut two.working.pair;
+            let deleted = pair.service.handle_request(
+                PERSON,
+                true,
+                false,
+                &json!({"op":"delete","thread":second}),
+                &mut pair.log,
+            );
+            assert!(deleted.reply.is_none(), "{:?}", deleted.reply);
+            pair.harness.push_event(HarnessEvent::SessionDeleted {
+                thread_id: second.clone(),
+                result: Ok(()),
+            });
+            changed = two
+                .working
+                .rows_until(|work| work.text("SELECT count(*)||'' FROM threads WHERE id=?1", &second) == "0");
+        }
+        assert!(
+            changed.iter().any(|row| {
+                row["child"]["thread"] == first && row["state"] == "working" && row.get("overlaps").is_none()
+            }),
+            "{reported} {changed:?}"
+        );
+    }
+}
+
+#[test]
 fn a_file_no_harness_accounts_for_shows_on_the_task_once_the_folder_is_compared() {
     let mut working = Working::new("full-access");
     let child = working.child.clone();
