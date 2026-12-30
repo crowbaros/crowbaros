@@ -7,16 +7,18 @@ left the project unverified until the combined chapter passed its own
 check in the destination.
 
 The regression checks for [#1046](https://github.com/crowbaros/crowbaros/issues/1046)
-covered the folder, first message, draft, request and history paths of the
+covered folders, first messages, drafts, requests and history from the
 [project walkthrough](lever-project-issues.md#first-milestone-walkthrough)
-and the local copy checks for
+along with direct links and the local copy checks for
 [#2027](https://github.com/crowbaros/crowbaros/issues/2027). The desktop
 checks used synthetic projects and scripted answers on `main` at
-`b96c318745`, based on `4fcc419f4e`. The four routes shared one fresh
-build. Each ran in its own guest.
+`b96c318745`, based on `4fcc419f4e`. The first four routes shared one
+fresh build. The direct link check used a separate fresh build of the
+same revision. Each route ran in its own guest.
 
 ```sh
 python3 lab/void/desktop_check.py --only delegate-copies,drawer,drafts,project-history
+python3 lab/void/desktop_check.py --only thread-links
 ```
 
 | Route | Checks passed | Numbered drawer captures inspected |
@@ -25,14 +27,14 @@ python3 lab/void/desktop_check.py --only delegate-copies,drawer,drafts,project-h
 | [drawer](../../lab/void/README.md#review-a-drawer-change) | 142 | 61 |
 | [drafts](../../lab/void/README.md#review-draft-recovery) | 27 | 10 |
 | [project-history](../../lab/void/README.md#review-project-history) | 29 | 4 |
+| [thread-links](../../lab/void/README.md#review-a-thread-link) | 14 | 4 |
 
-Each `run.json` identified a clean checkout and build. All 267 checks
-in the four `results.json` files passed and appeared in `desktop.log`.
-Each guest’s shell, Fulcrum, Lever, terminal client and launcher
-matched the build.
-The capture counts come from the numbered images inspected in order,
-including the drawer’s activity previews and the separate window
-in `drafts`.
+Each `run.json` identified a clean checkout. All 281 checks in the five
+`results.json` files passed and appeared in the corresponding
+`desktop.log`. Each guest’s shell, Fulcrum, Lever, terminal client and
+launcher matched its build. The 102 numbered captures were counted
+from the images inspected in order, including the drawer’s activity
+previews and the separate window in `drafts`.
 
 ## Start with a folder
 
@@ -114,6 +116,21 @@ Adding an overlapping folder made the CrowbarOS sibling’s ownership
 ambiguous and blocked a read by ID. Choosing CrowbarOS restored
 access. Archiving the sibling and then deleting it each blocked a
 read. The deleted thread contributed neither a title nor a count.
+
+## Follow a direct link
+
+In `thread-links`, the answer in 01 showed **Stub thread** as **Done**
+and **Missing** as **Unavailable**. Renaming the target updated the
+link while the answer stayed open. With “keep these notes” in the
+composer, three presses of Shift+Tab outlined **Pear count for chapter
+two** in 02. Enter opened the renamed thread at “Count the pears” in
+03. Returning through the list restored the draft. Clicking the link
+opened the same thread.
+
+After another return and deletion of the target, 04 showed **Old name**
+and **Missing** as **Unavailable**. The draft and original answer stayed
+intact. The transcript kept the original Markdown. Neither jump sent
+another message.
 
 ## Choose and check the result
 
@@ -231,11 +248,10 @@ continued below the viewport. The scripted history refusal included
 the tool’s raw JSON.
 
 The desktop routes mixed pointer and keyboard on a 1280 × 960 display
-in Dark. Only `drafts` included a popped-out window. These routes did
-not exercise the [direct link](../../lab/void/README.md#review-a-thread-link)
-by keyboard or pointer. The gallery varied the theme, text and width
-for the project list. The full desktop walkthrough was not repeated
-at those sizes, in Light or entirely by keyboard.
+in Dark. Only `drafts` included a popped-out window. The gallery
+varied the theme, text and width for the project list. The full desktop
+walkthrough was not repeated at those sizes, in Light or entirely by
+keyboard.
 
 Returning to a scrolled passage and counting requests offscreen or
 outside a filter were shell tests only. The desktop runs did not

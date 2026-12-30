@@ -14,7 +14,7 @@ and the [desktop check](../../lab/void/README.md#the-desktop-check).
 | [Spelling plan](spelling-plan.md) | Offline spelling in the drawer, Editor and screenshot labels, with shared settings, delivery issues and acceptance checks |
 | [The Software app's design](software-app.md) | Approved mockups for finding, installing and updating apps in one place, in Dark, Light and a narrow window, with the rules behind each screen |
 | [Projects in Lever](lever-projects.md) | Starting and finding threads in a project, Side, copies and [delivery checks](lever-project-issues.md) |
-| [Project starts and recovery](lever-project-walkthrough-2026-12-30.md) | Starting from a folded project, returning to drafts and requests, checking access to history and verifying edits from two copies |
+| [Project walkthrough](lever-project-walkthrough-2026-12-30.md) | Starting from a folded project, returning to drafts and requests, following direct links, reviewing the list in both themes and verifying edits from two copies |
 | [Local project workflow acceptance](lever-project-workflow.md) | How to run the seven requests for #1046 and [what the scripted comparison showed](lever-project-workflow-2026-12-30.md) |
 | [Capabilities in Lever](lever-capabilities.md) | Specialized Providers, harness-backed image generation, MCP/app seam and [delivery checks](lever-capabilities-issues.md) |
 | [Remote access](remote-access.md) | Phone control for Lever over Tailscale, `crowbar-remote`, P-256 DPoP pairing, `crowbar-mobile` and [delivery checks](remote-access-issues.md) |
