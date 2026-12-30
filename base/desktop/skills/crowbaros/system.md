@@ -20,7 +20,11 @@ the tool to call. The settings are still there, so do not report them as empty,
 edit their files or ask to leave the sandbox.
 
 - The person's settings and recipes live in `~/.config/crowbaros/`,
-  including `lever.json`. Personal skills live in `~/.agents/skills/`.
+  including `lever.json`. Harnesses find shared skills in `~/.agents/skills/`.
+- The list headed **Personal skills** comes from the Agent's home. Read
+  a listed skill with `read_personal_skill`. The person can change it in
+  Lever Settings or with `crowbar-agent home`. A shared or project skill
+  can have the same name.
 - `/usr/share/crowbaros/` holds read-only recipes, skills, spelling data and themes.
   Put overrides in the person's folders.
 - Service logs are in `/var/log/crowbar-<service>/current` with svlogd timestamps.

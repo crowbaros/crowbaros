@@ -3247,8 +3247,13 @@ today from the deliveries that establish these guarantees.
   reads added instructions and makes a later change reach a resumed
   session. Its `InstructionChannel` says whether a session's history keeps
   the earlier text. Where there is no such place, use `Missing` and [say so](../lever/README.md#what-a-session-is-given). Keep them out of
-  the person's message. Record the revision and paths a session was given,
-  never the text. Describe a harness's own guidance files in
+  the person's message. Include the names and descriptions of personal
+  skills from the same revision. The read-only `read_personal_skill` tool
+  can return only a skill listed for the calling session. Verify the
+  caller before and after each read. Keep every page on the version that
+  session received, separate from the harness's own skills and the
+  project's files. Record the revision and paths a session was
+  given, never the text. Describe a harness's own guidance files in
   `guidance_files`, and folders of skills in `also_reads_skills`, only after
   checking which ones it reads.
 

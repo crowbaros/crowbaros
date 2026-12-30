@@ -26,6 +26,7 @@ pub const TOOL_REQUEST_SECRET: &str = "request_secret";
 pub const TOOL_REQUEST_THREAD: &str = "request_thread";
 /// The read-only MCP tool that looks up the notes of the calling thread's project.
 pub const TOOL_FIND_NOTES: &str = "find_notes";
+pub const TOOL_READ_PERSONAL_SKILL: &str = "read_personal_skill";
 /// The MCP tool that suggests a project note, which the person keeps or not.
 pub const TOOL_KEEP_NOTE: &str = "keep_note";
 pub const TOOL_LIST_PROJECTS: &str = "list_projects";
@@ -274,6 +275,7 @@ mod tests {
             (TOOL_LIST_THREADS, "list_threads"),
             (TOOL_REQUEST_THREAD, "request_thread"),
             (TOOL_FIND_NOTES, "find_notes"),
+            (TOOL_READ_PERSONAL_SKILL, "read_personal_skill"),
             (TOOL_KEEP_NOTE, "keep_note"),
             (TOOL_WAIT_THREAD, "wait_thread"),
             (TOOL_GENERATE_IMAGE, "generate_image"),

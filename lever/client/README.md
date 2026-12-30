@@ -1169,7 +1169,13 @@ and global scopes. The other paths show whether the text matches or
 conflicts. Omit a flag to leave out that scope. Append `--json` to any
 definition command to read its result as JSON. These commands do not
 start a thread, edit repository guidance or change a harness's access.
-A saved instruction reaches a thread [when its harness starts](../README.md#what-a-session-is-given).
+Saved instructions and personal skills reach a thread
+[when its harness starts](../README.md#what-a-session-is-given). Codex,
+Claude Code and OpenCode get each applicable skill's name and description
+and can ask Lever for that version. To distinguish it from a repository
+skill with the same name, say “Use my personal check skill.” Removing a
+skill affects the next start. Antigravity and generic ACP commands have
+no channel for this list.
 
 ## Generating and editing images
 
