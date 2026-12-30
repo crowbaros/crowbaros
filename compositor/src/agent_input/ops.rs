@@ -679,7 +679,7 @@ impl State {
             Some((evdev, pressed)) => {
                 // Re-send device modifiers before each key so a dropped modifier update heals on the next key.
                 let serial = self.next_serial();
-                self.agent_input.record_serial(serial, thread);
+                self.agent_input.record_serial(target.client_id, serial, thread);
                 self.send_keyboard_modifiers(target.client_id, serial, key.modifiers);
                 self.send_raw_agent_key(thread, target.client_id, evdev, pressed);
                 self.agent_input
@@ -687,7 +687,7 @@ impl State {
             }
             None => {
                 let serial = self.next_serial();
-                self.agent_input.record_serial(serial, thread);
+                self.agent_input.record_serial(target.client_id, serial, thread);
                 self.send_keyboard_modifiers(target.client_id, serial, key.modifiers);
             }
         }

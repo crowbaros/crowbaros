@@ -1134,6 +1134,7 @@ def run_tree_checks(ev, qmp):
             ev.check(f"a click at the center the tree gives for {node and node['name']!r} presses it ({title})",
                      bool(pressed), json.dumps([node, rect]))
 
+        time.sleep(2.4)
         qt_pressed = tree(f"read {TREE_THREAD} {qt}")
         clicked = click_tree_button(tree, qt, qt_pressed, find(qt_pressed, "button", "Qt Press"))
         restored = wait_for(ev, "Qt's original title", lambda: any(

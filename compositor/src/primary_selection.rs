@@ -145,6 +145,9 @@ impl State {
                 if let Some(thread) = self.agent_selection_holder_for_client(client_id) {
                     let current = self.agent_thread(&thread).and_then(|state| state.primary);
                     self.offer_primary_source_to_client(client_id, current);
+                } else if self.keyboard_client() == Some(client_id) {
+                    self.offer_primary_selection(client_id);
+                    self.person_holds_selection_for(client_id);
                 }
                 return;
             }

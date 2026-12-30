@@ -113,7 +113,7 @@ impl State {
             self.validate_authorized_point(window.surface, window.rect, &auth, target.point)?;
             let serial = prepared.unwrap_or_else(|| self.next_serial());
             if !prepare {
-                self.note_agent_tree_delivery(&paced.thread, &window, serial);
+                self.note_agent_tree_delivery(&paced.thread, &window, serial, target.receiver);
             }
             self.send_tree_act(window.surface, target, &act, serial, prepared.is_some())?;
             Ok(serial)

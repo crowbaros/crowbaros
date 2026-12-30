@@ -263,7 +263,7 @@ impl State {
         };
         let modifiers = self.ensure_agent_keyboard(thread).map_or_default(Keyboard::modifiers);
         let serial = self.next_serial();
-        self.agent_input.record_serial(serial, thread);
+        self.agent_input.record_serial(client_id, serial, thread);
         if let Some(client) = self.client_mut(client_id) {
             client.send(
                 keyboard,
@@ -317,7 +317,7 @@ impl State {
             self.ensure_agent_selection_offer(thread, client_id);
             if keymap_changed {
                 let serial = self.next_serial();
-                self.agent_input.record_serial(serial, thread);
+                self.agent_input.record_serial(client_id, serial, thread);
                 self.send_keyboard_modifiers(client_id, serial, modifiers);
             }
             return;
@@ -332,7 +332,7 @@ impl State {
         self.agent_input
             .set_selection_holder(client_id, FocusHolder::Agent(thread.to_string()));
         let serial = self.next_serial();
-        self.agent_input.record_serial(serial, thread);
+        self.agent_input.record_serial(client_id, serial, thread);
         for keyboard in self.objects_of(client_id, true) {
             if let Some(client) = self.client_mut(client_id) {
                 client.send(

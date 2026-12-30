@@ -170,6 +170,24 @@ pub(crate) struct PendingInputWait {
     pub(crate) timer: TimerId,
 }
 
+struct AgentSerial {
+    value: u32,
+    client: ClientId,
+    thread: String,
+    origin: SerialOrigin,
+}
+
+enum SerialOrigin {
+    Input(u64),
+    AppAct,
+}
+
+#[derive(Default)]
+struct SelectionBoundary {
+    last_human: Option<u32>,
+    bridge_count: u64,
+}
+
 #[derive(Default)]
 pub(crate) struct AgentInput {
     threads: HashMap<String, AgentThread>,
@@ -181,12 +199,12 @@ pub(crate) struct AgentInput {
     client_pointer_focus: HashMap<ClientId, (SurfaceId, FocusHolder)>,
     /// Which side's clipboard/primary selection was last offered to each client.
     client_selection_holder: HashMap<ClientId, FocusHolder>,
-    last_press_before_act: HashMap<ClientId, Option<u32>>,
+    selection_boundaries: HashMap<ClientId, SelectionBoundary>,
     /// Global stop latch set by `Super+Escape` or the shell mark's stop control.
     /// Refuses Agent input across every thread and window while keeping shares intact.
     global_stop: bool,
     /// Recent Wayland serials issued for Agent input events -> thread ID.
-    agent_serials: VecDeque<(u32, String)>,
+    agent_serials: VecDeque<AgentSerial>,
     /// Recent Wayland serials issued for real human input events.
     human_serials: VecDeque<u32>,
     next_wait: u64,
@@ -212,11 +230,24 @@ impl AgentInput {
         went_off
     }
 
-    pub(crate) fn record_serial(&mut self, serial: u32, thread: &str) {
+    fn bridge_count(&self, client: ClientId) -> u64 {
+        self.selection_boundaries.get(&client).map_or(0, |b| b.bridge_count)
+    }
+
+    pub(crate) fn record_serial(&mut self, client: ClientId, serial: u32, thread: &str) {
+        self.record_agent_serial(client, serial, thread, SerialOrigin::Input(self.bridge_count(client)));
+    }
+
+    fn record_agent_serial(&mut self, client: ClientId, serial: u32, thread: &str, origin: SerialOrigin) {
         if self.agent_serials.len() >= MAX_AGENT_SERIALS {
             self.agent_serials.pop_front();
         }
-        self.agent_serials.push_back((serial, thread.to_string()));
+        self.agent_serials.push_back(AgentSerial {
+            value: serial,
+            client,
+            thread: thread.to_string(),
+            origin,
+        });
     }
 
     pub(crate) fn record_human_serial(&mut self, serial: u32) {
@@ -227,15 +258,15 @@ impl AgentInput {
     }
 
     pub(crate) fn thread_for_serial(&self, serial: u32) -> Option<&str> {
-        self.agent_serials
-            .iter()
-            .rev()
-            .find(|(s, _)| *s == serial)
-            .map(|(_, t)| t.as_str())
+        self.agent_serial(serial).map(|event| event.thread.as_str())
+    }
+
+    fn agent_serial(&self, serial: u32) -> Option<&AgentSerial> {
+        self.agent_serials.iter().rev().find(|event| event.value == serial)
     }
 
     pub(crate) fn forget_thread_serials(&mut self, thread: &str) {
-        self.agent_serials.retain(|(_, t)| t != thread);
+        self.agent_serials.retain(|event| event.thread != thread);
     }
 
     /// Deterministic JSON array of windows currently owned by an Agent thread's
@@ -450,21 +481,30 @@ impl AgentInput {
             .collect()
     }
 
-    pub(crate) fn note_tree_selection(&mut self, client: ClientId) {
-        self.last_press_before_act
-            .insert(client, self.human_serials.back().copied());
+    pub(crate) fn note_tree_selection(&mut self, client: ClientId, thread: &str, serial: u32, receiver: Receiver) {
+        let boundary = self.selection_boundaries.entry(client).or_default();
+        boundary.last_human = self.human_serials.back().copied();
+        match receiver {
+            Receiver::Bridge(..) => boundary.bridge_count += 1,
+            Receiver::App(..) => self.record_agent_serial(client, serial, thread, SerialOrigin::AppAct),
+        }
     }
 
     pub(crate) fn selection_writer(&self, client: ClientId, serial: u32) -> Option<FocusHolder> {
-        if let Some(thread) = self.thread_for_serial(serial) {
-            return Some(FocusHolder::Agent(thread.to_owned()));
+        if let Some(event) = self.agent_serial(serial) {
+            if event.client != client
+                || matches!(event.origin, SerialOrigin::Input(count) if count != self.bridge_count(client))
+            {
+                return None;
+            }
+            return Some(FocusHolder::Agent(event.thread.clone()));
         }
-        if let Some(boundary) = self.last_press_before_act.get(&client) {
+        if let Some(boundary) = self.selection_boundaries.get(&client) {
             return self
                 .human_serials
                 .iter()
                 .rev()
-                .take_while(|&&value| Some(value) != *boundary)
+                .take_while(|&&value| Some(value) != boundary.last_human)
                 .any(|&value| value == serial)
                 .then_some(FocusHolder::Human);
         }
@@ -528,7 +568,8 @@ impl AgentInput {
         self.client_keyboard_focus.remove(&client);
         self.client_pointer_focus.remove(&client);
         self.remove_selection_holder(client);
-        self.last_press_before_act.remove(&client);
+        self.selection_boundaries.remove(&client);
+        self.agent_serials.retain(|event| event.client != client);
         self.client_keymap.remove(&client);
     }
 
@@ -1183,9 +1224,9 @@ impl AgentInput {
                 *holder = FocusHolder::Agent(to.to_string());
             }
         }
-        for (_, t) in &mut self.agent_serials {
-            if t == from {
-                *t = to.to_string();
+        for event in &mut self.agent_serials {
+            if event.thread == from {
+                event.thread = to.to_string();
             }
         }
         for pending in self.pending_waits.values_mut() {

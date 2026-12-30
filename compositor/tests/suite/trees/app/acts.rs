@@ -378,43 +378,126 @@ fn a_refusal_or_an_uncertain_result_never_replays_an_act() {
     }
 }
 
+fn prepare_bridge_click(w: &mut World) -> (ThreadOpsClient, u32, u32) {
+    let _read = w.reader.read(&w.id).unwrap();
+    assert_eq!(watched(&w.lever.take_bridge_events().unwrap()), [w.id.as_str()]);
+    assert_eq!(
+        w.lever
+            .give_offered_tree(&w.id, &small_tree(), &[], 3, true, 67)
+            .unwrap(),
+        UpdateOutcome::Applied(3)
+    );
+    let rev = revision(&mut w.reader, &w.id);
+    let mut ops = ThreadOpsClient::connect(&w.socket).unwrap();
+    let op = ops.start_tree_act(&w.id, &rev, "", 2, action::CLICK, 0).unwrap();
+    ops.roundtrip().unwrap();
+    let deadline = Instant::now() + WAIT;
+    let serial = loop {
+        let events = w.lever.take_bridge_events().unwrap();
+        if let [
+            BridgeEvent::Prepare {
+                serial,
+                window_id,
+                stamp: 67,
+                node: 2,
+                action: action::CLICK,
+            },
+        ] = events.as_slice()
+        {
+            assert_eq!(window_id, &w.id);
+            break *serial;
+        }
+        assert!(Instant::now() < deadline, "{events:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    (ops, op, serial)
+}
+
+fn wait_for_invoke(w: &mut World, serial: u32) {
+    let deadline = Instant::now() + WAIT;
+    let events = loop {
+        let events = w.lever.take_bridge_events().unwrap();
+        if !events.is_empty() {
+            break events;
+        }
+        assert!(Instant::now() < deadline, "the bridge received no invoke");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(events, [BridgeEvent::Invoke { serial }]);
+}
+
+#[test]
+fn a_bridge_copy_cannot_reuse_another_threads_press_for_either_selection() {
+    use crate::{data_device, primary_selection};
+    use fulcrum_wire::protocol::wayland::wl_data_device;
+    let mut w = world();
+    w.compositor.with(|state| state.set_yolo_mode(true));
+    w.app.listen_to_pointer().unwrap();
+    let _other = w
+        .app
+        .open_toplevel("Other", "org.example.Notes", (300, 200), 0xff00_0000)
+        .unwrap();
+    let other = w
+        .lever
+        .desktop_context()
+        .unwrap()
+        .window_by_title("Other")
+        .unwrap()
+        .id
+        .clone();
+    let socket = w.lever.create_thread_socket("t-other").unwrap();
+    let mut first = ThreadOpsClient::connect(&socket.path).unwrap();
+    let click = first.click(&other, 20, 20, 0, 1, 0).unwrap();
+    assert!(matches!(click, OpOutcome::Done { .. }), "{click:?}");
+    let press = w
+        .app
+        .take_pointer_events()
+        .unwrap()
+        .into_iter()
+        .find_map(|event| match (event.name, event.args.as_slice()) {
+            ("button", [Arg::Uint(serial), _, _, Arg::Uint(1)]) => Some(*serial),
+            _ => None,
+        })
+        .unwrap();
+    let (dm, d) = data_device::data_device(&mut w.app);
+    let (pm, p) = primary_selection::device(&mut w.app);
+    let write = |client: &mut Client| {
+        let source = data_device::source(client, dm, &["text/plain"]);
+        client
+            .request(
+                d,
+                wl_data_device::Request::SetSelection {
+                    source: Some(ObjectId(source)),
+                    serial: press,
+                },
+            )
+            .unwrap();
+        let primary = primary_selection::select_types(client, pm, p, &["text/plain"], press);
+        [source, primary]
+    };
+    let original = write(&mut w.app);
+    let (mut ops, op, serial) = prepare_bridge_click(&mut w);
+    w.lever.tree_reply(bridge::Request::Ready { serial }).unwrap();
+    wait_for_invoke(&mut w, serial);
+    w.lever
+        .tree_reply(bridge::Request::Finished { serial, accepted: 1 })
+        .unwrap();
+    assert_eq!(ops.wait_op(op, WAIT).unwrap(), OpOutcome::Done { drawn: false });
+    let attempted = write(&mut w.app);
+    let mut cancelled = |id| w.app.take_event(id, "cancelled").is_some();
+    assert_eq!(
+        (original.map(&mut cancelled), attempted.map(cancelled)),
+        ([false; 2], [true; 2])
+    );
+}
+
 #[test]
 fn an_accessibility_act_needs_a_fresh_go_ahead_after_the_live_control_check() {
     for interrupt in ["none", "revoked", "renamed", "refused", "person stepped in"] {
         let mut w = world();
         grant(&w.compositor, &mut w.control, "use_window", &w.id);
         w.app.listen_to_pointer().unwrap();
-        let _read = w.reader.read(&w.id).unwrap();
-        assert_eq!(watched(&w.lever.take_bridge_events().unwrap()), [w.id.as_str()]);
-        assert_eq!(
-            w.lever
-                .give_offered_tree(&w.id, &small_tree(), &[], 3, true, 67)
-                .unwrap(),
-            UpdateOutcome::Applied(3)
-        );
-        let rev = revision(&mut w.reader, &w.id);
-        let mut ops = ThreadOpsClient::connect(&w.socket).unwrap();
-        let op = ops.start_tree_act(&w.id, &rev, "", 2, action::CLICK, 0).unwrap();
-        ops.roundtrip().unwrap();
-        let deadline = Instant::now() + WAIT;
-        let serial = loop {
-            let events = w.lever.take_bridge_events().unwrap();
-            if let [
-                BridgeEvent::Prepare {
-                    serial,
-                    window_id,
-                    stamp: 67,
-                    node: 2,
-                    action: action::CLICK,
-                },
-            ] = events.as_slice()
-            {
-                assert_eq!(window_id, &w.id);
-                break *serial;
-            }
-            assert!(Instant::now() < deadline, "{events:?}");
-            std::thread::sleep(Duration::from_millis(5));
-        };
+        let (mut ops, op, serial) = prepare_bridge_click(&mut w);
         match interrupt {
             "revoked" => revoke(&mut w.control, "use_window", &w.id),
             "renamed" => {
@@ -456,16 +539,7 @@ fn an_accessibility_act_needs_a_fresh_go_ahead_after_the_live_control_check() {
             let events = w.lever.take_bridge_events().unwrap();
             assert!(!events.iter().any(|event| matches!(event, BridgeEvent::Invoke { .. })));
         } else {
-            let deadline = Instant::now() + WAIT;
-            let events = loop {
-                let events = w.lever.take_bridge_events().unwrap();
-                if !events.is_empty() {
-                    break events;
-                }
-                assert!(Instant::now() < deadline, "the bridge received no invoke");
-                std::thread::sleep(Duration::from_millis(5));
-            };
-            assert_eq!(events, [BridgeEvent::Invoke { serial }]);
+            wait_for_invoke(&mut w, serial);
             w.lever
                 .tree_reply(bridge::Request::Finished { serial, accepted: 1 })
                 .unwrap();

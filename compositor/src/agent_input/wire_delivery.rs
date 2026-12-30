@@ -11,6 +11,7 @@ use crate::{
         agent_input::FocusHolder,
         ids::{ClientId, SurfaceId},
         shares::UseAuthorization,
+        trees::Receiver,
     },
 };
 
@@ -112,7 +113,7 @@ impl State {
         if !already_entered {
             self.leave_client_pointer(client_id);
             let serial = self.next_serial();
-            self.agent_input.record_serial(serial, thread);
+            self.agent_input.record_serial(client_id, serial, thread);
             for pointer in self.objects_an_agent_reaches(client_id, false) {
                 if let Some(client) = self.client_mut(client_id) {
                     let version = client.objects.get(&pointer).map_or(1, |o| o.version);
@@ -181,7 +182,7 @@ impl State {
         {
             self.leave_client_pointer(client_id);
             let serial = self.next_serial();
-            self.agent_input.record_serial(serial, thread);
+            self.agent_input.record_serial(client_id, serial, thread);
             for pointer in self.objects_an_agent_reaches(client_id, false) {
                 if let Some(client) = self.client_mut(client_id) {
                     let version = client.objects.get(&pointer).map_or(1, |o| o.version);
@@ -252,11 +253,17 @@ impl State {
         }
     }
 
-    pub(crate) fn note_agent_tree_delivery(&mut self, thread: &str, window: &AuthorizedWindow, serial: u32) {
+    pub(crate) fn note_agent_tree_delivery(
+        &mut self,
+        thread: &str,
+        window: &AuthorizedWindow,
+        serial: u32,
+        receiver: Receiver,
+    ) {
         self.ensure_agent_selection_offer(thread, window.client_id);
-        self.agent_input.note_tree_selection(window.client_id);
+        self.agent_input
+            .note_tree_selection(window.client_id, thread, serial, receiver);
         self.note_agent_press(window.client_id);
-        self.agent_input.record_serial(serial, thread);
     }
 
     pub(super) fn send_agent_pointer_button(
@@ -273,7 +280,7 @@ impl State {
         self.note_agent_press(client_id);
         let time = self.start_time.elapsed().as_millis() as u32;
         let serial = self.next_serial();
-        self.agent_input.record_serial(serial, thread);
+        self.agent_input.record_serial(client_id, serial, thread);
         let state = if pressed {
             wl_pointer::button_state::PRESSED
         } else {
@@ -367,7 +374,7 @@ impl State {
             .update_thread_keyboard(thread, layout, evdev + 8, pressed);
         let time = self.start_time.elapsed().as_millis() as u32;
         let serial = self.next_serial();
-        self.agent_input.record_serial(serial, thread);
+        self.agent_input.record_serial(client_id, serial, thread);
         let state = if pressed {
             wl_keyboard::key_state::PRESSED
         } else {
@@ -423,7 +430,7 @@ impl State {
         self.note_agent_press(client_id);
         let time = self.start_time.elapsed().as_millis() as u32;
         let serial = self.next_serial();
-        self.agent_input.record_serial(serial, thread);
+        self.agent_input.record_serial(client_id, serial, thread);
         let state = if pressed {
             wl_keyboard::key_state::PRESSED
         } else {

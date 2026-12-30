@@ -36,10 +36,10 @@ pub(super) fn device(client: &mut Client) -> (u32, u32) {
 }
 
 pub(super) fn select(client: &mut Client, manager: u32, device: u32, mime_type: &str) -> u32 {
-    select_types(client, manager, device, &[mime_type])
+    select_types(client, manager, device, &[mime_type], 0)
 }
 
-fn select_types(client: &mut Client, manager: u32, device: u32, types: &[&str]) -> u32 {
+pub(super) fn select_types(client: &mut Client, manager: u32, device: u32, types: &[&str], serial: u32) -> u32 {
     let source = client.new_id(zwp_primary_selection_source_v1::NAME);
     client
         .request(
@@ -62,7 +62,7 @@ fn select_types(client: &mut Client, manager: u32, device: u32, types: &[&str]) 
             device,
             zwp_primary_selection_device_v1::Request::SetSelection {
                 source: Some(ObjectId(source.0)),
-                serial: 0,
+                serial,
             },
         )
         .unwrap();
@@ -159,7 +159,7 @@ fn only_the_selecting_connection_gets_the_gpui_primary_source_marker() {
         "text/plain",
         "application/x-gpui-0123456789abcdef0123456789abcdef-fedcba9876543210fedcba9876543210",
     ];
-    let selected = select_types(&mut app, manager, app_device, &types);
+    let selected = select_types(&mut app, manager, app_device, &types, 0);
     let (offer, offered) = last_selection(&mut shell, shell_device).unwrap();
     let (_read, write) = std::io::pipe().unwrap();
     shell

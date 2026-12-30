@@ -888,6 +888,9 @@ fn isolated_selection(tree_control: Option<bool>) {
     let mut app = compositor.app();
     app.listen_to_pointer().unwrap();
     let win = app.open_toplevel("TargetApp", "foot", (240, 180), 0xff44_5566).unwrap();
+    let (person_manager, person_primary) = super::primary_selection::device(&mut human_app);
+    let person_source = super::primary_selection::select(&mut human_app, person_manager, person_primary, "text/plain");
+    let (primary_manager, primary) = super::primary_selection::device(&mut app);
     let seat = app.bind(fulcrum_wire::protocol::wayland::wl_seat::NAME, 5).unwrap();
     let ddm = app.bind(wl_data_device_manager::NAME, 3).unwrap();
     let dd = app.new_id(wl_data_device::NAME);
@@ -1024,6 +1027,15 @@ fn isolated_selection(tree_control: Option<bool>) {
         restored_sel.args
     );
     if let Some(serial) = original_press {
+        while app.take_event(dd.0, "selection").is_some() {}
+        while app.take_event(primary, "selection").is_some() {}
+        let late_primary =
+            super::primary_selection::select_types(&mut app, primary_manager, primary, &["text/plain"], serial);
+        assert!(app.take_event(late_primary, "cancelled").is_some());
+        let primary_offer = app
+            .take_event(primary, "selection")
+            .expect("primary selection restored after refusal");
+        assert!(matches!(primary_offer.args.as_slice(), [Arg::Object(Some(_))]));
         let late = app.new_id(wl_data_source::NAME);
         app.request(ddm, wl_data_device_manager::Request::CreateDataSource { id: late })
             .unwrap();
@@ -1042,9 +1054,20 @@ fn isolated_selection(tree_control: Option<bool>) {
             "a delayed selection overwrote the person's copy"
         );
         assert!(app.take_event(late.0, "cancelled").is_some());
+        let reoffered = app
+            .take_event(dd.0, "selection")
+            .is_some_and(|event| matches!(event.args.as_slice(), [Arg::Object(Some(_))]));
         let [Arg::Uint(serial), ..] = ptr_events[button_pos.unwrap()].args.as_slice() else {
             panic!()
         };
+        compositor.with(move |state| {
+            for i in 0..2049 {
+                state.pointer_moved(f64::from(rx + 24 + i % 2), f64::from(ry + 24));
+            }
+            state.pointer_axis_from(InputSource::Human, 0.0, 1.0, 12);
+        });
+        let events = app.take_pointer_events().unwrap();
+        assert!(events.iter().filter(|e| e.name == "motion").count() >= 2048);
         app.request(
             dd.0,
             wl_data_device::Request::SetSelection {
@@ -1055,7 +1078,18 @@ fn isolated_selection(tree_control: Option<bool>) {
         .unwrap();
         app.roundtrip().unwrap();
         human_app.roundtrip().unwrap();
-        assert!(human_app.take_event(h_src.0, "cancelled").is_some());
+        assert!(human_app.take_event(person_source, "cancelled").is_none());
+        let fresh =
+            super::primary_selection::select_types(&mut app, primary_manager, primary, &["text/plain"], *serial);
+        human_app.roundtrip().unwrap();
+        assert!(app.take_event(fresh, "cancelled").is_none());
+        assert!(human_app.take_event(person_source, "cancelled").is_some());
+        let accepted = human_app.take_event(h_src.0, "cancelled").is_some();
+        assert_eq!(
+            (reoffered, accepted),
+            (true, true),
+            "reoffer after refusal, accept the person's delayed write"
+        );
     }
 }
 

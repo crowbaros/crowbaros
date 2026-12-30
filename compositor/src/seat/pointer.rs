@@ -218,7 +218,7 @@ impl State {
         }
         let time = self.start_time.elapsed().as_millis() as u32;
         let (sx, sy) = (Fixed::from_f64(local.0), Fixed::from_f64(local.1));
-        self.send_pointer(surface, |_, _| wl_pointer::Event::Motion {
+        self.send_pointer_update(surface, || wl_pointer::Event::Motion {
             time,
             surface_x: sx,
             surface_y: sy,
@@ -372,7 +372,7 @@ impl State {
                     );
                 }
             } else {
-                self.send_pointer(surface, |_, _| wl_pointer::Event::Motion {
+                self.send_pointer_update(surface, || wl_pointer::Event::Motion {
                     time,
                     surface_x: sx,
                     surface_y: sy,
@@ -387,23 +387,31 @@ impl State {
         surface: SurfaceId,
         event: impl Fn(u32, ObjectId) -> wl_pointer::Event,
     ) -> Option<u32> {
-        let (client_id, object) = self.surface(surface).map(|s| (s.client, s.object))?;
-        let pointers = self.objects_of(client_id, false);
-        if pointers.is_empty() {
+        let object = ObjectId(self.surface(surface)?.object);
+        let serial = self.next_serial();
+        if !self.send_pointer_update(surface, || event(serial, object)) {
             return None;
         }
-        let serial = self.next_serial();
         self.agent_input.record_human_serial(serial);
-        for pointer in pointers {
+        Some(serial)
+    }
+
+    pub(crate) fn send_pointer_update(&mut self, surface: SurfaceId, event: impl Fn() -> wl_pointer::Event) -> bool {
+        let Some(client_id) = self.surface(surface).map(|s| s.client) else {
+            return false;
+        };
+        let mut sent = false;
+        for pointer in self.objects_of(client_id, false) {
             if let Some(client) = self.clients.get_mut(&client_id) {
                 let version = client.objects.get(&pointer).map_or(1, |object| object.version);
-                client.send(pointer, event(serial, ObjectId(object)));
+                client.send(pointer, event());
+                sent = true;
                 if version >= 5 {
                     client.send(pointer, wl_pointer::Event::Frame);
                 }
             }
         }
-        Some(serial)
+        sent
     }
 }
 
