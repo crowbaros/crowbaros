@@ -1060,11 +1060,11 @@ def run_tree_checks(ev, qmp):
             qmp.key("x", True)
             qmp.key("x", False)
             time.sleep(0.2)
-            kind = "use_window" if target in (calc, small) else "window"
+            kind = "use_window" if target in (calc, small, qt) else "window"
             granted.append(ask_shell_control({"op": "grant_share", "thread": TREE_THREAD, "kind": kind,
                                               "target": target, "scope": "allowance"}))
         ev.run("pkill -f '[c]rowbar-probe agent-surface' || true")
-        ev.check("the person shares Calculator and the smaller GTK window for use and the others for viewing",
+        ev.check("the person shares Calculator, the smaller GTK window and Qt for use and the others for viewing",
                  all(g.get("reply") == "ok" for g in granted), json.dumps(granted))
 
         big_tree = tree(f"read {TREE_THREAD} {big}")
@@ -1133,6 +1133,14 @@ def run_tree_checks(ev, qmp):
                     w["id"] == wid and w["title"] == after for w in context().get("windows", [])), timeout=10)
             ev.check(f"a click at the center the tree gives for {node and node['name']!r} presses it ({title})",
                      bool(pressed), json.dumps([node, rect]))
+
+        qt_pressed = tree(f"read {TREE_THREAD} {qt}")
+        clicked = click_tree_button(tree, qt, qt_pressed, find(qt_pressed, "button", "Qt Press"))
+        restored = wait_for(ev, "Qt's original title", lambda: any(
+            w["id"] == qt and w["title"] == "Tree Qt" for w in context().get("windows", [])),
+            timeout=10) if clicked.get("ok") else None
+        ev.check("clicking Qt Press through the bridge restores the title after the pointer click",
+                 bool(restored), json.dumps([clicked, brief(qt_pressed)]))
 
         changed = wait_for(ev, "the tree's change", lambda: find(tree(f"read {TREE_THREAD} {big}"), "button", "Saved big"),
                            timeout=15)
