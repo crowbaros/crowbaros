@@ -6,8 +6,8 @@ mod preparing;
 pub(in crate::service) use actions::{ActionFolders, CheckedActions};
 use capabilities::CapabilityFolders;
 pub(in crate::service) use capabilities::ImageScope;
-pub(super) use copies::PendingCopy;
 pub(in crate::service) use copies::{CancelledCopy, CopyCompletion, CopyOrder, CopyOrders, LaunchCopyJoin};
+pub(super) use copies::{PendingCopy, UnusedCopies};
 pub(in crate::service) use preparing::{Preparing, RequestKey, Slot, StartCopy};
 
 use super::super::decode::{DiscussionCall, MainCaller, SendRequest, first_copy};

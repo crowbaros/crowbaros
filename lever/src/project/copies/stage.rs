@@ -258,7 +258,7 @@ pub(crate) fn set_aside(copy: &ProjectCopy) -> Result<SetAside> {
     set_aside_with(copy, File::sync_all)
 }
 
-pub(super) fn set_aside_with(
+pub(crate) fn set_aside_with(
     copy: &ProjectCopy,
     sync_parent: impl Fn(&File) -> std::io::Result<()>,
 ) -> Result<SetAside> {

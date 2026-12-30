@@ -242,7 +242,7 @@ impl Service {
             .iter()
             .flat_map(Preparing::made)
             .chain(self.instances.start_copies.iter().filter_map(StartCopy::made))
-            .chain(&self.instances.unused_copies)
+            .chain(self.instances.unused_copies.iter())
     }
 
     pub(in crate::service) fn task_copy_ended(&mut self, key: &str, result: Result<Slot, ProjectError>, log: &mut Log) {
@@ -256,7 +256,7 @@ impl Service {
                 *slot = Slot::Failed(error);
                 let _ = log.write(Event::Error, &format!("copy {key} for a delegate was not made"));
             }
-            (None, Ok(Slot::Made(copy, _))) => self.remove_unstarted_copy(&copy, log),
+            (None, Ok(Slot::Made(copy, _))) => self.instances.unused_copies.push(copy),
             (None, _) => {}
         }
     }
@@ -310,7 +310,7 @@ impl Service {
         for slot in slots {
             match slot {
                 Slot::Ordered(key) => self.cancel_task_copy(&key),
-                Slot::Made(copy, _) => self.instances.unused_copies.push(*copy),
+                Slot::Made(copy, _) => self.instances.unused_copies.push(copy),
                 Slot::Failed(_) | Slot::Updated(_) => {}
             }
         }
@@ -374,7 +374,7 @@ impl Service {
 
     pub(in crate::service) fn next_preparing(&self) -> Option<Duration> {
         let entries = &self.instances.preparing;
-        if !self.instances.unused_copies.is_empty() || entries.iter().any(|entry| entry.peer_gone) {
+        if self.instances.unused_copies.ready() || entries.iter().any(|entry| entry.peer_gone) {
             return Some(Duration::ZERO);
         }
         let waits = |entry: &Preparing| entry.check.is_some() && entry.settled();
@@ -411,8 +411,6 @@ impl Service {
             self.reply_later_all(entry.answer(refusal.refusal_message().unwrap_or(STOPPED)));
             self.let_go(entry);
         }
-        for copy in std::mem::take(&mut self.instances.unused_copies) {
-            self.remove_unstarted_copy(&copy, log);
-        }
+        self.advance_unused_copies(log);
     }
 }

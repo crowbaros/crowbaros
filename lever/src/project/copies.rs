@@ -28,6 +28,8 @@ use rustix::fs::FileType;
 use seen::Seen;
 pub use settings::{PersonSettings, SettingsAbove, SettingsFiles};
 pub(super) use stage::present;
+#[cfg(test)]
+pub(crate) use stage::set_aside_with;
 pub(crate) use stage::{Leftover, SetAside, leftovers, set_aside};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, Metadata};
