@@ -94,6 +94,11 @@ pub(super) fn answer_models(pair: &mut Pair, model: &str) {
     models_answered(pair, model, &[]);
 }
 
+pub(super) fn answer_models_asked(pair: &mut Pair, model: &str) {
+    let answered = models_answered(pair, model, &[]);
+    until_told(pair, answered, 3);
+}
+
 pub(super) fn answer_models_without(pair: &mut Pair, model: &str, forbidden: &[&str]) {
     models_answered(pair, model, forbidden);
 }
