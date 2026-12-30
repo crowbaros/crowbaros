@@ -383,6 +383,7 @@ impl Service {
             }
             Err(err) => return storage(err),
         };
+        self.cancel_chosen_integrations(child);
         let promoted = match task {
             Some(expected) => self
                 .record()

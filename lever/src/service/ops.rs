@@ -4203,6 +4203,7 @@ impl Service {
                 return Err(error_outcome(error.code(), error.message()));
             }
         };
+        self.cancel_chosen_integrations(&target.thread_id);
         let written = match prepared.origin {
             SendOrigin::Wait(wait) if request.retry.is_none() => self
                 .record()

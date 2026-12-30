@@ -11,7 +11,7 @@ use crate::service::requests::task_scope;
 use crate::service::unix_now;
 use crowbar_protocol::lever::{
     INTEGRATION_STALE, IntegrateCopies, IntegrationAction, IntegrationNotice, IntegrationResult, IntegrationState,
-    ReviewCopies, RunProjectScript,
+    ReviewCopies, RunProjectScript, SelectedVersion,
 };
 use serde::Deserialize;
 use std::collections::VecDeque;
@@ -199,6 +199,18 @@ impl Running {
         self.cancelled.store(true, Ordering::Release);
     }
 
+    fn applies_choice(&self, matches: impl Fn(&str, &SelectedVersion) -> bool) -> bool {
+        let (Operation::Integrate(request, _), Plan::Integrate(plan)) = (&self.pending.operation, &self.pending.plan)
+        else {
+            return false;
+        };
+        request.action.changes_files()
+            && plan.sources.iter().any(|source| {
+                matches!((&source.thread, &source.version), (Some(child), Some(version))
+                    if matches(child, &version.selection))
+            })
+    }
+
     fn authorize(&mut self, service: &mut Service, point: Option<&str>) -> bool {
         if !self.current(service) {
             return false;
@@ -350,19 +362,9 @@ impl Integrations {
     }
 
     pub(in crate::service::mcp_tools) fn applying_choice(&self, group: &str) -> bool {
-        self.running.iter().any(|job| {
-            let (Operation::Integrate(request, _), Plan::Integrate(plan)) = (&job.pending.operation, &job.pending.plan)
-            else {
-                return false;
-            };
-            request.action.changes_files()
-                && plan.sources.iter().any(|source| {
-                    source
-                        .version
-                        .as_ref()
-                        .is_some_and(|version| version.selection.group == group)
-                })
-        })
+        self.running
+            .iter()
+            .any(|job| job.applies_choice(|_, version| version.group == group))
     }
 }
 
@@ -387,6 +389,14 @@ impl PendingProjectAction {
 }
 
 impl Service {
+    pub(in crate::service) fn cancel_chosen_integrations(&self, thread: &str) {
+        for job in &self.mcp.integrations.running {
+            if job.applies_choice(|child, _| child == thread) {
+                job.cancel();
+            }
+        }
+    }
+
     pub(in crate::service) fn cancel_goal_integrations(&self, thread: &str, goal: &str) {
         for job in &self.mcp.integrations.running {
             if job

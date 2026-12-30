@@ -2276,6 +2276,7 @@ impl Service {
         else {
             return Vec::new();
         };
+        self.cancel_chosen_integrations(thread);
         let compacting = self.context_prompt(thread, &session, turn, COMPACT, true);
         self.clear_idle_since(key);
         let dispatch = TurnDispatch::PromptInFlight {
@@ -4514,6 +4515,7 @@ impl Service {
         };
         let thread_stopped = self.turns.stop_held(thread_id);
         let held = thread_stopped || origin.is_some_and(|turn| self.recorded().goal_closed(thread_id, turn));
+        self.cancel_chosen_integrations(thread_id);
         let Ok(turn) = self
             .record()
             .harness_turn_opened(thread_id, held || separate, message, origin, unix_now(), log)
