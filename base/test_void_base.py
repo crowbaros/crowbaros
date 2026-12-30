@@ -1252,7 +1252,7 @@ class Desktop(BuildFixture):
         shows = (
             '(d=$(mktemp -d) && trap \'rm -rf -- "$d"\' EXIT && '
             'export GIT_INDEX_FILE="$d/index" && '
-            'git read-tree lever-start $(git rev-parse -q --verify HEAD) && '
+            'git read-tree $(git rev-parse -q --verify HEAD) lever-start && '
             'git update-index -q --refresh && '
             'git ls-files -moz --exclude-standard --exclude="${d##*/}/" >"$d/new" && '
             'export GIT_OBJECT_DIRECTORY="$d" && '

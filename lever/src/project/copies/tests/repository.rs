@@ -1602,9 +1602,15 @@ fn retention_review_after_showing_a_diff_finds_no_temporary_index_or_loose_blobs
     let fixture = Fixture::repository();
     put(&fixture.source, "kept", "already in the object store");
     put(&fixture.source, "kept.log", "one\r\ntwo\r\n");
+    put(&fixture.source, "draft.log", "one\r\ntwo\r\n");
     fixture.commit("first");
+    put(&fixture.source, "draft.log", "one\r\ntwo\r\nmore\n");
     let copy = fixture.given();
     let path = at(&copy);
+    assert_ne!(
+        git(path, &["show", "HEAD:draft.log"]),
+        git(path, &["show", "lever-start:draft.log"])
+    );
     put(path, "page", "revised");
     put(path, "next", "new page");
     put(path, "duplicate", "already in the object store");
@@ -1623,7 +1629,7 @@ fn retention_review_after_showing_a_diff_finds_no_temporary_index_or_loose_blobs
     assert!(shown.status.success(), "{}", String::from_utf8_lossy(&shown.stderr));
     let diff = String::from_utf8(shown.stdout).unwrap();
     assert!(diff.contains("+revised") && diff.contains("+new page"), "{diff}");
-    assert!(!diff.contains("kept.log"), "{diff}");
+    assert!(!diff.contains("kept.log") && !diff.contains("draft.log"), "{diff}");
     assert_eq!(git_files(&copy.working).unwrap(), original);
     assert!(fs::read_dir(&tmp).unwrap().next().is_none());
     let nested = path.join("another");

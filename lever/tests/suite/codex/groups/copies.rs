@@ -12,7 +12,7 @@ const EDITS: &str = "printf \"$PWD\" > text; echo new > added; rm remove; pwd";
 const SHOWS: &str = concat!(
     r#"(d=$(mktemp -d) && trap 'rm -rf -- "$d"' EXIT && "#,
     r#"export GIT_INDEX_FILE="$d/index" && "#,
-    "git read-tree lever-start $(git rev-parse -q --verify HEAD) && ",
+    "git read-tree $(git rev-parse -q --verify HEAD) lever-start && ",
     "git update-index -q --refresh && ",
     r#"git ls-files -moz --exclude-standard --exclude="${d##*/}/" >"$d/new" && "#,
     r#"export GIT_OBJECT_DIRECTORY="$d" && "#,
