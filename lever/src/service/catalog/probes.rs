@@ -130,6 +130,10 @@ pub(super) struct PendingProbe {
 }
 
 impl PendingProbe {
+    pub(super) fn waiting_on_harness(&self) -> bool {
+        matches!(self.stage, Stage::Starting | Stage::Reading | Stage::Discard)
+    }
+
     pub(super) fn folder(&self) -> Option<super::FolderFingerprint> {
         self.expected.as_deref().map(super::FolderFingerprint::checked)
     }
@@ -341,6 +345,7 @@ impl Service {
             self.refuse_folder_probe(instance, &probe, FOLDER_BUSY);
         } else if let Some(work) = self.catalog.instance_mut(instance).probe_mut(&probe) {
             work.stage = Stage::Checking(check, answer);
+            work.timed_out = false;
         }
     }
 

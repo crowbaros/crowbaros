@@ -715,11 +715,11 @@ impl CatalogState {
         let overdue = |reader: &Reader| matches!(reader, Reader::SetModel(change) if now.duration_since(change.asked) >= search::TIMEOUT);
         let mut affected = Vec::new();
         for (instance, catalog) in &mut self.by_instance {
-            for probe in &mut catalog.probes {
+            catalog.probes.retain_mut(|probe| {
                 if !probe.readers.iter().any(overdue) {
-                    continue;
+                    return true;
                 }
-                probe.timed_out = true;
+                probe.timed_out = probe.waiting_on_harness();
                 probe.forget(|reader| {
                     if !overdue(reader) {
                         return false;
@@ -729,8 +729,8 @@ impl CatalogState {
                         "The harness did not list its Models in time. The thread kept its Model.",
                     ));
                     true
-                });
-            }
+                })
+            });
             if catalog.probes.iter().any(|probe| probe.timed_out)
                 && !catalog
                     .probes
