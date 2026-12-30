@@ -2069,6 +2069,7 @@ pub(super) fn guidance(thread: &str, instance: &str, name: &str, off: bool) -> A
     let sources = [
         ("global/instructions/style.md", InstructionState::Replaced),
         ("global/instructions/checks.md", InstructionState::Applies),
+        ("global/skills/release/SKILL.md", InstructionState::Applies),
         ("harness/INSTANCE/instructions/style.md", InstructionState::Applies),
         ("harness/INSTANCE/instructions/reviews.md", InstructionState::Applies),
     ];
@@ -2134,7 +2135,7 @@ pub(super) fn guidance(thread: &str, instance: &str, name: &str, off: bool) -> A
             ],
         }],
         started: Some(StartedInstructions {
-            given: given('5', &sources[..3]),
+            given: given('5', &sources[..4]),
             changed: true,
         }),
         capabilities: Some(capabilities),

@@ -306,6 +306,10 @@ impl Service {
         self.expire_pending_project_checks_for_test();
     }
 
+    pub fn next_project_check_for_test(&self) -> Option<Duration> {
+        self.next_project_check()
+    }
+
     pub fn expire_copies_for_test(&mut self) {
         self.expire_pending_copies_for_test();
     }

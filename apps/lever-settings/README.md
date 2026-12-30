@@ -242,14 +242,26 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   stays in the field with a warning, and the next **Save** replaces that
   version. **Remove** and **Restore** then show the newer version and change
   nothing.
-  **Also applies here** names the other instructions that reach this
-  project, for every project, this machine or one harness, and says where a
-  more specific file replaces one. **Open** edits that file in the same
-  field. It also lists guidance files such as `AGENTS.md` in the project's
+  **Also applies here** lists the other instructions and personal skills
+  for this project, every project, this machine or one harness. It says
+  where a more specific file replaces one. **Open** edits that file in the
+  same field. For a skill, keep the name and description above the body.
+  A supported harness gets the name and description at its next start and
+  can ask for the saved text. If you start a replacement after **Remove**,
+  its **Unsaved draft** stays on this list until you save or discard it.
+  If a saved skill becomes unreadable while you have unsaved edits,
+  **Open draft** lets you copy the text or discard just that draft.
+  For a skill Lever can’t read, use `crowbar-agent home history PATH`
+  with the path shown. To restore a valid revision, use
+  `crowbar-agent home recover PATH VALID --expect CURRENT` with the full
+  revision IDs from that history. If there is no valid version, prepare a
+  corrected file and run `crowbar-agent home edit PATH --expect CURRENT < SKILL.md`.
+  See the [Agent's home](../../lever/README.md#personal-instructions-and-skills)
+  for the file format and recovery limits.
+  The list also shows guidance files such as `AGENTS.md` in the project's
   folder, with the harnesses known to read each one, and the files above it
-  that a harness reads itself. Those open in Editor
-  and Lever leaves them alone. The files are in the
-  [Agent's home](../../lever/README.md#personal-instructions-and-skills).
+  that a harness reads itself. Those open in Editor and Lever leaves them
+  alone.
 - **Actions** under **Projects** names the commands this project can run,
   such as **Build PDF** or **Run tests**. Choose **Add action** and give it
   a name and one line of shell. If the project has several folders, choose

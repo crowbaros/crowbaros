@@ -2,9 +2,10 @@
 
 use rustix::event::{PollFd, PollFlags, Timespec};
 use rustix::pipe::{PipeFlags, pipe_with};
+use std::collections::HashSet;
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -225,7 +226,7 @@ pub(crate) fn normalize_lexical(path: &Path) -> PathBuf {
 /// certain. It is not when the path is a link itself, which can have been
 /// meant instead of its file, or goes up from a folder that is not there.
 /// Parts that are not there stay as they are written.
-pub(crate) fn real_path(path: &Path) -> (PathBuf, bool) {
+fn real_path(path: &Path) -> (PathBuf, bool) {
     let found = path.ancestors().find_map(|part| {
         let rest = path.strip_prefix(part).ok()?;
         Some((part.canonicalize().ok()?.join(rest), rest))
@@ -234,6 +235,48 @@ pub(crate) fn real_path(path: &Path) -> (PathBuf, bool) {
     let is_link = path.symlink_metadata().is_ok_and(|meta| meta.is_symlink());
     let goes_up = rest.components().any(|part| part == Component::ParentDir);
     (normalize_lexical(&real), !is_link && !goes_up)
+}
+
+fn avoids_reported_links(path: &Path, links: &HashSet<(u64, u64)>, remaining: u8) -> bool {
+    let mut at = PathBuf::new();
+    let mut parts = path.components();
+    while let Some(part) = parts.next() {
+        at.push(part);
+        if !matches!(part, Component::Normal(_)) {
+            continue;
+        }
+        let metadata = match at.symlink_metadata() {
+            Ok(metadata) => metadata,
+            Err(error) => return error.kind() == io::ErrorKind::NotFound,
+        };
+        if metadata.is_symlink() {
+            if remaining == 0 || links.contains(&(metadata.dev(), metadata.ino())) {
+                return false;
+            }
+            let Ok(target) = at.read_link() else {
+                return false;
+            };
+            at.pop();
+            return avoids_reported_links(&at.join(target).join(parts.as_path()), links, remaining - 1);
+        }
+    }
+    true
+}
+
+pub(crate) fn real_edits(paths: Vec<PathBuf>) -> impl Iterator<Item = (PathBuf, bool)> {
+    let links: HashSet<_> = paths
+        .iter()
+        .filter_map(|path| path.symlink_metadata().ok())
+        .filter(std::fs::Metadata::is_symlink)
+        .map(|metadata| (metadata.dev(), metadata.ino()))
+        .collect();
+    paths.into_iter().map(move |path| {
+        let (real, certain) = real_path(&path);
+        (
+            real,
+            certain && (links.is_empty() || avoids_reported_links(&path, &links, 40)),
+        )
+    })
 }
 
 /// Howard Hinnant's civil-from-epoch day count (`1970-01-01 => 0`).

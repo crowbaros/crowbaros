@@ -122,6 +122,12 @@ impl State {
         &self.windows
     }
 
+    pub(crate) fn preview_windows(&self, workspace: u32) -> impl Iterator<Item = &Window> {
+        self.window_stack()
+            .iter()
+            .filter(move |window| window.workspace == workspace && !window.minimized)
+    }
+
     /// A mapped window, to change what is kept for it.
     pub(crate) fn window_mut(&mut self, surface: SurfaceId) -> Option<&mut Window> {
         self.windows.iter_mut().find(|window| window.surface == surface)

@@ -101,6 +101,7 @@ use super::{
 use chrome::{HeaderContext, View, action_notice, wait_heading};
 #[cfg(test)]
 use chrome::{WaitTone, bar_offers_new_thread, wait_countdown, wait_detail_line, wait_icon, wait_line};
+use controls::ThreadFade;
 #[cfg(test)]
 pub(super) use controls::button_colors;
 #[cfg(test)]
@@ -122,21 +123,6 @@ use std::rc::Rc;
 #[cfg(test)]
 use turn::failure_summary;
 use turn::{TurnView, title_adds_to_path};
-
-fn top_fade(p: Palette) -> Div {
-    div()
-        .debug_selector(|| "drawer-top-fade".to_owned())
-        .absolute()
-        .top_0()
-        .left_0()
-        .w_full()
-        .h(px(14.))
-        .bg(linear_gradient(
-            180.,
-            linear_color_stop(rgb(p.canvas), 0.46),
-            linear_color_stop(rgba(p.canvas << 8), 1.),
-        ))
-}
 
 impl AgentSurface {
     pub(crate) fn after_next_draw(&self, window: &Window, ready: impl FnOnce(&mut App) + 'static) {
@@ -227,6 +213,19 @@ impl AgentSurface {
             && !self.browsing_threads(window, cx)
             && !self.input.read(cx).has_context_menu()
             && !self.model.read(cx).agent.header_menu_open()
+    }
+
+    fn undo_entry(&self, reviewing: bool, window: &mut Window, cx: &mut Context<Self>) -> FocusHandle {
+        let entry = window.use_keyed_state("undo-entry", cx, |_, cx| {
+            (cx.focus_handle().tab_stop(true), std::cell::Cell::new(false))
+        });
+        let (target, previous) = entry.read(cx);
+        let returning = previous.replace(reviewing) && !reviewing;
+        let target = target.clone();
+        if returning && self.focus.is_focused(window) {
+            window.focus(&target, cx);
+        }
+        target
     }
 
     fn restore_task_focus(&mut self, state: &agent::AgentState, window: &mut Window, cx: &mut Context<Self>) {
@@ -423,7 +422,7 @@ impl Render for AgentSurface {
             || self
                 .frame
                 .borrow()
-                .workspace_controls
+                .transient_controls
                 .iter()
                 .any(|handle| handle.is_focused(window)))
             && let Some(previous) = window.focused(cx)
@@ -439,6 +438,33 @@ impl Render for AgentSurface {
         self.clear_selection_frame_for_render();
         self.let_go_of_previews(window, cx);
         let mut previous = self.frame.take();
+        if !self.workspace_previews().active().is_empty() {
+            cx.defer_in(window, |this, window, cx| {
+                let model = this.model.read(cx);
+                let covered = this.has_lightbox()
+                    || this.navigation().choosing_request()
+                    || this.picker_open
+                    || model.agent.header_menu_open()
+                    || model.agent.share_menu_open()
+                    || model.agent.project_form_open()
+                    || model.agent.folder_picker_open()
+                    || (this.popped && super::window::agent_window_minimized(&model.snapshot.clients));
+                this.scroll.workspace_previews.sync(
+                    &this.frame.borrow().preview_tiles,
+                    this.popped,
+                    covered,
+                    |target, cx| {
+                        let assignment = &target.assignment;
+                        target.current(this.model.read(cx))
+                            && [&this.scroll.active, &this.scroll.beside]
+                                .iter()
+                                .any(|reading| reading.virtualized(&assignment.parent, assignment.turn))
+                    },
+                    window,
+                    cx,
+                );
+            });
+        }
         if let Some(ready) = previous.after_draw.take() {
             cx.defer(ready);
         }
@@ -1014,8 +1040,14 @@ impl Render for AgentSurface {
                 body = body.child(self.thread_rows(&controller, None, p, window, cx));
             }
         } else if let Some(view) = changes {
-            let selection = self.selection_render_ctx(state, &reading, p, cx);
-            body = body.pt_0().child(self.change_page(view, &selection, p, window, cx));
+            let target = self.undo_entry(view.undo.is_some(), window, cx);
+            let page = if let Some(stage) = &view.undo {
+                self.undo_page(state, view, stage, p, window, cx)
+            } else {
+                let selection = self.selection_render_ctx(state, &reading, p, cx);
+                self.change_page(view, &selection, &target, p, window, cx)
+            };
+            body = body.pt_0().child(page);
         } else if state.turns().is_empty()
             && let Some(notice) = self.history_notice(&controller, column, p, cx)
         {
@@ -1173,7 +1205,8 @@ impl Render for AgentSurface {
         let this = cx.entity().downgrade();
 
         let showing_turns = in_thread && changes.is_none();
-        let fill_thread = !inline_question || (showing_turns && self.scroll.active.is_list());
+        let fill_thread =
+            !inline_question || !controller.overlaps().is_empty() || (showing_turns && self.scroll.active.is_list());
         if !showing_project_form && !split && state.list_view() {
             self.focus_list_start(window, cx);
         }
@@ -1378,6 +1411,7 @@ impl Render for AgentSurface {
                 in_thread && (state.task_parent().is_some() || state.in_side()),
                 |main| {
                     main.child(self.related_identity(&controller, column, p, window, cx))
+                        .children(self.child_overlaps(&controller, column, p, window, cx))
                         .children(self.child_ownership(&controller, column, p, cx))
                 },
             )
@@ -1388,7 +1422,12 @@ impl Render for AgentSurface {
                 main.children(self.waiting_tasks(state, state.thread(), thread_width, p, cx))
             })
             .when_some(changes, |main, view| {
-                main.child(self.change_heading(state, view, column, p, window, cx))
+                let heading = if let Some(stage) = &view.undo {
+                    self.undo_heading(stage, column, p, self.focus.is_focused(window), window, cx)
+                } else {
+                    self.change_heading(state, view, column, p, window, cx)
+                };
+                main.child(heading)
             })
             .child({
                 let frame = self.frame.clone();
@@ -1429,7 +1468,7 @@ impl Render for AgentSurface {
                     )
                     .when(fade_top, |area| {
                         area.child(
-                            top_fade(p)
+                            self.thread_fade(p, ThreadFade::Top)
                                 .when(compact_thread, |fade| {
                                     let reply = if chrome::tiny_display(window, p) {
                                         style::BODY_LINE + bottom_padding
@@ -1445,14 +1484,7 @@ impl Render for AgentSurface {
                         area.child(controls::overflow(reading.clone(), p.canvas, p, true))
                     })
                     .when(show_newest, |area| {
-                        area.child(div().absolute().bottom_0().left_0().w_full().h(px(NEWEST_HEIGHT)).bg(
-                            linear_gradient(
-                                180.,
-                                linear_color_stop(rgba(p.canvas << 8), 0.),
-                                linear_color_stop(rgb(p.canvas), 0.35),
-                            ),
-                        ))
-                        .child(
+                        area.child(self.thread_fade(p, ThreadFade::Newest)).child(
                             div()
                                 .absolute()
                                 .bottom(px(8.))

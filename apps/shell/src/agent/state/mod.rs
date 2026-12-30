@@ -1292,9 +1292,40 @@ impl AgentState {
         self.new_thread.switches = switches;
     }
 
+    pub(crate) fn mode_options_available(&self) -> bool {
+        self.options_ready()
+            && self
+                .task_parent()
+                .is_none_or(|parent| !parent.access.limited() && self.instance_unusable().is_none())
+    }
+
+    pub(crate) fn mode_locked(&self) -> bool {
+        self.selection_busy() || !self.mode_options_available()
+    }
+
+    pub(crate) fn pick_mode(&mut self, mode: &str) -> ModePick {
+        if self.mode_locked()
+            || !self.permits_mode(mode)
+            || crowbar_protocol::lever::is_auto_mode(mode) && self.auto_unavailable().is_some()
+            || (self.task_parent().is_some() || self.access_problem().is_some()) && !self.picker_modes().contains(&mode)
+        {
+            return ModePick::Refused;
+        }
+        match &self.thread {
+            Some(thread) => ModePick::SetThread {
+                thread: thread.clone(),
+                mode: mode.to_string(),
+            },
+            None => {
+                self.pending_mode = Some(mode.to_string());
+                ModePick::Pending
+            }
+        }
+    }
+
     /// The person picked a Model from a specific enabled harness instance.
     pub(crate) fn pick_instance_model(&mut self, instance: &str, model: &str) -> SettingPick {
-        if self.mode_locked() {
+        if self.settings_locked() {
             return SettingPick::Refused;
         }
         if let Some(thread) = &self.thread {
@@ -2195,10 +2226,6 @@ impl AgentState {
 
     pub(crate) fn models(&self) -> &[ModelInfo] {
         &self.models
-    }
-
-    pub(crate) fn offer_known(&self) -> bool {
-        self.offer_known
     }
 
     pub(crate) fn catalog_epoch(&self) -> u64 {

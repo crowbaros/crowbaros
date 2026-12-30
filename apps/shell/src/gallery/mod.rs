@@ -203,6 +203,12 @@ pub(crate) const SCENES: &[&str] = &[
     "delegate-unknown",
     "delegates-editing",
     "delegate-editing",
+    "delegate-test-editing",
+    "delegate-question-editing",
+    "delegate-approval-editing",
+    "delegate-mode",
+    "delegate-mode-independent",
+    "delegate-mode-refused",
     "delegates-nested",
     "delegates-nested-list",
     "delegate-waiting",
@@ -279,6 +285,7 @@ pub(super) enum Then {
     /// Answer what the full-size view asks about the pictures the Agent
     /// looked at, as Lever does.
     AnswerViewedImages,
+    AnswerMode,
     Draft(&'static str),
     /// Bring up the picker of Model, effort, and mode.
     Picker,
@@ -410,13 +417,14 @@ fn comment_quote(words: &str, view: &mut AgentSurface, window: &mut Window, cx: 
     view.open_quote_popover_from_selection(window, cx);
 }
 
-fn answer_viewed_images(model: &Entity<Model>, cx: &mut App) {
+fn answer_commands(model: &Entity<Model>, cx: &mut App) {
     let (lever, asked) = CommandSender::capture_commands();
     let (answers, answered) = crate::channel::channel();
     model.update(cx, |m, _| m.agent_tx = Some(lever));
     std::thread::spawn(move || {
         for command in asked {
             let answer = match command {
+                AgentCommand::SetMode { thread, mode } => AgentEvent::ModeSet { thread, mode },
                 AgentCommand::ReadViewedImage(request) => AgentEvent::ViewedImage(viewed::answer(request)),
                 AgentCommand::OpenViewedImage { request, started } => AgentEvent::ViewedImageLaunch {
                     thread: request.thread,
@@ -628,7 +636,7 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
                     let effects = model.update(cx, |m, _| m.agent.handle_intent(intent));
                     apply_effects_from_app(&model, effects, cx);
                 }
-                Then::AnswerViewedImages => answer_viewed_images(&model, cx),
+                Then::AnswerViewedImages | Then::AnswerMode => answer_commands(&model, cx),
                 Then::Draft(text) => {
                     let _ = window.update(cx, |view, _, cx| {
                         view.input.update(cx, |input, cx| input.set_text(text, cx));
@@ -819,6 +827,10 @@ mod tests {
                         continue;
                     }
                     Then::Intent(intent) => intent,
+                    Then::AnswerMode => {
+                        assert_eq!(controller.state().shown_mode().as_deref(), Some("full-access"));
+                        continue;
+                    }
                     Then::AnswerViewedImages => {
                         let thread = controller.state().thread().unwrap().to_owned();
                         let turn = &controller.state().turns()[0];
@@ -1141,9 +1153,35 @@ mod tests {
                     };
                     assert!(request.gives_work() && request.answers.len() == 3, "{name}");
                 }
-                "delegate-editing" => {
+                "delegate-editing"
+                | "delegate-test-editing"
+                | "delegate-question-editing"
+                | "delegate-approval-editing"
+                | "delegate-mode"
+                | "delegate-mode-independent"
+                | "delegate-mode-refused" => {
                     let parent = state.task_parent().unwrap();
                     assert!(!parent.access.limited());
+                    assert_eq!(state.mode_locked(), name.ends_with("-editing"));
+                    assert_eq!(
+                        controller.pending_question().is_some(),
+                        name == "delegate-question-editing"
+                    );
+                    assert_eq!(parent.independent, name == "delegate-mode-independent");
+                    assert_eq!(state.picker_modes(), ["ask-first", "full-access", "plan"]);
+                    let snapshot = controller.render_snapshot();
+                    let approval = name == "delegate-approval-editing";
+                    assert_eq!(snapshot.overlaps().len(), if approval { 3 } else { 1 });
+                    for warning in snapshot.overlaps() {
+                        assert_ne!(Some(warning.thread.as_str()), state.thread());
+                    }
+                    if approval {
+                        assert!(matches!(
+                            controller.pending_ask().unwrap().kind,
+                            crate::agent::PendingAskKind::Request { .. }
+                        ));
+                    }
+                    assert_eq!(state.error().is_some(), name == "delegate-mode-refused");
                 }
                 "delegates-nested" | "delegates-nested-list" => {
                     let said: Vec<_> = state.turns()[0]

@@ -6,7 +6,7 @@ use super::{
 use crate::agent::{GuidanceRead, ShowGuidance};
 use crate::theme::{Palette, literal_font};
 use crowbar_protocol::lever::{
-    Guidance, HarnessGuidance, InstructionState, SessionInstructions, SkillState, ThreadCapabilities,
+    DefinitionKind, Guidance, HarnessGuidance, InstructionState, SessionInstructions, SkillState, ThreadCapabilities,
 };
 use gpui::{prelude::FluentBuilder as _, *};
 
@@ -37,9 +37,13 @@ fn instruction_lines(given: &SessionInstructions, lines: &mut Vec<Line>) {
 fn source_lines(given: &SessionInstructions, lines: &mut Vec<Line>) {
     for source in &given.sources {
         let note = match source.state {
+            InstructionState::Applies if source.path.kind() == DefinitionKind::Skill => {
+                "listed by name and description"
+            }
             InstructionState::Applies => "",
             InstructionState::Replaced => "replaced by a more specific file",
             InstructionState::TooLong => "left out, too long together",
+            InstructionState::Invalid => "couldn’t read this skill",
         };
         lines.push(Line::Literal(source.path.to_string(), note));
     }
@@ -47,6 +51,12 @@ fn source_lines(given: &SessionInstructions, lines: &mut Vec<Line>) {
 
 fn instructions(guidance: &Guidance) -> Part {
     let next = guidance.harnesses.first().map(|harness| &harness.instructions);
+    let includes_skills = |given: &SessionInstructions| {
+        given
+            .sources
+            .iter()
+            .any(|source| source.path.kind() == DefinitionKind::Skill)
+    };
     let mut lines = Vec::new();
     let title = if let Some(started) = &guidance.started {
         instruction_lines(&started.given, &mut lines);
@@ -63,13 +73,21 @@ fn instructions(guidance: &Guidance) -> Part {
                 "Changed since. This thread gets the new version when its harness next starts.".into(),
             ));
         }
-        "Instructions at its last start"
+        if includes_skills(&started.given) {
+            "Instructions and skills at its last start"
+        } else {
+            "Instructions at its last start"
+        }
     } else {
         match next {
             Some(next) => instruction_lines(next, &mut lines),
             None => lines.push(Line::Said("This thread’s harness is no longer set up.".into())),
         }
-        "Instructions for its next start"
+        if next.is_some_and(includes_skills) {
+            "Instructions and skills for its next start"
+        } else {
+            "Instructions for its next start"
+        }
     };
     Part { title, lines }
 }

@@ -8,14 +8,14 @@ use crate::connection::{Connection, Happening, Typing, plain};
 use crate::ended::Ended;
 use crate::onboarding::{self, Selection};
 use crate::render::{
-    Answer, ThreadActivity, answers_of, message_line, no_answer, refused, show_act, show_delegate, show_move,
-    show_note, show_pending_move, show_request, show_subagent, switched_on, task_origin, write_answer,
+    Answer, RefreshAssignment, ThreadActivity, answers_of, message_line, no_answer, refused, show_act, show_delegate,
+    show_move, show_note, show_pending_move, show_request, show_subagent, switched_on, write_answer,
 };
 use crate::thread_choice::{Picked, ThreadPicker};
 use crowbar_protocol::lever::{
     CHOOSE_ACCESS, ClientRequest, ErrorCode, Event, PendingMoveWire, QueuedState, Reply, RequestQuestion, RequestState,
     RequestWire, SendDelegate, ServerMessage, SubagentState, Switches, THREAD_CHOICE, TOOL_KEEP_NOTE,
-    TOOL_REQUEST_THREAD, ThreadMoveWire, TurnFailure, TurnOrigin, TurnState, TurnWire,
+    TOOL_REQUEST_THREAD, TaskParent, ThreadMoveWire, TurnFailure, TurnOrigin, TurnState, TurnWire,
 };
 pub(crate) use retry::retry;
 use retry::{nothing_to_retry, retry_choice, retry_in};
@@ -185,24 +185,85 @@ fn turn(
     message: &str,
     activity: &mut ThreadActivity,
 ) -> Result<TurnOutcome> {
+    let reply = deliver_turn(lever, thread.as_deref(), selection, delegate, message)?;
+    after_delivery(lever, thread, reply, activity)
+}
+
+fn deliver_turn(
+    lever: &mut Connection,
+    thread: Option<&str>,
+    selection: &Selection<'_>,
+    delegate: Option<SendDelegate>,
+    message: &str,
+) -> Result<Reply> {
     let req = build_send_request(
-        thread.as_deref(),
+        thread,
         thread.is_none().then(crate::connection::current_cwd).transpose()?,
         selection,
         delegate,
         message,
     );
-    send(lever, thread, &req, activity)
+    deliver(lever, &req)
 }
 
-fn send(
+fn interruptible_lookup<T>(lookup: Result<Option<T>>) -> Result<Option<T>> {
+    match lookup {
+        Err(error) if error.kind() == ErrorKind::Interrupted => Ok(None),
+        result => result,
+    }
+}
+
+fn follow_assignment(
     lever: &mut Connection,
-    thread: &mut Option<String>,
-    req: &ClientRequest,
+    child: &str,
+    parent: &TaskParent,
     activity: &mut ThreadActivity,
-) -> Result<TurnOutcome> {
-    let reply = deliver(lever, req)?;
-    after_delivery(lever, thread, reply, activity)
+) -> Result<()> {
+    let task = crate::commands::parent_task(lever, child, parent, true)?;
+    activity.follow_assignment(parent, task);
+    Ok(())
+}
+
+fn follow_during_turn(
+    lever: &mut Connection,
+    child: &str,
+    parent: &TaskParent,
+    activity: &mut ThreadActivity,
+) -> Result<()> {
+    match follow_assignment(lever, child, parent, activity) {
+        Err(error) if error.kind() == ErrorKind::Interrupted => {
+            activity.pending_assignment = Some((RefreshAssignment::AtPrompt, Box::new(parent.clone())));
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+fn refresh_assignment(
+    lever: &mut Connection,
+    thread: Option<&str>,
+    activity: &mut ThreadActivity,
+    when: RefreshAssignment,
+) -> Result<()> {
+    if let Some(child) = thread
+        && let Some((_, parent)) = activity.pending_assignment.take_if(|(pending, _)| *pending == when)
+    {
+        follow_assignment(lever, child, &parent, activity)?;
+    }
+    Ok(())
+}
+
+fn parent_event(
+    lever: &mut Connection,
+    activity: &mut ThreadActivity,
+    answer: &mut Answer,
+    event: &Event,
+) -> Result<()> {
+    if let Some((child, parent)) = activity.restored_assignment(event) {
+        answer.make_way()?;
+        return follow_during_turn(lever, &child, &parent, activity);
+    }
+    activity.parent_event(answer, event)
 }
 
 fn deliver(lever: &mut Connection, req: &ClientRequest) -> Result<Reply> {
@@ -321,6 +382,7 @@ fn wait_to_go(
     activity: &mut ThreadActivity,
 ) -> Result<Waited> {
     let mut went = false;
+    let mut answer = Answer::new();
     if state.awaits_harness() {
         eprintln!(
             "crowbar-agent: The Agent is working on this thread. It reads your message when its current step ends."
@@ -359,6 +421,10 @@ fn wait_to_go(
         let ServerMessage::Event(event) = msg else {
             continue;
         };
+        if event_thread(&event) != Some(thread) {
+            parent_event(lever, activity, &mut answer, &event)?;
+            continue;
+        }
         match event {
             Event::ThreadUpdated {
                 thread: tid,
@@ -646,6 +712,9 @@ fn watch(
             Happening::Server(msg) => *msg,
             Happening::Interrupt if stopping => {
                 activity.leave(&mut answer)?;
+                if let Some((when, _)) = &mut activity.pending_assignment {
+                    *when = RefreshAssignment::OnMessage;
+                }
                 return Ok(Some(Ended::Stopped));
             }
             Happening::Interrupt => {
@@ -833,6 +902,7 @@ fn watch(
             Ok(event) => event,
         };
         if event_thread(&event) != Some(thread) {
+            parent_event(lever, activity, &mut answer, &event)?;
             continue;
         }
         if activity.handle_shared_event(&mut answer, &event)? {
@@ -1206,7 +1276,7 @@ fn resume(
     }
     let mut answer = Answer::new();
     if let Some(parent) = &resumed.parent {
-        eprintln!("[task] {}", task_origin(parent));
+        follow_assignment(lever, thread, parent, activity)?;
     }
     for turn in &resumed.turns {
         for sub in &turn.subagents {
@@ -1347,7 +1417,6 @@ pub(crate) fn once(
     delegate: Option<&str>,
     message: &str,
 ) -> Result<Ended> {
-    // Skip `resume()` round-trip here; `Send` validates the thread ID directly on Lever.
     let mut selection = Selection {
         instance,
         model,
@@ -1363,15 +1432,15 @@ pub(crate) fn once(
     }
     let mut thread = resumed.map(str::to_string);
     let target = delegate.map(|name| SendDelegate::Named { name: name.to_string() });
-    turn(
-        lever,
-        &mut thread,
-        &selection,
-        target,
-        message,
-        &mut ThreadActivity::default(),
-    )
-    .map(|outcome| outcome.ended)
+    let reply = deliver_turn(lever, resumed, &selection, target, message)?;
+    let mut activity = ThreadActivity::default();
+    if let Some(child) = resumed
+        && matches!(reply, Reply::Sent { .. } | Reply::Queued { .. })
+        && let Some(parent) = interruptible_lookup(crate::commands::task_parent(lever, child))?
+    {
+        follow_during_turn(lever, child, &parent, &mut activity)?;
+    }
+    after_delivery(lever, &mut thread, reply, &mut activity).map(|outcome| outcome.ended)
 }
 
 fn left(last: Ended) -> Ended {
@@ -1466,7 +1535,8 @@ fn lines(
         return Ok(ended);
     }
     let mut refresh_project = false;
-    loop {
+    'prompt: loop {
+        refresh_assignment(lever, thread.as_deref(), &mut activity, RefreshAssignment::AtPrompt)?;
         if prompted {
             eprint!("> ");
         }
@@ -1496,9 +1566,8 @@ fn lines(
                 Happening::Server(msg) => match msg.into_event() {
                     Err(_) => {}
                     Ok(event) => {
-                        if let Event::Task { thread: parent, .. } = &event
-                            && thread.as_deref() != Some(parent.as_str())
-                        {
+                        if event_thread(&event) != thread.as_deref() {
+                            parent_event(lever, &mut activity, &mut answer, &event)?;
                             continue;
                         }
                         if activity.handle_shared_event(&mut answer, &event)? {
@@ -1538,12 +1607,8 @@ fn lines(
                                 let Some(ended) = watched else {
                                     return Ok(left(last));
                                 };
-                                answer = Answer::new();
-                                streaming = None;
                                 last = ended;
-                                if prompted {
-                                    eprint!("> ");
-                                }
+                                continue 'prompt;
                             }
                             Event::Text { thread, turn, text } => {
                                 let source = (thread, turn);
@@ -1596,6 +1661,7 @@ fn lines(
                                 }
                                 streaming = None;
                                 thread = None;
+                                activity = ThreadActivity::for_lines(prompted);
                                 match warning {
                                     Some(why) => eprintln!(
                                         "\ncrowbar-agent: The thread was deleted: {} Your next message starts a new thread.",
@@ -1632,10 +1698,8 @@ fn lines(
                                 let Some(ended) = watched else {
                                     return Ok(left(last));
                                 };
-                                answer = Answer::new();
-                                streaming = None;
                                 last = ended;
-                                eprint!("> ");
+                                continue 'prompt;
                             }
                             Event::Request {
                                 thread: tid, request, ..
@@ -1655,6 +1719,7 @@ fn lines(
         if line.trim().is_empty() {
             continue;
         }
+        refresh_assignment(lever, thread.as_deref(), &mut activity, RefreshAssignment::OnMessage)?;
         let mut words = line.split_whitespace();
         last = if words.next() == Some("/retry") {
             match (&thread, retry_choice(&words.collect::<Vec<_>>())) {
@@ -2085,10 +2150,10 @@ mod tests {
 
     #[test]
     fn once_passes_instance_on_resumed_thread_and_handles_live_thread_moved_event() {
-        let (mut lever, handle, _quiet) = crate::connection::mock_lever(
-            1,
+        let (mut lever, handle, _quiet) = crate::connection::mock_lever_turns(
             vec![
                 r#"{"reply":"sent","thread":"t-1","turn":2}"#.to_string(),
+                r#"{"reply":"tasks","thread":"t-1","tasks":[]}"#.to_string(),
                 r#"{"event":"thread-moved","thread":"t-1","turn":2,"from_instance":"opencode","from_harness_name":"OpenCode","from_model":"openai/gpt-5","to_instance":"claude-code","to_harness_name":"Claude Code","to_model":"sonnet","mode_changed_to":"ask-first"}"#.to_string(),
                 r#"{"event":"text","thread":"t-1","turn":2,"text":"Moved and ready."}"#.to_string(),
                 r#"{"event":"done","thread":"t-1","turn":2}"#.to_string(),
@@ -2108,31 +2173,38 @@ mod tests {
         drop(lever);
         assert_eq!(
             handle.join().unwrap(),
-            vec![ClientRequest::Send {
-                secrets: Default::default(),
-                goal: None,
-                conversation: None,
-                request: None,
-                draft_key: None,
-                expected_mode: None,
-                expected_start: None,
-                project: None,
-                thread: Some("t-1".into()),
-                retry: None,
-                text: "continue here".into(),
-                has_quotes: false,
-                cwd: None,
-                workspace: None,
-                instance: Some("claude-code".into()),
-                mode: None,
-                model: Some("sonnet".into()),
-                effort: None,
-                switches: Default::default(),
-                shares: Vec::new(),
-                images: Vec::new(),
-                documents: Vec::new(),
-                delegate: None,
-            }]
+            vec![
+                ClientRequest::Send {
+                    secrets: Default::default(),
+                    goal: None,
+                    conversation: None,
+                    request: None,
+                    draft_key: None,
+                    expected_mode: None,
+                    expected_start: None,
+                    project: None,
+                    thread: Some("t-1".into()),
+                    retry: None,
+                    text: "continue here".into(),
+                    has_quotes: false,
+                    cwd: None,
+                    workspace: None,
+                    instance: Some("claude-code".into()),
+                    mode: None,
+                    model: Some("sonnet".into()),
+                    effort: None,
+                    switches: Default::default(),
+                    shares: Vec::new(),
+                    images: Vec::new(),
+                    documents: Vec::new(),
+                    delegate: None,
+                },
+                ClientRequest::Tasks {
+                    thread: "t-1".into(),
+                    before: None,
+                    watch: false
+                }
+            ]
         );
     }
 
@@ -2192,10 +2264,10 @@ mod tests {
 
     #[test]
     fn once_passes_named_delegate_and_resumed_turn_keeps_matching_delegate_label() {
-        let (mut lever, handle, _quiet) = crate::connection::mock_lever(
-            1,
+        let (mut lever, handle, _quiet) = crate::connection::mock_lever_turns(
             vec![
                 r#"{"reply":"sent","thread":"t-1","turn":2}"#.to_string(),
+                r#"{"reply":"tasks","thread":"t-1","tasks":[]}"#.to_string(),
                 r#"{"event":"message","thread":"t-1","turn":2,"text":"check diff","delegate":{"instance":"codex","name":"Codex","model":"gpt-5.4","effort":"high","access":"commands"}}"#.to_string(),
                 r#"{"event":"text","thread":"t-1","turn":2,"text":"All good."}"#.to_string(),
                 r#"{"event":"done","thread":"t-1","turn":2}"#.to_string(),
@@ -2215,33 +2287,40 @@ mod tests {
         drop(lever);
         assert_eq!(
             handle.join().unwrap(),
-            vec![ClientRequest::Send {
-                secrets: Default::default(),
-                goal: None,
-                conversation: None,
-                request: None,
-                draft_key: None,
-                expected_mode: None,
-                expected_start: None,
-                project: None,
-                thread: Some("t-1".into()),
-                retry: None,
-                text: "check diff".into(),
-                has_quotes: false,
-                cwd: None,
-                workspace: None,
-                instance: None,
-                mode: None,
-                model: None,
-                effort: None,
-                switches: Default::default(),
-                shares: Vec::new(),
-                images: Vec::new(),
-                documents: Vec::new(),
-                delegate: Some(Box::new(SendDelegate::Named {
-                    name: "codex/gpt-5.4/high".into(),
-                })),
-            }]
+            vec![
+                ClientRequest::Send {
+                    secrets: Default::default(),
+                    goal: None,
+                    conversation: None,
+                    request: None,
+                    draft_key: None,
+                    expected_mode: None,
+                    expected_start: None,
+                    project: None,
+                    thread: Some("t-1".into()),
+                    retry: None,
+                    text: "check diff".into(),
+                    has_quotes: false,
+                    cwd: None,
+                    workspace: None,
+                    instance: None,
+                    mode: None,
+                    model: None,
+                    effort: None,
+                    switches: Default::default(),
+                    shares: Vec::new(),
+                    images: Vec::new(),
+                    documents: Vec::new(),
+                    delegate: Some(Box::new(SendDelegate::Named {
+                        name: "codex/gpt-5.4/high".into(),
+                    })),
+                },
+                ClientRequest::Tasks {
+                    thread: "t-1".into(),
+                    before: None,
+                    watch: false
+                }
+            ]
         );
 
         let (mut lever, handle, _quiet) = crate::connection::mock_lever(

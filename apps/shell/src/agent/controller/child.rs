@@ -255,22 +255,26 @@ impl OpenChild {
         }));
     }
 
+    fn request_parent(&mut self, child: &str, parent: &str, working: bool, effects: &mut Vec<AgentEffect>) {
+        self.waiting = Some(ParentRequest::Task {
+            child: child.to_owned(),
+            parent: parent.to_owned(),
+        });
+        effects.push(AgentEffect::SendLeverCommand(AgentCommand::TaskParent {
+            thread: child.to_owned(),
+        }));
+        if !working {
+            self.request(child, effects);
+        }
+    }
+
     fn open(&mut self, child: &ResumedThread, effects: &mut Vec<AgentEffect>) {
         if let Some(side) = child.side.as_ref().filter(|s| !s.independent) {
             return self.open_side(&side.thread, effects);
         }
         self.clear();
         if let Some(link) = &child.parent {
-            self.waiting = Some(ParentRequest::Task {
-                child: child.thread.clone(),
-                parent: link.thread.clone(),
-            });
-            effects.push(AgentEffect::SendLeverCommand(AgentCommand::TaskParent {
-                thread: child.thread.clone(),
-            }));
-            if !child.working {
-                self.request(&child.thread, effects);
-            }
+            self.request_parent(&child.thread, &link.thread, child.working, effects);
         }
     }
 
@@ -331,6 +335,16 @@ impl OpenChild {
     }
 
     fn apply_event(&mut self, state: &AgentState, event: &AgentEvent, effects: &mut Vec<AgentEffect>) -> bool {
+        if self.parent.is_none()
+            && self.waiting.is_none()
+            && state.connected()
+            && !state.list_view()
+            && let Some(child) = state.thread()
+            && let Some(link) = state.task_parent()
+            && parent_available(event, &link.thread)
+        {
+            self.request_parent(child, &link.thread, state.working(), effects);
+        }
         match event {
             AgentEvent::Connected {
                 resumed: Some(record), ..
@@ -399,6 +413,16 @@ impl OpenChild {
             }
         }
         false
+    }
+}
+
+fn parent_available(event: &AgentEvent, parent: &str) -> bool {
+    match event {
+        AgentEvent::ThreadRestored(thread) => thread == parent,
+        AgentEvent::Threads { threads, .. } | AgentEvent::ThreadChanges { threads, .. } => {
+            threads.iter().any(|row| row.thread == parent && !row.archived)
+        }
+        _ => false,
     }
 }
 
@@ -527,7 +551,7 @@ fn edited_since_assigned(state: &AgentState, copied: Option<&Path>) -> bool {
         .any(|act| act.state == ActState::Done && (act.may_have_edited(folder) || in_copied(act)))
 }
 
-fn task_in_front<'a>(parent: Option<&'a AgentState>, state: &AgentState) -> Option<&'a TaskSummary> {
+pub(super) fn task_in_front<'a>(parent: Option<&'a AgentState>, state: &AgentState) -> Option<&'a TaskSummary> {
     let link = state.task_parent()?;
     let parent = parent.filter(|p| p.thread() == Some(&link.thread))?;
     let tasks = parent

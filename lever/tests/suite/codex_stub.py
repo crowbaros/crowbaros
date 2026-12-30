@@ -1033,6 +1033,18 @@ for line in sys.stdin:
             subprocess.Popen([sys.executable, "probe.py"], cwd=cwd, stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             done("Preparing.")
+        elif delegate and text in ("Update the crossing", "Correct the key") and (home / "review-edits").exists():
+            first = text == "Update the crossing"
+            path = Path(cwd) / ("chapter.txt" if first else "key.txt")
+            change = {"type": "fileChange", "id": "page", "changes": [{"path": str(path)}]}
+            emit("item/started", turnId=str(turn), item=change)
+            path.write_text("The ferry leaves at noon.\nBoard at the pier.\nBring a map.\n" if first else "East\n")
+            emit("item/completed", turnId=str(turn), item=dict(change, status="completed"))
+            if first:
+                tool = {"type": "mcpToolCall", "id": "proof", "tool": "Send proof"}
+                emit("item/started", turnId=str(turn), item=tool)
+                emit("item/completed", turnId=str(turn), item=dict(tool, status="completed"))
+            done("Updated the crossing." if first else "Corrected the key.")
         elif text.startswith("Run here: "):
             command = text.removeprefix("Run here: ")
             emit("item/started", turnId=str(turn), item={"type": "commandExecution", "id": "act", "command": command})
@@ -1144,9 +1156,9 @@ for line in sys.stdin:
             emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta="waiting")
         elif brief == "wait" or (is_limited and text.endswith("</thread-history>\n\nwait")):
             emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta="waiting")
-        elif text in ("set a wait", "private wait", "child wait", "child project", "move parent", "stale wait", "unknown wait",
+        elif text in ("set a wait", "private wait", "child wait", "child project", "child skill", "move parent", "stale wait", "unknown wait",
                       "missing wait", "empty wait", "invalid wait", "no metadata"):
-            child_call = text in ("child wait", "child project")
+            child_call = text in ("child wait", "child project", "child skill")
             if child_call:
                 emit("thread/started", thread={"id": "worker", "parentThreadId": sid, "agentNickname": "Helper"})
                 emit("turn/started", threadId="worker", turn={"id": "work"})
@@ -1158,6 +1170,8 @@ for line in sys.stdin:
                        "params": {"name": "set_wait", "arguments": {"on": "time", "in_minutes": 20, "note": "Check the build log."}}}
             if text in ("child project", "move parent"):
                 request["params"] = {"name": "make_project", "arguments": {"name": "sample"}}
+            if text == "child skill":
+                request["params"] = {"name": "read_personal_skill", "arguments": {"name": "check"}}
             if text != "no metadata":
                 meta = {"sessionId": sid}
                 if text != "missing wait":
@@ -1169,7 +1183,11 @@ for line in sys.stdin:
                 env={**os.environ, **bridge["env"]}, input=json.dumps(request)+"\n", text=True)
             if child_call:
                 emit("turn/completed", threadId="worker", turn={"id": "work", "status": "completed"})
-            done("declined" if json.loads(output)["result"]["isError"] else "scheduled")
+            result = json.loads(output)["result"]
+            if text == "child skill":
+                done(json.dumps(result))
+            else:
+                done("declined" if result["isError"] else "scheduled")
         elif text == "with history":
             assert "answered" in str(params["input"][:-1])
             done("recovered")

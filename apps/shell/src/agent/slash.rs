@@ -59,7 +59,8 @@ impl DrawerAction for Own {
     /// Whether the list offers the command at all, as the thread now is.
     fn offered(self, state: &AgentState) -> bool {
         match self {
-            Own::Model | Own::Effort | Own::Mode | Own::Project if !state.thread_options_available() => false,
+            Own::Mode => state.mode_options_available(),
+            Own::Model | Own::Effort | Own::Project if !state.thread_options_available() => false,
             Own::FreeModels => state.active_free_models_instance().is_some(),
             Own::SignIn => state.sign_in_instance().is_some(),
             Own::Stop => state.can_stop(),
@@ -91,13 +92,24 @@ impl DrawerAction for Own {
                 Some("Send the question first. Side starts with the parent’s Model, effort and access.".into())
             }
             Own::Project if state.in_side() => Some("Side stays in its parent’s folder.".into()),
-            Own::Model | Own::Effort | Own::Mode | Own::Project if state.task_parent().is_some() => {
-                Some("The assignment sets this thread’s Model, effort, access and project.".into())
+            Own::Mode if let Some(parent) = state.task_parent().filter(|p| p.access.limited()) => Some(format!(
+                "The assignment sets this thread’s access. {}",
+                parent.access.description()
+            )),
+            Own::Mode
+                if state.task_parent().is_some()
+                    && let Some(problem) = state.instance_unusable() =>
+            {
+                Some(problem.fixed_harness_hint().into())
             }
-            Own::Model | Own::Effort | Own::Mode | Own::Project if !state.thread_options_available() => {
+            Own::Model | Own::Effort | Own::Project if state.task_parent().is_some() => {
+                Some("The assignment sets this thread’s Model, effort and project.".into())
+            }
+            Own::Model | Own::Effort | Own::Mode | Own::Project if !state.mode_options_available() => {
                 Some("Open the thread’s history before changing its settings.".into())
             }
-            Own::Model | Own::Effort | Own::Mode if state.mode_locked() => Some(WORKING.into()),
+            Own::Mode if state.mode_locked() => Some(WORKING.into()),
+            Own::Model | Own::Effort if state.settings_locked() => Some(WORKING.into()),
             Own::Effort => {
                 let model = state.shown_model()?;
                 let levels = state.efforts_for(&model)?;
@@ -110,7 +122,7 @@ impl DrawerAction for Own {
             Own::Project | Own::Archive | Own::Delete if state.thread().is_none() => {
                 Some("This thread has not begun.".into())
             }
-            Own::Project if state.mode_locked() => Some(WORKING.into()),
+            Own::Project if state.settings_locked() => Some(WORKING.into()),
             Own::Delete if state.can_stop() => Some("Stop the turn before deleting the thread.".into()),
             Own::New | Own::Threads if state.may_leave() => None,
             Own::New | Own::Launch | Own::Threads if state.is_busy() => {
@@ -1152,7 +1164,7 @@ fn modes(query: &str, state: &AgentState, starting: bool) -> Menu {
     }
     if !starting && !state.offer_known() {
         menu.wants = Some(Wants::Offer);
-        if state.modes().is_empty() {
+        if state.modes().is_empty() || state.task_parent().is_some() {
             menu.note = Some(
                 state
                     .modes_error()
@@ -1184,10 +1196,7 @@ fn modes(query: &str, state: &AgentState, starting: bool) -> Menu {
     } else {
         let current = state.shown_mode();
         state
-            .modes()
-            .iter()
-            .filter(|mode| state.permits_mode(&mode.id))
-            .filter(|mode| !crowbar_protocol::lever::is_auto_mode(&mode.id) || state.auto_unavailable().is_none())
+            .offered_modes()
             .map(|mode| {
                 let name = agent::mode_name(&mode.id, state.modes());
                 let (item, _) = choice(

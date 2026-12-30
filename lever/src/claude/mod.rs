@@ -28,7 +28,8 @@ use crate::actions::ActionPermission;
 use crate::harness::{
     AccountRequest, Departing, EffortSelector, EffortTarget, Failure, FirstTitleTiming, GivenInstructions,
     GuidanceFiles, Harness, HarnessCapabilities, HarnessCommand, HarnessConfig, HarnessEvent, HarnessKindSpec,
-    HarnessLaunchOptions, HarnessSpawnError, InstructionChannel, ModelCatalog, ModelOption, Switches, TurnOutcome,
+    HarnessLaunchOptions, HarnessSpawnError, InstructionChannel, InstructionPrefix, ModelCatalog, ModelOption,
+    Switches, TurnOutcome,
 };
 use crate::mcp::McpServerSpec;
 use crate::sys::normalize_lexical;
@@ -981,6 +982,13 @@ impl Harness for ClaudeHarness {
 
     fn session_process_cwd(&self) -> Option<PathBuf> {
         self.pid().map(|pid| PathBuf::from(format!("/proc/{pid}/cwd")))
+    }
+
+    fn instruction_prefix(&self, cwd: &str) -> Option<InstructionPrefix> {
+        if self.options.unsaved || self.options.limited.is_some() {
+            return None;
+        }
+        session::appended_prompt(&self.config.args, cwd)
     }
 
     fn prepare_instructions(&mut self, given: GivenInstructions) -> Result<(), String> {

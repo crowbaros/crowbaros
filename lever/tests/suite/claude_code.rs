@@ -1839,24 +1839,47 @@ fn claude_two_instances_keep_separate_config_dir_and_sign_in() {
     let (t2, turn2) = send_to(&mut person, None, Some("claude-work"), "hi two", &workdir);
     assert_eq!(turn_events(&mut person, &t2, turn2).last().unwrap()["event"], "done");
 
+    std::fs::create_dir_all(dir.0.join("lever-home")).unwrap();
+    let saved = common::ask_lever(
+        &mut person,
+        json!({"op":"agent-home","action":"edit","path":"global/skills/check/SKILL.md",
+            "text":"---\nname: check\ndescription: Double check the examples.\n---\nRead each chapter."}),
+    );
+    assert_eq!(saved["result"], "saved", "{saved}");
+    for instance in ["claude-code", "claude-work"] {
+        let (thread, turn) = send_to(&mut person, None, Some(instance), "check", &workdir);
+        let events = turn_events(&mut person, &thread, turn);
+        assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    }
     for (log, expected, custom) in [
         (&log_one, &cfg_one, "Use short lines."),
         (&log_two, &cfg_two, "Use short words."),
     ] {
         let spawns = live_log_entries(log);
-        let session = spawns
+        let mut sessions = spawns
             .iter()
-            .find(|e| e["event"] == "spawn" && e["no_session_persistence"] == false)
-            .unwrap();
+            .filter(|e| e["event"] == "spawn" && e["no_session_persistence"] == false);
+        let session = sessions.next().unwrap();
         assert_eq!(session["claude_config_dir"], expected.to_str().unwrap());
         let args = session["argv"].to_string();
         assert!(args.contains("omitted") && !args.contains("summarized"), "{args}");
+        let with_skills = sessions.next().unwrap();
+        assert_eq!(with_skills["claude_config_dir"], expected.to_str().unwrap());
+        let args = with_skills["argv"].to_string();
+        assert!(args.contains("omitted") && !args.contains("summarized"));
+        assert!(!args.contains("--append-system-prompt") && !args.contains("Double check the examples."));
         let told = live_log_entries(&expected.join("instructions.jsonl"));
         let text = told[0]["text"].as_str().unwrap();
         assert!(
             text.contains("in the question itself") && text.contains(custom),
             "{text}"
         );
+        let listed = told[1]["text"].as_str().unwrap();
+        assert_eq!(listed.matches("in the question itself").count(), 1);
+        assert_eq!(listed.matches(custom).count(), 1);
+        assert!(listed.contains(&format!("in the question itself.\n\n{custom}\n\n## Personal skills")));
+        assert_eq!(listed.matches("Double check the examples.").count(), 1);
+        assert!(!listed.contains("Read each chapter."));
     }
 }
 

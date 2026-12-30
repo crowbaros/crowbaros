@@ -3331,7 +3331,7 @@ impl Service {
             {
                 return self.fail_turn(thread_id, turn, error, log);
             }
-            if self.awaits_instructions(thread_id, turn) {
+            if self.awaits_instructions(thread_id, turn, &cwd) {
                 return Vec::new();
             }
             if self.keeps_other_instructions(thread_id, &cwd) {

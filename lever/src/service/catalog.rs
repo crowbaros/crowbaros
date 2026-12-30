@@ -98,6 +98,7 @@ pub(super) struct ModelChange {
     pub(super) thread_id: String,
     pub(super) model: String,
     pub(super) requested_instance: bool,
+    asked: Instant,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -228,6 +229,28 @@ struct InstanceCatalog {
     /// The commands this instance's probe session last reported.
     commands: Option<Vec<HarnessCommand>>,
     commands_ready_at: Option<Instant>,
+}
+
+impl InstanceCatalog {
+    fn expire_model_lookups(&mut self, now: Instant, replies: &mut Vec<PeerReply>) {
+        let overdue = |reader: &Reader| matches!(reader, Reader::SetModel(change) if now.duration_since(change.asked) >= search::TIMEOUT);
+        self.probes.retain_mut(|probe| {
+            if !probe.readers.iter().any(overdue) {
+                return true;
+            }
+            probe.timed_out = probe.waiting_on_harness();
+            probe.forget(|reader| {
+                if !overdue(reader) {
+                    return false;
+                }
+                replies.extend(reader.refusal(
+                    &ErrorCode::HarnessError,
+                    "The harness did not list its Models in time. The thread kept its Model.",
+                ));
+                true
+            })
+        });
+    }
 }
 
 #[derive(Default)]
@@ -689,6 +712,10 @@ impl CatalogState {
     pub(super) fn min_change_wait(&self, stop_timeout: Duration) -> Option<Duration> {
         self.unanswered_changes()
             .map(|(_, asked, _)| stop_timeout.saturating_sub(asked.elapsed()))
+            .chain(
+                self.model_lookups()
+                    .map(|change| search::TIMEOUT.saturating_sub(change.asked.elapsed())),
+            )
             .min()
     }
 
@@ -699,14 +726,38 @@ impl CatalogState {
             .collect()
     }
 
+    fn model_lookups(&self) -> impl Iterator<Item = &ModelChange> {
+        self.by_instance
+            .values()
+            .flat_map(|c| &c.probes)
+            .flat_map(|p| &p.readers)
+            .filter_map(|r| match r {
+                Reader::SetModel(change) => Some(change),
+                _ => None,
+            })
+    }
+
+    fn expire_model_lookups(&mut self, replies: &mut Vec<PeerReply>) -> Vec<HarnessKey> {
+        let now = Instant::now();
+        let mut affected = Vec::new();
+        for (instance, catalog) in &mut self.by_instance {
+            catalog.expire_model_lookups(now, replies);
+            if catalog.probes.iter().any(|probe| probe.timed_out)
+                && !catalog
+                    .probes
+                    .iter()
+                    .flat_map(|p| &p.readers)
+                    .any(|r| r.peer().is_some())
+            {
+                affected.push(HarnessKey::Probe(instance.clone()));
+            }
+        }
+        affected
+    }
+
     pub(super) fn has_pending_set_model(&self, thread_id: &str) -> bool {
         self.pending_set_models.iter().any(|p| p.thread_id == thread_id)
-            || self
-                .by_instance
-                .values()
-                .flat_map(|c| &c.probes)
-                .flat_map(|p| &p.readers)
-                .any(|r| matches!(r, Reader::SetModel(change) if change.thread_id == thread_id))
+            || self.model_lookups().any(|change| change.thread_id == thread_id)
     }
 
     pub(super) fn has_mode_in_flight(&self, thread_id: &str) -> bool {
@@ -1980,6 +2031,7 @@ impl Service {
             thread_id: thread_id.to_string(),
             model: model.to_string(),
             requested_instance: requested_instance.is_some(),
+            asked: Instant::now(),
         };
         self.request_probe(&target_id, Probe::models(dir), None, Reader::SetModel(change));
         RequestOutcome {
@@ -2501,11 +2553,35 @@ impl Service {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn age_model_lookup_for_test(&mut self, peer: u64, elapsed: Duration) {
+        for reader in self
+            .catalog
+            .by_instance
+            .values_mut()
+            .flat_map(|c| &mut c.probes)
+            .flat_map(|p| &mut p.readers)
+        {
+            if let Reader::SetModel(change) = reader
+                && change.peer_id == peer
+            {
+                change.asked -= elapsed;
+                return;
+            }
+        }
+        panic!("missing model lookup for peer {peer}");
+    }
+
     /// Ends the harness of each thread that did not answer a change of Model,
     /// mode, effort or switches within the time a harness has to. The thread
     /// is held until then, and what its session is on is not known.
     pub(super) fn kill_harnesses_overdue_to_change(&mut self, log: &mut Log) -> Effects {
         let mut effects = Effects::default();
+        for key in self.catalog.expire_model_lookups(&mut effects.replies) {
+            if !self.slot_has_session_work(&key) {
+                effects.extend(self.kill_harness_slot(&key, "it did not list its Models in time", log));
+            }
+        }
         for (thread, why) in self.catalog.overdue_changes(self.stop_timeout) {
             if self.thread_harness(&thread).is_some() {
                 effects.extend(self.kill_harness_slot(&HarnessKey::Thread(thread), why, log));

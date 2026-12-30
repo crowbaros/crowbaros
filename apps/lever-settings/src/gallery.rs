@@ -9,12 +9,12 @@ use crowbar_actions::vendor_apps::VendorAppDetails;
 use crowbar_protocol::lever::{
     AccessChange, AccessChoice, AccessSource, AddedModel, AgentHomeReply, AgentHomeRequest, BackendReadiness,
     CapabilityAvailability, CapabilityBackend, CapabilityHarnessWire, CapabilityResolvedTarget, CapabilityStatus,
-    ClientRequest, DEFAULT_OPENCODE_PROGRAM, DefinitionChange, DefinitionContext, DefinitionPath, DefinitionVersion,
-    DelegationSettings, EffortInfo, Guidance, GuidanceTarget, HarnessGuidance, HarnessInstanceConfig,
-    HarnessInstanceStatus, HarnessKind, ImageGenerationStatusWire, InstanceAccess, InstanceModelsConfig, InstanceState,
-    InstancesSnapshot, InstructionSource, InstructionState, LastPick, ModelInfo, NewThreadStart, Offer,
-    ProjectCapabilityPolicy, ProjectCapabilityRule, ProjectCapabilityStatus, ProjectDelegation, ProjectInfo,
-    ProjectScript, ProjectSetupTrust, ProjectSummary, ProviderKeyStatus, ProviderKind, ProviderStatusWire,
+    ClientRequest, DEFAULT_OPENCODE_PROGRAM, DefinitionChange, DefinitionContext, DefinitionKind, DefinitionPath,
+    DefinitionVersion, DelegationSettings, EffortInfo, Guidance, GuidanceTarget, HarnessGuidance,
+    HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, ImageGenerationStatusWire, InstanceAccess,
+    InstanceModelsConfig, InstanceState, InstancesSnapshot, InstructionSource, InstructionState, LastPick, ModelInfo,
+    NewThreadStart, Offer, ProjectCapabilityPolicy, ProjectCapabilityRule, ProjectCapabilityStatus, ProjectDelegation,
+    ProjectInfo, ProjectScript, ProjectSetupTrust, ProjectSummary, ProviderKeyStatus, ProviderKind, ProviderStatusWire,
     RepositoryGuidance, Route, RouteCandidate, SecretValue, SessionInstructions, StatusInfo, SwitchInfo, TitleModel,
     UpdateProject, resolve_image_route,
 };
@@ -102,6 +102,10 @@ impl GalleryHome {
                 "Write short sentences. Name the files you changed.",
             );
             if scene != "project-instructions-empty" {
+                save(
+                    "project/release/skills/check/SKILL.md",
+                    "---\nname: check\ndescription: Check release notes.\n---\nRead each change against its ticket.",
+                );
                 let own = "project/release/instructions/project.md";
                 save(own, "Tide releases go out on Thursdays.");
                 save(
@@ -129,6 +133,10 @@ impl GalleryHome {
     fn text_at(&self, path: &DefinitionPath, revision: &str) -> Option<&str> {
         let index = (0..self.0.len()).find(|index| Self::revision(*index) == revision)?;
         self.at(path, index + 1)
+    }
+
+    fn readable(path: &DefinitionPath, text: &str) -> bool {
+        path.kind() != DefinitionKind::Skill || text.lines().next() == Some("---")
     }
 
     fn change(&mut self, path: DefinitionPath, expected: Option<&str>, text: Option<String>) -> Option<AgentHomeReply> {
@@ -161,7 +169,7 @@ impl GalleryHome {
             AgentHomeRequest::Read { path, at } => {
                 let revision = at.or(head)?;
                 let text = self.text_at(&path, &revision)?.to_owned();
-                Some(AgentHomeReply::Read { path, revision, text })
+                Self::readable(&path, &text).then_some(AgentHomeReply::Read { path, revision, text })
             }
             AgentHomeRequest::Edit { path, expected, text } => self.change(path, expected.as_deref(), Some(text)),
             AgentHomeRequest::Remove { path, expected } => self.change(path, Some(&expected), None),
@@ -229,10 +237,13 @@ impl GalleryHome {
                     path: source.path,
                     state: InstructionState::Replaced,
                 }));
-                found.push(InstructionSource {
-                    path: definition.selected,
-                    state: InstructionState::Applies,
-                });
+                let path = definition.selected;
+                let state = if Self::readable(&path, &sources[&path]) {
+                    InstructionState::Applies
+                } else {
+                    InstructionState::Invalid
+                };
+                found.push(InstructionSource { path, state });
             }
             HarnessGuidance {
                 instance: id.into(),
@@ -241,7 +252,7 @@ impl GalleryHome {
                     revision: self.0.len().checked_sub(1).map(Self::revision),
                     sources: found,
                     withheld: (id == "antigravity")
-                        .then(|| "Antigravity has no way to take instructions from Lever.".into()),
+                        .then(|| "Antigravity has no way to take instructions or personal skills from Lever.".into()),
                 },
                 repository: vec![RepositoryGuidance {
                     path: guide.clone(),
