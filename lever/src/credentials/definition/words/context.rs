@@ -173,7 +173,8 @@ impl<'a> Context<'a> {
             .iter()
             .take_while(|frame| {
                 matches!(frame, Frame::Object(_) | Frame::List(_) | Frame::Quoted(..))
-                    || (mark == Quote::Code && matches!(frame, Frame::Parentheses(_) | Frame::Substitution(_)))
+                    || (matches!(mark, Quote::Code | Quote::Single)
+                        && matches!(frame, Frame::Parentheses(_) | Frame::Substitution(_)))
             })
             .position(|frame| matches!(frame, Frame::Quoted(found, _) if *found == mark))
         else {
@@ -199,7 +200,7 @@ impl<'a> Context<'a> {
                         && !blank
                         && !self.frames[depth + 1..]
                             .iter()
-                            .any(|frame| matches!(frame, Frame::Quoted(Quote::Code, _))) =>
+                            .any(|frame| matches!(frame, Frame::Quoted(Quote::Code | Quote::Single, _))) =>
                 {
                     break;
                 }
@@ -243,9 +244,7 @@ impl<'a> Context<'a> {
                     part = &part[mark.mark().len()..];
                     continue;
                 }
-                if !matches!(top, Frame::Quoted(Quote::Single, _))
-                    && let Some(rest) = part.strip_prefix("$(")
-                {
+                if let Some(rest) = part.strip_prefix("$(") {
                     self.push(Frame::Substitution(before.len() + 2));
                     part = rest;
                     continue;

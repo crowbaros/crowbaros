@@ -38,12 +38,6 @@ fn command(before: &str) -> &str {
     before
 }
 
-fn previous_arguments(before: &str) -> impl Iterator<Item = &str> + Clone {
-    command(before)
-        .rsplit(|c: char| c.is_whitespace() || matches!(c, '`' | '"' | '\'' | '(' | ',' | '[' | ':'))
-        .filter(|s| !s.is_empty() && *s != "\\")
-}
-
 fn form_program(program: &str) -> bool {
     program.rsplit('/').next() == Some("curl")
 }
@@ -80,24 +74,22 @@ fn command_prefix(arg: &str) -> bool {
         || super::starts_assignment(arg)
 }
 
-fn runs_form_program<'a>(mut args: impl Iterator<Item = &'a str>) -> bool {
-    while let Some(arg) = args.next() {
+fn invocation(mut words: &[String]) -> Option<(&str, &[String])> {
+    while let Some((arg, rest)) = words.split_first() {
+        words = rest;
         if arg == "timeout" {
-            if !args
-                .next()
-                .is_some_and(|duration| duration.trim_end_matches(['s', 'm', 'h', 'd']).parse::<u32>().is_ok())
-            {
-                return false;
-            }
+            let (duration, rest) = words.split_first()?;
+            duration.trim_end_matches(['s', 'm', 'h', 'd']).parse::<u32>().ok()?;
+            words = rest;
         } else if !command_prefix(arg) {
-            return form_program(arg) && !args.any(|word| word == "--");
+            return Some((arg.rsplit('/').next()?, words));
         }
     }
-    false
+    None
 }
 
-pub(super) fn form_option(before: &str) -> bool {
-    let prefix = command(before.strip_suffix('=').unwrap_or(before)).trim_start();
+fn arguments(before: &str) -> Option<Vec<String>> {
+    let prefix = command(before).trim_start();
     let prefix = prefix.strip_prefix("# ").unwrap_or(prefix);
     let joined;
     let prefix = if prefix.contains("\\\n") || prefix.contains("\\\r\n") {
@@ -106,11 +98,17 @@ pub(super) fn form_option(before: &str) -> bool {
     } else {
         prefix
     };
-    let Some(words) = shlex::split(prefix) else {
+    shlex::split(prefix)
+}
+
+pub(super) fn form_option(before: &str) -> bool {
+    let Some(words) = arguments(before.strip_suffix('=').unwrap_or(before)) else {
         return false;
     };
-    let mut args = words.iter().map(String::as_str);
-    args.next_back().is_some_and(data_option) && runs_form_program(args)
+    let Some((program, args)) = invocation(&words) else {
+        return false;
+    };
+    form_program(program) && args.last().is_some_and(|arg| data_option(arg)) && !args.iter().any(|word| word == "--")
 }
 
 #[derive(serde::Deserialize)]
@@ -146,29 +144,29 @@ pub(super) fn list_form(text: &str, start: usize, end: usize, outer: Frame) -> b
     words.first().is_some_and(|word| form_program(word))
 }
 
-fn shell_command<'a>(mut args: impl Iterator<Item = &'a str>) -> bool {
-    while let Some(arg) = args.next() {
-        if matches!(arg.rsplit('/').next(), Some("sh" | "bash" | "dash" | "zsh" | "ksh")) {
-            return true;
+fn shell_command(args: &[String]) -> bool {
+    let mut args = args.iter();
+    while let Some(flag) = args.next() {
+        if !flag.starts_with('-') {
+            return false;
         }
-        if !arg.starts_with('-')
-            && !args
-                .next()
-                .is_some_and(|option| option.starts_with('-') && option.ends_with('o'))
-        {
+        if flag.ends_with('c') {
+            return args.len() == 0;
+        }
+        if flag.ends_with('o') && args.next().is_none() {
             return false;
         }
     }
     false
 }
 
-fn remote_command<'a>(mut args: impl Iterator<Item = &'a str>) -> bool {
+fn remote_command(args: &[String]) -> bool {
+    let mut args = args.iter();
     while let Some(arg) = args.next() {
-        if arg.rsplit('/').next() == Some("ssh") {
-            return true;
+        if !arg.starts_with('-') {
+            return args.len() == 0;
         }
-        if !arg.starts_with('-') && !matches!(args.next(), Some("-p" | "-i" | "-o" | "-F" | "-J" | "-l" | "-L" | "-R"))
-        {
+        if matches!(arg.as_str(), "-p" | "-i" | "-o" | "-F" | "-J" | "-l" | "-L" | "-R") && args.next().is_none() {
             return false;
         }
     }
@@ -182,23 +180,19 @@ pub(super) fn content(before: &str, outer: Frame) -> Content {
     {
         return Content::Command;
     }
-    let mut args = previous_arguments(before);
-    let first = args.next().unwrap_or_default();
-    let second = args
-        .clone()
-        .next()
-        .unwrap_or_default()
-        .rsplit('/')
-        .next()
-        .unwrap_or_default();
-    if (first.starts_with('-') && first.ends_with('c') && shell_command(args.clone()))
-        || (second == "alias" && first.ends_with('='))
-        || (!first.starts_with('-') && remote_command(args))
-    {
-        return Content::Command;
+    let start = match outer {
+        Frame::Quoted(mark, at) => at + mark.mark().len(),
+        Frame::Parentheses(at) | Frame::Substitution(at) => at,
+        _ => 0,
+    };
+    let Some(words) = arguments(&before[start..]) else {
+        return Content::Value;
+    };
+    match invocation(&words) {
+        Some(("sh" | "bash" | "dash" | "zsh" | "ksh", args)) if shell_command(args) => Content::Command,
+        Some(("alias", [name])) if name.ends_with('=') => Content::Command,
+        Some(("ssh", args)) if remote_command(args) => Content::Command,
+        Some(("psql", args)) if args.is_empty() || args.last().is_some_and(|flag| flag == "-d") => Content::Connection,
+        _ => Content::Value,
     }
-    if first == "psql" || (first == "-d" && second == "psql") {
-        return Content::Connection;
-    }
-    Content::Value
 }
