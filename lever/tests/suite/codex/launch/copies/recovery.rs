@@ -203,6 +203,18 @@ fn an_unchanged_retry_keeps_an_ignored_folder_when_its_tracked_file_was_excluded
 }
 
 #[test]
+fn a_stopped_recovery_launch_stays_unpublished_after_waiting_for_the_index() {
+    retry_saved_publication(true, Retry::StopDuring);
+}
+
+#[test]
+fn an_expired_recovery_point_stays_unpublished_after_waiting_for_the_index() {
+    for launch in [false, true] {
+        retry_saved_publication(launch, Retry::ExpireDuring);
+    }
+}
+
+#[test]
 fn an_unchanged_retry_keeps_a_file_ignored_only_in_the_saved_copy() {
     retry_with_saved_ignores(false);
 }
@@ -242,6 +254,13 @@ fn retry_with_saved_ignores(exclude: bool) {
     assert!(path.join("docs").is_dir());
     assert_eq!(path.join("docs/text").is_file(), !exclude);
     assert_eq!(fs::read(path.join(".gitignore")).unwrap(), b"docs/\n");
+    let comparison = call(
+        &mut handshake(&restarted.person),
+        json!({"op":"integrate-copies","project":project,"action":{"type":"compare","copies":[copy["id"]]}}),
+    );
+    assert_eq!(comparison["type"], "compared", "{comparison}");
+    assert_eq!(comparison["incomplete"], false, "{comparison}");
+    assert_eq!(comparison["changes"], json!([]), "{comparison}");
 }
 
 enum Retry {
@@ -251,13 +270,19 @@ enum Retry {
     Remove,
     ArchiveDuring,
     SeparateDuring,
+    StopDuring,
+    ExpireDuring,
 }
 
 fn retry_saved_publication(launch: bool, retry: Retry) {
     let dir = TempDir::new();
     let root = dir.0.join("Book");
     let nested = root.join("Appendix");
-    if matches!(retry, Retry::Ignore | Retry::ArchiveDuring | Retry::SeparateDuring) {
+    let waiting = matches!(
+        retry,
+        Retry::ArchiveDuring | Retry::SeparateDuring | Retry::StopDuring | Retry::ExpireDuring
+    );
+    if waiting || matches!(retry, Retry::Ignore) {
         repo(&root);
     }
     fs::create_dir_all(&nested).unwrap();
@@ -348,33 +373,64 @@ fn retry_saved_publication(launch: bool, retry: Retry) {
         return;
     }
     assert_eq!(call(&mut peer, archive(false))["reply"], "archived");
-    if matches!(retry, Retry::ArchiveDuring | Retry::SeparateDuring) {
+    if waiting {
         let mut other = handshake(&restarted.surface);
         let lock = root.join(".git/index.lock");
         fs::write(&lock, "").unwrap();
         write_frame(&mut peer, &work).unwrap();
-        wait_until("the retry to open the prepared folder", || {
+        let opened = |path: &Path| {
             fs::read_dir(format!("/proc/{}/fd", restarted.pid()))
                 .unwrap()
                 .flatten()
-                .any(|fd| fs::read_link(fd.path()).is_ok_and(|dir| dir == staged))
+                .any(|fd| fs::read_link(fd.path()).is_ok_and(|dir| dir == path))
+        };
+        wait_until("the retry to wait for the source index", || {
+            opened(&staged) && opened(&root.join(".git/objects"))
         });
         let review = call(
             &mut other,
             json!({"op":"review-copies","type":"copy","project":project,"id":copy["id"]}),
         );
         assert_eq!(review["reply"], "error", "{review}");
-        if matches!(retry, Retry::ArchiveDuring) {
-            assert_eq!(call(&mut other, archive(true))["reply"], "archived");
-        } else {
-            assert_ne!(open(&mut other, &nested), project);
+        match retry {
+            Retry::ArchiveDuring => assert_eq!(call(&mut other, archive(true))["reply"], "archived"),
+            Retry::SeparateDuring => assert_ne!(open(&mut other, &nested), project),
+            Retry::StopDuring => {
+                let stopped = call(&mut other, json!({"op":"stop-all"}));
+                assert!(stopped["stopped"].as_array().unwrap().is_empty(), "{stopped}");
+            }
+            Retry::ExpireDuring => {
+                let book = rusqlite::Connection::open(restarted.state.join("recovery.db")).unwrap();
+                book.execute_batch("PRAGMA foreign_keys=ON").unwrap();
+                assert_eq!(
+                    book.execute("DELETE FROM points WHERE project=?1 AND id NOT LIKE 'c-%'", [&project])
+                        .unwrap(),
+                    1
+                );
+            }
+            _ => unreachable!(),
         }
         fs::remove_file(lock).unwrap();
         let refused = read_until(&mut peer, |v| v.get("reply").is_some());
+        wait_until("the retry to let go of the copy", || !opened(&staged));
         assert!(!path.exists(), "{refused}");
         assert_eq!(refused["reply"], "error", "{refused}");
         assert_eq!(fs::read(staged.join("unique")).unwrap(), b"keep");
         assert!(!dir.0.join("parent-prompts").exists());
+        if matches!(retry, Retry::StopDuring) {
+            assert!(refused["message"].as_str().unwrap().contains("stopped"), "{refused}");
+            let review = call(
+                &mut other,
+                json!({"op":"review-copies","type":"copy","project":project,"id":copy["id"]}),
+            );
+            assert_eq!(review["reply"], "copy-review", "{review}");
+            let confirm = |decision: &Value| json!({"op":"remove-copies","confirmation":decision["confirmation"]});
+            let discard = call(&mut other, confirm(&review));
+            assert_eq!(discard["discard"], true, "{discard}");
+            let removed = call(&mut other, confirm(&discard));
+            assert_eq!(removed["reply"], "copies-removed", "{removed}");
+            assert!(!staged.exists());
+        }
         return;
     }
     match retry {
