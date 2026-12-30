@@ -366,3 +366,87 @@ fn usage_can_put_a_short_flag_or_placeholder_after_a_reference() {
         assert!(in_definition(&text), "{text}");
     }
 }
+
+#[test]
+fn a_quoted_command_in_an_argument_list_keeps_its_program() {
+    let mut blocked = Vec::new();
+    for text in [
+        r#"["bash", "-c", "GH_TOKEN=$GITHUB_TOKEN gh pr list"]"#,
+        r#"["/bin/bash","-euo","pipefail","-c","GH_TOKEN=$GITHUB_TOKEN gh pr list"]"#,
+        r#"{"command":"bash","args":["-c","GH_TOKEN=$GITHUB_TOKEN gh pr list"]}"#,
+        r#"{"args":["-c","GH_TOKEN=$GITHUB_TOKEN gh pr list"],"command":"sh"}"#,
+        r#"{"args":["sh","-c","GH_TOKEN=$GITHUB_TOKEN gh pr list"]}"#,
+        r#"args = ["ssh", "-p", "22", "host", "GH_TOKEN=$GITHUB_TOKEN gh pr list"]"#,
+        r#"["psql", "-d", "password=$GITHUB_TOKEN dbname=example"]"#,
+    ] {
+        if in_definition(text) {
+            blocked.push(text);
+        }
+        assert!(
+            in_definition(&text.replace("$GITHUB_TOKEN", "example-private")),
+            "{text}"
+        );
+    }
+    assert!(blocked.is_empty(), "{blocked:?}");
+}
+
+#[test]
+fn an_argument_cannot_change_the_program_that_owns_a_list() {
+    let missed: Vec<_> = [
+        r#"["tool","bash","-c","PASSWORD=$TOKEN example-private"]"#,
+        r#"["env","APP=bash","-c","PASSWORD=$TOKEN example-private"]"#,
+        r#"["bash","-c","true","PASSWORD=$TOKEN example-private"]"#,
+        r#"["bash","-c","export \"PASSWORD=$TOKEN example-private\""]"#,
+        r#"{"command":"tool","args":["bash","-c","PASSWORD=$TOKEN example-private"]}"#,
+        r#"{"args":["bash","-c","PASSWORD=$TOKEN example-private"],"command":"tool"}"#,
+        r#"["psql","-U","curl","-d","password=$TOKEN&mode=example-private"]"#,
+    ]
+    .into_iter()
+    .filter(|text| !in_definition(text))
+    .collect();
+    assert!(missed.is_empty(), "{missed:?}");
+}
+
+#[test]
+fn a_wrapper_option_and_its_value_precede_the_command() {
+    let mut blocked = Vec::new();
+    for prefix in [
+        "sudo -u deploy",
+        "sudo -n -u deploy -g staff --",
+        "sudo --user deploy",
+        "sudo --user=deploy",
+        "/usr/bin/sudo -H -u deploy",
+        "sudo -udeploy",
+        "env -i -u APP",
+        "env --unset=APP",
+        "sudo -u deploy env LANG=C",
+    ] {
+        for command in [
+            "bash -c 'GH_TOKEN=$GITHUB_TOKEN gh pr list'",
+            "curl -d 'password=$GITHUB_TOKEN&mode=read'",
+        ] {
+            let text = format!("{prefix} {command}");
+            if in_definition(&text) {
+                blocked.push(text.clone());
+            }
+            assert!(
+                in_definition(&text.replace("$GITHUB_TOKEN", "example-private")),
+                "{text}"
+            );
+        }
+    }
+    assert!(blocked.is_empty(), "{blocked:?}");
+}
+
+#[test]
+fn a_wrapper_option_value_cannot_stand_in_for_the_command() {
+    for prefix in ["sudo -u", "sudo --user", "env -u", "env --unset"] {
+        for text in [
+            format!(r#"{prefix} "curl" psql -d 'password=$TOKEN&mode=example-private'"#),
+            format!(r#"{prefix} "ssh" export "PASSWORD=$TOKEN example-private""#),
+            format!(r#"{prefix} bash -c "PASSWORD=$TOKEN example-private""#),
+        ] {
+            assert!(in_definition(&text), "{text}");
+        }
+    }
+}
