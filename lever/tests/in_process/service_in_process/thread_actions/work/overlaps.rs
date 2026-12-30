@@ -187,6 +187,59 @@ fn an_open_delegate_gets_the_same_edits_in_both_clients_and_a_new_row_when_the_o
 }
 
 #[test]
+fn an_open_delegate_keeps_the_delivered_assignment_beyond_the_parents_recent_turns() {
+    let (mut two, _) = Two::new(&json!([]));
+    let (first, second, parent) = (
+        two.working.child.clone(),
+        two.second.clone(),
+        two.working.parent.clone(),
+    );
+    two.edit(&first, "chapter.md", "one\n");
+    two.edit(&second, "chapter.md", "both\n");
+    two.working.end(&first, 1);
+    two.working.end(&second, 1);
+    two.working.end(&parent, 1);
+    two.working.prompt_in(&parent, 2).unwrap();
+    assert_eq!(
+        two.working.text(
+            "SELECT g.delivery FROM task_groups g JOIN tasks t ON t.group_id=g.id WHERE t.child_thread=?1",
+            &first,
+        ),
+        "delivered"
+    );
+    let pair = &mut two.working.pair;
+    pair.db
+        .execute(
+            "WITH RECURSIVE newer(n) AS (VALUES(3) UNION ALL SELECT n+1 FROM newer WHERE n<66)
+         INSERT INTO turns(thread_id,turn_number,message,answer,state,created_at,ended_at)
+         SELECT ?1,n,'Continue','Done','done',n,n FROM newer",
+            [&parent],
+        )
+        .unwrap();
+    let history = person(pair, &json!({"op":"tasks","thread":parent}));
+    let row = history["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["child"]["thread"] == first)
+        .unwrap();
+    assert_eq!(row["state"], "done");
+    assert_eq!(row["overlaps"][0]["thread"], second);
+    let snapshot = person(pair, &json!({"op":"task-parent","thread":first}));
+    let record = &snapshot["parent"];
+    assert!(record["turns"][0]["turn"].as_u64().unwrap() > 1);
+    let earlier = record["earlier_tasks"].as_array().cloned().unwrap_or_default();
+    let matches: Vec<_> = earlier.iter().filter(|task| task["id"] == row["id"]).collect();
+    assert_eq!(matches, [row], "{earlier:?}");
+    let ordinary = person(pair, &json!({"op":"resume","thread":parent}));
+    assert!(
+        ordinary["earlier_tasks"]
+            .as_array()
+            .is_none_or(|tasks| tasks.iter().all(|task| task["id"] != row["id"]))
+    );
+}
+
+#[test]
 fn a_file_no_harness_accounts_for_shows_on_the_task_once_the_folder_is_compared() {
     let mut working = Working::new("full-access");
     let child = working.child.clone();
