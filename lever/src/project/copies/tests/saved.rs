@@ -593,15 +593,11 @@ fn a_saved_copy_refuses_changed_rules_during_the_inventory_read_or_publication_p
     );
 }
 
-#[test]
-fn a_recovery_retry_checks_access_after_the_flush_and_time_after_permission() {
-    let fixture = Fixture::new();
-    let source = recorded(&fixture, false);
+fn interrupted_start(fixture: &Fixture, source: &CopySource, deadline: Instant) -> Box<ProjectCopy> {
     let mut saved = None;
-    let deadline = Instant::now() + TIME_LIMIT;
     let result = make(
         &earlier(),
-        &source,
+        source,
         &fixture.state,
         (&fixture.cancel, deadline),
         &OnceLock::new(),
@@ -619,7 +615,44 @@ fn a_recovery_retry_checks_access_after_the_flush_and_time_after_permission() {
         |_| Err(rustix::io::Errno::IO),
     );
     assert_eq!(result.err(), Some(ProjectError::from(rustix::io::Errno::IO)));
-    let copy = saved.unwrap();
+    saved.unwrap()
+}
+
+#[test]
+fn a_saved_copy_rechecks_rules_at_the_last_deadline_check_before_rename() {
+    let fixture = Fixture::new();
+    let source = recorded(&fixture, false);
+    let deadline = Instant::now() + TIME_LIMIT;
+    let copy = interrupted_start(&fixture, &source, deadline);
+    let granted = std::cell::Cell::new(false);
+    let result = publish_recorded(
+        &copy,
+        deadline,
+        source.saved.as_ref(),
+        || {
+            granted.set(true);
+            Ok(())
+        },
+        || {
+            if granted.get() {
+                put(&fixture.source, ".gitignore", "page\n");
+            }
+            Instant::now()
+        },
+        rustix::fs::syncfs,
+    );
+    assert!(granted.get());
+    assert!(!at(&copy).exists(), "published after the final rule change");
+    assert!(result.unwrap_err().message().contains("changed"));
+    assert_eq!(prepared_folder(&copy).unwrap().identity, copy.working.identity);
+}
+
+#[test]
+fn a_recovery_retry_checks_access_after_the_flush_and_time_after_permission() {
+    let fixture = Fixture::new();
+    let source = recorded(&fixture, false);
+    let deadline = Instant::now() + TIME_LIMIT;
+    let copy = interrupted_start(&fixture, &source, deadline);
     let flushed = std::cell::Cell::new(false);
     let now = std::cell::Cell::new(Instant::now());
     let retry = publish_recorded(

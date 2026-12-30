@@ -136,6 +136,7 @@ impl Stage {
         &mut self,
         permit: impl Fn() -> Result<()>,
         verify_source: impl FnOnce(&Path, &File) -> Result<T>,
+        confirm: impl FnOnce(&T) -> Result<()>,
     ) -> Result<()> {
         permit()?;
         let path = Path::new(&self.working.path);
@@ -148,6 +149,7 @@ impl Stage {
             identity: self.working.identity.clone(),
         })?;
         permit()?;
+        confirm(&guard)?;
         renameat_with(
             &self.parent,
             self.name.as_str(),

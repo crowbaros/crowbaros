@@ -326,6 +326,7 @@ fn the_worker_checks_for_stop_and_timeout_after_the_last_directory_wait() {
                 deadline.set(Instant::now());
                 Ok(())
             },
+            |_| panic!("a stopped or late copy"),
         );
         let error = if stopped {
             ProjectError::Cancelled

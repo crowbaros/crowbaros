@@ -343,7 +343,7 @@ fn confirm_selection(
     let files = read.ok_or_else(unavailable)?(&progress.request.project, source)?;
     progress.check()?;
     let root = verify(source)?;
-    let mut watch = saved::RuleWatch::new(progress.task.is_some())?;
+    let mut watch = saved::RuleWatch::new(&root, progress.task.is_some())?;
     if let Some(branch) = selection.branch() {
         git::saved_source(Path::new(&source.path), branch, progress, &mut watch)?;
     }
@@ -377,6 +377,13 @@ fn confirm_saved(
     )
 }
 
+fn confirm_rules<T>(guard: &Option<(T, saved::RuleWatch)>) -> Result<()> {
+    if let Some((_, rules)) = guard {
+        rules.confirm()?;
+    }
+    Ok(())
+}
+
 fn publish_recorded<T>(
     copy: &ProjectCopy,
     deadline: Instant,
@@ -398,16 +405,20 @@ fn publish_recorded<T>(
         .and_then(Path::parent)
         .ok_or_else(|| failure("Missing Lever state folder."))?;
     sync_state(open_folder(state)?)?;
-    stage.publish(check_deadline, |path, directory| {
-        let watch = matches!(copy.start, CopyStart::RecoveryPoint(_))
-            .then(|| confirm_saved(copy, directory, saved, deadline))
-            .transpose()?;
-        if let Some(git) = &copy.git {
-            git::verify_branch(path, &git.branch)?;
-        }
-        verify(&copy.source)?;
-        watch.map(|rules| rules.permit(permit)).transpose()
-    })
+    stage.publish(
+        check_deadline,
+        |path, directory| {
+            let watch = matches!(copy.start, CopyStart::RecoveryPoint(_))
+                .then(|| confirm_saved(copy, directory, saved, deadline))
+                .transpose()?;
+            if let Some(git) = &copy.git {
+                git::verify_branch(path, &git.branch)?;
+            }
+            verify(&copy.source)?;
+            watch.map(|rules| Ok((permit()?, rules))).transpose()
+        },
+        confirm_rules,
+    )
 }
 
 pub(crate) fn prepared_folder(copy: &ProjectCopy) -> Result<CopyFolder> {
@@ -575,10 +586,12 @@ fn make<P: FnOnce() -> Result<T>, T>(
                 giver::check_repository(source)?;
                 giver::check_folder(&root, source, directory, &progress)?;
             }
+            drop(progress);
             source.verify()?;
             check(cancel, deadline)?;
-            watch.permit(permit).map(Some)
+            Ok(Some((permit()?, watch)))
         },
+        confirm_rules,
     )?;
     Ok(read)
 }

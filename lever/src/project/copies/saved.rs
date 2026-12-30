@@ -61,12 +61,14 @@ pub(super) struct RuleWatch {
 }
 
 impl RuleWatch {
-    pub(super) fn new(delegated: bool) -> Result<Self> {
-        Ok(Self {
+    pub(super) fn new(root: &File, delegated: bool) -> Result<Self> {
+        let watch = Self {
             changes: Inotify::new()?,
             git: BTreeSet::new(),
             delegated,
-        })
+        };
+        watch.folder(root)?;
+        Ok(watch)
     }
 
     fn folder(&self, directory: &File) -> Result<i32> {
@@ -100,8 +102,7 @@ impl RuleWatch {
         Ok(())
     }
 
-    pub(super) fn permit<T>(self, ask: impl FnOnce() -> Result<T>) -> Result<(T, Self)> {
-        let guard = ask()?;
+    pub(super) fn confirm(&self) -> Result<()> {
         let batch = self.changes.read(64 * 1024);
         if batch.more
             || batch.overflowed
@@ -122,7 +123,7 @@ impl RuleWatch {
         {
             return Err(changed());
         }
-        Ok((guard, self))
+        Ok(())
     }
 }
 
@@ -157,9 +158,6 @@ fn selected<'a>(
     progress: &mut Progress<'_>,
     watch: Option<&RuleWatch>,
 ) -> Result<Vec<(&'a Path, bool)>> {
-    if let Some(watch) = watch {
-        watch.folder(root)?;
-    }
     if !progress.has_own_git && !matches!(statat(root, ".git", AtFlags::SYMLINK_NOFOLLOW), Err(Errno::NOENT)) {
         return Err(changed());
     }
