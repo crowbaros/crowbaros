@@ -98,9 +98,9 @@ fn checks_sign_in(inst: &HarnessInstanceConfig) -> bool {
     inst.enabled && inst.kind.tracks_signin() && factory::describe(inst.kind).probe_account.is_some()
 }
 
-fn keep_sign_in(probe: &mut ProbeResult, confirmed: ProbeResult) {
-    probe.state = InstanceState::SignedIn;
-    probe.local_signin_only = false;
+fn keep_account_answer(probe: &mut ProbeResult, confirmed: ProbeResult) {
+    probe.state = confirmed.state;
+    probe.has_account_answer = true;
     probe.signed_in_as = confirmed.signed_in_as;
     probe.account = confirmed.account;
     probe.state_detail = None;
@@ -392,8 +392,7 @@ impl InstanceCoordinator {
         {
             return (true, None);
         }
-        let confirmed = previous.state == InstanceState::SignedIn && !previous.local_signin_only;
-        (false, confirmed.then_some(previous))
+        (false, previous.has_account_answer.then_some(previous))
     }
 
     fn mark_sign_in_check(&mut self, inst: &HarnessInstanceConfig) -> bool {
@@ -425,6 +424,15 @@ impl InstanceCoordinator {
             .map_or(inst.sensitive_env.is_empty(), |p| p.keyring_probed)
     }
 
+    pub(super) fn record_launch_keys(&mut self, id: &str, keys: Vec<String>) {
+        if let Some(probe) = self.probed.get_mut(id)
+            && (!probe.keyring_probed || probe.keyring_locked)
+        {
+            probe.sensitive_env_set = keys;
+            probe.keyring_probed = true;
+        }
+    }
+
     /// Reads an instance's secrets from the keyring, as the environment its
     /// harness starts with.
     pub(super) fn secret_env(&self, inst: &HarnessInstanceConfig) -> Result<Vec<(String, SecretValue)>, KeyringError> {
@@ -453,7 +461,7 @@ impl InstanceCoordinator {
             return false;
         }
         let next_who = Some(who.to_string());
-        probe.local_signin_only = false;
+        probe.has_account_answer = true;
         if probe.state == InstanceState::SignedIn && probe.signed_in_as == next_who {
             return false;
         }
@@ -827,9 +835,10 @@ impl Service {
                                     );
                             let known = self.instances.probed.get(&id);
                             if let Some(confirmed) = confirmed
-                                && (res.state == InstanceState::SignInUnknown || res.local_signin_only)
+                                && !res.has_account_answer
+                                && matches!(res.state, InstanceState::SignInUnknown | InstanceState::SignedIn)
                             {
-                                keep_sign_in(&mut res, confirmed);
+                                keep_account_answer(&mut res, confirmed);
                             }
                             let was_locked = known.is_some_and(|p| p.keyring_locked);
                             if known != Some(&res) || first && res.state == InstanceState::NotSignedIn {
@@ -872,11 +881,11 @@ impl Service {
                                 )
                             {
                                 if let Some(confirmed) = confirmed {
-                                    keep_sign_in(existing, confirmed);
+                                    keep_account_answer(existing, confirmed);
                                 } else {
                                     existing.account = None;
                                     existing.signed_in_as = None;
-                                    existing.local_signin_only = false;
+                                    existing.has_account_answer = false;
                                     existing.state = InstanceState::NotSignedIn;
                                     existing.state_detail = None;
                                 }

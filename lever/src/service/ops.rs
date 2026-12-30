@@ -4040,9 +4040,9 @@ impl Service {
                 .instance_config(plan.instance_id())
                 .is_some_and(|inst| !inst.sensitive_env.is_empty())
         {
-            match self.resolve_harness_config_and_keys(plan.instance_id()) {
-                Ok((cfg, keys)) => {
-                    self.record_launch_keys(plan.instance_id(), keys, log);
+            match self.resolve_launch_config(plan.instance_id()) {
+                Ok(cfg) => {
+                    self.note_launch_unlock(plan.instance_id(), log);
                     Some(cfg)
                 }
                 Err(crate::keyring::KeyringError::Locked(msg)) => {

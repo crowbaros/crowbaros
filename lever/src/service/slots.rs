@@ -2112,7 +2112,7 @@ impl Service {
         let mut cfg = match pre_resolved {
             Some(cfg) => cfg,
             None => self
-                .resolve_harness_config(instance_id)
+                .resolve_launch_config(instance_id)
                 .map_err(|err| err.message().to_string())?,
         };
         if key.thread_id().is_some() {

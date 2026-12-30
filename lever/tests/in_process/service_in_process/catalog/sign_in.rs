@@ -808,7 +808,7 @@ fn the_first_keyring_unlock_preserves_an_offer_across_restarts() {
     assert_eq!(rig.handle.spawns(), 0);
 }
 
-fn claude_account(sensitive: bool) -> Rig {
+fn claude_account(key: Option<&str>) -> Rig {
     let dir = TempDir::new();
     let program = dir.0.join("claude");
     std::fs::write(
@@ -817,8 +817,8 @@ fn claude_account(sensitive: bool) -> Rig {
 if [ "$1" = --version ]; then echo '2.1.345 (Claude Code)'; exit 0; fi
 read -r line
 echo asked >> "$0.calls"
-[ ! -e "$0.no-answer" ] || exit 0
 while [ -e "$0.wait" ]; do sleep 0.01; done
+[ ! -e "$0.no-answer" ] || exit 0
 account='{"apiKeySource":"environment"}'
 [ ! -e "$0.signed-out" ] || account='{"tokenSource":"none"}'
 printf '{"type":"control_response","response":{"request_id":"probe_init","subtype":"success","response":{"account":%s,"claude_code_version":"2.1.345"}}}\n' "$account"
@@ -836,12 +836,11 @@ printf '{"type":"control_response","response":{"request_id":"probe_init","subtyp
     }))
     .unwrap();
     let keyring = MemoryKeyring::unlocked();
-    if sensitive {
-        instance.sensitive_env = vec!["ANTHROPIC_API_KEY".into()];
+    instance.sensitive_env = key.into_iter().map(str::to_owned).collect();
+    if key == Some("ANTHROPIC_API_KEY") {
         keyring.seed("work", "ANTHROPIC_API_KEY", "example");
     } else {
         instance.env.insert("ANTHROPIC_API_KEY".into(), String::new());
-        instance.sensitive_env = vec!["PRIVATE_FLAG".into()];
         std::fs::write(dir.0.join(".credentials.json"), r#"{"fixture":true}"#).unwrap();
         std::fs::write(dir.0.join("claude.no-answer"), "").unwrap();
     }
@@ -858,7 +857,7 @@ printf '{"type":"control_response","response":{"request_id":"probe_init","subtyp
 
 #[test]
 fn an_anonymous_claude_account_survives_unlock_and_a_missed_refresh() {
-    let mut rig = claude_account(true);
+    let mut rig = claude_account(Some("ANTHROPIC_API_KEY"));
     let first = rig.settled();
     assert_eq!(first["state"], "signed-in");
     assert!(first["signed_in_as"].is_null());
@@ -878,7 +877,7 @@ fn an_anonymous_claude_account_survives_unlock_and_a_missed_refresh() {
 
 #[test]
 fn adding_a_claude_sign_in_key_still_asks_the_harness_for_its_account() {
-    let mut rig = claude_account(true);
+    let mut rig = claude_account(Some("ANTHROPIC_API_KEY"));
     assert_eq!(rig.settled()["state"], "signed-in");
     rig.keyring.remove("work", "ANTHROPIC_API_KEY").unwrap();
     rig.svc.on_keyring_changed(&mut rig.log);
@@ -896,7 +895,7 @@ fn adding_a_claude_sign_in_key_still_asks_the_harness_for_its_account() {
 
 #[test]
 fn removing_a_claude_sign_in_key_checks_for_revoked_local_credentials() {
-    let mut rig = claude_account(true);
+    let mut rig = claude_account(Some("ANTHROPIC_API_KEY"));
     assert_eq!(rig.settled()["state"], "signed-in");
     std::fs::write(rig.dir.0.join(".credentials.json"), r#"{"fixture":true}"#).unwrap();
     std::fs::write(rig.dir.0.join("claude.signed-out"), "").unwrap();
@@ -924,11 +923,51 @@ fn removing_a_claude_sign_in_key_checks_for_revoked_local_credentials() {
     std::fs::remove_file(wait).unwrap();
     assert_eq!(pending["harnesses"][0]["state"], "checking-sign-in");
     assert_eq!(rig.settled()["state"], "not-signed-in");
+    std::fs::write(rig.dir.0.join("claude.no-answer"), "").unwrap();
+    let missed = rig.check();
+    assert_eq!(missed["state"], "not-signed-in");
+    assert!(missed["signed_in_as"].is_null());
+    rig.keyring.set_locked(true);
+    rig.svc.on_keyring_changed(&mut rig.log);
+    assert_eq!(rig.settled()["state"], "locked");
+    rig.keyring.set_locked(false);
+    rig.svc.on_keyring_changed(&mut rig.log);
+    let unlocked = rig.settled();
+    assert_eq!(unlocked["state"], "not-signed-in");
+    assert!(unlocked["signed_in_as"].is_null());
+    std::fs::remove_file(rig.dir.0.join(".credentials.json")).unwrap();
+    assert_eq!(rig.check()["state"], "not-signed-in");
+    std::fs::remove_file(rig.dir.0.join("claude.no-answer")).unwrap();
+    std::fs::remove_file(rig.dir.0.join("claude.signed-out")).unwrap();
+    assert_eq!(rig.check()["state"], "signed-in");
+}
+
+#[test]
+fn a_model_probe_confirms_the_account_while_the_first_saved_key_is_being_checked() {
+    let mut rig = claude_account(None);
+    assert_eq!(rig.settled()["signed_in_as"], "old@example.org");
+    let wait = rig.dir.0.join("claude.wait");
+    std::fs::write(&wait, "").unwrap();
+    let set = json!({"op":"set-instance-secret","instance":"work","name":"PRIVATE_FLAG","value":"example"});
+    assert_eq!(rig.ask(&set)["reply"], "instance");
+    rig.handle.set_signed_in_as("person@example.org");
+    read_catalog(
+        &mut rig.svc,
+        &rig.handle,
+        &mut rig.log,
+        &common::home_dir(),
+        "alpha",
+        "high",
+    );
+    let pending = rig.ask(&json!({"op":"status"}));
+    std::fs::remove_file(wait).unwrap();
+    assert_eq!(pending["harnesses"][0]["state"], "signed-in");
+    assert_eq!(rig.settled()["signed_in_as"], "person@example.org");
 }
 
 #[test]
 fn a_missed_refresh_cannot_keep_a_local_only_sign_in_after_the_credentials_are_gone() {
-    let mut rig = claude_account(false);
+    let mut rig = claude_account(Some("PRIVATE_FLAG"));
     let first = rig.settled();
     assert_eq!(first["state"], "signed-in");
     assert_eq!(first["signed_in_as"], "old@example.org");

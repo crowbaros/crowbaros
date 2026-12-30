@@ -84,17 +84,11 @@ impl Service {
         }
     }
 
-    pub(in super::super) fn record_launch_keys(&mut self, id: &str, keys: Vec<String>, log: &mut Log) {
-        let Some(probe) = self.instances.probed.get_mut(id) else {
-            return;
-        };
-        if probe.keyring_probed && !probe.keyring_locked {
-            return;
+    pub(in super::super) fn note_launch_unlock(&mut self, id: &str, log: &mut Log) {
+        if self.instances.probe_of(id).is_some_and(|probe| probe.keyring_locked) {
+            self.apply_unlocked_secret_probe(id, &[], None, log);
+            self.request_keyring_probe();
         }
-        probe.sensitive_env_set = keys;
-        probe.keyring_probed = true;
-        self.apply_unlocked_secret_probe(id, &[], None, log);
-        self.request_keyring_probe();
     }
 
     /// Immediately reflects a successful keyring write or deletion in cached

@@ -728,11 +728,11 @@ Harness instances are never passed on Lever's command line.
   or Claude Code, `status` and updates to subscribers say
   `checking-sign-in` during the first account check. This can also
   happen after unlocking the keyring. A routine refresh keeps the last
-  answer while it runs. If the check returns no answer, Lever keeps a
-  sign-in the harness confirmed for the same launch settings and set of
-  keys. A local file cannot replace a name the harness reported or supply
-  one it left out. If Lever relies on local credentials alone, it looks
-  for them again on each check.
+  answer while it runs. If the check returns no answer, Lever keeps the
+  last answer the harness gave for the same launch settings and set of
+  keys, including an explicit sign-out. A local file cannot replace a
+  name the harness reported or supply one it left out. If Lever relies on
+  local credentials alone, it looks for them again on each check.
   Changing how the instance starts, adding or removing a key in the keyring,
   or replacing a keyring value in Lever Settings calls for a fresh check.
   An older session cannot answer it.

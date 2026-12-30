@@ -65,7 +65,7 @@ impl Service {
     pub(super) fn instance_status(&self, inst: &HarnessInstanceConfig) -> HarnessInstanceStatus {
         let probe = self.instances.probe_of(&inst.id).cloned().unwrap_or(if !inst.enabled {
             ProbeResult {
-                local_signin_only: false,
+                has_account_answer: false,
                 account: None,
                 installed: false,
                 state: InstanceState::Off,
@@ -78,7 +78,7 @@ impl Service {
             }
         } else {
             ProbeResult {
-                local_signin_only: false,
+                has_account_answer: false,
                 account: None,
                 installed: true,
                 state: factory::describe(inst.kind).unknown_signin_state(),
@@ -362,22 +362,27 @@ impl Service {
         self.resolve_harness_config_and_keys(id).map(|(config, _)| config)
     }
 
-    pub(super) fn resolve_harness_config_and_keys(
-        &self,
-        id: &str,
-    ) -> Result<(HarnessConfig, Vec<String>), KeyringError> {
+    pub(super) fn resolve_launch_config(&mut self, id: &str) -> Result<HarnessConfig, KeyringError> {
+        let (config, keys) = self.resolve_harness_config_and_keys(id)?;
+        if let Some(keys) = keys {
+            self.instances.record_launch_keys(id, keys);
+        }
+        Ok(config)
+    }
+
+    fn resolve_harness_config_and_keys(&self, id: &str) -> Result<(HarnessConfig, Option<Vec<String>>), KeyringError> {
         let Some(inst) = self.instance_config(id) else {
             return Err(KeyringError::Failed(format!(
                 "Harness instance '{id}' is not configured."
             )));
         };
         if inst.sensitive_env.is_empty() {
-            return Ok((settings::to_harness_config(inst), Vec::new()));
+            return Ok((settings::to_harness_config(inst), None));
         }
         let secrets = self.instances.secret_env(inst)?;
         let config = settings::to_harness_config_with_secrets(inst, &secrets);
         let keys = secrets.into_iter().map(|(key, _)| key).collect();
-        Ok((config, keys))
+        Ok((config, Some(keys)))
     }
 
     /// Returns the ID of the default instance when a client omits `instance`.
