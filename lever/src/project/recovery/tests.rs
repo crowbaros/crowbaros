@@ -1454,20 +1454,58 @@ fn selective_undo_keeps_every_later_replacement_or_deletion_of_a_single_line() {
 }
 
 #[test]
+fn selective_undo_recreates_a_deleted_folder_with_the_modes_from_the_turn_that_removed_it() {
+    let mut kit = Kit::new();
+    let parent = kit.root.join("private");
+    let child = parent.join("pages");
+    kit.write("private/pages/a", "mine");
+    kit.write("unrelated", "old");
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&child, fs::Permissions::from_mode(0o700)).unwrap();
+    kit.turn(&[("unrelated", Some(b"edited"))]);
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(&child, fs::Permissions::from_mode(0o750)).unwrap();
+    let between = kit.begin("second");
+    fs::remove_dir_all(&parent).unwrap();
+    kit.reported.own.insert(kit.full("private/pages/a"));
+    kit.end("second", &between);
+    kit.restart();
+    let mut job = kit.two_turns();
+    let Recovery::Preview(seen) = job.clone().run().unwrap() else {
+        panic!()
+    };
+    assert_eq!(seen.restore_count(), 2);
+    job.act = Act::Restore {
+        digest: seen.digest,
+        include: BTreeSet::new(),
+    };
+    let Recovery::Done(done) = job.run().unwrap() else {
+        panic!()
+    };
+    assert_eq!(done.restored, ["private/pages/a", "unrelated"]);
+    assert_eq!(kit.text("private/pages/a"), "mine");
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!((mode(&parent), mode(&child)), (0o700, 0o750));
+}
+
+#[test]
 fn selective_undo_respects_a_later_edit_even_when_it_matches_an_intermediate_version() {
     let mut kit = Kit::new();
-    let names = ["choice", "separate", "returned"];
+    let names = ["choice", "interleaved", "separate", "returned"];
     for name in names {
         kit.write(name, "original\ngap\nnotes\n");
     }
     kit.turn(&names.map(|name| (name, Some(b"draft\ngap\nnotes\n".as_slice()))));
+    kit.write("interleaved", "draft\ngap\nmine\n");
     let between = kit.begin("second");
     for name in names {
         kit.write(name, "published\ngap\nnotes\n");
     }
+    kit.write("interleaved", "published\ngap\nmine\n");
     kit.end("second", &between);
     kit.restart();
     kit.write("choice", "draft\ngap\nnotes\n");
+    kit.write("interleaved", "draft\ngap\nmine\n");
     kit.write("separate", "published\ngap\nmine\n");
     kit.write("returned", "original\ngap\nmine\n");
     let job = kit.two_turns();
@@ -1480,6 +1518,11 @@ fn selective_undo_respects_a_later_edit_even_when_it_matches_an_intermediate_ver
             ("separate", RecoveryOutcome::KeepsLaterEdits, None),
             (
                 "choice",
+                RecoveryOutcome::Conflict,
+                Some(RecoveryConflict::ChangedSince)
+            ),
+            (
+                "interleaved",
                 RecoveryOutcome::Conflict,
                 Some(RecoveryConflict::ChangedSince)
             ),
@@ -1496,6 +1539,7 @@ fn selective_undo_respects_a_later_edit_even_when_it_matches_an_intermediate_ver
     };
     assert_eq!(done.restored, ["separate"]);
     assert_eq!(kit.text("choice"), "draft\ngap\nnotes\n");
+    assert_eq!(kit.text("interleaved"), "draft\ngap\nmine\n");
     for name in ["separate", "returned"] {
         assert_eq!(kit.text(name), "original\ngap\nmine\n");
     }
@@ -1503,4 +1547,214 @@ fn selective_undo_respects_a_later_edit_even_when_it_matches_an_intermediate_ver
         panic!()
     };
     assert!(!again.can_restore(), "{again:?}");
+}
+
+#[test]
+fn selective_undo_keeps_an_intermediate_choice_across_a_permission_change() {
+    let mut kit = Kit::new();
+    for path in ["chosen", "unchanged"] {
+        kit.write(path, "first");
+        fs::set_permissions(kit.root.join(path), fs::Permissions::from_mode(0o640)).unwrap();
+    }
+    kit.turn(&[("chosen", Some(b"draft")), ("unchanged", Some(b"draft"))]);
+    for path in ["chosen", "unchanged"] {
+        fs::set_permissions(kit.root.join(path), fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let between = kit.begin("second");
+    for path in ["chosen", "unchanged"] {
+        kit.write(path, "final");
+    }
+    kit.end("second", &between);
+    kit.write("chosen", "draft");
+    kit.restart();
+    let mut job = kit.two_turns();
+    let Recovery::Preview(seen) = job.clone().run().unwrap() else {
+        panic!()
+    };
+    assert_eq!(seen.restore_count(), 1, "{seen:?}");
+    assert_eq!(seen.files[1].conflict, Some(RecoveryConflict::ChangedSince));
+    job.act = Act::Restore {
+        digest: seen.digest,
+        include: BTreeSet::new(),
+    };
+    let Recovery::Done(done) = job.run().unwrap() else {
+        panic!()
+    };
+    assert_eq!(done.restored, ["unchanged"]);
+    assert_eq!(kit.text("chosen"), "draft");
+    assert_eq!(kit.text("unchanged"), "first");
+    for path in ["chosen", "unchanged"] {
+        assert_eq!(
+            fs::metadata(kit.root.join(path)).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+}
+
+#[test]
+fn selective_undo_uses_one_scan_even_when_the_first_look_at_unfinished_turns_was_cut_short() {
+    let mut kit = Kit::new();
+    kit.write("page", "first");
+    kit.begin("point");
+    kit.begin("second");
+    kit.write("page", "edited");
+    kit.restart();
+    let job = kit.two_turns();
+    history::NEXT_LIMITS.set(Some(TimeLimits::new(Duration::ZERO, Duration::ZERO)));
+    let Recovery::Preview(seen) = job.clone().run().unwrap() else {
+        panic!()
+    };
+    assert!(seen.incomplete);
+    assert!(seen.files.is_empty(), "{seen:?}");
+    let Recovery::Preview(again) = job.run().unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        outcomes(&again),
+        [("page", RecoveryOutcome::Conflict, Some(RecoveryConflict::Interrupted))]
+    );
+}
+
+#[test]
+fn selective_undo_names_only_outside_writers_when_group_members_edited_the_same_file_in_turn() {
+    let mut kit = Kit::new();
+    kit.write("page", "first");
+    kit.turn(&[("page", Some(b"second"))]);
+    let between = kit.begin("second");
+    kit.write("page", "third");
+    kit.end("second", &between);
+    kit.restart();
+    let mut job = kit.two_turns();
+    job.selection = RecoveryScope::Group { group: "group".into() };
+    job.members[0].thread = "later".into();
+    kit.reported
+        .since
+        .insert(kit.full("page"), BTreeSet::from(["later".into(), "outside".into()]));
+    job.members[1].reports = kit.job(None, Act::Preview).members[0].reports.clone();
+    let Recovery::Preview(seen) = job.run().unwrap() else {
+        panic!()
+    };
+    assert_eq!(seen.restore_count(), 1);
+    assert_eq!(seen.files[0].threads, ["outside"]);
+}
+
+fn copies(kit: &mut Kit) -> RecoveryJob {
+    let mut job = kit.two_turns();
+    job.selection = RecoveryScope::Group { group: "pair".into() };
+    for (i, member) in job.members.iter_mut().rev().enumerate() {
+        let name = format!("copy-{i}");
+        let local = format!("{name}/pages");
+        let path = format!("{local}/draft");
+        let folder_path = kit.root.join(&name);
+        fs::create_dir_all(kit.root.join(&local)).unwrap();
+        fs::set_permissions(kit.root.join(&local), fs::Permissions::from_mode([0o750, 0o711][i])).unwrap();
+        kit.scope.cwd = kit.full(&name);
+        kit.scope.folders = vec![folder(&folder_path)];
+        let before = kit.begin(&member.point);
+        kit.write(&path, "addition");
+        kit.end(&member.point, &before);
+        kit.reported.own = BTreeSet::from([kit.full(&path)]);
+        member.scope = kit.scope.clone();
+        member.thread = name;
+        member.reports = kit.job(None, Act::Preview).members[0].reports.clone();
+    }
+    assert!(kit.keeper.settled());
+    job
+}
+
+#[test]
+fn selective_undo_points_to_the_actual_copy_and_folder_of_an_edit_kept_beside_a_restore() {
+    let mut kit = Kit::new();
+    let mut job = copies(&mut kit);
+    let Recovery::Preview(seen) = job.clone().run().unwrap() else {
+        panic!()
+    };
+    assert_eq!(seen.restore_count(), 2, "{seen:?}");
+    let mut apply = job.clone();
+    apply.act = Act::Restore {
+        digest: seen.digest,
+        include: BTreeSet::new(),
+    };
+    staging::interrupt(staging::Stop::Written);
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| apply.run()));
+    assert!(stopped.is_err());
+    let path = fs::read_dir(kit.root.join("copy-0/pages"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert!(
+        path.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(".crowbar-restore-")
+    );
+    fs::write(&path, "mine").unwrap();
+    kit.restart();
+    job.keeper = kit.keeper.clone();
+    let Recovery::Preview(group) = job.clone().run().unwrap() else {
+        panic!()
+    };
+    assert_eq!(fs::read_to_string(&path).unwrap(), "mine");
+    assert_eq!(group.not_covered.len(), 1);
+    assert_eq!(Path::new(&group.base).join(&group.not_covered[0]), path);
+    for member in &job.members {
+        let mut turn = job.clone();
+        turn.selection = RecoveryScope::Turn;
+        turn.members = vec![member.clone()];
+        turn.thread.clone_from(&member.thread);
+        turn.turn = member.turn;
+        let Recovery::Preview(seen) = turn.run().unwrap() else {
+            panic!()
+        };
+        if member.thread == "copy-0" {
+            assert_eq!(seen.not_covered.len(), 1);
+            assert_eq!(Path::new(&seen.base).join(&seen.not_covered[0]), path);
+        } else {
+            assert!(seen.not_covered.is_empty(), "{seen:?}");
+        }
+    }
+}
+
+#[test]
+fn selective_undo_takes_back_a_group_removal_with_each_copys_actual_folder_permissions() {
+    let mut kit = Kit::new();
+    let mut job = copies(&mut kit);
+    let Recovery::Preview(seen) = job.clone().run().unwrap() else {
+        panic!()
+    };
+    let mut apply = job.clone();
+    apply.act = Act::Restore {
+        digest: seen.digest,
+        include: BTreeSet::new(),
+    };
+    let Recovery::Done(done) = apply.run().unwrap() else {
+        panic!()
+    };
+    assert_eq!(done.restored.len(), 2);
+    for path in ["copy-0/pages", "copy-1/pages"] {
+        fs::remove_dir(kit.root.join(path)).unwrap();
+    }
+    kit.restart();
+    job.restore = done.restore;
+    job.keeper = kit.keeper.clone();
+    let Recovery::Preview(seen) = job.clone().run().unwrap() else {
+        panic!()
+    };
+    job.act = Act::Restore {
+        digest: seen.digest,
+        include: BTreeSet::new(),
+    };
+    let Recovery::Done(done) = job.run().unwrap() else {
+        panic!()
+    };
+    assert_eq!(done.restored.len(), 2);
+    for (path, mode) in [("copy-0/pages", 0o750), ("copy-1/pages", 0o711)] {
+        assert_eq!(kit.text(&format!("{path}/draft")), "addition");
+        assert_eq!(
+            fs::metadata(kit.root.join(path)).unwrap().permissions().mode() & 0o777,
+            mode
+        );
+    }
 }

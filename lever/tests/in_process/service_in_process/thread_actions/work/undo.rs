@@ -223,3 +223,129 @@ fn selective_undo_keeps_a_new_assignment_to_the_same_child_separate_from_the_fir
     );
     assert_eq!(fs::read_to_string(&text).unwrap(), "start\ngap\nend\n");
 }
+
+#[test]
+fn selective_undo_ties_tool_effects_to_the_assignment_across_child_continuations() {
+    let mut work = working(project(FULL));
+    let parent = work.parent.clone();
+    let (child, _) = work.child_of(&parent, "chapter", &assign("fake"));
+    let task = work.task_id(&child);
+    let act = |work: &mut Working, id: &str| {
+        work.pair.harness.push_event(HarnessEvent::Act {
+            thread_id: child.clone(),
+            harness_call_id: id.into(),
+            is_new: true,
+            kind: Some("other".into()),
+            title: Some(id.into()),
+            state: Some("done".into()),
+            detail: None,
+        });
+        work.pair.service.on_harness_readable(&mut work.pair.log);
+    };
+    act(&mut work, "Proof");
+    let (helper, _) = work.child_of(&child, "help", &assign("fake"));
+    work.finishes(&helper, 1);
+    work.finishes(&child, 1);
+    assert!(work.prompt_in(&child, 2).is_some());
+    act(&mut work, "Send");
+    work.done(&child, 2);
+    work.rows_until(|work| work.pair.count("turn_changes WHERE compared_at IS NOT NULL") >= 3);
+    let request = preview(&parent, json!({"kind":"task","task":task}));
+    let seen = person(&mut work.pair, &request);
+    assert_eq!(seen["turns"], 2, "{seen}");
+    for (i, title) in ["Send", "Proof"].into_iter().enumerate() {
+        let effect = &seen["effects"][i];
+        assert_eq!(effect["title"], title, "{seen}");
+        assert_eq!(effect["task"], task, "{seen}");
+        assert_eq!(effect["turn"], 2 - i, "{seen}");
+    }
+}
+
+#[test]
+fn selective_undo_keeps_the_rest_of_a_group_after_a_copy_is_removed() {
+    missing_member("removed");
+}
+
+#[test]
+fn selective_undo_keeps_the_rest_of_a_group_after_a_child_is_archived() {
+    missing_member("archived");
+}
+
+#[test]
+fn selective_undo_marks_a_group_incomplete_when_a_child_was_deleted() {
+    missing_member("deleted");
+}
+
+#[test]
+fn selective_undo_marks_a_group_incomplete_when_a_child_left_the_project() {
+    missing_member("moved");
+}
+
+fn missing_member(reason: &str) {
+    let mut work = working(project(FULL));
+    let give = tool(
+        &work.pair,
+        "main",
+        "delegate",
+        request("versions", &[proposed(), proposed()]),
+    );
+    let group = receipt(&work.pair.response(&give));
+    let [one, two] = [0, 1].map(|i| group["tasks"][i]["child"].as_str().unwrap().to_owned());
+    let id = work.text("SELECT group_id FROM tasks WHERE child_thread=?1", &one);
+    work.opens(&one, 1, MODEL);
+    work.opens(&two, 1, MODEL);
+    let first = PathBuf::from(work.copy_of(&one).1);
+    let second = PathBuf::from(work.copy_of(&two).1);
+    report_text(&mut work, &one, 1, &first, "first");
+    report_text(&mut work, &two, 1, &second, "second");
+    let request = preview(&work.parent, json!({"kind":"group","group":id}));
+    let both = person(&mut work.pair, &request);
+    assert_eq!(both["turns"], 2, "{both}");
+    assert!(both["incomplete"].is_null(), "{both}");
+    match reason {
+        "removed" => {
+            let remove = json!({"op":"review-copies","type":"task","task":group["tasks"][0]["task"]});
+            let review = asking::by_person(&mut work.pair, &remove);
+            let confirm = |work: &mut Working, review: Value| {
+                let remove = json!({"op":"remove-copies","confirmation":review["confirmation"]});
+                asking::by_person(&mut work.pair, &remove)
+            };
+            let unique = confirm(&mut work, review);
+            assert_eq!(unique["discard"], true, "{unique}");
+            let removed = confirm(&mut work, unique);
+            assert_eq!(removed["reply"], "copies-removed", "{removed}");
+            assert!(!first.exists());
+        }
+        "archived" => archive(&mut work, &one, true),
+        "deleted" => {
+            work.pair.db.execute_batch("PRAGMA foreign_keys=ON").unwrap();
+            assert_eq!(
+                work.pair.db.execute("DELETE FROM threads WHERE id=?1", [&one]).unwrap(),
+                1
+            );
+        }
+        "moved" => {
+            work.pair
+                .db
+                .execute("UPDATE threads SET project_id=NULL WHERE id=?1", [&one])
+                .unwrap();
+        }
+        _ => unreachable!(),
+    }
+    let partial = person(&mut work.pair, &request);
+    assert_eq!(partial["reply"], "recovery-preview", "{reason} {partial}");
+    assert_eq!(partial["incomplete"], true, "{reason} {partial}");
+    assert_eq!(partial["turns"], 1, "{partial}");
+    assert_eq!(partial["files"][0]["outcome"], "restores", "{partial}");
+    let stale = person(&mut work.pair, &confirm(&request, &both));
+    assert_eq!(stale["stale"], true, "{stale}");
+    assert_eq!(fs::read(second.join("text")).unwrap(), b"second");
+    let done = person(&mut work.pair, &confirm(&request, &partial));
+    assert_eq!(done["restored"], json!(["text"]), "{done}");
+    assert_eq!(fs::read(second.join("text")).unwrap(), b"original");
+    if first.exists() {
+        assert_eq!(fs::read(first.join("text")).unwrap(), b"first");
+    }
+    let other = json!({"op":"preview-recovery-point","thread":one,"turn":1});
+    assert_eq!(person(&mut work.pair, &other)["reply"], "error");
+}

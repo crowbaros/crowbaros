@@ -869,21 +869,27 @@ fn a_batch_that_moves_a_folder_link_cannot_undo_someone_elses_edit_at_its_new_ta
     let root = TempDir::new();
     let current = root.0.join("current");
     let other = root.0.join("other/page");
+    let indirect = root.0.join("indirect");
+    let nested = root.0.join("other/sub/draft");
     for folder in ["first", "other"] {
-        fs::create_dir(root.0.join(folder)).unwrap();
+        fs::create_dir_all(root.0.join(folder).join("sub")).unwrap();
         fs::write(root.0.join(folder).join("page"), "draft\n").unwrap();
+        fs::write(root.0.join(folder).join("sub/draft"), "draft\n").unwrap();
     }
     symlink("first", &current).unwrap();
+    symlink("current/sub", &indirect).unwrap();
     let mut h = ProjectTurn::start_in(TempDir::new(), root.0.clone(), root);
     h.wait_for_prompt(1);
     fs::write(current.join("page"), "by the Agent\n").unwrap();
+    fs::write(indirect.join("draft"), "by the Agent\n").unwrap();
     fs::remove_file(&current).unwrap();
     symlink("other", &current).unwrap();
     fs::write(&other, "my edit\n").unwrap();
+    fs::write(&nested, "my other edit\n").unwrap();
     fs::write(h.root.0.join("chapter"), "by the Agent\n").unwrap();
     h.handle.push_event(HarnessEvent::FilesEdited {
         thread_id: h.thread.clone(),
-        paths: vec![current.join("page"), current, "chapter".into()],
+        paths: vec![current.join("page"), indirect.join("draft"), current, "chapter".into()],
     });
     h.svc.on_harness_readable(&mut h.log);
     h.finish(1, TurnOutcome::Done);
@@ -894,12 +900,16 @@ fn a_batch_that_moves_a_folder_link_cannot_undo_someone_elses_edit_at_its_new_ta
         [
             ("chapter", "restores"),
             ("first/page", "conflict"),
-            ("other/page", "conflict")
+            ("first/sub/draft", "conflict"),
+            ("other/page", "conflict"),
+            ("other/sub/draft", "conflict")
         ]
     );
-    assert_eq!(preview["files"][2]["conflict"], "unattributed");
+    assert_eq!(preview["files"][3]["conflict"], "unattributed");
+    assert_eq!(preview["files"][4]["conflict"], "unattributed");
     assert_eq!(h.put_back(1, &preview)["restored"], json!(["chapter"]));
     assert_eq!(fs::read_to_string(other).unwrap(), "my edit\n");
+    assert_eq!(fs::read_to_string(nested).unwrap(), "my other edit\n");
     h.svc.shutdown(&mut h.log).unwrap();
 }
 
@@ -1083,7 +1093,50 @@ fn selective_undo_replays_a_threads_turns_backwards_and_keeps_a_persons_lines_on
 }
 
 #[test]
+fn selective_undo_waits_longer_for_writes_than_for_a_preview() {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    fs::write(h.root.0.join("chapter"), "draft").unwrap();
+    h.reports("chapter");
+    h.finish(1, TurnOutcome::Done);
+    let request = json!({"op":"preview-recovery-point","thread":h.thread,"turn":1});
+    assert!(
+        h.svc
+            .handle_request(1, false, false, &request, &mut h.log)
+            .reply
+            .is_none()
+    );
+    let look = h.svc.next_project_check_for_test().unwrap();
+    let seen = project_reply(&mut h.svc, &mut h.log, 1);
+    let apply = apply_choice(request, &seen);
+    assert!(
+        h.svc
+            .handle_request(1, false, false, &apply, &mut h.log)
+            .reply
+            .is_none()
+    );
+    let write = h.svc.next_project_check_for_test().unwrap();
+    let done = project_reply(&mut h.svc, &mut h.log, 1);
+    assert_eq!(done["restored"], json!(["chapter"]));
+    assert!(look <= Duration::from_secs(5), "{look:?}");
+    assert!(
+        write > Duration::from_secs(60) && write < Duration::from_secs(150),
+        "{write:?}"
+    );
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
 fn selective_undo_recovers_the_written_part_of_an_interrupted_thread_undo() {
+    interrupted_thread_undo(0);
+}
+
+#[test]
+fn selective_undo_finds_a_retained_interruption_after_thirty_two_newer_turns() {
+    interrupted_thread_undo(32);
+}
+
+fn interrupted_thread_undo(newer: u64) {
     let mut h = ProjectTurn::start();
     h.wait_for_prompt(1);
     for path in ["chapter", "notes"] {
@@ -1104,6 +1157,12 @@ fn selective_undo_recovers_the_written_part_of_an_interrupted_thread_undo() {
     assert_eq!(failed["reply"], "error", "{failed}");
     db.execute_batch("DROP TRIGGER full").unwrap();
     drop(db);
+    for turn in 2..2 + newer {
+        let started = h.person(json!({"op":"send","thread":h.thread,"text":"Check the files"}));
+        assert_eq!(started["reply"], "sent", "{started}");
+        h.wait_for_prompt(turn);
+        h.finish(turn, TurnOutcome::Done);
+    }
     let mut h = h.restart();
     let settled = h.person(request.clone());
     let receipt = &settled["restores"][0];

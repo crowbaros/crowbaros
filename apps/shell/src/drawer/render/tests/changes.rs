@@ -464,6 +464,8 @@ fn selective_undo_names_the_assignment_that_used_a_tool_when_a_child_was_reused(
     };
     assert_eq!(effect_label(tasks.iter(), &effect), "Key · Send proof");
     assert_eq!(effect_label(tasks[..1].iter(), &effect), "Turn 2 · Send proof");
+    let following = RecoveryEffect { turn: 3, ..effect };
+    assert_eq!(effect_label(tasks.iter(), &following), "Key · Send proof");
 }
 
 #[gpui::test]

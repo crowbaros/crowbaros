@@ -591,6 +591,32 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn selective_undo_waits_for_the_write_receipt_beyond_the_preview_deadline() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("lever");
+        let listener = UnixListener::bind(&path).unwrap();
+        let projects = ProjectActions::new(&path);
+        let restore = serde_json::from_value(serde_json::json!({
+            "thread":"story", "turn":1, "digest":"confirmed"
+        }))
+        .unwrap();
+        let waiting = std::thread::spawn(move || projects.review_files(FileRequest::Restore(restore)));
+        let mut peer = connect(&listener);
+        assert!(matches!(request(&mut peer), ClientRequest::RestoreRecoveryPoint(_)));
+        std::thread::sleep(LOOK_DEADLINE + Duration::from_millis(500));
+        let done = serde_json::from_value(serde_json::json!({
+            "thread":"story", "turn":1, "restored":["draft"], "restore":"saved"
+        }))
+        .unwrap();
+        let _ = peer.write_all(&encode_frame(&Reply::RecoveredFiles(done)));
+        let result = waiting.join().unwrap();
+        assert!(
+            matches!(&result, Ok(FileResult::Restored(done)) if done.restore.as_deref() == Some("saved")),
+            "{result:?}"
+        );
+    }
+
+    #[test]
     fn a_linked_message_with_no_answer_keeps_the_receipt_check_as_the_next_step() {
         use crowbar_protocol::lever::{
             FleetDestination, FleetMachine, FleetPair, LinkedProject, LinkedProjectRequest, MachineId, ProjectPlace,

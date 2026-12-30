@@ -453,6 +453,14 @@ fn selective_undo_needs_the_current_review_and_ignores_late_replies_and_duplicat
         matches!(request, FileRequest::Restore(request) if request.digest == "first" && request.include.is_empty())
     );
     assert!(file_request(choose(&mut ctrl, apply("first"))).is_none());
+    act(&mut ctrl, ThreadAction::ChangeView);
+    assert!(matches!(
+        ctrl.render_snapshot()
+            .changes
+            .as_ref()
+            .and_then(|view| view.undo.as_ref()),
+        Some(UndoView::Waiting { applying: true, .. })
+    ));
     ctrl.handle_event(review(confirmed, "second", true));
     assert!(file_request(choose(&mut ctrl, apply("first"))).is_none());
     let (again, _) = file_request(choose(&mut ctrl, apply("second"))).unwrap();
