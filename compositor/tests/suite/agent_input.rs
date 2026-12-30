@@ -757,6 +757,88 @@ fn tree_acts_keep_the_persons_clipboard_separate_for_reads_and_writes() {
     isolated_selection(Some(true));
 }
 
+#[test]
+fn two_windows_on_one_connection_keep_their_threads_selections_when_the_first_write_is_late() {
+    let compositor = Compositor::start();
+    let mut agent = agent_connect(&compositor);
+    compositor.with(|state| state.set_yolo_mode(true));
+    let mut app = compositor.app();
+    app.listen_to_pointer().unwrap();
+    let seat = app.bind(fulcrum_wire::protocol::wayland::wl_seat::NAME, 5).unwrap();
+    let manager = app.bind(wl_data_device_manager::NAME, 3).unwrap();
+    let device = app.new_id(wl_data_device::NAME);
+    app.request(
+        manager,
+        wl_data_device_manager::Request::GetDataDevice {
+            id: device,
+            seat: ObjectId(seat),
+        },
+    )
+    .unwrap();
+    app.listen_to_keyboard().unwrap();
+    let mut deliver = |thread: &str| {
+        let win = app.open_toplevel(thread, "editor", (240, 180), 0xff44_5566).unwrap();
+        let snap = agent.ask(r#"{"op":"snapshot"}"#);
+        let id = snap
+            .split(r#""id":""#)
+            .skip(1)
+            .find_map(|entry| {
+                entry
+                    .contains(thread)
+                    .then(|| entry.split('"').next().unwrap().to_owned())
+            })
+            .unwrap();
+        if thread == "group-one" {
+            let key = agent.ask(&format!(
+                r#"{{"op":"input_key","thread":"{thread}","id":"{id}","key":"Ctrl+A"}}"#
+            ));
+            assert!(key.contains(r#""reply":"input_done""#), "{key}");
+        }
+        agent.harness.thread(thread);
+        super::trees::complete_act(&mut app, &win, &mut agent.harness, thread, &id, false)
+    };
+    let first = deliver("group-one");
+    let second = deliver("group-two");
+    let write = |app: &mut Client, serial| {
+        let id = app.new_id(wl_data_source::NAME);
+        app.request(manager, wl_data_device_manager::Request::CreateDataSource { id })
+            .unwrap();
+        app.request(
+            id.0,
+            wl_data_source::Request::Offer {
+                mime_type: "text/plain".into(),
+            },
+        )
+        .unwrap();
+        app.request(
+            device.0,
+            wl_data_device::Request::SetSelection {
+                source: Some(ObjectId(id.0)),
+                serial,
+            },
+        )
+        .unwrap();
+        app.roundtrip().unwrap();
+        id.0
+    };
+    let newer = write(&mut app, second);
+    while app.take_event(device.0, "selection").is_some() {}
+    let older = write(&mut app, first);
+    assert!(
+        app.take_event(device.0, "selection").is_none(),
+        "keyboard focus exposed a different thread's selection"
+    );
+    assert!(
+        app.take_event(newer, "cancelled").is_none(),
+        "a later act received the first thread's copy"
+    );
+    write(&mut app, first);
+    assert!(app.take_event(older, "cancelled").is_some());
+    assert!(app.take_event(newer, "cancelled").is_none());
+    write(&mut app, second);
+    assert!(app.take_event(newer, "cancelled").is_some());
+}
+
 fn isolated_selection(tree_control: Option<bool>) {
     let compositor = Compositor::start();
     let mut agent = agent_connect(&compositor);
@@ -862,6 +944,7 @@ fn isolated_selection(tree_control: Option<bool>) {
     );
     while app.take_event(dd.0, "selection").is_some() {}
 
+    let mut original_press = None;
     if let Some(control) = tree_control {
         compositor.with(|state| {
             state.set_human_hold_duration(Duration::ZERO);
@@ -879,6 +962,7 @@ fn isolated_selection(tree_control: Option<bool>) {
             .unwrap();
         agent.harness.thread("t-good");
         let serial = super::trees::complete_act(&mut app, &win, &mut agent.harness, "t-good", &win_id, control);
+        original_press = Some(human);
         assert_ne!(serial, human);
         let serial = if control { human } else { serial };
         let before_write = app
@@ -939,6 +1023,40 @@ fn isolated_selection(tree_control: Option<bool>) {
         "expected person's clipboard offer restored on human click, got {:?}",
         restored_sel.args
     );
+    if let Some(serial) = original_press {
+        let late = app.new_id(wl_data_source::NAME);
+        app.request(ddm, wl_data_device_manager::Request::CreateDataSource { id: late })
+            .unwrap();
+        app.request(
+            dd.0,
+            wl_data_device::Request::SetSelection {
+                source: Some(ObjectId(late.0)),
+                serial,
+            },
+        )
+        .unwrap();
+        app.roundtrip().unwrap();
+        human_app.roundtrip().unwrap();
+        assert!(
+            human_app.take_event(h_src.0, "cancelled").is_none(),
+            "a delayed selection overwrote the person's copy"
+        );
+        assert!(app.take_event(late.0, "cancelled").is_some());
+        let [Arg::Uint(serial), ..] = ptr_events[button_pos.unwrap()].args.as_slice() else {
+            panic!()
+        };
+        app.request(
+            dd.0,
+            wl_data_device::Request::SetSelection {
+                source: None,
+                serial: *serial,
+            },
+        )
+        .unwrap();
+        app.roundtrip().unwrap();
+        human_app.roundtrip().unwrap();
+        assert!(human_app.take_event(h_src.0, "cancelled").is_some());
+    }
 }
 
 #[test]
