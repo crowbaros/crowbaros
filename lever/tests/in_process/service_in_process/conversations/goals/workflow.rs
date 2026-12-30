@@ -1,3 +1,8 @@
+mod dependency;
+mod requests;
+
+use requests::{CORRECTION, Counts, ENDING_TEXT, Goals, NOTES_TEXT, Send};
+
 use super::*;
 
 fn repeat_wait(book: &mut Book, thread: &str) -> Value {
@@ -27,213 +32,129 @@ fn send_prompts(book: &Book, thread: &str) -> Vec<(u64, String)> {
 
 #[test]
 fn g9_cross_client_project_workflow_keeps_requests_goals_and_receipts_distinct_through_restart() {
+    let independent = run_seven(false);
+    let conversation = run_seven(true);
+    println!("Independent threads {independent:?}\nProject conversations {conversation:?}");
+    assert_eq!(
+        independent,
+        Counts {
+            manual_switches: 4,
+            interruptions: 2,
+            misplaced: 0,
+            unverified: 0
+        }
+    );
+    assert_eq!(
+        conversation,
+        Counts {
+            manual_switches: 2,
+            ..independent
+        }
+    );
+}
+
+fn run_seven(project: bool) -> Counts {
     let mut book = Book::open();
     git2::Repository::init(&book.folder).expect("initialize the disposable repository");
     let chapter = book.folder.join("chapter.md");
-    std::fs::write(&chapter, "before\n").unwrap();
-
-    let thread = book.idle();
-    let [references, ending] = book.two_goals(&thread);
-    let later_goal = book.call(book.change(
-        &thread,
-        3,
-        json!({"kind":"add","turn":1,"text":"Record the dependency"}),
-    ))["goal"]
-        .clone();
-
-    let mut ordinary_request = book.first(6, "Inspect the independent notes");
-    ordinary_request.as_object_mut().unwrap().remove("conversation");
-    let ordinary_sent = book.call_as(DRAWER, &ordinary_request);
-    assert_eq!(ordinary_sent["reply"], "sent", "{ordinary_sent}");
-    assert_ne!(ordinary_sent["thread"], thread);
-    let ordinary_thread = ordinary_sent["thread"].as_str().unwrap().to_owned();
-    drive_init_and_session(
-        &mut book.svc,
-        &book.harness,
-        &mut book.log,
-        &ordinary_thread,
-        "ordinary",
-        "ask-first",
-    );
-    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &ordinary_thread, 1);
-
+    std::fs::write(&chapter, "Page 17. The river crossing.\n").unwrap();
+    std::fs::write(book.folder.join("notes.md"), NOTES_TEXT).unwrap();
     let manuscript = book.dir.0.join("Manuscript");
     let second_project = book.call(json!({"op":"open-project","path":manuscript,"create":true}))["project"].clone();
     std::fs::write(manuscript.join("draft.md"), "manuscript\n").unwrap();
-
-    let first = book.goal_work(&thread, &references, "g9-first", "Check the references");
-    let first_sent = book.call_as(TERMINAL, &first);
-    assert_eq!(first_sent["turn"], 2, "{first_sent}");
-    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
-
-    let second = book.goal_work(&thread, &ending, "g9-second", "Prepare the ending");
-    let second_queued = book.call_as(DRAWER, &second);
-    assert_eq!(second_queued["reply"], "draft-resolved", "{second_queued}");
-    let overlap = book.goal_work(&thread, &references, "g9-overlap", "Check the references again");
-    let overlap_queued = book.call_as(TERMINAL, &overlap);
-    assert_eq!(overlap_queued["reply"], "queued", "{overlap_queued}");
-    let dependency = book.goal_work(
-        &thread,
-        &later_goal,
-        "g9-dependency",
-        "Record the dependency after the references",
+    let goals = project.then(|| Goals::open(&mut book));
+    let sent = requests::send_seven(&mut book, goals.as_ref(), &second_project);
+    let [notes, first, second, overlap, citation, appendix, manuscript_send] = &sent;
+    let (reference_turn, ending_turn, citation_turn, hold) =
+        if project { (2, 3, 4, "goal") } else { (1, 1, 1, "stop") };
+    let thread = citation.thread();
+    let correction = if let Some(goals) = &goals {
+        let correction = book.change(
+            &goals.thread,
+            7,
+            json!({
+                "kind":"correct","goal":goals.references["goal"],"expected_revision":1,"text":CORRECTION
+            }),
+        );
+        let corrected = change_and_drop(&mut book, &correction, overlap);
+        assert_eq!(corrected["revision"], 2);
+        assert_eq!(corrected["routes"][0]["review"], true);
+        assert_eq!(book.call_as(TERMINAL, &overlap.request)["reply"], "error");
+        Some(correction)
+    } else {
+        correct_thread(&mut book, first.thread(), overlap);
+        None
+    };
+    end_turn(
+        &mut book,
+        first.thread(),
+        reference_turn,
+        "Partial references",
+        TurnOutcome::Stopped,
     );
-    let dependency_queued = book.call_as(TERMINAL, &dependency);
-    assert_eq!(dependency_queued["reply"], "queued", "{dependency_queued}");
-    let fifth = book.goal_work(&thread, &ending, "g9-fifth", "Prepare the appendix");
-    let fifth_queued = book.call_as(TERMINAL, &fifth);
-    assert_eq!(fifth_queued["reply"], "queued", "{fifth_queued}");
-
-    let manuscript_request = json!({
-        "op":"send", "project":second_project, "conversation":second_project,
-        "cwd":manuscript, "draft_key":"g9-manuscript-draft", "text":"Independent manuscript notes"
-    });
-    let manuscript_sent = book.call_as(TERMINAL, &manuscript_request);
-    assert_eq!(manuscript_sent["reply"], "sent", "{manuscript_sent}");
-    assert_ne!(manuscript_sent["thread"], thread);
-    let manuscript_thread = manuscript_sent["thread"].as_str().unwrap().to_owned();
-    drive_init_and_session(
+    wait_for_project_prompt(
         &mut book.svc,
         &book.harness,
         &mut book.log,
-        &manuscript_thread,
-        "manuscript",
-        "ask-first",
+        second.thread(),
+        ending_turn,
     );
-    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &manuscript_thread, 1);
-
-    let correction = book.change(
-        &thread,
-        7,
-        json!({"kind":"correct","goal":references["goal"],"expected_revision":1,
-               "text":"Check the references and keep the original"}),
-    );
-    let corrected = book
-        .svc
-        .handle_request(DRAWER, false, false, &correction, &mut book.log);
-    let corrected_goal = corrected.reply.unwrap();
-    assert_eq!(corrected_goal["goal"]["revision"], 2, "{corrected_goal}");
-    assert_eq!(corrected_goal["goal"]["routes"][0]["review"], true, "{corrected_goal}");
-    let dropped: Vec<_> = corrected
-        .broadcasts
-        .iter()
-        .filter(|event| event.message["event"] == "queued" && event.message["state"] == "dropped")
-        .map(|event| event.message["queued"].clone())
-        .collect();
-    assert_eq!(dropped, [overlap_queued["queued"].clone()]);
-    assert_eq!(book.call_as(TERMINAL, &overlap)["reply"], "error");
-
-    book.harness.push_events([
-        HarnessEvent::TextChunk {
-            thread_id: thread.clone(),
-            text: "ok-2".into(),
-        },
-        HarnessEvent::PromptFinished {
-            thread_id: thread.clone(),
-            turn: 2,
-            outcome: TurnOutcome::Stopped,
-        },
-    ]);
-    book.svc.on_harness_readable(&mut book.log);
-    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
-    assert_eq!(repeat_wait(&mut book, &thread)["ok"], true);
-    finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
-    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 4);
-    let stop = book.change(
-        &thread,
-        8,
-        json!({"kind":"stop","goal":ending["goal"],"expected_revision":1}),
-    );
+    assert_eq!(repeat_wait(&mut book, second.thread())["ok"], true);
+    if !project {
+        take_back(&mut book, appendix);
+    }
+    std::fs::write(book.folder.join("ending.md"), ENDING_TEXT).unwrap();
+    end_turn(&mut book, second.thread(), ending_turn, ENDING_TEXT, TurnOutcome::Done);
+    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, thread, citation_turn);
     let calls_before_stop = book.harness.calls().len();
-    let stopped = book.svc.handle_request(DRAWER, false, false, &stop, &mut book.log);
-    let stopped_goal = stopped.reply.unwrap();
-    assert_eq!(stopped_goal["goal"]["state"], "stopped", "{stopped_goal}");
-    let stopped_dropped: Vec<_> = stopped
-        .broadcasts
-        .iter()
-        .filter(|event| event.message["event"] == "queued" && event.message["state"] == "dropped")
-        .map(|event| event.message["queued"].clone())
-        .collect();
-    assert_eq!(stopped_dropped, [fifth_queued["queued"].clone()]);
-    assert_eq!(
-        send_prompts(&book, &thread),
-        [
-            (2, "Check the references".into()),
-            (3, "Prepare the ending".into()),
-            (4, "Record the dependency after the references".into()),
-        ]
-    );
-    let calls_after_stop = book.harness.calls();
+    let stop = if let Some(goals) = &goals {
+        let stop = book.change(
+            &goals.thread,
+            8,
+            json!({
+                "kind":"stop","goal":goals.ending["goal"],"expected_revision":1
+            }),
+        );
+        assert_eq!(change_and_drop(&mut book, &stop, appendix)["state"], "stopped");
+        Some(stop)
+    } else {
+        assert_eq!(book.call(json!({"op":"stop","thread":second.thread()}))["reply"], "ok");
+        None
+    };
     assert!(
-        calls_after_stop[calls_before_stop..]
+        book.harness.calls()[calls_before_stop..]
             .iter()
             .all(|call| !matches!(call, RecordedCall::CancelSession { .. }))
     );
-    let wait_state = book
-        .db
-        .query_row(
-            "SELECT held,pending IS NULL FROM waits WHERE thread_id=?1",
-            [&thread],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
-        )
-        .unwrap();
-    assert_eq!(wait_state, ("goal".into(), true));
-    let calls_before_stop_wake = book.harness.calls();
-    let before_notify = book.svc.on_wake(&mut book.log);
-    assert!(
-        before_notify
-            .broadcasts
-            .iter()
-            .all(|event| event.message["origin"] != "wait")
-    );
-    notify(&mut book.svc, &mut book.log, "Editor");
-    for _ in 0..3 {
-        let wake = book.svc.on_wake(&mut book.log);
-        assert!(wake.broadcasts.iter().all(|event| event.message["origin"] != "wait"));
+    check_held_wait(&mut book, second.thread(), hold);
+    let prompted = book
+        .harness
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            RecordedCall::SendPrompt {
+                thread_id, turn, text, ..
+            } => Some((thread_id, turn, text)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(prompted.len(), 5, "{prompted:?}");
+    for (item, turn) in [
+        (notes, 1),
+        (first, reference_turn),
+        (second, ending_turn),
+        (citation, citation_turn),
+        (manuscript_send, 1),
+    ] {
+        assert!(
+            prompted
+                .iter()
+                .any(|(owner, n, text)| owner == item.thread() && *n == turn && item.request["text"] == *text),
+            "{prompted:?}"
+        );
     }
-    assert_eq!(book.harness.calls(), calls_before_stop_wake);
-
-    assert_eq!(
-        send_prompts(&book, &ordinary_thread),
-        [(1, "Inspect the independent notes".into())]
-    );
-    assert_eq!(
-        send_prompts(&book, &manuscript_thread),
-        [(1, "Independent manuscript notes".into())]
-    );
-    book.harness.push_event(command_request(&thread, 77));
-    let effects = book.svc.on_harness_readable(&mut book.log);
-    let request_id = effects
-        .broadcasts
-        .iter()
-        .find(|event| event.message["event"] == "request")
-        .and_then(|event| event.message["request"].as_str())
-        .expect("the drawer receives the real decision")
-        .to_owned();
-    book.harness.push_event(HarnessEvent::TextChunk {
-        thread_id: ordinary_thread.clone(),
-        text: "independent-progress".into(),
-    });
-    let progress = book.svc.on_harness_readable(&mut book.log);
-    assert!(progress.broadcasts.iter().any(|event| {
-        event.thread_id == ordinary_thread
-            && event.message["event"] == "text"
-            && event.message["text"] == "independent-progress"
-    }));
-    let misplaced = book.call_as(
-        DRAWER,
-        &json!({"op":"answer","thread":ordinary_thread,"request":request_id,"answer":"once"}),
-    );
-    assert_eq!(misplaced["reply"], "error", "{misplaced}");
-    assert!(permission_answers(&book.harness).is_empty());
-    let answered = book.call_as(
-        DRAWER,
-        &json!({"op":"answer","thread":thread,"request":request_id,"answer":"once"}),
-    );
-    assert_eq!(answered["reply"], "ok", "{answered}");
-    assert_eq!(permission_answers(&book.harness), [(77, Some("once".into()))]);
-    finish_turn(&mut book.svc, &book.harness, &mut book.log, &ordinary_thread, 1);
-
+    let decision = answer_while_notes_progress(&mut book, thread, notes.thread());
+    let group = dependency::complete(&mut book, thread, citation_turn);
     book.svc.on_peer_gone(DRAWER);
     book.svc.on_peer_gone(TERMINAL);
     drop(book.svc);
@@ -242,201 +163,263 @@ fn g9_cross_client_project_workflow_keeps_requests_goals_and_receipts_distinct_t
     book.harness = harness;
     book.log = log;
 
-    let restarted_wait = book
+    dependency::held(&mut book, thread, &group);
+    check_held_wait(&mut book, second.thread(), hold);
+    book.assert_no_work();
+    assert_eq!(book.harness.spawns(), 0);
+    std::fs::write(&chapter, "after\n").unwrap();
+    let calls_before_receipts = book.harness.calls();
+    let spawns_before_receipts = book.harness.spawns();
+    check_draft(&mut book, notes);
+    if let (Some(correction), Some(stop)) = (&correction, &stop) {
+        assert_eq!(book.call_as(TERMINAL, correction)["replayed"], true);
+        assert_eq!(book.call_as(DRAWER, stop)["replayed"], true);
+        first.replay(&mut book, TERMINAL);
+        second.replay(&mut book, DRAWER);
+        citation.replay(&mut book, TERMINAL);
+        manuscript_send.replay(&mut book, DRAWER);
+        for (item, peer) in [(overlap, TERMINAL), (appendix, DRAWER)] {
+            assert_eq!(book.call_as(peer, &item.request)["code"], "invalid-request");
+            let withdrawn = book
+                .db
+                .query_row(
+                    "SELECT withdrawn FROM draft_sends WHERE key=?1",
+                    [item.request["draft_key"].as_str().unwrap()],
+                    |row| row.get::<_, bool>(0),
+                )
+                .unwrap();
+            assert!(withdrawn, "{}", item.request["draft_key"]);
+        }
+    } else {
+        check_draft(&mut book, second);
+        let saved = book.call(json!({"op":"resume","thread":first.thread()}));
+        assert_eq!(saved["turns"][0]["steered"][0]["text"], CORRECTION, "{saved}");
+    }
+    let resumed = book.call_as(TERMINAL, &json!({"op":"resume","thread":thread}));
+    assert_eq!(resumed["reply"], "resumed", "{resumed}");
+    let turns = resumed["turns"].as_array().unwrap();
+    assert_eq!(turns.len() as u64, citation_turn);
+    let interrupted = turns.last().unwrap();
+    assert_eq!(interrupted["state"], "interrupted");
+    assert_eq!(interrupted["requests"][0]["request"], decision);
+    assert_eq!(interrupted["requests"][0]["answer"], "once");
+    let counts = requests::measure(&mut book, &sent, goals.as_ref(), &second_project);
+    assert_eq!(book.harness.calls(), calls_before_receipts);
+    assert_eq!(book.harness.spawns(), spawns_before_receipts);
+    check_file_change(&mut book, thread, citation_turn + 1, project);
+    if let Some(goals) = &goals {
+        check_goals(&mut book, goals);
+    }
+    counts
+}
+
+fn change_and_drop(book: &mut Book, change: &Value, item: &Send) -> Value {
+    let changed = book.svc.handle_request(DRAWER, false, false, change, &mut book.log);
+    let receipt = changed.reply.unwrap();
+    assert_eq!(receipt["reply"], "goal-changed", "{receipt}");
+    let dropped: Vec<_> = changed
+        .broadcasts
+        .iter()
+        .filter(|event| event.message["event"] == "queued" && event.message["state"] == "dropped")
+        .map(|event| &event.message["queued"])
+        .collect();
+    assert_eq!(dropped, [&item.receipt["queued"]]);
+    receipt["goal"].clone()
+}
+
+fn take_back(book: &mut Book, item: &Send) {
+    let withdrawal = json!({"op":"unqueue","thread":item.thread(),"queued":item.receipt["queued"]});
+    assert_eq!(book.call(withdrawal)["reply"], "ok");
+}
+
+fn correct_thread(book: &mut Book, thread: &str, overlap: &Send) {
+    take_back(book, overlap);
+    let sent = book.call(json!({"op":"send","thread":thread,"text":CORRECTION}));
+    assert_eq!(sent["state"], "steering", "{sent}");
+    let id = book
+        .harness
+        .calls()
+        .into_iter()
+        .find_map(|call| match call {
+            RecordedCall::Steer {
+                thread_id, steer, text, ..
+            } if thread_id == thread && text == CORRECTION => Some(steer),
+            _ => None,
+        })
+        .unwrap();
+    book.harness.push_event(HarnessEvent::SteerAnswered {
+        steer: id,
+        taken: Ok(()),
+    });
+    book.svc.on_harness_readable(&mut book.log);
+    assert_eq!(book.call(json!({"op":"stop","thread":thread}))["reply"], "ok");
+}
+
+fn end_turn(book: &mut Book, thread: &str, turn: u64, text: &str, outcome: TurnOutcome) {
+    book.harness.push_events([
+        HarnessEvent::TextChunk {
+            thread_id: thread.into(),
+            text: text.into(),
+        },
+        HarnessEvent::PromptFinished {
+            thread_id: thread.into(),
+            turn,
+            outcome,
+        },
+    ]);
+    book.svc.on_harness_readable(&mut book.log);
+}
+
+fn check_held_wait(book: &mut Book, thread: &str, held: &str) {
+    let wait = book
         .db
         .query_row(
             "SELECT held,pending IS NULL FROM waits WHERE thread_id=?1",
-            [&thread],
+            [thread],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
         )
         .unwrap();
-    assert_eq!(restarted_wait, ("goal".into(), true));
-    let before_restart_notify = book.svc.on_wake(&mut book.log);
-    assert!(
-        before_restart_notify
-            .broadcasts
-            .iter()
-            .all(|event| event.message["origin"] != "wait")
-    );
-    notify(&mut book.svc, &mut book.log, "Editor");
-    for _ in 0..3 {
-        let restart_wake = book.svc.on_wake(&mut book.log);
-        assert!(
-            restart_wake
-                .broadcasts
-                .iter()
-                .all(|event| event.message["origin"] != "wait")
-        );
-    }
-    assert!(
-        !book
-            .harness
-            .calls()
-            .iter()
-            .any(|call| matches!(call, RecordedCall::SendPrompt { .. }))
-    );
-    assert_eq!(book.harness.spawns(), 0);
-
-    std::fs::write(&chapter, "after\n").unwrap();
-
-    let post_restart = json!({
-        "op":"send", "project":book.project, "conversation":book.project, "cwd":book.folder,
-        "draft_key":"g9-post-restart", "workspace":{"type":"root","folder":book.folder},
-        "expected_mode":"ask-first", "text":"Confirm the changed chapter"
-    });
-    let calls_before_receipts = book.harness.calls();
-    let spawns_before_receipts = book.harness.spawns();
-    assert_eq!(book.call_as(TERMINAL, &correction)["replayed"], true);
-    assert_eq!(book.call_as(DRAWER, &stop)["replayed"], true);
-    let first_receipt = book.call_as(TERMINAL, &first);
-    assert_eq!(
-        first_receipt,
-        json!({"reply":"draft-resolved","key":first["draft_key"],"thread":thread})
-    );
-    let second_receipt = book.call_as(DRAWER, &second);
-    assert_eq!(
-        second_receipt,
-        json!({"reply":"draft-resolved","key":second["draft_key"],"thread":thread})
-    );
-    let dependency_receipt = book.call_as(TERMINAL, &dependency);
-    assert_eq!(
-        dependency_receipt,
-        json!({"reply":"draft-resolved","key":dependency["draft_key"],"thread":thread})
-    );
-    let ordinary_receipt = book.call_as(DRAWER, &ordinary_request);
-    assert_eq!(ordinary_receipt["code"], "refused", "{ordinary_receipt}");
-    let ordinary_resolved = book.call(json!({"op":"resolve-draft","key":ordinary_request["draft_key"]}));
-    assert_eq!(ordinary_resolved["thread"], ordinary_thread, "{ordinary_resolved}");
-    let overlap_receipt = book.call_as(TERMINAL, &overlap);
-    assert_eq!(overlap_receipt["code"], "invalid-request", "{overlap_receipt}");
-    let fifth_receipt = book.call_as(DRAWER, &fifth);
-    assert_eq!(fifth_receipt["code"], "invalid-request", "{fifth_receipt}");
-    for request in [&overlap, &fifth] {
-        let withdrawn = book
-            .db
-            .query_row(
-                "SELECT withdrawn FROM draft_sends WHERE key=?1",
-                [request["draft_key"].as_str().unwrap()],
-                |row| row.get::<_, i64>(0),
-            )
-            .unwrap();
-        assert_eq!(withdrawn, 1, "{} was not withdrawn", request["draft_key"]);
-    }
-    let manuscript_receipt = book.call_as(DRAWER, &manuscript_request);
-    assert_eq!(manuscript_receipt["reply"], "draft-resolved", "{manuscript_receipt}");
-    assert_eq!(manuscript_receipt["key"], manuscript_request["draft_key"]);
-    assert_eq!(manuscript_receipt["thread"], manuscript_thread, "{manuscript_receipt}");
-    assert_eq!(book.harness.calls(), calls_before_receipts);
-    assert_eq!(book.harness.spawns(), spawns_before_receipts);
-
-    let resumed = book.call_as(TERMINAL, &json!({"op":"resume","thread":thread}));
-    assert_eq!(resumed["reply"], "resumed", "{resumed}");
-    assert_eq!(resumed["turns"].as_array().unwrap().len(), 4);
-    assert_eq!(resumed["turns"][1]["state"], "stopped", "{resumed}");
-    assert_eq!(resumed["turns"][2]["state"], "done", "{resumed}");
-    assert_eq!(resumed["turns"][3]["state"], "interrupted", "{resumed}");
-    assert_eq!(resumed["cwd"], json!(book.folder), "{resumed}");
-    let post_sent = book.call_as(TERMINAL, &post_restart);
-    assert_eq!(post_sent["turn"], 5, "{post_sent}");
-    drive_init_and_session(
-        &mut book.svc,
-        &book.harness,
-        &mut book.log,
-        &thread,
-        "book-reconnect",
-        "ask-first",
-    );
-    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 5);
-    assert_eq!(
-        send_prompts(&book, &thread),
-        [(5, "Confirm the changed chapter".into())]
-    );
-    std::fs::write(&chapter, "final\n").unwrap();
-    finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 5);
-    let deadline = Instant::now() + LIMIT;
-    loop {
-        let effects = book.svc.on_wake(&mut book.log);
-        assert!(effects.broadcasts.iter().all(|event| event.message["origin"] != "wait"));
-        if effects
-            .broadcasts
-            .iter()
-            .any(|event| event.message["event"] == "turn-changes" && event.message["turn"] == 5)
-        {
-            break;
-        }
-        assert!(Instant::now() < deadline, "missing changes for turn 5");
-        std::thread::yield_now();
-    }
-    let calls_before_final_wake = book.harness.calls();
+    assert_eq!(wait, (held.to_owned(), true));
+    let before = book.harness.calls();
+    let wake = book.svc.on_wake(&mut book.log);
+    assert!(wake.broadcasts.iter().all(|event| event.message["origin"] != "wait"));
     notify(&mut book.svc, &mut book.log, "Editor");
     for _ in 0..3 {
         let wake = book.svc.on_wake(&mut book.log);
         assert!(wake.broadcasts.iter().all(|event| event.message["origin"] != "wait"));
     }
-    assert_eq!(book.harness.calls(), calls_before_final_wake);
-    let calls_before_post_receipt = book.harness.calls();
-    let spawns_before_post_receipt = book.harness.spawns();
-    let post_receipt = book.call_as(TERMINAL, &post_restart);
-    assert_eq!(
-        post_receipt,
-        json!({"reply":"draft-resolved","key":post_restart["draft_key"],"thread":thread})
+    assert_eq!(book.harness.calls(), before);
+}
+
+fn answer_while_notes_progress(book: &mut Book, thread: &str, notes: &str) -> String {
+    book.harness.push_event(command_request(thread, 77));
+    let effects = book.svc.on_harness_readable(&mut book.log);
+    let request_id = effects
+        .broadcasts
+        .iter()
+        .find(|event| event.thread_id == thread && event.message["event"] == "request")
+        .and_then(|event| event.message["request"].as_str())
+        .expect("the drawer receives the real decision")
+        .to_owned();
+    book.harness.push_event(HarnessEvent::TextChunk {
+        thread_id: notes.into(),
+        text: NOTES_TEXT.into(),
+    });
+    let progress = book.svc.on_harness_readable(&mut book.log);
+    assert!(progress.broadcasts.iter().any(|event| {
+        event.thread_id == notes && event.message["event"] == "text" && event.message["text"] == NOTES_TEXT
+    }));
+    let misplaced = book.call(json!({"op":"answer","thread":notes,"request":request_id,"answer":"once"}));
+    assert_eq!(misplaced["reply"], "error", "{misplaced}");
+    assert!(permission_answers(&book.harness).is_empty());
+    let answered = book.call(json!({"op":"answer","thread":thread,"request":request_id,"answer":"once"}));
+    assert_eq!(answered["reply"], "ok", "{answered}");
+    assert_eq!(permission_answers(&book.harness), [(77, Some("once".into()))]);
+    book.harness.push_event(HarnessEvent::PromptFinished {
+        thread_id: notes.into(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    book.svc.on_harness_readable(&mut book.log);
+    request_id
+}
+
+fn check_draft(book: &mut Book, item: &Send) {
+    assert_eq!(book.call_as(DRAWER, &item.request)["code"], "refused");
+    let resolved = book.call(json!({"op":"resolve-draft","key":item.request["draft_key"]}));
+    assert_eq!(resolved["thread"], item.thread(), "{resolved}");
+}
+
+fn check_file_change(book: &mut Book, thread: &str, turn: u64, project: bool) {
+    let post_restart = if project {
+        json!({
+            "op":"send", "project":book.project, "conversation":book.project, "cwd":book.folder,
+            "draft_key":"g9-post-restart", "workspace":{"type":"root","folder":book.folder},
+            "expected_mode":"ask-first", "text":"Confirm the changed chapter"
+        })
+    } else {
+        json!({"op":"send","thread":thread,"text":"Confirm the changed chapter"})
+    };
+    let post_sent = book.call_as(TERMINAL, &post_restart);
+    assert_eq!(post_sent["turn"], turn, "{post_sent}");
+    drive_init_and_session(
+        &mut book.svc,
+        &book.harness,
+        &mut book.log,
+        thread,
+        "book-reconnect",
+        "ask-first",
     );
-    assert_eq!(book.harness.calls(), calls_before_post_receipt);
-    assert_eq!(book.harness.spawns(), spawns_before_post_receipt);
-    let changes = book.call(json!({"op":"read-changes","thread":thread,"turn":5}));
+    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, thread, turn);
+    assert_eq!(
+        send_prompts(book, thread),
+        [(turn, "Confirm the changed chapter".into())]
+    );
+    std::fs::write(book.folder.join("chapter.md"), "final\n").unwrap();
+    finish_turn(&mut book.svc, &book.harness, &mut book.log, thread, turn);
+    let deadline = Instant::now() + LIMIT;
+    loop {
+        let effects = book.svc.on_wake(&mut book.log);
+        assert!(effects.broadcasts.iter().all(|event| event.message["origin"] != "wait"));
+        if effects.broadcasts.iter().any(|event| {
+            event.thread_id == thread && event.message["event"] == "turn-changes" && event.message["turn"] == turn
+        }) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "missing changes for turn {turn}");
+        std::thread::yield_now();
+    }
+    let before = book.harness.calls();
+    let spawns = book.harness.spawns();
+    notify(&mut book.svc, &mut book.log, "Editor");
+    for _ in 0..3 {
+        let wake = book.svc.on_wake(&mut book.log);
+        assert!(wake.broadcasts.iter().all(|event| event.message["origin"] != "wait"));
+    }
+    if project {
+        let post_receipt = book.call_as(TERMINAL, &post_restart);
+        assert_eq!(
+            post_receipt,
+            json!({"reply":"draft-resolved","key":post_restart["draft_key"],"thread":thread})
+        );
+    }
+    assert_eq!(book.harness.calls(), before);
+    assert_eq!(book.harness.spawns(), spawns);
+    let changes = book.call(json!({"op":"read-changes","thread":thread,"turn":turn}));
     assert_eq!(changes["files"][0]["path"], "chapter.md", "{changes}");
     assert_eq!(changes["files"][0]["kind"], "modified", "{changes}");
     let history = book.call_as(TERMINAL, &json!({"op":"resume","thread":thread}));
-    assert_eq!(history["turns"].as_array().unwrap().len(), 5);
-    assert_eq!(history["turns"][3]["state"], "interrupted", "{history}");
-    assert_eq!(history["turns"][4]["changes"]["files"], 1, "{history}");
-    let ordinary_resumed = book.call_as(DRAWER, &json!({"op":"resume","thread":ordinary_thread}));
-    assert_eq!(ordinary_resumed["turns"].as_array().unwrap().len(), 1);
-    assert_eq!(ordinary_resumed["turns"][0]["state"], "done");
-    assert!(
-        ordinary_resumed["turns"][0]["answer"]
-            .as_str()
-            .is_some_and(|answer| answer.contains("independent-progress"))
-    );
-    let manuscript_reply = book.call_as(TERMINAL, &json!({"op":"resume","thread":manuscript_thread}));
-    assert_eq!(manuscript_reply["cwd"], json!(manuscript), "{manuscript_reply}");
-    assert_eq!(manuscript_reply["turns"].as_array().unwrap().len(), 1);
-    assert_eq!(manuscript_reply["turns"][0]["state"], "interrupted");
-    assert_eq!(manuscript_reply["turns"][0]["message"], "Independent manuscript notes");
-    let goals = book.call(book.goals(&thread));
+    let turns = history["turns"].as_array().unwrap();
+    assert_eq!(turns.len() as u64, turn);
+    assert_eq!(turns[turns.len() - 2]["state"], "interrupted");
+    assert_eq!(turns.last().unwrap()["changes"]["files"], 1);
+}
+
+fn check_goals(book: &mut Book, expected: &Goals) {
+    let thread = &expected.thread;
+    let goals = book.call(book.goals(thread));
     assert_eq!(goals["goals"].as_array().unwrap().len(), 3, "{goals}");
-    assert_eq!(goals["goals"][0]["revision"], 2, "{goals}");
-    assert_eq!(goals["goals"][0]["state"], "open", "{goals}");
-    assert_eq!(goals["goals"][1]["state"], "stopped", "{goals}");
-    assert_eq!(goals["goals"][2]["revision"], 1, "{goals}");
-    assert_eq!(goals["goals"][2]["state"], "open", "{goals}");
+    assert_eq!(goals["goals"][0]["goal"], expected.references["goal"]);
+    assert_eq!(goals["goals"][0]["text"], CORRECTION);
+    assert_eq!(goals["goals"][0]["revision"], 2);
+    assert_eq!(goals["goals"][0]["state"], "open");
+    assert_eq!(goals["goals"][1]["goal"], expected.ending["goal"]);
+    assert_eq!(goals["goals"][1]["state"], "stopped");
+    assert_eq!(goals["goals"][1]["revision"], 2);
+    assert_eq!(goals["goals"][2]["revision"], 1);
+    assert_eq!(goals["goals"][2]["state"], "open");
     assert_eq!(
         goals["goals"][2]["routes"][0]["destination"],
         json!({"thread":thread,"turn":4}),
         "{goals}"
     );
-    assert_eq!(goals["goals"][2]["routes"][0]["sent"], true, "{goals}");
+    assert_eq!(goals["goals"][2]["routes"][0]["sent"], true);
     assert_eq!(
         book.db
             .query_row("SELECT count(*) FROM goal_revisions", [], |row| row.get::<_, i64>(0))
             .unwrap(),
         5
     );
-    let messages = history["turns"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|turn| turn["message"].as_str())
-        .collect::<Vec<_>>();
-    for text in [
-        "Check the references",
-        "Prepare the ending",
-        "Record the dependency after the references",
-    ] {
-        assert_eq!(messages.iter().filter(|message| message == &&text).count(), 1);
-    }
-    assert!(!messages.iter().any(|message| message.contains("again")));
-    assert!(!messages.iter().any(|message| message.contains("appendix")));
 }
 
 #[test]
