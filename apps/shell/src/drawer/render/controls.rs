@@ -571,8 +571,12 @@ impl AgentSurface {
         self.control(id, true)
     }
 
-    pub(super) fn workspace_control(&self, id: String, focus: FocusHandle) -> impl IntoElement {
+    pub(super) fn track_transient_control(&self, focus: FocusHandle) {
         self.frame.borrow_mut().transient_controls.push(focus);
+    }
+
+    pub(super) fn workspace_control(&self, id: String, focus: FocusHandle) -> impl IntoElement {
+        self.track_transient_control(focus);
         self.thread_control(id)
     }
 

@@ -774,7 +774,7 @@ impl AgentSurface {
         }
         let state = window.use_state(cx, |_, cx| (ScrollHandle::new(), cx.focus_handle().tab_stop(true)));
         let (scroll, focus) = state.read(cx);
-        self.frame.borrow_mut().transient_controls.push(focus.clone());
+        self.track_transient_control(focus.clone());
         let line = p.interface.line(18.);
         let body = div()
             .id("child-overlaps")
