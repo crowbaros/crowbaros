@@ -488,7 +488,7 @@ mod tests {
     fn a_revision_only_invites_acts_on_enabled_controls_with_a_place_or_an_offered_command() {
         let mut t = tree();
         t.revision = "0123456789abcdef0123456789abcdef".into();
-        let render = |tree| format_tree(tree, "0x5", "", "", None).0;
+        let render = |tree: &TreeSnapshot| format_tree(tree, "0x5", "", "", None).0;
         let text = render(&t);
         assert!(text.contains("node 3 acts: click"));
         assert!(!text.contains("node 4"));
