@@ -154,8 +154,9 @@ separately. Linking does not transfer files or sync the repository.
    read it first and pass `--expect REV`. Use simple commands with
    relative paths in the primary folder. Check for private arguments.
    Git retains old versions.
-2. Review `project/LOCAL/project.json` and any project instructions and
-   skills with `crowbar-agent home read PATH`. On the receiving machine,
+2. Review `project/LOCAL/project.json` and any project instructions, skills,
+   [roles and teams](README.md#named-teams) with `crowbar-agent home read PATH`.
+   On the receiving machine,
    make those reviewed files available in the Agent's home under their
    source project ID, for example with `crowbar-agent home edit PATH < FILE`.
    Never copy Lever's private state, pairing record, credential store or
@@ -164,16 +165,18 @@ separately. Linking does not transfer files or sync the repository.
    the current revision. Run `crowbar-agent fleet use-project LOCAL ID REV`
    there, using **its** local project ID, the source machine's public ID
    and the full revision available here. The saved link identifies the
-   source project. Different existing instructions, skills or actions
-   with the same name or ID require review. A storage failure can leave
+   source project. Different existing definitions or actions with the
+   same name or ID require review. A storage failure can leave
    some edits saved. Check the current revision before continuing.
 
 The definition carries the name, icon, pin, preferred instance, Model,
 effort, switches and selected action definitions. Access stays local.
 New actions have no folder override, automatic copy setup or trusted
 command. The receiving Lever verifies its own harness choices and
-project revision. It scopes the reviewed instructions and skills to
-the receiving project. Use `crowbar-agent home resolve --project LOCAL`
+project revision. It scopes the reviewed instructions, skills, roles and
+teams to the receiving project. A team carries no thread or result.
+Check each saved harness, Model and effort against local targets before
+giving work. Use `crowbar-agent home resolve --project LOCAL`
 to check the result.
 
 An example of the portable file follows.
