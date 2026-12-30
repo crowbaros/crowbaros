@@ -1013,9 +1013,15 @@ harnesses and workers.
 Lever keeps an idle harness's remaining processes within reach of Stop
 and archive. A closing MCP helper or a separate project action does not
 by itself make the old harness busy or cause Stop to kill a new harness.
+Lever keeps a new harness's control group ready until the process starts.
+If placement fails at that point, cleanup follows its process group.
+Lever records the exits of a thread's commands before forgetting their
+group, so a wait for an exit can still return its status.
+
 The [cleanup measurements](../docs/development/lever-harness-cleanup-2026-12-30.md),
-[checks of late forks and shutdown](../docs/development/lever-cleanup-late-forks-2026-12-30.md)
-and [process and retry checks](../docs/development/lever-cleanup-process-groups-2026-12-30.md)
+[checks of late forks and shutdown](../docs/development/lever-cleanup-late-forks-2026-12-30.md),
+[process and retry checks](../docs/development/lever-cleanup-process-groups-2026-12-30.md)
+and [checks after idle exits](../docs/development/lever-cleanup-retired-commands-2026-12-30.md)
 cover control groups and the process-group fallback.
 
 Each thread's harness is spawned into its own Linux v2 control group
