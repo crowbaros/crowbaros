@@ -148,7 +148,10 @@ fn a_first_account_check_that_times_out_leaves_sign_in_unknown_until_a_reply() {
     write_stub_account(&ready, "ready@example.org");
     let gate = slow.join("hold-account");
     std::fs::write(&gate, "").unwrap();
-    let script = common::write_script(&dir.0, &json!({}));
+    let script = common::write_script(
+        &dir.0,
+        &json!({"rules":[{"contains":"hello","steps":[{"step":"text","text":"Hello!"}]}]}),
+    );
     let settings = write_claude_settings(
         &dir.0,
         json!([
@@ -161,7 +164,11 @@ fn a_first_account_check_that_times_out_leaves_sign_in_unknown_until_a_reply() {
         my_uid(),
         my_uid(),
         &["--settings".into(), settings.to_str().unwrap().into()],
-        &[],
+        &[
+            ("ANTHROPIC_API_KEY", ""),
+            ("ANTHROPIC_AUTH_TOKEN", ""),
+            ("CLAUDE_CODE_OAUTH_TOKEN", ""),
+        ],
     );
     let mut person = handshake(&lever.person);
     person.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
@@ -178,10 +185,24 @@ fn a_first_account_check_that_times_out_leaves_sign_in_unknown_until_a_reply() {
     );
     let current = call(&mut person, json!({"op":"status"}));
     assert_eq!(current["harnesses"][0]["state"], "sign-in-unknown", "{current}");
+    let blocked = call(
+        &mut person,
+        json!({"op":"send","instance":"slow","text":"hello","cwd":dir.0}),
+    );
+    assert_eq!(blocked["code"], "refused", "{blocked}");
+    assert!(blocked["message"].as_str().unwrap().contains("Check harnesses"));
+    let check_turn = |person: &mut UnixStream, instance| {
+        let (thread, turn) = send_to(person, None, Some(instance), "hello", &dir.0);
+        let events = turn_events(person, &thread, turn);
+        assert_eq!(text_of(&events), "Hello!", "{events:?}");
+        assert_eq!(events.last().unwrap()["event"], "done");
+    };
+    check_turn(&mut person, "ready");
     std::fs::remove_file(gate).unwrap();
     let refreshed = call(&mut person, json!({"op":"check-instances","id":"slow"}));
     assert_eq!(refreshed["instances"][0]["state"], "signed-in", "{refreshed}");
     assert!(refreshed["instances"][0]["state_detail"].is_null());
+    check_turn(&mut person, "slow");
 }
 
 #[test]

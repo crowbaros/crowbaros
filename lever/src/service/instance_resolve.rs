@@ -490,8 +490,10 @@ impl Service {
                     &format!("Harness instance '{}' is switched off.", inst.name),
                 ));
             }
+            InstanceState::SignInUnknown => {
+                return Err(error_outcome(ErrorCode::Refused, crate::probe::SIGN_IN_UNKNOWN));
+            }
             InstanceState::CheckingSignIn
-            | InstanceState::SignInUnknown
             | InstanceState::NotSignedIn
             | InstanceState::SignedIn
             | InstanceState::Ready => {}
