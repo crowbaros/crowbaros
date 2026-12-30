@@ -277,17 +277,23 @@ impl CopyDelegateEnv {
     }
 
     fn start_delegate_prompt(&mut self, child: &str) {
-        let idle = self.svc.wait_poll_fds().len();
         self.svc.on_wake(&mut self.log);
-        finish_checks(&mut self.svc, &mut self.log, idle);
-        let calls = self.handle.take_calls();
-        assert!(
-            calls
-                .iter()
-                .any(|call| matches!(call, RecordedCall::SendPrompt { thread_id, .. } if thread_id == child)),
-            "expected SendPrompt for {child}, got {calls:?}, resume={}",
-            reply_for(&mut self.svc, &mut self.log, 1, &json!({"op":"resume","thread":child}))
-        );
+        let deadline = Instant::now() + LIMIT;
+        let mut calls = self.handle.take_calls();
+        while !calls
+            .iter()
+            .any(|call| matches!(call, RecordedCall::SendPrompt { thread_id, .. } if thread_id == child))
+        {
+            assert!(
+                Instant::now() < deadline,
+                "expected SendPrompt for {child}, got {calls:?}, resume={}",
+                reply_for(&mut self.svc, &mut self.log, 1, &json!({"op":"resume","thread":child}))
+            );
+            std::thread::sleep(Duration::from_millis(1));
+            let wake = self.svc.on_wake(&mut self.log);
+            assert!(wake.replies.is_empty(), "{:?}", wake.replies[0].message);
+            calls.extend(self.handle.take_calls());
+        }
     }
 }
 
@@ -767,6 +773,7 @@ fn queued_copy_followup_settles_as_changed_when_copy_row_disappears_during_autom
 #[test]
 fn promoted_managed_copy_child_refuses_steer_when_copy_is_reserved() {
     let mut env = CopyDelegateEnv::new();
+    let settled = env.svc.wait_poll_fds().len();
     let (child, task) = env.assign_delegate("promoted-res", "rev-res");
     env.start_delegate_prompt(&child);
     finish_turn(&mut env.svc, &env.handle, &mut env.log, &child, 1);
@@ -848,6 +855,7 @@ fn promoted_managed_copy_child_refuses_steer_when_copy_is_reserved() {
         db.execute("DELETE FROM launch_requests WHERE caller='other'", [])
             .unwrap();
     }
+    finish_checks(&mut env.svc, &mut env.log, settled);
     let idle = env.svc.wait_poll_fds().len();
     assert!(
         request(

@@ -1658,11 +1658,16 @@ fn the_parents_turn_says_which_copies_are_being_made_until_that_is_over() {
             } else {
                 pair.begins(request("work", &members));
             }
-            let told = pair.notes_told(Vec::new(), 60);
+            let mut told = pair.notes_told(Vec::new(), 60);
             let Some(said) = said else {
                 assert!(told.is_empty(), "{told:?}");
                 continue;
             };
+            let deadline = Instant::now() + LIMIT;
+            while told.is_empty() {
+                assert!(Instant::now() < deadline, "{over}");
+                told = pair.notes_told(Vec::new(), 1);
+            }
             let [note] = told.as_slice() else { panic!("{told:?}") };
             let id = note["note"].as_str().unwrap();
             assert_eq!(
