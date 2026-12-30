@@ -78,6 +78,19 @@ pub(crate) fn expire(lever: &RunningLever, point: &Value) {
     tx.commit().unwrap();
 }
 
+pub(crate) fn wait_removed(lever: &RunningLever, id: &Value) {
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
+    let id = id.as_str().unwrap();
+    wait_until("the copy removal to be recorded", || {
+        db.query_row(
+            "SELECT json_extract(setup,'$') IS 'removed' FROM project_copies WHERE id=?1",
+            [id],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap()
+    });
+}
+
 #[test]
 fn only_the_person_sets_retention_and_storage_counts_what_remains_even_outside_the_list() {
     let readme = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md")).unwrap();
@@ -161,9 +174,8 @@ fn a_complete_receipt_can_reclaim_one_copy_and_still_recover_the_project() {
     expire(&lever, &point);
     assert!(working(&draft).exists());
     choose(&mut peer, "forever", "seven-days");
-    wait_until("the fully integrated copy to be reclaimed", || {
-        listed(&mut peer, &project).len() == 1
-    });
+    wait_removed(&lever, &draft["id"]);
+    assert_eq!(listed(&mut peer, &project).len(), 1);
     assert!(!working(&draft).exists());
     assert!(working(&other).exists());
     assert_eq!(fs::read(book.join("text")).unwrap(), b"applied");
@@ -257,9 +269,9 @@ fn only_an_expired_complete_application_still_matching_both_folders_can_release_
         );
     }
     choose(&mut peer, "forever", "seven-days");
-    wait_until("the last eligible copy to settle", || {
-        listed(&mut peer, &project).len() == 7 && !working(&control).exists()
-    });
+    wait_removed(&lever, &control["id"]);
+    assert_eq!(listed(&mut peer, &project).len(), 7);
+    assert!(!working(&control).exists());
     assert_eq!(fs::read(book.join("mine")).unwrap(), b"new project work");
     assert_eq!(fs::read(working(&project_edit).join("mine")).unwrap(), b"mine");
     assert_eq!(fs::read(working(&partial).join("another")).unwrap(), b"left behind");
@@ -314,9 +326,9 @@ fn an_application_never_discards_local_git_history_or_edits_inside_or_outside_th
     fs::write(backup.join("text"), "before review").unwrap();
 
     choose(&mut peer, "forever", "seven-days");
-    wait_until("the complete Git copy to settle", || {
-        listed(&mut peer, &project).len() == 5 && !working(&ready).exists()
-    });
+    wait_removed(&lever, &ready["id"]);
+    assert_eq!(listed(&mut peer, &project).len(), 5);
+    assert!(!working(&ready).exists());
     assert_eq!(git(&book, &["rev-parse", "HEAD"]), head);
     assert_eq!(fs::read(book.join("text")).unwrap(), b"original");
     assert_eq!(git(working(&branch), &["show", "HEAD:text"]), "unpublished");
@@ -368,14 +380,7 @@ fn an_interruption_after_erasure_settles_once_and_preserves_the_receipt_and_orig
     db.execute_batch("DROP TRIGGER pause").unwrap();
     let mut restarted = RunningLever::start(&dir.0, my_uid(), my_uid());
     let mut peer = handshake(&restarted.person);
-    wait_until("the interrupted removal to settle", || {
-        db.query_row(
-            "SELECT json_extract(setup,'$')='removed' FROM project_copies",
-            [],
-            |r| r.get::<_, bool>(0),
-        )
-        .unwrap()
-    });
+    wait_removed(&restarted, &copy["id"]);
     assert_eq!(storage(&mut peer)["bytes"], 0);
     restarted.kill_and_wait();
     let again = RunningLever::start(&dir.0, my_uid(), my_uid());

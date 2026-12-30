@@ -419,7 +419,7 @@ mod rounds;
 
 #[test]
 fn copy_retention_counts_and_reclaims_personal_and_delegated_work_but_deletion_alone_releases_nothing() {
-    use crate::projects::copies::retention::{allocated, choose, expire, integrate, storage};
+    use crate::projects::copies::retention::{allocated, choose, expire, integrate, storage, wait_removed};
 
     let dir = TempDir::new();
     let book = dir.0.join("Book");
@@ -486,10 +486,11 @@ fn copy_retention_counts_and_reclaims_personal_and_delegated_work_but_deletion_a
     expire(&lever, &child_point);
     let lever = restart();
     let mut peer = handshake(&lever.person);
-    wait_until("both integrated copies to settle after a restart", || {
-        let page = call(&mut peer, json!({"op":"project-copies","project":project}));
-        page["copies"].as_array().is_some_and(|items| items.len() == 1)
-    });
+    wait_removed(&lever, &own["copy_id"]);
+    wait_removed(&lever, &task["copy"]["copy_id"]);
+    let page = call(&mut peer, json!({"op":"project-copies","project":project}));
+    assert_eq!(page["copies"].as_array().unwrap().len(), 1);
+    assert_eq!(page["copies"][0]["copy"]["id"], abandoned["copy_id"]);
     assert!(!own_path.exists());
     assert!(!child_path.exists());
     assert_eq!(fs::read(kept.join("draft")).unwrap(), b"my only copy");
