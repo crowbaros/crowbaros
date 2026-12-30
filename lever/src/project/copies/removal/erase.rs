@@ -1,8 +1,8 @@
 use super::inspect::{DEPTH, measure};
 use super::inventory::{Inventory, Saved};
 use super::{
-    Approved, CHANGED, DIRECTORY, File, PREPARED, Path, ProjectCopy, ProjectError, Removal, Result, failure, identity,
-    parent, prepared_name, root, under,
+    Approved, CHANGED, Check, DIRECTORY, File, PREPARED, Path, ProjectCopy, ProjectError, Removal, Result, failure,
+    identity, parent, prepared_name, root, under,
 };
 use rustix::fs::{AtFlags, Dir, FileType, RenameFlags, renameat_with, statat, unlinkat};
 use rustix::io::Errno;
@@ -135,7 +135,7 @@ impl<'a> Staged<'a> {
         root(&self.parent, &self.name, self.copy)?.ok_or_else(|| failure(CHANGED))
     }
 
-    fn check(&self) -> Result<()> {
+    fn check(&self, check: &Check) -> Result<()> {
         let dir = self.directory()?;
         if !self.erasing {
             self.parent.sync_all()?;
@@ -147,7 +147,7 @@ impl<'a> Staged<'a> {
             } else {
                 Inventory::prepare(&self.parent)?
             };
-            let measured = measure(self.copy, &dir, &path, until, inventory, self.removal.automatic, None)?;
+            let measured = measure(self.copy, &dir, &path, until, inventory, check, None)?;
             let seal = self.removal.seal.strip_prefix(PREPARED).unwrap_or(&self.removal.seal);
             if measured.seal != seal || self.removal.automatic && measured.work != super::CopyWork::Clean {
                 return Err(failure(CHANGED));
@@ -199,16 +199,22 @@ impl<'a> Staged<'a> {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn remove(approved: &[Approved]) -> Vec<Outcome> {
-    remove_if_applied(approved, || None::<()>)
+    remove_if_applied(approved, &[], || None::<()>)
 }
 
-pub(crate) fn remove_if_applied<G>(approved: &[Approved], hold_result: impl Fn() -> Option<G>) -> Vec<Outcome> {
+pub(crate) fn remove_if_applied<G>(
+    approved: &[Approved],
+    harnesses: &[(u32, u64)],
+    hold_result: impl Fn() -> Option<G>,
+) -> Vec<Outcome> {
     let staged: Vec<_> = approved.iter().map(Staged::open).collect();
+    let check = Check::new(approved.iter().any(|item| item.removal.automatic), harnesses);
     let checked = staged
         .iter()
         .try_for_each(|step| match step {
-            Ok(Some(folder)) => folder.check(),
+            Ok(Some(folder)) => folder.check(&check),
             Ok(None) => Ok(()),
             Err(error) => Err(error.clone()),
         })
@@ -256,7 +262,7 @@ mod tests {
         let entries = approved(&[&copy]);
         let item = &entries[0];
         let staged = Staged::open(item).unwrap().unwrap();
-        staged.check().unwrap();
+        staged.check(&Check::new(false, &[])).unwrap();
         let name = format!(".discard-{}", item.removal.nonce);
         rename(&staged.parent, &staged.name, &name).unwrap();
         let hidden = path.with_file_name(name);
@@ -272,18 +278,18 @@ mod tests {
         let mut entries = approved(&[&copy]);
         entries[0].removal.automatic = true;
         let staged = Staged::open(&entries[0]).unwrap().unwrap();
-        staged.check().unwrap();
+        staged.check(&Check::new(true, &[])).unwrap();
         assert!(!path.exists());
         assert!(matches!(remove(&entries).as_slice(), [Outcome::Kept(_)]));
         assert!(path.join("page").exists());
         assert!(matches!(
-            remove_if_applied(&entries, || None::<()>).as_slice(),
+            remove_if_applied(&entries, &[], || None::<()>).as_slice(),
             [Outcome::Kept(_)]
         ));
         assert!(path.join("page").exists());
         let recovery = std::sync::Mutex::new(());
         assert!(matches!(
-            remove_if_applied(&entries, || recovery.try_lock().ok()).as_slice(),
+            remove_if_applied(&entries, &[], || recovery.try_lock().ok()).as_slice(),
             [Outcome::Removed]
         ));
         assert!(!path.exists());
@@ -304,7 +310,7 @@ mod tests {
         let path = Path::new(&copy.working.path);
         let nonce = &entries[0].removal.nonce;
         let erasing = path.with_file_name(format!(".discard-{nonce}"));
-        let result = remove_if_applied(&entries, || {
+        let result = remove_if_applied(&entries, &[], || {
             assert!(path.with_file_name(format!(".review-{nonce}")).join("page").exists());
             assert!(path.with_file_name(format!(".approved-{nonce}")).is_file());
             assert!(!erasing.exists());
@@ -367,7 +373,7 @@ mod tests {
             let copy = made(&fixture);
             let entries = approved(&[&copy]);
             let job = Staged::open(&entries[0]).unwrap().unwrap();
-            job.check().unwrap();
+            job.check(&Check::new(false, &[])).unwrap();
             let name = format!(".{step}-{}", job.removal.nonce);
             if step == "discard" {
                 rename(&job.parent, &job.name, &name).unwrap();

@@ -52,8 +52,8 @@ impl Evidence {
         self.due().then_some((held, settings))
     }
 
-    fn inspect(self, plan: Plan) -> Option<Box<Checked>> {
-        let inspection = inspect_copies(Some(&self.keeper), &plan, true);
+    fn inspect(self, plan: Plan, harnesses: &[(u32, u64)]) -> Option<Box<Checked>> {
+        let inspection = inspect_copies(Some(&self.keeper), &plan, true, harnesses);
         if !inspection.clean()
             || !self
                 .application
@@ -144,6 +144,7 @@ impl Service {
         let Some((source, registered)) = self.retention_inputs(&plan) else {
             return;
         };
+        let harnesses = self.copy_harnesses(&plan);
         let evidence = Evidence {
             keeper,
             settings: self.copy_removal_check(),
@@ -152,10 +153,9 @@ impl Service {
             registered,
             period,
         };
-        let _ = self
-            .mcp
-            .removals
-            .start(None, false, false, move || Done::Retention(evidence.inspect(plan)));
+        let _ = self.mcp.removals.start(None, false, false, move || {
+            Done::Retention(evidence.inspect(plan, &harnesses))
+        });
     }
 
     pub(super) fn reclaim_copy(&mut self, checked: Checked, log: &mut Log) -> RequestOutcome {
@@ -173,6 +173,7 @@ impl Service {
         let Ok(entries) = self.record().begin_retention(&pending.plan, &pending.inspection) else {
             return RequestOutcome::default();
         };
-        self.run_removal(None, false, entries, Some(evidence), log)
+        let harnesses = self.copy_harnesses(&pending.plan);
+        self.run_removal(None, false, entries, harnesses, Some(evidence), log)
     }
 }

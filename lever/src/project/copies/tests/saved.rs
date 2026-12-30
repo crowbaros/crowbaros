@@ -1081,18 +1081,18 @@ fn retention_leaves_a_saved_copy_for_review_and_retry_until_publication_finishes
             id: copy.id.clone(),
         };
         plan.prepared_only.insert(copy.id.clone());
-        let automatic = inspect_copies(Some(&keeper), &plan, true);
+        let automatic = inspect_copies(Some(&keeper), &plan, true, &[]);
         assert!(!automatic.clean(), "{automatic:?}");
         assert!(plan.approved(&automatic.seals).is_err());
-        let manual = inspect_copies(Some(&keeper), &plan, false);
+        let manual = inspect_copies(Some(&keeper), &plan, false, &[]);
         assert!(manual.clean(), "{manual:?}");
         assert!(plan.approved(&manual.seals).is_ok());
         recover(&copy, deadline, source.saved.as_ref(), || Ok(())).unwrap();
-        let reserved = inspect_copies(Some(&keeper), &plan, true);
+        let reserved = inspect_copies(Some(&keeper), &plan, true, &[]);
         assert!(!reserved.clean(), "{reserved:?}");
         assert!(plan.approved(&reserved.seals).is_err());
         plan.prepared_only.clear();
-        let published = inspect_copies(Some(&keeper), &plan, true);
+        let published = inspect_copies(Some(&keeper), &plan, true, &[]);
         assert!(published.clean(), "{published:?}");
         assert_ne!(manual.seals, published.seals);
         assert_eq!(fs::read(at(&copy).join("page")).unwrap(), b"original");

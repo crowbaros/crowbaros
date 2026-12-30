@@ -1923,7 +1923,7 @@ impl Service {
                 .slots
                 .get(&key)
                 .is_some_and(|slot| self.slot_has_children(&key, slot))
-            || !matches!(self.retired_work(thread), RetiredWork::None)
+            || !matches!(self.remaining_group_work(thread), RetiredWork::None)
     }
 
     pub(super) fn threads_with_shared_servers(&self) -> impl Iterator<Item = &str> {
@@ -1950,6 +1950,10 @@ impl Service {
         if !self.cgroups.retired(thread) {
             return RetiredWork::None;
         }
+        self.remaining_group_work(thread)
+    }
+
+    fn remaining_group_work(&self, thread: &str) -> RetiredWork {
         let _pass = crate::sys::cleanup_pass();
         let active = self
             .thread_harness(thread)

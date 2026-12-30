@@ -839,12 +839,65 @@ fn copy_review_waits_for_a_departing_harness() {
     check_review_while_busy(desk, |desk| desk.service.kill_departures_of(&key, &mut desk.log));
 }
 
+#[test]
+fn copy_review_waits_for_a_command_in_a_thread_group_after_restart() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let mut desk = desk_in_copy();
+    let mut child = crate::sys::spawn_harness("cat", &[], &[], &[]).unwrap();
+    let root = desk.dir.join("groups");
+    let group = root.join("threads").join(PARENT);
+    let job = group.join("job");
+    fs::create_dir_all(&job).unwrap();
+    fs::write(root.join("cgroup.procs"), "").unwrap();
+    fs::write(group.join("cgroup.procs"), "").unwrap();
+    fs::write(group.join("cgroup.events"), "populated 1\n").unwrap();
+    fs::write(job.join("cgroup.procs"), child.id().to_string()).unwrap();
+    desk.restart();
+    desk.service.set_cgroup_root_for_test(root, &mut desk.log);
+    assert!(!desk.service.cgroups.retired(PARENT));
+    assert!(child.try_wait().unwrap().is_none());
+    check_review_while_busy(desk, |_| {
+        child.wait().unwrap();
+        fs::write(job.join("cgroup.procs"), "").unwrap();
+        fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+    });
+}
+
 fn command_in_copy(desk: &mut Desk) -> std::process::Child {
     let child = crate::sys::spawn_harness("cat", &[], &[], &[]).unwrap();
     desk.service
         .cgroups
         .record_fallback_process(PARENT, child.id(), crate::sys::start_time(child.id()).unwrap());
     child
+}
+
+#[test]
+fn copy_review_waits_for_a_command_still_in_the_folder_after_thread_deletion() {
+    if !crate::sys::in_reaper_test() {
+        return;
+    }
+    let mut desk = desk_in_copy();
+    let id = desk.rows().into_keys().next().unwrap();
+    let path = desk.copies().join(&id);
+    let mut command = Command::new("cat")
+        .current_dir(&path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deleted = desk.service.delete_record(PARENT, None, &mut desk.log);
+    assert_eq!(
+        serde_json::to_value(deleted.reply.unwrap()).unwrap()["reply"],
+        "deleted"
+    );
+    let request = json!({"op":"review-copies","type":"copy","project":desk.project,"id":id});
+    let review = desk.ask(&request);
+    assert!(command.try_wait().unwrap().is_none());
+    command.wait().unwrap();
+    assert_eq!(review["code"], "refused", "{review}");
+    assert!(review["message"].as_str().unwrap().contains("command"), "{review}");
+    assert_eq!(desk.ask(&request)["reply"], "copy-review");
 }
 
 #[test]

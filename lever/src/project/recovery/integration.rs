@@ -170,9 +170,11 @@ pub(crate) fn inspect_copies(
     keeper: Option<&Keeper>,
     plan: &copies::removal::Plan,
     automatic: bool,
+    harnesses: &[(u32, u64)],
 ) -> copies::removal::Inspection {
     let book = std::cell::LazyCell::new(|| keeper?.open().ok());
-    let mut inspection = plan.inspect(automatic, |copy| git_at_start(book.as_ref()?, copy));
+    let check = copies::removal::Check::new(automatic, harnesses);
+    let mut inspection = plan.inspect(&check, |copy| git_at_start(book.as_ref()?, copy));
     inspection.check_git();
     inspection
 }

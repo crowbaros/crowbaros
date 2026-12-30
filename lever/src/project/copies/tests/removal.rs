@@ -39,7 +39,8 @@ pub(super) fn plan(copies: &[&ProjectCopy]) -> Plan {
 }
 
 fn inspect(review: CopyReview) -> Inspection {
-    crate::project::copies::removal::inspect(review, false, |_| None)
+    use crate::project::copies::removal::{Check, inspect};
+    inspect(review, &Check::new(false, &[]), |_| None)
 }
 
 fn checked(copy: &ProjectCopy) -> ReviewedCopy {

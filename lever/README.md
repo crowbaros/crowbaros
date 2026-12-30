@@ -9443,10 +9443,12 @@ with its last saved version. Lever keeps these copies for review too.
 Save anything you need elsewhere before confirming removal.
 
 Before removal Lever runs the [same review](#review-copies-remove-copies)
-as for a person. It skips copies in use, including while a harness is
-shutting down or a command it started is still running. Use **Stop** on
-the thread to end the command. If a thread is renamed during review,
-Lever leaves its copy for the next check.
+as for a person. It waits for a closing harness and checks the thread’s
+control group for commands even after a restart. It also checks whether
+a command it can see is working in the copy or a subfolder, even if you
+moved or deleted the thread. Use **Stop** for commands the thread still
+controls. Otherwise close the command or wait for it to finish. If you
+rename a thread during review, Lever leaves its copy for the next check.
 
 Lever keeps unique, missing or unchecked work for review. Only the
 person can confirm discarding unique work.

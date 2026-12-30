@@ -96,7 +96,8 @@ fn registry(dir: &File, at: &Path) -> Result<Option<u64>> {
     Ok(Some(worktrees.st_ino))
 }
 
-struct Walk {
+struct Walk<'a> {
+    occupied: Option<&'a HashSet<(u64, u64)>>,
     until: Instant,
     remaining: usize,
     bytes: u64,
@@ -141,9 +142,10 @@ fn source_file(source: &File, path: &Path) -> Result<Option<Version>> {
     }
 }
 
-impl Walk {
+impl Walk<'_> {
     fn new(source: File, inventory: Inventory, until: Instant) -> Self {
         Self {
+            occupied: None,
             source,
             until,
             remaining: MAX_FILES,
@@ -273,6 +275,12 @@ impl Walk {
             return Err(failure(UNCHECKED));
         }
         let before = dir.metadata()?;
+        if self
+            .occupied
+            .is_some_and(|folders| folders.contains(&(before.dev(), before.ino())))
+        {
+            return Err(failure(super::IN_USE));
+        }
         let level = self.ignores.stack.len();
         if self.git.is_some() && !hidden {
             self.ignores.read(dir, at)?;
@@ -405,7 +413,7 @@ pub(super) fn measure(
     working: &Path,
     until: Instant,
     inventory: Inventory,
-    automatic: bool,
+    check: &super::Check,
     git_start: Option<GitFiles>,
 ) -> Result<Measured> {
     match under(dir, Path::new(UPDATE), INSPECT) {
@@ -414,11 +422,12 @@ pub(super) fn measure(
         Err(_) => return Err(failure(UNCHECKED)),
     }
     let mut walk = Walk::new(verify(&copy.source)?, inventory, until);
+    walk.occupied = Some(check.occupied.as_ref().map_err(|_| failure(UNCHECKED))?);
     walk.git_start = git_start;
     walk.git = copy
         .git
         .as_ref()
-        .map(|_| GitWork::read(copy, working, &mut walk.ignores, until, automatic))
+        .map(|_| GitWork::read(copy, working, &mut walk.ignores, until, check.automatic))
         .transpose()?;
     walk.bytes = dir.metadata()?.blocks().saturating_mul(512);
     walk.seal.update(copy.working.identity.as_bytes());

@@ -1546,6 +1546,12 @@ for line in sys.stdin:
         (home / f"fork-replied-{owner}").touch()
 
 if owner and (home / f"leave-command-{owner}").exists():
-    child = subprocess.Popen(["sleep", "60"], cwd=cwd, stdin=subprocess.DEVNULL,
+    program = """import os, sys, time
+deadline = time.monotonic() + 60
+while os.path.exists(sys.argv[1]) and time.monotonic() < deadline:
+    time.sleep(0.05)
+"""
+    child = subprocess.Popen([sys.executable, "-c", program, home / f"leave-command-{owner}"],
+                             cwd=cwd, stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     (home / f"child-{owner}").write_text(str(child.pid))

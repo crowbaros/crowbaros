@@ -47,6 +47,32 @@ pub fn descendants(pid: u32) -> Vec<u32> {
     ProcessTree::current(|tree| tree.descendants(pid))
 }
 
+pub(crate) fn working_folders_except(harnesses: &[(u32, u64)]) -> io::Result<HashSet<(u64, u64)>> {
+    use std::os::unix::fs::MetadataExt;
+
+    let mut folders = HashSet::new();
+    for entry in std::fs::read_dir("/proc")? {
+        let entry = entry?;
+        let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<u32>().ok()) else {
+            continue;
+        };
+        if harnesses
+            .iter()
+            .any(|&(id, began)| id == pid && start_time(pid) == Some(began))
+        {
+            continue;
+        }
+        match std::fs::metadata(entry.path().join("cwd")) {
+            Ok(dir) => {
+                folders.insert((dir.dev(), dir.ino()));
+            }
+            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(folders)
+}
+
 thread_local! {
     static CLEANUP: RefCell<Option<Cleanup>> = const { RefCell::new(None) };
 }

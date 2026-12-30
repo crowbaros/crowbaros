@@ -211,6 +211,17 @@ impl Service {
         Ok(plan)
     }
 
+    fn copy_harnesses(&self, plan: &Plan) -> Vec<(u32, u64)> {
+        plan.users
+            .iter()
+            .flatten()
+            .filter_map(|id| {
+                let harness = self.thread_harness(id)?;
+                harness.pid().zip(harness.start_time())
+            })
+            .collect()
+    }
+
     fn check_copy_users(&self, plan: &mut Plan) {
         let _pass = crate::sys::cleanup_pass();
         let record = self.recorded();
@@ -338,8 +349,9 @@ impl Service {
             Err(outcome) => return outcome,
         };
         let keeper = self.recovery_keeper();
+        let harnesses = self.copy_harnesses(&plan);
         let started = self.mcp.removals.start(Some(peer), bridge, false, move || {
-            let inspection = inspect_copies(keeper.as_ref(), &plan, false);
+            let inspection = inspect_copies(keeper.as_ref(), &plan, false, &harnesses);
             Done::Review(Box::new(Pending {
                 plan,
                 inspection,
@@ -476,7 +488,8 @@ impl Service {
             Ok(approved) => approved,
             Err(error) => return failure(agent.is_some(), &error),
         };
-        self.run_removal(Some(peer), agent.is_some(), entries, None, log)
+        let harnesses = self.copy_harnesses(&pending.plan);
+        self.run_removal(Some(peer), agent.is_some(), entries, harnesses, None, log)
     }
 
     fn run_removal(
@@ -484,16 +497,14 @@ impl Service {
         peer: Option<u64>,
         agent: bool,
         entries: Vec<Approved>,
+        harnesses: Vec<(u32, u64)>,
         evidence: Option<retention::Evidence>,
         log: &mut Log,
     ) -> RequestOutcome {
         let started = self.mcp.removals.start(peer, agent, true, move || {
             let outcomes = entries
                 .chunk_by(|a, b| a.removal.batch == b.removal.batch)
-                .flat_map(|batch| match &evidence {
-                    Some(proof) => removal::remove_if_applied(batch, || proof.hold_result()),
-                    None => removal::remove(batch),
-                })
+                .flat_map(|batch| removal::remove_if_applied(batch, &harnesses, || evidence.as_ref()?.hold_result()))
                 .collect();
             Done::Removed(entries, outcomes)
         });
@@ -512,7 +523,7 @@ impl Service {
         if let Ok(recovery) = saved
             && !recovery.pending.is_empty()
         {
-            self.run_removal(None, false, recovery.pending, None, log);
+            self.run_removal(None, false, recovery.pending, Vec::new(), None, log);
         }
     }
 
