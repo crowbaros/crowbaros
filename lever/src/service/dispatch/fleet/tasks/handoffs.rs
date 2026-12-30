@@ -2,7 +2,8 @@ use super::{Failure, Service, TaskContact, refused, reply, request, wire};
 use crate::store::{DelegateGroup, FleetGroup};
 use crowbar_protocol::lever::{
     DelegateCapacity, ErrorCode, FleetAssignment, FleetDestination, FleetMachine, FleetPair, FleetReply, FleetReport,
-    FleetRequest, FleetTarget, FleetTaskCall, FleetTaskReport, FleetTaskState, FleetTaskView, FleetWork, Reply,
+    FleetRequest, FleetTarget, FleetTaskCall, FleetTaskReceipt, FleetTaskReport, FleetTaskState, FleetTaskView,
+    FleetWork, Reply,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -27,7 +28,8 @@ struct Route {
 
 #[derive(Serialize)]
 pub(in crate::service) struct Offer {
-    offer: String,
+    #[serde(rename = "offer")]
+    id: String,
     machine: FleetMachine,
     thread: String,
     capacity: Option<DelegateCapacity>,
@@ -35,14 +37,25 @@ pub(in crate::service) struct Offer {
 }
 
 impl Handoffs {
-    fn remove(&mut self, peer: u64) {
-        self.routes.remove(&peer);
+    pub(super) fn received(&mut self, receipt: &FleetTaskReceipt) {
+        for route in self.routes.values_mut() {
+            if route.following.contains_key(&receipt.id.task)
+                && receipt.id.parent == route.parent
+                && receipt.id.thread == route.offer.thread
+                && receipt.id.goes_to(&route.destination.pair)
+            {
+                route.offer.capacity = receipt.limits.capacity;
+                if receipt.state.ended() {
+                    route.following.remove(&receipt.id.task);
+                }
+            }
+        }
     }
 
     fn offered(&self, parent: &str, id: &str) -> Option<&Route> {
         self.routes
             .values()
-            .find(|route| route.active && route.parent == parent && route.offer.offer == id)
+            .find(|route| route.active && route.parent == parent && route.offer.id == id)
     }
 
     fn open(&mut self, peer: u64, parent: String, expected: &str, result: &FleetReply) -> bool {
@@ -62,7 +75,7 @@ impl Handoffs {
             return false;
         };
         if thread != expected
-            || self.routes.len() >= 16
+            || self.routes.len() >= crate::fleet::MAX_CONNECTIONS
             || self.routes.values().any(|route| {
                 route.parent == parent && route.destination.pair == destination.pair && route.offer.thread == *thread
             })
@@ -70,7 +83,7 @@ impl Handoffs {
             return false;
         }
         let offer = Offer {
-            offer: crate::sys::random_hex(12),
+            id: crate::sys::random_hex(12),
             machine: destination.pair.peer.clone(),
             thread: thread.clone(),
             capacity: *capacity,
@@ -102,7 +115,7 @@ impl Service {
                 .recorded()
                 .open_handoffs(&route.parent, &route.destination.pair, &route.offer.thread)
             else {
-                self.peers.handoffs.remove(peer);
+                self.peers.handoffs.routes.remove(&peer);
                 return Some(refused("Lever could not check the assignments. Open the route again."));
             };
             if let Some(route) = self.peers.handoffs.routes.get_mut(&peer) {
@@ -112,7 +125,7 @@ impl Service {
             return Some(wire::RequestOutcome::default());
         }
         if !route.active && matches!(action, FleetRequest::Cancel {}) {
-            self.peers.handoffs.remove(peer);
+            self.peers.handoffs.routes.remove(&peer);
             return Some(wire::RequestOutcome {
                 reply: Some(Reply::Fleet(Box::new(FleetReply::Cancelled {})).into()),
                 ..Default::default()
@@ -131,7 +144,7 @@ impl Service {
             .map(|(&peer, route)| (peer, route.active))
             .collect();
         for (peer, active) in ends {
-            self.peers.handoffs.remove(peer);
+            self.close_handoff_route(peer);
             if active {
                 self.peers.keep_reply(reply(peer, Err(Failure::Unpaired)));
             }
@@ -232,6 +245,7 @@ impl Service {
         if !self.offers_main_tools(&group.thread)
             || route.destination.pair != assignment.pair
             || route.offer.thread != assignment.thread
+            || route.offer.capacity.is_none()
             || !route.offer.targets.iter().any(|target| target.offers(&assignment.work))
         {
             return Err(refused(CHANGED));
@@ -252,7 +266,7 @@ impl Service {
         };
         let Some(route) = self.peers.handoffs.routes.values_mut().find(|route| {
             route.active
-                && route.offer.offer == offer
+                && route.offer.id == offer
                 && route.parent == *thread
                 && route.destination.pair == saved.pair
                 && route.offer.thread == saved.id.thread
@@ -444,25 +458,10 @@ impl Service {
             );
             return;
         }
-        if matches!(&saved.summary, FleetTaskView::Outgoing { unconfirmed: false, child, state, limits, independent, notice, .. }
-            if *child == receipt.child && *state == receipt.state && *limits == Some(receipt.limits)
-                && *independent == receipt.independent && *notice == receipt.notice)
-        {
-            return;
-        }
-        let change = self
-            .record()
-            .fleet_contact(&saved, false)
-            .and_then(|(contact, _)| self.record().reconcile_fleet(contact, receipt));
-        match change {
+        match self.record().observe_handoff(contact, receipt) {
             Ok(event) => {
                 effects.broadcasts.extend(event);
-                if let Some(route) = self.peers.handoffs.routes.get_mut(&peer) {
-                    route.offer.capacity = receipt.limits.capacity;
-                    if receipt.state.ended() {
-                        route.following.remove(task);
-                    }
-                }
+                self.peers.handoffs.received(receipt);
             }
             Err(_) => {
                 self.close_handoff_route(peer);

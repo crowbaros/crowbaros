@@ -3,7 +3,7 @@ mod transport;
 mod trust;
 mod worker;
 
-pub(crate) use hub::{Fleet, Update};
+pub(crate) use hub::{Fleet, MAX_CONNECTIONS, Update};
 pub(crate) use worker::{ProjectContact, ProjectJob, Route};
 
 use crowbar_protocol::lever::ErrorCode;

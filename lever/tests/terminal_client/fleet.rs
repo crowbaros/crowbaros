@@ -20,10 +20,11 @@ fn the_parent_offers_only_the_machine_and_thread_that_the_terminal_verified() {
     let pair = json!({"local":local,"peer":{"id":id,"name":"Desk"},"pairing":"session"});
     let address = "127.0.0.1:1234";
     let destination = json!({"pair":pair,"address":address});
-    for (thread, at) in [
-        ("t-other", address),
-        ("t-owner", "127.0.0.1:4321"),
-        ("t-owner", address),
+    for (thread, at, available) in [
+        ("t-other", address, true),
+        ("t-owner", "127.0.0.1:4321", true),
+        ("t-owner", address, true),
+        ("t-owner", address, false),
     ] {
         let client = lab
             .agent(&["fleet", "handoffs", "t-parent", &id, address, "t-owner"])
@@ -43,10 +44,15 @@ fn the_parent_offers_only_the_machine_and_thread_that_the_terminal_verified() {
             json!({"op":"fleet","action":"handoffs","parent":"t-parent",
             "thread":"t-owner","destination":destination})
         );
+        let targets = if available {
+            json!([{"instance":"review","access":["commands"],"models":[{"id":"example","efforts":["high"]}]}])
+        } else {
+            json!([])
+        };
         write_framed(
             &mut person,
             &json!({"reply":"fleet","result":"received","destination":{"pair":pair,"address":at},
-            "response":{"report":"task","outcome":"targets","thread":thread,"targets":[],
+            "response":{"report":"task","outcome":"targets","thread":thread,"targets":targets,
                 "capacity":{"active":1,"available":2,"limit":3}}}),
         );
         let matches = thread == "t-owner" && at == address;
@@ -62,15 +68,11 @@ fn the_parent_offers_only_the_machine_and_thread_that_the_terminal_verified() {
         let ran = Ran::of(client.wait_with_output().unwrap());
         assert_ne!(ran.status, 0, "{ran:?}");
         if matches {
-            for text in [
-                "Verified thread t-owner on Desk",
-                "t-parent",
-                "Review each brief",
-                "Ctrl+C",
-                "Stop",
-            ] {
+            for text in ["Verified thread t-owner on Desk", "t-parent", "Ctrl+C", "Stop"] {
                 assert!(ran.err.contains(text), "{ran:?}");
             }
+            assert_eq!(ran.err.contains("Review each brief"), available, "{ran:?}");
+            assert_eq!(ran.err.contains("No new handoffs"), !available, "{ran:?}");
         } else {
             assert!(ran.err.contains("another machine or thread"), "{ran:?}");
         }

@@ -161,6 +161,19 @@ fn check_targets(lever: &mut Connection, selected: &FleetDestination, check: Che
         identity(&destination.pair.peer)
     );
     limits(capacity);
+    if let Check::Handoffs { parent, .. } = check {
+        if capacity.is_some() && !targets.is_empty() {
+            eprintln!(
+                "The Agent in {} can propose read-only work here. Review each brief in that thread before sending.",
+                parent.escape_debug()
+            );
+        } else {
+            eprintln!(
+                "No new handoffs available for {}. Reopen this route to check for targets again.",
+                parent.escape_debug()
+            );
+        }
+    }
     if let Check::Member(member) = check {
         if capacity.is_none() || !targets.iter().any(|target| target.offers(&member.work)) {
             eprintln!(
@@ -205,10 +218,6 @@ pub(super) fn handoffs(
     if checked != Ended::Done {
         return Ok(checked);
     }
-    eprintln!(
-        "The Agent in {} can propose read-only work here. Review each brief in that thread before sending.",
-        parent.escape_debug()
-    );
     eprintln!(
         "Following results and Stop for this parent and destination. Ctrl+C ends this route. Accepted work can continue."
     );

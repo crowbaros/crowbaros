@@ -417,7 +417,8 @@ fn the_owner_keeps_the_member_and_group_position_bound_after_deletion() {
 fn handoff_recovery_selects_only_contacted_members_of_the_exact_parent_pairing_and_destination() {
     let store = store_in_temp("handoff-recovery");
     let terminal = assign(&store, &["B"]).pop().unwrap();
-    contact(&store, &terminal);
+    let manual = contact(&store, &terminal);
+    assert!(store.observe_handoff(manual, &terminal, 13).is_err());
     let make = |offer: &str, pair: FleetPair, thread: &str, work: FleetWork| {
         DelegateGroup::for_fleet(
             "parent".into(),
@@ -443,9 +444,14 @@ fn handoff_recovery_selects_only_contacted_members_of_the_exact_parent_pairing_a
         .unwrap();
     let id = &receipt.tasks[0].task;
     let outgoing = stored(&store, id);
+    let mut working = FleetTaskReceipt {
+        id: outgoing.id.clone(),
+        ..terminal
+    };
     let open = |parent, pair: &FleetPair, thread| store.open_handoffs(parent, pair, thread).unwrap();
     assert!(open("parent", &pair("B"), "owner").is_empty());
-    let (contact, _) = store.fleet_contact(&outgoing, false).unwrap();
+    assert!(store.observe_handoff(0, &working, 13).is_err());
+    let generation = contact(&store, &working);
     let current = make("next", pair("B"), "owner", work());
     let (retry, same) = store.prior_group(&current).unwrap().unwrap();
     assert!(same);
@@ -473,13 +479,24 @@ fn handoff_recovery_selects_only_contacted_members_of_the_exact_parent_pairing_a
     assert!(open("parent", &pair("C"), "owner").is_empty());
     assert!(open("parent", &changed, "owner").is_empty());
     assert!(open("parent", &pair("B"), "other").is_empty());
+    store.reconcile_fleet(generation, &working, 14).unwrap().unwrap();
+    assert!(store.observe_handoff(generation, &working, 15).unwrap().is_none());
+    assert_eq!(stored(&store, id).contact, generation);
+    working.state = State::LocalDecision;
+    let changed = store.observe_handoff(generation, &working, 16).unwrap().unwrap();
+    assert!(changed.ready.is_none());
+    assert_eq!(stored(&store, id).contact, generation + 1);
+    assert!(store.observe_handoff(generation, &working, 17).is_err());
     let done = FleetTaskReceipt {
-        id: outgoing.id,
         state: State::Done,
         result: Some("Checked.".into()),
-        ..terminal
+        ..working
     };
-    let finished = store.reconcile_fleet(contact, &done, 15).unwrap().unwrap();
+    let finished = store.observe_handoff(generation + 1, &done, 18).unwrap().unwrap();
+    assert!(finished.ready.is_some());
+    assert_eq!(finished.assignment.1.excerpt.as_deref(), Some("Checked."));
+    assert_eq!(stored(&store, id).contact, generation + 2);
+    assert!(store.observe_handoff(generation + 2, &done, 19).is_err());
     assert!(matches!(
         finished.assignment.1.fleet.as_deref(),
         Some(FleetTaskView::Outgoing { handoff: true, .. })

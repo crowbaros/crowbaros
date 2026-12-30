@@ -342,6 +342,25 @@ impl Store {
         receipt: &FleetTaskReceipt,
         now: i64,
     ) -> Result<Option<FinishedTask>, String> {
+        self.apply_fleet_receipt(contact, receipt, now, false)
+    }
+
+    pub(crate) fn observe_handoff(
+        &self,
+        contact: i64,
+        receipt: &FleetTaskReceipt,
+        now: i64,
+    ) -> Result<Option<FinishedTask>, String> {
+        self.apply_fleet_receipt(contact, receipt, now, true)
+    }
+
+    fn apply_fleet_receipt(
+        &self,
+        contact: i64,
+        receipt: &FleetTaskReceipt,
+        now: i64,
+        observing: bool,
+    ) -> Result<Option<FinishedTask>, String> {
         self.all_or_none("match the result to the paired assignment", || {
             let id = &receipt.id;
             let Some(saved) = self.fleet_outgoing(&id.parent, &id.task)? else {
@@ -361,7 +380,8 @@ impl Store {
             };
             if contact <= 0
                 || contact != saved.contact
-                || !saved.ended && !*unconfirmed
+                || observing && (!*handoff || saved.ended)
+                || !observing && !saved.ended && !*unconfirmed
                 || !receipt.matches(&saved.id, &saved.pair)
                 || child.is_some() && child != &receipt.child
                 || *independent && !receipt.independent
@@ -392,13 +412,17 @@ impl Store {
                 unconfirmed: false,
                 independent: receipt.independent,
             };
+            if observing && summary == saved.summary {
+                return Ok(None);
+            }
             self.conn
                 .execute(
-                    "UPDATE fleet_outbox SET summary=?2,answer=?3 WHERE task=?1",
+                    "UPDATE fleet_outbox SET summary=?2,answer=?3,contact=contact+?4 WHERE task=?1",
                     params![
                         id.task,
                         serde_json::to_string(&summary).map_err(|e| e.to_string())?,
-                        receipt.result
+                        receipt.result,
+                        observing
                     ],
                 )
                 .map_err(failed)?;

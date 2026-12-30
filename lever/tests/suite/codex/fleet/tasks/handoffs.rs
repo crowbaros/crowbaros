@@ -166,6 +166,12 @@ fn a_verified_offer_is_local_to_one_parent_and_cannot_carry_implicit_context_or_
     for refusal in &replies.as_array().unwrap()[1..] {
         assert!(refusal["error"].is_string(), "{refusal}");
     }
+    let local = json!({"op":"set-delegation","expected":{},"delegation":{"disabled":["fixture"]}});
+    assert_eq!(call(&mut origin.person, local)["reply"], "ok");
+    let remote_only = origin.ask_agent(json!([targets()]));
+    assert_eq!(remote_only[0]["paired"][0]["offer"], offered, "{remote_only}");
+    assert_eq!(remote_only[0]["targets"], json!([]));
+    assert!(remote_only[0]["capacity"]["available"].is_number());
     let (other, n) = send(&mut origin.person, None, "A separate thread");
     turn_events(&mut origin.person, &other, n);
     let turn = send_calls(
@@ -286,6 +292,66 @@ fn closing_the_persons_route_or_removing_the_pair_invalidates_an_open_approval()
     assert!(origin.tasks().is_empty());
     assert!(owner.tasks().is_empty());
     assert!(origin.ask_agent(json!([targets()]))[0].get("paired").is_none());
+}
+
+#[test]
+fn stopping_the_parent_withdraws_its_card_and_a_late_allow_cannot_send_work() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_accepted, address) = owner.route(&pair);
+    let _control = open(&origin, &owner, &pair, address);
+    let offer = origin.offer(&owner, &pair);
+    let (turn, card) = origin.propose(json!([give(&offer, "wait")]));
+    let mut person = handshake(&origin.lever.person);
+    let mut answer = json!({"op":"answer","thread":origin.thread,"request":card["request"],"answer":"always"});
+    assert_eq!(call(&mut person, answer.clone())["reply"], "error");
+    let stop = json!({"op":"stop","thread":origin.thread});
+    assert_eq!(call(&mut person, stop)["reply"], "ok");
+    answer["answer"] = json!("once");
+    assert_eq!(call(&mut person, answer)["reply"], "error");
+    turn_events(&mut origin.person, &origin.thread, turn);
+    assert!(origin.tasks().is_empty());
+    assert!(owner.tasks().is_empty());
+    assert!(!owner.directory.0.join("reviews").exists());
+}
+
+#[test]
+fn a_new_pairing_with_the_same_machine_cannot_take_over_an_accepted_handoff() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_accepted, address) = owner.route(&pair);
+    let mut control = open(&origin, &owner, &pair, address);
+    let offer = origin.offer(&owner, &pair);
+    let (turn, card) = origin.propose(json!([give(&offer, "wait")]));
+    let replies = origin.respond(turn, &card, "once");
+    let task = replies[0]["tasks"][0]["task"].as_str().unwrap();
+    let child = &replies[0]["tasks"][0]["fleet"]["child"];
+    assert_eq!(owner.tasks()[0]["child"], *child);
+    revoke(&origin.lever, &pair);
+    assert!(read(&mut control).is_err());
+    assert_eq!(origin.tasks()[0]["fleet"]["unconfirmed"], true);
+    revoke(&owner.lever, &pair.reversed());
+    let renewed = pair_machines(&origin.lever, &owner.lever);
+    assert_eq!(renewed.peer, pair.peer);
+    assert_ne!(renewed.pairing, pair.pairing);
+    let (_accepted, address) = owner.route(&renewed);
+    let _control = open(&origin, &owner, &renewed, address);
+    let fresh = origin.offer(&owner, &renewed);
+    assert_ne!(fresh, offer);
+    assert!(origin.ask_agent(json!([give(&offer, "wait")]))[0]["error"].is_string());
+    let group = &replies[0]["group"];
+    let pending = lifecycle::cancel(&mut origin, json!({"group":group}));
+    assert_eq!(pending["reply"], "ok", "{pending}");
+    rejected(&mut origin.person, sync(&origin.thread, task, address, false));
+    assert_eq!(origin.tasks()[0]["fleet"]["state"], "stopping");
+    assert_eq!(lifecycle::close(&mut origin, task)["result"], "closed-task");
+    assert_eq!(origin.tasks()[0]["fleet"]["state"], "outcome-unknown");
+    let owned = owner.tasks();
+    assert_eq!(owned.len(), 1);
+    assert_eq!(owned[0]["child"], *child);
+    assert_eq!(owned[0]["state"], "working");
 }
 
 #[test]

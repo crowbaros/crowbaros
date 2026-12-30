@@ -312,6 +312,31 @@ impl Service {
         outcome
     }
 
+    fn match_member_receipt(
+        &mut self,
+        task: &str,
+        contact: i64,
+        answer: &FleetReply,
+    ) -> Result<Option<wire::Broadcast>, wire::RequestOutcome> {
+        let invalid = || refused("Lever could not match this receipt. Check the assignment again.");
+        let FleetReply::Received {
+            response: FleetReport::Task(report),
+            ..
+        } = answer
+        else {
+            return Err(invalid());
+        };
+        let FleetTaskReport::Receipt(receipt) = report.as_ref() else {
+            return Err(invalid());
+        };
+        if receipt.id.task != task {
+            return Err(invalid());
+        }
+        let event = self.record().reconcile_fleet(contact, receipt).map_err(|_| invalid())?;
+        self.peers.handoffs.received(receipt);
+        Ok(event)
+    }
+
     pub(super) fn complete_fleet_contact(
         &mut self,
         peer: u64,
@@ -324,26 +349,21 @@ impl Service {
                 self.observed_handoff(peer, &task, contact, result, effects);
                 return;
             }
-            (
-                Some(TaskContact::Member {
-                    contact,
-                    task,
-                    agent: Some(saved),
-                }),
-                _,
-            ) => {
-                if let Ok(FleetReply::Received {
-                    response: FleetReport::Task(report),
-                    ..
-                }) = &result
-                    && let FleetTaskReport::Receipt(receipt) = report.as_ref()
-                    && receipt.id.task == task
-                    && let Ok(event) = self.record().reconcile_fleet(contact, receipt)
-                {
-                    effects.broadcasts.extend(event);
+            (Some(TaskContact::Member { contact, task, agent }), response) => {
+                if let Ok(answer) = response {
+                    match self.match_member_receipt(&task, contact, answer) {
+                        Ok(event) => effects.broadcasts.extend(event),
+                        Err(outcome) if agent.is_none() => {
+                            effects.push_outcome(Some(peer), outcome);
+                            return;
+                        }
+                        Err(_) => (),
+                    }
                 }
-                effects.push_outcome(Some(peer), self.handoff_receipt(peer, saved));
-                return;
+                if let Some(saved) = agent {
+                    effects.push_outcome(Some(peer), self.handoff_receipt(peer, saved));
+                    return;
+                }
             }
             (Some(TaskContact::Offer { parent, thread }), Ok(answer)) => {
                 if !self.offered_handoffs(peer, parent, &thread, answer) {
@@ -369,36 +389,6 @@ impl Service {
                 let outcome = self.check_fleet_assignment(peer, *request, None);
                 effects.push_outcome(Some(peer), outcome);
                 return;
-            }
-            (
-                Some(TaskContact::Member {
-                    contact,
-                    task,
-                    agent: None,
-                }),
-                Ok(FleetReply::Received {
-                    response: FleetReport::Task(report),
-                    ..
-                }),
-            ) => {
-                let FleetTaskReport::Receipt(receipt) = report.as_ref() else {
-                    effects.replies.push(reply(peer, Err(Failure::Verification)));
-                    return;
-                };
-                if receipt.id.task != task {
-                    effects.replies.push(reply(peer, Err(Failure::Verification)));
-                    return;
-                }
-                match self.record().reconcile_fleet(contact, receipt) {
-                    Ok(event) => effects.broadcasts.extend(event),
-                    Err(_) => {
-                        effects.push_outcome(
-                            Some(peer),
-                            refused("Lever could not match this receipt. Check the assignment again."),
-                        );
-                        return;
-                    }
-                }
             }
             (None, Ok(FleetReply::Revoked { pair })) => match self.record().fleet_revoked(pair) {
                 Ok(changes) => effects.broadcasts.extend(changes),

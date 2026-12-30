@@ -176,11 +176,12 @@ impl Service {
             {
                 let saved = self
                     .recorded()
-                    .outgoing_task(&receipt.thread, &member.task)
+                    .group_tasks(&receipt.thread, &receipt.group)
                     .ok()
-                    .flatten();
+                    .and_then(|group| group.into_iter().find(|task| task.id == member.task))
+                    .and_then(|task| task.fleet);
                 let message = if let Some(saved) = saved {
-                    **fleet = saved.summary;
+                    *fleet = saved;
                     match fleet.status() {
                         Some(FleetTaskState::Unsent) => "Saved here. Ask the person to send it with fleet sync.",
                         Some(FleetTaskState::Unconfirmed) => {
@@ -189,6 +190,7 @@ impl Service {
                         Some(FleetTaskState::LocalDecision) => "A decision waits on the assigned machine.",
                         Some(FleetTaskState::Question) => "Ask the person to check the question with fleet decide.",
                         Some(FleetTaskState::Refused) => "The destination refused this assignment.",
+                        Some(FleetTaskState::Stopping) => "Stop is pending. Only the assigned machine can confirm it.",
                         _ => "Keep the task ID for Stop or task_result. The assigned machine confirms the outcome.",
                     }
                 } else {
@@ -279,6 +281,9 @@ impl Service {
             Vec::new()
         };
         outcome.reply = Some(if !paired.is_empty() && capacity.is_some() {
+            if !targets.iter().any(takes_work) {
+                targets.clear();
+            }
             let mut reply = serde_json::json!(choices);
             reply["paired"] = serde_json::json!(paired);
             tool_json(&reply)
