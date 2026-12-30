@@ -79,8 +79,8 @@ title. A read with missing turns says so.
    Otherwise it uses the destination's enabled default. Choose access
    there before continuing. Nothing runs on arrival. On the first
    message Lever gives the new harness session a bounded history,
-   identified as context from another machine. Prior approvals grant no access. Choose a local folder
-   separately if needed.
+   identified as context from another machine. Prior approvals grant no
+   access. Choose a local folder separately if needed.
 
 The source keeps a read-only archive. In **Archived**, choose **Paired
 threads** to check the move. Files, folder associations, project
@@ -146,8 +146,11 @@ cannot issue thread operations.
 
 Each transfer binds both public IDs, the confirmed pairing, the source
 thread, the destination instance and a digest of the permitted history.
-The destination checks for a saved receipt before accepting data. A
-ready response alone cannot complete a move. Lever rechecks the source
+The source revision covers the whole transfer and the source thread's
+settings. A different thread, harness or pairing requires a new review.
+An address change still requires the same verified peer. The destination
+checks for a saved receipt before accepting data. A ready response alone
+cannot complete a move. Lever rechecks the source
 after that response and commits its retirement and pending history
 together before sending the history. The destination checks the history
 and commits the new thread and receipt together. Lever uses SQLite’s

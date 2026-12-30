@@ -192,7 +192,7 @@ fn two_reviewed_destinations_cannot_both_receive_one_conversation_even_when_the_
     let id = completed(&owner, "Choose the heading");
     let selected = proposed(&owner, &to, &id);
     let competing = proposed(&owner, &elsewhere, &id);
-    assert_eq!(selected.source_revision, competing.source_revision);
+    assert_ne!(selected.source_revision, competing.source_revision);
     assert_eq!(selected.transfer.revision, competing.transfer.revision);
     let mut later = Relay::start(&owner, competing.clone());
     let mut earlier = Relay::start(&owner, selected.clone());
@@ -256,4 +256,37 @@ fn changing_the_selected_pair_invalidates_an_otherwise_unchanged_review() {
         (true, false, 0, 0)
     );
     assert!(list_threads(&intended, None, None).0.threads.is_empty());
+}
+
+#[test]
+fn identical_conversations_cannot_borrow_each_others_move_review() {
+    let a = TempDir::new();
+    let b = TempDir::new();
+    let owner = start(&a.0);
+    let receiver = start(&b.0);
+    let pair = pair_machines(&owner, &receiver);
+    let (_sharing, to) = share(&receiver, &pair.reversed(), true);
+    let db = rusqlite::Connection::open(owner.database()).unwrap();
+    for id in ["t-chapter", "t-notes"] {
+        unrelated_thread(&owner, id);
+        db.execute(
+            "INSERT INTO turns(thread_id,turn_number,message,answer,state,created_at,from_person)
+             VALUES(?1,1,'Pick the heading','Book','done',1,1)",
+            [id],
+        )
+        .unwrap();
+    }
+    let mut selected = proposed(&owner, &to, "t-chapter");
+    let other = proposed(&owner, &to, "t-notes");
+    assert_eq!(selected.transfer.revision, other.transfer.revision);
+    selected.transfer.thread = other.transfer.thread.clone();
+    assert_eq!(selected.transfer, other.transfer);
+    assert_ne!(selected.source_revision, other.source_revision);
+    assert!(ask(&owner, Request::Move { review: selected }).is_err());
+    let (local, pending) = list_threads(&owner, None, None);
+    assert!(local.threads.iter().all(|row| !row.archived));
+    assert!(pending.is_empty());
+    assert!(list_threads(&receiver, None, None).0.threads.is_empty());
+    let received = move_to(&owner, &other);
+    assert_eq!(list_threads(&receiver, None, None).0.threads[0].thread, received);
 }

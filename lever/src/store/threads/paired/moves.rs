@@ -59,8 +59,8 @@ impl Store {
             ))?;
         let source: String = self.conn.query_row(
             "SELECT json_array(title,cwd,project_id,project_state,harness_instance,model,mode,updated_at,
-                (SELECT max(turn_number) FROM turns WHERE thread_id=?1),?2) FROM threads WHERE id=?1",
-            params![id, instance],
+                (SELECT max(turn_number) FROM turns WHERE thread_id=?1)) FROM threads WHERE id=?1",
+            [id],
             |r| r.get(0),
         )?;
         let mut history = MovedHistory {
@@ -103,17 +103,18 @@ impl Store {
             return Err(TOO_LARGE);
         }
         let pair = &destination.pair;
+        let transfer = ThreadTransfer {
+            source: pair.local.id.clone(),
+            destination: pair.peer.id.clone(),
+            pairing: pair.pairing.clone(),
+            thread: id.into(),
+            instance: instance.into(),
+            revision: digest(body.as_bytes()),
+        };
         let review = ReviewThreadMove {
             destination: destination.clone(),
-            transfer: ThreadTransfer {
-                source: pair.local.id.clone(),
-                destination: pair.peer.id.clone(),
-                pairing: pair.pairing.clone(),
-                thread: id.into(),
-                instance: instance.into(),
-                revision: digest(body.as_bytes()),
-            },
-            source_revision: digest(source.as_bytes()),
+            source_revision: digest(encoded(&(source, &transfer))?.as_bytes()),
+            transfer,
             title: row.title,
             project: row.project,
             turns: history.turns.len(),
