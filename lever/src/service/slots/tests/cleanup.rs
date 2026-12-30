@@ -15,10 +15,18 @@ fn until(mut condition: impl FnMut() -> bool) {
     }
 }
 
-fn detached_command(service: &mut Service, thread: &str, script: &str, dir: &Path) -> u32 {
+fn detached_commands<const N: usize>(service: &mut Service, thread: &str, script: &str, dir: &Path) -> [u32; N] {
+    let start = format!(
+        r#"n=0
+while [ "$n" -lt {N} ]; do
+    sh -c 'while [ ! -e "$WORK/adopted" ]; do sleep 0.01; done; {script}' >/dev/null &
+    echo $!
+    n=$((n+1))
+done"#
+    );
     let mut harness = sys::spawn_harness(
         "sh",
-        &["-c".into(), format!("sh -c '{script}' & echo $!")],
+        &["-c".into(), start],
         &[("WORK".into(), dir.to_str().unwrap().into())],
         &[],
     )
@@ -26,12 +34,11 @@ fn detached_command(service: &mut Service, thread: &str, script: &str, dir: &Pat
     service
         .cgroups
         .record_fallback_process(thread, harness.id(), sys::start_time(harness.id()).unwrap());
-    let mut line = String::new();
-    BufReader::new(harness.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
+    let mut lines = BufReader::new(harness.stdout.take().unwrap()).lines();
+    let children = std::array::from_fn(|_| lines.next().unwrap().unwrap().parse().unwrap());
     harness.wait().unwrap();
-    line.trim().parse().unwrap()
+    fs::write(dir.join("adopted"), "").unwrap();
+    children
 }
 
 fn finish(service: &mut Service, log: &mut Log) {
@@ -88,7 +95,7 @@ fn one_cleanup_pass_holds_a_retired_command_until_its_new_group_can_be_seen() {
     sys::disable_child_lists_for_test();
     let (mut service, dir) = test_service("retired-command");
     let mut log = Log::open(dir.join("lever.log")).unwrap();
-    let parent = detached_command(&mut service, "thread", FORK, &dir);
+    let [parent] = detached_commands(&mut service, "thread", FORK, &dir);
     service.cgroups.prune_fallback_groups("thread", &[]);
     assert!(service.stop_process_group("thread"));
     let pass = sys::cleanup_pass();
@@ -106,7 +113,7 @@ fn one_cleanup_pass_defers_a_retired_command_that_cannot_stop() {
     }
     let (mut service, dir) = test_service("retired-refusal");
     let mut log = Log::open(dir.join("lever.log")).unwrap();
-    let command = detached_command(&mut service, "thread", "exec sleep 30", &dir);
+    let [command] = detached_commands(&mut service, "thread", "exec sleep 30", &dir);
     service.cgroups.prune_fallback_groups("thread", &[]);
     sys::REFUSE_SIGNALS_TO.set(Some(command));
     let pass = sys::cleanup_pass();
@@ -179,7 +186,7 @@ fn one_cleanup_pass_keeps_the_group_reserved_for_a_lazy_harness_after_a_bridge_e
     let (mut service, dir) = test_service("lazy-bridge");
     let mut log = Log::open(dir.join("lever.log")).unwrap();
     let group = prepare_lazy_harness(&mut service, &dir, &mut log, "exec cat");
-    let bridge = detached_command(&mut service, "thread", "printf crowbar-lever > /proc/self/comm", &dir);
+    let [bridge] = detached_commands(&mut service, "thread", "printf crowbar-lever > /proc/self/comm", &dir);
     service.cgroups.retire("thread");
     until(|| {
         service.harvest_reaped_orphans();
@@ -239,7 +246,8 @@ fn one_cleanup_pass_preserves_another_threads_exit_during_a_deferred_kill() {
         service.harnesses.held_kills.is_empty()
     });
     let _ = first.wait();
-    check_exit(&mut service, &dir, other);
+    check_exit(&mut service, other);
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -255,23 +263,43 @@ fn one_cleanup_pass_preserves_another_threads_exit_while_stopping_a_harness() {
     let pass = sys::cleanup_pass();
     service.end_thread_slot("thread", "on Stop", &mut log);
     drop(pass);
-    check_exit(&mut service, &dir, other);
+    check_exit(&mut service, other);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn one_cleanup_pass_attributes_every_exit_before_forgetting_a_retired_group() {
+    if !sys::in_reaper_test() {
+        return;
+    }
+    let (mut service, dir) = test_service("final-exits");
+    let children = detached_commands::<2>(&mut service, "other", "exit 17", &dir);
+    service.cgroups.retire("other");
+    for &child in &children {
+        let pending = sys::PidFd::open(child).unwrap();
+        until(|| pending.has_exited());
+    }
+    service.harvest_reaped_orphans();
+    assert!(!service.cgroups.retired("other"));
+    for child in children {
+        check_exit(&mut service, child);
+    }
+    fs::remove_dir_all(dir).unwrap();
 }
 
 fn pending_exit(service: &mut Service, dir: &Path) -> u32 {
-    let other = detached_command(service, "other", "exit 17", dir);
+    let [other] = detached_commands(service, "other", "exit 17", dir);
     let pending = sys::PidFd::open(other).unwrap();
     until(|| pending.has_exited());
     other
 }
 
-fn check_exit(service: &mut Service, dir: &Path, other: u32) {
+fn check_exit(service: &mut Service, other: u32) {
     let request = serde_json::json!({"on":"process_exited", "pid":other, "timeout_ms":0});
     let reply = service
         .handle_mcp_wait_tool(1, "other", 1, None, &request)
         .reply
         .unwrap();
-    fs::remove_dir_all(dir).unwrap();
     let Some(Reply::McpResult { ok, text, .. }) = reply.as_reply() else {
         panic!("expected a wait reply");
     };

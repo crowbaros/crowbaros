@@ -1078,10 +1078,17 @@ impl HeldTree {
         self.held.retain(|(pid, _)| !excluded.contains(pid));
         let stopped = self.stopped();
         let new = self.hold_new(keep);
-        if stopped && !new && (self.stopped_before_scan || !needs_fresh_scan()) || began >= self.deadline {
-            return true;
+        if stopped && !new {
+            if self.stopped_before_scan || !needs_fresh_scan() {
+                return true;
+            }
+            self.stopped_before_scan = true;
+        } else {
+            if began >= self.deadline {
+                return true;
+            }
+            self.stopped_before_scan = false;
         }
-        self.stopped_before_scan = stopped && !new;
         self.schedule(began);
         false
     }
@@ -1091,7 +1098,9 @@ impl HeldTree {
     }
 
     fn schedule(&mut self, began: Instant) {
-        self.next = (began + self.delay).min(self.deadline);
+        self.next = (began + self.delay)
+            .min(self.deadline)
+            .max(began + Duration::from_millis(1));
         self.delay *= 2;
     }
 

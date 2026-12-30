@@ -167,12 +167,18 @@ fn one_cleanup_pass_kills_a_harness_with_a_dead_main_thread_and_a_live_worker() 
 
 #[test]
 fn one_cleanup_pass_requires_a_scan_after_the_parent_stops_forking() {
-    use std::io::{BufRead, BufReader, Write};
-
     if !in_reaper_test() {
         return;
     }
     disable_child_lists_for_test();
+    for delay in [Duration::ZERO, Duration::from_millis(210)] {
+        fork_before_stop(delay);
+    }
+}
+
+fn fork_before_stop(delay: Duration) {
+    use std::io::{BufRead, BufReader, Write};
+
     let mut harness = spawn_harness(
         "sh",
         &[
@@ -191,7 +197,7 @@ fn one_cleanup_pass_requires_a_scan_after_the_parent_stops_forking() {
         HeldTree::begin(pid, started, &[]).unwrap()
     };
     REFUSE_SIGNALS_TO.set(None);
-    std::thread::sleep(held.next.saturating_duration_since(Instant::now()));
+    std::thread::sleep(delay.max(held.next.saturating_duration_since(Instant::now())));
     let pass = cleanup_pass();
     assert!(descendants(pid).is_empty());
     writeln!(harness.stdin.as_mut().unwrap(), "go").unwrap();
@@ -224,7 +230,8 @@ fn one_cleanup_pass_requires_a_scan_after_the_parent_stops_forking() {
         signal_pid(child, libc::SIGKILL);
     }
     wait_until_gone(child);
-    assert!(!too_soon, "the latest scan missed the fork before SIGSTOP");
+    reap_orphans(&[]);
+    assert!(!too_soon, "the scan after {delay:?} missed the fork before SIGSTOP");
 }
 
 #[test]

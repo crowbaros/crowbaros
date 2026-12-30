@@ -35,7 +35,7 @@ use super::shares::CaptureSite;
 use super::wire::{Broadcast, Effects, PeerReply, RequestOutcome, error_reply_for_request, mcp_result, ok_reply};
 use crate::fulcrum::{self, FulcrumError};
 use crate::mcp;
-use crate::sys::{self, PidFd, ProcEvents, ProcessExitStatus, ReapedOrphan};
+use crate::sys::{self, PidFd, ProcEvents, ProcessExitStatus};
 use crate::wayland::ThreadContextWatcher;
 use coordinator::{ActiveWait, WatchedPid};
 use crowbar_protocol::lever::ErrorCode;
@@ -612,18 +612,20 @@ impl Service {
         self.gather_departing();
         let keep = self.active_harness_pids(None);
         let _cleanup = sys::cleanup_pass();
-        let reaped = sys::reap_orphans_with_info(&keep);
-        for orphan in reaped {
-            self.record_reaped_orphan(orphan);
-        }
-    }
-
-    fn record_reaped_orphan(&mut self, orphan: ReapedOrphan) {
-        if let Some(tid) = self.cgroups.thread_id_for_orphan(&orphan) {
+        let mut retired = HashSet::new();
+        for orphan in sys::reap_orphans_with_info(&keep) {
+            let Some(tid) = self.cgroups.thread_id_for_orphan(&orphan) else {
+                continue;
+            };
             if !sys::is_mcp_bridge_process(orphan.pid, orphan.command.as_deref()) {
                 self.waits
                     .record_process_exit(&tid, orphan.pid, orphan.start_time, orphan.command, orphan.status);
             }
+            if self.cgroups.retired(&tid) {
+                retired.insert(tid);
+            }
+        }
+        for tid in retired {
             self.retired_child_exited(&tid);
         }
     }
