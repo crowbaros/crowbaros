@@ -12,6 +12,7 @@ fn machine(name: &str, id: &str) -> FleetMachine {
 
 pub(super) fn card() -> String {
     FleetAssignment {
+        goal: None,
         pair: FleetPair {
             local: machine("Book", "C"),
             peer: machine("Desk", "B"),
