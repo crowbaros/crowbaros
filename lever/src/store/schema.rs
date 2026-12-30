@@ -7,6 +7,11 @@ use std::path::Path;
 
 pub(super) const SCHEMA_VERSION: u32 = 78;
 
+/// How a subagent that worked when Lever ended is recorded: as stopped where
+/// the person had asked for a Stop, and as interrupted otherwise.
+pub(super) const STATE_WHEN_LOST: &str = "CASE WHEN EXISTS (SELECT 1 FROM meta \
+     WHERE key = 'stopping_subagent:' || subagents.id) THEN 'stopped' ELSE 'interrupted' END";
+
 pub(super) fn file_name(version: u32, schema: &str) -> String {
     let digest = format!("{:x}", Sha256::digest(schema));
     format!("lever-v{version}-{}.sqlite", &digest[..8])
@@ -134,6 +139,13 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          CREATE TEMP TRIGGER queued_quotes_removed AFTER DELETE ON main.queued BEGIN
              DELETE FROM meta WHERE key='queued_quotes:'||OLD.id;
          END;
+         CREATE TEMP TRIGGER stopping_subagent_ended AFTER UPDATE OF state ON main.subagents
+         WHEN NEW.state<>'working' BEGIN
+             DELETE FROM meta WHERE key='stopping_subagent:'||NEW.id;
+         END;
+         CREATE TEMP TRIGGER stopping_subagent_removed AFTER DELETE ON main.subagents BEGIN
+             DELETE FROM meta WHERE key='stopping_subagent:'||OLD.id;
+         END;
          CREATE TEMP TRIGGER access_answered AFTER UPDATE OF state ON main.requests
          WHEN OLD.kind='choose-access' AND NEW.state<>'waiting' BEGIN
              DELETE FROM meta WHERE key='held_access:'||OLD.id;
@@ -170,7 +182,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     )
     .map_err(|e| format!("could not retire pending launches: {e}"))?;
     conn.execute(
-        "UPDATE subagents SET state = 'interrupted', ended_at = ?1 WHERE state = 'working'",
+        &format!("UPDATE subagents SET state = {STATE_WHEN_LOST}, ended_at = ?1 WHERE state = 'working'"),
         params![now],
     )
     .map_err(|e| format!("could not mark interrupted subagents: {e}"))?;

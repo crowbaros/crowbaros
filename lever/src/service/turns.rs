@@ -347,6 +347,8 @@ pub(super) struct WorkingSubagent {
     pub(super) title: String,
     pub(super) started: i64,
     pub(super) stop_asked: Option<HelperStop>,
+    /// Whether the store last saved that a Stop was asked, once it saved either.
+    pub(super) stop_saved: Option<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -1129,6 +1131,13 @@ impl TurnTracker {
 
     pub(super) fn is_working_subagent(&self, subagent_id: &str) -> bool {
         self.working_subagents.contains_key(subagent_id)
+    }
+
+    /// Notes what the store holds of a working subagent's Stop.
+    pub(super) fn subagent_stop_saved(&mut self, subagent_id: &str, stopping: bool) {
+        if let Some(sub) = self.working_subagents.get_mut(subagent_id) {
+            sub.stop_saved = Some(stopping);
+        }
     }
 
     /// Tracks a subagent that works.
@@ -2858,6 +2867,15 @@ impl Service {
 
         let now = Instant::now();
         let child_sessions_to_cancel = self.turns.ask_subagents_to_stop(thread_id, requested_turn, now);
+        let stopping: Vec<_> = self
+            .turns
+            .working_subagents()
+            .filter(|sub| sub.thread_id == thread_id && sub.is_stopping())
+            .map(|sub| sub.subagent_id.clone())
+            .collect();
+        for subagent in stopping {
+            self.record().save_subagent_stop(&subagent, log);
+        }
         let of_turn = requested_turn.filter(|_| !current);
         let commands_to_stop = self.turns.ask_moved_commands_to_stop(thread_id, of_turn, now);
         // Hold against post-Stop harness turns (e.g. OpenCode replying to stopped subagents) until user sends next message.
@@ -4999,6 +5017,7 @@ mod tests {
             title: "Worker".into(),
             started: 0,
             stop_asked: None,
+            stop_saved: None,
         };
         for delete in [false, true] {
             assert!(tracker.insert_harness_child("thread", "session"));
@@ -5124,6 +5143,7 @@ mod tests {
             title: "Worker".into(),
             started: 1,
             stop_asked: None,
+            stop_saved: None,
         }
     }
 
@@ -5509,6 +5529,7 @@ mod tests {
                 title: "Launcher".into(),
                 started: 1,
                 stop_asked: None,
+                stop_saved: None,
             },
         );
         service.turns.hold_stop("thread".into());

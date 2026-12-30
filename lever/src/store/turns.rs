@@ -11,6 +11,7 @@ pub(crate) use overlap::{full_path, meeting};
 pub(crate) use shared_pictures::{MAX_SHARED_PICTURES, PictureDigest};
 
 use super::records::*;
+use super::schema::STATE_WHEN_LOST;
 use super::{GoalWake, NoteInput, Store, WaitRecord};
 use crate::project::FolderFingerprint;
 use crate::sys;
@@ -875,7 +876,7 @@ impl Store {
         }
         self.conn
             .execute(
-                "UPDATE subagents SET state = 'interrupted', ended_at = ?1 WHERE state = 'working'",
+                &format!("UPDATE subagents SET state = {STATE_WHEN_LOST}, ended_at = ?1 WHERE state = 'working'"),
                 params![now],
             )
             .map_err(|e| format!("could not mark working subagents interrupted: {e}"))?;
@@ -905,10 +906,10 @@ impl Store {
             drop(stmt);
             let mut stmt = self
                 .conn
-                .prepare(
-                    "SELECT id, turn_number, title, created_at, at, seq, parent FROM subagents \
-                     WHERE thread_id = ?1 AND state = 'working' ORDER BY turn_number, seq",
-                )
+                .prepare(&format!(
+                    "SELECT id, turn_number, title, created_at, at, seq, parent, {STATE_WHEN_LOST} FROM subagents \
+                     WHERE thread_id = ?1 AND state = 'working' ORDER BY turn_number, seq"
+                ))
                 .map_err(|e| format!("could not prepare thread working subagents query: {e}"))?;
             let subagents = stmt
                 .query_map([thread_id], |r| {
@@ -920,6 +921,7 @@ impl Store {
                         r.get::<_, Option<i64>>(4)?.map(|at| at as u64),
                         r.get::<_, Option<i64>>(5)?.map(|seq| seq as u64),
                         r.get(6)?,
+                        SubagentState::from(r.get::<_, String>(7)?),
                     ))
                 })
                 .map_err(|e| format!("could not query thread working subagents: {e}"))?
@@ -956,7 +958,7 @@ impl Store {
                     .map_err(|e| format!("could not mark thread turns interrupted: {e}"))?;
                 self.conn
                     .execute(
-                        "UPDATE subagents SET state = 'interrupted', ended_at = ?1 WHERE thread_id = ?2 AND state = 'working'",
+                        &format!("UPDATE subagents SET state = {STATE_WHEN_LOST}, ended_at = ?1 WHERE thread_id = ?2 AND state = 'working'"),
                         params![now, thread_id],
                     )
                     .map_err(|e| format!("could not mark thread subagents interrupted: {e}"))?;
@@ -970,7 +972,7 @@ impl Store {
             }
             let subagents = subagents
                 .into_iter()
-                .map(|(id, turn, title, started, at, seq, parent)| {
+                .map(|(id, turn, title, started, at, seq, parent, state)| {
                     (
                         turn,
                         SubagentRecord {
@@ -978,7 +980,7 @@ impl Store {
                             controls: None,
                             id,
                             title,
-                            state: SubagentState::Interrupted,
+                            state,
                             error: None,
                             started,
                             ended: Some(now),

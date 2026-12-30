@@ -62,6 +62,36 @@ fn only_the_selected_live_child_takes_the_persons_words_and_stop() {
 }
 
 #[test]
+fn a_stop_that_reaches_a_nested_helper_on_its_first_turn_outlasts_lever() {
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("late-reader"), "early").unwrap();
+    let mut lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let input = "network: helper starts, sibling starts, nested announced, parent says";
+    let (thread, _) = send(&mut peer, None, input);
+    read_until(&mut peer, |v| v["event"] == "text");
+    let mut other = handshake(&lever.surface);
+    let before = resume(&mut other, &thread);
+    let helper = &before["turns"][0]["subagents"][0];
+    let stop =
+        json!({"op":"stop-subagent","thread":thread,"subagent":helper["subagent"],"run":helper["controls"]["run"]});
+    assert_eq!(call(&mut other, stop)["reply"], "ok");
+    read_until(&mut peer, |v| v["event"] == "subagent" && v["state"] == "stopped");
+    std::fs::write(dir.0.join("start-reader"), "").unwrap();
+    read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "Late start.");
+    assert_eq!(
+        resume(&mut other, &thread)["turns"][0]["subagents"][2]["state"],
+        "working"
+    );
+    lever.kill_and_wait();
+    let restarted = start(&dir.0);
+    let saved = resume(&mut handshake(&restarted.surface), &thread);
+    let rows = &saved["turns"][0]["subagents"];
+    let states = [0, 1, 2].map(|n| rows[n]["state"].as_str().unwrap());
+    assert_eq!(states, ["stopped", "interrupted", "stopped"], "{rows}");
+}
+
+#[test]
 fn a_late_reader_of_a_stopped_helper_loses_tools_and_receives_its_own_interrupt() {
     for (announcement, input) in [
         ("late", "network: helper starts, sibling starts, parent says"),

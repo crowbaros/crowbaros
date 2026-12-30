@@ -4131,3 +4131,74 @@ fn an_imported_subagent_can_have_no_place_and_results_omit_at_and_order() {
     assert!(!raw_result.contains("\"at\":"), "{raw_result}");
     assert!(!raw_result.contains("\"order\":"), "{raw_result}");
 }
+
+#[test]
+fn native_controls_a_subagents_stop_outlasts_every_way_lever_loses_its_work() {
+    for lost in ["Lever is killed", "Lever ends", "the harness is gone"] {
+        let mut store = store_in_temp("subagent-stop");
+        let turn = begin_thread(&store, "book", "Chapter");
+        let update = |store: &Store, session: &str, state: SubagentState| {
+            let patch = SubagentPatch {
+                origin: crate::store::SubagentOrigin::Launch,
+                thread_id: "book",
+                turn_number: turn,
+                harness_session_id: session,
+                title: Some(session),
+                state: Some(state),
+                error: None,
+            };
+            store.upsert_subagent(&patch, 11).unwrap().1.id
+        };
+        for session in ["asked", "declined", "left", "finished"] {
+            let id = update(&store, session, SubagentState::Working);
+            if session != "left" {
+                store.mark_subagent_stopping(&id, true).unwrap();
+            }
+            if session == "declined" {
+                store.mark_subagent_stopping(&id, false).unwrap();
+            }
+        }
+        update(&store, "finished", SubagentState::Done);
+        match lost {
+            "Lever is killed" => {
+                let path = store.path().to_owned();
+                store.close().unwrap();
+                store = Store::open(&path, 20).unwrap();
+            }
+            "Lever ends" => {
+                store.interrupt_all_working(20).unwrap();
+            }
+            _ => {
+                let ended = store.interrupt_thread_working("book", 20).unwrap();
+                let told: Vec<_> = ended.subagents.iter().map(|(_, sub)| sub.state.as_str()).collect();
+                assert_eq!(told, ["stopped", "interrupted", "interrupted"]);
+            }
+        }
+        let record = store.get_thread("book").unwrap().unwrap();
+        let states: Vec<_> = record.turns[0]
+            .subagents
+            .iter()
+            .map(|sub| (sub.title.as_str(), sub.state.as_str()))
+            .collect();
+        assert_eq!(
+            states,
+            [
+                ("asked", "stopped"),
+                ("declined", "interrupted"),
+                ("left", "interrupted"),
+                ("finished", "done")
+            ],
+            "{lost}"
+        );
+        let marks: i64 = store
+            .conn
+            .query_row(
+                "SELECT count(*) FROM meta WHERE key GLOB 'stopping_subagent:*'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(marks, 0, "{lost}");
+        discard(store);
+    }
+}
