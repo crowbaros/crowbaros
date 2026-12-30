@@ -3,7 +3,6 @@ mod resume;
 
 use super::*;
 use crowbar_protocol::lever::{IntegrationCheck, ProjectScriptStatus};
-use std::sync::atomic::Ordering;
 
 const PAGE: usize = 8;
 const MAX_RESOLVED: i64 = 32;
@@ -382,14 +381,13 @@ impl Job {
         let mut chosen = self.plan.chosen_versions();
         let has_choices = !chosen.is_empty();
         let mut choices_current = || chosen.iter_mut().all(copies::version::Recheck::current);
-        let result = restore.run_checked(book, &places, |path, clear| {
+        let result = restore.run_checked(book, &places, &self.cancelled, |path, clear| {
             clear
                 && permit(None)
                 && self.reports_current()
                 && (!has_choices || choices_current() && permit(None) && choices_current())
                 && selection.matches(&self.plan)
                 && unchanged(&selection.expected, &places)
-                && !self.cancelled.load(Ordering::Acquire)
                 && advance_expected(&mut selection.expected, &restore, &places, path)
         });
         let done = match result {
@@ -565,7 +563,7 @@ impl Job {
             wanted,
         };
         let places = places.reviewed(std::mem::take(&mut remaining.targets));
-        let done = restore.run_checked(book, &places, |path, clear| {
+        let done = restore.run_checked(book, &places, &self.cancelled, |path, clear| {
             clear
                 && permit()
                 && compare::head(&receipt.destination).is_ok_and(|current| current == head)
