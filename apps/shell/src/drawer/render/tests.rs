@@ -1715,12 +1715,12 @@ fn an_empty_thread_keeps_model_setup_and_reconnection_help(cx: &mut gpui::TestAp
         assert!(shows(Role::Heading, title), "{title} in {labels:?}");
         assert_eq!(shows(Role::Button, "Open Lever Settings"), reason.is_some());
         if let Some(reason) = reason {
-            assert!(
-                tree.nodes
-                    .iter()
-                    .any(|(_, n)| n.value() == Some(reason) || n.label() == Some(reason)),
-                "{reason}"
-            );
+            let heading = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.role() == Role::Heading && n.label() == Some(title))
+                .unwrap();
+            assert_eq!(heading.1.description(), Some(reason));
         }
     }
 }

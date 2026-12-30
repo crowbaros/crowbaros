@@ -1107,6 +1107,7 @@ impl Render for AgentSurface {
                                 .id("thread-introduction")
                                 .role(Role::Heading)
                                 .aria_label(title)
+                                .aria_description(says.clone())
                                 .text_size(p.interface.px(style::TITLE))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(title),
