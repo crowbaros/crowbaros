@@ -10361,8 +10361,9 @@ stays available in the drawer. If delivery is uncertain, check the
 reader before sending again. Lever never queues the message for a
 later run.
 
-See the [versioned capability checks](../docs/development/lever-subagent-controls-2026-12-30.md)
-and the [live Claude Code workflow check](../docs/development/lever-workflow-live-2026-12-30.md).
+See the [versioned capability checks](../docs/development/lever-subagent-controls-2026-12-30.md),
+the [live Claude Code workflow check](../docs/development/lever-workflow-live-2026-12-30.md)
+and the [keyboard and restart checks](../docs/development/lever-subagent-verification-2026-12-30.md).
 
 Claude Code forwards ordinary helpers’ messages and acts. For a workflow,
 Lever follows complete records in the reader files while the workflow
