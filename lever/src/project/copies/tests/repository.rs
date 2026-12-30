@@ -1515,6 +1515,39 @@ fn a_source_that_changes_is_copied_as_it_was_at_one_moment_or_refused_after_thre
 }
 
 #[test]
+fn retention_review_after_showing_a_diff_finds_no_temporary_index_or_loose_blobs() {
+    use crate::project::copies::removal::git_files;
+
+    let fixture = Fixture::repository();
+    fixture.commit("first");
+    let copy = fixture.given();
+    let path = at(&copy);
+    put(path, "page", "revised");
+    put(path, "next", "new page");
+    let original = git_files(&copy.working).unwrap();
+    let tmp = fixture.root.join("temporary files");
+    fs::create_dir(&tmp).unwrap();
+    let show = || {
+        in_repository("sh", path, None)
+            .env("TMPDIR", &tmp)
+            .args(["-c", SHOW_CHANGES])
+            .output()
+            .unwrap()
+    };
+    let shown = show();
+    assert!(shown.status.success(), "{}", String::from_utf8_lossy(&shown.stderr));
+    let diff = String::from_utf8(shown.stdout).unwrap();
+    assert!(diff.contains("+revised") && diff.contains("+new page"), "{diff}");
+    assert_eq!(git_files(&copy.working).unwrap(), original);
+    assert!(fs::read_dir(&tmp).unwrap().next().is_none());
+    git(path, &["update-ref", "-d", "refs/lever-start"]);
+    let missing = git_files(&copy.working).unwrap();
+    assert!(!show().status.success());
+    assert_eq!(git_files(&copy.working).unwrap(), missing);
+    assert!(fs::read_dir(tmp).unwrap().next().is_none());
+}
+
+#[test]
 fn a_file_stored_with_other_line_ends_than_the_rules_ask_for_is_not_shown_as_changed() {
     let fixture = Fixture::repository();
     let source = &fixture.source;

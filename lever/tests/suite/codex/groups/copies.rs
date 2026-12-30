@@ -9,7 +9,12 @@ use std::fs;
 use std::process::Command;
 
 const EDITS: &str = "printf \"$PWD\" > text; echo new > added; rm remove; pwd";
-const SHOWS: &str = "(export GIT_INDEX_FILE=.git/lever-changes && git read-tree lever-start $(git rev-parse -q --verify HEAD) && { git add -A --ignore-errors; git diff --cached --name-status --no-renames lever-start; })";
+const SHOWS: &str = concat!(
+    r#"(d=$(mktemp -d) && trap 'rm -rf -- "$d"' EXIT && "#,
+    r#"export GIT_INDEX_FILE="$d/index" GIT_OBJECT_DIRECTORY="$d" GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects && "#,
+    "git read-tree lever-start $(git rev-parse -q --verify HEAD) && ",
+    "{ git add -A --ignore-errors; git diff --cached --name-status --no-renames lever-start; })",
+);
 
 pub(in crate::codex) fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut found = BTreeMap::new();
@@ -533,9 +538,23 @@ fn check_copy_retention(repository: bool) {
     assert_eq!(answers[0]["answer"], "delegated", "{answers:?}");
     let own_path = Path::new(own["copy_path"].as_str().unwrap());
     let child_path = Path::new(task["copy"]["copy_path"].as_str().unwrap());
+    if repository {
+        assert_eq!(changed(child_path), ["A result"]);
+    }
     fs::write(own_path.join("personal"), "own").unwrap();
     let own_point = integrate(&mut peer, &project, &own["copy_id"], "personal");
     let child_point = integrate(&mut peer, &project, &task["copy"]["copy_id"], "result");
+    let review = call(
+        &mut peer,
+        json!({"op":"review-copies","type":"project","project":project}),
+    );
+    let integrated = review["copies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["copy"]["id"] == task["copy"]["copy_id"])
+        .unwrap();
+    assert_eq!(integrated["work"], "clean", "{integrated}");
     choose(&mut peer, "forever", "seven-days");
     let total = storage(&mut peer);
     let copies = lever.state.join("copies");

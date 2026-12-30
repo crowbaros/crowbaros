@@ -5282,10 +5282,12 @@ its full path. Lever doesn't see what a command of the child changes there.
 **Seeing the changes.** A delegate's Git copy has its first files as
 `refs/lever-start`, untracked ones included. Run in the copy, this shows every
 file that differs between then and now, also what the child staged or committed.
-It uses an index of its own, so the copy's index and files stay as they are:
+The command uses a temporary index and object store so inspecting the
+changes leaves the copy’s Git files alone.
 
 ```sh
-(export GIT_INDEX_FILE=.git/lever-changes &&
+(d=$(mktemp -d) && trap 'rm -rf -- "$d"' EXIT &&
+  export GIT_INDEX_FILE="$d/index" GIT_OBJECT_DIRECTORY="$d" GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects &&
   git read-tree lever-start $(git rev-parse -q --verify HEAD) &&
   { git add -A --ignore-errors; git diff --cached lever-start; })
 ```

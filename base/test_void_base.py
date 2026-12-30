@@ -1250,7 +1250,8 @@ class Desktop(BuildFixture):
         self.assertIn('To make sure of the folder, pass `"workspace":{"type":"root"}`.', told)
         self.assertIn('A change and the `after` that checks it share this folder', told)
         shows = (
-            '(export GIT_INDEX_FILE=.git/lever-changes && '
+            '(d=$(mktemp -d) && trap \'rm -rf -- "$d"\' EXIT && '
+            'export GIT_INDEX_FILE="$d/index" GIT_OBJECT_DIRECTORY="$d" GIT_ALTERNATE_OBJECT_DIRECTORIES=.git/objects && '
             'git read-tree lever-start $(git rev-parse -q --verify HEAD) && '
             '{ git add -A --ignore-errors; git diff --cached lever-start; })'
         )
