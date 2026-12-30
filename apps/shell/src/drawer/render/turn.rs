@@ -303,7 +303,7 @@ pub(super) fn subagent_row(
                         .flex_none()
                         .flex()
                         .items_center()
-                        .gap(px(6.))
+                        .gap(px(CLOCK_DOT_GAP))
                         .when(is_active, |status| status.font(tabular_font(p.interface)))
                         .text_size(p.interface.px(style::SMALL))
                         .text_color(rgb(right_color))

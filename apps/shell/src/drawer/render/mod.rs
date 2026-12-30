@@ -28,6 +28,7 @@ pub(crate) use subagent_pane::subagent_owns_ask;
 
 /// The most rows of a list shown at once. A longer list moves with the keys.
 pub(super) const LIST_ROWS: usize = 10;
+const CLOCK_DOT_GAP: f32 = 4.;
 
 /// Single source of truth for whether the docked ask panel is currently visible
 /// (used by both rendering and `Alt+digit` / bare-digit shortcut dispatch).
