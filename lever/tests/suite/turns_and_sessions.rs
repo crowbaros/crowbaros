@@ -1027,6 +1027,8 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "stop",
                 "stop-command",
                 "stop-group",
+                "stop-subagent",
+                "steer-subagent",
                 "unqueue",
                 "versions",
                 "watch",
@@ -1301,10 +1303,12 @@ fn lever_speaks_every_message_documented_in_readme() {
     assert_eq!(receipt["reply"], "draft-resolved");
     assert_eq!(receipt["key"], lookup["key"]);
     assert_eq!(receipt["thread"], thread_id);
-    let mut stop = blocks.iter().find(|b| b["op"] == "stop-command").unwrap().clone();
-    stop["thread"] = json!(thread_id);
-    let stale = ask_lever(&mut reconnected, stop);
-    assert_eq!(stale["code"], "refused", "{stale}");
+    for op in ["stop-command", "stop-subagent", "steer-subagent"] {
+        let mut request = blocks.iter().find(|b| b["op"] == op).unwrap().clone();
+        request["thread"] = json!(thread_id);
+        let stale = ask_lever(&mut reconnected, request);
+        assert_eq!(stale["code"], "refused", "{stale}");
+    }
     drop(reconnected);
 
     write_frame(
@@ -2004,7 +2008,18 @@ fn lever_speaks_every_message_documented_in_readme() {
         if let Some(name) = block.get("event").and_then(Value::as_str) {
             let actual = &seen_events[name];
             let doc_keys: BTreeSet<&str> = block.as_object().unwrap().keys().map(String::as_str).collect();
-            let actual_keys: BTreeSet<&str> = actual.as_object().unwrap().keys().map(String::as_str).collect();
+            let mut actual_keys: BTreeSet<&str> = actual.as_object().unwrap().keys().map(String::as_str).collect();
+            if name == "subagent" && actual_keys.remove("controls") {
+                let controls = &actual["controls"];
+                assert!(controls["run"].as_u64().is_some_and(|run| run > 0));
+                assert_eq!(
+                    controls,
+                    &json!({
+                        "run": controls["run"], "stop": false, "steer": false,
+                        "reason": "This harness hasn’t enabled Stop or messages for this subagent."
+                    })
+                );
+            }
             assert_eq!(actual_keys, doc_keys, "event {name:?} keys drifted from README");
         }
     }

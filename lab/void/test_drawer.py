@@ -69,6 +69,33 @@ class ProjectGallery(unittest.TestCase):
         display.assert_not_called()
         self.assertIn('sway, swaymsg, wtype, grim', output.getvalue())
 
+    def test_subagent_captures_reach_the_reader_stop_and_message_by_keyboard(self):
+        for width, dividers in [(360, 0), (1024, 2)]:
+            steps = []
+            keys = []
+
+            def run(tool, *args):
+                self.assertEqual(tool, 'wtype')
+                keys.extend(arg for arg in args if not arg.startswith('-') and not arg.isdigit())
+
+            def capture(number, name, **options):
+                self.assertEqual(number, len(steps))
+                steps.append((name, list(keys)))
+                keys.clear()
+
+            def back(stops):
+                return ['shift'] + ['Tab'] * stops + ['shift']
+
+            with patch.object(project_gallery, 'gallery_scene') as scene:
+                scene.return_value.__enter__.return_value = run, capture, 0, 0
+                project_gallery.subagent_controls(None, 'dark', 'drawer', width)
+            self.assertEqual(steps, [
+                ('workflow', []), ('reader-focus', back(2)), ('reader', ['Return']),
+                ('stop-focus', back(dividers + 1)), ('stopped', ['Return']), ('sibling', ['Escape']),
+                ('message', []), ('message-focus', back(dividers + 2)), ('draft', ['Check the maps too.']),
+                ('sent', ['Return']), ('read-only', []), ('waiting', []),
+            ])
+
     def test_delegate_captures_follow_focus_selection_and_typing_back_in_the_draft(self):
         steps = []
         keys = []

@@ -388,6 +388,7 @@ fn discovered_threads_import_history_atomically_and_track_ignored_sessions() {
             }],
             notes: vec![],
             subagents: vec![ImportedSubagent {
+                parent: None,
                 harness_session_id: "ses-sub-2".to_string(),
                 title: "Helper".to_string(),
                 state: "done".to_string(),
@@ -664,6 +665,7 @@ fn store_redacts_base64_png_payloads_on_live_acts_and_history_import() {
             }],
             notes: vec![(format!(r#"{{"img":"{png_b64}"}}"#), format!("note {png_b64}"))],
             subagents: vec![ImportedSubagent {
+                parent: None,
                 harness_session_id: "ses-sub-img".to_string(),
                 title: "Helper".to_string(),
                 state: "done".to_string(),

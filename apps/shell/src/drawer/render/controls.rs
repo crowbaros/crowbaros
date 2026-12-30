@@ -363,6 +363,8 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::Subagent(id) => format!("subagent:{id}"),
         ThreadAction::OpenParentSubagent { subagent, .. } => format!("parent-subagent:{subagent}"),
         ThreadAction::CloseSubagent => "subagent-close".into(),
+        ThreadAction::StopSubagent(_) => "subagent-stop".into(),
+        ThreadAction::MessageSubagent(_) => "subagent-send".into(),
         ThreadAction::LoadHistory(_) => "load-history".into(),
         ThreadAction::EarlierTurns => "earlier-turns".into(),
         ThreadAction::TaskDetails(_) => "review-evidence".into(),

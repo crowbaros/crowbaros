@@ -31,6 +31,7 @@ mod order;
 mod placement;
 mod secrets;
 mod side;
+mod subagents;
 mod text_size;
 mod thread_choice;
 mod thread_links;

@@ -55,6 +55,7 @@ mod bar;
 mod dock;
 mod fixtures;
 mod folders;
+mod native;
 mod notes;
 mod record;
 mod scenes;
@@ -226,6 +227,11 @@ pub(crate) const SCENES: &[&str] = &[
     "delegate-copy-ask",
     "subagents",
     "subagents-open",
+    "subagent-workflow",
+    "subagent-waiting",
+    "subagent-reader",
+    "subagent-message",
+    "subagent-read-only",
     "subagent-work",
     "subagent-work-open",
     "subagent-work-folded",
@@ -284,7 +290,7 @@ pub(super) enum Then {
     Intent(AgentIntent),
     /// Answer what the full-size view asks about the pictures the Agent
     /// looked at, as Lever does.
-    AnswerViewedImages,
+    AnswerCommands,
     AnswerMode,
     Draft(&'static str),
     /// Bring up the picker of Model, effort, and mode.
@@ -424,6 +430,20 @@ fn answer_commands(model: &Entity<Model>, cx: &mut App) {
     std::thread::spawn(move || {
         for command in asked {
             let answer = match command {
+                AgentCommand::ControlSubagent { target, text } => {
+                    let message = text.is_some();
+                    let Some(event) = native::control(&target, text) else {
+                        continue;
+                    };
+                    if answers.send(event).is_err() {
+                        break;
+                    }
+                    AgentEvent::SubagentControlled {
+                        target,
+                        message,
+                        error: None,
+                    }
+                }
                 AgentCommand::SetMode { thread, mode } => AgentEvent::ModeSet { thread, mode },
                 AgentCommand::ReadViewedImage(request) => AgentEvent::ViewedImage(viewed::answer(request)),
                 AgentCommand::OpenViewedImage { request, started } => AgentEvent::ViewedImageLaunch {
@@ -636,7 +656,7 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
                     let effects = model.update(cx, |m, _| m.agent.handle_intent(intent));
                     apply_effects_from_app(&model, effects, cx);
                 }
-                Then::AnswerViewedImages | Then::AnswerMode => answer_commands(&model, cx),
+                Then::AnswerCommands | Then::AnswerMode => answer_commands(&model, cx),
                 Then::Draft(text) => {
                     let _ = window.update(cx, |view, _, cx| {
                         view.input.update(cx, |input, cx| input.set_text(text, cx));
@@ -831,7 +851,7 @@ mod tests {
                         assert_eq!(controller.state().shown_mode().as_deref(), Some("full-access"));
                         continue;
                     }
-                    Then::AnswerViewedImages => {
+                    Then::AnswerCommands => {
                         let thread = controller.state().thread().unwrap().to_owned();
                         let turn = &controller.state().turns()[0];
                         let subagents = turn.subagents.iter().flat_map(|sub| &sub.acts);
@@ -1409,6 +1429,28 @@ mod tests {
                     if name == "delegate-recheck" {
                         assert_eq!(display.state.thread(), Some("restart"));
                         assert!(display.draft.contains("A restart resets the retry count."));
+                    }
+                }
+                "subagent-workflow" | "subagent-waiting" | "subagent-reader" | "subagent-read-only"
+                | "subagent-message" => {
+                    assert!(state.instance_unusable().is_none());
+                    let (turn, reader) = state.find_subagent("red").unwrap();
+                    let controls = reader.controls.as_ref().unwrap();
+                    assert_eq!(controls.steer, name == "subagent-message");
+                    assert_eq!(controls.stop, name != "subagent-read-only");
+                    assert_eq!(
+                        controller.open_subagent_showing(),
+                        (!matches!(name, "subagent-workflow" | "subagent-waiting")).then_some("red")
+                    );
+                    if matches!(name, "subagent-workflow" | "subagent-waiting" | "subagent-reader") {
+                        assert_eq!(turn.subagents.len(), 3);
+                        assert_eq!(reader.parent.as_deref(), Some("survey"));
+                        assert_eq!(
+                            turn.requests
+                                .iter()
+                                .any(|request| request.subagent.as_deref() == Some("red")),
+                            name == "subagent-waiting"
+                        );
                     }
                 }
                 "subagent-work"

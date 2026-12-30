@@ -8,10 +8,10 @@ use crate::links::AnswerLinks;
 use crowbar_protocol::lever::{
     ActState, ActWire, DelegateAccess, ErrorCode, Event, FleetTaskView, MessageSender, NoteWire, PendingMoveWire,
     QueuedState, QueuedWire, RESULT_WAITS, RecoveryState, Reply, RequestState, RequestWire, RetryOffer,
-    SubagentEventWire, SubagentState, SubagentWire, Switches, TAKE_BACK, TOOL_KEEP_NOTE, TOOL_READ_THREAD,
-    TOOL_REQUEST_THREAD, TaskCopy, TaskDiscussion, TaskOverlap, TaskParent, TaskState, TaskSummary, ThreadMoveWire,
-    TurnDelegate, TurnFailure, TurnOrigin, TurnState, TurnWire, canonical_mode_name, is_instance_sign_in_hint,
-    mode_can_write, steer_offset,
+    SubagentControls, SubagentEventWire, SubagentState, SubagentWire, Switches, TAKE_BACK, TOOL_KEEP_NOTE,
+    TOOL_READ_THREAD, TOOL_REQUEST_THREAD, TaskCopy, TaskDiscussion, TaskOverlap, TaskParent, TaskState, TaskSummary,
+    ThreadMoveWire, TurnDelegate, TurnFailure, TurnOrigin, TurnState, TurnWire, canonical_mode_name,
+    is_instance_sign_in_hint, mode_can_write, steer_offset,
 };
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -20,6 +20,7 @@ use std::io::{IsTerminal, Result, Write, stderr};
 /// The answer as it is written out, which knows whether its last line has ended.
 pub(crate) struct Answer {
     out: std::io::Stdout,
+    subagent_line: bool,
     links: AnswerLinks,
     #[cfg(test)]
     pub(crate) transcript: Vec<u8>,
@@ -40,6 +41,7 @@ impl Answer {
     pub(crate) fn new() -> Answer {
         Answer {
             out: std::io::stdout(),
+            subagent_line: false,
             links: AnswerLinks::default(),
             #[cfg(test)]
             transcript: Vec::new(),
@@ -76,6 +78,7 @@ impl Answer {
 
     /// Ends the line the answer left open, so what is said next starts its own.
     pub(crate) fn end(&mut self) -> Result<()> {
+        self.end_subagent_line();
         let tail = self.links.finish();
         self.write(&tail)?;
         self.end_line()
@@ -99,11 +102,29 @@ impl Answer {
         if self.open { self.write("\n") } else { Ok(()) }
     }
 
+    fn subagent_words(&mut self, title: Option<&str>, text: &str) {
+        let who = title.filter(|s| !s.is_empty()).unwrap_or("subagent");
+        for part in text.split_inclusive('\n') {
+            if !self.subagent_line && part != "\n" {
+                eprint!("[subagent: {who}] ");
+            }
+            eprint!("{part}");
+            self.subagent_line = !part.ends_with('\n');
+        }
+    }
+
+    pub(crate) fn end_subagent_line(&mut self) {
+        if std::mem::take(&mut self.subagent_line) {
+            eprintln!();
+        }
+    }
+
     /// Makes room for a line on standard error in the middle of the answer.
     /// Only where the two are one terminal does that line land in the
     /// answer's open line. Down a pipe or into a file nothing is put in the
     /// middle of the answer.
     pub(crate) fn make_way(&mut self) -> Result<()> {
+        self.end_subagent_line();
         if self.out.is_terminal() && stderr().is_terminal() {
             self.end_line()?;
             self.way_made = true;
@@ -467,6 +488,9 @@ pub(crate) struct ThreadActivity {
     /// Those still working, by Lever ID, with their thread.
     pub(crate) working: HashMap<String, String>,
     finished: HashMap<String, (SubagentState, Option<String>)>,
+    controls: HashMap<String, Option<SubagentControls>>,
+    focused: bool,
+    readers: HashSet<String>,
     /// Answers written so far, shown when the subagent ends, by Lever ID.
     answers: HashMap<String, SubagentAnswer>,
     prompted: bool,
@@ -475,6 +499,7 @@ pub(crate) struct ThreadActivity {
 
 #[derive(Default)]
 struct SubagentAnswer {
+    seq: Option<u64>,
     links: AnswerLinks,
     body: String,
 }
@@ -671,18 +696,60 @@ impl ThreadActivity {
         Ok(())
     }
 
-    pub(crate) fn resume_subagent_answers(&mut self, answer: &mut Answer, sub: &SubagentWire) -> Result<()> {
+    pub(crate) fn focused() -> Self {
+        Self {
+            focused: true,
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn resume_subagent(&mut self, answer: &mut Answer, thread: &str, sub: &SubagentWire) -> Result<()> {
+        show_subagent_fields(answer, &sub.title, &sub.state, sub.error.as_deref())?;
+        show_subagent_controls(
+            thread,
+            &sub.id,
+            self.parent_title(sub.parent.as_deref()),
+            &sub.state,
+            sub.controls.as_ref(),
+        );
         let id = plain(&sub.id);
+        self.controls.insert(id.to_string(), sub.controls.clone());
+        if sub.parent.is_some() {
+            self.readers.insert(id.to_string());
+        }
+        let mut acts = sub.acts.iter().peekable();
+        let mut offset = 0;
         for msg in &sub.messages {
-            self.subagent_text(answer, &id, &msg.role, &msg.text)?;
+            while let Some(act) = acts.next_if(|act| match (act.seq, msg.seq) {
+                (Some(a), Some(m)) => a < m,
+                _ => msg.role == "answer" && act.at.unwrap_or(0) <= offset,
+            }) {
+                self.interrupt_subagent(answer, &id)?;
+                show_act(answer, thread, Some(&sub.title), act)?;
+            }
+            let mut text = msg.text.as_str();
+            if msg.role == "answer" {
+                let end = offset + text.len() as u64;
+                while let Some(act) = acts.next_if(|act| act.at.is_some_and(|at| offset <= at && at < end)) {
+                    let at = act.at.unwrap_or(offset);
+                    let (before, after) = text.split_at(text.floor_char_boundary((at - offset) as usize));
+                    self.subagent_text(answer, &id, &msg.role, before, msg.seq)?;
+                    self.interrupt_subagent(answer, &id)?;
+                    show_act(answer, thread, Some(&sub.title), act)?;
+                    offset += before.len() as u64;
+                    text = after;
+                }
+                offset = end;
+            }
+            self.subagent_text(answer, &id, &msg.role, text, msg.seq)?;
+        }
+        for act in acts {
+            self.interrupt_subagent(answer, &id)?;
+            show_act(answer, thread, Some(&sub.title), act)?;
         }
         if sub.state == SubagentState::Working && !id.is_empty() {
             self.finished.remove(id.as_ref());
-            if let Some(saved) = self.answers.get_mut(id.as_ref()) {
-                show_subagent_answer(answer, self.titles.get(id.as_ref()).map(String::as_str), &saved.body)?;
-                saved.body.clear();
-            }
-            Ok(())
+            self.show_subagent_progress(answer, &id)
         } else {
             if !id.is_empty() {
                 self.finished
@@ -692,33 +759,79 @@ impl ThreadActivity {
         }
     }
 
-    fn subagent_text(&mut self, answer: &mut Answer, id: &str, role: &str, text: &str) -> Result<()> {
-        if role == "prompt" {
-            if let Some(saved) = self.answers.get_mut(id) {
-                saved.body.push_str(&saved.links.interrupt());
+    fn parent_title<'a>(&'a self, parent: Option<&'a str>) -> Option<&'a str> {
+        parent.map(|id| self.titles.get(id).map_or(id, String::as_str))
+    }
+
+    fn interrupt_subagent(&mut self, answer: &mut Answer, id: &str) -> Result<()> {
+        if let Some(saved) = self.answers.get_mut(id) {
+            saved.body.push_str(&saved.links.interrupt());
+            saved.seq = None;
+        }
+        self.show_subagent_progress(answer, id)
+    }
+
+    fn show_subagent_progress(&mut self, answer: &mut Answer, id: &str) -> Result<()> {
+        if let Some(saved) = self.answers.get_mut(id) {
+            let title = self.titles.get(id).map(String::as_str);
+            if self.focused {
+                answer.subagent_words(title, &saved.body);
+                answer.end_subagent_line();
+            } else {
+                show_subagent_answer(answer, title, &saved.body)?;
+            }
+            saved.body.clear();
+        }
+        Ok(())
+    }
+
+    fn subagent_text(&mut self, answer: &mut Answer, id: &str, role: &str, text: &str, seq: Option<u64>) -> Result<()> {
+        if matches!(role, "prompt" | "person") {
+            self.interrupt_subagent(answer, id)?;
+            if role == "person" || self.focused {
+                answer.make_way()?;
+                let who = if role == "person" { "you" } else { "prompt" };
+                if self.focused {
+                    eprintln!("[{who}] {}", plain(text));
+                } else {
+                    eprintln!(
+                        "[{who} → {}] {}",
+                        self.titles.get(id).map_or(id, String::as_str),
+                        plain(text)
+                    );
+                }
+            }
+        } else if role == "answer" {
+            if let Some(current) = seq
+                && let Some(previous) = self.answers.get(id).and_then(|saved| saved.seq)
+                && current != previous
+            {
+                self.interrupt_subagent(answer, id)?;
+            }
+            let saved = self.answers.entry(id.to_string()).or_default();
+            saved.seq = seq.or(saved.seq);
+            saved.body.push_str(&saved.links.push(&plain(text)));
+            if self.focused {
+                answer.subagent_words(self.titles.get(id).map(String::as_str), &saved.body);
+                saved.body.clear();
+            } else if self.readers.contains(id) {
                 show_subagent_answer(answer, self.titles.get(id).map(String::as_str), &saved.body)?;
                 saved.body.clear();
             }
-        } else if role == "answer" {
-            let saved = self.answers.entry(id.to_string()).or_default();
-            saved.body.push_str(&saved.links.push(&plain(text)));
         }
         Ok(())
     }
 
     pub(crate) fn leave(&mut self, answer: &mut Answer) -> Result<()> {
-        answer.end()?;
         for id in self.answers.keys().cloned().collect::<Vec<_>>() {
             self.finish_subagent_answer(answer, &id)?;
         }
-        Ok(())
+        answer.end()
     }
 
     fn finish_subagent_answer(&mut self, answer: &mut Answer, id: &str) -> Result<()> {
-        if let Some(mut saved) = self.answers.remove(id) {
-            saved.body.push_str(&saved.links.finish());
-            show_subagent_answer(answer, self.titles.get(id).map(String::as_str), &saved.body)?;
-        }
+        self.interrupt_subagent(answer, id)?;
+        self.answers.remove(id);
         Ok(())
     }
 
@@ -751,31 +864,43 @@ impl ThreadActivity {
                 }
                 if subagent.state == SubagentState::Working {
                     self.finished.remove(&id);
+                    if subagent.parent.is_some() {
+                        self.readers.insert(id.clone());
+                    }
+                    let changed = self
+                        .controls
+                        .insert(id.clone(), subagent.controls.clone())
+                        .is_none_or(|c| c != subagent.controls);
                     let is_new = self.working.insert(id, thread.clone()).is_none();
-                    if is_new {
-                        show_subagent_event(answer, subagent)?;
+                    if is_new || changed {
+                        show_subagent_event(answer, thread, subagent, self.parent_title(subagent.parent.as_deref()))?;
                     }
                 } else {
                     self.working.remove(&id);
                     self.finish_subagent_answer(answer, &id)?;
                     let status = (subagent.state.clone(), subagent.error.clone());
                     if id.is_empty() || self.finished.get(&id) != Some(&status) {
-                        show_subagent_event(answer, subagent)?;
+                        show_subagent_event(answer, thread, subagent, self.parent_title(subagent.parent.as_deref()))?;
                         self.finished.insert(id, status);
                     }
                 }
                 Ok(true)
             }
             Event::SubagentText {
-                subagent, role, text, ..
+                subagent,
+                role,
+                text,
+                seq,
+                ..
             } => {
-                self.subagent_text(answer, &plain(subagent), role, text)?;
+                self.subagent_text(answer, &plain(subagent), role, text, *seq)?;
                 Ok(true)
             }
             Event::SubagentAct {
                 thread, subagent, act, ..
             } => {
                 let id = plain(subagent);
+                self.interrupt_subagent(answer, &id)?;
                 let sub_title = self.titles.get(id.as_ref()).map(String::as_str);
                 show_act(answer, thread, Some(sub_title.unwrap_or_default()), act)?;
                 Ok(true)
@@ -829,13 +954,57 @@ pub(crate) fn answers_of(request: &RequestWire) -> Vec<String> {
 }
 
 /// Prints a subagent's status line from a live `subagent` event.
-fn show_subagent_event(answer: &mut Answer, subagent: &SubagentEventWire) -> Result<()> {
-    show_subagent_fields(answer, &subagent.title, &subagent.state, subagent.error.as_deref())
+fn show_subagent_event(
+    answer: &mut Answer,
+    thread: &str,
+    subagent: &SubagentEventWire,
+    parent: Option<&str>,
+) -> Result<()> {
+    show_subagent_fields(answer, &subagent.title, &subagent.state, subagent.error.as_deref())?;
+    show_subagent_controls(
+        thread,
+        &subagent.id,
+        parent,
+        &subagent.state,
+        subagent.controls.as_ref(),
+    );
+    Ok(())
 }
 
-/// Prints a subagent's status line from a resumed turn record.
-pub(crate) fn show_subagent(answer: &mut Answer, subagent: &SubagentWire) -> Result<()> {
-    show_subagent_fields(answer, &subagent.title, &subagent.state, subagent.error.as_deref())
+fn show_subagent_controls(
+    thread: &str,
+    id: &str,
+    parent: Option<&str>,
+    state: &SubagentState,
+    controls: Option<&SubagentControls>,
+) {
+    if let Some(parent) = parent {
+        eprintln!("  Under {}", plain(parent));
+    }
+    if !crowbar_ipc::cgroup::is_valid_thread_cgroup_name(thread)
+        || !id.starts_with("sub-")
+        || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return;
+    }
+    eprintln!("  crowbar-agent subagent {thread} {id}");
+    if *state != SubagentState::Working {
+        return;
+    }
+    let Some(controls) = controls else {
+        eprintln!("  This harness hasn’t enabled Stop or messages for this subagent.");
+        return;
+    };
+    if let Some(reason) = &controls.reason {
+        eprintln!("  {}", plain(reason));
+    }
+    let run = controls.run;
+    if controls.stop {
+        eprintln!("  crowbar-agent stop-subagent {thread} {id} {run}");
+    }
+    if controls.steer {
+        eprintln!("  crowbar-agent steer-subagent {thread} {id} {run} MESSAGE");
+    }
 }
 
 fn show_subagent_fields(answer: &mut Answer, title: &str, state: &SubagentState, error: Option<&str>) -> Result<()> {
@@ -882,7 +1051,7 @@ pub(crate) fn show_request(
         request.subagent.as_deref().filter(|s| !s.is_empty()),
         subagent_title.filter(|s| !s.is_empty()),
     ) {
-        (Some(_), Some(title)) => format!("[request ({title})]"),
+        (Some(_), Some(title)) => format!("[request ({})]", plain(title)),
         (Some(_), None) => "[request (subagent)]".to_string(),
         (None, _) => "[request]".to_string(),
     };

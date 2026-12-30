@@ -5476,3 +5476,91 @@ fn a_subagent_launched_again_shows_each_prompt_where_it_came_in_every_later_read
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
 }
+
+#[test]
+fn native_controls_acp_requires_and_rechecks_the_child_cancel_grant() {
+    let dir = TempDir::new();
+    let grant = |id: &str, capabilities: Value| {
+        json!({"kind":"unknown","update":{
+        "sessionUpdate":"subagent_update","sessionId":id,"capabilities":capabilities}})
+    };
+    let starts = |id: &str| json!({"kind":"subagent_start","protocol":"acp","id":id,"title":id.to_uppercase()});
+    let script = write_script(
+        &dir.0,
+        &json!({"turns":[{"steps":[
+        starts("red"),grant("red",json!({"cancel":{}})),
+        starts("blue"),grant("blue",json!({"cancel":{}})),grant("blue",Value::Null),
+        {"kind":"text","text":"Both reading."}
+    ],"after":[{"kind":"subagent_stall","protocol":"acp","subagent":"red"},
+    {"kind":"subagent_stall","protocol":"acp","subagent":"blue"}]}]}),
+    );
+    let lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, None, None);
+    let mut peer = handshake(&lever.person);
+    let (thread, turn) = send(&mut peer, None, "Check");
+    turn_events(&mut peer, &thread, turn);
+    let live = resume(&mut peer, &thread);
+    let rows = &live["turns"][0]["subagents"];
+    assert_eq!(rows[0]["controls"]["stop"], true, "{rows}");
+    assert_eq!(rows[1]["controls"]["stop"], false);
+    assert!(rows[1]["controls"]["reason"].is_string());
+    let stop = |n: usize| json!({"op":"stop-subagent","thread":thread,"subagent":rows[n]["subagent"],"run":rows[n]["controls"]["run"]});
+    assert_eq!(ask_lever(&mut peer, stop(1))["reply"], "error");
+    assert_eq!(ask_lever(&mut peer, stop(0))["reply"], "ok");
+    read_until(&mut peer, |v| v["event"] == "subagent" && v["state"] == "stopped");
+    let still = resume(&mut peer, &thread);
+    assert_eq!(still["turns"][0]["subagents"][1]["state"], "working");
+}
+
+#[test]
+fn native_controls_acp_waking_without_a_launcher_requires_a_new_stop_target() {
+    for stopped in [false, true] {
+        let dir = TempDir::new();
+        let start = json!({"kind":"subagent_start","protocol":"acp","id":"red","title":"Read"});
+        let grant = json!({"kind":"unknown","update":{
+            "sessionUpdate":"subagent_update","sessionId":"red","capabilities":{"cancel":{}}}});
+        let stall = json!({"kind":"subagent_stall","protocol":"acp","subagent":"red"});
+        let mut next = Vec::new();
+        if !stopped {
+            next.push(json!({"kind":"subagent_end","protocol":"acp","subagent":"red","status":"completed"}));
+        }
+        next.extend([start.clone(), json!({"kind":"text","text":"Reading again."})]);
+        let script = write_script(
+            &dir.0,
+            &json!({"turns":[
+                {"steps":[start,grant,{"kind":"text","text":"Reading."}],
+                 "after":stopped.then_some(stall.clone()).into_iter().collect::<Vec<_>>()},
+                {"steps":next,"after":[stall]}
+            ]}),
+        );
+        let lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, None, None);
+        let mut peer = handshake(&lever.person);
+        let (thread, turn) = send(&mut peer, None, "Read");
+        turn_events(&mut peer, &thread, turn);
+        let live = resume(&mut peer, &thread);
+        let row = &live["turns"][0]["subagents"][0];
+        assert_eq!(row["controls"]["stop"], true, "{row}");
+        let stop = |row: &Value| json!({"op":"stop-subagent","thread":thread,"subagent":row["subagent"],"run":row["controls"]["run"]});
+        if stopped {
+            assert_eq!(ask_lever(&mut peer, stop(row))["reply"], "ok");
+            read_until(&mut peer, |v| v["event"] == "subagent" && v["state"] == "stopped");
+        }
+        let (_, turn) = send(&mut peer, Some(&thread), "Read again");
+        turn_events(&mut peer, &thread, turn);
+        let saved = resume(&mut peer, &thread);
+        let current = saved["turns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|turn| turn["subagents"].as_array().into_iter().flatten())
+            .find(|row| row["state"] == "working")
+            .unwrap();
+        assert_eq!(
+            ask_lever(&mut peer, stop(row))["reply"],
+            "error",
+            "stopped={stopped} {current}"
+        );
+        assert_ne!(current["controls"]["run"], row["controls"]["run"]);
+        assert_eq!(current["controls"]["stop"], true, "stopped={stopped} {current}");
+        assert_eq!(ask_lever(&mut peer, stop(current))["reply"], "ok");
+    }
+}

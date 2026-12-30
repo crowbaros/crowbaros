@@ -834,6 +834,8 @@ pub(super) fn turn_shares_event(thread_id: &str, turn: u64, shares: &[ShareAudit
 
 fn subagent_wire(s: &SubagentRecord) -> SubagentWire {
     SubagentWire {
+        parent: s.parent.clone(),
+        controls: s.controls.clone(),
         id: s.id.clone(),
         title: s.title.clone(),
         state: s.state.clone(),
@@ -861,6 +863,8 @@ pub(super) fn subagent_event(thread_id: &str, turn: u64, s: &SubagentRecord) -> 
         thread: thread_id.to_string(),
         turn,
         subagent: SubagentEventWire {
+            parent: s.parent.clone(),
+            controls: s.controls.clone(),
             id: s.id.clone(),
             title: s.title.clone(),
             state: s.state.clone(),

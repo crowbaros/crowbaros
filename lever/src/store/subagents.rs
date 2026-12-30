@@ -125,12 +125,14 @@ impl Store {
     ) -> Result<Vec<(String, u64, SubagentRecord)>, String> {
         self.all_or_none("identify a helper's launcher", || {
             let mut stmt = self.conn.prepare_cached(
-                "SELECT s.harness_session_id,s.turn_number,s.id,s.title,s.state,s.error,s.created_at,s.ended_at,s.seq,s.at
+                "SELECT s.harness_session_id,s.turn_number,s.id,s.title,s.state,s.error,s.created_at,s.ended_at,s.seq,s.at,s.parent
                  FROM subagents s
                  WHERE s.thread_id=?1 AND s.pending_launch=?2 AND s.owner_turn IS NULL ORDER BY s.seq",
             ).map_err(|e| format!("could not look up pending helpers: {e}"))?;
             let rows = stmt.query_map(params![thread, pending as i64], |row| {
                 let record = SubagentRecord {
+                    parent: row.get(10)?,
+                    controls: None,
                     id: row.get(2)?,
                     title: row.get(3)?,
                     state: SubagentState::from(row.get::<_, String>(4)?),
@@ -183,16 +185,18 @@ impl Store {
             Option<i64>,
             Option<u64>,
             Option<u64>,
+            Option<String>,
         );
         let call = match patch.origin {
             SubagentOrigin::Call(id) if !id.is_empty() => Some(id),
             _ => None,
         };
-        let starts = matches!(patch.origin, SubagentOrigin::Launch) && patch.state == Some(SubagentState::Working);
+        let starts = matches!(patch.origin, SubagentOrigin::Launch | SubagentOrigin::Nested(_))
+            && patch.state == Some(SubagentState::Working);
         let existing: Option<Row> = self
             .conn
             .query_row(
-                "SELECT id, turn_number, title, state, error, created_at, ended_at, at, seq \
+                "SELECT id, turn_number, title, state, error, created_at, ended_at, at, seq, parent \
                  FROM subagents WHERE id = COALESCE(
                      (SELECT s.id FROM subagents s JOIN subagent_acts a ON a.subagent_id=s.id
                       WHERE ?3 IS NOT NULL AND s.thread_id=?1 AND s.harness_session_id=?2 AND a.harness_call_id=?3
@@ -211,6 +215,7 @@ impl Store {
                         r.get(6)?,
                         r.get::<_, Option<i64>>(7)?.map(|at| at as u64),
                         r.get::<_, Option<i64>>(8)?.map(|seq| seq as u64),
+                        r.get(9)?,
                     ))
                 },
             )
@@ -221,7 +226,7 @@ impl Store {
             *state == SubagentState::Working
                 || match patch.origin {
                     SubagentOrigin::Pending(_) => false,
-                    SubagentOrigin::Launch => *turn == patch.turn_number,
+                    SubagentOrigin::Launch | SubagentOrigin::Nested(_) => *turn == patch.turn_number,
                     SubagentOrigin::Update | SubagentOrigin::Call(_) => true,
                 }
         });
@@ -235,6 +240,7 @@ impl Store {
             cur_ended,
             at,
             seq,
+            parent,
         )) = existing
         {
             let new_title = patch
@@ -267,6 +273,8 @@ impl Store {
             (
                 orig_turn,
                 SubagentRecord {
+                    parent,
+                    controls: None,
                     id,
                     title: new_title,
                     state: new_state,
@@ -291,14 +299,18 @@ impl Store {
             let error = patch.error.map(|e| super::strip_base64_png_payloads(e).into_owned());
             let ended = (state != SubagentState::Working).then_some(now);
             let harness_instance = self.thread_instance_scope(patch.thread_id)?;
+            let parent = match patch.origin {
+                SubagentOrigin::Nested(id) => Some(id.to_owned()),
+                _ => None,
+            };
             let (owner, pending) = match patch.origin {
                 SubagentOrigin::Pending(id) => (None, Some(id as i64)),
                 _ => (Some(patch.turn_number as i64), None),
             };
             self.conn
                 .execute(
-                    "INSERT INTO subagents (id, thread_id, turn_number, harness_instance, harness_session_id, title, state, error, created_at, ended_at, seq, at, owner_turn, pending_launch) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                    "INSERT INTO subagents (id, thread_id, turn_number, harness_instance, harness_session_id, title, state, error, created_at, ended_at, seq, at, owner_turn, pending_launch, parent) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                     params![
                         id,
                         patch.thread_id,
@@ -313,13 +325,16 @@ impl Store {
                         seq,
                         at as i64,
                         owner,
-                        pending
+                        pending,
+                        parent
                     ],
                 )
                 .map_err(|e| format!("could not insert subagent: {e}"))?;
             (
                 patch.turn_number,
                 SubagentRecord {
+                    parent,
+                    controls: None,
                     id,
                     title,
                     state,
@@ -497,7 +512,7 @@ impl Store {
         self.conn
             .query_row(
                 "SELECT COALESCE(SUM(length(CAST(text AS BLOB))), 0) FROM subagent_messages \
-                 WHERE subagent_id = ?1 AND role != 'prompt'",
+                 WHERE subagent_id = ?1 AND role = 'answer'",
                 params![subagent_id],
                 |r| r.get(0),
             )

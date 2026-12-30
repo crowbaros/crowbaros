@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 pub(super) const MAX_TRANSCRIPT: u64 = 64 * 1024 * 1024;
-const MAX_LINE: u64 = 8 * 1024 * 1024;
+pub(super) const MAX_LINE: u64 = 8 * 1024 * 1024;
 
 pub(super) fn entries(root: &Path, dir: &Path) -> std::io::Result<Dir> {
     Ok(Dir::new(open_dir_beneath_nofollow(root, dir)?)?)

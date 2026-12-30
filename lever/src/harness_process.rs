@@ -93,8 +93,7 @@ pub(crate) struct HarnessProcess {
     strict_json: bool,
     /// Why Lever is ending this harness, when the harness did not end itself.
     fault: Option<&'static str>,
-    /// Whether `child` has already been reaped via `try_wait`.
-    exited: bool,
+    exited_at: Option<Instant>,
     said: Arc<Mutex<Said>>,
     stderr: Option<OwnedFd>,
     stop_reading: StopReading,
@@ -184,7 +183,7 @@ impl HarnessProcess {
             scanned: 0,
             strict_json: false,
             fault: None,
-            exited: false,
+            exited_at: None,
             said,
             stderr,
             stop_reading,
@@ -194,11 +193,11 @@ impl HarnessProcess {
     /// Checks non-blockingly whether the harness child process itself has
     /// exited, even if a surviving descendant still holds its stdout pipe open.
     pub(crate) fn has_exited(&mut self) -> bool {
-        if self.exited {
+        if self.exited_at.is_some() {
             return true;
         }
         if matches!(self.child.try_wait(), Ok(Some(_))) {
-            self.exited = true;
+            self.exited_at = Some(Instant::now());
             return true;
         }
         false
@@ -214,6 +213,13 @@ impl HarnessProcess {
 
     pub(crate) fn stdout_fd(&self) -> RawFd {
         self.stdout.as_raw_fd()
+    }
+
+    pub(crate) fn exited_after_output(&mut self) -> bool {
+        self.has_exited()
+            && (self.exited_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(1))
+                || !sys::ready_now(&self.stdout, rustix::event::PollFlags::IN)
+                    .is_ok_and(|ready| ready.contains(rustix::event::PollFlags::IN)))
     }
 
     pub(crate) fn output_drained(&self) -> bool {
@@ -352,10 +358,10 @@ impl HarnessProcess {
         let pid = self.child.id();
         sys::kill_all_of_harness(pid, self.started, keep_pids);
         self.stdin.take();
-        if !self.exited {
+        if self.exited_at.is_none() {
             let _ = self.child.kill();
             let _ = self.child.wait();
-            self.exited = true;
+            self.exited_at = Some(Instant::now());
         }
         let deadline = Instant::now() + Duration::from_secs(1);
         loop {
@@ -377,7 +383,7 @@ impl HarnessProcess {
     /// its end on Lever's later wakes, or nothing when it has already ended.
     pub(crate) fn stop(mut self) -> Option<Departing> {
         self.stdin.take();
-        if self.exited {
+        if self.exited_at.is_some() {
             return None;
         }
         Some(Departing::new(self.child, self.stdout).holding(Box::new(self.stop_reading)))
@@ -388,6 +394,15 @@ impl HarnessProcess {
 mod tests {
     use super::*;
     use std::process::{Command, Stdio};
+
+    impl HarnessProcess {
+        pub(crate) fn replay_after_read_budget(&mut self, message: &Value) {
+            let mut output = tempfile::tempfile().unwrap();
+            writeln!(output, "{}\n{message}", " ".repeat(READ_BUDGET * 2)).unwrap();
+            std::io::Seek::rewind(&mut output).unwrap();
+            self.stdout = ChildStdout::from(OwnedFd::from(output));
+        }
+    }
 
     fn harness(script: &str) -> HarnessProcess {
         let child = Command::new("sh")

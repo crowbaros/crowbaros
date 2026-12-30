@@ -929,6 +929,7 @@ CREATE INDEX requests_by_turn ON requests(thread_id, turn_number);
 CREATE INDEX waiting_requests ON requests(thread_id) WHERE state = 'waiting';
 CREATE TABLE subagents (
     id TEXT PRIMARY KEY,
+    parent TEXT REFERENCES subagents(id) ON DELETE SET NULL,
     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
     turn_number INTEGER NOT NULL,
     owner_turn INTEGER CHECK(owner_turn=turn_number),

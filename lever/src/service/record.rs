@@ -14,7 +14,7 @@ pub(super) enum ReadScope {
 use super::HarnessKey;
 use super::journal::{PendingStop, WriteBehindJournal};
 use super::own_act::{ImageRecord, OwnAct};
-use super::turns::{TurnDispatch, TurnTracker, Waiting, WorkingSubagent};
+use super::turns::{HelperStop, TurnDispatch, TurnTracker, Waiting, WorkingSubagent};
 use super::wire::{
     Broadcast, EventFrame, PeerReply, ThreadChange, act_event, act_output_event, compaction_event, note_wire,
     queued_event, request_event, store_failed, subagent_act_event, subagent_text_event, text_event, thought_event,
@@ -1173,7 +1173,7 @@ impl<'a> Recorded<'a> {
     pub(super) fn subagent_stop_asked(&self, subagent_id: &str) -> bool {
         self.turns
             .working_subagent(subagent_id)
-            .is_some_and(|sub| sub.stop_asked.is_some())
+            .is_some_and(WorkingSubagent::is_stopping)
     }
 
     /// Whether a request the harness asks for a thread, or for the subagent
@@ -1192,7 +1192,7 @@ impl<'a> Recorded<'a> {
                     .turns
                     .working_subagent_of_session(thread_id, session)
                     .is_some_and(|sub| {
-                        sub.stop_asked.is_some()
+                        sub.is_stopping()
                             || stopped_turn == Some(sub.turn) && !self.launch_pending(thread_id, &sub.subagent_id)
                     }),
             }
@@ -1231,7 +1231,7 @@ impl<'a> Recorded<'a> {
         if is_subagent {
             let sub = session
                 .and_then(|sid| self.turns.working_subagent_of_session(thread_id, sid))
-                .filter(|sub| sub.stop_asked.is_none())
+                .filter(|sub| !sub.is_stopping())
                 .ok_or_else(|| "Could not identify an active subagent for this tool call.".to_string())?;
             if let Some(reason) = self.waiting_for_launcher(thread_id, &sub.subagent_id) {
                 return Err(reason.into());
@@ -1344,37 +1344,47 @@ impl<'a> Recorded<'a> {
         !self.turns.may_resume_subagent(thread_id, child) && self.turn_stopped(thread_id, turn)
     }
 
-    pub(super) fn stop_over_launcher(&self, thread_id: &str, session: &str, child: &str, turn: u64) -> Option<Instant> {
+    pub(super) fn stop_over_launcher(
+        &self,
+        thread_id: &str,
+        session: &str,
+        child: &str,
+        turn: u64,
+    ) -> Option<HelperStop> {
         if self.turns.stop_held(thread_id) || self.goal_closed(thread_id, turn) {
-            return Some(Instant::now());
+            return Some(HelperStop::Thread(Instant::now()));
         }
         if let Some(launcher) = self.working_subagent_of_session(thread_id, session) {
             if launcher.turn != turn {
-                return self.stop_over_new_subagent(thread_id, turn);
+                return self.stop_over_new_subagent(thread_id, turn).map(HelperStop::Thread);
             }
-            return launcher.stop_asked;
+            return launcher.requested_stop();
         }
         let original = self.subagent_turn(thread_id, session).ok().flatten();
         if original.is_some_and(|parent| parent > turn)
             || original != Some(turn) && self.turns.may_resume_subagent(thread_id, child)
         {
-            return self.stop_over_new_subagent(thread_id, turn);
+            return self.stop_over_new_subagent(thread_id, turn).map(HelperStop::Thread);
         }
+        let inherited = || {
+            self.stop_for_launch(thread_id, turn)
+                .map_or(HelperStop::Individual, HelperStop::Thread)
+        };
         if let Some(stopped) = self.turns.launcher_stopped(thread_id, session) {
-            return stopped.then(Instant::now);
+            return stopped.then(inherited);
         }
         if let Ok(Some(SubagentSummary {
             state: SubagentState::Stopped,
             ..
         })) = self.subagent_summary(thread_id, session)
         {
-            return Some(Instant::now());
+            return Some(inherited());
         }
         if let Some(original) = original {
             return (self.stop_caught(thread_id, original) || self.turn_stopped(thread_id, original))
-                .then(Instant::now);
+                .then(|| HelperStop::Thread(Instant::now()));
         }
-        self.stop_over_new_subagent(thread_id, turn)
+        self.stop_over_new_subagent(thread_id, turn).map(HelperStop::Thread)
     }
 
     pub(super) fn launched_subagent(
@@ -5229,7 +5239,7 @@ impl<'a> Recorder<'a> {
             None => recorded.working_mode(thread, turn).is_some(),
             Some(id) => recorded
                 .working_subagent(id)
-                .is_some_and(|sub| sub.thread_id == thread && sub.turn == turn && sub.stop_asked.is_none()),
+                .is_some_and(|sub| sub.thread_id == thread && sub.turn == turn && !sub.is_stopping()),
         };
         if !active || recorded.being_deleted(thread) || recorded.stop_caught(thread, turn) {
             return Err("This image request is no longer active.".into());

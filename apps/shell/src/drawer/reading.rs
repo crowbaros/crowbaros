@@ -78,6 +78,7 @@ pub(super) struct ScrollState {
     pub(super) change_turn: Option<u64>,
     pub(super) subagent: Reading,
     pub(super) subagent_id: Option<String>,
+    pub(super) subagent_input: Option<super::subagent_input::SubagentInput>,
     pub(super) live_motion: LiveMotion,
     pub(super) composer_focused: bool,
     pub(super) guard_request_keys: bool,

@@ -1,3 +1,5 @@
+mod workflows;
+
 use super::events::usable_task_title;
 use super::format::{HistoryRedactor, crowbar_mcp_tool_name, format_tool_call, format_tool_result_detail};
 use super::protocol::is_valid_uuid;
@@ -108,6 +110,7 @@ fn read_history(root: &Path, home: &Path, id: &str, cwd: &str) -> Result<Session
 enum Call {
     Act(usize, usize, bool),
     Helper(usize, usize),
+    Workflow(usize, usize, Option<String>),
     Hidden,
 }
 
@@ -124,6 +127,8 @@ struct Replay<'a> {
     turns: Vec<PendingTurn>,
     calls: HashMap<String, Call>,
     agents: HelperLinks,
+    workflows: HelperLinks,
+    private: Vec<String>,
 }
 
 impl<'a> Replay<'a> {
@@ -135,6 +140,8 @@ impl<'a> Replay<'a> {
             turns: Vec::new(),
             calls: HashMap::new(),
             agents: HelperLinks::default(),
+            workflows: HelperLinks::default(),
+            private: Vec::new(),
         }
     }
 
@@ -201,7 +208,12 @@ impl<'a> Replay<'a> {
     }
 
     fn ids(&self) -> impl Iterator<Item = &str> + Clone {
-        self.calls.keys().chain(self.agents.by_agent.keys()).map(String::as_str)
+        self.calls
+            .keys()
+            .chain(self.agents.by_agent.keys())
+            .chain(self.workflows.by_agent.keys())
+            .chain(&self.private)
+            .map(String::as_str)
     }
 
     fn finish(self, title: Option<String>, mut helpers: HashMap<String, Self>) -> Result<SessionHistory, ()> {
@@ -247,7 +259,20 @@ impl<'a> Replay<'a> {
         let at = Some(self.turns[index].blocks.len() as u64);
         let turn = &mut self.turns[index].turn;
         let input = &block["input"];
-        if matches!(name, "Agent" | "Task") {
+        if name == "Workflow" {
+            self.calls.insert(
+                id.into(),
+                Call::Workflow(index, turn.subagents.len(), super::workflow::resume_from(input)),
+            );
+            turn.subagents.push(ImportedSubagent {
+                harness_session_id: id.into(),
+                title: "Workflow".into(),
+                state: "interrupted".into(),
+                at,
+                after_acts: Some(turn.acts.len()),
+                ..Default::default()
+            });
+        } else if matches!(name, "Agent" | "Task") {
             self.calls.insert(id.into(), Call::Helper(index, turn.subagents.len()));
             let title = usable_task_title(input["description"].as_str())
                 .or_else(|| usable_task_title(input["subagent_type"].as_str()))
@@ -291,6 +316,24 @@ impl<'a> Replay<'a> {
                     act.detail = Some(output);
                 }
             }
+            Some(&Call::Workflow(t, i, ref resume)) => {
+                let group = &mut self.turns[t].turn.subagents[i];
+                if failed {
+                    group.state = "failed".into();
+                } else if let Some(run) = super::workflow::folder(result) {
+                    if let Some(title) = usable_task_title(result["workflowName"].as_str()) {
+                        group.title = strip_share_fences(&title);
+                    }
+                    if resume.as_deref() == Some(run) {
+                        self.workflows.resume(id, run);
+                    } else {
+                        self.workflows.link(id, run);
+                    }
+                    if let Some(task) = result["taskId"].as_str().filter(|s| !s.is_empty()) {
+                        self.private.push(task.into());
+                    }
+                }
+            }
             Some(&Call::Helper(t, i)) => {
                 let helper = &mut self.turns[t].turn.subagents[i];
                 helper.state = state.into();
@@ -325,12 +368,18 @@ impl<'a> Replay<'a> {
             return children;
         }
         let mut remaining = MAX_TRANSCRIPT;
-        if read_sidecars(root, dir, &mut remaining, &self.calls, &mut self.agents).is_err() {
-            return children;
-        }
+        let sidecars = read_sidecars(root, dir, &mut remaining, &self.calls, &mut self.agents);
         let used = self.session.len() + self.ids().map(str::len).sum::<usize>();
         let mut id_budget = HistoryRedactor::MAX_ID_BYTES.saturating_sub(used);
-        let helpers = self.turns.iter().flat_map(|t| &t.turn.subagents);
+        workflows::load(self, root, dir, &mut remaining, &mut id_budget, &mut children);
+        if sidecars.is_err() {
+            return children;
+        }
+        let helpers = self
+            .turns
+            .iter()
+            .flat_map(|t| &t.turn.subagents)
+            .filter(|h| h.parent.is_none());
         for helper in helpers.take(MAX_HELPER_FILES) {
             let call = &helper.harness_session_id;
             let Some(agent) = self.agents.agent(call) else {
@@ -425,6 +474,16 @@ impl HelperLinks {
         }
         claim(&mut self.by_call, call, agent);
         claim(&mut self.by_agent, agent, call);
+    }
+
+    fn resume(&mut self, call: &str, run: &str) {
+        if let Some(Some(previous)) = self.by_agent.get(run)
+            && self.agent(previous) == Some(run)
+            && !self.by_call.contains_key(call)
+        {
+            self.by_agent.insert(run.into(), Some(call.into()));
+        }
+        self.link(call, run);
     }
 
     fn agent(&self, call: &str) -> Option<&str> {

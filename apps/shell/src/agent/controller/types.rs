@@ -502,6 +502,8 @@ pub(crate) enum ThreadAction {
     },
     /// Close the right-side native subagent pane.
     CloseSubagent,
+    StopSubagent(crate::agent::types::SubagentTarget),
+    MessageSubagent(crate::agent::types::SubagentTarget),
     LoadHistory(crowbar_protocol::lever::HistoryLink),
     EarlierTurns,
     TaskDetails(String),
@@ -1188,6 +1190,7 @@ impl PendingAskSnapshot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FocusTarget {
     Surface,
+    SubagentInput,
     List,
     Composer,
     Request,
@@ -1548,6 +1551,7 @@ pub(crate) enum AgentEffect {
     SyncMarkOverlay,
     SyncAgentView,
     SetComposerText(String),
+    ClearSubagentInput(crate::agent::types::SubagentTarget, String),
     SetComposerPlaceholder(String),
     SetProjectNameText(String),
     SetProjectPlaceText(String),

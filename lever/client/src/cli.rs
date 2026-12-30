@@ -109,6 +109,9 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent retry THREAD             send an unanswered message again
                      [--at-reset]             send once when the account resets
                      [--harness ID [--model M]] confirm a move and send there
+       crowbar-agent subagent THREAD ID       follow one subagent, type a message or /stop
+       crowbar-agent stop-subagent THREAD ID RUN  ask one subagent to stop
+       crowbar-agent steer-subagent THREAD ID RUN MESSAGE  write to one working subagent
        crowbar-agent stop-command THREAD ACT  stop one background command or server
        crowbar-agent withdraw-task THREAD TASK  stop one task before it starts
        crowbar-agent stop-group THREAD GROUP  stop one task group and its pending return
@@ -253,6 +256,16 @@ pub(crate) enum Command {
     },
     Stop {
         thread: String,
+    },
+    Subagent {
+        thread: String,
+        id: String,
+    },
+    ControlSubagent {
+        thread: String,
+        id: String,
+        run: u64,
+        text: Option<String>,
     },
     StopRunning {
         thread: String,
@@ -1229,6 +1242,41 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                 action,
             });
         }
+        if matches!(first, "subagent" | "stop-subagent" | "steer-subagent") {
+            let usage = "Use subagent THREAD ID, stop-subagent THREAD ID RUN or steer-subagent THREAD ID RUN MESSAGE.";
+            let [thread, id, rest @ ..] = &args[1..] else {
+                return Err(usage.into());
+            };
+            if [thread, id]
+                .iter()
+                .any(|s| s.is_empty() || s.starts_with('-') || s.contains(char::is_whitespace))
+            {
+                return Err(usage.into());
+            }
+            if first == "subagent" && rest.is_empty() {
+                return Ok(Command::Subagent {
+                    thread: thread.clone(),
+                    id: id.clone(),
+                });
+            }
+            let [run, words @ ..] = rest else {
+                return Err(usage.into());
+            };
+            let Some(run) = run.parse::<u64>().ok().filter(|n| *n > 0) else {
+                return Err(usage.into());
+            };
+            let text = match first {
+                "stop-subagent" if words.is_empty() => None,
+                "steer-subagent" if words.iter().any(|s| !s.trim().is_empty()) => Some(words.join(" ")),
+                _ => return Err(usage.into()),
+            };
+            return Ok(Command::ControlSubagent {
+                thread: thread.clone(),
+                id: id.clone(),
+                run,
+                text,
+            });
+        }
         if matches!(first, "stop-command" | "stop-group" | "withdraw-task") {
             let id = |value: &str| !value.is_empty() && !value.starts_with('-') && !value.contains(char::is_whitespace);
             return match &args[1..] {
@@ -1747,6 +1795,46 @@ mod tests {
 
     fn read(line: &[&str]) -> Result<Command, String> {
         command(&line.iter().map(ToString::to_string).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn a_subagent_control_requires_one_explicit_run_and_only_messages_take_text() {
+        assert_eq!(
+            read(&["subagent", "t-one", "sub-one"]),
+            Ok(Command::Subagent {
+                thread: "t-one".into(),
+                id: "sub-one".into()
+            })
+        );
+        for (operation, words, text) in [
+            ("stop-subagent", &[][..], None),
+            ("steer-subagent", &["Check", "again"][..], Some("Check again".into())),
+        ] {
+            let mut args = vec![operation, "t-one", "sub-one", "7"];
+            args.extend_from_slice(words);
+            assert_eq!(
+                read(&args),
+                Ok(Command::ControlSubagent {
+                    thread: "t-one".into(),
+                    id: "sub-one".into(),
+                    run: 7,
+                    text
+                })
+            );
+            for run in ["0", "-1", "seven", ""] {
+                args[3] = run;
+                assert!(read(&args).is_err());
+            }
+        }
+        for args in [
+            &["subagent", "t-one"][..],
+            &["subagent", "t-one", "sub-one", "extra"],
+            &["stop-subagent", "t-one", "sub-one", "7", "extra"],
+            &["steer-subagent", "t-one", "sub-one", "7"],
+            &["steer-subagent", "t-one", "sub-one", "7", " "],
+        ] {
+            assert!(read(args).is_err());
+        }
     }
 
     #[test]

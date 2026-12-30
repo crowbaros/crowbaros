@@ -892,7 +892,7 @@ impl Store {
             let mut stmt = self
                 .conn
                 .prepare(
-                    "SELECT id, turn_number, title, created_at, at, seq FROM subagents \
+                    "SELECT id, turn_number, title, created_at, at, seq, parent FROM subagents \
                      WHERE thread_id = ?1 AND state = 'working' ORDER BY turn_number, seq",
                 )
                 .map_err(|e| format!("could not prepare thread working subagents query: {e}"))?;
@@ -905,6 +905,7 @@ impl Store {
                         r.get::<_, i64>(3)?,
                         r.get::<_, Option<i64>>(4)?.map(|at| at as u64),
                         r.get::<_, Option<i64>>(5)?.map(|seq| seq as u64),
+                        r.get(6)?,
                     ))
                 })
                 .map_err(|e| format!("could not query thread working subagents: {e}"))?
@@ -955,10 +956,12 @@ impl Store {
             }
             let subagents = subagents
                 .into_iter()
-                .map(|(id, turn, title, started, at, seq)| {
+                .map(|(id, turn, title, started, at, seq, parent)| {
                     (
                         turn,
                         SubagentRecord {
+                            parent,
+                            controls: None,
                             id,
                             title,
                             state: SubagentState::Interrupted,

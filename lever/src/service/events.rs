@@ -236,6 +236,9 @@ impl Service {
             }
             HarnessEvent::SessionDeleted { thread_id, result } => self.finish_delete(&thread_id, result, log),
             HarnessEvent::SteerAnswered { steer, taken } => {
+                if let Some(effects) = self.subagent_steer_answered(key, steer, Some(taken.is_ok()), log) {
+                    return effects;
+                }
                 let reply = if taken.is_ok() {
                     InputReply::Taken
                 } else {
@@ -250,6 +253,9 @@ impl Service {
                 self.steer_answered(steer, taken, std::time::Instant::now(), log)
             }
             HarnessEvent::SteerUnconfirmed { steer, taken } => {
+                if let Some(effects) = self.subagent_steer_answered(key, steer, None, log) {
+                    return effects;
+                }
                 if self.secret_files().input_steer_answered(steer, InputReply::Uncertain) {
                     return Effects::default();
                 }
@@ -266,6 +272,9 @@ impl Service {
                 )
             }
             HarnessEvent::SteerUncertain { steer } => {
+                if let Some(effects) = self.subagent_steer_answered(key, steer, None, log) {
+                    return effects;
+                }
                 if self.secret_files().input_steer_answered(steer, InputReply::Uncertain) {
                     return Effects::default();
                 }
@@ -1986,7 +1995,7 @@ impl Service {
         else {
             return Effects::default();
         };
-        let begins = role == "prompt" && (begins || self.recorded().subagent_acted_on_prompt(&sub.id));
+        let begins = begins || role == "prompt" && self.recorded().subagent_acted_on_prompt(&sub.id);
         // Flush any prior message's buffered tail first so message ordering stays exact.
         broadcasts.extend(
             self.record()

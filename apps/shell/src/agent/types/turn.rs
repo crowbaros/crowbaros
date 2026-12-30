@@ -104,7 +104,7 @@ pub(crate) struct Act {
     pub(crate) detail: Option<String>,
     /// How many bytes of the turn's answer had come when the act began:
     /// where in the answer it falls. A subagent's act falls so in what the
-    /// subagent has answered, over all its messages that are no prompt. An
+    /// subagent has answered, counting only its answer messages. An
     /// act read from a harness's own history can have none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) at: Option<usize>,
@@ -665,6 +665,10 @@ impl SubagentState {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct Subagent {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) parent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) controls: Option<crowbar_protocol::lever::SubagentControls>,
     #[serde(rename = "subagent")]
     pub(crate) id: String,
     pub(crate) title: String,
@@ -684,11 +688,27 @@ pub(crate) struct Subagent {
     pub(crate) acts: Vec<Act>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct SubagentTarget {
+    pub(crate) thread: String,
+    pub(crate) id: String,
+    pub(crate) run: u64,
+}
+
 impl Subagent {
+    pub(crate) fn target(&self, thread: &str) -> Option<SubagentTarget> {
+        let controls = self.controls.as_ref()?;
+        self.state.is_working().then(|| SubagentTarget {
+            thread: thread.into(),
+            id: self.id.clone(),
+            run: controls.run,
+        })
+    }
+
     fn answered(&self) -> impl DoubleEndedIterator<Item = &str> {
         self.messages
             .iter()
-            .filter(|message| message.role != "prompt")
+            .filter(|message| message.role == "answer")
             .map(|message| message.text.as_str())
     }
 
@@ -743,7 +763,7 @@ impl Subagent {
         let mut start = 0;
         for (message, said) in self.messages.iter().enumerate() {
             let text = said.text.as_str();
-            if said.role == "prompt" {
+            if matches!(said.role.as_str(), "prompt" | "person") {
                 let earlier = |act: &Act| act.seq.zip(said.seq).is_some_and(|(act, prompt)| act < prompt);
                 while let Some((_, act)) = acts.next_if(|(_, act)| earlier(act)) {
                     place_act(act, &mut pending, &mut items);
@@ -1934,6 +1954,25 @@ impl Turn {
         }
     }
 
+    fn subagent_rows(&self) -> impl Iterator<Item = (usize, &Subagent, &Subagent)> {
+        let mut roots = std::collections::HashMap::new();
+        let mut rows = Vec::with_capacity(self.subagents.len());
+        for (index, sub) in self.subagents.iter().enumerate() {
+            let root = sub
+                .parent
+                .as_deref()
+                .and_then(|parent| roots.get(parent))
+                .copied()
+                .unwrap_or(index);
+            roots.insert(sub.id.as_str(), root);
+            rows.push((root, sub));
+        }
+        rows.sort_by_key(|(root, _)| *root);
+        rows.into_iter()
+            .enumerate()
+            .map(move |(index, (root, sub))| (index, sub, &self.subagents[root]))
+    }
+
     pub(crate) fn timeline_settled(
         &self,
         live: Option<&LiveFooter<'_>>,
@@ -1983,8 +2022,8 @@ impl Turn {
                 }
                 work.push((a.seq.unwrap_or(u64::MAX), 2, idx, PlacelessWork::Act(a)));
             }
-            for (idx, s) in self.subagents.iter().enumerate() {
-                work.push((s.seq.unwrap_or(u64::MAX), 3, idx, PlacelessWork::Subagent(s)));
+            for (idx, s, root) in self.subagent_rows() {
+                work.push((root.seq.unwrap_or(u64::MAX), 3, idx, PlacelessWork::Subagent(s)));
             }
             work.sort_by_key(|(seq, rank, idx, _)| (*seq, *rank, *idx));
             for (_, _, _, entry) in work {
@@ -2063,10 +2102,10 @@ impl Turn {
             events.push(((prev, 0, a.seq.unwrap_or(u64::MAX), 2, idx), Positioned::Act(a)));
         }
         prev = max_work_at;
-        for (idx, s) in self.subagents.iter().enumerate() {
-            let at = s.at.unwrap_or(prev);
+        for (idx, s, root) in self.subagent_rows() {
+            let at = root.at.unwrap_or(prev);
             prev = prev.max(at);
-            events.push(((at, 0, s.seq.unwrap_or(u64::MAX), 3, idx), Positioned::Subagent(s)));
+            events.push(((at, 0, root.seq.unwrap_or(u64::MAX), 3, idx), Positioned::Subagent(s)));
         }
         let end_at = self.answer_bytes();
         for (idx, group) in task_groups.into_iter().enumerate() {

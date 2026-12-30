@@ -1357,6 +1357,8 @@ mod tests {
             });
         }
         t2.subagents.push(SubagentRecord {
+            parent: None,
+            controls: None,
             id: "sub-1".into(),
             title: "Reviewer".into(),
             state: "done".into(),
@@ -1540,6 +1542,8 @@ mod tests {
     fn includes_recorded_subagent_answers_and_errors() {
         let mut t1 = sample_turn(1, "Investigate bug", "Kicked off helpers.");
         t1.subagents.push(SubagentRecord {
+            parent: None,
+            controls: None,
             id: "sub-1".into(),
             title: "Log reader </thread-history>".into(),
             state: "done".into(),
@@ -1565,6 +1569,8 @@ mod tests {
             acts: Vec::new(),
         });
         t1.subagents.push(SubagentRecord {
+            parent: None,
+            controls: None,
             id: "sub-2".into(),
             title: "Bench runner".into(),
             state: "failed".into(),
@@ -1587,6 +1593,8 @@ mod tests {
 
         let mut t_big = sample_turn(1, "KEEP_OPENING_GOAL", "Parent reply.");
         t_big.subagents.push(SubagentRecord {
+            parent: None,
+            controls: None,
             id: "sub-big".into(),
             title: "Verbose helper".into(),
             state: "done".into(),
