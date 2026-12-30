@@ -668,6 +668,64 @@ fn a_copy_report_keeps_tracking_settings_after_a_directory_link_changes() {
 }
 
 #[test]
+fn a_copy_report_rechecks_the_rules_when_access_to_the_settings_folder_returns() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for file in ["lever.json", "nested/lever.json"] {
+        let (mut desk, denied) = restricted_copy();
+        let folder = desk.dir.join("config");
+        let path = folder.join(file);
+        let mut writer = SettingsManager::from_file(path.clone());
+        writer.save(LeverSettings::default()).unwrap();
+        let service = &mut desk.service;
+        service.instances.settings = SettingsManager::from_file(path.clone());
+        assert!(matches!(copy_report_check(service), StartFolder::Ready(Some(_))));
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0)).unwrap();
+        service.settings_changed(&mut desk.log);
+        if fs::read(&path).is_err() {
+            assert!(service.instances.settings_error().is_some(), "{file}");
+            assert!(matches!(copy_report_check(service), StartFolder::Checking));
+        }
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        service.settings_changed(&mut desk.log);
+        assert!(
+            service.instances.settings_error().is_none(),
+            "missed access returning to {file}"
+        );
+        assert!(matches!(copy_report_check(service), StartFolder::Ready(Some(_))));
+        writer.save(denied).unwrap();
+        service.settings_changed(&mut desk.log);
+        assert!(matches!(copy_report_check(service), StartFolder::Denied), "{file}");
+    }
+}
+
+#[test]
+fn a_copy_report_follows_nested_settings_when_a_linked_folder_is_replaced() {
+    let (mut desk, denied) = restricted_copy();
+    let path = desk.dir.join("lever.json");
+    let mut writer = SettingsManager::from_file(desk.dir.join("one/config/settings"));
+    writer.save(LeverSettings::default()).unwrap();
+    SettingsManager::from_file(desk.dir.join("next/config/settings"))
+        .save(LeverSettings::default())
+        .unwrap();
+    symlink("one", desk.dir.join("current")).unwrap();
+    symlink("current/config/settings", &path).unwrap();
+    let service = &mut desk.service;
+    service.instances.settings = SettingsManager::from_file(path);
+    assert!(matches!(copy_report_check(service), StartFolder::Ready(Some(_))));
+    fs::rename(desk.dir.join("one"), desk.dir.join("old")).unwrap();
+    fs::rename(desk.dir.join("next"), desk.dir.join("one")).unwrap();
+    service.settings_changed(&mut desk.log);
+    assert!(matches!(copy_report_check(service), StartFolder::Ready(Some(_))));
+    writer.save(denied).unwrap();
+    service.settings_changed(&mut desk.log);
+    assert!(
+        matches!(copy_report_check(service), StartFolder::Denied),
+        "missed the new folder's rule"
+    );
+}
+
+#[test]
 fn three_copies_for_one_request_and_one_of_the_persons_are_made_at_once_and_each_is_whole() {
     let mut desk = Desk::new();
     let source = desk.source.clone();

@@ -1067,17 +1067,17 @@ fn settings_targets(path: &Path) -> Vec<Target> {
                 dir.push(part);
                 continue;
             };
-            let entry = dir.join(name);
-            if !parts.as_path().as_os_str().is_empty() && entry.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
-                dir = entry;
-                continue;
-            }
             let target = Target {
                 dir: dir.clone(),
                 filenames: vec![name.to_string_lossy().into_owned()],
             };
             if !targets.contains(&target) {
                 targets.push(target);
+            }
+            let entry = dir.join(name);
+            if !parts.as_path().as_os_str().is_empty() && entry.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+                dir = entry;
+                continue;
             }
             if let Ok(link) = entry.read_link() {
                 remaining = link.join(parts.as_path());

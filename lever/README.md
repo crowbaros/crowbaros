@@ -719,8 +719,9 @@ Harness instances are never passed on Lever's command line.
   `$XDG_STATE_HOME/opencode/service.json`. Each OpenCode instance keeps its own
   sign-in and sessions.
 - **Live reload and bad files.** Changes written to `lever.json` apply without
-  restarting Lever. Lever follows symbolic links in the path, including
-  links to folders. A change to how an instance starts takes effect at the next
+  restarting Lever. Lever follows symbolic links in the path and checks the
+  file again when a folder is replaced or access to it returns.
+  A change to how an instance starts takes effect at the next
   process Lever starts for that instance and never stops a running turn. If
   the file is unreadable or invalid, Lever keeps its last good settings in
   place and reports why in `settings_error` on `status` and `instances`.
