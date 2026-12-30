@@ -13,24 +13,21 @@ fn checking_an_uncertain_assignment_cannot_start_it_when_another_client_restores
     assert_eq!(work.paired(&task)["view"]["unconfirmed"], false);
     assert!(work.owner.tasks().is_empty());
     lifecycle::miss_contact(&mut work.origin, &task);
-    {
-        let terminal = crate::codex::promotion::terminal(&work.origin.directory.0, &work.origin.lever);
-        let (ok, status) = terminal(&["project", work.read["project"].as_str().unwrap(), "--status"], "");
-        let receipt = format!("fleet receipt {} {task} IP:PORT", work.origin.thread);
-        let sync = format!("fleet sync {} {task} IP:PORT", work.origin.thread);
-        assert!(
-            ok && status.contains(&receipt) && status.contains(&sync) && status.contains("may start"),
-            "{status}"
-        );
-    }
+    let directory = work.origin.directory.0.clone();
+    let terminal = crate::codex::promotion::terminal(&directory, &work.origin.lever);
+    let (ok, status) = terminal(&["project", work.read["project"].as_str().unwrap(), "--status"], "");
+    let receipt = format!("fleet receipt {} {task} IP:PORT", work.origin.thread);
+    let sync = format!("fleet sync {} {task} IP:PORT", work.origin.thread);
+    assert!(
+        ok && status.contains(&receipt) && status.contains(&sync) && status.contains("may start"),
+        "{status}"
+    );
     let unlinked = call(
         &mut work.origin.person,
         json!({"op":"linked-project","action":"unlink","link":work.link}),
     );
     assert_eq!(unlinked["result"], "unlinked", "{unlinked}");
     assert_eq!(work.paired(&task)["unlinked"], true);
-    let directory = work.origin.directory.0.clone();
-    let terminal = crate::codex::promotion::terminal(&directory, &work.origin.lever);
     let (ok, status) = terminal(&["project", work.read["project"].as_str().unwrap(), "--status"], "");
     assert!(
         ok && status.contains("fleet receipt") && !status.contains("fleet sync"),
