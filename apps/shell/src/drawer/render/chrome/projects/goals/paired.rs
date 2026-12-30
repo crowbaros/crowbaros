@@ -160,9 +160,6 @@ pub(super) fn form(
                     body = body
                         .child(line(heading(paired), p.text, p))
                         .child(line(format!("Task {task}"), p.muted, p));
-                    for detail in paired.details() {
-                        body = body.child(line(detail, p.muted, p));
-                    }
                     match paired.view.status() {
                         Some(FleetTaskState::Stopping) => "Send Stop and check",
                         Some(FleetTaskState::Unsent) => "Send saved task",
@@ -197,6 +194,11 @@ pub(super) fn form(
                     )
                     .flex_none(),
                 );
+            if let PairedStep::Reconnect { paired, .. } = &form.step {
+                for detail in paired.details() {
+                    body = body.child(line(detail, p.muted, p));
+                }
+            }
             footer = footer.child(surface.primary_button(
                 "goal-check-machine",
                 label,

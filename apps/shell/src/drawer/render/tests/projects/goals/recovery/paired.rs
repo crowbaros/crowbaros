@@ -293,3 +293,55 @@ fn the_linked_machine_and_limits_can_be_chosen_by_keyboard_at_large_text_in_both
         );
     }
 }
+
+#[gpui::test]
+fn a_pending_stop_opens_a_visible_address_field_and_contacts_only_the_recorded_parent_and_task(
+    cx: &mut TestAppContext,
+) {
+    let mut d = Drawer::open(cx);
+    deliver(
+        &d.view,
+        d.win,
+        json!({"event":"goals-changed","version":1,"project":"one","thread":"t-1"}),
+    );
+    let query = read(d.commands.try_iter().map(AgentEffect::SendLeverCommand).collect());
+    let mut data = page(&query, 1);
+    data["goals"].as_array_mut().unwrap().truncate(1);
+    let goal = &mut data["goals"][0];
+    goal["revision"] = json!(2);
+    goal["state"] = json!("stopped");
+    goal["change"] = json!("stop");
+    goal["pending_stops"] = json!(["t-1"]);
+    data["status"] = json!({"g-map":{"kind":"stopped","next":"Check what took effect.",
+    "tasks":[{"id":"remote","thread":"t-1","turn":2,"group":"review","state":"working","paired":{
+        "origin":link().destination.pair.local,"revision":1,"instance":"reader","model":"fixture","effort":"high",
+        "access":"commands","view":{
+            "direction":"outgoing","machine":link().destination.pair.peer,"thread":"offered",
+            "child":{"thread":"t-2","turn":1},"state":"stopping","unconfirmed":true,
+            "goal":{"project":"one","goal":"g-map","revision":1,"place":link().place,
+                "copy":{"id":"copy","folder":format!("/work/{}", "edition".repeat(60)), "identity":"draft"}}
+        }
+    }}]}});
+    deliver(&d.view, d.win, data);
+    tab_to(&mut d, "goal-reconnect:remote", "Follow up Stop");
+    d.keys("enter");
+    assert!(has(d.win, Role::Button, "Send Stop and check"));
+    let field = control_bounds(&d.view, d.win, "goal-address").expect("address visible on entering the form");
+    assert!(
+        field.top() >= px(0.) && field.bottom() < px(720.) && field.size.height > px(20.),
+        "{field:?}"
+    );
+    d.win.simulate_input("127.0.0.1:9001");
+    d.keys("enter");
+    let (_, Request::GoalTask { operation }, None) = next(&d) else {
+        panic!()
+    };
+    assert_eq!(
+        *operation,
+        LinkedGoalTask::Sync {
+            thread: "t-1".into(),
+            task: "remote".into(),
+            address: "127.0.0.1:9001".parse().unwrap()
+        }
+    );
+}
