@@ -4958,7 +4958,10 @@ access, project rules, Model and effort as for any brief. A role can rule
 out a choice, never grant permission. Its text counts towards the same
 64 KiB limit. Approving a request after the role changes requires another
 review. A waiting task keeps its approved instructions. The task reports
-the selected source, shadowed sources and revision. Delivery can remain
+the selected source, shadowed sources and revision. A returning teammate
+keeps the original `team_revision` when called individually. Its role
+has a separate `revision` for the instructions supplied on this task.
+Delivery can remain
 unconfirmed after interruption. Even when Lever supplied instructions,
 whether a Model followed them is unknown.
 
@@ -10008,10 +10011,12 @@ Request:
   team or returning teammate](#named-teams). The `choice` has one `members`
   entry per role in order. Each entry gives a `role`, a `target` with
   `instance`, `model` and `effort`, the exact `access`, the role's `source`
-  if personal and `continue_child` only for a return. A team adds `team`
-  and, for a personal team, `team_source`. Include the Agent home's
-  `revision` whenever a source is personal. Lever checks the sources,
-  revision and every member again before accepting the message.
+  and Git `blob` if personal, and `continue_child` only for a return. A
+  team adds `team` and, for a personal team, `team_source` and
+  `team_blob`. Copy the selected paths and blob IDs from the offers in
+  `saved`. Lever rechecks those files and every member before accepting
+  or starting a queued message. Saving an unrelated file leaves the
+  selection and any pending approval intact.
   Choosing a target starts no task. Lever asks for confirmation if the
   parent changes an explicit choice, adds an assignment or substitutes a
   different saved definition when calling `delegate`.

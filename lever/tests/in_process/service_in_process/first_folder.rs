@@ -509,6 +509,7 @@ fn a_shared_folder_lists_the_chosen_projects_role_for_the_first_message() {
         .reply
         .unwrap_or_else(|| project_reply(&mut desk.svc, &mut desk.log, 1));
     assert_eq!(saved["result"], "saved", "{saved}");
+    desk.offer("review-codex", folder.to_str().unwrap(), "first");
     let mut query = json!({"op":"delegate-targets","cwd":folder,"instance":"review-codex",
         "parent_instance":"review-codex","parent_mode":"unrestricted"});
     let selected = |reply: &Value| {
@@ -518,20 +519,30 @@ fn a_shared_folder_lists_the_chosen_projects_role_for_the_first_message() {
             .unwrap()
             .iter()
             .find(|role| role["name"] == "reviewer")
-            .unwrap()["source"]["selected"]
+            .unwrap()
             .clone()
     };
-    assert!(selected(&desk.call(&query)).is_null());
+    assert!(selected(&desk.call(&query))["source"].is_null());
     query["project"] = json!(project);
     let listed = desk.call(&query);
-    assert_eq!(selected(&listed), path);
+    let role = selected(&listed);
+    assert_eq!(role["source"]["selected"], path);
     query["project"] = json!(second);
-    assert!(selected(&desk.call(&query)).is_null());
+    assert!(selected(&desk.call(&query))["source"].is_null());
     query["project"] = json!(project);
     query["cwd"] = json!(other);
     assert_eq!(desk.call(&query)["code"], "project-error");
     query["thread"] = json!("existing");
     assert_eq!(desk.call(&query)["code"], "invalid-request");
+    let mut request = first(&project, &folder, json!({"type":"root","folder":folder}));
+    request["instance"] = json!("review-codex");
+    request["mode"] = json!("unrestricted");
+    request["delegate"] = json!({"kind":"saved","choice":{"members":[{
+        "role":"reviewer","source":path,"blob":role["blob"],"access":"commands",
+        "target":{"instance":"review-codex","model":"first","effort":"high"}
+    }]}});
+    let sent = desk.call(&request);
+    assert_eq!(sent["reply"], "sent", "{sent}");
 }
 
 #[test]
@@ -568,7 +579,16 @@ fn a_team_in_a_new_copy_uses_the_project_role_and_checks_effort_for_every_select
     };
     let mut reviewer = pick("reviewer", "second");
     reviewer["source"] = json!(path);
-    request["delegate"] = json!({"kind":"saved","choice":{"team":"second-look","revision":revision,
+    let listed = desk.call(&json!({"op":"delegate-targets","cwd":working,"instance":"review-codex",
+        "parent_instance":"review-codex","parent_mode":"unrestricted"}));
+    reviewer["blob"] = listed["saved"]["roles"]["review-codex"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|role| role["name"] == "reviewer")
+        .unwrap()["blob"]
+        .clone();
+    request["delegate"] = json!({"kind":"saved","choice":{"team":"second-look",
         "members":[pick("researcher","first"),reviewer]}});
     let mut catalog = one_model_catalog("first");
     catalog.models.extend(one_model_catalog("second").models);

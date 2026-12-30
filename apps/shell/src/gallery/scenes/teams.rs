@@ -34,6 +34,7 @@ pub(super) fn saved(targets: &[DelegateTarget]) -> Box<SavedDelegates> {
         .map(|&(name, text)| RoleOffer {
             name: name.into(),
             source: None,
+            blob: None,
             requires: RoleRequirement::read(text).unwrap_or_default(),
             problem: None,
         })
@@ -44,6 +45,7 @@ pub(super) fn saved(targets: &[DelegateTarget]) -> Box<SavedDelegates> {
             Some(TeamOffer {
                 name: name.into(),
                 source: None,
+                blob: None,
                 members: TeamDefinition::read(text).ok()?.members,
                 problem: None,
             })
@@ -74,6 +76,7 @@ pub(super) fn manage(targets: &[DelegateTarget]) -> Vec<Then> {
         .map(|(role, target)| SavedMember {
             role: role.into(),
             source: None,
+            blob: None,
             access: target.access.unwrap_or(DelegateAccess::Parent),
             target: model(target),
             continue_child: None,
@@ -83,7 +86,7 @@ pub(super) fn manage(targets: &[DelegateTarget]) -> Vec<Then> {
         choice: Box::new(SavedChoice {
             team: Some("second-look".into()),
             team_source: None,
-            revision: None,
+            team_blob: None,
             members,
         }),
     };

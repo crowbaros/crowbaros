@@ -200,6 +200,31 @@ fn approval_is_for_the_exact_role_the_person_reviewed() {
     no_tasks(&pair);
 }
 
+#[test]
+fn an_unrelated_save_does_not_invalidate_a_role_approval() {
+    let mut pair = two_models("ask-first");
+    save(&mut pair, REVIEWER, REVIEW, None);
+    let call = call_for(&pair, "approval", &[assignment("reviewer", MODEL)]);
+    let card = pair.request(&call);
+    save(&mut pair, "global/instructions/style.md", "Use short words.", None);
+    assert_eq!(pair.answer(&card, "once")["reply"], "ok");
+    accepted(&pair.next());
+}
+
+#[test]
+fn a_changed_team_pin_requires_review_even_when_the_same_model_can_still_run() {
+    let mut pair = two_models("ask-first");
+    let path = "global/teams/one.json";
+    let revision = save(&mut pair, path, r#"{"members":[{"role":"reviewer"}]}"#, None);
+    let call = team_call(&pair, "one", "approval", &[assignment("reviewer", MODEL)]);
+    let card = pair.request(&call);
+    let pinned = json!({"members":[{"role":"reviewer","target":{"instance":"fake","model":MODEL,"effort":"high"}}]});
+    save(&mut pair, path, &pinned.to_string(), Some(&revision));
+    assert_eq!(pair.answer(&card, "once")["reply"], "ok");
+    refused(&pair.next(), "changed");
+    no_tasks(&pair);
+}
+
 fn team_call(pair: &Pair, name: &str, key: &str, assignments: &[Value]) -> Value {
     let mut call = call_for(pair, key, assignments);
     call["arguments"]["team"] = json!(name);

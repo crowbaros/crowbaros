@@ -436,6 +436,7 @@ impl Service {
                 if let Some(allowed) = allowed {
                     if allowed.goal != proposal.request.goal
                         || allowed.text != proposal.work
+                        || allowed.definition_blobs != proposal.definition_blobs()
                         || allowed.members != proposal.members
                     {
                         return Err(error_outcome(ErrorCode::Refused, CHANGED_SINCE));

@@ -43,6 +43,9 @@ fn a_message_with_a_team_checks_the_whole_pick_and_keeps_the_persons_limits() {
         } else {
             "missing"
         });
+        if field == "source" {
+            old["choice"]["members"][1]["blob"] = json!("a".repeat(40));
+        }
         assert_eq!(send(&mut svc, &mut log, &thread, &old)["code"], "refused");
         assert_eq!(turn_count(&db, &thread), 1);
     }
@@ -147,20 +150,82 @@ fn a_secret_cannot_follow_a_team_with_a_read_only_member_in_either_position() {
     }
 }
 
+fn personal_choice(parent: &mut Parent) -> Value {
+    let listed = parent.ask(&json!({"op":"delegate-targets","thread":parent.thread}));
+    let selected = &listed["saved"];
+    let role = selected["roles"]["review-codex"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|role| role["name"] == "reviewer")
+        .unwrap();
+    let team = selected["teams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|team| team["name"] == "second-look")
+        .unwrap();
+    let mut pick = choice();
+    assert!(role["blob"].is_string() && team["blob"].is_string(), "{listed}");
+    pick["choice"]["members"][1]["source"] = role["source"]["selected"].clone();
+    pick["choice"]["members"][1]["blob"] = role["blob"].clone();
+    pick["choice"]["team_source"] = team["source"]["selected"].clone();
+    pick["choice"]["team_blob"] = team["blob"].clone();
+    pick
+}
+
+const TEAM: &str = "global/teams/second-look.json";
+const ROLE: &str = "global/roles/reviewer.md";
+
+fn save_definitions(parent: &mut Parent) -> Value {
+    let save = json!({"op":"agent-home","action":"edit","path":ROLE,"text":"Check footnotes."});
+    assert_eq!(parent.ask(&save)["result"], "saved");
+    let team = json!({"members":[{"role":"researcher"},{"role":"reviewer"}]});
+    let save = json!({"op":"agent-home","action":"edit","path":TEAM,"text":team.to_string()});
+    let saved = parent.ask(&save);
+    assert_eq!(saved["result"], "saved", "{saved}");
+    saved["revision"].clone()
+}
+
 #[test]
-fn a_queued_team_is_rechecked_when_a_personal_role_changes_before_the_message_starts() {
-    for change in [false, true] {
+fn an_unrelated_save_keeps_the_exact_team_choice_after_send() {
+    let dir = TempDir::new();
+    let mut parent = Parent::new(&dir);
+    parent.svc.use_agent_home_for_test(dir.0.clone());
+    let whenever = json!({"op":"set-delegation","expected":{},"delegation":{"when":"whenever-useful"}});
+    assert_eq!(parent.ask(&whenever)["reply"], "ok");
+    save_definitions(&mut parent);
+    let pick = personal_choice(&mut parent);
+    assert_eq!(
+        send(&mut parent.svc, &mut parent.log, &parent.thread, &pick)["reply"],
+        "sent"
+    );
+    parent.prompted(2);
+    let edit = json!({"op":"agent-home","action":"edit","path":"global/instructions/style.md","text":"Check tables."});
+    assert_eq!(parent.ask(&edit)["result"], "saved");
+    assert_eq!(personal_choice(&mut parent), pick);
+    let member = |role: &str| json!({"role":role,"instance":"review-codex","model":"gpt-5.4","effort":"high","brief":"Check the total."});
+    let mut call = delegate_call(&parent.auth, "exact", json!([member("researcher"), member("reviewer")]));
+    call["arguments"]["team"] = json!("second-look");
+    let result = parent
+        .svc
+        .handle_request(2, false, true, &call, &mut parent.log)
+        .reply
+        .unwrap_or_else(|| project_reply(&mut parent.svc, &mut parent.log, 2));
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(task_count(&parent.db), 2);
+    parent.svc.shutdown(&mut parent.log).unwrap();
+}
+
+#[test]
+fn a_queued_team_rechecks_only_the_files_the_person_chose() {
+    for edit in [None, Some("global/instructions/style.md"), Some(ROLE), Some(TEAM)] {
         let dir = TempDir::new();
         let mut parent = Parent::new(&dir);
         parent.svc.use_agent_home_for_test(dir.0.clone());
         parent.begins(2, None);
-        let path = "global/roles/reviewer.md";
-        let save = json!({"op":"agent-home","action":"edit","path":path,"text":"Check footnotes."});
-        let saved = parent.ask(&save);
-        assert_eq!(saved["result"], "saved", "{saved}");
-        let mut pick = choice();
-        pick["choice"]["members"][1]["source"] = json!(path);
-        pick["choice"]["revision"] = saved["revision"].clone();
+        let revision = save_definitions(&mut parent);
+        let pick = personal_choice(&mut parent);
         let request = json!({"op":"send","thread":parent.thread,"text":"Review the change.","delegate":pick});
         let queued = parent
             .svc
@@ -168,8 +233,17 @@ fn a_queued_team_is_rechecked_when_a_personal_role_changes_before_the_message_st
             .reply
             .unwrap_or_else(|| queued_reply(&mut parent.svc, &mut parent.log, 1));
         assert_eq!(queued["reply"], "queued", "{queued}");
-        if change {
-            let newer = json!({"op":"agent-home","action":"edit","path":path,"expected":saved["revision"],"text":"Check calculations."});
+        let change = matches!(edit, Some(ROLE | TEAM));
+        if let Some(edited) = edit {
+            let mut newer = json!({"op":"agent-home","action":"edit","path":edited,"text":"Check calculations."});
+            if change {
+                newer["expected"] = revision;
+            }
+            if edited == TEAM {
+                newer["text"] = json!(
+                    r#"{"members":[{"role":"researcher"},{"role":"reviewer","target":{"instance":"review-codex","model":"gpt-5.4","effort":"high"}}]}"#
+                );
+            }
             assert_eq!(parent.ask(&newer)["result"], "saved");
         }
         parent.ends(2);
@@ -177,7 +251,8 @@ fn a_queued_team_is_rechecked_when_a_personal_role_changes_before_the_message_st
         loop {
             parent.svc.on_wake(&mut parent.log);
             let record = parent.ask(&json!({"op":"resume","thread":parent.thread}));
-            if change && record.to_string().contains("The saved role or team changed.") {
+            if record.to_string().contains("The saved role or team changed.") {
+                assert!(change, "An unrelated edit dropped the queued message: {edit:?}");
                 assert_eq!(turn_count(&parent.db, &parent.thread), 2);
                 break;
             }

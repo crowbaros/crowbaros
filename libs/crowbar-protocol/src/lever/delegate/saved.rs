@@ -34,7 +34,7 @@ pub struct SavedChoice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team_source: Option<DefinitionPath>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub revision: Option<String>,
+    pub team_blob: Option<String>,
     pub members: Vec<SavedMember>,
 }
 
@@ -44,6 +44,8 @@ pub struct SavedMember {
     pub role: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<DefinitionPath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blob: Option<String>,
     pub target: MemberTarget,
     pub access: DelegateAccess,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -73,6 +75,14 @@ impl SavedMember {
     }
 }
 
+fn valid_file(source: Option<&DefinitionPath>, blob: Option<&str>) -> bool {
+    match (source, blob) {
+        (None, None) => true,
+        (Some(_), Some(id)) => is_definition_revision(id),
+        _ => false,
+    }
+}
+
 impl SavedChoice {
     pub fn is_valid(&self) -> bool {
         if self.team.is_none() && (self.members.len() != 1 || self.team_source.is_some())
@@ -81,7 +91,7 @@ impl SavedChoice {
                 .team
                 .as_ref()
                 .is_some_and(|team| DefinitionPath::try_from(format!("global/teams/{team}.json")).is_err())
-            || self.revision.as_ref().is_some_and(|id| !is_definition_revision(id))
+            || !valid_file(self.team_source.as_ref(), self.team_blob.as_deref())
         {
             return false;
         }
@@ -89,6 +99,7 @@ impl SavedChoice {
         self.members.iter().all(|member| {
             seen.insert(&member.role)
                 && DefinitionPath::try_from(format!("global/roles/{}.md", member.role)).is_ok()
+                && valid_file(member.source.as_ref(), member.blob.as_deref())
                 && valid_token(&member.target.instance)
                 && valid_token(&member.target.model)
                 && valid_token(&member.target.effort)
@@ -136,10 +147,6 @@ impl SavedChoice {
             lines.push(format!("{} · {} · {source}", member.label(), member.access.label()));
         }
         lines.join("\n")
-    }
-
-    pub fn personal(&self) -> bool {
-        self.team_source.is_some() || self.members.iter().any(|member| member.source.is_some())
     }
 }
 
@@ -232,7 +239,7 @@ impl SavedDelegates {
     }
     pub fn check_choice(&self, choice: &SavedChoice, targets: &[DelegateTarget]) -> Result<(), String> {
         let changed = "The saved role or team changed. Choose it again.";
-        if !choice.is_valid() || choice.revision.as_ref() != self.revision.as_ref().filter(|_| choice.personal()) {
+        if !choice.is_valid() {
             return Err(changed.into());
         }
         if let Some(name) = &choice.team {
@@ -241,6 +248,7 @@ impl SavedDelegates {
                 return Err(reason.clone());
             }
             if team.source.as_ref().map(|source| &source.selected) != choice.team_source.as_ref()
+                || team.blob != choice.team_blob
                 || team.members.len() != choice.members.len()
                 || team.members.iter().zip(&choice.members).any(|(spec, pick)| {
                     spec.role != pick.role || spec.target.as_ref().is_some_and(|target| target != &pick.target)
@@ -251,11 +259,8 @@ impl SavedDelegates {
         }
         for pick in &choice.members {
             self.check_role(&pick.role, &pick.target, pick.access, targets)?;
-            let source = self
-                .role(&pick.target.instance, &pick.role)
-                .and_then(|role| role.source.as_ref())
-                .map(|source| &source.selected);
-            if source != pick.source.as_ref() {
+            let role = self.role(&pick.target.instance, &pick.role).ok_or(changed)?;
+            if role.source.as_ref().map(|source| &source.selected) != pick.source.as_ref() || role.blob != pick.blob {
                 return Err(changed.into());
             }
             if let Some(child) = &pick.continue_child

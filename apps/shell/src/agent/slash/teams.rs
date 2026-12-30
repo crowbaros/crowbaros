@@ -103,19 +103,17 @@ fn member_access(state: &AgentState, instance: &str, access: DelegateAccess) -> 
 }
 
 fn returning(prefix: &str, saved: &SavedDelegates, member: &Teammate, state: &AgentState) -> (Item, String) {
-    let source = saved
-        .role(&member.target.instance, &member.role)
-        .and_then(|role| role.source.as_ref())
-        .map(|s| s.selected.clone());
+    let role = saved.role(&member.target.instance, &member.role);
     let choice = SavedChoice {
         team: None,
         team_source: None,
-        revision: source.as_ref().and(saved.revision.clone()),
+        team_blob: None,
         members: vec![SavedMember {
             role: member.role.clone(),
             target: member.target.clone(),
             access: member.access,
-            source,
+            source: role.and_then(|role| role.source.as_ref()).map(|s| s.selected.clone()),
+            blob: role.and_then(|role| role.blob.clone()),
             continue_child: Some(member.child.clone()),
         }],
     };
@@ -390,6 +388,7 @@ impl MemberMenu<'_> {
                 let member = SavedMember {
                     role: self.role.into(),
                     source: role.source.as_ref().map(|source| source.selected.clone()),
+                    blob: role.blob.clone(),
                     target,
                     access,
                     continue_child: None,
@@ -421,18 +420,15 @@ impl MemberMenu<'_> {
                 picked: members,
             });
         }
-        let mut selection = SavedChoice {
+        let selection = SavedChoice {
             team: self.team.map(|team| team.name.clone()),
             team_source: self
                 .team
                 .and_then(|team| team.source.as_ref())
                 .map(|source| source.selected.clone()),
-            revision: None,
+            team_blob: self.team.and_then(|team| team.blob.clone()),
             members,
         };
-        if selection.personal() {
-            selection.revision.clone_from(&self.saved.revision);
-        }
         pick(self.prefix, selection, self.state)
     }
 }

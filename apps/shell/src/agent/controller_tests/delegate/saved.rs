@@ -7,7 +7,7 @@ fn catalog() -> SavedDelegates {
         "revision": "a".repeat(40),
         "roles":{"codex":[
             {"name":"researcher","requires":"none"},
-            {"name":"reviewer","requires":"none","source":{"selected":"global/roles/reviewer.md","shadowed":[]}},
+            {"name":"reviewer","requires":"none","blob":"b".repeat(40),"source":{"selected":"global/roles/reviewer.md","shadowed":[]}},
             {"name":"check","requires":"none"},
             {"name":"blocked","requires":"none","problem":"Repair the role in Lever Settings."}
         ]},
@@ -168,7 +168,7 @@ fn a_team_keeps_the_draft_on_back_and_changes_only_the_chosen_member_for_this_me
     take(&mut ctrl, "pick:reviewer:codex:gpt-5.4:high:parent");
     let first = staged(&ctrl);
     assert_eq!(first.team.as_deref(), Some("second-look"));
-    assert_eq!(first.revision.as_deref(), Some("a".repeat(40).as_str()));
+    assert_eq!(first.members[1].blob.as_deref(), Some("b".repeat(40).as_str()));
     assert_eq!(first.members.len(), 2);
     assert_eq!(ctrl.current_draft(), draft);
     manage(&mut ctrl);

@@ -689,6 +689,7 @@ mod tests {
                 .map(|member| RoleOffer {
                     name: member.role.clone(),
                     source: None,
+                    blob: None,
                     requires: RoleRequirement::None,
                     problem: None,
                 })
@@ -697,18 +698,20 @@ mod tests {
         catalog.teams.push(TeamOffer {
             name: name.into(),
             source: None,
+            blob: None,
             problem: None,
             members: members.clone(),
         });
         let mut picks = SavedChoice {
             team: Some(name.into()),
             team_source: None,
-            revision: None,
+            team_blob: None,
             members: members
                 .iter()
                 .map(|member| SavedMember {
                     role: member.role.clone(),
                     source: None,
+                    blob: None,
                     continue_child: None,
                     access: DelegateAccess::Parent,
                     target: MemberTarget {

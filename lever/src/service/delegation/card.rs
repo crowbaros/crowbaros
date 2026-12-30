@@ -18,6 +18,17 @@ pub(in crate::service) struct Proposal {
     freely: bool,
 }
 
+impl Proposal {
+    pub(in crate::service) fn definition_blobs(&self) -> Vec<Option<String>> {
+        self.request
+            .team_offer
+            .iter()
+            .map(|team| team.blob.clone())
+            .chain(self.request.roles.iter().map(|role| role.offer.blob.clone()))
+            .collect()
+    }
+}
+
 pub(in crate::service) struct Card {
     pub(in crate::service) title: String,
     pub(in crate::service) detail: String,
@@ -59,12 +70,13 @@ fn matches_choice(target: &TurnDelegate, request: &DelegateGroup) -> bool {
                 .as_ref()
                 .and_then(|team| team.source.as_ref())
                 .map(|source| &source.selected)
+        && saved.team_blob.as_ref() == request.team_offer.as_ref().and_then(|team| team.blob.as_ref())
         && saved.members.len() == request.assignments.len()
         && saved.members.iter().zip(&request.assignments).all(|(pick, choice)| {
             pick.matches(choice)
                 && request.role(choice).is_some_and(|role| {
                     role.offer.source.as_ref().map(|source| &source.selected) == pick.source.as_ref()
-                        && (pick.source.is_none() && saved.team_source.is_none() || saved.revision == role.revision)
+                        && pick.blob == role.offer.blob
                 })
         })
 }
@@ -186,9 +198,6 @@ impl Service {
             let _ = writeln!(text, "{name} · {} · {}", choice.model, choice.effort);
             if let Some(role) = request.role(choice) {
                 let _ = write!(text, "Role {} · {}", role.offer.name, role.offer.source_label());
-                if let Some(revision) = &role.revision {
-                    let _ = write!(text, " · {revision}");
-                }
                 let _ = writeln!(text, "\n{}\n", role.text);
             }
             let (given, chosen, place) = match member {
@@ -280,6 +289,9 @@ impl Service {
                 replaces,
                 elsewhere: None,
             });
+        }
+        if let Some(revision) = request.roles.iter().find_map(|role| role.revision.as_ref()) {
+            let _ = write!(detail, "\n\nAgent’s home · Revision {revision}");
         }
         if !request.messages
             && !request.alternatives

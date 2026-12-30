@@ -69,6 +69,8 @@ impl RoleRequirement {
 pub struct RoleOffer {
     pub name: String,
     pub source: Option<ResolvedDefinition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blob: Option<String>,
     pub requires: RoleRequirement,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,

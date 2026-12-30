@@ -70,6 +70,7 @@ impl Roster {
                 RoleOffer {
                     name: name.into(),
                     source: None,
+                    blob: None,
                     requires: RoleRequirement::read(text).map_err(invalid)?,
                     problem: None,
                 },
@@ -89,6 +90,7 @@ impl Roster {
                 name.clone(),
                 RoleOffer {
                     name,
+                    blob: self.paths.get(&source.selected).map(ToString::to_string),
                     source: Some(source),
                     requires,
                     problem,
@@ -106,6 +108,7 @@ impl Roster {
                 TeamOffer {
                     name: name.into(),
                     source: None,
+                    blob: None,
                     members: TeamDefinition::read(text).map_err(invalid)?.members,
                     problem: None,
                 },
@@ -125,6 +128,7 @@ impl Roster {
                 name.clone(),
                 TeamOffer {
                     name,
+                    blob: self.paths.get(&source.selected).map(ToString::to_string),
                     source: Some(source),
                     members,
                     problem,

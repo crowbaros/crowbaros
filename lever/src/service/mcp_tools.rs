@@ -961,6 +961,7 @@ impl Service {
                     goal: proposal.request.goal.clone(),
                     inherited_goal: proposal.request.inherited_goal,
                     text: proposal.work.clone(),
+                    definition_blobs: proposal.definition_blobs(),
                     members: proposal.members.clone(),
                     elsewhere: elsewhere.map(|elsewhere| elsewhere.members),
                 });

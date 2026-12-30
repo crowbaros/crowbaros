@@ -85,6 +85,8 @@ impl TeamDefinition {
 pub struct TeamOffer {
     pub name: String,
     pub source: Option<ResolvedDefinition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blob: Option<String>,
     pub members: Vec<TeamMember>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
