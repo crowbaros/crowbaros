@@ -1049,6 +1049,7 @@ fn paired_assignment_actions_round_trip_on_the_person_socket_only() {
             [
                 "accept-tasks",
                 "task-targets",
+                "handoffs",
                 "assign",
                 "sync-task",
                 "task-question",

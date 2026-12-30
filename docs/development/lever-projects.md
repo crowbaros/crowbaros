@@ -10,9 +10,8 @@ in the right folder with one press.
 experience. The [architecture](../architecture.md#projects-in-lever)
 sets ownership and access. The 54 decisions here have
 [delivery dependencies and acceptance checks](lever-project-issues.md).
-The [Lever tracker](https://github.com/crowbaros/crowbaros/issues/1046) follows
-the work on GitHub, with most project issues in
-[stage 4](https://github.com/crowbaros/crowbaros/issues/1318).
+The [Lever tracker](https://github.com/crowbaros/crowbaros/issues/1046)
+gives the work order. Each issue lists its blockers.
 The [first milestone](lever-project-issues.md#first-milestone-walkthrough)
 covers the whole trip from opening a folder to returning after a restart.
 

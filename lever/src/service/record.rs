@@ -1620,6 +1620,10 @@ impl<'a> Recorded<'a> {
         self.store.fleet_outgoing(parent, task)
     }
 
+    pub(super) fn open_handoffs(&self, parent: &str, pair: &FleetPair, thread: &str) -> Result<Vec<String>, String> {
+        self.store.open_handoffs(parent, pair, thread)
+    }
+
     pub(super) fn incoming_task(
         &self,
         id: &FleetTaskId,
@@ -3021,13 +3025,24 @@ impl<'a> Recorder<'a> {
         contact: i64,
         receipt: &FleetTaskReceipt,
     ) -> Result<Option<Broadcast>, String> {
-        let Some(finished) = self.store.reconcile_fleet(contact, receipt, unix_now())? else {
-            return Ok(None);
-        };
+        let finished = self.store.reconcile_fleet(contact, receipt, unix_now())?;
+        Ok(finished.map(|finished| self.fleet_update(finished)))
+    }
+
+    pub(super) fn observe_handoff(
+        &mut self,
+        contact: i64,
+        receipt: &FleetTaskReceipt,
+    ) -> Result<Option<Broadcast>, String> {
+        let finished = self.store.observe_handoff(contact, receipt, unix_now())?;
+        Ok(finished.map(|finished| self.fleet_update(finished)))
+    }
+
+    fn fleet_update(&mut self, finished: FinishedTask) -> Broadcast {
         if finished.assignment.1.ended.is_some() {
-            Ok(Some(self.task_ended(finished)))
+            self.task_ended(finished)
         } else {
-            Ok(Some(task_event(finished.assignment.0, finished.assignment.1)))
+            task_event(finished.assignment.0, finished.assignment.1)
         }
     }
 

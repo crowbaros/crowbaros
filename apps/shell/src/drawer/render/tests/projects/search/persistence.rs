@@ -774,7 +774,7 @@ fn a_title_visit_offers_to_load_missing_or_newer_messages_and_keeps_back(cx: &mu
                 .iter()
                 .any(|control| control.id == "load-history")
         }));
-        assert!(!has(win, Role::Heading, "Start a thread"));
+        assert!(win.debug_bounds("thread-introduction").is_none());
         let status = if saved {
             "Newer messages may be available in Original."
         } else {

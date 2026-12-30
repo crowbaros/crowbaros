@@ -43,6 +43,33 @@ fn open(cx: &mut TestAppContext, popped: bool, fraction: Option<f64>) -> (Entity
 }
 
 #[gpui::test]
+fn a_saved_width_before_the_first_configure_waits_for_the_drawers_height(cx: &mut TestAppContext) {
+    let model = new_thread_before_inventory(cx);
+    let second = DisplayId::new(2);
+    cx.simulate_display_added(second, None);
+    cx.update(|cx| drawer::open_to_target(&model, None, "Virtual-2".into(), 1280., Some(second), cx));
+    let surface = model.read_with(cx, |m, _| drawer::agent_window(m).unwrap());
+    cx.simulate_display_removed(second);
+    cx.simulate_display_added(DisplayId::new(3), None);
+    let mut win = VisualTestContext::from_window(surface.into(), cx);
+    win.update(|w, cx| {
+        assert_eq!(cx.displays().len(), 2);
+        assert!(w.display(cx).is_none());
+        assert_eq!(w.viewport_size(), size(px(427.), px(0.)));
+    });
+    for fraction in [0.6, 0.5] {
+        model.update(cx, |m, _| m.drawer_place.fraction = Some(fraction));
+        surface.update(cx, AgentSurface::apply_drawer_place).unwrap();
+        win.run_until_parked();
+        assert_eq!(win.update(|w, _| w.bounds().size), size(px(427.), px(0.)));
+    }
+    win.simulate_resize(size(px(427.), px(960.)));
+    win.run_until_parked();
+    assert_eq!(win.update(|w, _| w.bounds().size), size(px(640.), px(960.)));
+    surface.read_with(cx, |v, _| assert_eq!(v.left, 640.)).unwrap();
+}
+
+#[gpui::test]
 fn holding_the_window_shortcut_cannot_move_the_drawer_back(cx: &mut TestAppContext) {
     let (model, mut win) = open(cx, false, None);
     let drawer = model.read_with(cx, |m, _| m.agent_window.unwrap());
