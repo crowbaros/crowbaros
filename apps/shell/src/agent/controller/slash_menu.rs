@@ -97,7 +97,6 @@ pub(super) struct SlashMenu {
     stop: Option<ListedStop>,
     choices: Option<ListedChoices>,
     inline_choice: Option<InlineChoice>,
-    pub(super) inserted_prefix: bool,
     pub(super) provider: Option<String>,
     pub(super) effort_after: Option<String>,
     pub(super) last_menu_kind: Option<MenuKind>,
@@ -114,7 +113,6 @@ impl SlashMenu {
             stop: None,
             choices: None,
             inline_choice: None,
-            inserted_prefix: false,
             provider: None,
             effort_after: None,
             last_menu_kind: None,
@@ -130,7 +128,6 @@ impl SlashMenu {
         self.stop = None;
         self.choices = None;
         self.inline_choice = None;
-        self.inserted_prefix = false;
         self.provider = None;
         self.effort_after = None;
         self.last_menu_kind = None;
@@ -221,7 +218,6 @@ impl SlashMenu {
 
     pub(super) fn forget_dismissal_unless_for(&mut self, draft: &str) {
         self.caret_only = false;
-        self.inserted_prefix &= draft == "/";
         if self.dismissed.as_deref().is_some_and(|closed| closed != draft) {
             self.dismissed = None;
         }

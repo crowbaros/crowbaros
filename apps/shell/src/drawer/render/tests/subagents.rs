@@ -71,6 +71,63 @@ fn focus_input(win: &mut VisualTestContext, view: &Entity<AgentSurface>) {
 }
 
 #[gpui::test]
+fn native_subagent_waiting_reader_keeps_its_indent_badge_and_seconds(cx: &mut TestAppContext) {
+    for width in [360., 1024.] {
+        let (view, win, _rx) = drawer(cx, width);
+        let now = crate::agent::unix_now();
+        deliver(
+            &view,
+            win,
+            json!({"reply":"resumed","thread":"parent","working":true,
+            "turns":[{"turn":1,"message":"Review","state":"working","subagents":[
+                {"subagent":"group","title":"Survey","state":"working","started":now-10800,"order":1},
+                {"subagent":"red","parent":"group","title":"Check the first volume","state":"working","started":now-7245,"order":2}
+            ],"requests":[{"request":"read","subagent":"red","kind":"permission",
+                "title":"Read chapter","state":"waiting","answers":[{"answer":"once","name":"Allow once"}]}]}]}),
+        );
+        let group = control_bounds(&view, win, "subagent:group").unwrap();
+        let row = control_bounds(&view, win, "subagent:red").unwrap();
+        assert_eq!(row.origin.x - group.origin.x, px(16.), "{width}");
+        let scale = f64::from(win.update(|w, _| w.scale_factor()));
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let mut labels = tree.nodes.iter().filter_map(|(_, node)| {
+            let rect = node.bounds()?;
+            (node.role() == Role::Label
+                && rect.y0 / scale >= f64::from(f32::from(row.origin.y)) - 1.
+                && rect.y1 / scale <= f64::from(f32::from(row.bottom())) + 1.)
+                .then_some((node.label()?, rect))
+        });
+        let (_, badge) = labels.clone().find(|(text, _)| *text == "Waiting for you").unwrap();
+        let (text, timer) = labels.find(|(text, _)| text.starts_with("2h ")).unwrap();
+        assert!(text.ends_with('s'), "{text} at {width}");
+        let interface = view.read_with(win, |v, cx| v.palette(cx).interface);
+        let needed = text_size::shaped(
+            &view,
+            win,
+            text,
+            interface.px(crate::drawer::style::SMALL).into(),
+            gpui::FontWeight::NORMAL,
+        );
+        assert!(
+            timer.width() / scale + 1. >= f64::from(needed),
+            "{text} clipped at {timer:?}"
+        );
+        assert!(
+            badge.width() > 0. && badge.x1 / scale <= f64::from(f32::from(row.right())) + 1.,
+            "{badge:?} outside {row:?}"
+        );
+        assert!(
+            badge.x1 <= timer.x0 || badge.y1 <= timer.y0,
+            "{badge:?} overlaps {timer:?}"
+        );
+        assert!(
+            timer.x1 / scale <= f64::from(f32::from(row.right())) + 1.,
+            "{timer:?} outside {row:?}"
+        );
+    }
+}
+
+#[gpui::test]
 fn native_subagent_keyboard_stop_leaves_sibling_and_parent_working(cx: &mut TestAppContext) {
     for width in [360., 1024.] {
         let (view, win, rx) = drawer(cx, width);

@@ -1755,7 +1755,6 @@ impl AgentController {
             intent,
             AgentIntent::DraftChanged(_)
                 | AgentIntent::DraftAt { .. }
-                | AgentIntent::BrowseCommands
                 | AgentIntent::Enter
                 | AgentIntent::PickerOpened
                 | AgentIntent::Pick(_)
@@ -1887,23 +1886,6 @@ impl AgentController {
                     effects.push(AgentEffect::NotifyDrawer);
                 }
             }
-            AgentIntent::BrowseCommands => {
-                if self.composer_visible()
-                    && self.current_draft().is_empty()
-                    && !self.state.mode_locked()
-                    && self.state.turns().is_empty()
-                    && !self.project_form_open()
-                    && self.asks.pending_question.is_none()
-                {
-                    self.shares.close_share_menu();
-                    self.unfolded.header_menu = false;
-                    self.set_composer_text("/", &mut effects);
-                    self.slash_menu.inserted_prefix = true;
-                    self.reconcile_ui(&mut effects);
-                    effects.push(AgentEffect::Focus(FocusTarget::Composer));
-                    effects.push(AgentEffect::NotifyDrawer);
-                }
-            }
             AgentIntent::DraftChanged(text) => self.edit_draft(Some(text.len()), text, &mut effects),
             AgentIntent::DraftAt { text, caret } => self.edit_draft(caret, text, &mut effects),
             AgentIntent::Linked(action) => {
@@ -2000,11 +1982,7 @@ impl AgentController {
                 } else if self.project_form_open() {
                     self.apply_action(ThreadAction::CancelMakeProject, &mut effects);
                 } else if self.menu().is_some() {
-                    if self.slash_menu.inserted_prefix && self.current_draft() == "/" {
-                        self.set_composer_text("", &mut effects);
-                    } else {
-                        self.slash_menu.dismiss_for(self.composer.current_draft.clone());
-                    }
+                    self.slash_menu.dismiss_for(self.composer.current_draft.clone());
                     self.reconcile_ui(&mut effects);
                     effects.push(AgentEffect::NotifyDrawer);
                 } else if self.unfolded.changes.is_some() {
