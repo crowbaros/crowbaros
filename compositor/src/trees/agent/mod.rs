@@ -19,6 +19,8 @@ use crate::{
     },
 };
 
+mod acts;
+
 impl State {
     /// Sets how long a read waits for the bridge and how long a window no
     /// one reads stays watched, for tests.

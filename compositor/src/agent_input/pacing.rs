@@ -10,12 +10,11 @@ use crate::{
         agent_input::{GlideFinish, PacedAction, PacedTarget, PendingInputWait, PendingPacedOp},
         agent_ops::AgentOpReplyTarget,
         ids::SurfaceId,
-        trees::{Receiver, TreeAct, TreeTarget},
+        trees::{Receiver, TreeAct, TreeTarget, UNKNOWN_RESULT},
     },
 };
 
 const NO_LONGER_SHARED: &str = "window is no longer shared for use with this thread";
-const UNKNOWN_RESULT: &str = "The app did not confirm the action. Check the result before trying again.";
 
 impl State {
     /// Finishes an input op: either returns immediately or defers the reply
@@ -224,7 +223,7 @@ impl State {
         }
     }
 
-    pub(super) fn schedule_paced_op(&mut self, target: PacedTarget, delay: Duration, action: PacedAction) {
+    pub(crate) fn schedule_paced_op(&mut self, target: PacedTarget, delay: Duration, action: PacedAction) {
         let id = self.agent_input.allocate_pace_id();
         let timer = self.set_timer(Instant::now() + delay, TimerKey::AgentInputPace(id));
         self.agent_input
@@ -276,7 +275,7 @@ impl State {
         clamp((offset_x, offset_y))
     }
 
-    fn revalidate_paced_target(
+    pub(crate) fn revalidate_paced_target(
         &mut self,
         paced: &PacedTarget,
     ) -> Result<(AuthorizedWindow, UseAuthorization), (&'static str, &'static str)> {
@@ -395,65 +394,23 @@ impl State {
         self.schedule_paced_op(paced, delay, PacedAction::TreeArrived(act, target));
     }
 
-    fn dispatch_tree_act(&mut self, paced: PacedTarget, act: TreeAct, target: TreeTarget, prepared: Option<u32>) {
-        let result = (|| {
-            let (window, auth) = self
-                .revalidate_paced_target(&paced)
-                .map_err(|(code, msg)| (code, msg.to_string()))?;
-            let current = self.locate_tree_act(window.surface, window.rect, &act)?;
-            if current != target {
-                return Err((
-                    "invalid_request",
-                    "The target moved. Read the window's tree again.".to_string(),
-                ));
-            }
-            self.validate_authorized_point(window.surface, window.rect, &auth, target.point)?;
-            let serial = prepared.unwrap_or_else(|| self.next_serial());
-            self.send_tree_act(window.surface, target, &act, serial, prepared.is_some())?;
-            Ok(serial)
-        })();
-        match result {
-            Ok(serial) => {
-                let prepare = prepared.is_none() && matches!(target.receiver, Receiver::Bridge(..));
-                self.schedule_paced_op(
-                    paced,
-                    Duration::from_secs(if prepare { 5 } else { 2 }),
-                    PacedAction::TreeReply {
-                        serial,
-                        receiver: target.receiver,
-                        preparing: prepare.then_some((act, target)),
-                        drawn: false,
-                    },
-                );
-            }
-            Err((code, message)) => self.finish_agent_op(paced.reply, Err((code, &message))),
-        }
+    pub(crate) fn take_pending_tree_reply(
+        &mut self,
+        receiver: Receiver,
+        serial: u32,
+        ready: bool,
+    ) -> Option<PendingPacedOp> {
+        let pending = self.agent_input.take_tree_reply(receiver, serial, ready)?;
+        self.cancel_timer(pending.timer);
+        Some(pending)
     }
 
-    pub(crate) fn tree_act_reply(&mut self, receiver: Receiver, serial: u32, accepted: Option<u32>) {
-        let Some(pending) = self.agent_input.take_tree_reply(receiver, serial, accepted.is_none()) else {
-            return;
-        };
-        self.cancel_timer(pending.timer);
-        let PacedAction::TreeReply { preparing, drawn, .. } = pending.action else {
-            return;
-        };
-        let paced = pending.target;
-        match (accepted, preparing) {
-            (None, Some((act, target))) => self.dispatch_tree_act(paced, act, target, Some(serial)),
-            (Some(1), None) if drawn => {
-                let result = self.build_input_done_result(&paced.thread, paced.surface, true, true);
-                self.finish_agent_op(paced.reply, result.as_ref().copied().map_err(|(c, m)| (*c, m.as_str())));
-            }
-            (Some(1), None) => self.finish_paced_op(&paced),
-            (Some(0), _) => self.finish_agent_op(
-                paced.reply,
-                Err((
-                    "invalid_request",
-                    "The app refused the action. Read the window's tree again.",
-                )),
-            ),
-            _ => self.finish_agent_op(paced.reply, Err(("unavailable", UNKNOWN_RESULT))),
+    pub(crate) fn finish_tree_act(&mut self, paced: PacedTarget, drawn: bool) {
+        if drawn {
+            let result = self.build_input_done_result(&paced.thread, paced.surface, true, true);
+            self.finish_agent_op(paced.reply, result.as_ref().copied().map_err(|(c, m)| (*c, m.as_str())));
+        } else {
+            self.finish_paced_op(&paced);
         }
     }
 
@@ -533,42 +490,18 @@ impl State {
         }
     }
 
-    /// Event loop timer callback advancing one step of an in-flight paced Agent
-    /// input op, or finishing it immediately if the window moved out of sight.
-    pub(crate) fn agent_input_pace_tick(&mut self, pace_id: u64) {
-        #[cfg(any(test, feature = "test-support"))]
-        if self.agent_input.keep_tick_for_tests(pace_id) {
-            return;
-        }
-        self.run_agent_pace_tick(pace_id);
-    }
-
-    /// Holds every paced step of the Agent's input from now on, or runs the
-    /// steps held and lets the pace go on.
     #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn hold_agent_pace_for_tests(&mut self, hold: bool) {
-        for pace_id in self.agent_input.hold_ticks_for_tests(hold) {
-            self.run_agent_pace_tick(pace_id);
-        }
+    pub(crate) fn keep_agent_tick_for_tests(&mut self, id: u64) -> bool {
+        self.agent_input.keep_tick_for_tests(id)
     }
 
-    /// Runs the paced steps held now, each once, and says whether there were
-    /// any.
     #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn step_agent_pace_for_tests(&mut self) -> bool {
-        let held = self.agent_input.hold_ticks_for_tests(true);
-        for &pace_id in &held {
-            self.run_agent_pace_tick(pace_id);
-        }
-        !held.is_empty()
+    pub(crate) fn hold_agent_ticks_for_tests(&mut self, hold: bool) -> Vec<u64> {
+        self.agent_input.hold_ticks_for_tests(hold)
     }
 
-    fn run_agent_pace_tick(&mut self, pace_id: u64) {
-        let Some(mut pending) = self.agent_input.take_paced(pace_id) else {
-            return;
-        };
+    pub(crate) fn advance_agent_pace(&mut self, pace_id: u64) -> Option<(PacedTarget, TreeAct, TreeTarget)> {
+        let mut pending = self.agent_input.take_paced(pace_id)?;
         let (target, auth) = match self.revalidate_paced_target(&pending.target) {
             Ok(ok) => ok,
             Err((code, msg)) => {
@@ -577,7 +510,7 @@ impl State {
                 if code == "not_shared" || code == PERSON_ONLY.0 {
                     self.release_window_ownership(surface);
                 }
-                return;
+                return None;
             }
         };
         let still_paced = self.should_pace_window(pending.target.surface);
@@ -590,7 +523,7 @@ impl State {
         match &mut pending.action {
             PacedAction::TreeArrived(..) => {
                 if let PacedAction::TreeArrived(act, target) = pending.action {
-                    self.dispatch_tree_act(pending.target, act, target, None);
+                    return Some((pending.target, act, target));
                 }
             }
             PacedAction::TreeReply { preparing, .. } => {
@@ -609,7 +542,7 @@ impl State {
                     {
                         self.complete_glide_finish(pending.target, &target, &auth, dest, finish, false);
                     }
-                    return;
+                    return None;
                 }
                 // Clamp only intermediate steps; `complete_glide_finish` validates the unclamped final `dest`.
                 if *index + 1 < points.len() {
@@ -617,7 +550,7 @@ impl State {
                     *index += 1;
                     let _ = self.send_agent_pointer_move(&pending.target.thread, &target, pt);
                     self.schedule_paced_op(pending.target, PACE_TICK, pending.action);
-                    return;
+                    return None;
                 }
                 if let PacedAction::PointerGlide { points, finish, .. } = pending.action
                     && let Some(&dest) = points.last()
@@ -633,7 +566,7 @@ impl State {
                 let pt = *dest;
                 if let Err((code, msg)) = self.validate_authorized_point(target.surface, target.rect, &auth, pt) {
                     self.abort_paced_op(pending, Some((code, &msg)));
-                    return;
+                    return None;
                 }
                 // Restore Agent pointer focus in case the person's pointer moved onto/off this client between clicks.
                 let _ = self.send_agent_pointer_move(&pending.target.thread, &target, pt);
@@ -644,7 +577,7 @@ impl State {
                         self.send_agent_pointer_button(&pending.target.thread, target.client_id, btn, false);
                     }
                     self.finish_paced_op(&pending.target);
-                    return;
+                    return None;
                 }
                 self.send_agent_pointer_button(&pending.target.thread, target.client_id, btn, true);
                 self.send_agent_pointer_button(&pending.target.thread, target.client_id, btn, false);
@@ -673,19 +606,19 @@ impl State {
                         if let Err((code, msg)) = self.validate_authorized_point(target.surface, target.rect, &auth, pt)
                         {
                             self.abort_paced_op(pending, Some((code, &msg)));
-                            return;
+                            return None;
                         }
                         self.send_agent_drag_motion(&pending.target.thread, &target, grabbed, origin, pt);
                     }
                     self.finish_agent_drag_release(&pending.target.thread, &target, grabbed, origin, btn);
                     self.finish_paced_op(&pending.target);
-                    return;
+                    return None;
                 }
                 if *index < points.len() {
                     let pt = points[*index];
                     if let Err((code, msg)) = self.validate_authorized_point(target.surface, target.rect, &auth, pt) {
                         self.abort_paced_op(pending, Some((code, &msg)));
-                        return;
+                        return None;
                     }
                     *index += 1;
                     self.send_agent_drag_motion(&pending.target.thread, &target, grabbed, origin, pt);
@@ -709,7 +642,7 @@ impl State {
                         pending,
                         Some(("unavailable", "target window client has no wl_keyboard")),
                     );
-                    return;
+                    return None;
                 }
                 self.ensure_agent_keyboard_focus(&pending.target.thread, target.client_id, target.surface);
                 let batch = if !still_paced {
@@ -728,7 +661,7 @@ impl State {
                             "target window client is busy and has not finished reading prior events",
                         )),
                     );
-                    return;
+                    return None;
                 }
                 for &stroke in batch {
                     self.send_agent_stroke(&pending.target.thread, target.client_id, stroke);
@@ -742,6 +675,7 @@ impl State {
                 }
             }
         }
+        None
     }
 
     /// Whether `surface` should pace Agent input so the person can follow along.

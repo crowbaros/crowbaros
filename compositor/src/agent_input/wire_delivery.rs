@@ -19,7 +19,7 @@ impl State {
     /// the shared display (for `use_display`), never hits a protected shell
     /// surface (bar, Agent's surface, ask, lock screen), and (for `use_display`)
     /// is not covered by another app's window.
-    pub(super) fn validate_authorized_point(
+    pub(crate) fn validate_authorized_point(
         &self,
         surface: SurfaceId,
         rect: Rect,

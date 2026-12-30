@@ -52,6 +52,8 @@ pub(crate) struct Tree {
     pub(crate) revision: String,
 }
 
+pub(crate) const UNKNOWN_RESULT: &str = "The app did not confirm the action. Check the result before trying again.";
+
 pub(crate) struct TreeAct {
     pub(crate) revision: String,
     pub(crate) command: String,

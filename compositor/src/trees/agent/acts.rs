@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use fulcrum_wire::{
     ObjectId,
     protocol::{
@@ -11,10 +13,12 @@ use fulcrum_wire::{
 
 use crate::{
     State,
+    agent_input::{AgentWindowOp, MAX_WAIT_MS},
     geometry::Rect,
     model::{
+        agent_input::{PacedAction, PacedTarget},
         ids::{SurfaceId, window_id},
-        trees::{Receiver, Tree, TreeAct, TreeTarget},
+        trees::{Receiver, Tree, TreeAct, TreeTarget, UNKNOWN_RESULT},
     },
 };
 
@@ -78,7 +82,79 @@ fn control_point(
 }
 
 impl State {
-    pub(crate) fn locate_tree_act(
+    pub(crate) fn agent_tree_act(&mut self, op: AgentWindowOp<'_>, act: TreeAct) -> Result<(), (&'static str, String)> {
+        if op.wait_ms > MAX_WAIT_MS {
+            return Err(("invalid_request", format!("wait_ms must be 0..={MAX_WAIT_MS}")));
+        }
+        let window = self.validate_authorized_window(op.thread, op.window_id, &[], true)?;
+        let target = self.locate_tree_act(window.surface, window.rect, &act)?;
+        self.pace_tree_act(op, window, act, target)
+    }
+
+    pub(crate) fn dispatch_tree_act(
+        &mut self,
+        paced: PacedTarget,
+        act: TreeAct,
+        target: TreeTarget,
+        prepared: Option<u32>,
+    ) {
+        let result = (|| {
+            let (window, auth) = self
+                .revalidate_paced_target(&paced)
+                .map_err(|(code, msg)| (code, msg.to_string()))?;
+            let current = self.locate_tree_act(window.surface, window.rect, &act)?;
+            if current != target {
+                return Err((
+                    "invalid_request",
+                    "The target moved. Read the window's tree again.".to_string(),
+                ));
+            }
+            self.validate_authorized_point(window.surface, window.rect, &auth, target.point)?;
+            let serial = prepared.unwrap_or_else(|| self.next_serial());
+            self.send_tree_act(window.surface, target, &act, serial, prepared.is_some())?;
+            Ok(serial)
+        })();
+        match result {
+            Ok(serial) => {
+                let prepare = prepared.is_none() && matches!(target.receiver, Receiver::Bridge(..));
+                self.schedule_paced_op(
+                    paced,
+                    Duration::from_secs(if prepare { 5 } else { 2 }),
+                    PacedAction::TreeReply {
+                        serial,
+                        receiver: target.receiver,
+                        preparing: prepare.then_some((act, target)),
+                        drawn: false,
+                    },
+                );
+            }
+            Err((code, message)) => self.finish_agent_op(paced.reply, Err((code, &message))),
+        }
+    }
+
+    pub(in crate::trees) fn tree_act_reply(&mut self, receiver: Receiver, serial: u32, accepted: Option<u32>) {
+        let Some(pending) = self.take_pending_tree_reply(receiver, serial, accepted.is_none()) else {
+            return;
+        };
+        let PacedAction::TreeReply { preparing, drawn, .. } = pending.action else {
+            return;
+        };
+        let paced = pending.target;
+        match (accepted, preparing) {
+            (None, Some((act, target))) => self.dispatch_tree_act(paced, act, target, Some(serial)),
+            (Some(1), None) => self.finish_tree_act(paced, drawn),
+            (Some(0), _) => self.finish_agent_op(
+                paced.reply,
+                Err((
+                    "invalid_request",
+                    "The app refused the action. Read the window's tree again.",
+                )),
+            ),
+            _ => self.finish_agent_op(paced.reply, Err(("unavailable", UNKNOWN_RESULT))),
+        }
+    }
+
+    fn locate_tree_act(
         &self,
         surface: SurfaceId,
         rect: Rect,
@@ -102,7 +178,7 @@ impl State {
         })
     }
 
-    pub(crate) fn send_tree_act(
+    fn send_tree_act(
         &mut self,
         surface: SurfaceId,
         target: TreeTarget,

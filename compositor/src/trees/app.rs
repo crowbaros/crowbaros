@@ -15,7 +15,7 @@ use crate::{
     limits::{TREE_BYTES, TREE_COMMAND_BYTES, TREE_NODES},
     model::{
         ids::{ClientId, SurfaceId},
-        trees::{Node, Tree},
+        trees::{Node, Receiver, Tree},
     },
 };
 
@@ -51,7 +51,10 @@ impl State {
                 self.trees.release_app_tree_binding(client, object);
                 return Ok(());
             }
-            Request::Finished { .. } => return Ok(()),
+            Request::Finished { serial, accepted } => {
+                self.tree_act_reply(Receiver::App(client, object), serial, Some(accepted));
+                return Ok(());
+            }
         };
         let too_large = |message: &str| ProtocolError {
             object,

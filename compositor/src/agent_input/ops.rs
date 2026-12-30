@@ -4,17 +4,18 @@ use crate::{
     model::{
         agent_input::{FocusHolder, GlideFinish, PacedAction, PacedTarget, VirtualKey},
         agent_ops::AgentOpReplyTarget,
-        trees::TreeAct,
+        trees::{TreeAct, TreeTarget},
     },
 };
 
 impl State {
-    pub(crate) fn agent_tree_act(&mut self, op: AgentWindowOp<'_>, act: TreeAct) -> Result<(), (&'static str, String)> {
-        if op.wait_ms > MAX_WAIT_MS {
-            return Err(("invalid_request", format!("wait_ms must be 0..={MAX_WAIT_MS}")));
-        }
-        let window = self.validate_authorized_window(op.thread, op.window_id, &[], true)?;
-        let target = self.locate_tree_act(window.surface, window.rect, &act)?;
+    pub(crate) fn pace_tree_act(
+        &mut self,
+        op: AgentWindowOp<'_>,
+        window: AuthorizedWindow,
+        act: TreeAct,
+        target: TreeTarget,
+    ) -> Result<(), (&'static str, String)> {
         let auth = self.authorize_window_use(op.thread, window.surface);
         self.validate_authorized_point(window.surface, window.rect, &auth, target.point)?;
         self.claim_window_owner(window.surface, op.thread);

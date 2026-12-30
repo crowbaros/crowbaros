@@ -14,7 +14,7 @@ impl State {
     /// Does not claim `window_owner` until `claim_window_owner` is called so a
     /// later validation failure (such as a bad drag endpoint or unknown key)
     /// never leaks window ownership.
-    pub(super) fn validate_authorized_window(
+    pub(crate) fn validate_authorized_window(
         &mut self,
         thread: &str,
         id_str: &str,

@@ -173,10 +173,9 @@ fn read_reason(code: &str) -> u32 {
     }
 }
 
-mod acts;
+mod agent;
 mod app;
 mod bridge;
-mod readers;
 
 impl Watch {
     fn hash_into(&self, h: &mut impl Hasher) {

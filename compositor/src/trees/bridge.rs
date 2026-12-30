@@ -13,7 +13,7 @@ use crate::{
     limits::CLIENT_TREE_UPDATES,
     model::{
         ids::{ClientId, parse_window_id},
-        trees::{Node, Staged, Tree, TreeState},
+        trees::{Node, Receiver, Staged, Tree, TreeState},
     },
 };
 
@@ -97,8 +97,12 @@ impl State {
                     self.tree_bridge_gone();
                 }
             }
-            crowbar_agent_tree_bridge_v1::Request::Ready { .. }
-            | crowbar_agent_tree_bridge_v1::Request::Finished { .. } => {}
+            crowbar_agent_tree_bridge_v1::Request::Ready { serial } => {
+                self.tree_act_reply(Receiver::Bridge(client_id, object_id), serial, None);
+            }
+            crowbar_agent_tree_bridge_v1::Request::Finished { serial, accepted } => {
+                self.tree_act_reply(Receiver::Bridge(client_id, object_id), serial, Some(accepted));
+            }
         }
         Ok(())
     }
