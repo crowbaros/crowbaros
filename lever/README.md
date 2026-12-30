@@ -2029,6 +2029,7 @@ ACP today:
   exact `foot` window asked (and blocks `key` from sending the two pipe chords
   while a read is in flight); times out cleanly after 2 s when a full-screen
   program ignores `pipe-scrollback` or bindings changed); and Fulcrum-gated window-use input tools
+  `act_on_tree(id, revision, command?, node?, action?, wait_ms?, capture?)`,
   `click(id, x, y, button?, wait_ms?, capture?)`,
   `double_click(id, x, y, button?, wait_ms?, capture?)`,
   `drag(id, from_x, from_y, to_x, to_y, button?, wait_ms?, capture?)`,
@@ -2199,7 +2200,7 @@ ACP today:
   `crowbar_read_clipboard`, `crowbar_read_selection`, `crowbar_capture_window`,
   `crowbar_capture_display`, `crowbar_capture`, `crowbar_zoom`, `crowbar_start_recording`,
   `crowbar_stop_recording`, `crowbar_read_terminal`, `crowbar_read_tree`,
-  `crowbar_click`, `crowbar_double_click`, `crowbar_drag`, `crowbar_scroll`, `crowbar_type`,
+  `crowbar_act_on_tree`, `crowbar_click`, `crowbar_double_click`, `crowbar_drag`, `crowbar_scroll`, `crowbar_type`,
   `crowbar_key`, `crowbar_wait`, `crowbar_run_as_root`, and
   `crowbar_run_as_root_in_order`
   by default (Fulcrum enforces human-verified shares and allowances) unless the person's OpenCode rules say otherwise (top-level rules
@@ -3132,20 +3133,42 @@ lock rules apply whichever way the window gives its tree.
   at 160 characters, and gives at most 600 controls and 48 KiB, saying what it
   left out. A version 3 read also gives the window's available GPUI
   commands by name. Lever fences these names with the rest of the app's
-  words as untrusted (`<shared-tree>`). The tool takes no act: to press or type, the Agent uses its pointer at the place
-  the tree gives. A window the thread opened is its own: it is read with no
+  words as untrusted (`<shared-tree>`). A version 5 read includes the revision
+  when the app or bridge offers acts. Lever numbers the controls that offer
+  an act without arguments. A window the thread opened is its own: it is read with no
   share, and while the desktop is locked. A read is a take, as a capture is (Fulcrum draws the brief
   outline and tells the thread), and a one-time share allows one. A window's
   places follow it when it was resized since its last capture. The thread's
   record keeps the share's metadata (`text/plain;tree;controls=N`) and none
   of the controls' text: any `<shared-…>` block in a tool's output is left
   out of the record, whatever the harness titled the call.
+- **`act_on_tree`** (#1675) takes `id` and `revision` from the same read.
+  Give either one exact `command`, such as `calc::Scientific`, or the
+  `node` number and an `action` listed on that control, such as `click`.
+  The optional `wait_ms` and `capture` work as for a click. Fulcrum moves
+  the Agent's pointer first and checks use and the target again on arrival.
+  A thread may use a window it opened or one shared for use. A view share
+  alone never suffices. The person's input, Stop, lock, shell surfaces and
+  apps only the person uses have the same protection as for a click. A
+  refusal ends the request. A changed offer calls for a fresh read. If
+  delivery is uncertain, check the result before another act. Lever never
+  replays a tree act on another socket or after a share card.
+- **Acts on the bus** use the toolkit's `org.a11y.atspi.Action.DoAction`.
+  Lever keeps the original action names and order with the offer. For
+  `prepare` it matches the live process and frame, then follows the exact
+  path of children on the same bus connection and checks their identities,
+  visibility and contents, including the control's box and state. Exactly
+  one toolkit act must match. Only Fulcrum's `invoke` on that serial can
+  spend the preparation, within 250 ms. Lever rechecks the live path and
+  action index before the call. A changed or ambiguous target refuses.
 - **`crowbar-tree-driver <fulcrum-agent-socket> <listen-socket>`**
   (`src/bin/tree_driver/`) runs the bridge alone, for the lab's compositor
   check, holding Lever's connection to Fulcrum, and reads a window's tree when
   asked (`socket THREAD`, `read THREAD WINDOW`, `context`, one JSON line
   each). `key-read THREAD WINDOW KEY` sends an input op, waits for a draw
-  and reads once. The reply includes `drawn` and whether the bridge has
+  and reads once. `act THREAD WINDOW REVISION COMMAND` and
+  `act THREAD WINDOW REVISION NODE ACTION` send one tree act. The read
+  after a key includes `drawn` and whether the bridge has
   ever received a `watch` for that window. Base installs the driver only in an image
   built with the lab account: `crowbar-lever` has no such command, and a
   person's image has no tree driver. Fulcrum takes one connection of Lever's

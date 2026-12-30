@@ -11,6 +11,12 @@ Prefer the named action so the OS can apply its permissions and record
 the act. Acts as root go through the root helper and Fulcrum's ask
 unless an allowance or YOLO mode applies.
 
+For a window you can use, call `read_tree`. Prefer the app's own command
+or a numbered control it offers. Give `act_on_tree` the window ID and
+revision from that read, with either the exact command or the node number
+and action. Read again if the target changed. If the app did not confirm,
+check the result before trying again.
+
 Use the Crowbar tool, not the command, for anything kept in the person's
 settings, such as themes, wallpaper, spelling, default apps, input, power
 and vendor apps. `crowbar theme list` is the tool `theme_list`, and the tools for the other settings are named the same way. Some harnesses, such

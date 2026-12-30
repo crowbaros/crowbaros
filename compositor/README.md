@@ -1149,8 +1149,15 @@ node and up to 3 KiB of command names. The role, name and value limits
 match the bridge's. Naming another client's surface, exceeding a limit or
 committing a tree without exactly one root is a protocol error.
 
-The app protocol only supplies a tree. The [Agent's wire](#the-agents-wayland-wire)
-guards every read and change, whichever way the tree arrived. Once the app
+An app that accepts acts sends `offer(surface, stamp)` with each change
+(version 2). It picks a fresh nonzero stamp and keeps it with the presented
+tree. Fulcrum sends `act` back on that binding with the exact surface, stamp,
+target and a serial. The app checks the stamp and live target before
+dispatching, then answers `finished` once. Destroying the binding ends the
+offer. A version 1 tree or a change without an offer allows reads alone.
+
+The [Agent's wire](#the-agents-wayland-wire) guards every read, change and
+act, whichever way the tree arrived. Once the app
 supplies a tree, Fulcrum ends any bus watch, refuses outstanding bus changes
 and keeps the app's tree even when the bridge disconnects.
 
@@ -1216,6 +1223,11 @@ Fulcrum listens for Lever's persistent Wayland manager connection (accepting
   a name of 1 KiB, and a value of 2 KiB. A change past the bound is refused,
   and the tree stays as it was. If the bridge gives no tree within 5 s, the
   window's readers are told none came.
+  In version 2 the bridge can include an `offer` in a change. A change in
+  the watch ends the offer. To take an act Fulcrum sends `prepare` naming
+  the window, stamp, node and act. Lever checks the live control and answers
+  `ready` or refuses. Only a matching `invoke` lets Lever take the act.
+  A late `ready` after a cancellation has no effect.
 
 Every client connecting to a thread's socket is checked against `--apps-uid`
 and tied to that thread's identity. A window such a client opens is the
@@ -1273,7 +1285,7 @@ is offered the first three, without the shares), Fulcrum offers:
 - **`crowbar_agent_ops_v1`**: drives shared windows and reads clipboards for
   that thread (`src/agent_ops/`, `src/agent_input/`):
   - **Input ops** (`pointer_move`, `pointer_button`, `click`, `drag`, `scroll`,
-    `key`, `text`, `wait`): each creates a `crowbar_agent_op_v1` object that
+    `key`, `text`, `wait`, `act_on_tree`): each creates a `crowbar_agent_op_v1` object that
     completes with `done(drawn)` or `refused(reason, message)` using fixed
     machine reasons (`not_shared`, `person_only`, `stepped_in`, `in_use`, `locked`,
     `stopped`, `not_found`, `not_visible`, `invalid_request`, `unavailable`, `busy`).
@@ -1364,8 +1376,9 @@ is offered the first three, without the shares), Fulcrum offers:
     `removed` names one node) for as long as the read is allowed, checked
     again for each reader at each change. Version 3 readers also get
     `commands` before `done` when the window offers commands or their names
-    change. Each event replaces the list, which starts empty. Neither a
-    command name nor a control's act runs anything. A change needs a share a take does
+    change. Each event replaces the list, which starts empty. Version 5 readers
+    get an opaque `revision` before `done` for a live offer. An empty revision
+    withdraws it. A change needs a share a take does
     not use up: a window allowance, a use share, or `YOLO mode`. A read's first tree is a take, as a
     capture is: it uses up a one-time share, draws the brief outline, and is
     told as `share_take`; a read only a one-time share allowed ends after its
@@ -1379,10 +1392,20 @@ is offered the first three, without the shares), Fulcrum offers:
     `not_shared`, `locked` (for a window of the person), `not_found`,
     `unavailable` (no bridge, the bridge's reason, or no tree in time),
     `invalid_request`, or `busy` (16 live reads a client, or more than
-    768 KiB waiting for it). Nothing in this protocol gives an act to an app:
-    a tree carries the acts each control takes, for Milestone 4 (#548). A
-    request that gives one has to refuse the windows [only the person
-    uses](#apps-only-the-person-uses), as the input ops do.
+    768 KiB waiting for it).
+  - **Tree acts** (`act_on_tree`, version 5, #1675) take a window, the
+    revision from its tree and either one exact command or one advertised
+    act without arguments on an enabled node. The Agent's pointer goes to
+    the window center for a command and the control center for a node.
+    Fulcrum applies the input rules again at delivery and on the bridge's
+    `ready`, including the live program, use, lock, ownership, human hold,
+    protected layers and point. It checks the same surface, revision, offer,
+    target and receiving object. A changed target needs a new read. A
+    [window only the person uses](#apps-only-the-person-uses) always refuses.
+    Only the receiver can answer for that serial. Fulcrum waits up to five
+    seconds for preparation and two for an answer, counting any draw after
+    dispatch toward the requested wait. An uncertain result calls for
+    checking the window before trying again.
   - **The Agent's keyboard** (`give_keyboard`, version 2, #541): gives a
     window this thread's Agent's keyboard, by the ID its lists give, without
     moving the person's. A thread's virtual keyboards type there, and a

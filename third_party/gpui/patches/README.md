@@ -305,6 +305,22 @@ bus fallback, and render a test window whose controls and commands change.
 The [compositor check](../../../lab/void/README.md) reads Calculator after
 an input op waits for its frame.
 
+### tree-acts
+
+Version 2 of the app tree protocol lets GPUI offer a presented tree for
+acts (#1675). Each change has a fresh stamp. The Wayland adapter matches
+the surface, stamp and advertised command or control before it calls the
+window. A blocked window, a pending frame and a dirty or removed window
+all refuse. GPUI builds a named command without arguments and checks it
+on the current dispatch path or among the app listeners. A control act
+goes to the original AccessKit node through GPUI's accessibility dispatch.
+
+Keep the callback synchronous so the answer goes with the dispatch. The
+[adapter tests](../../../libs/crowbar-ui/tests/gpui_copy/app_tree.rs)
+check the version 2 wire against Fulcrum's fixtures and dispatch a command
+and a button in a rendered window. The compositor check exercises both
+in Calculator.
+
 ### layer-margin
 
 A layer's margins were fixed when its window opened, so the shell could not
