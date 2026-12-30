@@ -104,9 +104,13 @@ the result meets the goal.
 Choose **Reconnect** and enter the current address from `fleet accept`,
 or run `crowbar-agent fleet sync PARENT TASK IP:PORT`. After a lost
 acknowledgment this may deliver the saved assignment for the first time.
-It keeps the original identity. If the goal revision or link changed, check
-the old task before choosing new work. A protected request still needs the
-person on the machine that issued it.
+It keeps the original identity. If the goal changed before the first
+contact, that brief cannot start. Use **Stop group** in the conversation or
+`crowbar-agent stop-group PARENT GROUP` to cancel just this assignment.
+If a previous attempt may have arrived, reconnect to check its outcome.
+After a change to the goal, answer an earlier request on the assigned
+machine. A protected request always needs the person on the machine that
+issued it.
 
 To stop this goal, press **S** on the selected goal or run
 `crowbar-agent project LOCAL --stop-goal GOAL --expect REV`. Unsent work

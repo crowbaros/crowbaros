@@ -2,8 +2,8 @@ use super::{AgentCommand, AgentEffect, GoalState, GoalTarget, GoalsPanel, next_h
 use crate::agent::controller::{PairedAction, PasteFailure};
 use crate::agent::types::PairedAnswer;
 use crowbar_protocol::lever::{
-    DelegateAccess, DelegateCapacity, FleetAssignment, FleetGoal, FleetTaskReport, FleetTaskView, FleetWork,
-    LinkedGoalTask, LinkedProject, LinkedProjectRequest as Request, LinkedTarget, PairedGoalTask,
+    DelegateAccess, DelegateCapacity, FleetAssignment, FleetGoal, FleetTaskReport, FleetWork, LinkedGoalTask,
+    LinkedProject, LinkedProjectRequest as Request, LinkedTarget, PairedGoalTask,
 };
 use std::net::SocketAddr;
 
@@ -183,10 +183,7 @@ impl GoalsPanel {
             else {
                 return false;
             };
-            let Some(paired) = task.paired.clone().filter(|p| {
-                matches!(&p.view, FleetTaskView::Outgoing { goal: Some(_), .. })
-                    && p.view.status().is_some_and(|s| !s.ended())
-            }) else {
+            let Some(paired) = task.paired.clone().filter(|p| p.can_contact(goal.revision)) else {
                 return false;
             };
             PairedStep::Reconnect {

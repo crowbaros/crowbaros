@@ -448,7 +448,7 @@ fn attention(goal: &GoalRevision, status: &GoalStatus, closed: u64, later_failur
         };
         return (Decision, next);
     }
-    if let Some(next) = paired::attention(status, closed) {
+    if let Some(next) = paired::attention(status, closed, goal.revision) {
         return next;
     }
     if goal.state == GoalState::AwaitingReview {
@@ -496,7 +496,7 @@ fn attention(goal: &GoalRevision, status: &GoalStatus, closed: u64, later_failur
             .filter_map(|task| task.paired.as_ref())
             .find(|p| p.revision > closed)
     {
-        return (Review, paired.next().into());
+        return (Review, paired.next(goal.revision).into());
     }
     if let Some(result) = &status.result
         && result.revision > closed

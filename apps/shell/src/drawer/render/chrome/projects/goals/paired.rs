@@ -1,8 +1,6 @@
 use super::*;
 use crate::agent::controller::{PairedAction as Pick, PairedForm, PairedStep};
-use crowbar_protocol::lever::{
-    FleetTaskState, FleetTaskView, FleetWork, GoalTask, LinkedProject, LinkedTarget, PairedGoalTask,
-};
+use crowbar_protocol::lever::{FleetTaskState, FleetWork, GoalTask, LinkedProject, LinkedTarget, PairedGoalTask};
 
 fn action(pick: Pick) -> ThreadAction {
     ThreadAction::Goal(GoalAction::Paired(pick))
@@ -36,23 +34,28 @@ pub(super) fn details(
                 .id(SharedString::from(id.clone()))
                 .role(Role::Status)
                 .aria_label(title)
-                .aria_description(paired.next())
+                .aria_description(paired.next(goal.revision))
                 .font_weight(FontWeight::SEMIBOLD)
                 .relative()
                 .child(surface.visible_control(id)),
         );
-    for detail in paired.details() {
+    for detail in paired.details(goal.revision) {
         body = body.child(line(detail, p.text, p));
     }
     body = body
         .child(line(format!("Task {} · Group {}", task.id, task.group), p.muted, p))
         .child(line(format!("From {} · Turn {}", task.thread, task.turn), p.muted, p));
-    if matches!(&paired.view, FleetTaskView::Outgoing { goal: Some(_), .. })
-        && let Some(state) = paired.view.status().filter(|s| !s.ended())
-    {
-        let label = match state {
-            FleetTaskState::Unsent => "Send saved task",
-            FleetTaskState::Stopping => "Follow up Stop",
+    if paired.earlier_revision(goal.revision) && paired.view.status() == Some(FleetTaskState::Unsent) {
+        return body.child(line(
+            format!("crowbar-agent stop-group {} {}", task.thread, task.group),
+            p.muted,
+            p,
+        ));
+    }
+    if paired.can_contact(goal.revision) {
+        let label = match paired.view.status() {
+            Some(FleetTaskState::Unsent) => "Send saved task",
+            Some(FleetTaskState::Stopping) => "Follow up Stop",
             _ => "Reconnect",
         };
         let button = surface
@@ -174,6 +177,9 @@ pub(super) fn form(
                     match paired.view.status() {
                         Some(FleetTaskState::Stopping) => "Send Stop and check",
                         Some(FleetTaskState::Unsent) => "Send saved task",
+                        Some(FleetTaskState::Unconfirmed) if paired.earlier_revision(form.goal.revision) => {
+                            "Check assignment"
+                        }
                         Some(FleetTaskState::Unconfirmed) => {
                             body = body.child(line(
                                 "This may start the saved assignment if it never arrived. Lever uses the same task ID.",
@@ -197,7 +203,7 @@ pub(super) fn form(
                 cx,
             ));
             if let PairedStep::Reconnect { paired, .. } = &form.step {
-                for detail in paired.details() {
+                for detail in paired.details(form.goal.revision) {
                     body = body.child(line(detail, p.muted, p));
                 }
             }

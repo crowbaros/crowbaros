@@ -15,9 +15,36 @@ pub struct PairedGoalTask {
 }
 
 impl PairedGoalTask {
-    pub fn next(&self) -> &'static str {
+    pub fn earlier_revision(&self, revision: u64) -> bool {
+        self.revision < revision && matches!(self.view, FleetTaskView::Outgoing { goal: Some(_), .. })
+    }
+
+    pub fn can_contact(&self, revision: u64) -> bool {
+        matches!(
+            self.view,
+            FleetTaskView::Outgoing {
+                goal: Some(_),
+                independent: false,
+                ..
+            }
+        ) && self.view.status().is_some_and(|state| match state {
+            FleetTaskState::Unsent => !self.earlier_revision(revision),
+            _ => !state.ended(),
+        })
+    }
+
+    pub fn next(&self, revision: u64) -> &'static str {
         use FleetTaskState::*;
         match self.view.status() {
+            Some(Unsent) if self.earlier_revision(revision) => {
+                "The goal changed before sending. This brief cannot start. Use Stop group to cancel just this assignment."
+            }
+            Some(Unconfirmed) if self.earlier_revision(revision) => {
+                "Earlier revision. Reconnect to check whether the assignment arrived."
+            }
+            Some(Question) if self.earlier_revision(revision) => {
+                "The goal changed. Answer this earlier request on the assigned machine."
+            }
             Some(Unsent) => "Saved here. Send to the selected machine or stop this goal.",
             Some(Unconfirmed) => "No confirmation. Check the original assignment before sending more work.",
             Some(Stopping) => {
@@ -35,7 +62,7 @@ impl PairedGoalTask {
         }
     }
 
-    pub fn details(&self) -> Vec<String> {
+    pub fn details(&self, revision: u64) -> Vec<String> {
         let FleetTaskView::Outgoing {
             machine,
             thread,
@@ -60,7 +87,7 @@ impl PairedGoalTask {
         if let Some(text) = &self.excerpt {
             lines.push(format!("Answer from {} · {text}", machine.name));
         }
-        lines.push(self.next().into());
+        lines.push(self.next(revision).into());
         lines.push(format!(
             "{} · {} · {} · {}",
             self.instance,

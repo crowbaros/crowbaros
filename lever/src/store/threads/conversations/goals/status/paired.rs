@@ -29,7 +29,7 @@ pub(super) fn assignment(row: &Row<'_>) -> rusqlite::Result<Option<Box<PairedGoa
     })))
 }
 
-pub(super) fn attention(status: &GoalStatus, closed: u64) -> Option<(GoalAttention, String)> {
+pub(super) fn attention(status: &GoalStatus, closed: u64, revision: u64) -> Option<(GoalAttention, String)> {
     use FleetTaskState::*;
     status
         .tasks
@@ -45,7 +45,7 @@ pub(super) fn attention(status: &GoalStatus, closed: u64) -> Option<(GoalAttenti
                 Unconfirmed | Stopping | OutcomeUnknown | Unsent => GoalAttention::Waiting,
                 _ => return None,
             };
-            Some((kind, paired.next().to_owned()))
+            Some((kind, paired.next(revision).to_owned()))
         })
         .min_by_key(|(kind, _)| *kind)
 }

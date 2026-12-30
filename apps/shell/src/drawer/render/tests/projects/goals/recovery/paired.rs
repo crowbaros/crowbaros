@@ -294,11 +294,7 @@ fn the_linked_machine_and_limits_can_be_chosen_by_keyboard_at_large_text_in_both
     }
 }
 
-#[gpui::test]
-fn a_pending_stop_opens_a_visible_address_field_and_contacts_only_the_recorded_parent_and_task(
-    cx: &mut TestAppContext,
-) {
-    let mut d = Drawer::open(cx);
+fn pending_stop(d: &mut Drawer<'_>) -> Value {
     deliver(
         &d.view,
         d.win,
@@ -322,6 +318,36 @@ fn a_pending_stop_opens_a_visible_address_field_and_contacts_only_the_recorded_p
                 "copy":{"id":"copy","folder":format!("/work/{}", "edition".repeat(60)), "identity":"draft"}}
         }
     }}]}});
+    data
+}
+
+#[gpui::test]
+fn editing_before_first_contact_removes_send_but_keeps_the_original_assignment_visible(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    let mut data = pending_stop(&mut d);
+    let goal = &mut data["goals"][0];
+    goal["state"] = json!("open");
+    goal["change"] = json!("edit");
+    goal["pending_stops"] = json!([]);
+    let status = &mut data["status"]["g-map"];
+    status["kind"] = json!("waiting");
+    let paired = &mut status["tasks"][0]["paired"];
+    paired["view"]["state"] = json!("unsent");
+    paired["view"]["unconfirmed"] = json!(false);
+    paired["view"].as_object_mut().unwrap().remove("child");
+    deliver(&d.view, d.win, data);
+    assert!(has(d.win, Role::Status, "On Writer · Writer · Not sent"));
+    assert!(!has(d.win, Role::Button, "Send saved task"));
+    assert!(!has(d.win, Role::Button, "Reconnect"));
+    assert!(has(d.win, Role::Button, "Send to machine"));
+}
+
+#[gpui::test]
+fn a_pending_stop_opens_a_visible_address_field_and_contacts_only_the_recorded_parent_and_task(
+    cx: &mut TestAppContext,
+) {
+    let mut d = Drawer::open(cx);
+    let data = pending_stop(&mut d);
     deliver(&d.view, d.win, data);
     assert!(has(d.win, Role::Status, "On Writer · Writer · Stop requested"));
     tab_to(&mut d, "goal-reconnect:remote", "Follow up Stop");

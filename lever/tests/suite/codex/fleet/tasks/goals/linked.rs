@@ -553,6 +553,13 @@ fn an_edit_before_first_contact_keeps_the_old_brief_here() {
     assert_eq!(old["reply"], "error", "{old}");
     assert_eq!(work.paired(&task)["revision"], 1);
     assert!(work.owner.tasks().is_empty());
+    {
+        let terminal = crate::codex::promotion::terminal(&work.origin.directory.0, &work.origin.lever);
+        let (ok, status) = terminal(&["project", work.read["project"].as_str().unwrap(), "--status"], "");
+        assert!(ok && status.contains("The goal changed before sending"), "{status}");
+        assert!(status.contains("crowbar-agent stop-group"), "{status}");
+        assert!(!status.contains("fleet sync"), "{status}");
+    }
     let stale = work.request("stale", "part 1");
     assert_eq!(call(&mut work.origin.person, stale)["reply"], "error");
     let mut next = work.request("chapter", "part 2");

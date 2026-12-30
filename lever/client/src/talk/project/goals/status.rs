@@ -1,5 +1,5 @@
 use super::{ForkMessage, ForkPoint, message_link, plain};
-use crowbar_protocol::lever::GoalStatus;
+use crowbar_protocol::lever::{FleetTaskState, GoalRevision, GoalStatus};
 
 fn location(thread: &str, turn: u64, reply: bool) -> String {
     let message = if reply {
@@ -10,7 +10,7 @@ fn location(thread: &str, turn: u64, reply: bool) -> String {
     message_link(thread, ForkPoint { turn, message }).unwrap_or_else(|| format!("{} · Turn {turn}", plain(thread)))
 }
 
-pub(super) fn show(thread: &str, status: &GoalStatus, queue: Option<&super::ProjectQueue>, goal: &str) {
+pub(super) fn show(thread: &str, status: &GoalStatus, queue: Option<&super::ProjectQueue>, goal: &GoalRevision) {
     println!("{}  {}", status.kind.label(), plain(&status.next));
     if let Some(turn) = status.instruction_turn {
         println!("Your latest message  {}", location(thread, turn, false));
@@ -92,7 +92,7 @@ pub(super) fn show(thread: &str, status: &GoalStatus, queue: Option<&super::Proj
         );
     }
     for task in &status.tasks {
-        let assigned = queue.and_then(|q| q.for_goal(Some(goal)).find(|a| a.task == task.id));
+        let assigned = queue.and_then(|q| q.for_goal(Some(&goal.goal)).find(|a| a.task == task.id));
         let source = location(&task.thread, task.turn, false);
         if let Some(paired) = &task.paired {
             let state = paired.view.status();
@@ -102,13 +102,22 @@ pub(super) fn show(thread: &str, status: &GoalStatus, queue: Option<&super::Proj
                 state.map_or("Status unavailable", |s| s.label()),
                 plain(&task.group)
             );
-            for line in paired.details() {
+            for line in paired.details(goal.revision) {
                 println!("  {}", plain(&line));
             }
             if let Some(state) = state
                 && !state.ended()
             {
-                let operation = if state == crowbar_protocol::lever::FleetTaskState::Question {
+                let earlier = paired.earlier_revision(goal.revision);
+                if earlier && state == FleetTaskState::Unsent {
+                    println!(
+                        "  crowbar-agent stop-group {} {}",
+                        plain(&task.thread),
+                        plain(&task.group)
+                    );
+                    continue;
+                }
+                let operation = if !earlier && state == FleetTaskState::Question {
                     "decide"
                 } else {
                     "sync"
