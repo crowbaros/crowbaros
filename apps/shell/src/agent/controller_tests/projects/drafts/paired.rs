@@ -101,6 +101,8 @@ fn equal_ids_on_three_owners_never_fall_back_to_a_local_thread_or_a_previous_vis
         .map(|row| row.list.as_ref().unwrap().threads[0].title.as_str())
         .collect();
     assert_eq!(names, ["Here", "First", "Second"]);
+    assert_eq!(view(&ctrl).owner_label(&peer("First").pair.peer), "Desk · First");
+    assert_eq!(view(&ctrl).owner_label(&peer("Second").pair.peer), "Desk · Second");
     let read = |pairing: &str| Pick::Read {
         pairing: pairing.into(),
         thread: "t-same".into(),
@@ -146,7 +148,7 @@ fn equal_ids_on_three_owners_never_fall_back_to_a_local_thread_or_a_previous_vis
 
 #[test]
 fn only_the_matching_review_can_retire_a_local_thread_and_only_once() {
-    let mut ctrl = restored();
+    let mut ctrl = reading_local();
     open(&mut ctrl);
     let peer = peer("First");
     let id = "t-same";
@@ -190,6 +192,13 @@ fn only_the_matching_review_can_retire_a_local_thread_and_only_once() {
     let (receipt, send) = single(&pick(&mut ctrl, Pick::Confirm(next)));
     assert_eq!(send, Job::Call(Request::Move { review: review.clone() }));
     assert!(jobs(&pick(&mut ctrl, Pick::Confirm(next))).is_empty());
+    ctrl.handle_event(AgentEvent::Lifecycle {
+        thread: id.into(),
+        deleted: false,
+        warning: None,
+        announced: true,
+    });
+    assert!(view(&ctrl).moving());
     let check = ctrl.handle_event(AgentEvent::PairedThreads {
         serial: receipt,
         outcome: Err("Move not confirmed".into()),
@@ -200,8 +209,7 @@ fn only_the_matching_review_can_retire_a_local_thread_and_only_once() {
     assert!(jobs(&pick(&mut ctrl, Pick::Confirm(next))).is_empty());
 }
 
-#[test]
-fn a_draft_on_the_selected_thread_stays_in_the_composer() {
+fn reading_local() -> AgentController {
     let mut ctrl = restored();
     ctrl.handle_event(AgentEvent::Threads {
         threads: vec![listed_thread("t-same", "Local", "/work/Books")],
@@ -212,6 +220,12 @@ fn a_draft_on_the_selected_thread_stays_in_the_composer() {
         crate::agent::wire::parse_agent_event(&serde_json::json!({"reply":"resumed","thread":"t-same","turns":[]}))
             .unwrap(),
     );
+    ctrl
+}
+
+#[test]
+fn a_draft_on_the_selected_thread_stays_in_the_composer() {
+    let mut ctrl = reading_local();
     ctrl.handle_intent(AgentIntent::DraftChanged("Finish editing".into()));
     open(&mut ctrl);
     assert!(jobs(&pick(&mut ctrl, Pick::Choose("t-same".into()))).is_empty());
@@ -219,4 +233,29 @@ fn a_draft_on_the_selected_thread_stays_in_the_composer() {
     assert!(view(&ctrl).error.as_deref().unwrap().contains("unsent draft"));
     pick(&mut ctrl, Pick::Back);
     assert_eq!(ctrl.current_draft(), "Finish editing");
+}
+
+#[test]
+fn losing_the_owner_during_a_read_updates_only_that_section_to_offline() {
+    let mut ctrl = restored();
+    open(&mut ctrl);
+    let read = Pick::Read {
+        pairing: "First".into(),
+        thread: "t-same".into(),
+    };
+    let (serial, _) = single(&pick(&mut ctrl, read.clone()));
+    let effects = ctrl.handle_event(AgentEvent::PairedThreads {
+        serial,
+        outcome: Err("Owner unavailable".into()),
+    });
+    let (refresh, job) = single(&effects);
+    assert_eq!(view(&ctrl).error.as_deref(), Some("Owner unavailable"));
+    let owner = Some(peer("First"));
+    assert_eq!(job, Job::List(owner.clone()));
+    assert!(jobs(&pick(&mut ctrl, read.clone())).is_empty());
+    hear(&mut ctrl, refresh, Answer::List(list(owner, false)));
+    assert!(jobs(&pick(&mut ctrl, read)).is_empty());
+    assert!(view(&ctrl).here().unwrap().online);
+    assert_eq!(view(&ctrl).page, PairedPage::Index);
+    assert!(ctrl.state().thread().is_none());
 }

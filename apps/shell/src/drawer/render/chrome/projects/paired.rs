@@ -119,7 +119,8 @@ impl Panel<'_, '_> {
             } else {
                 "Offline · last known"
             };
-            body = body.child(line(format!("{} · {state}", machine.name), p.muted, p));
+            let name = self.view.owner_label(machine);
+            body = body.child(line(format!("{name} · {state}"), p.muted, p));
             if list.online {
                 let read = Pick::Read {
                     pairing: owner.pair.pairing.clone(),
@@ -133,12 +134,12 @@ impl Panel<'_, '_> {
             let read = if row.archived { "Read archive" } else { "Open here" };
             buttons = buttons.child(self.button(&format!("local:{id}"), read, Pick::Local(id.clone())));
             if let Some(entry) = list.departure(id) {
-                let owner = &entry.review.destination.pair.peer;
+                let owner = self.view.owner_label(&entry.review.destination.pair.peer);
                 if let Some(target) = &entry.received {
-                    body = body.child(line(format!("Moved to {} · {target}", owner.name), p.text, p));
+                    body = body.child(line(format!("Moved to {owner} · {target}"), p.text, p));
                 } else {
                     body = body.child(line(
-                        format!("Move to {} not confirmed. This archive is read only.", owner.name),
+                        format!("Move to {owner} not confirmed. This archive is read only."),
                         p.text,
                         p,
                     ));
@@ -195,7 +196,7 @@ impl Panel<'_, '_> {
             let name = self.view.local.as_ref().map_or("This machine".to_owned(), |here| {
                 format!("This machine · {}", here.name)
             });
-            let all = filter(&name);
+            let all = filter(&name) || self.view.local.as_ref().is_some_and(|local| filter(&local.id.0));
             body = body.child(heading(name, p));
             ("here", all)
         };
@@ -259,10 +260,15 @@ impl Panel<'_, '_> {
         let Some(owner) = self.view.owner(Some(pairing)).and_then(|row| row.owner.as_ref()) else {
             return group();
         };
-        group().child(machine(&owner.pair,p))
-            .child(line("On that machine, use fleet share-threads in a terminal. Enter the address it prints. Lever checks the machine ID before saving it.",p.text,p))
+        group()
+            .child(machine(&owner.pair, p))
+            .child(line(
+                "Run crowbar-agent fleet share-threads on that machine. Enter the address it prints. Lever checks the machine ID before saving it.",
+                p.text,
+                p,
+            ))
             .child(self.field("paired-input"))
-            .child(actions().child(self.button("connect","Connect",Pick::Connect)))
+            .child(actions().child(self.button("connect", "Connect", Pick::Connect)))
     }
 
     fn remote(&mut self, destination: &FleetDestination, record: &PairedThreadRead) -> Div {
@@ -327,11 +333,20 @@ impl Panel<'_, '_> {
                     Pick::Review(pair.pairing.clone()),
                 )));
             } else {
-                body = body.child(line("Offline", p.muted, p));
+                let status = if section.list.is_none() && section.error.is_none() {
+                    "Checking…"
+                } else {
+                    "Offline"
+                };
+                body = body.child(line(status, p.muted, p));
             }
         }
         if !available {
-            body=body.child(line("Open fleet share-threads with --accept-moves on a paired machine. Connect to its address in Paired threads.",p.text,p));
+            body = body.child(line(
+                "Run crowbar-agent fleet share-threads with --accept-moves on a paired machine. Connect to its address in Paired threads.",
+                p.text,
+                p,
+            ));
         }
         body.child(actions().child(self.button("cancel", "Back", Pick::Back)))
     }
@@ -357,32 +372,25 @@ impl Panel<'_, '_> {
                 p,
             ));
         }
-        body.child(line(
-            format!(
-                "Move {} ordinary turns. {} private turns stay here.",
-                review.turns, review.withheld
-            ),
-            p.text,
-            p,
-        ))
-        .child(line(
-            "Keep a read-only archive here. Files, requests and permissions stay here.",
-            p.text,
-            p,
-        ))
-        .child(line(
-            format!(
-                "Continue under No project with {}. Choose access on the destination.",
-                review.transfer.instance
-            ),
-            p.text,
-            p,
-        ))
-        .child(
-            actions()
-                .child(self.button("cancel", "Cancel", Pick::Back))
-                .child(self.button("confirm", label, Pick::Confirm(serial))),
-        )
+        body.child(line(review.counts(), p.text, p))
+            .child(line(
+                "Keep a read-only archive here. Files, requests and permissions stay here.",
+                p.text,
+                p,
+            ))
+            .child(line(
+                format!(
+                    "Continue under No project with {}. Choose access on the destination.",
+                    review.transfer.instance
+                ),
+                p.text,
+                p,
+            ))
+            .child(
+                actions()
+                    .child(self.button("cancel", "Cancel", Pick::Back))
+                    .child(self.button("confirm", label, Pick::Confirm(serial))),
+            )
     }
 
     fn page(&mut self) -> Div {

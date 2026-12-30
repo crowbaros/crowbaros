@@ -46,8 +46,8 @@ offline transcript. Use **Refresh** or `fleet all` to check again.
 Removing the pairing here drops its saved address and rows. A new
 pairing has a new binding even if both public IDs are unchanged.
 
-The list includes private threads with their titles withheld where
-needed. Read attached work, Side, forks and sessions awaiting history on
+A local title stays visible here. Lever withholds titles from a peer
+where needed. Read attached work, Side, forks and sessions awaiting history on
 their own machine. Other reads show up to eight turns at a time. A long
 message can be shortened for reading. Turns with attachments, Shares,
 steering, requests, private inputs, goal notes or another sender stay on
@@ -72,10 +72,13 @@ the owner. A read with missing turns says so.
 4. Open the received thread under **No project** on the destination.
    It has its own local ID even if the original ID was free. It has the
    ordinary messages and replies in order. Choose access there before
-   continuing. Nothing runs on arrival. Link or choose a local folder
+   continuing. Nothing runs on arrival. On the first message Lever gives
+   the new harness session a bounded history, identified as context from
+   another machine. Prior approvals grant no access. Choose a local folder
    separately if needed.
 
-The source keeps a read-only archive. Files, folder associations, project
+The source keeps a read-only archive. In **Archived**, choose **Paired
+threads** to check the move. Files, folder associations, project
 copies, jobs, waits, linked goals, harness sessions, settings, command
 trust, credentials, permissions and decisions stay on the machine that
 owns them. An idle, independent conversation needs at least one

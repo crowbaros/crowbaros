@@ -242,10 +242,7 @@ fn move_thread(lever: &mut Connection, destination: FleetDestination, thread: &s
         review.title.escape_debug(),
         review.project.as_deref().unwrap_or("No project").escape_debug()
     );
-    eprintln!(
-        "Move {} ordinary turns. {} private turns stay here.",
-        review.turns, review.withheld
-    );
+    eprintln!("{}", review.counts());
     eprintln!("Keep a read-only archive here. Files, requests and permissions stay here.");
     eprintln!(
         "Continue under No project with {}. Choose access on the destination.",

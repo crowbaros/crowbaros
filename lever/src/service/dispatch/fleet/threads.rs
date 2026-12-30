@@ -201,7 +201,7 @@ impl Service {
             }
             (Request::Open { .. }, Report::Opened { record }) => Ok(Answer::Opened { destination, record }),
             (Request::Review { thread, .. }, Report::Offered { instance }) => {
-                let (review, _) = self.review_thread_move(&destination, &thread, &instance, log)?;
+                let review = self.review_thread_move(&destination, &thread, &instance, log)?;
                 Ok(Answer::Review {
                     review: Box::new(review),
                     retry: false,

@@ -145,3 +145,25 @@ fn a_cut_after_retirement_and_a_missing_receipt_recover_the_same_single_owner_af
     assert_eq!(move_to(&owner, &review), target);
     assert!(list_threads(&receiver, None, None).0.threads.is_empty());
 }
+
+#[test]
+fn revoking_the_pair_before_release_cancels_the_move_without_retiring_the_source() {
+    let a = TempDir::new();
+    let b = TempDir::new();
+    let owner = start(&a.0);
+    let receiver = start(&b.0);
+    let pair = pair_machines(&owner, &receiver);
+    let (_sharing, to) = share(&receiver, &pair.reversed(), true);
+    let id = completed(&owner, "Choose the heading");
+    let review = proposed(&owner, &to, &id);
+    let mut relay = Relay::start(&owner, review.clone());
+    drop(packet(&mut relay.destination));
+    revoke(&owner, &pair);
+    relay.disconnect();
+    assert!(ask(&owner, Request::Move { review }).is_err());
+    assert!(list_threads(&receiver, None, None).0.threads.is_empty());
+    let (page, departures) = list_threads(&owner, None, None);
+    assert_eq!(page.threads[0].thread, id);
+    assert!(!page.threads[0].archived);
+    assert!(departures.is_empty());
+}

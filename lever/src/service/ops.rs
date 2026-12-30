@@ -581,6 +581,7 @@ impl Service {
         from_harness: Option<&str>,
     ) -> Option<String> {
         let reason = match kind {
+            HandoffKind::Paired => handoff::HandoffReason::Paired,
             HandoffKind::Fork => handoff::HandoffReason::Fork,
             HandoffKind::Tasks => return None,
             HandoffKind::Side => return self.side_handoff(thread_id, turn),
@@ -5354,7 +5355,10 @@ impl Service {
         if self.limited_slot(&target.thread_id).is_some() {
             self.stop_harness_slot(&thread_key, "to verify the read-only session again", log);
         }
-        let harness_start = if target.handoff_kind == Some(HandoffKind::Fork) && !is_slash && handoff_prompt.is_none() {
+        let harness_start = if target.handoff_kind == Some(HandoffKind::Paired) && !is_slash && handoff_prompt.is_none()
+        {
+            Err("Lever could not read the moved conversation. No message was sent.".into())
+        } else if target.handoff_kind == Some(HandoffKind::Fork) && !is_slash && handoff_prompt.is_none() {
             Err("Lever could not read the saved fork history. No message was sent.".into())
         } else {
             self.ensure_harness_with_config(thread_key, &target.instance_id, pre_resolved_cfg, log)

@@ -440,11 +440,9 @@ impl AgentController {
             ThreadAction::RestoreThread(thread) => {
                 if !self.state.connected()
                     || self.project.saving
-                    || !self
-                        .state
-                        .threads()
-                        .iter()
-                        .any(|row| row.thread == thread && row.archived && !self.project.thread_in_archive(row))
+                    || !self.state.threads().iter().any(|row| {
+                        row.thread == thread && row.archived && !row.moved_away && !self.project.thread_in_archive(row)
+                    })
                 {
                     return false;
                 }

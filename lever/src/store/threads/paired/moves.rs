@@ -29,14 +29,26 @@ impl Store {
         destination: &FleetDestination,
         id: &str,
         instance: &str,
-    ) -> Result<(ReviewThreadMove, MovedHistory), ProjectError> {
-        let sql=format!("{} WHERE t.id=?1 AND NOT t.archived AND NOT ({PRIVATE}) AND t.copy_id IS NULL
-            AND NOT EXISTS(SELECT 1 FROM project_goals WHERE thread=t.id)
-            AND NOT EXISTS(SELECT 1 FROM waits WHERE thread_id=t.id)
-            AND NOT EXISTS(SELECT 1 FROM task_groups WHERE parent_thread=t.id AND delivery IN ('collecting','ready','held'))
-            AND ({})",rows(),idle_branch("root_asks"));
-        let row=self.conn.prepare_cached(&sql)?.query_row([id],summary).optional()?
-            .ok_or(ProjectError::Refused("Choose an idle, independent conversation outside a copy. Resolve requests, waits, goals and attached work on this machine first."))?;
+        check: impl FnOnce(&MovedHistory) -> Result<(), ProjectError>,
+    ) -> Result<(ReviewThreadMove, String), ProjectError> {
+        let sql = format!(
+            "{} WHERE t.id=?1 AND NOT t.archived AND NOT ({PRIVATE}) AND t.copy_id IS NULL
+                AND NOT EXISTS(SELECT 1 FROM project_goals WHERE thread=t.id)
+                AND NOT EXISTS(SELECT 1 FROM waits WHERE thread_id=t.id)
+                AND NOT EXISTS(SELECT 1 FROM task_groups WHERE parent_thread=t.id
+                    AND delivery IN ('collecting','ready','held'))
+                AND ({})",
+            rows(true),
+            idle_branch("root_asks"),
+        );
+        let row = self
+            .conn
+            .prepare_cached(&sql)?
+            .query_row([id], summary)
+            .optional()?
+            .ok_or(ProjectError::Refused(
+                "Choose an idle conversation outside a copy. Resolve requests, waits, goals and attached work first.",
+            ))?;
         let source: String = self.conn.query_row(
             "SELECT json_array(title,cwd,project_id,project_state,harness_instance,model,mode,updated_at,
                 (SELECT max(turn_number) FROM turns WHERE thread_id=?1)) FROM threads WHERE id=?1",
@@ -48,8 +60,10 @@ impl Store {
             turns: Vec::new(),
         };
         let (mut withheld, mut bytes) = (0, 0);
-        let mut statement=self.conn.prepare_cached(&format!(
-            "SELECT {},r.message,r.answer,r.state,r.created_at,r.ended_at,octet_length(r.message)+octet_length(r.answer) FROM turns r WHERE r.thread_id=?1 ORDER BY r.turn_number",
+        let mut statement = self.conn.prepare_cached(&format!(
+            "SELECT {},r.message,r.answer,r.state,r.created_at,r.ended_at,
+                octet_length(r.message)+octet_length(r.answer)
+             FROM turns r WHERE r.thread_id=?1 ORDER BY r.turn_number",
             public_turn()
         ))?;
         let mut cursor = statement.query([id])?;
@@ -59,7 +73,7 @@ impl Store {
                 continue;
             }
             bytes += r.get::<_, i64>(6)?;
-            if bytes > MovedHistory::MAX_BYTES as i64 || history.turns.len() >= 16_384 {
+            if bytes > MovedHistory::MAX_BYTES as i64 || history.turns.len() >= MovedHistory::MAX_TURNS {
                 return Err(TOO_LARGE);
             }
             history.turns.push(MovedTurn {
@@ -75,6 +89,7 @@ impl Store {
                 "There are no ordinary messages to move. Private turns stay on this machine.",
             ));
         }
+        check(&history)?;
         let body = encoded(&history)?;
         if body.len() > MovedHistory::MAX_BYTES {
             return Err(TOO_LARGE);
@@ -96,23 +111,18 @@ impl Store {
             turns: history.turns.len(),
             withheld,
         };
-        Ok((review, history))
+        Ok((review, body))
     }
 
     pub(crate) fn release_thread(
         &self,
         review: &ReviewThreadMove,
-        history: &MovedHistory,
+        check: impl FnOnce(&MovedHistory) -> Result<(), ProjectError>,
     ) -> Result<Vec<u8>, ProjectError> {
         let id = &review.transfer.thread;
         let tx = self.conn.unchecked_transaction()?;
-        let body = encoded(history)?;
-        if digest(body.as_bytes()) != review.transfer.revision
-            || self
-                .thread_move_review(&review.destination, id, &review.transfer.instance)?
-                .0
-                != *review
-        {
+        let (current, body) = self.thread_move_review(&review.destination, id, &review.transfer.instance, check)?;
+        if current != *review {
             return Err(CHANGED);
         }
         let departure = ThreadDeparture {
@@ -202,7 +212,7 @@ impl Store {
         tx.execute(
             "INSERT INTO threads(id,title,title_by,cwd,project_state,harness_instance,harness_name,mode,
                 created_at,updated_at,needs_handoff,handoff_kind)
-             VALUES(?1,?2,'person',?3,'chosen',?4,?5,?6,?7,?7,1,'project')",
+             VALUES(?1,?2,'person',?3,'chosen',?4,?5,?6,?7,?7,1,'paired')",
             params![id, history.title, cwd, transfer.instance, harness, CHOOSE_ACCESS, now],
         )?;
         {

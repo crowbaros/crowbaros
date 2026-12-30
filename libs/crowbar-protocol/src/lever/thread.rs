@@ -1346,6 +1346,8 @@ pub struct ThreadSummary {
     #[serde(default)]
     pub archived: bool,
     #[serde(default, skip_serializing_if = "is_false")]
+    pub moved_away: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
     pub finished: bool,
     pub thread: String,
     #[serde(default)]

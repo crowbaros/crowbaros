@@ -193,6 +193,33 @@ fn every_owner_has_a_separate_inventory_including_no_project_offline_and_equal_i
     );
     assert_eq!(list_threads(&reader, Some(&to.pair), None).0, live);
     assert_eq!(list_threads(&reader, None, None).0, local);
+    let c = TempDir::new();
+    let other = start(&c.0);
+    unrelated_thread(&other, &id);
+    let other_pair = pair_machines(&other, &reader);
+    let (_sharing, second) = share(&other, &other_pair, false);
+    assert_eq!(to.pair.peer.name, second.pair.peer.name);
+    assert_ne!(to.pair.peer.id, second.pair.peer.id);
+    let other_rows = refresh(&reader, &second, None);
+    assert_eq!(other_rows.threads[0].thread, id);
+    assert_ne!(other_rows.threads[0].title, live.threads[0].title);
+    let wrong_address = FleetDestination {
+        pair: to.pair.clone(),
+        address: second.address,
+    };
+    assert!(
+        ask(
+            &reader,
+            Request::Refresh {
+                destination: wrong_address,
+                after: None
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(list_threads(&reader, Some(&to.pair), None).0, live);
+    assert_eq!(list_threads(&reader, Some(&second.pair), None).0, other_rows);
+    assert_eq!(list_threads(&reader, None, None).0, local);
     revoke(&reader, &to.pair);
     assert!(
         ask(
@@ -207,7 +234,26 @@ fn every_owner_has_a_separate_inventory_including_no_project_offline_and_equal_i
     let Answer::Owners { peers, .. } = ask(&reader, Request::Owners {}).unwrap() else {
         panic!()
     };
-    assert!(peers.is_empty());
+    assert_eq!(peers.len(), 1);
+    assert_eq!(peers[0].destination().as_ref(), Some(&second));
+    assert_eq!(list_threads(&reader, Some(&second.pair), None).0, other_rows);
+    revoke(&owner, &pair);
+    let repaired = pair_machines(&owner, &reader);
+    assert_eq!(repaired.local.id, pair.local.id);
+    assert_ne!(repaired.pairing, pair.pairing);
+    assert!(
+        list_threads(&reader, Some(&repaired.reversed()), None)
+            .0
+            .threads
+            .is_empty()
+    );
+    let Answer::Owners { peers, .. } = ask(&reader, Request::Owners {}).unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        peers.iter().find(|p| p.pair == repaired.reversed()).unwrap().address,
+        None
+    );
 }
 
 #[test]
@@ -215,6 +261,7 @@ fn a_reviewed_move_keeps_one_owner_and_requires_fresh_local_access() {
     let a = TempDir::new();
     let b = TempDir::new();
     let mut owner = start(&a.0);
+    std::fs::write(b.0.join("record-parent"), "").unwrap();
     let mut reader = start(&b.0);
     let pair = pair_machines(&owner, &reader);
     let id = completed(&owner, "Choose the heading");
@@ -228,6 +275,9 @@ fn a_reviewed_move_keeps_one_owner_and_requires_fresh_local_access() {
     assert_eq!(review.withheld, 0);
     assert_eq!(list_threads(&reader, None, None).0.threads.len(), 1);
     assert!(!list_threads(&owner, None, None).0.threads[0].archived);
+    let mut other_harness = review.clone();
+    other_harness.transfer.instance = "unreviewed".into();
+    assert!(ask(&owner, Request::Move { review: other_harness }).is_err());
     let mut edited = review.clone();
     edited.title.push('!');
     assert!(ask(&owner, Request::Move { review: edited }).is_err());
@@ -248,7 +298,9 @@ fn a_reviewed_move_keeps_one_owner_and_requires_fresh_local_access() {
     owner.kill_and_wait();
     reader.kill_and_wait();
     let owner = start(&a.0);
-    let reader = start(&b.0);
+    let alternate = TempDir::new();
+    let other = super::super::codex_instance("other", "Other", &alternate.0);
+    let reader = super::super::start_with_instances(&b.0, vec![other]);
     let mut source = handshake(&owner.person);
     let mut recipient = handshake(&reader.person);
     assert_eq!(resume(&mut recipient, &id)["turns"], json!([]));
@@ -257,12 +309,22 @@ fn a_reviewed_move_keeps_one_owner_and_requires_fresh_local_access() {
     assert_eq!(moved["turns"][0]["message"], original["turns"][0]["message"]);
     assert_eq!(moved["turns"][0]["answer"], original["turns"][0]["answer"]);
     assert_eq!(moved["turns"][1]["message"], "Keep the heading");
+    let archive = call(&mut source, json!({"op":"list","archived":true}));
+    assert_eq!(archive["threads"][0]["moved_away"], true, "{archive}");
     let restore = call(&mut source, json!({"op":"archive","thread":id,"archived":false}));
     assert_eq!(restore["reply"], "error", "{restore}");
     let send_here = call(&mut source, json!({"op":"send","thread":id,"text":"Do not run"}));
     assert_eq!(send_here["reply"], "error", "{send_here}");
     let blocked = call(&mut recipient, json!({"op":"send","thread":target,"text":"Do not run"}));
     assert_eq!(blocked["reply"], "error", "{blocked}");
+    let using_other = call(
+        &mut recipient,
+        json!({"op":"send","thread":target,"text":"Do not run","instance":"other"}),
+    );
+    assert_eq!(using_other["reply"], "error", "{using_other}");
+    assert_eq!(resume(&mut recipient, &target)["mode"], CHOOSE_ACCESS);
+    assert!(!alternate.0.join("access").exists());
+    assert!(super::super::side::prompts(&b.0).is_empty());
     let continued = call(
         &mut recipient,
         json!({"op":"send","thread":target,"text":"Choose the last line","mode":"read-only"}),
@@ -271,6 +333,21 @@ fn a_reviewed_move_keeps_one_owner_and_requires_fresh_local_access() {
     assert_eq!(continued["turn"], 3);
     assert_eq!(turn_events(&mut recipient, &target, 3).last().unwrap()["event"], "done");
     assert_eq!(resume(&mut recipient, &target)["mode"], "read-only");
+    let next = call(
+        &mut recipient,
+        json!({"op":"send","thread":target,"text":"Finish the paragraph"}),
+    );
+    assert_eq!(next["turn"], 4, "{next}");
+    assert_eq!(turn_events(&mut recipient, &target, 4).last().unwrap()["event"], "done");
+    let prompts = super::super::side::prompts(&b.0);
+    assert_eq!(prompts.len(), 2);
+    let first = prompts[0].join("\n");
+    assert_eq!(first.matches("<thread-history>").count(), 1);
+    assert!(first.contains("from a paired machine"));
+    assert!(first.contains("Choose the heading"));
+    assert!(first.contains("Keep the heading"));
+    assert!(first.contains("Choose the last line"));
+    assert!(!prompts[1].join("\n").contains("<thread-history>"));
     assert_eq!(list_threads(&reader, None, None).0.threads.len(), 2);
     assert_eq!(list_threads(&owner, None, None).1, departures);
 }
@@ -430,6 +507,15 @@ fn an_unresolved_question_stays_on_its_owner_and_never_enters_a_move() {
     let mut person = handshake(&owner.person);
     let (id, _) = send(&mut person, None, "Review questions");
     let request = waiting(&mut person);
+    let db = rusqlite::Connection::open(owner.database()).unwrap();
+    db.execute(
+        "UPDATE threads SET title='Private title',title_by='person' WHERE id=?1",
+        [&id],
+    )
+    .unwrap();
+    let local = list_threads(&owner, None, None).0;
+    assert_eq!(local.threads[0].thread, id);
+    assert_eq!(local.threads[0].title, "Private title");
     let live = refresh(&visitor, &from, None);
     assert!(live.threads[0].waiting);
     assert!(live.threads[0].title.is_empty());
@@ -484,4 +570,56 @@ fn inventory_pages_cover_every_id_once_and_refresh_prunes_removed_rows() {
     let one = refresh(&reader, &to, None);
     assert_eq!(one.threads.len(), 1);
     assert_eq!(list_threads(&reader, Some(&to.pair), None).0, one);
+}
+
+#[test]
+fn a_read_can_page_past_withheld_turns_and_a_move_never_uses_a_truncated_preview() {
+    let a = TempDir::new();
+    let b = TempDir::new();
+    let owner = start(&a.0);
+    let visitor = start(&b.0);
+    let pair = pair_machines(&owner, &visitor);
+    let (_read, from) = share(&owner, &pair, false);
+    let (_receive, to) = share(&visitor, &pair.reversed(), true);
+    let id = "t-reading";
+    unrelated_thread(&owner, id);
+    let db = rusqlite::Connection::open(owner.database()).unwrap();
+    db.execute(
+        "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<20)
+        INSERT INTO turns(thread_id,turn_number,message,answer,state,created_at,from_person,shares)
+        SELECT ?1,n,'Heading '||n,'Reply '||n,'done',n,1,CASE WHEN n BETWEEN 5 AND 12 THEN '[]' END FROM seq",
+        [id],
+    )
+    .unwrap();
+    let mut before = None;
+    for (start, end, cursor) in [(13, 20, Some(13)), (1, 0, Some(5)), (1, 4, None)] {
+        let Answer::Opened { record, .. } = ask(
+            &visitor,
+            Request::Open {
+                destination: from.clone(),
+                thread: id.into(),
+                before,
+            },
+        )
+        .unwrap() else {
+            panic!("missing remote messages")
+        };
+        let numbers: Vec<_> = record.turns.iter().map(|t| t.turn).collect();
+        assert_eq!(numbers, (start..=end).collect::<Vec<_>>());
+        assert_eq!(record.withheld, start > end);
+        assert_eq!(record.before, cursor);
+        before = cursor;
+    }
+    let size = crowbar_protocol::lever::MovedHistory::MAX_BYTES;
+    db.execute(
+        "UPDATE turns SET answer=printf('%.*c',?2,'a') WHERE thread_id=?1 AND turn_number=20",
+        rusqlite::params![id, size as i64],
+    )
+    .unwrap();
+    let refusal = ask(&owner, review_at(&to, id)).unwrap_err();
+    assert!(refusal.contains("too large"), "{refusal}");
+    let (local, departures) = list_threads(&owner, None, None);
+    assert!(!local.threads[0].archived);
+    assert!(departures.is_empty());
+    assert!(list_threads(&visitor, None, None).0.threads.is_empty());
 }

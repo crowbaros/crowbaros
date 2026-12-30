@@ -23,11 +23,18 @@ fn public_turn() -> String {
     )
 }
 
-fn rows() -> String {
+fn rows(remote: bool) -> String {
+    let title = if remote {
+        format!(
+            "CASE WHEN ({PRIVATE}) OR EXISTS(SELECT 1 FROM turns r WHERE r.thread_id=t.id AND r.turn_number=1
+                AND NOT ({})) THEN '' ELSE t.title END",
+            public_turn()
+        )
+    } else {
+        "t.title".to_owned()
+    };
     format!(
-        "SELECT t.id,
-            CASE WHEN ({PRIVATE}) OR EXISTS(SELECT 1 FROM turns r WHERE r.thread_id=t.id AND r.turn_number=1
-                AND NOT ({})) THEN '' ELSE t.title END, p.name, t.updated_at, t.archived,
+        "SELECT t.id, {title}, p.name, t.updated_at, t.archived,
             CASE WHEN EXISTS(SELECT 1 FROM subagents WHERE thread_id=t.id AND state='working')
               THEN 'working' ELSE coalesce(r.state,'idle') END,
             EXISTS(SELECT 1 FROM pending_requests WHERE thread_id=t.id)
@@ -35,8 +42,7 @@ fn rows() -> String {
               OR EXISTS(SELECT 1 FROM waiting_shares WHERE thread_id=t.id)
          FROM threads t JOIN thread_activity a ON t.id=a.thread_id
          LEFT JOIN turns r ON r.thread_id=t.id AND r.turn_number=a.turn_number
-         LEFT JOIN projects p ON p.id=t.project_id",
-        public_turn()
+         LEFT JOIN projects p ON p.id=t.project_id"
     )
 }
 
@@ -94,7 +100,7 @@ impl Store {
         let sql = format!(
             "{} WHERE t.id>?1 AND (NOT ?2 OR NOT EXISTS(
           SELECT 1 FROM meta WHERE key='thread_departure:'||t.id)) ORDER BY t.id LIMIT ?3",
-            rows()
+            rows(remote)
         );
         let mut statement = self.conn.prepare_cached(&sql)?;
         let threads = statement
@@ -171,7 +177,7 @@ impl Store {
         let sql = format!(
             "{} WHERE t.id=?1 AND NOT ({PRIVATE}) AND NOT EXISTS(
             SELECT 1 FROM meta WHERE key='thread_departure:'||t.id)",
-            rows()
+            rows(true)
         );
         let row = self
             .conn

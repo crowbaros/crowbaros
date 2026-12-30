@@ -109,6 +109,16 @@ impl ProjectFormState {
             let Some((_, job)) = view.pending.take() else {
                 return effects;
             };
+            if outcome.is_err()
+                && let PairedJob::Call(Request::Open { destination, .. }) = job.as_ref()
+                && let Some(row) = view
+                    .owners
+                    .iter_mut()
+                    .find(|row| row.online().as_ref() == Some(destination))
+            {
+                row.list = None;
+                view.page = PairedPage::Index;
+            }
             let moving = matches!(job.as_ref(), PairedJob::Call(Request::Move { .. }));
             let first = matches!(job.as_ref(), PairedJob::Call(Request::Owners {}));
             if let Err(message) = outcome.and_then(|answer| view.accept(serial, *job, *answer)) {

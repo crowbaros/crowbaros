@@ -1,6 +1,5 @@
-use super::{CHANGED, FleetDestination, Log, PRIVATE, ProjectError, Report, Request, Service, report, wire};
+use super::{CHANGED, FleetDestination, Log, ProjectError, Report, Request, Service, report, wire};
 use crate::fleet::Transfer;
-use crate::service::requests::public_fields;
 use crowbar_protocol::lever::{MovedHistory, ReviewThreadMove, ThreadTransfer};
 
 impl Service {
@@ -10,31 +9,19 @@ impl Service {
         ))
     }
 
-    fn check_text(&mut self, history: &MovedHistory) -> Result<(), ProjectError> {
-        let secrets = self.secret_files();
-        if serde_json::to_value(history)
-            .is_ok_and(|value| public_fields(&value, &|text| !secrets.private_on_this_machine(text)))
-        {
-            Ok(())
-        } else {
-            Err(PRIVATE)
-        }
-    }
-
     pub(super) fn review_thread_move(
         &mut self,
         to: &FleetDestination,
         id: &str,
         instance: &str,
         log: &mut Log,
-    ) -> Result<(ReviewThreadMove, MovedHistory), ProjectError> {
+    ) -> Result<ReviewThreadMove, ProjectError> {
         self.check_departure(id, log)?;
-        let (review, history) = self.recorded().thread_move_review(to, id, instance)?;
+        let review = self.recorded().thread_move_review(to, id, instance)?;
         if !review.transfer.goes_to(&to.pair) {
             return Err(CHANGED);
         }
-        self.check_text(&history)?;
-        Ok((review, history))
+        Ok(review)
     }
 
     pub(super) fn validate_move(&mut self, review: &ReviewThreadMove, log: &mut Log) -> Result<(), ProjectError> {
@@ -44,7 +31,7 @@ impl Service {
             saved.destination.address = review.destination.address;
             return if saved == *review { Ok(()) } else { Err(CHANGED) };
         }
-        let (current, _) = self.review_thread_move(&review.destination, id, &review.transfer.instance, log)?;
+        let current = self.review_thread_move(&review.destination, id, &review.transfer.instance, log)?;
         if current != *review {
             return Err(CHANGED);
         }
@@ -66,17 +53,11 @@ impl Service {
         }
         let thread = &transfer.thread;
         if self.recorded().departure(thread)?.is_some() {
-            let body = self.recorded().pending_delivery(review)?;
-            let history = serde_json::from_slice(&body).map_err(|_| CHANGED)?;
-            self.check_text(&history)?;
-            return Ok(body);
+            return self.recorded().pending_delivery(review);
         }
         let expected = review.clone();
-        let (current, history) = self.review_thread_move(&expected.destination, thread, &transfer.instance, log)?;
-        if current != *expected {
-            return Err(CHANGED);
-        }
-        let body = self.record().release_thread(&current, &history)?;
+        self.check_departure(thread, log)?;
+        let body = self.record().release_thread(&expected)?;
         effects.broadcasts.extend(self.archive_effects(thread, true, &[], log));
         Ok(body)
     }
@@ -93,7 +74,6 @@ impl Service {
         if self.receiving_instance()? != transfer.instance {
             return Err(CHANGED);
         }
-        self.check_text(&history)?;
         let name = self.resolve_thread_harness_name(&transfer.instance, None);
         let thread = self
             .record()

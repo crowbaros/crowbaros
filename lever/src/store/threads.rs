@@ -3500,7 +3500,8 @@ impl Store {
                         t.finished, {result_on_hold} AS result_on_hold,
                         EXISTS(SELECT 1 FROM project_conversations pc
                             WHERE pc.project=t.project_id AND pc.thread=t.id) AS conversation,
-                        activity.turn_number AS current_turn
+                        activity.turn_number AS current_turn,
+                        t.archived AND EXISTS(SELECT 1 FROM meta WHERE key='thread_departure:'||t.id) AS moved_away
                  FROM threads t
                  JOIN thread_activity activity ON activity.thread_id=t.id
                  LEFT JOIN thread_sides s ON s.child=t.id
@@ -3531,6 +3532,7 @@ impl Store {
                 let working = turn_state == ThreadState::Working || subagent_working;
                 let state = if working { ThreadState::Working } else { turn_state };
                 Ok(ThreadSummary {
+                    moved_away: r.get("moved_away")?,
                     conversation: r.get("conversation")?,
                     current_turn: r.get::<_, Option<i64>>("current_turn")?.map(|n| n as u64),
                     copy: thread_copy_row(r)?,

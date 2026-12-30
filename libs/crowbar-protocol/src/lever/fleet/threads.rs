@@ -71,8 +71,7 @@ impl ThreadTransfer {
             && self.destination == pair.peer.id
             && self.pairing == pair.pairing
             && valid_id(&self.thread)
-            && !self.instance.trim().is_empty()
-            && self.instance.len() <= 256
+            && valid_instance(&self.instance)
             && self.revision.len() == 64
             && self.revision.bytes().all(|c| c.is_ascii_hexdigit())
     }
@@ -88,6 +87,19 @@ pub struct ReviewThreadMove {
     pub project: Option<String>,
     pub turns: usize,
     pub withheld: usize,
+}
+
+impl ReviewThreadMove {
+    pub fn counts(&self) -> String {
+        let suffix = |n| if n == 1 { "" } else { "s" };
+        format!(
+            "Move {} ordinary turn{}. Keep {} private turn{} here.",
+            self.turns,
+            suffix(self.turns),
+            self.withheld,
+            suffix(self.withheld),
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,6 +185,10 @@ pub enum FleetThreadReport {
     Refused { reason: String },
 }
 
+fn valid_instance(instance: &str) -> bool {
+    !instance.trim().is_empty() && instance.len() <= 256 && label(instance)
+}
+
 fn valid_id(id: &str) -> bool {
     (1..=128).contains(&id.len())
         && id
@@ -244,7 +260,7 @@ impl FleetThreadCall {
                                 && record.turns.first().is_none_or(|t| n <= t.turn)
                         })
                 }
-                (Self::Offer {}, Report::Offered { instance }) => !instance.trim().is_empty() && label(instance),
+                (Self::Offer {}, Report::Offered { instance }) => valid_instance(instance),
                 (
                     Self::Take { transfer },
                     Report::Received {
@@ -276,12 +292,13 @@ pub struct MovedHistory {
 
 impl MovedHistory {
     pub const MAX_BYTES: usize = 8 * 1024 * 1024;
+    pub const MAX_TURNS: usize = 16_384;
 
     pub fn valid(&self) -> bool {
         use crate::lever::TurnState;
         label(&self.title)
             && !self.turns.is_empty()
-            && self.turns.len() <= 16_384
+            && self.turns.len() <= Self::MAX_TURNS
             && self.turns.iter().all(|t| {
                 matches!(
                     t.state,

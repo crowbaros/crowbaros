@@ -122,6 +122,23 @@ impl PairedView {
         self.owners.iter().find(|section| section.pairing() == pairing)
     }
 
+    pub(crate) fn owner_label(&self, machine: &FleetMachine) -> String {
+        let peers = self
+            .owners
+            .iter()
+            .filter_map(|row| row.owner.as_ref().map(|owner| &owner.pair.peer));
+        if self
+            .local
+            .iter()
+            .chain(peers)
+            .any(|other| other.id != machine.id && other.name == machine.name)
+        {
+            format!("{} · {}", machine.name, machine.id.0)
+        } else {
+            machine.name.clone()
+        }
+    }
+
     pub(crate) fn here(&self) -> Option<&ThreadListing> {
         self.owner(None)?.list.as_deref()
     }

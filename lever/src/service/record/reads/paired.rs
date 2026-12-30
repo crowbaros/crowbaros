@@ -5,6 +5,23 @@ use crowbar_protocol::lever::{
     ThreadDeparture, ThreadTransfer,
 };
 
+fn check_history(secrets: &crate::service::secrets::Secrets, history: &MovedHistory) -> Result<(), ProjectError> {
+    let allowed =
+        |text: &str| crate::service::requests::can_record_scope(text) && !secrets.private_on_this_machine(text);
+    if allowed(&history.title)
+        && history
+            .turns
+            .iter()
+            .all(|turn| allowed(&turn.message) && allowed(&turn.answer))
+    {
+        Ok(())
+    } else {
+        Err(ProjectError::Refused(
+            "Private text cannot move between machines. Check the conversation on its owner.",
+        ))
+    }
+}
+
 impl Recorded<'_> {
     pub(in crate::service) fn paired_owners(&self, pairs: Vec<FleetPair>) -> Result<Vec<PairedOwner>, ProjectError> {
         self.store.paired_owners(pairs)
@@ -39,8 +56,11 @@ impl Recorded<'_> {
         to: &FleetDestination,
         id: &str,
         instance: &str,
-    ) -> Result<(ReviewThreadMove, MovedHistory), ProjectError> {
-        self.store.thread_move_review(to, id, instance)
+    ) -> Result<ReviewThreadMove, ProjectError> {
+        let (review, _) = self
+            .store
+            .thread_move_review(to, id, instance, |history| check_history(self.turns.secrets(), history))?;
+        Ok(review)
     }
 
     pub(in crate::service) fn departure(&self, id: &str) -> Result<Option<ThreadDeparture>, ProjectError> {
@@ -48,7 +68,11 @@ impl Recorded<'_> {
     }
 
     pub(in crate::service) fn pending_delivery(&self, review: &ReviewThreadMove) -> Result<Vec<u8>, ProjectError> {
-        self.store.pending_delivery(review)
+        let body = self.store.pending_delivery(review)?;
+        let history = serde_json::from_slice(&body)
+            .map_err(|_| ProjectError::Refused("The saved conversation is unavailable. Check its archive."))?;
+        check_history(self.turns.secrets(), &history)?;
+        Ok(body)
     }
 
     pub(in crate::service) fn thread_arrival(&self, transfer: &ThreadTransfer) -> Result<Option<String>, ProjectError> {
@@ -70,12 +94,10 @@ impl Recorder<'_> {
         self.store.forget_thread_route(pair)
     }
 
-    pub(in crate::service) fn release_thread(
-        &mut self,
-        review: &ReviewThreadMove,
-        history: &MovedHistory,
-    ) -> Result<Vec<u8>, ProjectError> {
-        let body = self.store.release_thread(review, history)?;
+    pub(in crate::service) fn release_thread(&mut self, review: &ReviewThreadMove) -> Result<Vec<u8>, ProjectError> {
+        let body = self
+            .store
+            .release_thread(review, |history| check_history(self.turns.secrets(), history))?;
         self.turns.retire_secret_files(&review.transfer.thread, "archived");
         self.forget_branch_returns(Some(&review.transfer.thread), None, &[]);
         Ok(body)
@@ -96,6 +118,7 @@ impl Recorder<'_> {
         cwd: &str,
         harness: &str,
     ) -> Result<String, ProjectError> {
+        check_history(self.turns.secrets(), history)?;
         self.store
             .receive_thread(transfer, history, cwd, harness, crate::service::wire::unix_now())
     }
