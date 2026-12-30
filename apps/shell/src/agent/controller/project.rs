@@ -18,7 +18,7 @@ pub(crate) use linked::{LinkedPage, LinkedProjects, LinkedView, PeerThreads};
 mod note_drafts;
 mod notes;
 
-pub(crate) use goals::{GoalEdit, GoalsPanel, goal_conversation, goal_message};
+pub(crate) use goals::{GoalEdit, GoalsPanel, PairedForm, PairedStep, goal_conversation, goal_message};
 pub(crate) use note_drafts::{NoteDrafts, NoteEdit};
 pub(crate) use notes::NotesPanel;
 

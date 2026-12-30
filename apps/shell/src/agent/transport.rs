@@ -447,7 +447,7 @@ pub(super) fn start_with_stream_clone(
             }
             let op = match &cmd {
                 AgentCommand::Fork(_) => "fork-thread",
-                AgentCommand::LinkedProject { .. } => "linked-project",
+                AgentCommand::PairedGoal { .. } | AgentCommand::LinkedProject { .. } => "linked-project",
                 AgentCommand::Launch(_) => "launch-thread",
                 AgentCommand::Integrate { .. } | AgentCommand::CancelIntegration(_) => "integrate-copies",
                 AgentCommand::ManageCopies {
@@ -544,6 +544,20 @@ pub(super) fn start_with_stream_clone(
             };
             let request = match cmd {
                 AgentCommand::Fork(request) => ClientRequest::ForkThread(request),
+                AgentCommand::PairedGoal {
+                    serial,
+                    request,
+                    send_to,
+                } => {
+                    let projects = launch_projects.clone();
+                    let events = events_for_cmds.clone();
+                    std::thread::spawn(move || {
+                        let result = projects.paired_goal(*request, send_to);
+                        let event = crate::agent::types::GoalsEvent::Paired { serial, result };
+                        let _ = events.send(AgentEvent::Goals(event));
+                    });
+                    continue;
+                }
                 AgentCommand::LinkedProject { serial, request } => {
                     let projects = launch_projects.clone();
                     let events = events_for_cmds.clone();

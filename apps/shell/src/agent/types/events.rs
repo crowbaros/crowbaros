@@ -612,6 +612,11 @@ pub(crate) enum AgentCommand {
         parent: String,
     },
     Fork(crowbar_protocol::lever::ForkThread),
+    PairedGoal {
+        serial: u64,
+        request: Box<crowbar_protocol::lever::LinkedProjectRequest>,
+        send_to: Option<std::net::SocketAddr>,
+    },
     LinkedProject {
         serial: u64,
         request: Box<crowbar_protocol::lever::LinkedProjectRequest>,
@@ -992,7 +997,18 @@ impl AgentEvent {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PairedAnswer {
+    Links(Vec<crowbar_protocol::lever::LinkedProject>),
+    Targets(Box<crowbar_protocol::lever::FleetTaskReport>),
+    Saved { task: String, contact: Result<(), String> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum GoalsEvent {
+    Paired {
+        serial: u64,
+        result: Result<PairedAnswer, String>,
+    },
     Page(Box<crowbar_protocol::lever::GoalPage>),
     Saved(Box<crowbar_protocol::lever::GoalChanged>),
     Changed {

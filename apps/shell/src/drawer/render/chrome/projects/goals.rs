@@ -1,5 +1,6 @@
 mod capacity;
 mod details;
+mod paired;
 
 use super::*;
 use crate::agent::controller::{GoalAction, GoalEdit, GoalTarget, GoalsPanel};
@@ -11,6 +12,14 @@ use crowbar_protocol::lever::{GoalDestination, GoalLink, GoalRevision, GoalState
 const SESSION_JOBS: &str = "Scheduled jobs continue. Stop thread ends them.";
 
 pub(super) fn title(goals: &GoalsPanel, project: &ProjectFormState) -> String {
+    if let Some(form) = &goals.paired {
+        return if matches!(form.step, crate::agent::controller::PairedStep::Reconnect { .. }) {
+            "Check assignment"
+        } else {
+            "Send to a linked project"
+        }
+        .into();
+    }
     if goals.ready
         && let Some(edit) = &goals.edit
     {
@@ -34,6 +43,14 @@ pub(super) fn title(goals: &GoalsPanel, project: &ProjectFormState) -> String {
 pub(super) fn shortcuts(goals: &GoalsPanel) -> &'static [&'static str] {
     if goals.saving() || !goals.ready {
         &["Esc close"]
+    } else if let Some(form) = &goals.paired {
+        if form.writing() {
+            &["Ctrl+Enter send", "Esc back"]
+        } else if form.addressing() {
+            &["Enter check", "Esc back"]
+        } else {
+            &["Tab next", "PgUp/Dn read", "Esc back"]
+        }
     } else if goals.retry {
         &["PgUp/Dn read", "Enter retry", "Esc close"]
     } else if goals.conflict().is_some() {
@@ -191,6 +208,13 @@ fn revision_actions(
             );
         }
         if row.state == GoalState::Open {
+            actions = actions.child(control(
+                "goal-machine",
+                "Send to machine",
+                "L",
+                GoalAction::Paired(crate::agent::controller::PairedAction::SendTo(target.clone())),
+                true,
+            ));
             actions = actions.child(
                 control(
                     "goal-copies",
@@ -738,6 +762,8 @@ pub(super) fn panel(
                 ))
                 .into_any_element(),
         );
+    } else if let Some(form) = &goals.paired {
+        parts.extend(paired::form(surface, goals, form, p, window, cx));
     } else if let Some(edit) = &goals.edit {
         parts.extend(editor(surface, goals, edit, p, window, cx));
     } else {

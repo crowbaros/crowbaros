@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+mod paired;
+
 use super::{
     AgentEvent, ClientRequest, FramedStream, INIT_DEADLINE, MAX_FRAME, Reply, SURFACE_VERSION, Sender,
     read_message_before, read_reply,

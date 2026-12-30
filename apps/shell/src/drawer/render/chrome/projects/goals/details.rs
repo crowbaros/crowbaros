@@ -183,7 +183,12 @@ impl Details<'_> {
             if let Some(task) = &result.task {
                 body = body.child(muted(format!("From task {task}")));
             }
-        } else if status.integration.is_none() {
+        } else if status.integration.is_none()
+            && !status
+                .tasks
+                .iter()
+                .any(|t| t.paired.as_ref().is_some_and(|p| p.excerpt.is_some()))
+        {
             body = body.child(muted("No result saved.".into()));
         }
         for (index, entry) in status.evidence.iter().enumerate() {
@@ -283,6 +288,9 @@ impl Details<'_> {
             )
         };
         let mut body = div().w_full().min_w_0().flex_none().flex().flex_col().gap(px(3.));
+        if let Some(paired) = &task.paired {
+            return paired::details(self.surface, self.goal, task, paired, p, window, cx);
+        }
         if let Some(child) = &task.child {
             let link = GoalLink {
                 thread: child.thread.clone(),

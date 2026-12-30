@@ -1,0 +1,333 @@
+use super::*;
+use crate::agent::controller::{PairedAction as Pick, PairedForm, PairedStep};
+use crowbar_protocol::lever::{FleetTaskState, FleetTaskView, FleetWork, GoalTask, LinkedProject, PairedGoalTask};
+
+fn action(pick: Pick) -> ThreadAction {
+    ThreadAction::Goal(GoalAction::Paired(pick))
+}
+
+fn heading(paired: &PairedGoalTask) -> String {
+    let state = paired.view.status().map_or("Status unavailable", FleetTaskState::label);
+    format!("{} · {state}", paired.view.location())
+}
+
+pub(super) fn details(
+    surface: &AgentSurface,
+    goal: &GoalRevision,
+    task: &GoalTask,
+    paired: &PairedGoalTask,
+    p: Palette,
+    window: &mut Window,
+    cx: &mut Context<AgentSurface>,
+) -> Div {
+    let mut body = div()
+        .w_full()
+        .min_w_0()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(line(heading(paired), p.text, p).font_weight(FontWeight::SEMIBOLD))
+        .child(line(format!("Task {} · Group {}", task.id, task.group), p.muted, p))
+        .child(line(format!("From {} · Turn {}", task.thread, task.turn), p.muted, p));
+    for detail in paired.details() {
+        body = body.child(line(detail, p.text, p));
+    }
+    if matches!(&paired.view, FleetTaskView::Outgoing { goal: Some(_), .. })
+        && let Some(state) = paired.view.status().filter(|s| !s.ended())
+    {
+        let label = match state {
+            FleetTaskState::Unsent => "Send saved task",
+            FleetTaskState::Stopping => "Follow up Stop",
+            _ => "Reconnect",
+        };
+        let button = surface
+            .button(
+                SharedString::from(format!("goal-reconnect:{}", task.id)),
+                label,
+                action(Pick::Reconnect(goal.into(), task.id.clone())),
+                true,
+                p,
+                cx,
+            )
+            .aria_description(format!("{} · {}", paired.view.machine().name, task.id));
+        body = body.child(
+            div()
+                .flex()
+                .child(reveal_on_focus(button, &[surface.project_review_scroll()], window, cx)),
+        );
+    }
+    body
+}
+
+fn destination(link: &LinkedProject, p: Palette) -> Div {
+    let pair = &link.destination.pair;
+    div()
+        .w_full()
+        .min_w_0()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(line(format!("{} · {}", pair.peer.name, link.name), p.text, p).font_weight(FontWeight::SEMIBOLD))
+        .child(line(pair.peer.id.0.clone(), p.muted, p))
+        .child(line(link.place.folder.clone(), p.text, p))
+        .child(line(format!("Project {}", link.place.project), p.muted, p))
+}
+
+fn choice(work: &FleetWork) -> String {
+    format!(
+        "{} · {} · {} · {}",
+        work.instance,
+        work.model,
+        work.effort,
+        work.access.description()
+    )
+}
+
+pub(super) fn form(
+    surface: &AgentSurface,
+    goals: &GoalsPanel,
+    form: &PairedForm,
+    p: Palette,
+    window: &mut Window,
+    cx: &mut Context<AgentSurface>,
+) -> Vec<AnyElement> {
+    let busy = form.pending.is_some();
+    let mut body = div()
+        .id("goal-machines")
+        .w_full()
+        .min_w_0()
+        .px(px(14.))
+        .py(px(8.))
+        .flex()
+        .flex_col()
+        .gap(px(10.));
+    let mut footer = controls();
+    if let Some(row) = goals.rows.iter().find(|r| form.goal.matches(r)) {
+        body = body.child(line(format!("{} · Revision {}", row.text, row.revision), p.text, p).line_clamp(3));
+    } else {
+        body = body.child(line(
+            "This goal changed. Check its current instructions before sending.",
+            p.danger(),
+            p,
+        ));
+    }
+    match &form.step {
+        PairedStep::Machines(links) => {
+            if links.is_empty() && !busy {
+                body = body.child(line(
+                    "No paired project is available. Link a folder in Paired machines, then return to this goal.",
+                    p.muted,
+                    p,
+                ));
+            }
+            for link in links {
+                let pair = &link.destination.pair;
+                let button = surface.button(
+                    SharedString::from(format!("goal-machine:{}", pair.pairing)),
+                    format!("Choose {}", pair.peer.name),
+                    action(Pick::Machine(pair.pairing.clone())),
+                    !busy,
+                    p,
+                    cx,
+                );
+                body = body
+                    .child(destination(link, p))
+                    .child(
+                        div()
+                            .flex()
+                            .child(reveal_on_focus(button, &[surface.project_review_scroll()], window, cx)),
+                    );
+            }
+        }
+        PairedStep::Address(_) | PairedStep::Reconnect { .. } => {
+            let label = match &form.step {
+                PairedStep::Address(link) => {
+                    body = body.child(destination(link, p)).child(line(
+                        "Check the offered thread and read-only limits. This starts no work.",
+                        p.muted,
+                        p,
+                    ));
+                    "Check destination"
+                }
+                PairedStep::Reconnect { task, paired, .. } => {
+                    body = body
+                        .child(line(heading(paired), p.text, p))
+                        .child(line(format!("Task {task}"), p.muted, p));
+                    for detail in paired.details() {
+                        body = body.child(line(detail, p.muted, p));
+                    }
+                    match paired.view.status() {
+                        Some(FleetTaskState::Stopping) => "Send Stop and check",
+                        Some(FleetTaskState::Unsent) => "Send saved task",
+                        Some(FleetTaskState::Unconfirmed) => {
+                            body = body.child(line(
+                                "This may start the saved assignment if it never arrived. Lever uses the same task ID.",
+                                p.text,
+                                p,
+                            ));
+                            "Retry contact"
+                        }
+                        _ => "Check assignment",
+                    }
+                }
+                _ => unreachable!(),
+            };
+            body = body
+                .child(line(
+                    "Enter the address shown by fleet accept on that machine.",
+                    p.text,
+                    p,
+                ))
+                .child(
+                    project_field(
+                        &surface.frame,
+                        surface.project_search.clone(),
+                        "goal-address",
+                        None,
+                        p,
+                        window,
+                        cx,
+                    )
+                    .flex_none(),
+                );
+            footer = footer.child(surface.primary_button(
+                "goal-check-machine",
+                label,
+                action(Pick::Check),
+                !busy && !form.address.trim().is_empty(),
+                p,
+                cx,
+            ));
+        }
+        PairedStep::Review {
+            link,
+            thread,
+            target,
+            capacity,
+            choices,
+            selected,
+        } => {
+            body = body
+                .child(destination(link, p))
+                .child(line(format!("Thread {thread}"), p.muted, p))
+                .child(line(target.place.location(target.copy.as_ref()), p.text, p));
+            if let Some(capacity) = capacity {
+                body = body.child(line(
+                    format!(
+                        "Destination · {} of {} places in use · {} available",
+                        capacity.active, capacity.limit, capacity.available
+                    ),
+                    p.muted,
+                    p,
+                ));
+                if let Some(branch) = capacity.branch {
+                    body = body.child(line(
+                        format!("Branch · {} of {} places in use", branch.active, branch.limit),
+                        p.muted,
+                        p,
+                    ));
+                }
+                if let Some(project) = capacity.project {
+                    body = body.child(line(
+                        format!(
+                            "Project · {} of {} places in use · {} queued",
+                            project.active, project.limit, project.queued
+                        ),
+                        p.muted,
+                        p,
+                    ));
+                }
+            }
+            if choices.is_empty() || !capacity.is_some_and(|c| c.available > 0) {
+                body = body.child(line(
+                    "No read-only placement is available. Check the thread and delegation limits on that machine.",
+                    p.text,
+                    p,
+                ));
+            } else if let Some(work) = selected.and_then(|n| choices.get(n)) {
+                body = body
+                    .child(line(choice(work), p.text, p))
+                    .child(div().flex().child(surface.button(
+                        "goal-change-harness",
+                        "Change harness",
+                        action(Pick::Change),
+                        !busy,
+                        p,
+                        cx,
+                    )))
+                    .child(line(
+                        "Write a brief for this assignment. The goal text, conversation and files stay here.",
+                        p.muted,
+                        p,
+                    ));
+                let field = &surface.goal_form().brief;
+                let focused = field.focus_handle(cx).is_focused(window);
+                if busy {
+                    body = body.child(line(form.brief.clone(), p.text, p));
+                } else {
+                    body = body.child(
+                        field_box(focused, p)
+                            .min_h(p.grow(76.))
+                            .py(px(6.))
+                            .flex()
+                            .child(field.clone())
+                            .child(surface.control("goal-brief".into(), false)),
+                    );
+                }
+                if let Some(message) = field.read(cx).comment_paste_status() {
+                    body = body.child(line(message, p.danger(), p));
+                }
+                let enabled = surface.can_send_brief(cx)
+                    && goals
+                        .rows
+                        .iter()
+                        .any(|r| form.goal.matches(r) && r.state == GoalState::Open);
+                footer = footer.child(
+                    surface
+                        .primary_button("goal-send", "Send assignment", action(Pick::Send), enabled, p, cx)
+                        .aria_keyshortcuts("Control+Enter"),
+                );
+            } else {
+                body = body.child(line("Choose a harness, Model, effort and read-only access.", p.text, p));
+                for (index, work) in choices.iter().enumerate() {
+                    let label = choice(work);
+                    let button = surface
+                        .button(
+                            SharedString::from(format!("goal-harness:{index}")),
+                            "Choose",
+                            action(Pick::Choose(index)),
+                            !busy,
+                            p,
+                            cx,
+                        )
+                        .aria_description(label.clone());
+                    body = body
+                        .child(line(label, p.text, p))
+                        .child(div().flex().child(reveal_on_focus(
+                            button,
+                            &[surface.project_review_scroll()],
+                            window,
+                            cx,
+                        )));
+                }
+            }
+        }
+    }
+    if busy {
+        body = body.child(status("goal-contact", "Waiting for Lever…", p));
+    }
+    footer = footer.child(surface.button(
+        "goal-back",
+        "Back to goals",
+        ThreadAction::Goal(GoalAction::Back),
+        true,
+        p,
+        cx,
+    ));
+    vec![
+        surface.scrolling_form(body, p).into_any_element(),
+        footer.into_any_element(),
+    ]
+}

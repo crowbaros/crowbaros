@@ -1,5 +1,6 @@
 mod capacity;
 mod interrupted;
+mod paired;
 mod status;
 
 use super::*;
@@ -191,11 +192,16 @@ struct Drawer<'a> {
 impl<'a> Drawer<'a> {
     fn open(cx: &'a mut TestAppContext) -> Self {
         bind(cx);
+        Self::configured(cx, |_| {})
+    }
+
+    fn configured(cx: &'a mut TestAppContext, configure: impl FnOnce(&mut crate::model::Model)) -> Self {
         let model = drawer_test_model(cx);
         let (tx, commands) = CommandSender::capture_commands();
         model.update(cx, |model, _| {
             model.agent = conversation();
             model.agent_tx = Some(tx);
+            configure(model);
         });
         let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
         win.simulate_resize(size(px(360.), px(720.)));
