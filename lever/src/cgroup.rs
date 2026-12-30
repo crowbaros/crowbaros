@@ -316,8 +316,8 @@ impl CgroupManager {
             .retain(|&(pid, started), _| sys::start_time(pid) == Some(started));
     }
 
-    fn remember_detached_children(&mut self, tree: &sys::HeldTree) {
-        let mut children = tree.outside_group().peekable();
+    fn remember_held_children(&mut self, tree: &sys::HeldTree) {
+        let mut children = tree.held_children().peekable();
         if children.peek().is_some()
             && let Some(thread) = self.fallback_owner(tree.root, tree.root, tree.started)
         {
@@ -327,7 +327,7 @@ impl CgroupManager {
 
     pub(crate) fn kill_fallback_tree(&mut self, mut tree: sys::HeldTree, keep: &[u32]) -> Option<sys::HeldTree> {
         let ready = tree.ready(keep);
-        self.remember_detached_children(&tree);
+        self.remember_held_children(&tree);
         if !ready {
             return Some(tree);
         }
@@ -380,15 +380,36 @@ impl CgroupManager {
         {
             return Some(tid);
         }
-        self.fallback_owner(orphan.pid, orphan.pgrp?, orphan.start_time?)
+        let group = orphan.pgrp?;
+        let started = orphan.start_time?;
+        if orphan.pid == group && self.ending_groups.contains_key(&(group, started)) {
+            return None;
+        }
+        self.fallback_owner(orphan.pid, group, started)
+    }
+
+    pub(crate) fn ending_command(&self, orphan: &sys::ReapedOrphan) -> bool {
+        let Some(started) = orphan.start_time else {
+            return false;
+        };
+        self.ending_children.contains_key(&(orphan.pid, started))
+            || orphan.pgrp.is_some_and(|group| {
+                self.ending_groups
+                    .keys()
+                    .any(|&(leader, birth)| group == leader && started >= birth)
+            })
     }
 
     /// The thread a running process belongs to: by its control group, or,
     /// for a thread whose harness could not be placed in one, by its POSIX
     /// process group.
-    pub(crate) fn thread_id_for_pid(&self, pid: u32, group: u32, started: u64) -> Option<String> {
-        self.pid_cgroup_owner(pid)
-            .or_else(|| self.fallback_owner(pid, group, started))
+    pub(crate) fn thread_id_for_pid(&self, process: sys::LiveProcess) -> Option<String> {
+        self.pid_cgroup_owner(process.pid)
+            .or_else(|| self.fallback_owner(process.pid, process.group, process.started))
+    }
+
+    pub(crate) fn ending_processes(&self) -> bool {
+        !self.ending_groups.is_empty() || !self.ending_children.is_empty()
     }
 
     fn fallback_owner(&self, pid: u32, group: u32, birth: u64) -> Option<String> {

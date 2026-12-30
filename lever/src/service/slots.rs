@@ -1856,12 +1856,21 @@ impl Service {
         if processes::has_commands(self.cgroups.retired_pids(thread, active, &keep)) {
             return RetiredWork::Commands;
         }
-        let groups = self.cgroups.groups_to_recheck(thread, &keep);
+        let groups = self
+            .cgroups
+            .groups_to_recheck(thread, &self.keep_for_retired_group(thread));
         if groups.is_empty() {
             RetiredWork::None
         } else {
             RetiredWork::Recheck(groups)
         }
+    }
+
+    fn keep_for_retired_group(&self, thread: &str) -> Vec<u32> {
+        let key = HarnessKey::Thread(thread.to_owned());
+        let mut keep = self.active_harness_pids(Some(&key));
+        keep.extend(self.thread_harness(thread).and_then(|harness| harness.pid()));
+        keep
     }
 
     pub(super) fn stop_process_group(&mut self, thread: &str) -> bool {
@@ -2485,12 +2494,14 @@ impl Service {
                 self.harnesses.retired_stops.insert(group, stop);
                 continue;
             }
-            let keep = self.active_harness_pids(None);
+            let keep = self.keep_for_retired_group(&stop.thread);
             let (pgid, started) = group;
             if !crate::sys::original_group_remains(pgid, started, &keep) {
                 continue;
             }
-            if processes::has_commands(crate::sys::live_of_harness(pgid, started, &keep)) {
+            let mut children = crate::sys::live_of_harness(pgid, started, &keep);
+            children.retain(|&pid| pid != pgid);
+            if processes::has_commands(children) {
                 self.harnesses
                     .held_kills
                     .extend(self.cgroups.stop_retired_group(&stop.thread, group, &keep));
@@ -2516,7 +2527,10 @@ impl Service {
                 continue;
             }
             let tree = self.harnesses.held_kills.swap_remove(i);
-            let keep = self.active_harness_pids(None);
+            let mut keep = self.active_harness_pids(None);
+            if self.harnesses.departures.iter().any(|d| d.process.pid() == tree.root) {
+                keep.retain(|&pid| pid != tree.root);
+            }
             self.harnesses
                 .held_kills
                 .extend(self.cgroups.kill_fallback_tree(tree, &keep));

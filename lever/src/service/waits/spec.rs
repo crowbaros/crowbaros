@@ -168,6 +168,9 @@ impl EventMatcher {
     pub(super) fn matches_process_event(&self, ev: &SequencedProcessEvent) -> bool {
         match self {
             Self::ProcessExited { pid, command } => {
+                if ev.pid_only && pid.is_none() {
+                    return false;
+                }
                 if let Some(want_pid) = pid
                     && ev.pid != *want_pid
                 {
@@ -535,6 +538,7 @@ pub(super) struct SequencedWindowEvent {
 pub(in super::super) struct SequencedProcessEvent {
     pub(in super::super) seq: u64,
     pub(in super::super) pid: u32,
+    pub(in super::super) pid_only: bool,
     pub(in super::super) start_time: Option<u64>,
     pub(in super::super) command: Option<String>,
     pub(in super::super) status: ProcessExitStatus,

@@ -685,6 +685,18 @@ impl WaitCoordinator {
         command: Option<String>,
         status: ProcessExitStatus,
     ) {
+        self.buffer_process_exit(thread_id, pid, start_time, command, status, false);
+    }
+
+    pub(super) fn buffer_process_exit(
+        &mut self,
+        thread_id: &str,
+        pid: u32,
+        start_time: Option<u64>,
+        command: Option<String>,
+        status: ProcessExitStatus,
+        pid_only: bool,
+    ) {
         // Suppress re-observing delivered `(pid, start_time)` zombies even after eviction from the 64-entry buffer.
         if let Some(st) = start_time
             && self
@@ -707,6 +719,7 @@ impl WaitCoordinator {
                 _ => !is_consumed,
             }
         }) {
+            existing.pid_only |= pid_only;
             if existing.start_time.is_none() && start_time.is_some() {
                 existing.start_time = start_time;
             }
@@ -731,6 +744,7 @@ impl WaitCoordinator {
         buf.push_back(SequencedProcessEvent {
             seq,
             pid,
+            pid_only,
             start_time,
             command,
             status,

@@ -117,6 +117,8 @@ fn killing_one_harness_leaves_another_harness_and_its_children_alive() {
 
 #[test]
 fn one_cleanup_pass_kills_a_harness_with_a_dead_main_thread_and_a_live_worker() {
+    use std::io::{BufRead, BufReader};
+
     if !in_reaper_test() {
         return;
     }
@@ -125,13 +127,18 @@ fn one_cleanup_pass_kills_a_harness_with_a_dead_main_thread_and_a_live_worker() 
         &[
             "-I".into(),
             "-c".into(),
-            "import ctypes, threading, time; threading.Thread(target=time.sleep, args=(30,)).start(); ctypes.CDLL(None).pthread_exit(None)".into(),
+            "import ctypes, threading, time; worker = threading.Thread(target=time.sleep, args=(30,)); worker.start(); print(worker.native_id, flush=True); ctypes.CDLL(None).pthread_exit(None)".into(),
         ],
         &[],
         &[],
     )
     .unwrap();
     let pid = harness.id();
+    let mut line = String::new();
+    BufReader::new(harness.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let worker = line.trim().parse().unwrap();
     let started = start_time(pid).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while process_state(pid) != Some('Z') {
@@ -144,9 +151,15 @@ fn one_cleanup_pass_kills_a_harness_with_a_dead_main_thread_and_a_live_worker() 
         let _pass = cleanup_pass();
         HeldTree::begin(pid, started, &[]).unwrap()
     };
+    while !matches!(process_state(worker), Some('T' | 't')) {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    let mut checks = 0;
     loop {
         std::thread::sleep(held.next.saturating_duration_since(Instant::now()));
         let _pass = cleanup_pass();
+        checks += 1;
         if held.ready(&[]) {
             held.kill();
             break;
@@ -163,6 +176,7 @@ fn one_cleanup_pass_kills_a_harness_with_a_dead_main_thread_and_a_live_worker() 
     }
     harness.wait().unwrap();
     assert!(!survived, "the worker survived its main thread");
+    assert!(checks <= 2, "waited {checks} checks after the worker stopped");
 }
 
 #[test]

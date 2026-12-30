@@ -813,11 +813,35 @@ fn is_live(pid: u32) -> bool {
 }
 
 fn stopped_or_gone(pid: u32) -> bool {
-    match process_state(pid) {
-        None | Some('T' | 't' | 'X') => true,
-        Some('Z') => !has_other_threads(pid),
-        Some(_) => false,
+    let Some(stat) = read_stat(pid) else {
+        return pid_is_dead(pid);
+    };
+    let Some(fields) = stat_fields_from(&stat) else {
+        return false;
+    };
+    if !matches!(fields.first().copied(), Some("T" | "t" | "X" | "Z")) {
+        return false;
     }
+    let Some(threads) = fields.get(17).and_then(|n| n.parse::<usize>().ok()) else {
+        return false;
+    };
+    if threads == 1 {
+        return true;
+    }
+    let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+        return false;
+    };
+    let mut stopped = 0;
+    for task in tasks {
+        let Some(tid) = task.ok().and_then(|entry| entry.file_name().to_str()?.parse().ok()) else {
+            return false;
+        };
+        if tid != pid && !matches!(process_state(tid), Some('T' | 't' | 'Z' | 'X')) {
+            return false;
+        }
+        stopped += 1;
+    }
+    stopped == threads
 }
 
 /// Returns `true` when `pid` is Lever's own `crowbar-lever mcp-bridge` helper
@@ -878,14 +902,33 @@ pub fn process_group(pid: u32) -> Option<u32> {
     stat_fields(pid)?.get(2)?.parse().ok()
 }
 
-pub(crate) fn group_and_start(pid: u32) -> Option<(u32, u64)> {
-    let stat = read_stat(pid)?;
-    let mut fields = stat.rsplit_once(')')?.1.split_ascii_whitespace();
-    if !live_process(fields.clone()) {
-        return None;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LiveProcess {
+    pub(crate) pid: u32,
+    pub(crate) parent: u32,
+    pub(crate) group: u32,
+    pub(crate) started: u64,
+}
+
+impl LiveProcess {
+    pub(crate) fn read(pid: u32) -> Option<Self> {
+        let stat = read_stat(pid)?;
+        let mut fields = stat.rsplit_once(')')?.1.split_ascii_whitespace();
+        if !live_process(fields.clone()) {
+            return None;
+        }
+        Some(Self {
+            pid,
+            parent: fields.nth(1)?.parse().ok()?,
+            group: fields.next()?.parse().ok()?,
+            started: crowbar_ipc::process::start_time_from(&stat)?,
+        })
     }
-    let group = fields.nth(2)?.parse().ok()?;
-    Some((group, crowbar_ipc::process::start_time_from(&stat)?))
+
+    pub(crate) fn verified_parent(self) -> Option<Self> {
+        let parent = Self::read(self.parent)?;
+        (parent.started <= self.started && Self::read(self.pid) == Some(self)).then_some(parent)
+    }
 }
 
 /// When a process started, in clock ticks since boot.
@@ -1063,7 +1106,7 @@ pub(crate) struct HeldTree {
     pub(crate) next: Instant,
     deadline: Instant,
     delay: Duration,
-    held: HashMap<(u32, u64), u32>,
+    held: HashSet<(u32, u64)>,
     stopped_before_scan: bool,
 }
 
@@ -1079,7 +1122,7 @@ impl HeldTree {
             next: began,
             deadline: began + Duration::from_millis(200),
             delay: Duration::from_millis(10),
-            held: HashMap::new(),
+            held: HashSet::new(),
             stopped_before_scan: false,
         };
         tree.hold_new(keep);
@@ -1097,7 +1140,7 @@ impl HeldTree {
         }
         let workers = worker_children().clone();
         let excluded = ProcessTree::current(|tree| excluded_pids(tree, None, keep, &workers));
-        self.held.retain(|(pid, _), _| !excluded.contains(pid));
+        self.held.retain(|(pid, _)| !excluded.contains(pid));
         let stopped = self.stopped();
         let new = self.hold_new(keep);
         if stopped && !new {
@@ -1116,7 +1159,7 @@ impl HeldTree {
     }
 
     fn stopped(&self) -> bool {
-        self.held.keys().all(|&(pid, _)| stopped_or_gone(pid))
+        self.held.iter().all(|&(pid, _)| stopped_or_gone(pid))
     }
 
     fn schedule(&mut self, began: Instant) {
@@ -1129,10 +1172,10 @@ impl HeldTree {
     fn hold_new(&mut self, keep: &[u32]) -> bool {
         let mut changed = false;
         for pid in live_of_harness(self.root, self.started, keep) {
-            let Some((group, birth)) = group_and_start(pid) else {
+            let Some(process) = LiveProcess::read(pid) else {
                 continue;
             };
-            if self.held.insert((pid, birth), group).is_none() {
+            if self.held.insert((pid, process.started)) {
                 signal_pid(pid, libc::SIGSTOP);
                 changed = true;
             }
@@ -1140,14 +1183,12 @@ impl HeldTree {
         changed
     }
 
-    pub(crate) fn outside_group(&self) -> impl Iterator<Item = (u32, u64)> {
-        self.held
-            .iter()
-            .filter_map(|(&id, &group)| (group != self.root).then_some(id))
+    pub(crate) fn held_children(&self) -> impl Iterator<Item = (u32, u64)> {
+        self.held.iter().copied().filter(|&(pid, _)| pid != self.root)
     }
 
     pub(crate) fn kill(&mut self) {
-        for ((pid, started), _) in self.held.drain() {
+        for (pid, started) in self.held.drain() {
             if start_time(pid) == Some(started) {
                 signal_pid(pid, libc::SIGKILL);
             }

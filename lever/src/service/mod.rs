@@ -1370,12 +1370,31 @@ impl Service {
         let Some(peer) = peer else {
             return RequestSender::Unknown;
         };
-        let Some((group, started)) = crate::sys::group_and_start(peer.pid) else {
+        let Some(mut process) = crate::sys::LiveProcess::read(peer.pid) else {
             return RequestSender::Unknown;
         };
-        request_sender(peer.start_time, Some(started), || {
-            self.cgroups.thread_id_for_pid(peer.pid, group, started)
-        })
+        let sender = request_sender(peer.start_time, Some(process.started), || {
+            self.cgroups.thread_id_for_pid(process)
+        });
+        if sender != RequestSender::Person || !self.cgroups.ending_processes() {
+            return sender;
+        }
+        for _ in 0..64 {
+            if process.pid == std::process::id() || process.parent <= 1 {
+                return RequestSender::Person;
+            }
+            if process.parent == std::process::id() {
+                return RequestSender::Unknown;
+            }
+            let Some(parent) = process.verified_parent() else {
+                return RequestSender::Unknown;
+            };
+            if let Some(thread) = self.cgroups.thread_id_for_pid(parent) {
+                return RequestSender::Thread(thread);
+            }
+            process = parent;
+        }
+        RequestSender::Unknown
     }
 
     fn request_from_thread(&self) -> bool {

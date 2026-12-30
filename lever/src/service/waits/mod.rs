@@ -618,8 +618,15 @@ impl Service {
                 continue;
             };
             if !sys::is_mcp_bridge_process(orphan.pid, orphan.command.as_deref()) {
-                self.waits
-                    .record_process_exit(&tid, orphan.pid, orphan.start_time, orphan.command, orphan.status);
+                let pid_only = self.cgroups.ending_command(&orphan);
+                self.waits.buffer_process_exit(
+                    &tid,
+                    orphan.pid,
+                    orphan.start_time,
+                    orphan.command,
+                    orphan.status,
+                    pid_only,
+                );
             }
             if self.cgroups.retired(&tid) {
                 retired.insert(tid);
