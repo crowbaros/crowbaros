@@ -106,6 +106,10 @@ pub(crate) fn check_after_restart(dir: &TempDir, thread: &str) {
     )
     .unwrap();
     drop(db);
+    check_visible_history(dir, thread, "", "Ordinary text", "Public reply");
+}
+
+pub(crate) fn check_visible_history(dir: &TempDir, thread: &str, title: &str, message: &str, answer: &str) {
     let target = TempDir::new();
     let mut machines = Pair([Machine::start(dir), Machine::start(&target)]);
     let (owner, receiver) = machines.share();
@@ -131,26 +135,33 @@ pub(crate) fn check_after_restart(dir: &TempDir, thread: &str) {
     );
     assert_eq!(moved["result"], "moved");
     let resumed = machines.ask(1, 17, json!({"op":"resume","thread":moved["thread"]}));
+    let received = machines.ask(1, 18, json!({"op":"paired-threads","action":"list"}));
     let record = &opened["record"];
     let review = &review["review"];
     let row = &list["page"]["threads"][0];
     assert_eq!(row["thread"], thread);
     assert_eq!(
         (
-            row["title"] == "",
             record["withheld"] == true,
             record["turns"].as_array().unwrap().len(),
             review["withheld"] == 1,
             review["turns"] == 1,
             resumed["turns"].as_array().unwrap().len()
         ),
-        (true, true, 1, true, true, 1)
+        (true, 1, true, true, 1)
     );
-    assert_eq!(record["row"]["title"], "");
-    assert_eq!(review["title"], "");
-    assert!(record["turns"][0]["message"] == "Ordinary text");
-    assert!(resumed["turns"][0]["message"] == "Ordinary text");
-    assert!(resumed["turns"][0]["answer"] == "Public reply");
+    assert_eq!(
+        [
+            &row["title"],
+            &record["row"]["title"],
+            &review["title"],
+            &received["page"]["threads"][0]["title"]
+        ],
+        [&json!(title); 4]
+    );
+    assert_eq!(record["turns"][0]["message"], message);
+    assert_eq!(resumed["turns"][0]["message"], message);
+    assert_eq!(resumed["turns"][0]["answer"], answer);
     for mut machine in machines.0 {
         machine.service.shutdown(&mut machine.log).unwrap();
     }
@@ -434,4 +445,59 @@ fn a_working_turn_that_later_requests_a_share_never_reaches_the_reader_or_its_ca
     for mut machine in machines.0 {
         machine.service.shutdown(&mut machine.log).unwrap();
     }
+}
+
+#[test]
+fn paired_privacy_survives_a_windows_action() {
+    desktop_action("windows", "list", false);
+}
+
+#[test]
+fn paired_privacy_survives_a_workspace_action() {
+    desktop_action("workspaces", "show", true);
+}
+
+fn desktop_action(thing: &str, act: &str, mutates: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new();
+    let bin = dir.0.join("crowbar");
+    let description = json!({"schema_version":1, "actions":[{
+        "thing":thing,"act":act,"summary":"Desktop","description":"Desktop",
+        "mutates":mutates,"needs_root":false,"input_schema":{"type":"object","properties":{}}
+    }]});
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = describe ]; then\n  echo '{description}'\nelse\n  cat >/dev/null\n  echo 'Draft window'\nfi\n"
+    );
+    std::fs::write(&bin, script).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    svc.set_crowbar_bin_for_test(bin);
+    let sent = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({"op":"send","text":"Inspect the desktop"}),
+        &mut log,
+    );
+    let thread = sent.reply.unwrap()["thread"].as_str().unwrap().to_owned();
+    drive_init_and_session(&mut svc, &handle, &mut log, &thread, "ses-desktop", "ask-first");
+    let (auth, session) = mcp_credentials(&handle, &thread);
+    let called = svc.handle_request(
+        81,
+        false,
+        true,
+        &json!({"op":"mcp-call","auth":auth,"session":session,"tool":format!("{thing}_{act}"),"arguments":{}}),
+        &mut log,
+    );
+    assert!(called.reply.is_none(), "{:?}", called.reply);
+    let answer = project_reply(&mut svc, &mut log, 81);
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert!(answer["text"].as_str().unwrap().contains("Draft window"));
+    handle.push_event(HarnessEvent::TextChunk {
+        thread_id: thread.clone(),
+        text: "Draft window".into(),
+    });
+    finish_turn(&mut svc, &handle, &mut log, &thread, 1);
+    svc.shutdown(&mut log).unwrap();
+    check_after_restart(&dir, &thread);
 }

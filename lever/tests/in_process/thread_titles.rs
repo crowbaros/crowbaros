@@ -1100,3 +1100,38 @@ fn a_thread_that_never_began_ends_the_run_writing_its_title() {
         "the title run of a thread that never began ends with it: {said:?}"
     );
 }
+
+#[test]
+fn paired_privacy_keeps_a_rewritten_title_based_on_a_later_private_turn_local() {
+    for rename in [true, false] {
+        let mut rig = rig(HarnessKind::OpenCode);
+        let thread = rig.thread("Choose a heading", "s-1");
+        let db = rusqlite::Connection::open(rig._dir.0.join("lever.db")).unwrap();
+        db.execute(
+            "INSERT INTO turns(thread_id,turn_number,message,answer,state,created_at,ended_at,from_person,private_activity)
+             VALUES(?1,2,'Check the window','Draft window','done',2,3,1,1)",
+            [&thread],
+        ).unwrap();
+        drop(db);
+        rig.regenerate(&thread);
+        let (run, prompt) = rig.open_title_run("s-title");
+        assert!(prompt.contains("Draft window"));
+        rig.answer_title(&run, "Review the draft window");
+        assert_eq!(rig.listed(&thread)["title"], "Review the draft window");
+        let expected = if rename {
+            let (reply, _) = rig.ask(json!({"op":"rename","thread":thread,"title":"Book"}));
+            assert_eq!(reply["reply"], "ok");
+            "Book"
+        } else {
+            ""
+        };
+        rig.svc.shutdown(&mut rig.log).unwrap();
+        crate::service_in_process::paired_privacy::check_visible_history(
+            &rig._dir,
+            &thread,
+            expected,
+            "Choose a heading",
+            "All done.",
+        );
+    }
+}
