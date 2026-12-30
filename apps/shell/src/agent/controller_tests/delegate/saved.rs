@@ -1,0 +1,218 @@
+use super::*;
+use crowbar_protocol::lever::{CommandKind, SavedChoice, SavedDelegates};
+use serde_json::json;
+
+fn catalog() -> SavedDelegates {
+    serde_json::from_value(json!({
+        "revision": "a".repeat(40),
+        "roles":{"codex":[
+            {"name":"researcher","requires":"none"},
+            {"name":"reviewer","requires":"none","source":{"selected":"global/roles/reviewer.md","shadowed":[]}},
+            {"name":"check","requires":"none"},
+            {"name":"blocked","requires":"none","problem":"Repair the role in Lever Settings."}
+        ]},
+        "teams":[
+            {"name":"second-look","members":[{"role":"researcher"},{"role":"reviewer"}]},
+            {"name":"check","members":[{"role":"researcher"}]},
+            {"name":"missing","members":[{"role":"absent"}],"problem":"absent is unavailable."}
+        ],
+        "members":[{"team":"second-look","role":"reviewer","task":"task-one","child":"child-one",
+            "access":"parent","target":{"instance":"codex","model":"gpt-5.4","effort":"high"}}]
+    }))
+    .unwrap()
+}
+
+fn offers(ctrl: &mut AgentController) {
+    ctrl.handle_event(AgentEvent::DelegateTargets {
+        saved: Some(Box::new(catalog())),
+        key: ctrl.state().delegate_targets_key(),
+        parent_mode: "full-access".into(),
+        capacity: None,
+        targets: sample_delegate_targets(),
+    });
+}
+
+fn start(text: &str) -> AgentController {
+    let mut ctrl = connected_parent_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    ctrl.handle_intent(AgentIntent::DraftChanged(text.into()));
+    offers(&mut ctrl);
+    ctrl
+}
+
+fn take(ctrl: &mut AgentController, id: &str) -> Vec<AgentEffect> {
+    let snapshot = ctrl.render_snapshot();
+    let menu = snapshot.menu.unwrap_or_else(|| panic!("no menu for {id}"));
+    let at = menu
+        .items
+        .iter()
+        .position(|item| item.id == id)
+        .unwrap_or_else(|| panic!("{id} missing from {menu:?}"));
+    let from = snapshot.highlight;
+    ctrl.handle_intent(AgentIntent::StepMenu(at as isize - from as isize));
+    ctrl.handle_intent(AgentIntent::Enter)
+}
+
+fn staged(ctrl: &AgentController) -> Box<SavedChoice> {
+    ctrl.render_snapshot().staged_delegate.unwrap().saved.unwrap()
+}
+
+fn manage(ctrl: &mut AgentController) {
+    ctrl.handle_intent(AgentIntent::DraftChanged(format!("{}/team", ctrl.current_draft())));
+    let effects = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(!has_command(&effects, |cmd| matches!(cmd, AgentCommand::Send { .. })));
+    offers(ctrl);
+}
+
+#[test]
+fn a_file_role_and_skill_with_the_same_name_can_be_used_and_removed_independently() {
+    let draft = "Check @\"/tmp/reviewer\" ";
+    let mut ctrl = start(&format!("{draft}@reviewer"));
+    take(&mut ctrl, "role:reviewer");
+    take(&mut ctrl, "pick:reviewer:codex:gpt-5.4:high:parent");
+    assert_eq!(ctrl.current_draft(), draft);
+    let pick = staged(&ctrl);
+    assert_eq!(
+        pick.members[0].source.as_ref().unwrap().to_string(),
+        "global/roles/reviewer.md"
+    );
+    assert!(pick.members[0].continue_child.is_none());
+    assert!(pick.team.is_none());
+    manage(&mut ctrl);
+    let removed = take(&mut ctrl, "team:remove");
+    assert!(removed.contains(&AgentEffect::Focus(FocusTarget::Composer)));
+    assert!(ctrl.render_snapshot().staged_delegate.is_none());
+    assert_eq!(ctrl.current_draft(), draft);
+    ctrl.handle_event(AgentEvent::Commands {
+        thread: Some("t-parent".into()),
+        instance: None,
+        known: true,
+        commands: vec![CommandInfo {
+            kind: CommandKind::Skill,
+            name: "reviewer".into(),
+            ..Default::default()
+        }],
+    });
+    ctrl.handle_intent(AgentIntent::DraftChanged(format!("{draft}$rev")));
+    take(&mut ctrl, "skill:reviewer");
+    assert_eq!(ctrl.current_draft(), format!("{draft}$reviewer "));
+    let effects = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        has_command(
+            &effects,
+            |cmd| matches!(cmd,AgentCommand::Send{text,delegate:None,..} if text==&format!("{draft}$reviewer"))
+        ),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn a_team_keeps_the_draft_on_back_and_changes_only_the_chosen_member_for_this_message() {
+    let draft = "Check the proofs ";
+    let mut ctrl = start(&format!("{draft}@second-look"));
+    take(&mut ctrl, "team:second-look");
+    take(&mut ctrl, "pick:researcher:codex:gpt-5.4:high:parent");
+    let back = ctrl.handle_intent(AgentIntent::Dismiss);
+    assert!(back.contains(&AgentEffect::Focus(FocusTarget::Composer)));
+    assert_eq!(ctrl.current_draft(), format!("{draft}@second-look"));
+    assert!(ctrl.menu().unwrap().title.unwrap().contains("researcher"));
+    take(&mut ctrl, "pick:researcher:codex:gpt-5.4:low:parent");
+    take(&mut ctrl, "pick:reviewer:codex:gpt-5.4:high:parent");
+    let first = staged(&ctrl);
+    assert_eq!(first.team.as_deref(), Some("second-look"));
+    assert_eq!(first.revision.as_deref(), Some("a".repeat(40).as_str()));
+    assert_eq!(first.members.len(), 2);
+    assert_eq!(ctrl.current_draft(), draft);
+    manage(&mut ctrl);
+    take(&mut ctrl, "member:reviewer");
+    take(&mut ctrl, "team:back");
+    assert_eq!(staged(&ctrl), first);
+    take(&mut ctrl, "member:reviewer");
+    take(&mut ctrl, "pick:reviewer:codex:gpt-5.4:low:parent");
+    let next = staged(&ctrl);
+    assert_eq!(next.members[0], first.members[0]);
+    assert_eq!(next.members[1].target.effort, "low");
+    assert_eq!(first.members[1].target.effort, "high");
+    assert_eq!(ctrl.current_draft(), draft);
+    let send = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        has_command(
+            &send,
+            |cmd| matches!(cmd,AgentCommand::Send{text,delegate:Some(delegate),..}
+        if text==draft.trim() && matches!(delegate.as_ref(),SendDelegate::Saved {choice} if choice==&next))
+        ),
+        "{send:?}"
+    );
+}
+
+#[test]
+fn a_return_is_explicit_and_the_same_name_can_start_fresh() {
+    let mut ctrl = start("Check again @reviewer");
+    take(&mut ctrl, "return:child-one");
+    let returning = staged(&ctrl);
+    assert_eq!(returning.members[0].continue_child.as_deref(), Some("child-one"));
+    assert_eq!(ctrl.current_draft(), "Check again ");
+    manage(&mut ctrl);
+    take(&mut ctrl, "member:reviewer");
+    take(&mut ctrl, "pick:reviewer:codex:gpt-5.4:high:parent");
+    let fresh = staged(&ctrl);
+    assert!(fresh.members[0].continue_child.is_none());
+    assert_eq!(fresh.members[0].target, returning.members[0].target);
+    assert_eq!(ctrl.current_draft(), "Check again ");
+}
+
+#[test]
+fn ambiguous_or_unavailable_names_do_not_select_a_nearby_choice_or_send() {
+    for (name, reason) in [
+        ("check", "Choose a role or a team"),
+        ("blocked", "Repair the role"),
+        ("missing", "absent is unavailable"),
+    ] {
+        let text = format!("Check @{name}");
+        let mut ctrl = start(&text);
+        let effects = ctrl.handle_intent(AgentIntent::Enter);
+        assert!(
+            ctrl.state().error().is_some_and(|error| error.contains(reason)),
+            "{:?}",
+            ctrl.state().error()
+        );
+        assert!(!has_command(&effects, |cmd| matches!(cmd, AgentCommand::Send { .. })));
+        assert!(ctrl.render_snapshot().staged_delegate.is_none());
+        assert_eq!(ctrl.current_draft(), text);
+    }
+}
+
+#[test]
+fn team_management_waits_for_the_choices_before_highlighting_the_first_team() {
+    let mut ctrl = connected_parent_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    ctrl.handle_intent(AgentIntent::DraftChanged("Keep this /team".into()));
+    let request = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(has_command(&request, |cmd| matches!(
+        cmd,
+        AgentCommand::FetchDelegateTargets { .. }
+    )));
+    assert!(ctrl.menu().unwrap().items.is_empty());
+    offers(&mut ctrl);
+    let snapshot = ctrl.render_snapshot();
+    let menu = snapshot.menu.unwrap();
+    assert_eq!(menu.items[snapshot.highlight].id, "team:second-look");
+    let back = ctrl.handle_intent(AgentIntent::Dismiss);
+    assert!(back.contains(&AgentEffect::Focus(FocusTarget::Composer)));
+    assert_eq!(ctrl.current_draft(), "Keep this ");
+    assert!(ctrl.menu().is_none());
+}
+
+#[test]
+fn team_management_opens_settings_without_discarding_the_draft() {
+    let mut ctrl = start("Keep this ");
+    manage(&mut ctrl);
+    let settings = take(&mut ctrl, "team:settings");
+    assert!(
+        settings.contains(&AgentEffect::LaunchSettings {
+            page: Some("threads".into())
+        }),
+        "{settings:?}"
+    );
+    assert_eq!(ctrl.current_draft(), "Keep this ");
+}

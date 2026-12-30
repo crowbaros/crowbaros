@@ -8,12 +8,15 @@
 //! sent as the thread's next message: the harness takes it for a command or
 //! for words.
 
+mod teams;
+
 use crate::agent::{self, AgentState, Provider};
 use crowbar_protocol::lever::{
     CommandKind, DelegateAccess, DelegateStatus, DelegateTarget, HarnessInstanceStatus, TurnDelegate, full_mode_name,
     has_harness_command, valid_slash_name,
 };
 use std::ops::Range;
+pub(crate) use teams::TeamStep;
 
 const WORKING: &str = "The Agent is working on this thread. /stop ends the turn.";
 
@@ -39,6 +42,7 @@ impl DrawerAction for Own {
             Own::New => "Start a new thread",
             Own::Launch => "Choose a project and start an independent thread in the background",
             Own::Threads => "Go to the list of threads",
+            Own::Team => "Choose or change this message’s team",
             Own::Project => "Make this thread a project",
             Own::Stop => "Stop this turn",
             Own::Secret => "Add a secret",
@@ -66,7 +70,7 @@ impl DrawerAction for Own {
             Own::Stop => state.can_stop(),
             Own::Secret => state.thread_options_available() && !state.takes_text_only(),
             Own::Project if state.in_side() => false,
-            Own::Launch => !state.beside_a_parent() && state.task_parent().is_none(),
+            Own::Launch | Own::Team => !state.beside_a_parent() && state.task_parent().is_none(),
             Own::Side | Own::Btw => state.side_source().is_some(),
             Own::Project | Own::Archive | Own::Delete => state.thread().is_some(),
             _ => true,
@@ -87,6 +91,7 @@ impl DrawerAction for Own {
                 Some("Free hosted Models are unavailable for this harness.".into())
             }
             Own::Side | Own::Btw if state.side_source().is_none() => Some(state.side_refusal().into()),
+            Own::Team if !self.offered(state) => Some("Choose a team from a main thread.".into()),
             Own::Launch if !self.offered(state) => Some("Start independent work from a main thread.".into()),
             Own::Model | Own::Effort | Own::Mode if state.side_draft().is_some() => {
                 Some("Send the question first. Side starts with the parent’s Model, effort and access.".into())
@@ -222,6 +227,11 @@ pub(crate) enum Run {
     Archive,
     Delete,
     Side(String),
+    ManageTeam(String),
+    TeamStep(Box<TeamStep>),
+    TeamBack,
+    RemoveTeam,
+    TeamSettings,
     ReferenceFiles { prefix: String },
     PickDelegate { prefix: String, delegate: TurnDelegate },
 }
@@ -427,7 +437,7 @@ pub(super) fn menu_for_draft(
         let mut menu = commands(query, state, stale_stop);
         if range != (0..text.len()) || caret != text.len() {
             menu.inline = Some(range);
-            menu.enter_sends = true;
+            menu.enter_sends = !query.eq_ignore_ascii_case("team");
             if drawer_command && menu.items.is_empty() {
                 menu.note = Some("No command by that name.".into());
             }
@@ -663,6 +673,7 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
     }
 
     let mut items = file_items;
+    teams::add_choices(&mut items, prefix, query, state);
     items.extend(narrowed(available, query, false));
     items.extend(narrowed(unavailable, query, false));
     if items.is_empty() {
@@ -736,6 +747,7 @@ pub(super) fn commands(query: &str, state: &AgentState, stale_stop: Option<&str>
                 Own::Launch => Run::Launch(String::new()),
                 Own::Side | Own::Btw => Run::Side(String::new()),
                 Own::Threads => Run::Threads,
+                Own::Team => Run::ManageTeam(String::new()),
                 Own::Project => Run::MakeProject,
                 Own::Stop => Run::Stop,
                 Own::Secret => Run::Secret,
@@ -1286,6 +1298,9 @@ pub(crate) fn resolve(text: &str, state: &AgentState) -> Resolve {
     }
     if matches!(own, Own::Side | Own::Btw) {
         return Resolve::Run(Run::Side(arg.trim().into()));
+    }
+    if own == Own::Team {
+        return Resolve::Run(Run::ManageTeam(arg.to_owned()));
     }
     if own == Own::Launch {
         return Resolve::Run(Run::Launch(arg.to_owned()));

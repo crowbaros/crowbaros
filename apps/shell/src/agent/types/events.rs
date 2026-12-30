@@ -542,6 +542,7 @@ pub(crate) enum AgentEvent {
         known: bool,
     },
     DelegateTargets {
+        saved: Option<Box<crowbar_protocol::lever::SavedDelegates>>,
         parent_mode: String,
         capacity: Option<crowbar_protocol::lever::DelegateCapacity>,
         key: DelegateTargetsKey,

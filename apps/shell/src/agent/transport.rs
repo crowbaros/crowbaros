@@ -337,11 +337,13 @@ fn delegate_targets_reply(
     .ok()?;
     match reply {
         Reply::DelegateTargets {
+            saved,
             parent_mode,
             capacity,
             targets,
             ..
         } => Some(AgentEvent::DelegateTargets {
+            saved,
             parent_mode,
             capacity,
             key: key.clone(),

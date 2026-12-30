@@ -235,6 +235,49 @@ fn the_staged_delegate_keeps_effort_and_remove_visible_with_a_long_model(cx: &mu
 }
 
 #[gpui::test]
+fn keyboard_removal_of_a_role_preserves_the_equally_named_file_and_composer_focus(cx: &mut TestAppContext) {
+    use serde_json::json;
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
+    win.simulate_resize(size(px(360.), px(640.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    let draft = "Check @\"/work/reviewer\" ";
+    win.simulate_input(&format!("{draft}@reviewer"));
+    win.run_until_parked();
+    model.update(win, |m, _| {
+        let saved = serde_json::from_value(json!({"roles":{"work":[{"name":"reviewer","requires":"none"}]}})).unwrap();
+        let target = serde_json::from_value(json!({"instance":"work","name":"Work","status":"available","access":"parent","mode":"full-access","models":[{"id":"one","efforts":["high"]}]})).unwrap();
+        m.agent.handle_event(AgentEvent::DelegateTargets {
+            saved:Some(Box::new(saved)), key:m.agent.state().delegate_targets_key(), targets:vec![target],
+            parent_mode:"full-access".into(),capacity:None,
+        });
+    });
+    win.update(|w, _| w.refresh());
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    assert!(projects::control_bounds(&view, win, "role:reviewer").is_some());
+    win.simulate_keystrokes("enter escape");
+    win.run_until_parked();
+    assert!(projects::control_bounds(&view, win, "role:reviewer").is_some());
+    win.simulate_keystrokes("enter enter");
+    win.run_until_parked();
+    let remove = projects::control_bounds(&view, win, "remove-staged-delegate").unwrap();
+    assert!(remove.right() <= win.debug_bounds("composer-surround").unwrap().right());
+    focus_button(win, "Remove Role reviewer · work · one · high");
+    press_and_hold(win, "enter");
+    win.simulate_input("again");
+    win.run_until_parked();
+    model.read_with(win, |m, _| {
+        assert!(m.agent.render_snapshot().staged_delegate.is_none());
+        assert_eq!(m.agent.current_draft(), format!("{draft}again"));
+        assert!(!m.agent.state().sending());
+    });
+}
+
+#[gpui::test]
 fn removing_a_delegate_returns_the_next_keystroke_to_the_draft(cx: &mut gpui::TestAppContext) {
     for (width, key) in [(427., None), (360., None), (360., Some("space")), (360., Some("enter"))] {
         let (view, win) = staged_review_target(cx, width);

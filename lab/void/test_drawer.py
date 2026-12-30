@@ -122,6 +122,30 @@ class ProjectGallery(unittest.TestCase):
             ('nested', []), ('grandchild', []), ('project-queue', []),
         ])
 
+    def test_role_and_team_captures_check_back_and_removal_before_returning_to_a_teammate(self):
+        steps = []
+        keys = []
+
+        def run(tool, *args):
+            self.assertEqual(tool, 'wtype')
+            keys.extend(key for flag, key in pairwise(args) if flag == '-k')
+
+        def capture(number, name, **options):
+            self.assertEqual(number, len(steps))
+            steps.append((name, list(keys)))
+            keys.clear()
+
+        with patch.object(project_gallery, 'gallery_scene') as scene:
+            scene.return_value.__enter__.return_value = run, capture, 0, 0
+            project_gallery.teams()
+        self.assertEqual(steps, [
+            ('role-and-file', []), ('role-targets', ['Return']), ('role-selected', ['Down', 'Return']),
+            ('team', []), ('first-member', ['Return']), ('second-member', ['Return']),
+            ('back-to-first', ['Escape']), ('team-selected', ['Return', 'Down', 'Return']), ('draft', []),
+            ('current-team', []), ('change-reviewer', ['Down', 'Return']), ('back-to-team', ['Escape']),
+            ('removed', ['Down', 'Return']), ('return-choice', []), ('return-selected', ['Return']),
+        ])
+
     def test_open_delegate_captures_follow_both_editors_and_the_mode_keyboard_path(self):
         steps = []
         keys = []

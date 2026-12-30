@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use crate::agent::slash::{self, Menu, MenuKind};
 use crate::agent::state::AgentState;
-use crate::agent::types::ListSnapshot;
+use crate::agent::types::{DelegateTargetsKey, ListSnapshot};
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -88,7 +88,17 @@ impl ListedChoices {
 }
 
 #[derive(Debug)]
+struct TeamPicker {
+    key: DelegateTargetsKey,
+    draft: String,
+    prefix: String,
+    steps: Vec<(slash::TeamStep, usize)>,
+}
+
+#[derive(Debug)]
 pub(super) struct SlashMenu {
+    team: Option<TeamPicker>,
+    back_to: Option<usize>,
     pub(super) highlight: usize,
     pub(super) navigated: bool,
     caret_only: bool,
@@ -106,6 +116,8 @@ impl SlashMenu {
     pub(super) fn new() -> Self {
         Self {
             highlight: 0,
+            team: None,
+            back_to: None,
             navigated: false,
             caret_only: false,
             list_for: String::new(),
@@ -121,6 +133,8 @@ impl SlashMenu {
 
     pub(super) fn drawer_reset(&mut self) {
         self.highlight = 0;
+        self.team = None;
+        self.back_to = None;
         self.navigated = false;
         self.caret_only = false;
         self.list_for.clear();
@@ -153,11 +167,42 @@ impl SlashMenu {
     }
 
     pub(super) fn input_changed(&mut self) {
+        self.team = None;
+        self.back_to = None;
         self.caret_only = false;
         self.dismissed = None;
         self.choices = None;
         self.list_for.clear();
         self.navigated = false;
+    }
+
+    pub(super) fn team_step(&mut self, step: slash::TeamStep, draft: &str, state: &AgentState) {
+        let picker = self.team.get_or_insert_with(|| TeamPicker {
+            key: state.delegate_targets_key(),
+            draft: draft.into(),
+            prefix: if matches!(step, slash::TeamStep::Manage { .. }) {
+                draft.into()
+            } else {
+                slash::mention(draft).map_or(draft, |(prefix, _)| prefix).into()
+            },
+            steps: Vec::new(),
+        });
+        picker.steps.push((step, self.highlight));
+        self.dismissed = None;
+        self.choices = None;
+        self.list_for.clear();
+        self.navigated = false;
+    }
+
+    pub(super) fn team_back(&mut self) -> bool {
+        let Some(picker) = &mut self.team else { return false };
+        self.back_to = picker.steps.pop().map(|(_, index)| index);
+        if picker.steps.is_empty() {
+            self.team = None;
+        }
+        self.choices = None;
+        self.list_for.clear();
+        true
     }
 
     pub(super) fn start_choice(&mut self, draft: &str, range: Range<usize>, command: &str) {
@@ -190,7 +235,14 @@ impl SlashMenu {
             .provider
             .as_deref()
             .or_else(|| choices.and_then(|list| list.displayed_provider.as_deref()));
-        let mut menu = if let Some(range) = self
+        let mut menu = if let Some(picker) = self
+            .team
+            .as_ref()
+            .filter(|picker| picker.draft == draft && picker.key == state.delegate_targets_key())
+            && let Some((step, _)) = picker.steps.last()
+        {
+            step.menu(&picker.prefix, state)
+        } else if let Some(range) = self
             .inline_choice
             .as_ref()
             .and_then(|choice| choice.range(draft, caret))
@@ -218,6 +270,9 @@ impl SlashMenu {
 
     pub(super) fn forget_dismissal_unless_for(&mut self, draft: &str) {
         self.caret_only = false;
+        if self.team.as_ref().is_some_and(|picker| picker.draft != draft) {
+            self.team = None;
+        }
         if self.dismissed.as_deref().is_some_and(|closed| closed != draft) {
             self.dismissed = None;
         }
@@ -263,6 +318,19 @@ impl SlashMenu {
                 self.navigated = false;
             }
             self.list_for = list_for;
+        }
+        if let Some(index) = self.back_to.take()
+            && let Some(menu) = &menu
+        {
+            self.highlight = index.min(menu.items.len().saturating_sub(1));
+            self.navigated = true;
+        }
+        if self
+            .team
+            .as_ref()
+            .is_some_and(|picker| picker.draft != draft || picker.key != state.delegate_targets_key())
+        {
+            self.team = None;
         }
         self.choices = menu.filter(|m| !m.items.is_empty()).map(|m| ListedChoices {
             draft: draft.into(),

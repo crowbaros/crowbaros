@@ -317,6 +317,39 @@ def paired_tasks(*args):
         capture(6, 'decision')
 
 
+def teams(*args):
+    with gallery_scene('role-picker', *args) as (run, capture, _, _):
+        capture(0, 'role-and-file')
+        run('wtype', '-s', '160', '-k', 'Return')
+        capture(1, 'role-targets')
+        run('wtype', '-s', '160', '-k', 'Down', '-s', '100', '-k', 'Return')
+        capture(2, 'role-selected')
+    with gallery_scene('team-picker', *args) as (run, capture, _, _):
+        capture(3, 'team')
+        run('wtype', '-s', '160', '-k', 'Return')
+        capture(4, 'first-member')
+        run('wtype', '-s', '160', '-k', 'Return')
+        capture(5, 'second-member', channels=300)
+        run('wtype', '-s', '160', '-k', 'Escape')
+        capture(6, 'back-to-first', channels=300)
+        run('wtype', '-s', '160', '-k', 'Return', '-s', '160', '-k', 'Down', '-s', '100', '-k', 'Return')
+        capture(7, 'team-selected')
+        run('wtype', '-s', '160', 'before merging')
+        capture(8, 'draft', channels=300)
+    with gallery_scene('team-manage', *args) as (run, capture, _, _):
+        capture(9, 'current-team')
+        run('wtype', '-s', '160', '-k', 'Down', '-s', '100', '-k', 'Return')
+        capture(10, 'change-reviewer')
+        run('wtype', '-s', '160', '-k', 'Escape')
+        capture(11, 'back-to-team')
+        run('wtype', '-s', '160', '-k', 'Down', '-s', '100', '-k', 'Return')
+        capture(12, 'removed')
+    with gallery_scene('team-return', *args) as (run, capture, _, _):
+        capture(13, 'return-choice')
+        run('wtype', '-s', '160', '-k', 'Return')
+        capture(14, 'return-selected')
+
+
 def open_delegate(*args):
     with gallery_scene('delegate-editing', *args) as (_, capture, _, _):
         capture(0, 'first-editor')
@@ -424,6 +457,8 @@ def main(argv=None):
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--check-tools', action='store_true',
                        help='Check the host tools on PATH and exit without building or starting a display')
+    group.add_argument('--teams', action='store_true',
+                       help='Choose a saved role, team or returning teammate and edit the current team')
     group.add_argument('--subagent-controls', action='store_true',
                        help='Follow a workflow, stop one reader and write to a subagent with the keyboard')
     group.add_argument('--delegates', action='store_true',
@@ -450,7 +485,10 @@ def main(argv=None):
         return
 
     layouts = LAYOUTS
-    if options.subagent_controls:
+    if options.teams:
+        prefix, check, steps = 'teams', teams, 15
+        layouts = (LAYOUTS[0], ('drawer', 360, 'large'))
+    elif options.subagent_controls:
         prefix, check, steps = 'subagent-controls', subagent_controls, 12
         layouts = (LAYOUTS[0], ('drawer', 360, 'large'), LAYOUTS[-1])
     elif options.delegates:

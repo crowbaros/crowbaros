@@ -12656,6 +12656,7 @@ fn reference_files_stays_by_the_composer_while_delegates_arrive(cx: &mut gpui::T
         let before = projects::control_bounds(&view, win, "target:files").unwrap();
         model.update(win, |m, _| {
             m.agent.handle_event(AgentEvent::DelegateTargets {
+                saved: None,
                 parent_mode: "full-access".into(),
                 capacity: Some(DelegateCapacity {
                     limit: 3,

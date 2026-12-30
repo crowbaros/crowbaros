@@ -268,6 +268,7 @@ struct CatalogError {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct DelegateTargetsCache {
+    saved: Option<Box<crowbar_protocol::lever::SavedDelegates>>,
     parent_mode: String,
     capacity: Option<crowbar_protocol::lever::DelegateCapacity>,
     key: DelegateTargetsKey,
@@ -321,6 +322,7 @@ impl InstanceCatalog {
     }
 
     fn clear_delegate_targets(&mut self) {
+        self.delegate_targets.saved = None;
         self.delegate_targets.capacity = None;
         self.delegate_targets.targets.clear();
         self.delegate_targets.error = None;
@@ -333,16 +335,19 @@ impl InstanceCatalog {
         parent_mode: String,
         capacity: Option<crowbar_protocol::lever::DelegateCapacity>,
         targets: Vec<DelegateTarget>,
+        saved: Option<Box<crowbar_protocol::lever::SavedDelegates>>,
     ) -> bool {
         let changed = !self.delegate_targets.known
             || self.delegate_targets.key != key
             || self.delegate_targets.parent_mode != parent_mode
             || self.delegate_targets.capacity != capacity
             || self.delegate_targets.targets != targets
+            || self.delegate_targets.saved != saved
             || self.delegate_targets.error.is_some();
         self.delegate_targets.key = key;
         self.delegate_targets.parent_mode = parent_mode;
         self.delegate_targets.capacity = capacity;
+        self.delegate_targets.saved = saved;
         self.delegate_targets.targets = targets;
         self.delegate_targets.error = None;
         self.delegate_targets.known = true;
@@ -356,6 +361,7 @@ impl InstanceCatalog {
             || self.delegate_targets.known;
         self.delegate_targets.key = key;
         self.delegate_targets.targets.clear();
+        self.delegate_targets.saved = None;
         self.delegate_targets.capacity = None;
         self.delegate_targets.error = Some(message);
         self.delegate_targets.known = false;
@@ -1497,6 +1503,12 @@ impl AgentState {
 
     pub(crate) fn delegate_parent_mode(&self) -> &str {
         &self.instances.delegate_targets.parent_mode
+    }
+
+    pub(crate) fn saved_delegates(&self) -> Option<&crowbar_protocol::lever::SavedDelegates> {
+        self.delegate_targets_known()
+            .then_some(self.instances.delegate_targets.saved.as_deref())
+            .flatten()
     }
 
     pub(crate) fn delegate_capacity(&self) -> Option<crowbar_protocol::lever::DelegateCapacity> {

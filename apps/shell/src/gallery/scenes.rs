@@ -2,6 +2,7 @@
 mod copies;
 mod nested;
 mod paired;
+mod teams;
 
 use super::fixtures::*;
 use super::{Scene, Then, videos, viewed};
@@ -51,7 +52,7 @@ pub(super) fn scene(name: &str) -> Scene {
         then: Vec::new(),
     };
     match name {
-        "delegate-picker" | "delegate-empty" => {
+        "delegate-picker" | "delegate-empty" | "role-picker" | "team-picker" | "team-manage" | "team-return" => {
             use crowbar_protocol::lever::{
                 DelegateAccess, DelegateCapacity, DelegateModel, DelegateStatus, DelegateTarget,
             };
@@ -73,8 +74,8 @@ pub(super) fn scene(name: &str) -> Scene {
                 parent_instance: thread.instance.clone(),
                 parent_mode: thread.mode.clone(),
             };
-            let available = name == "delegate-picker";
-            let targets = if available {
+            let available = name != "delegate-empty";
+            let mut targets: Vec<_> = if available {
                 [
                     ("opencode", "OpenCode", "Astra", DelegateAccess::Parent),
                     ("codex", "Codex", "GPT-5.4", DelegateAccess::Commands),
@@ -121,24 +122,34 @@ pub(super) fn scene(name: &str) -> Scene {
             } else {
                 Vec::new()
             };
+            if !name.starts_with("delegate-") {
+                teams::readers(&mut targets);
+            }
+            let mut then = match name {
+                "role-picker" => vec![Then::Draft("Check @\"/work/reviewer\" with @reviewer")],
+                "team-picker" => vec![Then::Draft("Check the retry tests with @second-look")],
+                "team-return" => vec![Then::Draft("Check the revised figures with @return")],
+                "team-manage" => teams::manage(&targets),
+                _ => vec![Then::Draft("Check the retry tests with @")],
+            };
+            let saved = (!name.starts_with("delegate-")).then(|| teams::saved(&targets));
+            then.push(Then::Event(Box::new(AgentEvent::DelegateTargets {
+                saved,
+                parent_mode: "ask-first".into(),
+                key,
+                targets,
+                capacity: available.then_some(DelegateCapacity {
+                    limit: 3,
+                    active: 1,
+                    available: 2,
+                    branch: None,
+                    project: None,
+                    depth: None,
+                }),
+            })));
             Scene {
                 events: with(thread),
-                then: vec![
-                    Then::Draft("Check the retry tests with @"),
-                    Then::Event(Box::new(AgentEvent::DelegateTargets {
-                        parent_mode: "ask-first".into(),
-                        key,
-                        targets,
-                        capacity: available.then_some(DelegateCapacity {
-                            limit: 3,
-                            active: 1,
-                            available: 2,
-                            branch: None,
-                            project: None,
-                            depth: None,
-                        }),
-                    })),
-                ],
+                then,
             }
         }
         "thread" => Scene {

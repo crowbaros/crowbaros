@@ -1695,6 +1695,9 @@ impl AgentSurface {
         if let Some(effort) = &task.effort {
             let _ = write!(details, " · {effort}");
         }
+        if let Some(role) = &task.role {
+            let _ = write!(details, "\n{}", role.description());
+        }
         if let Some(fleet) = task.fleet.as_deref() {
             let _ = write!(details, "\n{}", fleet.details());
         }
@@ -1735,6 +1738,9 @@ impl AgentSurface {
             _ => status,
         };
         let mut label = format!("{title} · {aria_status}");
+        if let Some(role) = &task.role {
+            let _ = write!(label, " · {}", role.description());
+        }
         if let Some(fleet) = task.fleet.as_deref() {
             let _ = write!(label, " · {}", fleet.details());
         }
