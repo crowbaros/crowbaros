@@ -352,7 +352,9 @@ impl<'a> Context<'a> {
             nested = nested.through(rest, part.len());
             let closer = &rest[part.len()..];
             if nested.frames[0] == Frame::Root {
-                return Some(closer);
+                let before = &self.text[..self.text.len() - tail.len()];
+                let line = before.rsplit(['\n', '\r']).next()?.trim_start_matches([' ', '\t', '>']);
+                return (!super::list_marker(line, tail)).then_some(closer);
             }
             nested = nested.through(closer, 1);
             rest = tail;
