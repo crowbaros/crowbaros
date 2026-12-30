@@ -8607,8 +8607,8 @@ assignment stops while waiting for another thread, its finished turn
 doesn’t make it successful. Ask for a revision in the same child. A
 successful later revision can be chosen and the assignment keeps its
 original outcome. If the assignment was interrupted, choosing that
-revision leaves the group on hold. Resolve the group before removing
-the interrupted copy.
+revision leaves the group on hold. You can still compare its changes
+for the goal. Resolve the group before removing the interrupted copy.
 
 A `blocked` row explains what needs attention. Comparing and saving each
 allow 20 seconds per version. Check the folder for new

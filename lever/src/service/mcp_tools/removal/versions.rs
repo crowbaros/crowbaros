@@ -59,12 +59,12 @@ fn assignment(task: TaskSummary) -> Result<ProjectVersion, &'static str> {
     })
 }
 
-fn owned_copy(
+fn owned_plan(
     parent: &str,
     row: &mut ProjectVersion,
     record: &Recorded<'_>,
     check_users: &impl Fn(&mut Plan),
-) -> Result<ProjectCopy, &'static str> {
+) -> Result<Plan, &'static str> {
     let child = row.child.as_ref().ok_or(NO_COPY)?;
     if !record.delegate_available(parent, &child.thread) {
         return Err("This thread is archived or being deleted.");
@@ -85,15 +85,16 @@ fn owned_copy(
         .then_some(latest.turn);
     let mut plan = record.version_plan(parent, &row.task, revised).map_err(|_| NO_COPY)?;
     check_users(&mut plan);
-    let owner = plan.review.copies.pop().ok_or(NO_COPY)?;
-    let copy = owner.copy;
+    let [owner] = plan.review.copies.as_slice() else {
+        return Err(NO_COPY);
+    };
+    let copy = &owner.copy;
     if copy.id != row.copy.copy_id
         || copy.project != row.alternative.project
         || copy.working.identity != row.alternative.working_identity
         || copy.source.identity != row.alternative.source_identity
         || copy.working.path != row.copy.copy_path
         || copy.source.path != row.copy.copy_source
-        || !plan.review.copies.is_empty()
     {
         return Err(NO_COPY);
     }
@@ -109,7 +110,7 @@ fn owned_copy(
     if running || owner.blocked.is_some() {
         return Err("This copy is in use. Finish or stop the work before choosing it.");
     }
-    Ok(copy)
+    Ok(plan)
 }
 
 impl Review {
@@ -167,8 +168,8 @@ impl Review {
         for task in tasks {
             let mut row = assignment(task)?;
             let copy = if row.blocked.is_none() {
-                match owned_copy(&request.thread, &mut row, record, &check_users) {
-                    Ok(copy) => Some(copy),
+                match owned_plan(&request.thread, &mut row, record, &check_users) {
+                    Ok(mut plan) => plan.review.copies.pop().map(|owner| owner.copy),
                     Err(reason) => {
                         row.blocked = Some(reason.into());
                         None
@@ -224,6 +225,24 @@ impl Review {
 }
 
 impl super::Service {
+    pub(in crate::service::mcp_tools) fn revised_goal_copy(&self, id: &str) -> Option<Plan> {
+        let record = self.recorded();
+        let (thread, group) = record.goal_alternative(id).ok()??;
+        let mut row = record
+            .group_tasks(&thread, &group)
+            .ok()?
+            .into_iter()
+            .filter_map(|task| assignment(task).ok())
+            .find(|row| row.copy.copy_id == id && row.blocked.is_none())?;
+        let plan = owned_plan(&thread, &mut row, &record, &|plan| self.check_copy_users(plan)).ok()?;
+        let chosen = row.alternative.chosen.as_ref()?;
+        (chosen.goal_revision.is_some()
+            && chosen.outcome == TurnState::Done
+            && !row.same_turn()
+            && row.latest.as_ref()?.turn == chosen.turn)
+            .then_some(plan)
+    }
+
     pub(in crate::service::mcp_tools) fn bind_goal_versions(
         &self,
         sources: &mut [Source],

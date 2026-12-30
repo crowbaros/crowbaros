@@ -76,6 +76,17 @@ fn goal_alternatives_a_successful_revision_can_be_compared_while_interrupted_wor
     );
     assert_eq!(removal["reply"], "error", "{removal}");
     assert!(removal.get("confirmation").is_none());
+    let sent = person(
+        &mut versions.work.pair,
+        &json!({"op":"send","thread":child,"text":"Try one more ending."}),
+    );
+    assert_eq!(sent["turn"], 3, "{sent}");
+    versions.work.prompt_in(child, 3).unwrap();
+    let compare = json!({"type":"compare","copies":[last["copy"]["copy_id"]]});
+    assert_eq!(versions.integrate(1, compare.clone())["reply"], "error");
+    versions.work.finishes(child, 3);
+    assert_eq!(versions.integrate(1, compare)["reply"], "error");
+    versions.original();
     assert_eq!(fs::read(&path).unwrap(), b"Finished");
 }
 

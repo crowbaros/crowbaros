@@ -784,7 +784,8 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   `node_modules` folders in ordinary copies. A later ignore rule can’t
   hide changes to files present at the start. If work was interrupted,
   you can choose a successful later pass in that child while the group
-  stays on hold.
+  stays on hold. You can compare its changes for the goal. Resolve the
+  group before removing the copy.
 
   ```sh
   crowbar-agent versions t-book g-endings

@@ -129,9 +129,11 @@ pub(super) fn prepare(
                 id: id.clone(),
             },
         };
-        let available = service
-            .available_copies(target, parent.as_deref())
-            .map_err(|error| if parent.is_some() { refused(PERSON) } else { error })?;
+        let available = match service.available_copies(target, parent.as_deref()) {
+            Ok(plan) => plan,
+            Err(_) if parent.is_some() => return Err(refused(PERSON)),
+            Err(error) => service.revised_goal_copy(id).ok_or(error)?,
+        };
         let ([row], [users]) = (available.review.copies.as_slice(), available.users.as_slice()) else {
             return Err(refused(INTEGRATION_STALE));
         };
