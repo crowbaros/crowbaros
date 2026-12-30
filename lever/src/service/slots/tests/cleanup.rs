@@ -745,6 +745,7 @@ fn one_cleanup_pass_defers_a_retired_command_that_cannot_stop() {
     let (mut service, dir) = test_service("retired-refusal");
     let mut log = Log::open(dir.join("lever.log")).unwrap();
     let [command] = detached_commands(&mut service, "thread", "exec sleep 30", &dir);
+    until(|| sys::process_command(command).as_deref() == Some("sleep"));
     service.cgroups.prune_fallback_groups("thread", &[]);
     sys::REFUSE_SIGNALS_TO.set(Some(command));
     let pass = sys::cleanup_pass();
