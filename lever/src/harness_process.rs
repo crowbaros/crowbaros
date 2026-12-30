@@ -365,7 +365,9 @@ impl HarnessProcess {
         }
         let deadline = Instant::now() + Duration::from_secs(1);
         loop {
-            sys::reap_orphans(keep_pids);
+            if sys::cleanup_started().is_none() {
+                sys::reap_orphans(keep_pids);
+            }
             if sys::live_of_harness(pid, self.started, keep_pids).is_empty() || Instant::now() >= deadline {
                 break;
             }
@@ -374,14 +376,13 @@ impl HarnessProcess {
         }
     }
 
-    pub(crate) fn finish_kill(mut self, keep_pids: &[u32]) {
+    pub(crate) fn finish_kill(mut self) {
         if !self.read_buf.is_empty() {
             keep_said(&self.said, &self.read_buf);
         }
         if self.exited_at.is_none() {
             let _ = self.child.try_wait();
         }
-        sys::reap_orphans(keep_pids);
     }
 
     /// Closes the child's stdin pipe without stopping the process yet.

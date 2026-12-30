@@ -2419,24 +2419,28 @@ impl Service {
         let Some((pid, started)) = harness.pid().zip(harness.start_time()) else {
             return harness.kill_tree(keep);
         };
-        let mut pending = false;
+        let in_cgroup = in_cgroup && harness.is_in_cgroup();
         if let Some(mut tree) = crate::sys::HeldTree::begin(pid, started, keep) {
-            if in_cgroup || tree.ready(keep) {
+            if in_cgroup {
                 tree.kill();
             } else {
-                self.harnesses.held_kills.push(tree);
-                pending = true;
+                self.harnesses
+                    .held_kills
+                    .extend(self.cgroups.kill_fallback_tree(tree, keep));
             }
             harness.finish_kill(keep);
         } else {
             harness.kill_tree(keep);
         }
         if !in_cgroup {
-            if !pending {
-                self.cgroups.check_after_kill(pid, started, keep);
-            }
             keep.push(pid);
         }
+    }
+
+    fn kill_thread_group(&mut self, thread: &str, keep: &[u32]) {
+        self.harnesses
+            .held_kills
+            .extend(self.cgroups.kill_thread_group(thread, keep));
     }
 
     fn advance_fallback_kills(&mut self, began: Instant) {
@@ -2450,15 +2454,11 @@ impl Service {
                 i += 1;
                 continue;
             }
-            let mut tree = self.harnesses.held_kills.swap_remove(i);
+            let tree = self.harnesses.held_kills.swap_remove(i);
             let keep = self.active_harness_pids(None);
-            if tree.ready(&keep) {
-                tree.kill();
-                crate::sys::reap_orphans(&keep);
-                self.cgroups.check_after_kill(tree.root, tree.started, &keep);
-            } else {
-                self.harnesses.held_kills.push(tree);
-            }
+            self.harnesses
+                .held_kills
+                .extend(self.cgroups.kill_fallback_tree(tree, &keep));
         }
     }
 
@@ -2553,7 +2553,9 @@ impl Service {
 
     fn forget_thread_group_if_gone(&mut self, key: &HarnessKey, keep: &[u32]) {
         if let Some(tid) = key.thread_id() {
-            self.cgroups.remove_if_empty(tid);
+            if !self.harnesses.holds(key) {
+                self.cgroups.remove_if_empty(tid);
+            }
             self.cgroups.prune_fallback_groups(tid, keep);
         }
     }
@@ -2646,7 +2648,7 @@ impl Service {
             let inst_id = slot.instance_id;
             self.kill_harness(slot.harness, slot.in_cgroup, &mut keep);
             if let Some(tid) = key.thread_id() {
-                self.cgroups.kill_thread_group(tid, &keep);
+                self.kill_thread_group(tid, &keep);
             }
             let who = self.harness_label(key, Some(&inst_id), pid);
             let _ = log.write(
@@ -2655,7 +2657,7 @@ impl Service {
             );
             stopped_instance = Some(inst_id);
         } else if let Some(tid) = key.thread_id() {
-            self.cgroups.kill_thread_group(tid, &keep);
+            self.kill_thread_group(tid, &keep);
         }
         if stopped_instance.is_some() {
             self.recheck_deferred_fork_discards();
@@ -2686,7 +2688,7 @@ impl Service {
         {
             stopped_instance.get_or_insert(instance_id);
         }
-        self.cgroups.kill_thread_group(thread_id, &keep);
+        self.kill_thread_group(thread_id, &keep);
         if stopped_instance.is_none() {
             self.mcp.remove_harness(&key);
         }
@@ -2714,7 +2716,7 @@ impl Service {
             let inst_id = slot.instance_id;
             self.kill_harness(slot.harness, slot.in_cgroup, &mut keep);
             if let Some(tid) = key.thread_id() {
-                self.cgroups.kill_thread_group(tid, &keep);
+                self.kill_thread_group(tid, &keep);
             }
             off_protocol = tail.and_then(OffProtocolTail::collect);
             let who = self.harness_label(key, Some(&inst_id), pid);
@@ -2728,7 +2730,7 @@ impl Service {
             let _ = log.write(Event::Harness, &what);
             stopped_instance = Some(inst_id);
         } else if let Some(tid) = key.thread_id() {
-            self.cgroups.kill_thread_group(tid, &keep);
+            self.kill_thread_group(tid, &keep);
         }
         if stopped_instance.is_some() {
             self.recheck_deferred_fork_discards();
@@ -2827,6 +2829,8 @@ impl Service {
 
 #[cfg(test)]
 mod tests {
+    mod cleanup;
+
     use super::*;
     use crate::factory::ProductionHarnessFactory;
     use crate::harness::{EffortSelector, HarnessCapabilities, HarnessEvent, PromptAttachments};

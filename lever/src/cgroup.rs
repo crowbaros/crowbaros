@@ -252,11 +252,7 @@ impl CgroupManager {
         }
     }
 
-    /// Ends every process in `thread_id`'s control group (and any recorded
-    /// fallback POSIX process groups) and removes the control group directory.
-    /// Waits synchronously (bounded to ~2.5 s) for the group to empty before
-    /// returning. Never signals any PID in `keep_pids` or Lever itself.
-    pub fn kill_thread_group(&mut self, thread_id: &str, keep_pids: &[u32]) {
+    pub(crate) fn kill_thread_group(&mut self, thread_id: &str, keep_pids: &[u32]) -> Vec<sys::HeldTree> {
         self.retired_groups.remove(thread_id);
         if let Some(dir) = self.thread_dir(thread_id)
             && dir.exists()
@@ -264,18 +260,30 @@ impl CgroupManager {
             kill_cgroup_dir(&dir, keep_pids);
             remove_cgroup_dir(&dir);
         }
+        let mut pending = Vec::new();
         if let Some(groups) = self.fallback_groups.remove(thread_id) {
-            for &(pgid, started) in &groups {
-                sys::kill_process_group(pgid, started, keep_pids);
-            }
-            sys::reap_orphans(keep_pids);
             for (pgid, started) in groups {
-                self.check_after_kill(pgid, started, keep_pids);
+                if let Some(tree) = sys::HeldTree::begin(pgid, started, keep_pids) {
+                    pending.extend(self.kill_fallback_tree(tree, keep_pids));
+                } else {
+                    sys::kill_process_group(pgid, started, keep_pids);
+                    self.check_after_kill(pgid, started, keep_pids);
+                }
             }
         }
+        pending
     }
 
-    pub(crate) fn check_after_kill(&mut self, pgid: u32, started: u64, keep: &[u32]) {
+    pub(crate) fn kill_fallback_tree(&mut self, mut tree: sys::HeldTree, keep: &[u32]) -> Option<sys::HeldTree> {
+        if !tree.ready(keep) {
+            return Some(tree);
+        }
+        tree.kill();
+        self.check_after_kill(tree.root, tree.started, keep);
+        None
+    }
+
+    fn check_after_kill(&mut self, pgid: u32, started: u64, keep: &[u32]) {
         if sys::original_group_remains(pgid, started, keep)
             && !self
                 .stopping
@@ -626,7 +634,6 @@ fn kill_cgroup_dir(dir: &Path, keep_pids: &[u32]) {
     }
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
-        sys::reap_orphans(keep_pids);
         if cgroup_is_empty(dir) || Instant::now() >= deadline {
             break;
         }

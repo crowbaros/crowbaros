@@ -797,12 +797,12 @@ impl Harness for ClaudeHarness {
         }
     }
 
-    fn finish_kill(self: Box<Self>, keep_pids: &[u32]) {
+    fn finish_kill(self: Box<Self>, _: &[u32]) {
         for departing in self.departing {
             let _ = departing.kill();
         }
         if let Some(transport) = self.transport {
-            transport.finish_kill(keep_pids);
+            transport.finish_kill();
         }
     }
 
