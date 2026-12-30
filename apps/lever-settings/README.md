@@ -221,7 +221,7 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   `project/p-a/teams/review.json` to make a choice for just one project.
   A team lists one to three different roles in order. Include an exact
   `target` only for a member whose harness, Model and effort you want to
-  keep. **Save team** records the revision. Closing or switching between
+  keep. **Save** records the revision. Closing or switching between
   roles and teams protects a draft as it does for instructions. See the
   [team format and example](../../lever/README.md#named-teams).
 - **Projects** shows the folder and where each starting choice comes from.

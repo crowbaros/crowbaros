@@ -693,9 +693,12 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   question, a review, a change or a check. Choose an existing turn and a
   harness, Model and effort from `targets`. Use the exact IDs from your list.
   Add `--role reviewer` to supply saved instructions for this assignment.
-  `targets` lists applicable roles and their sources for each harness. The
-  role cannot change the Model or grant access. `tasks` shows where it came
-  from and whether Lever can confirm delivery. Actual use stays unknown.
+  `targets` lists applicable roles and their sources for each harness,
+  [named teams](../README.md#named-teams) and the teammates this parent
+  can resume. To give work to the whole team, use the drawer or ask the
+  Agent by name. A role cannot change the Model or grant access. `tasks`
+  shows where it came from and whether Lever can confirm delivery. Actual
+  use stays unknown.
   For example, to have a retry count saved and tested on turn 2,
 
   ```sh
@@ -726,6 +729,7 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   | `--access commands-with-scratch` | One that can also write private temporary files, such as test output |
   | `--access parent` | The parent's access, or a refusal |
   | `--copy FROM`, `--exclude PATH`, `--branch NAME`, `--compare-with COMMIT` | [Its own copy of the project](#a-task-in-its-own-copy), or `--copy none` for the parent's folder |
+  | `--role NAME` | Instructions from one of the roles in `targets` |
   | `--child ID` | The next step in an idle child of this parent |
   | `--context TEXT` | Text to go with the brief |
   | `--file PATH` | A file or folder you expect the child to change. This sets no limit. Repeat it for each |
@@ -777,10 +781,11 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   harness, Model and effort. The child remembers its own earlier messages,
   keeps the access it has and stays in the folder or copy it works in. Each task
   keeps its own answer and link to the assigned turn. Leave the option out for a
-  fresh child.
+  fresh child. To resume a teammate, use the same parent and project, and
+  repeat the same `--role`. For a reviewer whose ID is `t-child`, run
 
   ```sh
-  crowbar-agent delegate t-example 2 --harness codex --model gpt-5.5 --effort high --child t-child 'Also check the count after a restart.'
+  crowbar-agent delegate t-example 2 --harness codex --model gpt-5.5 --effort high --role reviewer --child t-child 'Also check the count after a restart.'
   ```
 
   Use `--stop CHILD` to stop it. Files it already changed stay as they are.
@@ -1251,7 +1256,7 @@ old work.
 
 ## Personal instructions and skills
 
-Save instructions, skills, roles and [project preferences](../linked-projects.md#carry-reviewed-definitions)
+Save instructions, skills, roles, teams and [project preferences](../linked-projects.md#carry-reviewed-definitions)
 in the [Agent's home](../README.md#personal-instructions-and-skills).
 The first save creates a private Git repository at `~/.crowbar-agent`.
 Keep credentials and private machine details out of the text. Git keeps
@@ -1261,11 +1266,12 @@ the earlier versions after you remove a file.
 printf '%s\n' 'Check the examples.' | crowbar-agent home edit global/instructions/style.md
 crowbar-agent home edit global/skills/check/SKILL.md < SKILL.md
 crowbar-agent home edit project/p-a/roles/reviewer.md < reviewer.md
+crowbar-agent home edit global/teams/second-look.json < second-look.json
 crowbar-agent home list
 crowbar-agent home read global/instructions/style.md > draft.md
 ```
 
-`read` writes the Markdown to standard output and the revision to standard
+`read` writes the file to standard output and the revision to standard
 error. Edit the draft outside the Agent's home. For the following commands,
 use the full commit ID you read for `REV` and a version you want to restore
 for `OLD`.
