@@ -250,6 +250,9 @@ impl ProjectFormState {
     }
 
     pub(super) fn check_goals(&mut self, state: &AgentState, refresh: bool, effects: &mut Vec<AgentEffect>) {
+        if !state.connected() {
+            self.goal_drafts.disconnect();
+        }
         let owner = goal_conversation(state, self);
         let ProjectPanel::Goals(panel) = &mut self.panel else {
             return;

@@ -345,3 +345,66 @@ fn a_pending_stop_opens_a_visible_address_field_and_contacts_only_the_recorded_p
         }
     );
 }
+
+#[gpui::test]
+fn a_long_linked_folder_keeps_the_address_in_view_and_the_first_keystroke_in_its_field(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    d.keys("l");
+    let (serial, _, None) = next(&d) else { panic!() };
+    let mut selected = link();
+    selected.place.folder = format!("/work/{}", "the next chapter/".repeat(96));
+    deliver_event(
+        &d.view,
+        d.win,
+        response(serial, Ok(PairedAnswer::Links(vec![selected.clone()]))),
+    );
+    tab_to(&mut d, "goal-machine:pair", "Choose Writer");
+    d.keys("enter");
+    d.win.update(Window::simulate_next_frame);
+    d.win.run_until_parked();
+    let bounds = control_bounds(&d.view, d.win, "goal-address").expect("the address field");
+    let clip = d.view.read_with(d.win, |v, _| v.project_review_scroll().bounds());
+    assert!(
+        bounds.top() >= clip.top() && bounds.bottom() <= clip.bottom(),
+        "{bounds:?} {clip:?}"
+    );
+    d.win.simulate_input("127.0.0.1:4200");
+    d.keys("enter");
+    let (_, Request::GoalTask { operation }, None) = next(&d) else {
+        panic!()
+    };
+    assert_eq!(
+        *operation,
+        LinkedGoalTask::Targets {
+            address: "127.0.0.1:4200".parse().unwrap(),
+            link: Box::new(selected),
+        }
+    );
+}
+
+#[test]
+fn a_stowed_brief_can_retry_the_same_assignment_after_lever_disconnects_during_send() {
+    let mut agent = reviewed();
+    let (serial, original, address) = sent(paired(&mut agent, Pick::Send)).unwrap();
+    agent.handle_intent(AgentIntent::Action(ThreadAction::CancelMakeProject));
+    assert!(agent.project().goals().is_none());
+    agent.handle_event(AgentEvent::Disconnected);
+    agent.handle_event(response(serial, Err("No confirmation.".into())));
+    let mut connected = connected_before_first_model();
+    let AgentEvent::Connected { preserved_thread, .. } = &mut connected else {
+        panic!()
+    };
+    *preserved_thread = Some("t-1".into());
+    assert!(sent(agent.handle_event(connected)).is_none());
+    let query = read(act(&mut agent, GoalAction::Open));
+    let refreshed = agent.handle_event(parse_agent_event(&page(&query, 1)).unwrap());
+    assert!(sent(refreshed).is_none());
+    let form = agent.project().goals().unwrap().paired.as_ref().unwrap();
+    assert!(form.writing());
+    assert_eq!(form.brief, "Read the map");
+    let (next, retry, at) = sent(paired(&mut agent, Pick::Send)).unwrap();
+    assert_ne!(next, serial);
+    assert_eq!((retry, at), (original, address));
+    agent.handle_event(response(serial, Err("No confirmation.".into())));
+    assert!(sent(paired(&mut agent, Pick::Send)).is_none());
+}

@@ -66,6 +66,16 @@ impl GoalDrafts {
         self.0.iter().any(|draft| draft.waiting_for(key))
     }
 
+    pub(in super::super) fn disconnect(&mut self) {
+        for draft in Arc::make_mut(&mut self.0) {
+            if let Some(form) = &mut draft.paired
+                && form.pending.take().is_some()
+            {
+                draft.error = Some("Lever disconnected. Check the saved assignment before trying again.".into());
+            }
+        }
+    }
+
     pub(in super::super) fn hear(&mut self, event: &GoalsEvent) {
         match event {
             GoalsEvent::Paired { serial, result } => {

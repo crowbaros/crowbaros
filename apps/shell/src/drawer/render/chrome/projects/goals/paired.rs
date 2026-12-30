@@ -176,24 +176,15 @@ pub(super) fn form(
                 }
                 _ => unreachable!(),
             };
-            body = body
-                .child(line(
-                    "Enter the address shown by fleet accept on that machine.",
-                    p.text,
-                    p,
-                ))
-                .child(
-                    project_field(
-                        &surface.frame,
-                        surface.project_search.clone(),
-                        "goal-address",
-                        None,
-                        p,
-                        window,
-                        cx,
-                    )
-                    .flex_none(),
-                );
+            let guidance = "Use the address shown by fleet accept on that machine.";
+            body = body.child(surface.field_group(
+                &surface.project_search,
+                ("Assignment address", "goal-address"),
+                FieldNote::new(line(guidance, p.muted, p), guidance),
+                p,
+                window,
+                cx,
+            ));
             if let PairedStep::Reconnect { paired, .. } = &form.step {
                 for detail in paired.details() {
                     body = body.child(line(detail, p.muted, p));
