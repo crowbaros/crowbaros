@@ -3961,6 +3961,9 @@ a redirect or downloads a URL from a response.
 surface sockets take the same request. An unknown thread gives `no-thread`.
 Reading tasks starts no work and loads no history. With `"watch":true` the
 connection also gets the thread's events from then on, as after a `resume`.
+Each page for an archived thread carries `"archived":true`. The assignments
+keep their recorded edits. A terminal following one of its children hides
+the overlap warnings until the parent is restored.
 
 ```json
 {"op":"tasks","thread":"t-01a2b3c4d5e6"}

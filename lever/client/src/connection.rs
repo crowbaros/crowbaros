@@ -258,14 +258,14 @@ impl Connection {
     /// not wait for, which are not this one's. Unrecognized broadcast events
     /// are skipped so forward-compatible additions do not terminate the session.
     pub(crate) fn request(&mut self, request: &ClientRequest) -> Result<Reply> {
-        self.write_request(request)?;
+        self.send(request)?;
         loop {
             let reply = read_reply(self, Connection::message, Connection::keep)?;
+            self.owed -= 1;
+            self.replied();
             if self.owed == 0 {
                 return Ok(reply);
             }
-            self.owed -= 1;
-            self.replied();
         }
     }
 

@@ -206,13 +206,20 @@ fn deliver_turn(
     deliver(lever, &req)
 }
 
+fn interruptible_lookup<T>(lookup: Result<Option<T>>) -> Result<Option<T>> {
+    match lookup {
+        Err(error) if error.kind() == ErrorKind::Interrupted => Ok(None),
+        result => result,
+    }
+}
+
 fn follow_assignment(
     lever: &mut Connection,
     child: &str,
     parent: &TaskParent,
     activity: &mut ThreadActivity,
 ) -> Result<()> {
-    let task = crate::commands::parent_task(lever, child, parent, true)?;
+    let task = interruptible_lookup(crate::commands::parent_task(lever, child, parent, true))?;
     activity.follow_assignment(parent, task);
     Ok(())
 }
@@ -224,7 +231,7 @@ fn parent_event(
     event: &Event,
 ) -> Result<()> {
     if let Some((child, parent)) = activity.restored_assignment(event) {
-        let task = crate::commands::parent_task(lever, child, &parent, true)?;
+        let task = interruptible_lookup(crate::commands::parent_task(lever, child, &parent, true))?;
         answer.make_way()?;
         activity.follow_assignment(&parent, task);
         return Ok(());
@@ -1399,7 +1406,7 @@ pub(crate) fn once(
     let mut activity = ThreadActivity::default();
     if let Some(child) = resumed
         && matches!(reply, Reply::Sent { .. } | Reply::Queued { .. })
-        && let Some(parent) = crate::commands::task_parent(lever, child)?
+        && let Some(parent) = interruptible_lookup(crate::commands::task_parent(lever, child))?
     {
         follow_assignment(lever, child, &parent, &mut activity)?;
     }

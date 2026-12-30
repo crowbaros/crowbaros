@@ -585,8 +585,9 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   [overlapping edits](../README.md#overlapping-edits). While following the
   child, including with `--resume CHILD "Keep going"` or `retry CHILD`, the
   terminal writes changed warnings to standard error and says
-  **No current overlap warnings.** when the last one clears. Restoring an
-  archived parent brings back its current warnings. The parent's
+  **No current overlap warnings.** when the last one clears. Warnings
+  stay hidden while the parent is archived, even if you reopen the
+  child. Restoring the parent brings back its current warnings. The parent's
   conversation and requests stay in its own thread. Use
   `--stop CHILD` to stop that thread and the work it gave out, or
   `--stop PARENT` to stop the parent and all its attached work, even if the

@@ -187,6 +187,23 @@ fn an_open_delegate_gets_the_same_edits_in_both_clients_and_a_new_row_when_the_o
 }
 
 #[test]
+fn an_open_delegate_can_tell_when_its_parent_history_is_archived() {
+    let mut working = Working::new("full-access");
+    let (parent, child) = (working.parent.clone(), working.child.clone());
+    working.end(&child, 1);
+    working.end(&parent, 1);
+    working.prompt_in(&parent, 2).unwrap();
+    working.end(&parent, 2);
+    for archived in [true, false] {
+        archive(&mut working, &parent, archived);
+        let history = person(&mut working.pair, &json!({"op":"tasks","thread":parent,"watch":true}));
+        assert_eq!(history["reply"], "tasks", "{history}");
+        assert_eq!(history["archived"].as_bool().unwrap_or(false), archived, "{history}");
+        assert_eq!(history["tasks"][0]["child"]["thread"], child);
+    }
+}
+
+#[test]
 fn an_open_delegate_keeps_the_delivered_assignment_beyond_the_parents_recent_turns() {
     let (mut two, _) = Two::new(&json!([]));
     let (first, second, parent) = (

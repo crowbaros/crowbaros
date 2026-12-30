@@ -9,8 +9,8 @@ use crate::connection::{Connection, Happening, Typing, plain};
 use crate::ended::Ended;
 use crate::places::Folders;
 use crate::render::{
-    OWN_COPY, access_name, assignment_origin, continues_assignment, copy_lines, discussion_lines, mode_name,
-    refusal_message, refused, switched_on, task_line, task_line_in, task_origin, writes_in_a_shared_folder,
+    OWN_COPY, WatchedTask, access_name, assignment_origin, continues_assignment, copy_lines, discussion_lines,
+    mode_name, refusal_message, refused, switched_on, task_line, task_line_in, task_origin, writes_in_a_shared_folder,
 };
 use crowbar_protocol::lever::{
     Assignment, BranchCapacity, CancelCapabilityRequest, CapabilityAvailability, CapabilityBackend,
@@ -1018,7 +1018,7 @@ pub(crate) fn parent_task(
     child: &str,
     parent: &TaskParent,
     watch: bool,
-) -> Result<Option<TaskSummary>> {
+) -> Result<Option<WatchedTask>> {
     if parent.access.limited() {
         return Ok(None);
     }
@@ -1044,11 +1044,10 @@ pub(crate) fn parent_task(
             .filter(|row| row.child.as_ref().is_some_and(|link| link.thread == child))
         {
             if task.turn == parent.turn && task.group == parent.group && task.id == parent.task {
-                return Ok(Some(
-                    latest
-                        .filter(|next| !parent.independent && continues_assignment(&task, next))
-                        .unwrap_or(task),
-                ));
+                let row = latest
+                    .filter(|next| !parent.independent && continues_assignment(&task, next))
+                    .unwrap_or(task);
+                return Ok(Some(WatchedTask::new(page.thread, row, page.archived)));
             }
             latest.get_or_insert(task);
         }
@@ -1141,7 +1140,7 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
         };
         if before.is_none() {
             if let Some(parent) = page.parent {
-                let task = parent_task(lever, thread, &parent, false)?;
+                let task = parent_task(lever, thread, &parent, false)?.map(|task| task.row);
                 println!("{}", assignment_origin(&parent, task.as_ref()));
                 if let Some(task) = task {
                     for overlap in task.overlaps {

@@ -426,10 +426,19 @@ pub(crate) fn discussion_lines<'a>(
     lines
 }
 
-struct WatchedTask {
+pub(crate) struct WatchedTask {
     parent: String,
-    row: TaskSummary,
+    pub(crate) row: TaskSummary,
     archived: bool,
+}
+
+impl WatchedTask {
+    pub(crate) fn new(parent: String, mut row: TaskSummary, archived: bool) -> Self {
+        if archived {
+            row.overlaps.clear();
+        }
+        Self { parent, row, archived }
+    }
 }
 
 #[derive(Default)]
@@ -486,18 +495,12 @@ impl ThreadActivity {
         }
     }
 
-    pub(crate) fn follow_assignment(&mut self, parent: &TaskParent, task: Option<TaskSummary>) {
-        eprintln!("[task] {}", assignment_origin(parent, task.as_ref()));
+    pub(crate) fn follow_assignment(&mut self, parent: &TaskParent, task: Option<WatchedTask>) {
+        eprintln!("[task] {}", assignment_origin(parent, task.as_ref().map(|t| &t.row)));
         if let Some(task) = &task {
-            show_overlaps(&task.overlaps);
+            show_overlaps(&task.row.overlaps);
         }
-        self.assignment = task.map(|row| {
-            Box::new(WatchedTask {
-                parent: parent.thread.clone(),
-                row,
-                archived: false,
-            })
-        });
+        self.assignment = task.map(Box::new);
     }
 
     pub(crate) fn follows_assignment(&self) -> bool {

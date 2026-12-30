@@ -516,25 +516,34 @@ fn resume_record(lab: &Lab, mut record: Value) -> (Running, UnixStream) {
 
 #[test]
 fn a_delegates_task_history_shows_only_its_own_warnings_without_following_the_parent() {
-    let lab = Lab::empty();
-    let (mut client, mut stream) = person_connection(&lab, &["tasks", "child"]);
-    assert_eq!(read_framed(&mut stream), json!({"op":"tasks","thread":"child"}));
-    write_framed(
-        &mut stream,
-        &json!({"reply":"tasks","thread":"child","tasks":[],
-            "parent":{"thread":"parent","task":"fix","group":"drafts","turn":2,"access":"parent","mode":"plan"}}),
-    );
-    assert_eq!(read_framed(&mut stream), json!({"op":"tasks","thread":"parent"}));
-    let row = json!({"access":"parent","id":"fix","group":"drafts","turn":2,"position":0,
-        "state":"done","instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1},
-        "excerpt":"Other information","overlaps":[{"thread":"other","title":"Add a test","evidence":"reported",
-            "files":["worker/store.rs"],"count":1}]});
-    write_framed(&mut stream, &json!({"reply":"tasks","thread":"parent","tasks":[row]}));
-    drop(stream);
-    assert_eq!(client.ended(), 0);
-    let out = client.out.lock().unwrap();
-    assert!(out.contains("worker/store.rs also edited by “Add a test”."), "{out}");
-    assert!(!out.contains("Other information"), "{out}");
+    for archived in [false, true] {
+        let lab = Lab::empty();
+        let (mut client, mut stream) = person_connection(&lab, &["tasks", "child"]);
+        assert_eq!(read_framed(&mut stream), json!({"op":"tasks","thread":"child"}));
+        write_framed(
+            &mut stream,
+            &json!({"reply":"tasks","thread":"child","tasks":[],
+                "parent":{"thread":"parent","task":"fix","group":"drafts","turn":2,"access":"parent","mode":"plan"}}),
+        );
+        assert_eq!(read_framed(&mut stream), json!({"op":"tasks","thread":"parent"}));
+        let row = json!({"access":"parent","id":"fix","group":"drafts","turn":2,"position":0,
+            "state":"done","instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1},
+            "excerpt":"Other information","overlaps":[{"thread":"other","title":"Add a test","evidence":"reported",
+                "files":["worker/store.rs"],"count":1}]});
+        write_framed(
+            &mut stream,
+            &json!({"reply":"tasks","thread":"parent","archived":archived,"tasks":[row]}),
+        );
+        drop(stream);
+        assert_eq!(client.ended(), 0);
+        let out = client.out.lock().unwrap();
+        assert_eq!(
+            out.contains("worker/store.rs also edited by “Add a test”."),
+            !archived,
+            "{out}"
+        );
+        assert!(!out.contains("Other information"), "{out}");
+    }
 }
 
 #[test]
@@ -777,6 +786,91 @@ fn following_a_delegate_uses_the_assignment_that_started_before_the_parent_watch
             "{err}"
         );
     }
+}
+
+#[test]
+fn following_a_delegate_archived_before_opening_hides_old_warnings_until_the_parent_is_restored() {
+    let lab = Lab::empty();
+    let (mut client, mut stream) = resume_record(
+        &lab,
+        json!({"parent":delegate_link(),
+        "turns":[{"turn":1,"state":"done","message":"Edit","answer":"Finished editing."}]}),
+    );
+    let mut row = assignment_row("first", 1, "archived.md");
+    row["state"] = json!("done");
+    assert_eq!(
+        read_framed(&mut stream),
+        json!({"op":"tasks","thread":"parent","watch":true})
+    );
+    write_framed(
+        &mut stream,
+        &json!({"reply":"tasks","thread":"parent","archived":true,"tasks":[row]}),
+    );
+    client.wait_for_out("Finished editing.");
+    assert!(!client.err.lock().unwrap().contains("archived.md"));
+    write_framed(
+        &mut stream,
+        &json!({"event":"archived","thread":"parent","archived":false}),
+    );
+    row["overlaps"][0]["files"] = json!(["current.md"]);
+    answer_parent_watch(&mut stream, &[&row]);
+    client.wait_for_err("current.md also edited by “Add a test”.");
+    drop(client.child.stdin.take());
+    assert_eq!(client.ended(), 0);
+}
+
+#[test]
+fn following_a_delegate_can_stop_an_accepted_turn_during_the_parent_lookup() {
+    interrupt_while_finding_warnings(false);
+}
+
+#[test]
+fn following_a_delegate_can_take_back_a_queued_message_during_the_parent_lookup() {
+    interrupt_while_finding_warnings(true);
+}
+
+fn interrupt_while_finding_warnings(queued: bool) {
+    let lab = Lab::empty();
+    let (mut client, mut stream) = person_connection(&lab, &["--resume", "t-1", "Keep going"]);
+    assert_eq!(read_framed(&mut stream)["op"], "send");
+    let accepted = if queued {
+        json!({"reply":"queued","thread":"t-1","queued":"q","state":"queued","turn":1})
+    } else {
+        json!({"reply":"sent","thread":"t-1","turn":2})
+    };
+    write_framed(&mut stream, &accepted);
+    assert_eq!(read_framed(&mut stream), json!({"op":"tasks","thread":"t-1"}));
+    if !queued {
+        write_framed(
+            &mut stream,
+            &json!({"reply":"tasks","thread":"t-1","parent":delegate_link(),"tasks":[]}),
+        );
+        assert_eq!(
+            read_framed(&mut stream),
+            json!({"op":"tasks","thread":"parent","watch":true})
+        );
+    }
+    client.signal(libc::SIGINT);
+    let cancel = read_framed(&mut stream);
+    if queued {
+        assert_eq!(cancel, json!({"op":"unqueue","thread":"t-1","queued":"q"}));
+    } else {
+        assert_eq!(cancel, json!({"op":"stop","thread":"t-1","turn":2}));
+    }
+    let pending = if queued {
+        json!({"reply":"error","code":"no-thread","message":"There is no such thread."})
+    } else {
+        json!({"reply":"tasks","thread":"parent","tasks":[]})
+    };
+    write_framed(&mut stream, &pending);
+    write_framed(&mut stream, &json!({"reply":"ok"}));
+    if queued {
+        client.wait_for_err("Taken back.");
+        assert!(!client.err.lock().unwrap().contains("no such thread"));
+    } else {
+        write_framed(&mut stream, &json!({"event":"stopped","thread":"t-1","turn":2}));
+    }
+    assert_eq!(client.ended(), 130);
 }
 
 #[test]

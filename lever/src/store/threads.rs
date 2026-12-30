@@ -1040,6 +1040,7 @@ impl Store {
             .map_err(failed)?;
         let mut page = TaskHistory {
             thread: thread.into(),
+            archived: self.is_thread_archived(thread)?,
             parent,
             tasks: vec![],
             parent_activity: None,
