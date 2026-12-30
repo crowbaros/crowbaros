@@ -229,3 +229,28 @@ fn a_blank_thread_reaches_the_owner_list_and_review_by_keyboard_at_large_text(cx
         });
     }
 }
+
+#[gpui::test]
+fn reverse_tab_from_the_filter_reaches_paired_threads_without_displacing_activity(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(700.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(&view, win, waiting_threads(true, false));
+    win.simulate_keystrokes("ctrl-l");
+    click_drawer_control(&view, win, "filter");
+    for (keystrokes, expected) in [
+        ("tab", "Open 1 waiting request"),
+        ("shift-tab shift-tab", "Find work or a command (Ctrl+K)"),
+        ("shift-tab", "Paired threads (Alt+T)"),
+    ] {
+        win.simulate_keystrokes(keystrokes);
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let (_, node) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+        assert_eq!(node.label(), Some(expected));
+        assert!(!node.is_disabled());
+    }
+    win.simulate_keystrokes("enter");
+    assert!(has(win, Role::Dialog, "Paired threads"));
+}

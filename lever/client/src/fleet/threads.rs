@@ -57,7 +57,7 @@ fn ask(lever: &mut Connection, request: Request) -> Result<Answer, String> {
 
 fn display(list: &ThreadListing, local: Option<&FleetMachine>) {
     let (owner, state) = match &list.owner {
-        None => (local.map(identity).unwrap_or_default(), "This machine"),
+        None => (local.map_or_default(identity), "This machine"),
         Some(peer) => (
             identity(&peer.pair.peer),
             if list.online {

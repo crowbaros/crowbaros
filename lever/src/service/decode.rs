@@ -3327,6 +3327,7 @@ mod tests {
             },
             ClientRequest::AgentHome(crowbar_protocol::lever::AgentHomeRequest::List {}),
             ClientRequest::Fleet(Box::new(crowbar_protocol::lever::FleetRequest::List {})),
+            ClientRequest::PairedThreads(Box::new(crowbar_protocol::lever::PairedThreadsRequest::Owners {})),
             ClientRequest::LinkedProject(Box::new(crowbar_protocol::lever::LinkedProjectRequest::Links {
                 local: None,
             })),
