@@ -289,6 +289,43 @@ fn tightening_access_stops_wider_side_work_in_a_managed_copy_and_promotion_keeps
 }
 
 #[test]
+fn only_after_promotion_can_side_assign_a_review_in_the_same_managed_copy() {
+    let dir = TempDir::new();
+    let shelf = dir.0.join("Shelf");
+    let root = shelf.join("Book");
+    let desk = dir.0.join("Desk");
+    fs::create_dir(&desk).unwrap();
+    let (lever, mut peer, project, parent, path) =
+        launch_copy_parent(&dir.0, vec![codex_instance("desk", "Desk", &desk)], &shelf, &root);
+    let mut drawer = handshake(&lever.surface);
+    let side = beside(
+        &mut drawer,
+        ask(&project, &resume(&mut peer, &parent), 1, "Check the book"),
+    );
+    let saved = finished(&mut peer, &side);
+    for instance in ["fixture", "desk"] {
+        let models = call(&mut peer, json!({"op":"models","instance":instance,"cwd":path}));
+        assert_eq!(models["reply"], "models");
+    }
+    let review = |instance| delegates::delegate_req(&side, 1, instance, instance, "Check the dates");
+    let attached = call(&mut peer, review("fixture"));
+    assert_eq!(attached["code"], "refused", "{attached}");
+    let promoted = call(&mut peer, json!({"op":"promote-side","thread":side,"parent":parent}));
+    assert_eq!(promoted["reply"], "ok", "{promoted}");
+    set_limits(&mut peer, &json!([]), &json!([{"folder":root,"allowed":["fixture"]}]));
+    let denied = call(&mut peer, review("desk"));
+    assert_eq!(denied["code"], "refused", "{denied}");
+    let accepted = call(&mut peer, review("fixture"));
+    assert_eq!(accepted["reply"], "delegated", "{accepted}");
+    let child = accepted["tasks"][0]["child"].as_str().unwrap();
+    assert_eq!(finished(&mut peer, child)["cwd"], json!(path));
+    assert_eq!(turn_done(&mut peer, &side, 2)["state"], "done");
+    assert_eq!(turn_count(&mut peer, &parent), 1);
+    assert_eq!(copies(&mut peer, &project).len(), 1);
+    assert_eq!(resume(&mut peer, &parent)["copy_id"], saved["copy_id"]);
+}
+
+#[test]
 fn stop_and_make_independent_in_a_managed_copy_keep_one_folder_and_separate_turns() {
     let dir = TempDir::new();
     let shelf = dir.0.join("Shelf");

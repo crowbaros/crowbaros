@@ -12,7 +12,7 @@ fn target_status(peer: &mut UnixStream, parent: &str, instance: &str) -> String 
     reply["targets"][0]["status"].as_str().unwrap().to_owned()
 }
 
-fn delegate_req(parent: &str, turn: u64, key: &str, instance: &str, brief: &str) -> Value {
+pub(super) fn delegate_req(parent: &str, turn: u64, key: &str, instance: &str, brief: &str) -> Value {
     json!({"op":"delegate","thread":parent,"turn":turn,"key":key,"assignments":[
         {"instance":instance,"model":"fixture","effort":"high","brief":brief,"access":"commands"}]})
 }
