@@ -202,3 +202,63 @@ fn complete_header_and_url_references_accept_their_outer_syntax() {
         assert!(!in_definition(text), "{text}");
     }
 }
+
+#[test]
+fn separating_punctuation_must_end_before_a_reference_is_complete() {
+    let missed: Vec<_> = [
+        "export PASSWORD=$TOKEN[!example-private]",
+        "PASSWORD=$TOKEN,.example-private",
+        "PASSWORD=${TOKEN}],.example-private",
+        "PASSWORD=$TOKEN,.!example-private",
+        "PASSWORD=$TOKEN.],example-private",
+        "PASSWORD=${TOKEN},...example-private",
+        "PASSWORD=${TOKEN},.\u{00a1}example-private",
+    ]
+    .into_iter()
+    .filter(|text| !in_definition(text))
+    .collect();
+    assert!(missed.is_empty(), "{missed:?}");
+}
+
+#[test]
+fn enclosing_argument_quotes_can_close_a_complete_command_reference() {
+    let blocked: Vec<_> = [
+        r#"curl -H "Authorization: Bearer $(gh auth token)""#,
+        r#"curl -d "client_secret=$(gh auth token)""#,
+        r#"Run `curl -H "Authorization: Bearer $(gh auth token)"`."#,
+        r#"curl -H "Authorization: Bearer ${{ secrets.KEY }}""#,
+        "curl -H 'Authorization: Bearer <your token>'",
+    ]
+    .into_iter()
+    .filter(|text| in_definition(text))
+    .collect();
+    assert!(blocked.is_empty(), "{blocked:?}");
+}
+
+#[test]
+fn a_reference_must_fill_the_whole_quoted_header_or_form_value() {
+    let mut missed = Vec::new();
+    for prefix in [r#"curl -H "Authorization: Bearer "#, r#"curl -d "client_secret="#] {
+        for reference in [
+            "$(gh auth token)",
+            "${{ secrets.KEY }}",
+            "$TOKEN",
+            "${TOKEN}",
+            "<your token>",
+        ] {
+            for suffix in [
+                r#" example-private""#,
+                r#"!"#,
+                r#""!"#,
+                r#""'! example-private'"#,
+                r#"!example-private""#,
+            ] {
+                let text = format!("{prefix}{reference}{suffix}");
+                if !in_definition(&text) {
+                    missed.push(text);
+                }
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{missed:?}");
+}

@@ -390,6 +390,8 @@ fn a_private_selection_is_refused_as_a_whole_without_echoing_its_contents() {
     let mut latest = None;
     for text in [
         "Use token=example-private.",
+        "export PASSWORD=$TOKEN[!example-private]",
+        "PASSWORD=$TOKEN,.example-private",
         r#"{"password":"$ummer2026!"}"#,
         r#"export PASSWORD="$(gh auth token)"!"#,
         r#"export PASSWORD="$(gh auth token)"'! example-private'"#,
