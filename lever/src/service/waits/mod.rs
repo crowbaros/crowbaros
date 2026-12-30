@@ -611,6 +611,7 @@ impl Service {
         self.waits.read_proc_events();
         self.gather_departing();
         let keep = self.active_harness_pids(None);
+        let _cleanup = sys::cleanup_pass();
         let reaped = sys::reap_orphans_with_info(&keep);
         for orphan in reaped {
             self.record_reaped_orphan(orphan);

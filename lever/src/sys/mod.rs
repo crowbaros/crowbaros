@@ -38,9 +38,11 @@ pub use process::{
     reap_orphans, reap_orphans_with_info, signal_label, signal_pid, start_time,
 };
 pub(crate) use process::{
-    boot_ticks, command_arguments, is_harness_helper, is_mcp_bridge_process, limit_allocator_arenas,
+    boot_ticks, cleanup_pass, command_arguments, is_harness_helper, is_mcp_bridge_process, limit_allocator_arenas,
     parent_group_session, pid_is_dead,
 };
+#[cfg(test)]
+pub(crate) use process::{in_reaper_test, take_process_scans_for_test};
 pub use signals::{SignalPipe, signal_name};
 #[cfg(test)]
 pub(crate) use spawn::spawn_harness;

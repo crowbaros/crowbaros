@@ -116,6 +116,48 @@ fn killing_one_harness_leaves_another_harness_and_its_children_alive() {
 }
 
 #[test]
+fn one_cleanup_pass_rechecks_a_harness_before_signalling_it() {
+    use std::io::{BufRead, BufReader, Write};
+
+    if !in_reaper_test() {
+        return;
+    }
+    let mut harness = spawn_harness(
+        "sh",
+        &["-c".into(), "read line; sleep 30 & echo $!; wait".into()],
+        &[],
+        &[],
+    )
+    .unwrap();
+    let pid = harness.id();
+    let started = start_time(pid).unwrap();
+    let mut sibling = spawn_harness("cat", &[], &[], &[]).unwrap();
+    let keep = [sibling.id()];
+    take_process_scans_for_test();
+    let pass = cleanup_pass();
+    assert!(has_live_in_process_group(pid, started, &keep));
+    writeln!(harness.stdin.as_mut().unwrap(), "go").unwrap();
+    let mut line = String::new();
+    BufReader::new(harness.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let child: u32 = line.trim().parse().unwrap();
+    assert!(live_of_harness(pid, started, &keep).contains(&child));
+    kill_process_group(pid, started + 1, &keep);
+    assert!(harness.try_wait().unwrap().is_none());
+    kill_all_of_harness(pid, started, &keep);
+    harness.wait().unwrap();
+    wait_until_gone(child);
+    assert!(sibling.try_wait().unwrap().is_none());
+    drop(pass);
+    assert!(take_process_scans_for_test() <= 1);
+    let _next = cleanup_pass();
+    assert!(!descendants(std::process::id()).contains(&pid));
+    assert_eq!(take_process_scans_for_test(), 1);
+    sibling.wait().unwrap();
+}
+
+#[test]
 fn a_command_given_up_on_is_ended_with_what_it_started_even_when_that_ignores_sigterm() {
     let marker = std::env::temp_dir().join(format!("lever-group-{}", random_hex(4)));
     let path = marker.display();

@@ -121,6 +121,7 @@ impl Service {
     /// harness did not, and stops harnesses that have been idle for their
     /// timeout.
     pub fn frames_on_wake(&mut self, log: &mut Log) -> channel::Effects {
+        let _cleanup = crate::sys::cleanup_pass();
         self.wake(log)
     }
 

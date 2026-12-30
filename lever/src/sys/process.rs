@@ -2,9 +2,20 @@
 
 use super::fds::poll;
 use super::spawn::worker_children;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+
+#[cfg(test)]
+thread_local! {
+    static PROCESS_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn take_process_scans_for_test() -> usize {
+    PROCESS_SCANS.take()
+}
 
 pub(crate) fn limit_allocator_arenas() {
     #[cfg(target_env = "gnu")]
@@ -17,43 +28,101 @@ pub(crate) fn limit_allocator_arenas() {
 /// on. A process that left the tree (one whose parent ended before it) is not
 /// found.
 pub fn descendants(pid: u32) -> Vec<u32> {
-    ProcessTree::read(None).descendants(pid)
+    ProcessTree::current(|tree| tree.descendants(pid))
+}
+
+thread_local! {
+    static CLEANUP: RefCell<Option<OnceCell<ProcessTree>>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn cleanup_pass() -> impl Drop {
+    struct Pass(bool);
+
+    impl Drop for Pass {
+        fn drop(&mut self) {
+            if self.0 {
+                CLEANUP.take();
+            }
+        }
+    }
+
+    CLEANUP.with_borrow_mut(|slot| {
+        if slot.is_some() {
+            return Pass(false);
+        }
+        *slot = Some(OnceCell::new());
+        Pass(true)
+    })
 }
 
 #[derive(Default)]
 struct ProcessTree {
     children: HashMap<u32, Vec<u32>>,
-    group: Vec<(u32, u64)>,
+    groups: HashMap<u32, Vec<(u32, u64)>>,
 }
 
 impl ProcessTree {
-    fn read(group: Option<u32>) -> Self {
+    fn current<R>(inspect: impl FnOnce(&Self) -> R) -> R {
+        CLEANUP.with_borrow(|pass| match pass {
+            Some(snapshot) => inspect(snapshot.get_or_init(Self::read)),
+            None => inspect(&Self::read()),
+        })
+    }
+
+    fn for_harness(harness: u32, keep: &[u32], workers: &[u32]) -> Self {
+        CLEANUP.with_borrow(|pass| {
+            let Some(snapshot) = pass else {
+                return Self::read();
+            };
+            let snapshot = snapshot.get_or_init(Self::read);
+            let mut seen = excluded_pids(snapshot, Some(harness), keep, workers);
+            let mut next = own_children();
+            next.push(harness);
+            next.extend(snapshot.groups.get(&harness).into_iter().flatten().map(|&(pid, _)| pid));
+            let mut tree = Self::default();
+            while let Some(pid) = next.pop() {
+                if seen.insert(pid) {
+                    tree.record(pid);
+                    if let Some(children) = task_children(pid) {
+                        next.extend(children);
+                    } else if let Some(children) = snapshot.children.get(&pid) {
+                        next.extend(children);
+                    }
+                }
+            }
+            tree
+        })
+    }
+
+    fn read() -> Self {
         let mut tree = Self::default();
+        #[cfg(test)]
+        PROCESS_SCANS.set(PROCESS_SCANS.get() + 1);
         let Ok(entries) = std::fs::read_dir("/proc") else {
             return tree;
         };
         for entry in entries.flatten() {
-            let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
-                continue;
-            };
-            let Some(stat) = read_stat(pid) else { continue };
-            let Some((_, rest)) = stat.rsplit_once(')') else {
-                continue;
-            };
-            let mut fields = rest.split_ascii_whitespace();
-            let state = fields.next();
-            if let Some(parent) = fields.next().and_then(|p| p.parse::<u32>().ok()) {
-                tree.children.entry(parent).or_default().push(pid);
-            }
-            if let Some(group) = group
-                && !matches!(state, None | Some("Z" | "X"))
-                && fields.next().and_then(|p| p.parse::<u32>().ok()) == Some(group)
-                && let Some(started) = crowbar_ipc::process::start_time_from(&stat)
-            {
-                tree.group.push((pid, started));
+            if let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) {
+                tree.record(pid);
             }
         }
         tree
+    }
+
+    fn record(&mut self, pid: u32) {
+        let Some(stat) = read_stat(pid) else { return };
+        let Some((_, rest)) = stat.rsplit_once(')') else { return };
+        let mut fields = rest.split_ascii_whitespace();
+        let state = fields.next();
+        if let Some(parent) = fields.next().and_then(|p| p.parse::<u32>().ok()) {
+            self.children.entry(parent).or_default().push(pid);
+        }
+        if !matches!(state, None | Some("Z" | "X"))
+            && let Some(group) = fields.next().and_then(|p| p.parse::<u32>().ok())
+            && let Some(started) = crowbar_ipc::process::start_time_from(&stat)
+        {
+            self.groups.entry(group).or_default().push((pid, started));
+        }
     }
 
     fn descendants(&self, pid: u32) -> Vec<u32> {
@@ -86,34 +155,21 @@ pub fn become_subreaper() -> io::Result<()> {
 /// exposes `CONFIG_PROC_CHILDREN`, falling back to scanning `/proc` by `ppid`
 /// on kernels built without it.
 fn own_children() -> Vec<u32> {
+    task_children(std::process::id()).unwrap_or_else(|| {
+        ProcessTree::current(|tree| tree.children.get(&std::process::id()).cloned().unwrap_or_default())
+    })
+}
+
+fn task_children(pid: u32) -> Option<Vec<u32>> {
     let mut found = Vec::new();
     let mut saw_children_file = false;
-    if let Ok(tasks) = std::fs::read_dir("/proc/self/task") {
-        for task in tasks.flatten() {
-            if let Ok(children) = std::fs::read_to_string(task.path().join("children")) {
-                saw_children_file = true;
-                found.extend(children.split_whitespace().filter_map(|p| p.parse::<u32>().ok()));
-            }
+    for task in std::fs::read_dir(format!("/proc/{pid}/task")).ok()?.flatten() {
+        if let Ok(children) = std::fs::read_to_string(task.path().join("children")) {
+            saw_children_file = true;
+            found.extend(children.split_whitespace().filter_map(|p| p.parse::<u32>().ok()));
         }
     }
-    if saw_children_file {
-        return found;
-    }
-    let self_pid = std::process::id();
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return found;
-    };
-    for entry in entries.flatten() {
-        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
-            continue;
-        };
-        if let Some(fields) = stat_fields(pid)
-            && fields.get(1).and_then(|p| p.parse::<u32>().ok()) == Some(self_pid)
-        {
-            found.push(pid);
-        }
-    }
-    found
+    saw_children_file.then_some(found)
 }
 
 /// Returns `true` when `pid` (alive or zombie) belongs to the POSIX process
@@ -757,7 +813,7 @@ fn live_in_process_group(tree: &ProcessTree, pgid: u32, started: u64, excluded: 
         return Vec::new();
     }
     let mut found = Vec::new();
-    for &(pid, birth) in &tree.group {
+    for &(pid, birth) in tree.groups.get(&pgid).into_iter().flatten() {
         if !excluded.contains(&pid)
             && if pid == pgid {
                 birth == started
@@ -778,10 +834,20 @@ fn live_in_process_group(tree: &ProcessTree, pgid: u32, started: u64, excluded: 
 /// Whether any live process remains in fallback POSIX process group `pgid`
 /// started at `started`, excluding `keep_harnesses` and workers.
 pub fn has_live_in_process_group(pgid: u32, started: u64, keep_harnesses: &[u32]) -> bool {
+    if started == 0 || group_gone(pgid) {
+        return false;
+    }
     let workers: Vec<u32> = worker_children().clone();
-    let tree = ProcessTree::read(Some(pgid));
-    let excluded = excluded_pids(&tree, None, keep_harnesses, &workers);
-    !live_in_process_group(&tree, pgid, started, &excluded).is_empty()
+    ProcessTree::current(|tree| {
+        let excluded = excluded_pids(tree, None, keep_harnesses, &workers);
+        !live_in_process_group(tree, pgid, started, &excluded).is_empty()
+    })
+}
+
+fn group_gone(pgid: u32) -> bool {
+    single_process(pgid)
+        .and_then(rustix::process::Pid::from_raw)
+        .is_some_and(|pid| rustix::process::test_kill_process_group(pid) == Err(rustix::io::Errno::SRCH))
 }
 
 fn live_session(pid: u32) -> Option<(u32, u64)> {
@@ -806,7 +872,7 @@ fn include_adopted_children(tree: &ProcessTree, found: &mut Vec<u32>, started: u
     if leaders.is_empty() {
         return;
     }
-    for child in own_children() {
+    for &child in tree.children.get(&std::process::id()).into_iter().flatten() {
         if excluded.contains(&child) || found.contains(&child) {
             continue;
         }
@@ -826,13 +892,15 @@ fn include_adopted_children(tree: &ProcessTree, found: &mut Vec<u32>, started: u
 /// detached children reparented to Lever), excluding workers and other active
 /// harnesses.
 pub fn live_of_harness(harness: u32, started: u64, keep_harnesses: &[u32]) -> Vec<u32> {
+    if started == 0 || group_gone(harness) && start_time(harness).is_none() {
+        return Vec::new();
+    }
     let mut found = Vec::new();
     // Snapshot worker PIDs without holding the mutex across `/proc` scans.
     let workers: Vec<u32> = worker_children().clone();
-    let tree = ProcessTree::read(Some(harness));
+    let tree = ProcessTree::for_harness(harness, keep_harnesses, &workers);
     let excluded = excluded_pids(&tree, Some(harness), keep_harnesses, &workers);
-    if started != 0
-        && !excluded.contains(&harness)
+    if !excluded.contains(&harness)
         && start_time(harness) == Some(started)
         && !matches!(process_state(harness), None | Some('Z' | 'X'))
     {
@@ -884,9 +952,12 @@ pub fn kill_all_of_harness(harness: u32, started: u64, keep_harnesses: &[u32]) {
 /// after `started`), used as fallback teardown when control groups are
 /// unavailable.
 pub fn kill_process_group(pgid: u32, started: u64, keep_harnesses: &[u32]) {
+    if started == 0 || group_gone(pgid) {
+        return;
+    }
     hold_and_kill(|| {
         let workers: Vec<u32> = worker_children().clone();
-        let tree = ProcessTree::read(Some(pgid));
+        let tree = ProcessTree::for_harness(pgid, keep_harnesses, &workers);
         let excluded = excluded_pids(&tree, None, keep_harnesses, &workers);
         live_in_process_group(&tree, pgid, started, &excluded)
     });
@@ -917,12 +988,31 @@ pub(crate) fn pid_is_dead(pid: u32) -> bool {
 }
 
 #[cfg(test)]
+pub(crate) fn in_reaper_test() -> bool {
+    const ALONE: &str = "REAPER_TEST_IN_A_PROCESS_OF_ITS_OWN";
+    if std::env::var_os(ALONE).is_some() {
+        become_subreaper().unwrap();
+        return true;
+    }
+    let thread = std::thread::current();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", thread.name().unwrap(), "--nocapture", "--test-threads=1"])
+        .env(ALONE, "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
     use std::time::{Duration, Instant};
-
-    const ALONE: &str = "REAPER_TEST_IN_A_PROCESS_OF_ITS_OWN";
 
     #[cfg(target_env = "gnu")]
     #[test]
@@ -931,7 +1021,7 @@ mod tests {
         if std::env::var_os(CHILD).is_none() {
             let module = module_path!().split_once("::").unwrap().1;
             let name = "workers_share_the_existing_arenas_without_setting_the_harness_environment";
-            let output = Command::new(std::env::current_exe().unwrap())
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
                     &format!("{module}::{name}"),
@@ -1061,26 +1151,9 @@ mod tests {
 
     #[test]
     fn orphan_reaper_and_pgid_check_capture_start_time_and_pgrp() {
-        if std::env::var_os(ALONE).is_none() {
-            let module = module_path!().split_once("::").unwrap().1;
-            let output = Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    &format!("{module}::orphan_reaper_and_pgid_check_capture_start_time_and_pgrp"),
-                    "--nocapture",
-                    "--test-threads=1",
-                ])
-                .env(ALONE, "1")
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
+        if !in_reaper_test() {
             return;
         }
-        become_subreaper().unwrap();
         let mut harness =
             crate::sys::spawn_harness("sh", &["-c".into(), "(sleep 2; exit 9) & echo $!".into()], &[], &[]).unwrap();
         let harness_pid = harness.id();

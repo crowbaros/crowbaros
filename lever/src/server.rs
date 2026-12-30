@@ -807,6 +807,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
     let peer_deadlines = options.peer_deadlines;
     let mut peers: Vec<Peer> = Vec::new();
     let mut next_peer_id: u64 = 1;
+    let mut cleanup = sys::cleanup_pass();
     let stop_sig = loop {
         if let Some(sig) = signals.take_signal() {
             break sig;
@@ -1005,7 +1006,9 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         } else {
             soonest_timeout_ms(service.poll_timeout_ms(), next_peer_deadline, now)
         };
+        drop(cleanup);
         sys::poll(&mut pollfds, timeout_ms).map_err(|e| format!("poll failed: {e}"))?;
+        cleanup = sys::cleanup_pass();
 
         if pollfds[0].revents & libc::POLLIN != 0
             && let Some(sig) = signals.take_signal()
@@ -1169,6 +1172,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         peers.retain(|_| iter.next().unwrap_or(true));
     };
 
+    drop(cleanup);
     service.cancel_integrations();
     peers.clear();
     drop(tool_listener);
