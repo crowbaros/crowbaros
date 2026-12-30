@@ -1160,6 +1160,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         peers.retain(|_| iter.next().unwrap_or(true));
     };
 
+    service.cancel_integrations();
     peers.clear();
     drop(tool_listener);
     drop(surface_listener);

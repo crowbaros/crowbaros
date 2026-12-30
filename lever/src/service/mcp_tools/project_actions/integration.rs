@@ -554,7 +554,12 @@ impl Service {
         })
     }
 
+    pub(crate) fn cancel_integrations(&self) {
+        self.mcp.integrations.cancel(None, None);
+    }
+
     pub(in crate::service) fn stop_integrations(&mut self) {
+        self.cancel_integrations();
         self.mcp.integrations.waiting.clear();
         #[cfg(feature = "test-support")]
         if let Some(release) = self.mcp.integrations.release_on_shutdown.take() {
