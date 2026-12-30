@@ -6,7 +6,7 @@ use crowbar_protocol::lever::{
     PairedThreadsRequest as Request, ReviewThreadMove, ThreadDeparture,
 };
 
-fn share(owner: &RunningLever, pair: &FleetPair, accept_moves: bool) -> (UnixStream, FleetDestination) {
+pub(super) fn share(owner: &RunningLever, pair: &FleetPair, accept_moves: bool) -> (UnixStream, FleetDestination) {
     let mut peer = handshake(&owner.person);
     let action = FleetRequest::ShareThreads {
         pair: pair.clone(),
@@ -33,7 +33,7 @@ fn share(owner: &RunningLever, pair: &FleetPair, accept_moves: bool) -> (UnixStr
     )
 }
 
-fn ask(machine: &RunningLever, action: Request) -> Result<Answer, String> {
+pub(super) fn ask(machine: &RunningLever, action: Request) -> Result<Answer, String> {
     let mut person = handshake(&machine.person);
     ClientRequest::PairedThreads(Box::new(action))
         .write_to(&mut person)

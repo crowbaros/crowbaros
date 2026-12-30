@@ -1,7 +1,7 @@
 use super::*;
 use crowbar_protocol::lever::{
-    DefinitionPath, FleetHomeCall, FleetHomeReport, HomeFile, HomeOffer, HomeReview, HomeSelection,
-    LinkedProjectRequest, ReviewHome, SharedDefinition,
+    DefinitionPath, FleetHomeCall, FleetHomeReport, HomeFile, HomeOffer, HomeReview, HomeSelection, LinkedGoalTask,
+    LinkedProjectRequest, PairedThreadsReply, PairedThreadsRequest, ReviewHome, SharedDefinition,
 };
 use std::fs;
 
@@ -366,6 +366,35 @@ fn editing_the_source_closing_a_route_or_revoking_either_pairing_ends_an_unconfi
 }
 
 #[test]
+fn home_and_thread_routes_keep_separate_permissions_until_the_pairing_is_removed() {
+    let m = Machines::new();
+    let revision = save(&m.owner, STYLE, "Short sentences.", None);
+    let (mut files, offer, remote) = m.share(selection(&revision, &[STYLE]));
+    let (mut sharing, threads) = threads::share(&m.owner, &m.pair, true);
+    let refresh = |destination| {
+        threads::ask(
+            &m.reader,
+            PairedThreadsRequest::Refresh {
+                destination,
+                after: None,
+            },
+        )
+    };
+    assert_eq!(report(&m.reader, &threads, inspect()), FleetReport::VerificationOnly {});
+    assert!(refresh(remote.clone()).is_err());
+    let (mut peer, review) = m.preview(&review_file(&remote, &offer, STYLE));
+    assert!(
+        matches!(refresh(threads.clone()), Ok(PairedThreadsReply::Refreshed { destination, .. }) if destination == threads)
+    );
+    assert_eq!(catalog(&m.reader)["paths"], json!([]));
+    revoke(&m.owner, &m.pair);
+    assert!(read(&mut files).is_err());
+    assert!(read(&mut sharing).is_err());
+    assert_eq!(apply(&mut peer, &review)["reply"], "error");
+    assert_eq!(catalog(&m.reader)["paths"], json!([]));
+}
+
+#[test]
 fn linking_carries_nothing_and_only_a_current_link_can_receive_its_project_definitions() {
     let m = Machines::new();
     let there = projects::project(&m.owner, &m.a.0.join("Manuscript"), None);
@@ -389,6 +418,17 @@ fn linking_carries_nothing_and_only_a_current_link_can_receive_its_project_defin
         projects::ask(&m.reader, wrong)
             .unwrap_err()
             .contains("does not share a project")
+    );
+    let targets = LinkedProjectRequest::GoalTask {
+        operation: Box::new(LinkedGoalTask::Targets {
+            link: Box::new(link.clone()),
+            address: remote.address,
+        }),
+    };
+    assert!(
+        projects::ask(&m.reader, targets)
+            .unwrap_err()
+            .contains("assignment route")
     );
     let mut query = review_file(&remote, &offer, &source);
     let mut person = handshake(&m.reader.person);

@@ -6,7 +6,9 @@ mod worker;
 pub(crate) use hub::{Fleet, MAX_CONNECTIONS, Update};
 pub(crate) use worker::{ProjectContact, ProjectJob, Route, Transfer};
 
-use crowbar_protocol::lever::{DefinitionPath, ErrorCode, FleetCopy, FleetMachine, FleetPair, FleetReply, ProjectPlace};
+use crowbar_protocol::lever::{
+    DefinitionPath, ErrorCode, FleetCopy, FleetMachine, FleetPair, FleetReply, ProjectPlace,
+};
 use std::borrow::Cow;
 
 pub(crate) fn saved_pairs(state: &std::path::Path) -> Option<(FleetMachine, Vec<FleetPair>)> {
