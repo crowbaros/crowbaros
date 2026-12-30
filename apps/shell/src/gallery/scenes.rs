@@ -2063,6 +2063,10 @@ pub(super) fn scene(name: &str) -> Scene {
         | "delegate-recheck"
         | "delegate-unknown"
         | "delegates-editing"
+        | "delegate-test-editing"
+        | "delegate-mode"
+        | "delegate-mode-independent"
+        | "delegate-mode-refused"
         | "delegate-editing" => delegates(name),
         "delegates-waiting" | "delegates-waiting-held" | "delegates-waiting-message" | "delegates-project-queue" => {
             waiting_delegates(name)
@@ -2371,7 +2375,8 @@ fn delegates(name: &str) -> Scene {
         TaskRecovery, TaskRetry, TaskState, TaskSummary,
     };
     let cwd = "/home/crowbar/checkouts/tide";
-    let work = name.ends_with("-editing");
+    let choosing_mode = name.starts_with("delegate-mode");
+    let work = name.ends_with("-editing") || choosing_mode;
     let title = if work {
         "Fix the retry limit"
     } else {
@@ -2381,7 +2386,7 @@ fn delegates(name: &str) -> Scene {
         name,
         "delegate-finding" | "delegate-stale" | "delegate-proof" | "delegate-recheck" | "delegate-unknown"
     );
-    let done = name == "delegates-done" || evidence;
+    let done = name == "delegates-done" || evidence || choosing_mode;
     let failed = name == "delegates-failed";
     let closed_repeat = matches!(name, "delegates-repeat-failed" | "delegates-repeat-stopped");
     let retrying = matches!(name, "delegates-retrying" | "delegate-child-retrying");
@@ -2481,7 +2486,7 @@ fn delegates(name: &str) -> Scene {
             "failed"
         } else if failed {
             if id == "tests" { "failed" } else { "stopped" }
-        } else if id == "tests" {
+        } else if id == "tests" && !work {
             "waiting"
         } else {
             "working"
@@ -2497,7 +2502,7 @@ fn delegates(name: &str) -> Scene {
             fleet: (name == "delegate-paired-child").then(paired::source),
             access,
             mode: String::new(),
-            independent: false,
+            independent: name == "delegate-mode-independent" && id == "restart",
             thread: "parent".into(),
             task: id.into(),
             group: "retry".into(),
@@ -2514,7 +2519,9 @@ fn delegates(name: &str) -> Scene {
         row.mode = Some(
             if access.limited() {
                 "read-only+never"
-            } else if name == "delegates-editing" && id == "restart" {
+            } else if name == "delegate-mode-refused"
+                || matches!(name, "delegates-editing" | "delegate-mode-independent") && id == "restart"
+            {
                 "ask-first"
             } else {
                 "full-access"
@@ -2556,6 +2563,11 @@ fn delegates(name: &str) -> Scene {
             copy: None,
             changes: work
                 .then(|| match id {
+                    "restart" | "tests" if name != "delegates-editing" => TaskChanges {
+                        reported: vec!["worker/store.rs".into()],
+                        reported_count: 1,
+                        ..TaskChanges::default()
+                    },
                     "restart" => TaskChanges {
                         reported: vec!["worker/store.rs".into()],
                         reported_count: 3,
@@ -2582,7 +2594,7 @@ fn delegates(name: &str) -> Scene {
             group_stopped: name == "delegates-stopped",
             return_pending: false,
             report: Default::default(),
-            independent: false,
+            independent: parent.independent,
             id: id.into(),
             group: "retry".into(),
             group_purpose: Some(if name == "delegates-continuing" {
@@ -2678,9 +2690,10 @@ fn delegates(name: &str) -> Scene {
                 | "delegate-brief-whole"
                 | "delegate-child-retrying"
                 | "delegate-editing"
-        ) || evidence)
+        ) || evidence
+            || choosing_mode)
             && id == "restart")
-            || (name == "delegate-question" && id == "tests")
+            || (matches!(name, "delegate-question" | "delegate-test-editing") && id == "tests")
         {
             let mut work = turn(
                 1,
@@ -2715,26 +2728,51 @@ fn delegates(name: &str) -> Scene {
                 work.answer.clear();
                 work.acts.clear();
             }
-            if name == "delegate-editing" {
+            if name == "delegate-editing" || choosing_mode {
                 work = turn(
                     1,
                     "Save the retry count with the job so a restart can’t reset it.",
-                    "The count now goes into `worker/store.py` beside the next attempt. I’m running the recovery test.",
+                    if choosing_mode {
+                        "I saved the retry count in `worker/store.rs` beside the next attempt. The recovery test passed."
+                    } else {
+                        "The count now goes into `worker/store.rs` beside the next attempt. I’m running the recovery test."
+                    },
+                    if choosing_mode {
+                        TurnState::Done
+                    } else {
+                        TurnState::Working
+                    },
+                    (assigned_ago, if choosing_mode { assigned_ago - secs } else { 0 }),
+                );
+                work.acts = after(
+                    &work.answer,
+                    vec![
+                        act("a1", "edit", "worker/store.rs", ActState::Done, None),
+                        act(
+                            "a2",
+                            "command",
+                            "cargo test --test recovery",
+                            if choosing_mode {
+                                ActState::Done
+                            } else {
+                                ActState::Working
+                            },
+                            None,
+                        ),
+                    ],
+                );
+            }
+            if name == "delegate-test-editing" {
+                work = turn(
+                    1,
+                    "Test a restart after the second failed attempt.",
+                    "I added a test in `worker/store.rs` that loads a saved job and checks its remaining attempts.",
                     TurnState::Working,
                     (assigned_ago, 0),
                 );
                 work.acts = after(
                     &work.answer,
-                    vec![
-                        act("a1", "edit", "worker/store.py", ActState::Done, None),
-                        act(
-                            "a2",
-                            "command",
-                            "pytest tests/test_recovery.py",
-                            ActState::Working,
-                            None,
-                        ),
-                    ],
+                    vec![act("a1", "edit", "worker/store.rs", ActState::Done, None)],
                 );
             }
             if evidence {
@@ -2806,7 +2844,7 @@ fn delegates(name: &str) -> Scene {
     }
     let repeat = RecoveryAction::SendAgain { task: "tests".into() }.request("parent", &ask.tasks);
     let mut parent = resumed("parent", title, cwd, vec![intro, ask]);
-    if work {
+    if work && name != "delegate-mode-refused" {
         parent.mode = Some("full-access".into());
     }
     if closed_repeat {
@@ -2835,7 +2873,11 @@ fn delegates(name: &str) -> Scene {
         let mut result = turn(
             3,
             "Results for turn 2.",
-            "The limit holds in a single run. After a restart, the worker forgets the count and can try three more times. Save the count with the job and test a restart after the second attempt.",
+            if choosing_mode {
+                "The worker now saves the retry count with the job. The recovery test passes after a restart."
+            } else {
+                "The limit holds in a single run. After a restart, the worker forgets the count and can try three more times. Save the count with the job and test a restart after the second attempt."
+            },
             TurnState::Done,
             (10, 3),
         );
@@ -2860,6 +2902,10 @@ fn delegates(name: &str) -> Scene {
     } else {
         events.push(connected(Some(parent)));
     }
+    let mut modes = offer();
+    if work && let AgentEvent::Offer(offer) = &mut modes {
+        offer.instance = Some("opencode".into());
+    }
     events.extend([
         home(),
         instances(),
@@ -2867,9 +2913,19 @@ fn delegates(name: &str) -> Scene {
             threads,
             finished: true,
         },
-        offer(),
+        modes,
         efforts(),
     ]);
+    if name == "delegate-mode" {
+        then.push(Then::AnswerMode);
+    }
+    if name == "delegate-mode-refused" {
+        then.push(Then::Event(Box::new(AgentEvent::Error {
+            code: crowbar_protocol::lever::ErrorCode::InvalidMode,
+            message: "This child can’t have more access than its parent. Change the parent’s access first or make this thread independent.".into(),
+            request: None,
+        })));
+    }
     if evidence {
         use crowbar_protocol::lever::{DelegateEvidence, EvidenceSource, EvidenceTurn};
         let revision = (name != "delegate-unknown").then(|| "aed1c7d06b0bf184d3b283e0547c4f906fe7a552".to_string());

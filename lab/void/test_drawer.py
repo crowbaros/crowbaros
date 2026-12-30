@@ -95,6 +95,36 @@ class ProjectGallery(unittest.TestCase):
             ('nested', []), ('grandchild', []), ('project-queue', []),
         ])
 
+    def test_open_delegate_captures_follow_both_editors_and_the_mode_keyboard_path(self):
+        steps = []
+        keys = []
+
+        def run(tool, *args):
+            self.assertEqual(tool, 'wtype')
+            keys.extend(arg for arg in args if not arg.startswith('-') and not arg.isdigit())
+
+        def capture(number, name, **options):
+            if number is not None:
+                self.assertEqual(number, len(steps))
+                steps.append((name, list(keys)))
+            else:
+                self.assertEqual(name, 'independent')
+            keys.clear()
+
+        with patch.object(project_gallery, 'gallery_scene') as scene:
+            scene.return_value.__enter__.return_value = run, capture, 0, 0
+            project_gallery.open_delegate()
+        self.assertEqual([args[0] for args, _ in scene.call_args_list], [
+            'delegate-editing', 'delegate-test-editing', 'delegate-child',
+            'delegate-mode', 'delegate-mode-refused', 'delegate-mode-independent',
+        ])
+        self.assertEqual(steps, [
+            ('first-editor', []), ('second-editor', []), ('files-only', []), ('finished', []),
+            ('mode-focus', ['Tab']), ('modes', ['Return']), ('stricter-focus', ['shift', 'Tab', 'shift']),
+            ('draft', ['Return', 'Check the count again']), ('refused', []),
+            ('independent-modes', ['Tab', 'Return']),
+        ])
+
     def test_generated_image_captures_move_past_the_reply_actions_to_files_and_viewer(self):
         focus = iter(['reply-menu', 'copy-reply', 'files', 'viewer'])
         current = 'inline'
