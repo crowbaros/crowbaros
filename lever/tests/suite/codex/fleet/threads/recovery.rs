@@ -167,3 +167,53 @@ fn revoking_the_pair_before_release_cancels_the_move_without_retiring_the_source
     assert!(!page.threads[0].archived);
     assert!(departures.is_empty());
 }
+
+#[test]
+fn two_reviewed_destinations_cannot_both_receive_one_conversation_even_when_the_first_move_is_interrupted() {
+    let a = TempDir::new();
+    let b = TempDir::new();
+    let c = TempDir::new();
+    let owner = start(&a.0);
+    let intended = start(&b.0);
+    let other = start(&c.0);
+    let first = pair_machines(&owner, &intended);
+    let second = pair_machines(&owner, &other);
+    assert_eq!(first.peer.name, second.peer.name);
+    assert_ne!(first.peer.id, second.peer.id);
+    let (_one, to) = share(&intended, &first.reversed(), true);
+    let (_two, elsewhere) = share(&other, &second.reversed(), true);
+    let id = completed(&owner, "Choose the heading");
+    let selected = proposed(&owner, &to, &id);
+    let competing = proposed(&owner, &elsewhere, &id);
+    let mut later = Relay::start(&owner, competing.clone());
+    let mut earlier = Relay::start(&owner, selected.clone());
+    earlier.ready();
+    drop(packet(&mut earlier.source));
+    earlier.disconnect();
+    later.ready();
+    assert_eq!(later.source.read(&mut [0; 2]).unwrap(), 0);
+    later.disconnect();
+    assert!(ask(&owner, review_at(&elsewhere, &id)).is_err());
+    assert!(ask(&owner, Request::Move { review: competing }).is_err());
+    let (page, pending) = list_threads(&owner, None, None);
+    assert!(page.threads[0].archived);
+    assert_eq!(pending[0].review.transfer, selected.transfer);
+    assert!(pending[0].received.is_none());
+    assert!(list_threads(&intended, None, None).0.threads.is_empty());
+    assert!(list_threads(&other, None, None).0.threads.is_empty());
+    let arrived = move_to(&owner, &selected);
+    let (active, _) = list_threads(&intended, None, None);
+    assert_eq!(active.threads.len(), 1);
+    assert_eq!(active.threads[0].thread, arrived);
+    assert!(list_threads(&other, None, None).0.threads.is_empty());
+    assert_eq!(list_threads(&owner, None, None).1[0].received.as_ref(), Some(&arrived));
+    let db = rusqlite::Connection::open(owner.database()).unwrap();
+    let retained: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM meta WHERE key='thread_delivery:'||?1)",
+            [&id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(!retained);
+}
