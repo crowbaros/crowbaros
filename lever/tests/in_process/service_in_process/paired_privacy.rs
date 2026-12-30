@@ -259,3 +259,36 @@ fn local_and_remote_lists_follow_the_same_live_desktop_question() {
         machine.service.shutdown(&mut machine.log).unwrap();
     }
 }
+
+#[test]
+fn a_desktop_share_never_starts_if_its_privacy_marker_cannot_be_saved() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.state.lock().unwrap().snapshot = foot_multi_window_snapshot();
+    let (mut svc, handle, mut log, _) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    let sent = svc.handle_request(1, false, false, &json!({"op":"send","text":"Look"}), &mut log);
+    let thread = sent.reply.unwrap()["thread"].as_str().unwrap().to_owned();
+    drive_init_and_session(&mut svc, &handle, &mut log, &thread, "ses-term", "ask-first");
+    let (auth, session) = mcp_credentials(&handle, &thread);
+    let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_mark BEFORE UPDATE OF private_activity ON turns
+        BEGIN SELECT RAISE(ABORT,'unavailable'); END;",
+    )
+    .unwrap();
+    let refused = svc.handle_request(
+        81,
+        false,
+        true,
+        &json!({"op":"mcp-call","auth":auth,"session":session,
+        "tool":"read_terminal","arguments":{"id":"0x1","scope":"visible"}}),
+        &mut log,
+    );
+    assert!(refused.broadcasts.is_empty());
+    let reply = refused.reply.unwrap();
+    assert_eq!(reply["ok"], false);
+    assert!(reply["text"].as_str().unwrap().contains("keep this turn private"));
+    db.execute_batch("DROP TRIGGER reject_mark").unwrap();
+    finish_turn(&mut svc, &handle, &mut log, &thread, 1);
+    svc.shutdown(&mut log).unwrap();
+}
