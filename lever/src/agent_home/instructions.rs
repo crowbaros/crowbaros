@@ -230,7 +230,7 @@ mod tests {
             ];
             let entries: Vec<_> = descriptions.into_iter().enumerate().map(|(i, (scope, len))| {
                 let path = DefinitionPath::try_from(format!("{scope}/skills/check-{i}/SKILL.md")).unwrap();
-                (Skill { path, blob: Oid::zero() }, (len > 0).then(|| "é".repeat(len)))
+                (Skill { path, blob: Oid::from_bytes(&[0; 20]).unwrap() }, (len > 0).then(|| "é".repeat(len)))
             }).collect();
             let original = compose(files);
             let mut given = original.clone();
