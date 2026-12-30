@@ -214,7 +214,7 @@ fn private_value(name: &str, value: Word<'_>, next: Option<Word<'_>>) -> bool {
             return value.quoted().is_none_or(|s| !s.is_empty() && !header_reference(s));
         }
         if scheme(unwrapped(value.raw)) {
-            return next.is_some_and(|v| v.literal());
+            return next.is_some_and(Word::literal);
         }
     }
     value.literal()
@@ -264,10 +264,11 @@ fn assignment<'a>(previous: &str, word: Word<'a>, following: impl Iterator<Item 
             continue;
         }
         let form = inline
+            && unwrapped(name).bytes().any(|b| b.is_ascii_lowercase())
             && reference_end(value.source)
                 .and_then(|rest| rest.strip_prefix('&'))
                 .is_some_and(starts_assignment)
-            && word.form();
+            && (word.form() || value.form());
         if form || name == "--header" && header_argument(value) {
             continue;
         }
