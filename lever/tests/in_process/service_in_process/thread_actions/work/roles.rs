@@ -452,3 +452,79 @@ fn a_return_requires_the_same_project_and_current_model_and_an_attached_child() 
         "1"
     );
 }
+
+#[test]
+fn a_failed_fresh_reviewer_cannot_be_replaced_by_an_old_thread_in_its_report() {
+    let pair = two_models(FULL);
+    let parent = pair.caller.clone();
+    let mut work = Working {
+        parent: parent.clone(),
+        pair,
+        child: String::new(),
+    };
+    let start = |work: &mut Working, key: &str| {
+        let call =
+            json!({"op":"delegate","thread":parent,"turn":1,"key":key,"assignments":[assignment("reviewer", MODEL)]});
+        let started = service_request(&mut work.pair, &call);
+        assert_eq!(started["reply"], "delegated", "{started}");
+        let child = started["tasks"][0]["child"].as_str().unwrap().to_owned();
+        work.child.clone_from(&child);
+        groups::open_offering(work, &child, key, FULL, MODEL, offered_models());
+        work.prompt_in(&child, 1).unwrap();
+        child
+    };
+    let older = start(&mut work, "older");
+    work.end(&older, 1);
+    let before = targets(&mut work.pair);
+    assert_eq!(before["saved"]["members"][0]["child"], older, "{before}");
+    let fresh = start(&mut work, "fresh");
+    assert_ne!(older, fresh);
+    work.pair.harness.push_event(HarnessEvent::PromptFinished {
+        thread_id: fresh.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Failed("Example failure".into()),
+    });
+    work.pair.service.on_harness_readable(&mut work.pair.log);
+    work.settle(&fresh);
+    assert_eq!(
+        work.text("SELECT state FROM tasks WHERE child_thread=?1 AND person_chose", &fresh),
+        "failed"
+    );
+    work.end(&parent, 1);
+    assert!(work.prompt_in(&parent, 2).is_some());
+    work.pair.selected(HarnessEvent::CatalogUpdated {
+        thread_id: parent.clone(),
+        catalog: Some(offered_models()),
+        current_model: Some(MODEL.into()),
+        current_mode: Some(FULL.into()),
+        effort_changed: false,
+    });
+    let catalog = targets(&mut work.pair);
+    assert_eq!(catalog["targets"][0]["status"], "available", "{catalog}");
+    assert!(
+        catalog["targets"][0]["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["id"] == MODEL
+                && m["efforts"]
+                    .as_array()
+                    .is_some_and(|levels| levels.contains(&json!("high")))),
+        "{catalog}"
+    );
+    let mut changed = assignment("reviewer", MODEL);
+    changed["continue_child"] = json!(older);
+    let call = call_for(&work.pair, "replacement", &[changed]);
+    let card = work.pair.request(&call);
+    let detail = card["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("Requested: Role reviewer") && detail.contains(&older),
+        "{detail}"
+    );
+    assert_eq!(work.pair.answer(&card, "no")["reply"], "ok");
+    refused(&work.pair.next(), "declined");
+    assert_eq!(
+        work.text("SELECT CAST(count(*) AS TEXT) FROM tasks WHERE child_thread=?1", &older),
+        "1"
+    );
+}

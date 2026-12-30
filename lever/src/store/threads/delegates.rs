@@ -522,13 +522,19 @@ impl Store {
             .conn
             .prepare(&standing_choices_of(
                 "t.id,t.instance,t.model,t.effort,t.limited_to AS limited_to,
-                 (SELECT summary FROM fleet_outbox WHERE task=t.id) AS remote",
+                 (SELECT summary FROM fleet_outbox WHERE task=t.id) AS remote,
+                 (SELECT value->>'$.choice' FROM meta WHERE key='task_role:'||t.id) AS choice",
             ))
             .map_err(failed)?
             .query_map(params![thread, turn as i64], |row| {
+                let mut target = task_target(row)?;
+                target.saved = row
+                    .get::<_, Option<String>>("choice")?
+                    .map(|value| from_json(row, "choice", &value))
+                    .transpose()?;
                 Ok(StandingChoice {
                     task: row.get(0)?,
-                    target: task_target(row)?,
+                    target,
                     remote: row
                         .get::<_, Option<String>>("remote")?
                         .map(|value| from_json(row, "remote", &value))
@@ -550,6 +556,11 @@ impl Store {
         }
         for (choice, access) in chosen.iter_mut().zip(limits) {
             choice.target.access = access;
+            if let Some(saved) = &mut choice.target.saved {
+                for member in &mut saved.members {
+                    member.access = access;
+                }
+            }
         }
         Ok(chosen)
     }
@@ -1172,21 +1183,7 @@ impl Store {
                     )
                     .map_err(|e| format!("could not save the task: {e}"))?;
                 if let Some(role) = request.role(choice) {
-                    let saved = crowbar_protocol::lever::TaskRole {
-                        team: request.team.clone().or_else(|| prior.as_ref()?.team.clone()),
-                        team_revision: match &request.team_offer {
-                            Some(team) => team.source.as_ref().and(role.revision.clone()),
-                            None => prior.as_ref().and_then(|role| role.team_revision.clone()),
-                        },
-                        team_source: match &request.team_offer {
-                            Some(team) => team.source.clone(),
-                            None => prior.and_then(|role| role.team_source),
-                        },
-                        role: role.offer.clone(),
-                        revision: role.offer.source.as_ref().and(role.revision.clone()),
-                        supplied: None,
-                    };
-                    let data = serde_json::to_string(&saved).map_err(|e| e.to_string())?;
+                    let data = members::assigned_role(request, choice, role, prior.as_deref(), person_chose.then(|| plan.access()))?;
                     self.conn.execute(
                         "INSERT INTO meta (key,value) VALUES ('task_role:'||?1,?2)",
                         params![id, data],

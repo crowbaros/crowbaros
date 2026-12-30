@@ -1,7 +1,60 @@
 use super::{Assignment, DelegateGroup, IN_OWN_COPY, LIMITED_ACCESS, Store, from_json, limited_to};
-use crate::store::PreviousRole;
-use crowbar_protocol::lever::{MemberTarget, TaskRole, Teammate};
+use crate::store::{PreviousRole, ResolvedRole};
+use crowbar_protocol::lever::{DelegateAccess, MemberTarget, SavedChoice, SavedMember, TaskRole, Teammate};
 use rusqlite::{OptionalExtension, params};
+
+#[derive(serde::Serialize)]
+struct AssignedRole {
+    #[serde(flatten)]
+    task: TaskRole,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    choice: Option<SavedChoice>,
+}
+
+pub(super) fn assigned_role(
+    request: &DelegateGroup,
+    assignment: &Assignment,
+    role: &ResolvedRole,
+    prior: Option<&TaskRole>,
+    chosen: Option<DelegateAccess>,
+) -> Result<String, String> {
+    let team = request.team_offer.as_ref();
+    let task = TaskRole {
+        team: request.team.clone().or_else(|| prior?.team.clone()),
+        team_revision: match team {
+            Some(team) => team.source.as_ref().and(role.revision.clone()),
+            None => prior.and_then(|role| role.team_revision.clone()),
+        },
+        team_source: match team {
+            Some(team) => team.source.clone(),
+            None => prior.and_then(|role| role.team_source.clone()),
+        },
+        role: role.offer.clone(),
+        revision: role.offer.source.as_ref().and(role.revision.clone()),
+        supplied: None,
+    };
+    let choice = chosen.map(|access| SavedChoice {
+        team: request.team.clone(),
+        team_source: team
+            .and_then(|team| team.source.as_ref())
+            .map(|source| source.selected.clone()),
+        team_blob: team.and_then(|team| team.blob.clone()),
+        messages: request.messages,
+        members: vec![SavedMember {
+            role: role.offer.name.clone(),
+            source: role.offer.source.as_ref().map(|source| source.selected.clone()),
+            blob: role.offer.blob.clone(),
+            target: MemberTarget {
+                instance: assignment.instance.clone(),
+                model: assignment.model.clone(),
+                effort: assignment.effort.clone(),
+            },
+            access,
+            continue_child: assignment.continue_child.clone(),
+        }],
+    });
+    serde_json::to_string(&AssignedRole { task, choice }).map_err(|error| error.to_string())
+}
 
 fn failed(error: rusqlite::Error) -> String {
     format!("could not check previous teammates: {error}")

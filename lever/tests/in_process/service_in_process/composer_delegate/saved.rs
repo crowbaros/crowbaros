@@ -307,3 +307,66 @@ fn a_substitute_role_on_the_same_model_still_needs_confirmation() {
     }
     assert_eq!(task_count(&db), 0);
 }
+
+fn begin_reviewer(parent: &mut Parent, turn: u64) {
+    let member = &choice()["choice"]["members"][1];
+    let role = json!({"kind":"saved","choice":{"members":[member]}});
+    let reply = send(&mut parent.svc, &mut parent.log, &parent.thread, &role);
+    assert_eq!(reply["turn"], turn, "{reply}");
+    parent.prompted(turn);
+}
+
+fn assignment_for(role: &str) -> Value {
+    let mut choices = target("gpt-5.4");
+    choices[0]["role"] = json!(role);
+    choices
+}
+
+fn require_replacement(parent: &mut Parent, choices: Value) {
+    let before = task_count(&parent.db);
+    let call = delegate_call(&parent.auth, "replacement", choices);
+    let asked = parent.svc.handle_request(2, false, true, &call, &mut parent.log);
+    assert!(asked.reply.is_none(), "{:?}", asked.reply);
+    let deadline = std::time::Instant::now() + LIMIT;
+    loop {
+        let effects = parent.svc.on_wake(&mut parent.log);
+        for reply in effects.replies {
+            assert_ne!(
+                reply.peer_id, 2,
+                "Substitution went through without approval: {}",
+                reply.message
+            );
+        }
+        if let Some(card) = effects.broadcasts.into_iter().find(|b| b.message["event"] == "request") {
+            let text = card.message["detail"].as_str().unwrap();
+            assert!(text.contains("Requested: Role reviewer"), "{text}");
+            assert_eq!(parent.answers(&card.message["request"], "no")["ok"], false);
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(task_count(&parent.db), before);
+}
+
+#[test]
+fn a_failed_reviewer_cannot_be_replaced_by_a_different_role_in_its_report() {
+    let dir = TempDir::new();
+    let mut parent = Parent::new(&dir);
+    let whenever = json!({"op":"set-delegation","expected":{},"delegation":{"when":"whenever-useful"}});
+    assert_eq!(parent.ask(&whenever)["reply"], "ok");
+    begin_reviewer(&mut parent, 2);
+    let first = parent.gives("first", assignment_for("reviewer"));
+    assert!(parent.chose(&first));
+    parent.child_ends(&first, failed());
+    let (_, report) = parent.reported(2);
+    assert_eq!(report["state"], "failed");
+    require_replacement(&mut parent, assignment_for("researcher"));
+    let again = parent.gives("retry", assignment_for("reviewer"));
+    assert!(parent.chose(&again));
+    parent.child_ends(&again, failed());
+    let (_, report) = parent.reported(3);
+    assert_eq!(report["state"], "failed");
+    require_replacement(&mut parent, assignment_for("researcher"));
+    parent.svc.shutdown(&mut parent.log).unwrap();
+}

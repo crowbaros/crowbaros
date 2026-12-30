@@ -10027,7 +10027,10 @@ Request:
   selection and any pending approval intact.
   Choosing a target starts no task. Lever asks for confirmation if the
   parent changes an explicit choice, adds an assignment or substitutes a
-  different saved definition when calling `delegate`.
+  different saved definition when calling `delegate`. If the assignment
+  fails, its result turn keeps the requested role and the choice to
+  start fresh or return to a particular child. A replacement still
+  needs confirmation.
 
 Reply:
 

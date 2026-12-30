@@ -4,7 +4,7 @@ use super::choice::Elsewhere;
 use super::{Service, ThreadMeta};
 use crate::store::{DelegateGroup, FleetGroup};
 use crowbar_protocol::lever::{
-    Assignment, DelegationWhen, HANDOFF_TITLE, TurnDelegate, full_mode_name, mode_description,
+    Assignment, DelegationWhen, HANDOFF_TITLE, SavedChoice, SavedMember, TurnDelegate, full_mode_name, mode_description,
 };
 use std::fmt::Write as _;
 
@@ -54,15 +54,7 @@ fn target_names(assignments: &[Assignment]) -> String {
     }
 }
 
-fn same_target(target: &TurnDelegate, choice: &Assignment) -> bool {
-    target.matches_assignment(&choice.instance, &choice.model, &choice.effort)
-}
-
-fn matches_choice(target: &TurnDelegate, request: &DelegateGroup) -> bool {
-    let Some(saved) = &target.saved else {
-        return request.team.is_none()
-            && matches!(request.assignments.as_slice(), [choice] if same_target(target, choice) && choice.role.is_none());
-    };
+fn matches_team(saved: &SavedChoice, request: &DelegateGroup) -> bool {
     saved.team == request.team
         && saved.messages == request.messages
         && saved.team_source.as_ref()
@@ -72,14 +64,33 @@ fn matches_choice(target: &TurnDelegate, request: &DelegateGroup) -> bool {
                 .and_then(|team| team.source.as_ref())
                 .map(|source| &source.selected)
         && saved.team_blob.as_ref() == request.team_offer.as_ref().and_then(|team| team.blob.as_ref())
-        && saved.members.len() == request.assignments.len()
-        && saved.members.iter().zip(&request.assignments).all(|(pick, choice)| {
-            pick.matches(choice)
-                && request.role(choice).is_some_and(|role| {
-                    role.offer.source.as_ref().map(|source| &source.selected) == pick.source.as_ref()
-                        && pick.blob == role.offer.blob
-                })
+}
+
+fn matches_member(pick: &SavedMember, choice: &Assignment, request: &DelegateGroup) -> bool {
+    pick.matches(choice)
+        && request.role(choice).is_some_and(|role| {
+            role.offer.source.as_ref().map(|source| &source.selected) == pick.source.as_ref()
+                && pick.blob == role.offer.blob
         })
+}
+
+fn matches_choice(target: &TurnDelegate, request: &DelegateGroup, assignments: &[Assignment]) -> bool {
+    match &target.saved {
+        Some(saved) => {
+            matches_team(saved, request)
+                && saved.members.len() == assignments.len()
+                && saved
+                    .members
+                    .iter()
+                    .zip(assignments)
+                    .all(|(pick, choice)| matches_member(pick, choice, request))
+        }
+        None => {
+            request.team.is_none()
+                && matches!(assignments, [choice] if choice.role.is_none()
+            && target.matches_assignment(&choice.instance, &choice.model, &choice.effort))
+        }
+    }
 }
 
 fn starts_after(after: &[u32]) -> Option<String> {
@@ -321,7 +332,7 @@ impl Service {
     fn replaced_choice(&self, request: &DelegateGroup) -> Result<Option<Replaced>, String> {
         let (thread, turn) = (request.thread.as_str(), request.turn);
         if let Some(requested) = self.recorded().turn_delegate(thread, turn)? {
-            let exact = !request.is_outgoing() && matches_choice(&requested, request);
+            let exact = !request.is_outgoing() && matches_choice(&requested, request, &request.assignments);
             let already_assigned = self
                 .recorded()
                 .turn_has_other_group(thread, turn, &request.key)
@@ -343,10 +354,11 @@ impl Service {
         let chosen = self.recorded().standing_choices(thread, turn)?;
         let kept = !request.is_outgoing()
             && chosen.iter().all(|choice| choice.remote.is_none())
-            && request
-                .assignments
-                .iter()
-                .all(|choice| chosen.iter().any(|item| same_target(&item.target, choice)));
+            && request.assignments.iter().all(|choice| {
+                chosen
+                    .iter()
+                    .any(|item| matches_choice(&item.target, request, std::slice::from_ref(choice)))
+            });
         if chosen.is_empty() || kept {
             return Ok(None);
         }
