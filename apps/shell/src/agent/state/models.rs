@@ -54,16 +54,21 @@ impl AgentState {
             .is_none_or(|i| i.config.kind.permits_mode(mode))
     }
 
+    pub(crate) fn offer_known(&self) -> bool {
+        self.offer_known
+            && (self.thread_instance.parent.is_none() || self.offer_instance.as_deref() == self.active_instance())
+    }
+
     pub(crate) fn offered_modes(&self) -> impl Iterator<Item = &ModeInfo> {
         self.modes.iter().filter(|mode| {
             self.permits_mode(&mode.id)
                 && (!is_auto_mode(&mode.id) || self.auto_unavailable().is_none())
-                && (self.task_parent().is_none() || self.offer_known())
+                && (self.thread_instance.parent.is_none() || self.offer_known())
         })
     }
 
     pub(crate) fn picker_modes(&self) -> Vec<&str> {
-        if self.task_parent().is_none()
+        if self.thread_instance.parent.is_none()
             && self.modes.is_empty()
             && !self.configured_access(self.active_instance())
             && self.access_problem().is_none()
@@ -605,7 +610,7 @@ impl AgentState {
         self.modes_error.is_some()
             || self.models.is_empty()
             || self.modes.is_empty()
-            || self.task_parent().is_some() && !self.offer_known()
+            || self.thread_instance.parent.is_some() && !self.offer_known()
     }
 
     /// Whether Lever has reported the effort levels for `(instance, model)`.
@@ -860,7 +865,12 @@ impl AgentState {
     }
 
     pub(crate) fn mode_options_available(&self) -> bool {
-        self.options_ready() && self.task_parent().is_none_or(|parent| !parent.access.limited())
+        self.options_ready()
+            && self
+                .thread_instance
+                .parent
+                .as_deref()
+                .is_none_or(|parent| !parent.access.limited())
     }
 
     pub(crate) fn selection_busy(&self) -> bool {
@@ -896,7 +906,8 @@ impl AgentState {
         if self.mode_locked()
             || !self.permits_mode(mode)
             || is_auto_mode(mode) && self.auto_unavailable().is_some()
-            || (self.task_parent().is_some() || self.access_problem().is_some()) && !self.picker_modes().contains(&mode)
+            || (self.thread_instance.parent.is_some() || self.access_problem().is_some())
+                && !self.picker_modes().contains(&mode)
         {
             return ModePick::Refused;
         }

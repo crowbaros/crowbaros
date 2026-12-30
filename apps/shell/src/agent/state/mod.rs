@@ -2158,10 +2158,6 @@ impl AgentState {
         &self.models
     }
 
-    pub(crate) fn offer_known(&self) -> bool {
-        self.offer_known && (self.task_parent().is_none() || self.offer_instance.as_deref() == self.active_instance())
-    }
-
     pub(crate) fn catalog_epoch(&self) -> u64 {
         self.catalog_epoch
     }

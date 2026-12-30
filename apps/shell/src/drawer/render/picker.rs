@@ -591,8 +591,7 @@ fn picker_action(button: Stateful<Div>, intent: AgentIntent, cx: &mut Context<Ag
             intent,
             AgentIntent::Pick(Run::Settings | Run::RememberMode(_))
                 | AgentIntent::Action(ThreadAction::OpenSettings { .. })
-        ) || matches!(intent, AgentIntent::Pick(Run::PickMode(_)))
-            && this.model.read(cx).agent.state().task_parent().is_some()
+        ) || matches!(intent, AgentIntent::Pick(Run::PickMode(_))) && this.mode_only_picker(cx)
         {
             this.close_picker(false, w, cx);
         }
@@ -1029,7 +1028,7 @@ impl AgentSurface {
                     && let Some((_, target)) = this.picker_harness.mode_focus.take()
                     && target.is_focused(w)
                 {
-                    if this.model.read(cx).agent.state().task_parent().is_some() {
+                    if this.mode_only_picker(cx) {
                         this.close_picker(false, w, cx);
                     } else {
                         w.focus(&this.picker_search.focus_handle(cx), cx);

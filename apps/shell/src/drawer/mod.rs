@@ -2798,6 +2798,11 @@ impl AgentSurface {
         }
     }
 
+    fn mode_only_picker(&self, cx: &App) -> bool {
+        let agent = &self.model.read(cx).agent;
+        agent.state().task_parent().is_some() && agent.picking_retry().is_none()
+    }
+
     /// Brings up the picker of Model, effort, and mode, or puts it away.
     pub(crate) fn toggle_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Debounce re-open when the outside-click that closed the picker landed on its toggle button.
@@ -2815,8 +2820,7 @@ impl AgentSurface {
         self.picker_harness = PickerHarness::default();
         self.picker_search.update(cx, |input, cx| input.set_text("", cx));
         self.dispatch_intent(AgentIntent::PickerOpened, window, cx);
-        let agent = &self.model.read(cx).agent;
-        if agent.state().task_parent().is_none() || agent.picking_retry().is_some() {
+        if !self.mode_only_picker(cx) {
             window.focus(&self.picker_search.focus_handle(cx), cx);
         }
         cx.notify();
