@@ -124,7 +124,8 @@ CREATE TABLE IF NOT EXISTS copy_applications (
     copy TEXT PRIMARY KEY NOT NULL,
     start TEXT NOT NULL REFERENCES points(id) ON DELETE CASCADE,
     point TEXT NOT NULL REFERENCES integrations(point) ON DELETE CASCADE,
-    revision TEXT NOT NULL
+    revision TEXT NOT NULL,
+    evidence TEXT NOT NULL
 ) WITHOUT ROWID;";
 
 pub(crate) type Digest = [u8; 32];

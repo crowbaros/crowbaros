@@ -55,15 +55,27 @@ pub(crate) fn integrate(peer: &mut UnixStream, project: &Value, id: &Value, path
 }
 
 pub(crate) fn expire(lever: &RunningLever, point: &Value) {
-    let db = rusqlite::Connection::open(lever.state.join("recovery.db")).unwrap();
+    let mut db = rusqlite::Connection::open(lever.state.join("recovery.db")).unwrap();
+    let tx = db.transaction().unwrap();
+    let point = point.as_str().unwrap();
     assert_eq!(
-        db.execute(
+        tx.execute(
             "UPDATE integrations SET receipt=json_set(receipt,'$.at',unixepoch()-8*86400) WHERE point=?1",
-            [point.as_str().unwrap()],
+            [point],
         )
         .unwrap(),
         1
     );
+    assert_eq!(
+        tx.execute(
+            "UPDATE points SET at=(SELECT receipt->>'$.at' FROM integrations WHERE point=?1)
+             WHERE id=?1 OR parent=?1",
+            [point],
+        )
+        .unwrap(),
+        2
+    );
+    tx.commit().unwrap();
 }
 
 #[test]

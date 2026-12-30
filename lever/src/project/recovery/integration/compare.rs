@@ -92,7 +92,7 @@ fn source_incomplete(current: &history::Snapshot, missing: &BTreeSet<PathBuf>, p
         || partial
 }
 
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct CopyEdits {
     pub(super) contributed: BTreeSet<String>,
     pub(super) remaining: BTreeSet<String>,

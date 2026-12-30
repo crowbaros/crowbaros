@@ -42,12 +42,11 @@ impl Evidence {
         self.period.expired(self.application.at, unix_now())
     }
 
-    pub(super) fn current(&self) -> bool {
-        self.due()
-            && self
-                .application
-                .still_applied(&self.keeper, &self.source, &self.registered)
-            && (self.settings_current)()
+    pub(super) fn hold_result(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
+        let held = self
+            .application
+            .hold_result(&self.keeper, &self.source, &self.registered)?;
+        (self.due() && (self.settings_current)()).then_some(held)
     }
 
     fn inspect(self, plan: Plan) -> Option<Box<Checked>> {

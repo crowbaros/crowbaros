@@ -488,7 +488,7 @@ impl Service {
             let outcomes = entries
                 .chunk_by(|a, b| a.removal.batch == b.removal.batch)
                 .flat_map(|batch| match &evidence {
-                    Some(proof) => removal::remove_if_applied(batch, || proof.current()),
+                    Some(proof) => removal::remove_if_applied(batch, || proof.hold_result()),
                     None => removal::remove(batch),
                 })
                 .collect();

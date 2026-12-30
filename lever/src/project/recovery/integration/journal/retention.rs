@@ -1,6 +1,8 @@
 use super::*;
+use crate::project::recovery::keep::Change;
 use compare::CopyEdits;
 use rusqlite::Transaction;
+use std::sync::MutexGuard;
 
 pub(crate) struct Application {
     pub(crate) project: String,
@@ -24,12 +26,31 @@ fn complete(receipt: &IntegrationReceipt, source: &Source, edits: &CopyEdits) ->
         && selected.all(|change| change.blocked.is_none() && receipt.written.contains(&change.path))
 }
 
+fn evidence(receipt: &IntegrationReceipt, edits: &CopyEdits, changes: &[Change]) -> String {
+    fingerprint((
+        &receipt.point,
+        &receipt.project,
+        &receipt.destination,
+        &receipt.destination_revision,
+        &receipt.sources,
+        &receipt.selected,
+        &receipt.written,
+        edits,
+        changes,
+    ))
+}
+
 pub(super) fn remember(
+    book: &Book,
     tx: &Transaction<'_>,
     receipt: &IntegrationReceipt,
     plan: &Plan,
     selection: &compare::Selection,
 ) -> Result<()> {
+    if receipt.state != IntegrationState::Applied || selection.revisions.is_empty() {
+        return Ok(());
+    }
+    let changes = book.changes(&original(&receipt.point))?;
     for source in &plan.sources {
         let id = &source.copy.id;
         if let Some(revision) = selection.revisions.get(id)
@@ -37,8 +58,14 @@ pub(super) fn remember(
             && complete(receipt, source, edits)
         {
             tx.execute(
-                "INSERT INTO copy_applications(copy,start,point,revision) VALUES (?1,?2,?3,?4)",
-                params![id, start_id(&source.copy), receipt.point, revision],
+                "INSERT INTO copy_applications(copy,start,point,revision,evidence) VALUES (?1,?2,?3,?4,?5)",
+                params![
+                    id,
+                    start_id(&source.copy),
+                    receipt.point,
+                    revision,
+                    evidence(receipt, edits, &changes)
+                ],
             )?;
         }
     }
@@ -67,28 +94,48 @@ impl Keeper {
 
 impl Application {
     pub(crate) fn matches_copy(&self, keeper: &Keeper, source: &Source, registered: &[String]) -> bool {
-        self.check(keeper, source, registered, true).unwrap_or(false)
+        self.hold(keeper, source, registered, true).is_some()
     }
 
-    pub(crate) fn still_applied(&self, keeper: &Keeper, source: &Source, registered: &[String]) -> bool {
-        self.check(keeper, source, registered, false).unwrap_or(false)
+    pub(crate) fn hold_result<'a>(
+        &self,
+        keeper: &'a Keeper,
+        source: &Source,
+        registered: &[String],
+    ) -> Option<MutexGuard<'a, ()>> {
+        self.hold(keeper, source, registered, false)
     }
 
-    fn check(&self, keeper: &Keeper, source: &Source, registered: &[String], inspect_copy: bool) -> Result<bool> {
+    fn hold<'a>(
+        &self,
+        keeper: &'a Keeper,
+        source: &Source,
+        registered: &[String],
+        inspect_copy: bool,
+    ) -> Option<MutexGuard<'a, ()>> {
         if source.copy.id != self.copy || !keeper.settled() {
-            return Ok(false);
+            return None;
         }
-        let _lock = keeper.restoring.try_lock().map_err(|_| stale())?;
-        let book = keeper.open()?;
-        let (revision, edits): (String, String) = book.conn.query_row(
-            "SELECT a.revision,e.value FROM copy_applications a JOIN integrations i ON i.point=a.point
+        let guard = keeper.restoring.try_lock().ok()?;
+        self.check(&keeper.open().ok()?, source, registered, inspect_copy)
+            .ok()?
+            .then_some(guard)
+    }
+
+    fn check(&self, book: &Book, source: &Source, registered: &[String], inspect_copy: bool) -> Result<bool> {
+        let (revision, edits, saved): (String, String, String) = book.conn.query_row(
+            "SELECT a.revision,e.value,a.evidence FROM copy_applications a JOIN integrations i ON i.point=a.point
              JOIN json_each(i.receipt,'$.copy_edits') e ON e.key=a.copy
-             WHERE a.copy=?1 AND a.start=?2 AND a.point=?3",
-            params![self.copy, start_id(&source.copy), self.point],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+             JOIN points p ON p.id=i.point AND p.project=i.project AND p.parent IS NULL
+             JOIN points w ON w.id=('apply-'||i.point) AND w.project=i.project AND w.parent=i.point
+             WHERE a.copy=?1 AND a.start=?2 AND a.point=?3 AND p.at=?4 AND w.at=?4
+               AND p.ended AND NOT (p.partial OR p.stopped OR p.interrupted OR w.interrupted)
+               AND p.missing='[]' AND p.scope=w.scope",
+            params![self.copy, start_id(&source.copy), self.point, self.at],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
         let edits: CopyEdits = serde_json::from_str(&edits).map_err(|_| stale())?;
-        let receipt = get(&book, &self.project, &self.point)?;
+        let receipt = get(book, &self.project, &self.point)?;
         let mut sources = receipt.sources.iter().filter(|item| item.copy == self.copy);
         let Some(item) = sources.next() else { return Ok(false) };
         if sources.next().is_some()
@@ -98,7 +145,7 @@ impl Application {
             || item.basis.is_some()
             || receipt.at != self.at
             || !complete(&receipt, source, &edits)
-            || pending(&book, &self.point)?
+            || pending(book, &self.point)?
         {
             return Ok(false);
         }
@@ -107,13 +154,23 @@ impl Application {
         let Some(point) = book.point(&apply)? else {
             return Ok(false);
         };
-        if !point.ended || point.parent.as_ref() != Some(&self.point) || point.scope != root {
+        if !point.ended
+            || !point.staged
+            || point.partial
+            || point.stopped
+            || !point.missing.is_empty()
+            || point.scope != root
+        {
             return Ok(false);
         }
-        if inspect_copy && !compare::matches_application(&book, &source.copy, registered, &item.start, &revision)? {
+        if inspect_copy && !compare::matches_application(book, &source.copy, registered, &item.start, &revision)? {
             return Ok(false);
         }
-        for change in book.changes(&apply)? {
+        let changes = book.changes(&apply)?;
+        if evidence(&receipt, &edits, &changes) != saved {
+            return Ok(false);
+        }
+        for change in changes {
             for entry in [change.before, change.after].into_iter().flatten() {
                 if book.contents(&entry.digest)?.is_none() {
                     return Ok(false);
@@ -121,6 +178,6 @@ impl Application {
             }
         }
         let places = Places::for_integration(&root, registered)?;
-        Ok(verified_result(&book, &receipt, &places))
+        Ok(verified_result(book, &receipt, &places))
     }
 }

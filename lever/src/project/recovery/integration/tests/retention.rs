@@ -39,7 +39,47 @@ fn a_copy_needs_the_same_owner_turn_and_complete_saved_files_even_after_restart(
             > 0
     );
     assert!(!matches(source));
-    assert!(!application.still_applied(&kit.keeper, source, &kit.plan.registered));
+    assert!(
+        application
+            .hold_result(&kit.keeper, source, &kit.plan.registered)
+            .is_none()
+    );
+}
+
+#[test]
+fn inconsistent_recovery_evidence_prevents_automatic_removal() {
+    for damage in [
+        "DELETE FROM files WHERE after=0 AND point LIKE 'apply-%'",
+        "UPDATE integrations SET receipt=json_set(receipt,'$.selected[0].id','other')",
+        "UPDATE points SET at=at-1 WHERE id LIKE 'apply-%'",
+        "UPDATE points SET partial=1 WHERE id LIKE 'i-%'",
+        "UPDATE points SET interrupted=1 WHERE id LIKE 'apply-%'",
+    ] {
+        let kit = Kit::new(&[("page", b"start")], 1);
+        kit.edit(0, "page", "proposed");
+        let application = applied(&kit);
+        let book = kit.keeper.open().unwrap();
+        assert_eq!(book.conn.execute(damage, []).unwrap(), 1);
+        assert!(
+            !application.matches_copy(&kit.keeper, &kit.plan.sources[0], &kit.plan.registered),
+            "{damage}"
+        );
+        assert_eq!(fs::read(kit.copy(0).join("page")).unwrap(), b"proposed");
+    }
+}
+
+#[test]
+fn recovery_cannot_reverse_an_application_while_its_copy_is_committed_for_erasure() {
+    let kit = Kit::new(&[("page", b"start")], 1);
+    kit.edit(0, "page", "proposed");
+    let application = applied(&kit);
+    let source = &kit.plan.sources[0];
+    let hold = application
+        .hold_result(&kit.keeper, source, &kit.plan.registered)
+        .unwrap();
+    assert!(kit.keeper.restoring.try_lock().is_err());
+    drop(hold);
+    assert!(kit.keeper.restoring.try_lock().is_ok());
 }
 
 #[test]
@@ -115,5 +155,9 @@ fn a_partial_copy_and_a_complete_copy_keep_separate_evidence_in_one_receipt() {
     assert!(applications[0].matches_copy(&kit.keeper, &kit.plan.sources[0], &kit.plan.registered));
     assert!(!applications[0].matches_copy(&kit.keeper, &kit.plan.sources[1], &kit.plan.registered));
     fs::write(kit.root.join("page"), "later work").unwrap();
-    assert!(!applications[0].still_applied(&kit.keeper, &kit.plan.sources[0], &kit.plan.registered));
+    assert!(
+        applications[0]
+            .hold_result(&kit.keeper, &kit.plan.sources[0], &kit.plan.registered)
+            .is_none()
+    );
 }

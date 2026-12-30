@@ -143,7 +143,7 @@ fn save_result(
         return Err(missing());
     }
     if let Some((plan, selection)) = applied {
-        retention::remember(&tx, receipt, plan, selection)?;
+        retention::remember(book, &tx, receipt, plan, selection)?;
     }
     if receipt.state.resolved() {
         tx.execute("DELETE FROM points WHERE parent=?1 AND ended", [&receipt.point])?;

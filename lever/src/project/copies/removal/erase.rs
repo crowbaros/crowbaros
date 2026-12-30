@@ -10,6 +10,7 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::PermissionsExt;
+use std::sync::MutexGuard;
 use std::time::Instant;
 
 const INTERRUPTED: &str = "Lever couldn’t finish removing this copy. Check access to its folder and restart Lever.";
@@ -171,13 +172,14 @@ impl<'a> Staged<'a> {
         Ok(())
     }
 
-    fn erase(self) -> Result<()> {
+    fn erase(self, application: Option<MutexGuard<'_, ()>>) -> Result<()> {
         let saved = Saved::read(&self.parent, self.removal)?.ok_or_else(|| failure(CHANGED))?;
         let name = format!(".discard-{}", self.removal.nonce);
         if !self.erasing {
             self.directory()?;
             rename(&self.parent, &self.name, &name)?;
         }
+        drop(application);
         let dir = root(&self.parent, &name, self.copy)?.ok_or_else(|| failure(CHANGED))?;
         empty(&dir, Path::new(""), &saved)?;
         root(&self.parent, &name, self.copy)?.ok_or_else(|| failure(CHANGED))?;
@@ -188,10 +190,14 @@ impl<'a> Staged<'a> {
 }
 
 pub(crate) fn remove(approved: &[Approved]) -> Vec<Outcome> {
-    remove_if_applied(approved, || false)
+    remove_if_applied(approved, || None)
 }
 
-pub(crate) fn remove_if_applied(approved: &[Approved], applied: impl FnOnce() -> bool) -> Vec<Outcome> {
+pub(crate) fn remove_if_applied<'a>(
+    approved: &[Approved],
+    hold_result: impl FnOnce() -> Option<MutexGuard<'a, ()>>,
+) -> Vec<Outcome> {
+    let mut application = None;
     let staged: Vec<_> = approved.iter().map(Staged::open).collect();
     let checked = staged
         .iter()
@@ -201,8 +207,11 @@ pub(crate) fn remove_if_applied(approved: &[Approved], applied: impl FnOnce() ->
             Err(error) => Err(error.clone()),
         })
         .and_then(|()| {
-            if approved.iter().any(|item| item.removal.automatic) && (approved.len() != 1 || !applied()) {
-                return Err(failure(CHANGED));
+            if approved.iter().any(|item| item.removal.automatic) {
+                if approved.len() != 1 {
+                    return Err(failure(CHANGED));
+                }
+                application = Some(hold_result().ok_or_else(|| failure(CHANGED))?);
             }
             Ok(())
         });
@@ -220,7 +229,7 @@ pub(crate) fn remove_if_applied(approved: &[Approved], applied: impl FnOnce() ->
                         Err(_) => Outcome::Interrupted,
                     };
                 }
-                match folder.erase() {
+                match folder.erase(application.take()) {
                     Ok(()) => Outcome::Removed,
                     Err(_) => Outcome::Interrupted,
                 }
@@ -268,12 +277,13 @@ mod tests {
         assert!(matches!(remove(&entries).as_slice(), [Outcome::Kept(_)]));
         assert!(path.join("page").exists());
         assert!(matches!(
-            remove_if_applied(&entries, || false).as_slice(),
+            remove_if_applied(&entries, || None).as_slice(),
             [Outcome::Kept(_)]
         ));
         assert!(path.join("page").exists());
+        let recovery = std::sync::Mutex::new(());
         assert!(matches!(
-            remove_if_applied(&entries, || true).as_slice(),
+            remove_if_applied(&entries, || recovery.try_lock().ok()).as_slice(),
             [Outcome::Removed]
         ));
         assert!(!path.exists());
