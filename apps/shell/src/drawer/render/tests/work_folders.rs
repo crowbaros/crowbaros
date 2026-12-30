@@ -225,7 +225,7 @@ fn an_action_opened_from_a_draft_starts_in_the_copy_the_draft_chose(cx: &mut Tes
 
 #[gpui::test]
 fn an_earlier_copy_keeps_the_chosen_turn_and_draft_when_cancelled_and_retried(cx: &mut TestAppContext) {
-    let (model, commands) = desk(cx, false);
+    let (model, commands) = desk(cx, true);
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
     win.simulate_resize(size(px(360.), px(540.)));
@@ -241,16 +241,19 @@ fn an_earlier_copy_keeps_the_chosen_turn_and_draft_when_cancelled_and_retried(cx
     folder(&view, win, &json!({"recovery_points":points}));
     assert!(has(win, Role::Button, "Before turn 5 · Rework the ending, t-book"));
     assert!(!has(win, Role::Button, "Before turn 2 · Rework the ending, t-book"));
-    focus_button(win, "Show all 5 recovery points");
-    win.simulate_keystrokes("enter");
-    win.update(gpui::Window::simulate_next_frame);
-    win.run_until_parked();
-    let area = view.read_with(win, |v, _| v.project_review_scroll().bounds());
-    let row = control_bounds(&view, win, "copy-new:before:t-book:2").unwrap();
-    assert!(
-        row.top() >= area.top() - px(1.) && row.bottom() <= area.bottom() + px(1.),
-        "{row:?} {area:?}"
-    );
+    assert!(has(win, Role::Button, "Show all 5 recovery points"));
+    focus_button(win, "Before turn 3 · Rework the ending, t-book");
+    for (key, id) in [("tab", "copy-points"), ("enter", "copy-new:before:t-book:2")] {
+        win.simulate_keystrokes(key);
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        let area = view.read_with(win, |v, _| v.project_review_scroll().bounds());
+        let row = control_bounds(&view, win, id).unwrap();
+        assert!(
+            row.top() >= area.top() - px(1.) && row.bottom() <= area.bottom() + px(1.),
+            "{id} {row:?} {area:?}"
+        );
+    }
     win.simulate_keystrokes("enter");
     let started = copies(&commands);
     assert_eq!(started.len(), 1);

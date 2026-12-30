@@ -3,7 +3,7 @@ mod versions;
 
 use super::*;
 use crate::agent::controller::{DraftPlace, FolderAction, FolderPicker, StartsIn, WorkPlace, left_out};
-use crate::drawer::focus::{reveal_picker_row, track_picker_focus_with};
+use crate::drawer::focus::{reveal_on_focus, reveal_picker_row, track_picker_focus_with};
 use crowbar_protocol::lever::{CopyStart, GitStarts, ProjectCopyStatus, ReviewCopies};
 
 const SHOWN_BRANCHES: usize = 5;
@@ -563,14 +563,16 @@ impl AgentSurface {
                 earlier = earlier.child(self.choice_row(choice, connected, p, window, cx));
             }
             if points.len() > most {
-                earlier = earlier.child(div().flex().child(self.button(
+                let more = self.button(
                     "copy-points",
                     format!("Show all {} recovery points", points.len()),
                     ThreadAction::WorkFolder(FolderAction::RecoveryPoints),
                     connected,
                     p,
                     cx,
-                )));
+                );
+                let more = reveal_on_focus(more, &[self.project_review_scroll()], window, cx);
+                earlier = earlier.child(div().flex().child(more));
             }
             list = list.child(earlier);
         }
