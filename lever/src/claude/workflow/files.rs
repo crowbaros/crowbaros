@@ -280,7 +280,7 @@ impl Content {
         let blocks = content.as_array().into_iter().flatten();
         if !user || !self.prompted {
             let text = match content.as_str() {
-                Some(text) => strip_share_fences(text).to_string(),
+                Some(text) => strip_share_fences(text),
                 None => visible_share_blocks(
                     blocks
                         .clone()

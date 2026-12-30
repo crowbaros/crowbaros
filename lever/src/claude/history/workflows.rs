@@ -17,15 +17,15 @@ pub(super) fn load<'a>(
     let mut folders = MAX_HELPER_FILES;
     for turn in &mut replay.turns {
         let mut rows = Vec::new();
-        for group in std::mem::take(&mut turn.turn.subagents) {
-            rows.push(group);
-            let group = rows.last_mut().unwrap();
-            let Some(run) = replay.workflows.agent(&group.harness_session_id) else {
+        for mut group in std::mem::take(&mut turn.turn.subagents) {
+            let Some(run) = replay
+                .workflows
+                .agent(&group.harness_session_id)
+                .filter(|_| *remaining > 0 && folders > 0 && children.len() < MAX_HELPER_FILES)
+            else {
+                rows.push(group);
                 continue;
             };
-            if *remaining == 0 || folders == 0 || children.len() >= MAX_HELPER_FILES {
-                continue;
-            }
             folders -= 1;
             let changes = snapshot(
                 root,
@@ -68,6 +68,7 @@ pub(super) fn load<'a>(
             if !readers.is_empty() && readers.iter().all(|sub| sub.state != "interrupted") {
                 group.state = "done".into();
             }
+            rows.push(group);
             rows.extend(readers);
         }
         turn.turn.subagents = rows;

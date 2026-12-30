@@ -2022,6 +2022,8 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let recovery = blocks.iter().find(|v| v["op"] == "recover-tasks").unwrap().clone();
     let stop_group = blocks.iter().find(|v| v["op"] == "stop-group").unwrap().clone();
     let stop_command = blocks.iter().find(|v| v["op"] == "stop-command").unwrap().clone();
+    let stop_subagent = blocks.iter().find(|v| v["op"] == "stop-subagent").unwrap().clone();
+    let steer_subagent = blocks.iter().find(|v| v["op"] == "steer-subagent").unwrap().clone();
     let promotion = blocks.iter().find(|v| v["op"] == "promote").unwrap().clone();
     let requests: Vec<_> = blocks
         .iter()
@@ -2124,7 +2126,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
 
     let server_ops = doc_ops.clone();
     let server = std::thread::spawn(move || {
-        for turn_case in 0..45 {
+        for turn_case in 0..47 {
             let (mut stream, _) = listener.accept().expect("accept client");
             let ver = read_framed(&mut stream);
             assert_eq!(ver, json!({ "version": 1 }));
@@ -2320,6 +2322,14 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                 (44, "decisions") => {
                     assert_eq!(req, query_decisions);
                     write_framed(&mut stream, &reply_decisions);
+                }
+                (45, "stop-subagent") => {
+                    assert_eq!(req, stop_subagent);
+                    write_framed(&mut stream, &reply_ok);
+                }
+                (46, "steer-subagent") => {
+                    assert_eq!(req, steer_subagent);
+                    write_framed(&mut stream, &reply_ok);
                 }
                 (42 | 43, "projects") => {
                     assert_eq!(req, json!({"op":"projects"}));
@@ -2822,6 +2832,21 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     assert!(decisions.out.contains("Check references"));
     assert!(decisions.out.contains("r-01a2b3c4d5e6"));
     assert!(decisions.out.contains("crowbar-agent --resume t-01a2b3c4d5e6"));
+    let stopped = lab.run(&["stop-subagent", "t-01a2b3c4d5e6", "sub-01a2b3c4d5e6", "7"], "");
+    assert_eq!(stopped.status, 0, "{stopped:?}");
+    assert_eq!(stopped.err, "Asked the subagent to stop.\n");
+    let sent = lab.run(
+        &[
+            "steer-subagent",
+            "t-01a2b3c4d5e6",
+            "sub-112233445566",
+            "9",
+            "Check the map too.",
+        ],
+        "",
+    );
+    assert_eq!(sent.status, 0, "{sent:?}");
+    assert_eq!(sent.err, "The subagent took the message.\n");
     server.join().unwrap();
     assert_eq!(*sent_ops.lock().unwrap(), doc_ops);
 }

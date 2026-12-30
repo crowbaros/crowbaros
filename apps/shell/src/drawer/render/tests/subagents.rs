@@ -243,7 +243,7 @@ fn native_subagent_replacement_ignores_a_late_reply_and_stale_keyboard_action(cx
     win.update(|w, cx| {
         view.update(cx, |v, cx| {
             v.action(crate::agent::ThreadAction::StopSubagent(target.clone()), w, cx);
-        })
+        });
     });
     win.run_until_parked();
     assert!(controls(&rx).is_empty());
