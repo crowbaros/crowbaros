@@ -82,10 +82,13 @@ details out of public evidence. Use `--no-build` only to try driver edits.
   run. End with the model and harness that did the work.
 - Once asked to merge, merge when the `CI passed` check is green, then delete
   the branch.
-- CI in github runs again on `main` after every merge, and catches two changes that pass
-  alone but fail together. When `main` fails, fixing it comes before other
-  work: the person whose merge came last opens a pull request with the fix and
-  a test.
+- CI in github runs again on `main` after merges, and catches two changes that pass
+  alone but fail together. Merges that land during a run are tested together
+  by the next one, and a cancelled run on an earlier merge only means that a
+  newer run covers it. When `main` fails, fixing it comes before other work.
+  Any merge since the last run that passed can be the cause. The person whose
+  merge came last finds it, and whoever merged it opens a pull request with
+  the fix and a test.
 
 ## Establishing correctness
 
@@ -117,7 +120,7 @@ specification as carefully as the implementation.
 ## Checks
 
 - CI is [`.github/workflows/ci.yml`](.github/workflows/ci.yml). It runs on every
-  pull request and every push to `main`, and on `main` as each week starts.
+  pull request, on `main` after merges, and on `main` as each week starts.
   A failure then is a week of Void's updates meeting `main`: whoever sees it
   first fixes it, before other work. Every run checks the workflow and its
   [classifier](.github/workflows/classify.py) in `Workflow`. The classifier

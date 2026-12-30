@@ -9,7 +9,7 @@ Environment inputs:
   EVENT     GitHub event name (`pull_request`, `push`, `schedule`, ...)
   PR_BASE   Base SHA for `pull_request`
   PR_HEAD   Head SHA for `pull_request`
-  BEFORE    Previous SHA for `push`
+  PASSED    SHAs `main`'s runs passed on, for `push`
   AFTER     Current SHA for `push`
   GITHUB_OUTPUT  Optional path to append outputs to
 """
@@ -367,22 +367,33 @@ def interface_legs(outputs, event):
     return [leg for leg, needed in legs.items() if needed]
 
 
+def last_passed(repo_root, env):
+    """The newest commit before this push's that a run of main passed on, or None.
+
+    A push is compared with it, so a run covers every merge since then: those whose
+    runs GitHub replaced while they waited, and those whose runs failed. A run from
+    before this rule covered its own merge alone, so its pass does not count."""
+    passed = set(env.get("PASSED", "").split())
+    history = subprocess.run(["git", "rev-list", env.get("AFTER") or "HEAD"], cwd=repo_root,
+                             check=True, capture_output=True, text=True).stdout.split()
+
+    def covered_every_merge(sha):
+        rule = ["git", "grep", "-q", "def last_passed(", sha, "--", ".github/workflows/classify.py"]
+        return subprocess.run(rule, cwd=repo_root).returncode == 0
+
+    return next((sha for sha in history[1:] if sha in passed and covered_every_merge(sha)), None)
+
+
 def changed_files(repo_root, env):
     event = env.get("EVENT", "")
     pr_base = env.get("PR_BASE", "")
     pr_head = env.get("PR_HEAD", "")
-    before = env.get("BEFORE", "")
     after = env.get("AFTER", "")
 
     if event == "pull_request":
         cmd = ["git", "diff", "-z", "--name-only", "--no-renames", f"{pr_base}...{pr_head}"]
         full = False
-    elif before and subprocess.run(
-        ["git", "cat-file", "-e", f"{before}^{{commit}}"],
-        cwd=repo_root,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    ).returncode == 0:
+    elif event == "push" and (before := last_passed(repo_root, env)):
         cmd = ["git", "diff", "-z", "--name-only", "--no-renames", before, after]
         full = False
     else:
@@ -576,6 +587,10 @@ def classify(repo_root, env):
 
 def main():
     repo_root = Path(os.environ.get("CLASSIFY_REPO", str(Path.cwd()))).resolve()
+    if os.environ.get("EVENT") == "push":
+        before = last_passed(repo_root, os.environ)
+        print(f"Tests what changed since {before}, the last commit main passed on." if before
+              else "Tests everything: no earlier commit is known to have passed on main.")
     outputs, logs = classify(repo_root, os.environ)
     outputs["rust_legs"] = json.dumps(rust_legs(outputs))
     outputs["sandbox_only"] = "true" if sandbox_only(outputs, os.environ.get("EVENT")) else "false"
