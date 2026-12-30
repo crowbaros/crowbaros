@@ -759,7 +759,20 @@ fn tree_acts_keep_the_persons_clipboard_separate_for_reads_and_writes() {
 
 #[test]
 fn a_delayed_paste_cannot_replace_a_newer_copy_from_another_connection_after_turn_end() {
+    delayed_paste(false);
+}
+
+#[test]
+fn a_closed_target_on_a_live_connection_receives_no_more_offers() {
+    delayed_paste(true);
+}
+
+fn delayed_paste(close: bool) {
     use super::{data_device, primary_selection};
+    use fulcrum_wire::protocol::{
+        wayland::wl_surface,
+        xdg_shell::{xdg_surface, xdg_toplevel},
+    };
     let compositor = Compositor::start();
     let mut agent = agent_connect(&compositor);
     compositor.with(|state| state.set_yolo_mode(true));
@@ -774,6 +787,7 @@ fn a_delayed_paste_cannot_replace_a_newer_copy_from_another_connection_after_tur
     };
     let (mut from, from_window, from_clip, from_primary) = target("Source");
     let (mut into, into_window, into_clip, into_primary) = target("Destination");
+    let _sibling = close.then(|| into.open_toplevel("Sibling", "files", (240, 180), 0xff22_3344).unwrap());
     let (mut next, next_window, next_clip, next_primary) = target("Replacement");
     let snapshot = agent.ask(r#"{"op":"snapshot"}"#);
     let id = |title: &str| {
@@ -824,6 +838,19 @@ fn a_delayed_paste_cannot_replace_a_newer_copy_from_another_connection_after_tur
         let offered = into.take_event(device, "selection").unwrap();
         assert!(matches!(offered.args.as_slice(), [Arg::Object(Some(_))]));
     }
+    if close {
+        into.request(into_window.toplevel, xdg_toplevel::Request::Destroy)
+            .unwrap();
+        into.request(into_window.xdg_surface, xdg_surface::Request::Destroy)
+            .unwrap();
+        into.request(into_window.surface, wl_surface::Request::Destroy).unwrap();
+        into.roundtrip().unwrap();
+        for device in [into_clip.1, into_primary.1] {
+            assert!(into.events.iter().any(|event| event.object == device
+                && event.name == "selection"
+                && matches!(event.args.as_slice(), [Arg::Object(None)])));
+        }
+    }
     assert_eq!(agent.ask(r#"{"op":"end_turn","thread":"files"}"#), r#"{"reply":"ok"}"#);
     into.roundtrip().unwrap();
     let withdrawn = [into_clip.1, into_primary.1].map(|device| {
@@ -845,6 +872,12 @@ fn a_delayed_paste_cannot_replace_a_newer_copy_from_another_connection_after_tur
     next.roundtrip().unwrap();
     let replaced = current.map(|id| next.take_event(id, "cancelled").is_some());
     let refused = late.map(|id| into.take_event(id, "cancelled").is_some());
+    assert!(
+        !into
+            .events
+            .iter()
+            .any(|event| event.name == "selection" && matches!(event.args.as_slice(), [Arg::Object(Some(_))]))
+    );
     assert_eq!((withdrawn, replaced, refused), ([true; 2], [false; 2], [true; 2]));
 }
 

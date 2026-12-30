@@ -280,7 +280,8 @@ impl State {
         self.note_agent_press(client_id);
         let time = self.start_time.elapsed().as_millis() as u32;
         let serial = self.next_serial();
-        self.agent_input.record_serial(client_id, serial, thread);
+        self.agent_input
+            .record_button_or_key(client_id, serial, thread, pressed);
         let state = if pressed {
             wl_pointer::button_state::PRESSED
         } else {
@@ -374,7 +375,8 @@ impl State {
             .update_thread_keyboard(thread, layout, evdev + 8, pressed);
         let time = self.start_time.elapsed().as_millis() as u32;
         let serial = self.next_serial();
-        self.agent_input.record_serial(client_id, serial, thread);
+        self.agent_input
+            .record_button_or_key(client_id, serial, thread, pressed);
         let state = if pressed {
             wl_keyboard::key_state::PRESSED
         } else {
@@ -430,7 +432,8 @@ impl State {
         self.note_agent_press(client_id);
         let time = self.start_time.elapsed().as_millis() as u32;
         let serial = self.next_serial();
-        self.agent_input.record_serial(client_id, serial, thread);
+        self.agent_input
+            .record_button_or_key(client_id, serial, thread, pressed);
         let state = if pressed {
             wl_keyboard::key_state::PRESSED
         } else {

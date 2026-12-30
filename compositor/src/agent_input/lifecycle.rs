@@ -141,8 +141,20 @@ impl State {
             "not_found",
             "window closed",
         );
-        let mut changed = self.agent_input.release_window(surface).is_some();
+        let owner = self.agent_input.release_window(surface);
+        let mut changed = owner.is_some();
         self.agent_input_surface_removed(surface);
+        if let Some(thread) = owner
+            && let Some(client) = self.surface(surface).map(|window| window.client)
+            && self.agent_input.agent_selection_holder(client).as_deref() == Some(&thread)
+            && !self
+                .agent_input
+                .windows_owned_by(&thread)
+                .iter()
+                .any(|&id| self.surface(id).is_some_and(|window| window.client == client))
+        {
+            self.withdraw_agent_selection(client);
+        }
         let cancel_drag_threads = self
             .agent_input
             .threads_where(|_, st| st.active_drag.as_ref().is_some_and(|d| d.window == surface));
@@ -521,6 +533,9 @@ impl State {
         self.end_recordings_of(thread);
         for surface in self.agent_input.windows_owned_by(thread) {
             self.release_window_ownership(surface);
+        }
+        for client in self.agent_input.clients_with_agent_selection_holder(thread) {
+            self.withdraw_agent_selection(client);
         }
         self.cancel_pending_input_waits(|p| p.thread == thread, "not_shared", "turn ended");
     }

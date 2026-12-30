@@ -427,16 +427,69 @@ fn wait_for_invoke(w: &mut World, serial: u32) {
 }
 
 #[test]
+fn a_revoked_press_cannot_write_either_of_the_persons_selections() {
+    use crate::{data_device, primary_selection};
+    use fulcrum_wire::protocol::wayland::wl_data_device;
+    let mut w = world();
+    grant(&w.compositor, &mut w.control, "use_window", &w.id);
+    w.app.listen_to_pointer().unwrap();
+    let mut ops = ThreadOpsClient::connect(&w.socket).unwrap();
+    let press = click_serial(&mut ops, &mut w.app, &w.id);
+    let (dm, d) = data_device::data_device(&mut w.app);
+    let (pm, p) = primary_selection::device(&mut w.app);
+    w.lever.revoke_thread_shares(THREAD).unwrap();
+    w.lever.roundtrip().unwrap();
+    let source = data_device::source(&mut w.app, dm, &["text/plain"]);
+    w.app
+        .request(
+            d,
+            wl_data_device::Request::SetSelection {
+                source: Some(ObjectId(source)),
+                serial: press,
+            },
+        )
+        .unwrap();
+    let primary = primary_selection::select_types(&mut w.app, pm, p, &["text/plain"], press);
+    assert_eq!(
+        [source, primary].map(|id| w.app.take_event(id, "cancelled").is_some()),
+        [true; 2]
+    );
+}
+
+#[test]
 fn a_bridge_copy_cannot_reuse_another_threads_press_for_either_selection() {
-    bridge_selection(false);
+    bridge_selection(false, None);
 }
 
 #[test]
 fn a_bridge_copy_can_keep_the_requesting_threads_own_press_for_both_selections() {
-    bridge_selection(true);
+    bridge_selection(true, None);
 }
 
-fn bridge_selection(same_thread: bool) {
+#[test]
+fn a_bridge_copy_follows_a_newer_native_copy_than_its_press() {
+    bridge_selection(true, Some(false));
+}
+
+#[test]
+fn a_bridge_copy_precedes_the_late_result_of_an_earlier_native_act() {
+    bridge_selection(true, Some(true));
+}
+
+fn click_serial(ops: &mut ThreadOpsClient, app: &mut Client, window: &str) -> u32 {
+    let click = ops.click(window, 20, 20, 0, 1, 0).unwrap();
+    assert!(matches!(click, OpOutcome::Done { .. }), "{click:?}");
+    app.take_pointer_events()
+        .unwrap()
+        .into_iter()
+        .find_map(|event| match (event.name, event.args.as_slice()) {
+            ("button", [Arg::Uint(serial), _, _, Arg::Uint(1)]) => Some(*serial),
+            _ => None,
+        })
+        .unwrap()
+}
+
+fn bridge_selection(same_thread: bool, delayed: Option<bool>) {
     use crate::{data_device, primary_selection};
     use fulcrum_wire::protocol::wayland::wl_data_device;
     let mut w = world();
@@ -460,21 +513,10 @@ fn bridge_selection(same_thread: bool) {
         w.lever.create_thread_socket("t-other").unwrap().path
     };
     let mut first = ThreadOpsClient::connect(&path).unwrap();
-    let click = first.click(&other, 20, 20, 0, 1, 0).unwrap();
-    assert!(matches!(click, OpOutcome::Done { .. }), "{click:?}");
-    let press = w
-        .app
-        .take_pointer_events()
-        .unwrap()
-        .into_iter()
-        .find_map(|event| match (event.name, event.args.as_slice()) {
-            ("button", [Arg::Uint(serial), _, _, Arg::Uint(1)]) => Some(*serial),
-            _ => None,
-        })
-        .unwrap();
+    let press = click_serial(&mut first, &mut w.app, &other);
     let (dm, d) = data_device::data_device(&mut w.app);
     let (pm, p) = primary_selection::device(&mut w.app);
-    let write = |client: &mut Client| {
+    let write = |client: &mut Client, (dm, d), (pm, p), press| {
         let source = data_device::source(client, dm, &["text/plain"]);
         client
             .request(
@@ -488,7 +530,33 @@ fn bridge_selection(same_thread: bool) {
         let primary = primary_selection::select_types(client, pm, p, &["text/plain"], press);
         [source, primary]
     };
-    let original = write(&mut w.app);
+    let original = write(&mut w.app, (dm, d), (pm, p), press);
+    let mut native = delayed.map(|late| {
+        let mut client = w.compositor.app();
+        client.listen_to_pointer().unwrap();
+        let window = client
+            .open_toplevel("Native", "org.example.Native", (300, 200), 0xff11_2233)
+            .unwrap();
+        let id = w
+            .lever
+            .desktop_context()
+            .unwrap()
+            .window_by_title("Native")
+            .unwrap()
+            .id
+            .clone();
+        let clip = data_device::data_device(&mut client);
+        let primary = primary_selection::device(&mut client);
+        let tree = offer(&mut client, &window);
+        let rev = revision(&mut w.reader, &id);
+        let op = first.start_tree_act(&id, &rev, "notes::Save", 0, 0, 0).unwrap();
+        first.roundtrip().unwrap();
+        let serial = receive_act(&mut client, tree, window.surface, ("notes::Save", 0, 0), (150, 100));
+        client.request(tree, Request::Finished { serial, accepted: 1 }).unwrap();
+        assert!(matches!(first.wait_op(op, WAIT).unwrap(), OpOutcome::Done { .. }));
+        let saved = (!late).then(|| write(&mut client, clip, primary, serial));
+        (client, clip, primary, serial, saved)
+    });
     let (mut ops, op, serial) = prepare_bridge_click(&mut w);
     w.lever.tree_reply(bridge::Request::Ready { serial }).unwrap();
     wait_for_invoke(&mut w, serial);
@@ -496,7 +564,13 @@ fn bridge_selection(same_thread: bool) {
         .tree_reply(bridge::Request::Finished { serial, accepted: 1 })
         .unwrap();
     assert_eq!(ops.wait_op(op, WAIT).unwrap(), OpOutcome::Done { drawn: false });
-    let attempted = write(&mut w.app);
+    let attempted = write(&mut w.app, (dm, d), (pm, p), press);
+    if let Some((app, clip, primary, serial, saved)) = native.as_mut() {
+        let earlier = saved.unwrap_or_else(|| write(app, *clip, *primary, *serial));
+        app.roundtrip().unwrap();
+        w.app.roundtrip().unwrap();
+        assert_eq!(earlier.map(|id| app.take_event(id, "cancelled").is_some()), [true; 2]);
+    }
     let mut cancelled = |id| w.app.take_event(id, "cancelled").is_some();
     assert_eq!(
         (original.map(&mut cancelled), attempted.map(cancelled)),

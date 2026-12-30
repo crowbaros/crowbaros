@@ -186,6 +186,7 @@ pub(crate) enum Selection {
 
 enum SerialOrigin {
     Input,
+    Press,
     AppAct,
 }
 
@@ -240,6 +241,15 @@ impl AgentInput {
         self.record_agent_serial(client, serial, thread, SerialOrigin::Input);
     }
 
+    pub(crate) fn record_button_or_key(&mut self, client: ClientId, serial: u32, thread: &str, pressed: bool) {
+        let origin = if pressed {
+            SerialOrigin::Press
+        } else {
+            SerialOrigin::Input
+        };
+        self.record_agent_serial(client, serial, thread, origin);
+    }
+
     fn record_agent_serial(&mut self, client: ClientId, serial: u32, thread: &str, origin: SerialOrigin) {
         if self.agent_serials.len() >= MAX_AGENT_SERIALS {
             self.agent_serials.pop_front();
@@ -269,7 +279,13 @@ impl AgentInput {
     }
 
     pub(crate) fn forget_thread_serials(&mut self, thread: &str) {
-        self.agent_serials.retain(|event| event.thread != thread);
+        self.agent_serials.retain(|event| {
+            if event.thread != thread {
+                return true;
+            }
+            self.selection_boundaries.entry(event.client).or_default();
+            false
+        });
     }
 
     /// Deterministic JSON array of windows currently owned by an Agent thread's
@@ -355,7 +371,9 @@ impl AgentInput {
     /// Clears all window owners and recorded Agent serials.
     pub(crate) fn clear_window_owners_and_serials(&mut self) {
         self.window_owner.clear();
-        self.agent_serials.clear();
+        for event in self.agent_serials.drain(..) {
+            self.selection_boundaries.entry(event.client).or_default();
+        }
     }
 
     /// Current wire `wl_keyboard` focus on `client`.
@@ -489,10 +507,23 @@ impl AgentInput {
         boundary.last_human = self.human_serials.back().copied();
         match receiver {
             Receiver::Bridge(..) => {
-                for event in &mut self.agent_serials {
-                    if event.client == client && event.thread != thread && matches!(event.origin, SerialOrigin::Input) {
+                let mut press = None;
+                for (index, event) in self.agent_serials.iter_mut().enumerate() {
+                    if event.client != client || matches!(event.origin, SerialOrigin::AppAct) {
+                        continue;
+                    }
+                    if matches!(event.origin, SerialOrigin::Press) {
+                        press = (event.thread == thread).then_some(index);
+                        event.origin = SerialOrigin::Input;
+                    }
+                    if event.thread != thread {
                         event.writable = [false; 2];
                     }
+                }
+                if let Some(mut event) = press.and_then(|index| self.agent_serials.remove(index)) {
+                    event.writable = [true; 2];
+                    event.origin = SerialOrigin::Press;
+                    self.agent_serials.push_back(event);
                 }
             }
             Receiver::App(..) => self.record_agent_serial(client, serial, thread, SerialOrigin::AppAct),
