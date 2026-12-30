@@ -183,6 +183,14 @@ fn receipt(reply: FleetReply) -> FleetTaskReceipt {
 }
 
 fn lose_receipt(origin: &mut Machine, task: &str, address: SocketAddr, stop: bool) {
+    let proxy = TcpListener::bind(loopback()).unwrap();
+    let action = sync(&origin.thread, task, proxy.local_addr().unwrap(), stop);
+    write(&mut origin.person, action);
+    drop(paired_reply(proxy, address));
+    assert!(read(&mut origin.person).is_err());
+}
+
+fn paired_reply(proxy: TcpListener, address: SocketAddr) -> (TcpStream, Vec<u8>) {
     fn packet(stream: &mut TcpStream) -> Vec<u8> {
         let mut size = [0; 2];
         stream.read_exact(&mut size).unwrap();
@@ -191,10 +199,7 @@ fn lose_receipt(origin: &mut Machine, task: &str, address: SocketAddr, stop: boo
         stream.read_exact(&mut bytes[2..]).unwrap();
         bytes
     }
-    let proxy = TcpListener::bind(loopback()).unwrap();
     proxy.set_nonblocking(true).unwrap();
-    let action = sync(&origin.thread, task, proxy.local_addr().unwrap(), stop);
-    write(&mut origin.person, action);
     let mut client = None;
     wait_until("paired contact at the loopback relay", || {
         client = proxy.accept().ok();
@@ -208,9 +213,7 @@ fn lose_receipt(origin: &mut Machine, task: &str, address: SocketAddr, stop: boo
     receiver.write_all(&packet(&mut sender)).unwrap();
     sender.write_all(&packet(&mut receiver)).unwrap();
     receiver.write_all(&packet(&mut sender)).unwrap();
-    drop(packet(&mut receiver));
-    drop(sender);
-    assert!(read(&mut origin.person).is_err());
+    (sender, packet(&mut receiver))
 }
 
 fn decide(receipt: &FleetTaskReceipt, address: SocketAddr) -> FleetRequest {

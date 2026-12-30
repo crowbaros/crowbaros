@@ -382,3 +382,123 @@ fn an_independent_childs_pending_result_stays_ahead_of_eight_newer_completed_rec
     let page = call(&mut drawer, work.read);
     assert!(page["goals"][0].get("scope").is_none(), "{page}");
 }
+
+fn own_message(text: &str) -> Linked {
+    let mut work = Linked::from_conversation(|origin| {
+        let project = first_message(origin, "read-only", "Check references");
+        assert_eq!(text_of(&turn_events(&mut origin.person, &origin.thread, 1)), "answered");
+        first_goal(origin, &project)
+    });
+    let sent = call(
+        &mut work.origin.person,
+        json!({
+            "op":"send","thread":work.origin.thread,"conversation":work.read["project"],"draft_key":"second",
+            "expected_mode":"read-only","workspace":{"type":"root","folder":work.origin.directory.0.join("Book")},
+            "text":text,"goal":{"goal":work.stop["change"]["goal"],"expected_revision":1}
+        }),
+    );
+    assert_eq!(sent["turn"], 2, "{sent}");
+    work
+}
+
+fn decline_own_request(work: &mut Linked, approval: &Value) {
+    let mut drawer = handshake(&work.origin.lever.surface);
+    let decline = json!({"op":"answer","thread":work.origin.thread,"request":approval["request"],"answer":"no"});
+    assert_eq!(call(&mut drawer, decline)["reply"], "ok");
+    assert_eq!(
+        text_of(&turn_events(&mut work.origin.person, &work.origin.thread, 2)),
+        "decline"
+    );
+}
+
+#[test]
+fn an_earlier_decline_on_this_goal_cannot_hold_a_new_linked_assignment() {
+    let mut work = own_message("run");
+    let approval = waiting(&mut work.origin.person);
+    decline_own_request(&mut work, &approval);
+    assign_and_receive(work, 2);
+}
+
+#[test]
+fn an_earlier_failed_prompt_on_this_goal_cannot_hold_a_new_linked_assignment() {
+    let mut work = own_message("Provider unavailable for this handoff");
+    let events = turn_events(&mut work.origin.person, &work.origin.thread, 2);
+    assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+    let prompted: bool = work
+        .origin
+        .db()
+        .query_row(
+            "SELECT prompted FROM turns WHERE thread_id=?1 AND turn_number=2",
+            [&work.origin.thread],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(prompted);
+    assign_and_receive(work, 2);
+}
+
+#[test]
+fn an_earlier_stop_on_this_goal_cannot_hold_a_new_linked_assignment_after_resume() {
+    let mut work = own_message("wait");
+    read_until(&mut work.origin.person, |event| {
+        event["event"] == "text" && event["turn"] == 2
+    });
+    stop_goal(&mut work.origin, &work.stop);
+    wait_until("the goal to stop", || {
+        resume(&mut work.origin.person, &work.origin.thread)["turns"][1]["state"] == "stopped"
+    });
+    let goal = work.stop["change"]["goal"].as_str().unwrap();
+    let resumed = call(
+        &mut work.origin.person,
+        json!({"op":"change-goal","version":1,"project":work.read["project"],"thread":work.origin.thread,
+            "key":format!("{:032x}",3),"change":{"kind":"resume","goal":goal,"expected_revision":2}}),
+    );
+    assert_eq!(resumed["goal"]["revision"], 3, "{resumed}");
+    let mut request = work.request("resumed", "part 1");
+    request["operation"]["assignment"]["goal"]["revision"] = json!(3);
+    let saved = call(&mut work.origin.person, request);
+    assert_eq!(saved["result"], "assigned", "{saved}");
+    let task = saved["tasks"][0].as_str().unwrap();
+    let group = saved["group"].as_str().unwrap();
+    let (_route, address) = work.owner.route(&work.pair);
+    assert_eq!(work.sync(task, address)["response"]["state"], "working");
+    returned(&work, task, group, address, goal, 2);
+}
+
+#[test]
+fn a_request_still_waiting_at_assignment_holds_the_report_when_declined_even_after_retry_and_restart() {
+    let mut work = own_message("run");
+    let approval = waiting(&mut work.origin.person);
+    let task = work.assign("read", "part 1");
+    decline_own_request(&mut work, &approval);
+    work.origin.restart();
+    assert_eq!(work.assign("read", "part 1"), task);
+    let (_route, address) = work.owner.route(&work.pair);
+    assert_eq!(work.sync(&task, address)["response"]["state"], "working");
+    work.owner.release(1);
+    work.owner.wait_for("done", 1);
+    assert_eq!(work.sync(&task, address)["response"]["state"], "done");
+    let db = work.origin.db();
+    wait_until("the held or delivered report", || {
+        db.query_row(
+            "SELECT g.delivery IN ('delivered','held') FROM task_groups g JOIN tasks a ON a.group_id=g.id WHERE a.id=?1",
+            [&task],
+            |row| row.get::<_, bool>(0),
+        ).unwrap()
+    });
+    let row = task_on_goal(&mut work.origin, &work.read, &task);
+    assert_eq!(row["paired"]["excerpt"], "Finding 1");
+    assert!(
+        row["waiting"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("You declined a request.")),
+        "{row}"
+    );
+    assert_eq!(
+        resume(&mut work.origin.person, &work.origin.thread)["turns"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}

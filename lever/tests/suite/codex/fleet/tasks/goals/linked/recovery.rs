@@ -276,3 +276,62 @@ fn a_cancelled_paired_assignment_is_still_activity_on_an_open_goal() {
     assert!(ok && status.contains(task), "{status}");
     assert!(!status.contains("No message or assignment sent"), "{status}");
 }
+
+#[test]
+fn after_losing_contact_on_assign_goal_the_terminal_offers_a_receipt_before_a_retry_that_can_start_work() {
+    let mut work = Linked::new();
+    let (_route, address) = work.owner.route(&work.pair);
+    let offer = call(&mut work.origin.person, targets(&work.link, address));
+    let proxy = TcpListener::bind(loopback()).unwrap();
+    let first_contact = proxy.local_addr().unwrap();
+    let inspection = std::thread::spawn(move || {
+        let (mut sender, reply) = paired_reply(proxy, address);
+        sender.write_all(&reply).unwrap();
+    });
+    let terminal = crate::codex::promotion::terminal(&work.origin.directory.0, &work.origin.lever);
+    let (ok, printed) = terminal(
+        &[
+            "fleet",
+            "assign-goal",
+            work.read["project"].as_str().unwrap(),
+            &work.pair.peer.id.0,
+            &first_contact.to_string(),
+            offer["response"]["linked"]["id"].as_str().unwrap(),
+            work.stop["change"]["goal"].as_str().unwrap(),
+            "1",
+            "read",
+            "fixture",
+            "fixture",
+            "high",
+            "commands",
+            "wait",
+        ],
+        "",
+    );
+    inspection.join().unwrap();
+    assert!(!ok && printed.contains("unconfirmed"), "{printed}");
+    assert!(work.owner.tasks().is_empty());
+    let task = printed
+        .lines()
+        .find_map(|line| line.strip_prefix("Task "))
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap();
+    let parent = &work.origin.thread;
+    let check = format!("fleet receipt {parent} {task} IP:PORT");
+    let retry = format!("fleet sync {parent} {task} IP:PORT");
+    let checked = printed.find(&check);
+    let warned = printed.find("may start");
+    let sent = printed.find(&retry);
+    assert!(
+        matches!((checked, warned, sent), (Some(c), Some(w), Some(s)) if c < w && w < s),
+        "{printed}"
+    );
+    let (ok, result) = terminal(&["fleet", "receipt", parent, task, &address.to_string()], "");
+    assert!(!ok && result.contains("Awaiting confirmation"), "{result}");
+    assert!(work.owner.tasks().is_empty());
+    let (ok, result) = terminal(&["fleet", "sync", parent, task, &address.to_string()], "");
+    assert!(ok && result.contains(task), "{result}");
+    assert_eq!(work.owner.tasks().len(), 1);
+}
