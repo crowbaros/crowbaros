@@ -110,8 +110,9 @@ fn a_model_lookup_releases_a_wedged_probe_once_an_effort_reply_arrives() {
     let thread = saved_thread(&dir, "s-1");
     let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
     change_model(&mut svc, &mut log, &thread);
-    let efforts = json!({"op":"efforts","model":"m/kept"});
-    assert!(svc.handle_request(3, true, false, &efforts, &mut log).reply.is_none());
+    let efforts = json!({"op":"efforts","cwd":common::home_dir(),"model":"shared"});
+    let wait = svc.handle_request(3, true, false, &efforts, &mut log).reply;
+    assert!(wait.is_none(), "{wait:?}");
     handle.push_event(HarnessEvent::Initialized);
     svc.on_harness_readable(&mut log);
     svc.age_model_lookup_for_test(2, Duration::from_secs(24));
@@ -120,7 +121,7 @@ fn a_model_lookup_releases_a_wedged_probe_once_an_effort_reply_arrives() {
     assert_eq!(expired.replies[0].peer_id, 2);
     assert!(!handle.calls().contains(&RecordedCall::KilledTree));
     handle.push_event(HarnessEvent::EffortsProbed {
-        target: EffortTarget::new(&common::home_dir(), "m/kept"),
+        target: EffortTarget::new(&common::home_dir(), "shared"),
         result: Ok(levels("high")),
     });
     let read = svc.on_harness_readable(&mut log);

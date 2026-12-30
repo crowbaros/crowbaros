@@ -124,6 +124,7 @@ impl Reader {
 pub(super) struct PendingProbe {
     pub(super) target: Probe,
     pub(super) readers: Vec<Reader>,
+    pub(super) timed_out: bool,
     expected: Option<Vec<Folder>>,
     stage: Stage,
 }
@@ -143,7 +144,7 @@ impl PendingProbe {
             self.expected = None;
             return true;
         }
-        false
+        self.timed_out
     }
 
     pub(super) fn waiting(&self, peer: u64) -> bool {
@@ -234,6 +235,7 @@ impl Service {
         cat.probes.push(PendingProbe {
             target: target.clone(),
             readers: vec![reader],
+            timed_out: false,
             expected: expected.map(<[_]>::to_vec),
             stage: Stage::Starting,
         });
@@ -255,7 +257,7 @@ impl Service {
         let probes: Vec<_> = cat
             .probes
             .iter()
-            .filter(|p| matches!(p.stage, Stage::Starting))
+            .filter(|p| matches!(p.stage, Stage::Starting) && !p.readers.is_empty())
             .map(|p| p.target.clone())
             .collect();
         for probe in probes {
@@ -357,6 +359,7 @@ impl Service {
                         cat.take_readers(&probe);
                     } else {
                         pending.stage = Stage::Starting;
+                        pending.timed_out = false;
                         self.begin_probe(instance, probe);
                     }
                     return None;
