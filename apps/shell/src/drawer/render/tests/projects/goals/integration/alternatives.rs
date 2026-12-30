@@ -260,6 +260,29 @@ fn goal_alternatives_two_groups_on_the_same_turn_need_an_explicit_group() {
     assert_eq!((versions.review, versions.selected), (None, None));
 }
 
+fn attached_threads() -> Value {
+    json!({"event":"threads","threads":[
+        {"thread":"t-1","project":"one","conversation":true,"title":"Map","cwd":"/work/Books","turns":2},
+        {"thread":"Long","project":"one","title":"Long","cwd":"/work/Long",
+            "copy_id":"copy-Long","copy_source":"/work/Books","copy_path":"/work/Long",
+            "parent":{"access":"parent","thread":"t-1","turn":2,"group":"maps","task":"Long"}}
+    ]})
+}
+
+fn revised_child() -> Value {
+    json!({"reply":"resumed","thread":"Long","cwd":"/work/Long","project":"one","turns":[
+        {"turn":1,"state":"done","message":"Make it longer.","answer":"Done."},
+        {"turn":2,"state":"done","message":"Revise that version.","answer":"Revised."}
+    ]})
+}
+
+fn parent_history(request: u64) -> Value {
+    json!({"reply":"history-source","request":request,"source":{"thread":"t-1","cwd":"/work/Books","turns":[
+        {"turn":1,"state":"done","message":"Read the map","answer":"Read."},
+        {"turn":2,"state":"done","message":ORIGINAL,"answer":"Ready."}
+    ]}})
+}
+
 #[gpui::test]
 fn goal_alternatives_a_group_beyond_the_latest_tasks_is_reachable_from_the_keyboard(cx: &mut TestAppContext) {
     bind(cx);
@@ -271,21 +294,56 @@ fn goal_alternatives_a_group_beyond_the_latest_tasks_is_reachable_from_the_keybo
     });
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(720.)));
+    deliver(&view, win, attached_threads());
     win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_input("Keep my draft");
     win.simulate_keystrokes("ctrl-shift-g");
     win.run_until_parked();
     let mut reply = listed(&goals(&commands));
     let status = &mut reply["status"]["g-map"];
-    status["tasks"] = json!([]);
+    status["tasks"] = Value::Array(
+        (2..=9)
+            .map(|i| {
+                json!({
+                    "id":format!("recent-{i}"),"group":"newer","thread":"t-1","turn":2,"state":"done"
+                })
+            })
+            .collect(),
+    );
     status["more_tasks"] = json!(true);
     status["version_groups"] = json!([{"thread":"t-1","turn":2,"group":"maps"}]);
-    deliver(&view, win, reply);
+    deliver(&view, win, reply.clone());
     assert!(has(win, Role::Link, "Compare versions"));
     win.simulate_keystrokes("a");
     let (key, first) = request(commands.try_iter());
     assert_eq!((first.review, first.selected), (None, None));
     deliver_event(&view, win, versions(key, review(true)));
     assert!(has(win, Role::Button, "Compare changes"));
+    activate(win, "Open thread · Ending · Copy copy-Long");
+    assert!(
+        commands
+            .try_iter()
+            .any(|command| matches!(command, AgentCommand::Select {thread: Some(id)} if id=="Long"))
+    );
+    deliver(&view, win, revised_child());
+    win.simulate_keystrokes("alt-left");
+    win.run_until_parked();
+    let back = commands
+        .try_iter()
+        .find_map(|command| match command {
+            AgentCommand::OpenHistory { request, link } if link.thread == "t-1" => Some(request),
+            _ => None,
+        })
+        .unwrap();
+    deliver(&view, win, parent_history(back));
+    reply["request"] = json!(goals(&commands).request);
+    deliver(&view, win, reply);
+    model.read_with(win, |m, _| assert_eq!(m.agent.current_draft(), "Keep my draft"));
+    focus_is(win, "Compare versions");
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    request(commands.try_iter());
 }
 
 #[test]
@@ -354,21 +412,11 @@ fn goal_alternatives_revisiting_an_attached_copy_returns_to_the_goal_and_its_dra
             .is_some_and(|message| message.contains("thread is unavailable"))
     );
     assert_eq!(unavailable.versions.unwrap().selected, ["Short", "Long"]);
-    let list = json!({"event":"threads","threads":[
-        {"thread":"t-1","project":"one","conversation":true,"title":"Map","cwd":"/work/Books","turns":2},
-        {"thread":"Long","project":"one","title":"Long","cwd":"/work/Long",
-            "copy_id":"copy-Long","copy_source":"/work/Books","copy_path":"/work/Long",
-            "parent":{"access":"parent","thread":"t-1","turn":2,"group":"maps","task":"Long"}}
-    ]});
-    agent.handle_event(parse_agent_event(&list).unwrap());
+    agent.handle_event(parse_agent_event(&attached_threads()).unwrap());
     let effects = folder(&mut agent, visit);
     assert!(commands(effects).any(|command| matches!(command,AgentCommand::Select {thread:Some(id)} if id=="Long")));
     assert!(agent.render_snapshot().folder_picker.is_none());
-    let child = json!({"reply":"resumed","thread":"Long","cwd":"/work/Long","project":"one","turns":[
-        {"turn":1,"state":"done","message":"Make it longer.","answer":"Done."},
-        {"turn":2,"state":"done","message":"Revise that version.","answer":"Revised."}
-    ]});
-    agent.handle_event(parse_agent_event(&child).unwrap());
+    agent.handle_event(parse_agent_event(&revised_child()).unwrap());
     assert!(agent.visiting_activity());
     assert_eq!(agent.current_draft(), "");
     let effects = agent.handle_intent(AgentIntent::Action(ThreadAction::BackFromVisit));
@@ -382,11 +430,7 @@ fn goal_alternatives_revisiting_an_attached_copy_returns_to_the_goal_and_its_dra
             _ => None,
         })
         .unwrap();
-    let history = json!({"reply":"history-source","request":request,"source":{"thread":"t-1","cwd":"/work/Books","turns":[
-        {"turn":1,"state":"done","message":"Read the map","answer":"Read."},
-        {"turn":2,"state":"done","message":ORIGINAL,"answer":"Ready."}
-    ]}});
-    let effects = agent.handle_event(parse_agent_event(&history).unwrap());
+    let effects = agent.handle_event(parse_agent_event(&parent_history(request)).unwrap());
     let query = commands(effects)
         .find_map(|command| match command {
             AgentCommand::ProjectGoals(query) => Some(query),
