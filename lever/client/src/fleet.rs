@@ -712,6 +712,54 @@ mod tests {
     }
 
     #[test]
+    fn a_home_command_chooses_exact_paths_and_distinguishes_a_recorded_removal() {
+        let id = "A".repeat(43);
+        let at = "127.0.0.1:4200";
+        let first = "global/instructions/style.md";
+        let second = "project/book/skills/check/SKILL.md";
+        let share = ["fleet", "share-home", &id, at, first, "--removed", second];
+        let Ok(Command::Fleet(Action::Peer(_, Operation::Home(home::Command::Share(_, paths))))) = read(&share) else {
+            panic!()
+        };
+        assert_eq!(
+            paths
+                .iter()
+                .map(|(p, removed)| (p.to_string(), *removed))
+                .collect::<Vec<_>>(),
+            [(first.to_owned(), false), (second.to_owned(), true)]
+        );
+        let sync = ["fleet", "sync-home", &id, at, "--project", "here", second];
+        assert!(matches!(
+            read(&sync),
+            Ok(Command::Fleet(Action::Peer(_, Operation::Home(home::Command::Sync(_, Some(local), files)))))
+                if local == "here" && files.len() == 1 && files[0].to_string() == second
+        ));
+        for invalid in [
+            &share[..4],
+            &share[..6],
+            &sync[..5],
+            &["fleet", "share-home", &id, at, first, "--removed", first],
+            &["fleet", "sync-home", &id, at, first, first],
+            &["fleet", "share-home", &id, at, "global/instructions/../private-code"],
+            &["fleet", "sync-home", &id, at, "--project", "../private-code"],
+            &["fleet", "inspect-home", &id, at, first],
+            &["fleet", "use-project", "here", &id, "HEAD", "--from-local"],
+        ] {
+            assert!(!read(invalid).unwrap_err().contains("private-code"));
+        }
+        let files: Vec<_> = (0..=crowbar_protocol::lever::MAX_SHARED_DEFINITIONS)
+            .map(|n| format!("global/instructions/file-{n}.md"))
+            .collect();
+        for op in ["share-home", "sync-home"] {
+            let mut args = vec!["fleet", op, &id, at];
+            args.extend(files.iter().map(String::as_str));
+            assert!(read(&args).is_err());
+            args.pop();
+            assert!(read(&args).is_ok());
+        }
+    }
+
+    #[test]
     fn paired_tasks_require_an_exact_target_and_one_to_three_complete_members() {
         let desk = "A".repeat(43);
         let at = "127.0.0.1:4200";

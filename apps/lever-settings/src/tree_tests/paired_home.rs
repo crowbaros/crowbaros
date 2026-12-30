@@ -49,6 +49,41 @@ fn immediate_escape_takes_one_step_back_and_leaves_the_selection_intact(cx: &mut
 }
 
 #[gpui::test]
+fn a_new_local_edit_ends_the_comparison_and_a_fresh_review_shows_the_edit(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("project-instructions", cx);
+    inspect(window);
+    press(window, PROJECT);
+    let updated = "Check the current local release first.";
+    view.read_with(window, |view, _| {
+        let path = crate::state::instructions::project_file("release").unwrap();
+        let read = AgentHomeRequest::Read {
+            path: path.clone(),
+            at: None,
+        };
+        let AgentHomeReply::Read { revision, .. } = view.backend.agent_home(read).unwrap() else {
+            panic!()
+        };
+        view.backend
+            .agent_home(AgentHomeRequest::Edit {
+                path,
+                expected: Some(revision),
+                text: updated.into(),
+            })
+            .unwrap();
+    });
+    press(window, "Replace here");
+    let tree = assert_window_tree(window);
+    tree.assert_visible(Role::Status, "The saved definition changed. Review it again.");
+    assert!(tree.find(Role::Button, "Replace here").is_none());
+    assert_eq!(saved_instructions(&view, window).as_deref(), Some(updated));
+    press(window, PROJECT);
+    assert!(assert_window_tree(window).find(Role::Label, updated).is_some());
+    press(window, "Skip");
+    assert_eq!(saved_instructions(&view, window).as_deref(), Some(updated));
+}
+
+#[gpui::test]
 fn reviewing_a_linked_definition_preserves_a_draft_and_returns_to_the_same_row(cx: &mut TestAppContext) {
     cx.update(crate::bind_settings_keys);
     let (view, window) = open("project-instructions", cx);

@@ -420,6 +420,9 @@ fn compare(view: &View, review: &HomeReview, window: &Window, cx: &mut Context<V
             review.incoming.as_deref(),
             palette,
         ));
+    if let Some(at) = file.entry().and_then(|entry| entry.removed_at.as_ref()) {
+        body = body.child(mono_value(format!("Removed at {at}"), palette));
+    }
     if review.local_text == review.incoming {
         return body.child(message(
             "paired-home-match",

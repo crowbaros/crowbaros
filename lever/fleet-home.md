@@ -46,8 +46,9 @@ and choose **Inspect**. Choose **Review** or **Review removal** on one row.
 Read both versions and check the local path. **Save here** creates a file.
 **Replace here** keeps the earlier version in local history. **Remove here**
 records a local removal. **Skip** or Escape leaves that file alone. Tab and
-Shift+Tab move between controls. Enter chooses the focused control. Back
-returns to the list, the address or the settings you came from. An unfinished
+Shift+Tab move between controls. Enter chooses the focused control. Use
+the arrow keys, Page Up, Page Down, Home and End to read long definitions.
+Back returns to the list, the address or the settings you came from. An unfinished
 instruction draft stays in the editor with a warning if its saved text
 changed.
 
