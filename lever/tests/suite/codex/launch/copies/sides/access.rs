@@ -28,7 +28,9 @@ fn a_side_in_a_managed_copy_cannot_message_its_parent_after_source_access_change
         fs::write(dir.0.join("bridge-apart"), "").unwrap();
         let saved = resume(&mut person, &parent);
         let mut question = ask(&project, &saved, 1, "Use the review tools");
-        question["source"]["project"] = saved["project"].clone();
+        if direct {
+            question["source"]["project"] = Value::Null;
+        }
         let side = beside(&mut drawer, question);
         wait_until("the bridge to start", || dir.0.join("bridge-up").exists());
         real_client::place_in_group(&thread_groups(&dir.0), &side);
