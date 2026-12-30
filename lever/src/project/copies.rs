@@ -345,7 +345,7 @@ fn confirm_saved(copy: &ProjectCopy, stage: &File, saved: &SavedFiles) -> Result
     saved::confirm(copy, stage, saved, &root, &mut progress)
 }
 
-fn publish_recorded(copy: &ProjectCopy, saved: Option<&ReadSaved>) -> Result<()> {
+fn publish_recorded(copy: &ProjectCopy, saved: Option<&ReadSaved>, permit: impl FnOnce() -> Result<()>) -> Result<()> {
     let mut stage = stage::Stage::reopen(copy)?;
     if matches!(copy.start, CopyStart::RecoveryPoint(_)) {
         let files = saved.ok_or_else(unavailable)?(&copy.project, &copy.source)?;
@@ -355,6 +355,9 @@ fn publish_recorded(copy: &ProjectCopy, saved: Option<&ReadSaved>) -> Result<()>
         git::verify_branch(&stage.staging_path(), &git.branch)?;
     }
     verify(&copy.source)?;
+    if matches!(copy.start, CopyStart::RecoveryPoint(_)) {
+        permit()?;
+    }
     stage.publish()
 }
 
@@ -366,12 +369,16 @@ pub(crate) fn prepared_folder(copy: &ProjectCopy) -> Result<CopyFolder> {
     })
 }
 
-pub(crate) fn recover(copy: &ProjectCopy, saved: Option<&ReadSaved>) -> Result<()> {
+pub(crate) fn recover(
+    copy: &ProjectCopy,
+    saved: Option<&ReadSaved>,
+    permit: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     let path = Path::new(&copy.working.path);
     if path
         .symlink_metadata()
         .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
-        && let Err(error) = publish_recorded(copy, saved)
+        && let Err(error) = publish_recorded(copy, saved, permit)
         && verify(&copy.working).is_err()
     {
         return Err(error);

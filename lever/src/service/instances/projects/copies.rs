@@ -30,6 +30,60 @@ enum Step {
     Finished(Result<Option<Observation>, ProjectError>),
 }
 
+pub(super) struct Publication {
+    start: Arc<SavedStart>,
+    copy: Box<ProjectCopy>,
+    caller: Option<String>,
+    permit: mpsc::Sender<Result<(), ProjectError>>,
+}
+
+impl Publication {
+    fn check(&self, service: &Service) -> Result<(), ProjectError> {
+        let copy = &self.copy;
+        if service.recorded().managed_copy(&copy.project, &copy.id)? != *copy {
+            return Err(unavailable());
+        }
+        let current = service.saved_start(&copy.project, &copy.start, self.caller.as_deref())?;
+        self.start.confirm(&current, &copy.source)
+    }
+
+    pub(super) fn answer(&self, service: &Service, mut wake: &UnixStream, active: bool) {
+        if let Ok(1) = wake.read(&mut [0]) {
+            let decision = if active {
+                self.check(service)
+            } else {
+                Err(ProjectError::Cancelled)
+            };
+            let _ = self.permit.send(decision);
+        }
+    }
+}
+
+pub(super) struct Retry {
+    read: copies::ReadSaved,
+    answer: mpsc::Receiver<Result<(), ProjectError>>,
+}
+
+pub(super) fn recover(
+    copy: &ProjectCopy,
+    retry: Option<Retry>,
+    mut signal: &UnixStream,
+    deadline: Instant,
+) -> Result<(), ProjectError> {
+    copies::recover(copy, retry.as_ref().map(|retry| &retry.read), || {
+        let retry = retry.as_ref().ok_or_else(unavailable)?;
+        signal.write_all(&[1]).map_err(|_| ProjectError::Cancelled)?;
+        retry
+            .answer
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|_| ProjectError::Cancelled)??;
+        if Instant::now() >= deadline {
+            return Err(ProjectError::Cancelled);
+        }
+        Ok(())
+    })
+}
+
 pub(in crate::service) enum CopyCompletion {
     Project(PeerReply),
     Launch(u64, Result<Box<ProjectCopy>, ProjectError>),
@@ -477,13 +531,21 @@ impl Service {
         })
     }
 
-    pub(in crate::service) fn saved_copy_reader(
+    pub(super) fn saved_publication(
         &mut self,
         copy: &ProjectCopy,
         caller: Option<&str>,
-    ) -> Option<copies::ReadSaved> {
-        let start = self.saved_start(&copy.project, &copy.start, caller).ok()?;
-        Some(Arc::new(start).reader(self.recovery_keeper()?))
+    ) -> Option<(Publication, Retry)> {
+        let start = Arc::new(self.saved_start(&copy.project, &copy.start, caller).ok()?);
+        let read = Arc::clone(&start).reader(self.recovery_keeper()?);
+        let (permit, answer) = mpsc::channel();
+        let publication = Publication {
+            start,
+            copy: Box::new(copy.clone()),
+            caller: caller.map(str::to_owned),
+            permit,
+        };
+        Some((publication, Retry { read, answer }))
     }
 
     pub(in crate::service) fn start_copy(&mut self, peer: Option<u64>, order: CopyOrder) -> RequestOutcome {

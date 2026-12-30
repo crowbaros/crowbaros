@@ -1391,6 +1391,7 @@ fn a_settled_request_waits_for_a_free_folder_check_without_waiting_for_an_event(
         let (tx, result) = mpsc::channel::<ProjectResult>();
         results.push(tx);
         desk.service.instances.projects.push(PendingProject {
+            publication: None,
             moving: None,
             evidence: false,
             request: Some((
