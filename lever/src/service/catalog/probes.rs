@@ -10,6 +10,7 @@ use crowbar_protocol::lever::SecretValue;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, mpsc};
+use std::time::Instant;
 
 type Secrets = Vec<(String, SecretValue)>;
 
@@ -124,26 +125,32 @@ impl Reader {
 pub(super) struct PendingProbe {
     pub(super) target: Probe,
     pub(super) readers: Vec<Reader>,
+    pub(super) timed_out: bool,
     expected: Option<Vec<Folder>>,
     stage: Stage,
 }
 
 impl PendingProbe {
+    pub(super) fn waiting_on_harness(&self) -> bool {
+        matches!(self.stage, Stage::Starting | Stage::Reading | Stage::Discard)
+    }
+
     pub(super) fn folder(&self) -> Option<super::FolderFingerprint> {
         self.expected.as_deref().map(super::FolderFingerprint::checked)
     }
 
-    pub(super) fn forget(&mut self, remove: &impl Fn(&Reader) -> bool) -> bool {
+    pub(super) fn forget(&mut self, mut remove: impl FnMut(&Reader) -> bool) -> bool {
         self.readers.retain(|r| !remove(r));
         if !self.readers.is_empty() {
             return true;
         }
-        if matches!(self.stage, Stage::Reading | Stage::Discard) && self.target.dir != default_cwd() {
+        let in_flight = matches!(self.stage, Stage::Reading | Stage::Discard);
+        if in_flight && (self.timed_out || self.target.dir != default_cwd()) {
             self.stage = Stage::Discard;
             self.expected = None;
             return true;
         }
-        false
+        self.timed_out
     }
 
     pub(super) fn waiting(&self, peer: u64) -> bool {
@@ -234,6 +241,7 @@ impl Service {
         cat.probes.push(PendingProbe {
             target: target.clone(),
             readers: vec![reader],
+            timed_out: false,
             expected: expected.map(<[_]>::to_vec),
             stage: Stage::Starting,
         });
@@ -249,15 +257,29 @@ impl Service {
         }
     }
 
+    fn expire_model_lookups_for(&mut self, instance: &str) {
+        if let Some(catalog) = self.catalog.by_instance.get_mut(instance) {
+            let mut replies = Vec::new();
+            catalog.expire_model_lookups(Instant::now(), &mut replies);
+            self.reply_later_all(replies);
+        }
+    }
+
     pub(in crate::service) fn start_probes(&mut self, instance: &str) {
+        self.expire_model_lookups_for(instance);
         let cat = self.catalog.instance_mut(instance);
         cat.reading_keys = None;
-        let probes: Vec<_> = cat
-            .probes
-            .iter()
-            .filter(|p| matches!(p.stage, Stage::Starting))
-            .map(|p| p.target.clone())
-            .collect();
+        let mut probes = Vec::new();
+        cat.probes.retain_mut(|pending| {
+            if matches!(pending.stage, Stage::Starting) {
+                if pending.readers.is_empty() {
+                    return false;
+                }
+                pending.timed_out = false;
+                probes.push(pending.target.clone());
+            }
+            true
+        });
         for probe in probes {
             self.begin_probe(instance, probe);
         }
@@ -334,6 +356,7 @@ impl Service {
             self.refuse_folder_probe(instance, &probe, FOLDER_BUSY);
         } else if let Some(work) = self.catalog.instance_mut(instance).probe_mut(&probe) {
             work.stage = Stage::Checking(check, answer);
+            work.timed_out = false;
         }
     }
 
@@ -342,13 +365,11 @@ impl Service {
         instance: &str,
         answer: ProbeAnswer,
     ) -> Option<ProbeAnswer> {
+        self.expire_model_lookups_for(instance);
         let probe = match &answer {
             ProbeAnswer::Models(dir, _) => Probe::models(dir.clone()),
             ProbeAnswer::Efforts(target, _) => Probe::efforts(target),
         };
-        if probe.dir == default_cwd() {
-            return Some(answer);
-        }
         let cat = self.catalog.instance_mut(instance);
         if let Some(pending) = cat.probe_mut(&probe) {
             match pending.stage {
@@ -357,6 +378,7 @@ impl Service {
                         cat.take_readers(&probe);
                     } else {
                         pending.stage = Stage::Starting;
+                        pending.timed_out = false;
                         self.begin_probe(instance, probe);
                     }
                     return None;
@@ -364,6 +386,9 @@ impl Service {
                 Stage::Reading => {}
                 Stage::Starting | Stage::Checking(..) => return None,
             }
+        }
+        if probe.dir == default_cwd() {
+            return Some(answer);
         }
         let Ok(reserved) = self.recorded().reserved_project_folders() else {
             self.refuse_folder_probe(instance, &probe, FOLDER_BUSY);
@@ -396,6 +421,7 @@ impl Service {
         check: u64,
         folders: Option<StartFolders>,
     ) -> Option<ProbeAnswer> {
+        self.expire_model_lookups_for(instance);
         let pending = &self.catalog.instance(instance)?.probes;
         let index = pending
             .iter()

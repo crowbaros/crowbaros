@@ -545,9 +545,11 @@ impl State {
 
     /// Clears human-input verification when no visible Agent's surface remains.
     pub(crate) fn shares_agent_surface_check(&mut self) {
-        if !self.is_agent_surface_visible() {
+        let visible = self.visible_agent_surface();
+        if visible.is_none() {
             self.shares.clear_human_input();
         }
+        self.end_workspace_previews_where(|preview| Some(preview.drawer) != visible);
         self.ask_track_agent_surface();
     }
 }

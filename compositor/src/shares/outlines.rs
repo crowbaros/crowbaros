@@ -13,13 +13,14 @@ use crate::{
 impl State {
     /// Whether the Agent's surface is mapped and visible on the current workspace.
     pub(crate) fn is_agent_surface_visible(&self) -> bool {
-        let Some(agent) = self.agent_surface() else {
-            return false;
-        };
-        if let Some(layer) = self.layer_of(agent) {
-            return self.layer_is_shown(layer);
-        }
-        self.window_is_shown(agent)
+        self.visible_agent_surface().is_some()
+    }
+
+    pub(crate) fn visible_agent_surface(&self) -> Option<SurfaceId> {
+        self.agent_surface().filter(|&agent| match self.layer_of(agent) {
+            Some(layer) => self.layer_is_shown(layer),
+            None => self.window_is_shown(agent),
+        })
     }
 
     /// Whether a surface (or its root) is currently the Agent's surface.
@@ -119,6 +120,7 @@ impl State {
         let target = ShareTarget::Window(surface);
         let use_target = ShareTarget::UseWindow(surface);
         self.shares.target_gone(&target, &use_target);
+        self.end_workspace_previews_where(|preview| preview.window == surface || preview.drawer == surface);
         self.clear_capture_outlines_with_redraw(
             |o| matches!(o.target, CaptureOutlineTarget::Window(s) if s == surface),
             was_shown,

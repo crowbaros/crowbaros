@@ -10,6 +10,7 @@ use std::{
 use crate::{
     event_loop::{EventLoop, TimerId, Token},
     frames::{self, Unread},
+    geometry::Rect,
     log,
     model::{ids::SurfaceId, programs::Programs},
 };
@@ -38,7 +39,27 @@ impl ChannelKind {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PreviewStatus {
+    Visible,
+    Paused,
+    Ended,
+    Unavailable,
+}
+
+pub(crate) struct WorkspacePreview {
+    pub(crate) status: PreviewStatus,
+    pub(crate) area: Option<Rect>,
+    pub(crate) number: u64,
+    pub(crate) session: u64,
+    pub(crate) drawer: SurfaceId,
+    pub(crate) thread: String,
+    pub(crate) workspace: u32,
+    pub(crate) window: SurfaceId,
+}
+
 pub(crate) struct ControlConnection {
+    pub(crate) previews: Vec<WorkspacePreview>,
     /// Which channel this peer connected on.
     pub(crate) kind: ChannelKind,
     /// It stated the version. Until it has, it is sent nothing.
@@ -68,6 +89,10 @@ pub(crate) struct ControlConnection {
 }
 
 impl ControlConnection {
+    pub(crate) fn close_preview(&mut self, number: u64) {
+        self.previews.retain(|preview| preview.number != number);
+    }
+
     /// Whether it is sent events: the shell's, once it has stated the
     /// version.
     pub(crate) fn hears_events(&self) -> bool {
@@ -138,6 +163,12 @@ impl Controls {
 
     pub(crate) fn connection_mut(&mut self, id: u64) -> Option<&mut ControlConnection> {
         self.connections.get_mut(&id)
+    }
+
+    pub(crate) fn previews(&self) -> impl Iterator<Item = (u64, &WorkspacePreview)> {
+        self.connections
+            .iter()
+            .flat_map(|(&id, connection)| connection.previews.iter().map(move |preview| (id, preview)))
     }
 
     /// Whether any connection is sent events.

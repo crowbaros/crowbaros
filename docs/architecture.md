@@ -3362,6 +3362,20 @@ from what [Lever supports today](../lever/README.md#delegate).
   preserving its owner and granting no share. Lock and typing checks apply
   before the move. A confirmation stays bound to the original caller,
   mode, assignment, visit and connection. Its details stay out of history.
+- **A workspace preview is for the person in the drawer.** The drawer
+  checks the same attached assignment as Visit. A real press on the
+  Agent’s surface lets Fulcrum grant a preview on this shell connection,
+  bound to the surface, Lever session, owning thread, workspace and an
+  unminimized window there. Each visible tile asks for one small frame
+  at a time. Fulcrum checks the grant again and draws only the child’s
+  windows. A hidden tile stops asking and drops the image. In a
+  popped-out window the shell reports the clipped rectangle of each
+  picture so Fulcrum can tell it when other windows cover or uncover
+  that picture. An ask, the screensaver or an unresolved program check
+  pauses delivery. A foreign dialog or protected program ends the grant.
+  Closing the tile, lock, Stop, revocation or loss of the binding ends it
+  even if the window returns before the next frame. A late frame cannot
+  reopen it. No preview enters a thread’s shares, tools or history.
 - **A child never stops asking because its parent changed.** A mode the person
   picks in a child or a Side holds beside the parent's limit. Two modes can
   differ in when they ask the person, so that no mode keeps to both. Keep that
