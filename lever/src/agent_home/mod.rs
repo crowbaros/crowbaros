@@ -95,9 +95,13 @@ fn validate(path: &DefinitionPath, text: &str) -> Result<()> {
             "Use a nonempty definition of up to 64 KiB without control characters.",
         ));
     }
-    if private_role_or_team(path, text, |value| {
-        crate::shared_mcp::credential_marker(&value.to_ascii_lowercase())
-    }) {
+    let credentials = |value: &str| crate::shared_mcp::credential_marker(&value.to_ascii_lowercase());
+    let private = if path.kind() == DefinitionKind::Role {
+        credentials(&path.to_string()) || crate::shared_mcp::credential_in_prose(&text.to_ascii_lowercase())
+    } else {
+        private_role_or_team(path, text, credentials)
+    };
+    if private {
         return Err(invalid("Keep credentials out of roles and teams."));
     }
     if path.kind() == DefinitionKind::Role {

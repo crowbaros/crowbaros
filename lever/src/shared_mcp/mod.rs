@@ -26,7 +26,7 @@ pub(crate) use cache::ToolCache;
 use masking::redact;
 pub(crate) use secrets::{Change, key_status, keyring_entry};
 use tools::Tools;
-pub(crate) use validation::{credential_marker, validate_servers};
+pub(crate) use validation::{credential_in_prose, credential_marker, validate_servers};
 
 pub(crate) const ENV_SETUP: &str = "CROWBAR_MCP_SERVER";
 pub const RUN_SERVER: &str = crate::sys::MCP_SERVER_ARG;

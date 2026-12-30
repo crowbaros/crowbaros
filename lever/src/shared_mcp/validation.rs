@@ -54,7 +54,7 @@ fn private_path(path: &str) -> bool {
         })
 }
 
-pub(crate) fn credential_marker(lower: &str) -> bool {
+fn known_key(lower: &str) -> bool {
     lower
         .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'))
         .any(|part| {
@@ -63,10 +63,34 @@ pub(crate) fn credential_marker(lower: &str) -> bool {
                 .any(|marker| part.starts_with(marker))
         })
         || lower.contains("-----begin ")
-        || lower.contains("bearer ")
-        || lower
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .any(|part| part.len() >= 32 && part.bytes().any(|b| b.is_ascii_digit()))
+}
+
+fn opaque(part: &str) -> bool {
+    part.len() >= 32 && part.bytes().any(|b| b.is_ascii_digit())
+}
+
+pub(crate) fn credential_marker(lower: &str) -> bool {
+    known_key(lower) || lower.contains("bearer ") || lower.split(|c: char| !c.is_ascii_alphanumeric()).any(opaque)
+}
+
+pub(crate) fn credential_in_prose(lower: &str) -> bool {
+    if known_key(lower) || lower.contains("authorization: bearer ") {
+        return true;
+    }
+    let mut previous = "";
+    for word in lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+    {
+        if previous == "bearer" && !matches!(word, "token" | "tokens" | "credentials" | "authentication") {
+            return true;
+        }
+        if opaque(word) && (!crowbar_protocol::lever::is_definition_revision(word) || private_field(previous)) {
+            return true;
+        }
+        previous = word;
+    }
+    false
 }
 
 pub(super) fn validate_setup(setup: &McpSetup) -> Result<()> {

@@ -854,6 +854,27 @@ fn selected_roles_use_one_revision_and_a_bad_override_does_not_reveal_the_exampl
 }
 
 #[test]
+fn role_prose_allows_discussing_bearer_tokens_and_citing_a_commit() {
+    let path = "global/roles/reviewer.md";
+    let instructions = [
+        "Check that bearer tokens never reach a log.",
+        "Compare the changes with commit 1234567890abcdef1234567890abcdef12345678.",
+    ];
+    let errors = instructions.map(|text| Home::new().request(edit(path, None, text)).err());
+    assert!(errors.iter().all(Option::is_none), "{errors:?}");
+    for text in [
+        "Use Bearer example123token456.",
+        "Authorization: Bearer abcdefghijklmnop",
+        "Use sk-example.",
+        "Use 123456789012345678901234567890xyz.",
+        "token=1234567890abcdef1234567890abcdef12345678",
+        "Bearer 1234567890abcdef1234567890abcdef12345678",
+    ] {
+        assert!(Home::new().request(edit(path, None, text)).is_err());
+    }
+}
+
+#[test]
 fn escaped_team_fields_cannot_hide_credentials_or_private_values_in_the_agent_home() {
     let home = Home::new();
     let path = "global/teams/check.json";
