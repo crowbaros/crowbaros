@@ -44,8 +44,7 @@ fn a_trailing_slash_or_dot_cannot_hide_working_threads_from_copy_cleanup() {
             }
         });
         let mut drawer = handshake(&lever.surface);
-        let before = call(&mut peer, review.clone());
-        assert!(before["confirmation"].is_string(), "{before}");
+        let before = first_copy_review(&mut peer, &parent, &review);
         assert_eq!(follow(&mut peer, &parent, "wait")["turn"], 2);
         wait_for_text(&mut peer, &parent);
         let mut question = direct_question(&mut peer, &parent);
