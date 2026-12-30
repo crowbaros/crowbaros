@@ -82,25 +82,25 @@ fn url_credentials(text: &str) -> bool {
 }
 
 fn token_limit(field: &str, value: &str) -> bool {
-    matches!(
-        field.trim_start_matches('-'),
-        "max_tokens" | "max-tokens" | "max_output_tokens" | "max-output-tokens" | "token_limit" | "token-limit"
-    ) && value.parse::<u32>().is_ok()
+    (field.ends_with("tokens") || matches!(field, "token_limit" | "token-limit"))
+        && !value.is_empty()
+        && value.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-fn credential_assignment(lower: &str) -> bool {
-    lower.match_indices(['=', ':']).any(|(at, separator)| {
-        let label = lower[..at].trim_end();
+fn credential_assignment(line: &str) -> bool {
+    line.match_indices(['=', ':']).any(|(at, separator)| {
+        let label = line[..at].trim_end();
         let quotes = ['"', '\''];
-        let field = label
-            .trim_end_matches(quotes)
+        let plain = label.trim_matches(['"', '\'', '*', '_', '`']).trim();
+        let field = plain
             .rsplit(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'))
             .next()
-            .unwrap_or_default();
-        if field == "key" || !private_field(field) {
+            .unwrap_or_default()
+            .trim_start_matches(['-', '_']);
+        if matches!(field, "key" | "header" | "headers") || !private_field(field) {
             return false;
         }
-        let rest = lower[at + 1..].trim_start();
+        let rest = line[at + 1..].trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '_' | '`'));
         if rest.is_empty() || rest.starts_with('=') {
             return false;
         }
@@ -112,10 +112,17 @@ fn credential_assignment(lower: &str) -> bool {
         if token_limit(field, value) {
             return false;
         }
-        separator == "="
-            || label.ends_with(quotes)
-            || rest.starts_with(quotes)
-            || field.ends_with("authorization") && matches!(value, "basic" | "bearer" | "token")
+        if separator == "=" || label.ends_with(quotes) || rest.starts_with(quotes) {
+            return true;
+        }
+        if field.ends_with("api-key") || field.ends_with("api_key") || field.ends_with("apikey") {
+            return true;
+        }
+        if plain != field && value.contains('/') && Path::new(value).extension().is_some() {
+            return false;
+        }
+        field.ends_with("authorization")
+            || plain == field && matches!(field, "password" | "passwd" | "passphrase" | "secret" | "token")
             || looks_like_value(value)
     })
 }
@@ -125,12 +132,17 @@ fn looks_like_value(value: &str) -> bool {
 }
 
 pub(crate) fn credential_in_prose(lower: &str) -> bool {
-    if known_key(lower) || url_credentials(lower) || credential_assignment(lower) {
-        return true;
-    }
+    known_key(lower)
+        || url_credentials(lower)
+        || lower
+            .lines()
+            .any(|line| credential_assignment(line) || credential_words(line))
+}
+
+fn credential_words(line: &str) -> bool {
     let mut previous = "";
     let mut after_bearer_token = false;
-    for value in lower.split(|c: char| c.is_whitespace() || matches!(c, ':' | '=')) {
+    for value in line.split(|c: char| c.is_whitespace() || matches!(c, ':' | '=')) {
         let value = value.trim_matches(|c: char| !c.is_ascii_alphanumeric());
         if value.is_empty() {
             continue;

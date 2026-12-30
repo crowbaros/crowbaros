@@ -931,8 +931,15 @@ fn role_instructions_can_discuss_authorization_and_token_limits() {
     let errors = [
         "Flag calls with max_tokens=4096.",
         "Check authorization, basic input handling and errors.",
+        "Check these headers: Content-Security-Policy and Content-Type.",
+        "Check the header: Content-Security-Policy must block inline scripts.",
         "Check --max-tokens=4096, token_limit=1000 and max_output_tokens: 512.",
         "Check the password: reject empty values.",
+        "On each pass:\n1. Read the diff.",
+        "Check these tokens:\n1. Expiry",
+        "Check authorization: lever/src/service/requests.rs",
+        "Keep budget_tokens: 10000",
+        "Use max_completion_tokens=4096.",
     ]
     .map(|text| Home::new().request(edit(path, None, text)).err());
     assert!(errors.iter().all(Option::is_none), "{errors:?}");
@@ -944,7 +951,14 @@ fn a_role_cannot_save_headers_or_quoted_credentials() {
     let refused = [
         "password: example123",
         "X-API-Key: example123",
+        "X-API-Key: opensesame",
+        "API_KEY: opensesame",
         "Authorization: Token example123",
+        "Authorization: ApiKey example123",
+        "Proxy-Authorization: Custom example",
+        "**Password:** example123",
+        "`X-API-Key`: example123",
+        "__Password:__ example123",
         r#"{"password":"example123"}"#,
         "Use the header value Bearer abcdefghijklmnop",
         "'client_secret': 'example123'",
@@ -955,7 +969,7 @@ fn a_role_cannot_save_headers_or_quoted_credentials() {
             .request(edit(path, None, text))
             .is_err_and(|error| error.message.contains("credentials"))
     });
-    assert_eq!(refused, [true; 7]);
+    assert_eq!(refused, [true; 14]);
 }
 
 #[test]
