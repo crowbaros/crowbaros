@@ -783,7 +783,11 @@ pub(super) fn validate_group(group: &crate::store::DelegateGroup) -> Result<(), 
         if group.prompt(choice).len() > MAX_ASSIGNMENT_BYTES {
             return Err(error_outcome(
                 ErrorCode::InvalidRequest,
-                "Keep the brief, conditions and selected context within 64 KiB including formatting.",
+                if choice.role.is_some() {
+                    "Keep the role, brief, conditions and selected context within 64 KiB including formatting."
+                } else {
+                    "Keep the brief, conditions and selected context within 64 KiB including formatting."
+                },
             ));
         }
     }

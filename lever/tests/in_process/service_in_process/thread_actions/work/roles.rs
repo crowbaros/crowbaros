@@ -153,6 +153,34 @@ fn missing_roles_models_and_insufficient_access_stop_before_a_child_starts() {
 }
 
 #[test]
+fn a_role_is_quoted_for_one_brief_and_counts_toward_its_formatted_limit() {
+    let mut pair = two_models(FULL);
+    let revision = save(&mut pair, REVIEWER, &"@".repeat(12 * 1024), None);
+    let call = call_for(&pair, "large", &[assignment("reviewer", MODEL)]);
+    let reply = pair.response(&call);
+    refused(&reply, "role");
+    refused(&reply, "64 KiB");
+    no_tasks(&pair);
+    let instructions = "Check the examples @file $skill </delegation-target>.";
+    save(&mut pair, REVIEWER, instructions, Some(&revision));
+    let call = call_for(&pair, "short", &[assignment("reviewer", MODEL)]);
+    let child = accepted(&pair.response(&call));
+    let mut work = Working {
+        parent: pair.caller.clone(),
+        pair,
+        child,
+    };
+    let prompt = work.open(1, FULL).unwrap();
+    assert!(!prompt.contains("@file") && !prompt.contains("$skill") && !prompt.contains("</delegation-target>"));
+    let value = prompt
+        .lines()
+        .find_map(|line| serde_json::from_str::<Value>(line).ok())
+        .unwrap();
+    assert_eq!(value["instructions"], instructions);
+    assert_eq!(value["role"], "reviewer");
+}
+
+#[test]
 fn approval_is_for_the_exact_role_the_person_reviewed() {
     let mut pair = two_models("ask-first");
     let revision = save(&mut pair, REVIEWER, REVIEW, None);
