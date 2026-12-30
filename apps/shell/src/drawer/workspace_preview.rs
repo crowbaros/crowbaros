@@ -2,11 +2,11 @@
 use super::{AgentSurface, workspace::Assignment};
 use crate::{
     channel::Receiver,
-    compositor::{PreviewFrame, WorkspacePreview},
+    compositor::{PreviewEnd, PreviewFrame, WorkspacePreview},
     model::Model,
 };
 use gpui::{App, Bounds, Context, Entity, Pixels, RenderImage, Task, Window};
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 #[derive(Clone, Hash, PartialEq, Eq)]
 pub(super) struct Target {
@@ -59,7 +59,7 @@ impl Preview {
 #[derive(Default)]
 pub(super) struct Previews {
     open: Vec<Preview>,
-    unavailable: Vec<Target>,
+    unavailable: HashMap<Target, Option<u64>>,
 }
 
 impl Previews {
@@ -68,7 +68,7 @@ impl Previews {
     }
 
     pub(super) fn failed(&self, target: &Target) -> bool {
-        self.unavailable.contains(target)
+        self.unavailable.contains_key(target)
     }
 
     pub(super) fn toggle(
@@ -85,7 +85,7 @@ impl Previews {
             if !target.current(model) {
                 return;
             }
-            self.unavailable.retain(|previous| previous != target);
+            self.unavailable.remove(target);
             match model
                 .compositor
                 .preview_workspace(target.assignment.child.clone(), target.window.clone())
@@ -97,7 +97,9 @@ impl Previews {
                     image: None,
                     refresh: None,
                 }),
-                None => self.unavailable.push(target.clone()),
+                None => {
+                    self.unavailable.insert(target.clone(), None);
+                }
             }
         }
         cx.notify();
@@ -110,12 +112,20 @@ impl Previews {
         self.unavailable.clear();
     }
 
-    pub(super) fn end(&mut self, number: u64, window: Option<&mut Window>, cx: &mut Context<AgentSurface>) {
-        if let Some(index) = self.open.iter().position(|p| p.number() == number) {
+    pub(super) fn end(&mut self, end: PreviewEnd, window: Option<&mut Window>, cx: &mut Context<AgentSurface>) {
+        if let Some(index) = self.open.iter().position(|p| p.number() == end.preview) {
             let mut preview = self.open.remove(index);
             preview.pause(window, cx);
-            self.unavailable.push(preview.target);
+            if end.unavailable {
+                self.unavailable.insert(preview.target, Some(end.preview));
+            }
             cx.notify();
+        } else if !end.unavailable {
+            let before = self.unavailable.len();
+            self.unavailable.retain(|_, number| *number != Some(end.preview));
+            if self.unavailable.len() != before {
+                cx.notify();
+            }
         }
     }
 
@@ -128,7 +138,7 @@ impl Previews {
             cx.notify();
             false
         });
-        self.unavailable.retain(|target| target.current(model.read(cx)));
+        self.unavailable.retain(|target, _| target.current(model.read(cx)));
     }
 
     pub(super) fn visibility(
@@ -147,12 +157,29 @@ impl Previews {
         }
     }
 
-    pub(super) fn request(&mut self, number: u64, model: &Model) -> Option<Receiver<PreviewFrame>> {
+    pub(super) fn request(
+        &mut self,
+        number: u64,
+        model: &Entity<Model>,
+        cx: &mut Context<AgentSurface>,
+    ) -> Option<Receiver<PreviewFrame>> {
         let preview = self
             .open
             .iter_mut()
             .find(|p| p.number() == number && p.refresh.is_some())?;
-        preview.target.current(model).then(|| preview.grant.frame())
+        if preview.target.current(model.read(cx)) {
+            Some(preview.grant.frame())
+        } else {
+            self.end(
+                PreviewEnd {
+                    preview: number,
+                    unavailable: false,
+                },
+                None,
+                cx,
+            );
+            None
+        }
     }
 
     pub(super) fn present(
@@ -169,18 +196,26 @@ impl Previews {
         else {
             return false;
         };
+        let current = preview.target.current(model.read(cx));
         let image = match frame {
             Some(PreviewFrame::Paused) => {
                 self.visibility(number, false, None, cx);
                 return false;
             }
-            Some(PreviewFrame::Pixels(pixels)) if preview.target.current(model.read(cx)) => {
+            Some(PreviewFrame::Pixels(pixels)) if current => {
                 crowbar_ui::render_image_from_rgba(WorkspacePreview::WIDTH, WorkspacePreview::HEIGHT, pixels)
             }
             _ => None,
         };
         let Some(image) = image else {
-            self.end(number, None, cx);
+            self.end(
+                PreviewEnd {
+                    preview: number,
+                    unavailable: current,
+                },
+                None,
+                cx,
+            );
             return false;
         };
         if let Some(old) = preview.image.replace(image) {

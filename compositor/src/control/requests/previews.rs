@@ -28,8 +28,7 @@ impl State {
         if self.locked()
             || self.agent_input_stopped()
             || self.active_agent_session_id() != Some(preview.session)
-            || self.agent_surface() != Some(preview.drawer)
-            || !self.is_agent_surface_visible()
+            || self.visible_agent_surface() != Some(preview.drawer)
             || self.agent_workspace_thread(preview.workspace) != Some(&preview.thread)
         {
             return PreviewStatus::Ended;
@@ -45,7 +44,7 @@ impl State {
                 || self.is_agent_window(window.surface)
                 || self.only_the_person_uses(window.surface)
             {
-                return PreviewStatus::Ended;
+                return PreviewStatus::Unavailable;
             }
             waiting |= !self.is_program_told(window.surface);
             found |= window.surface == preview.window;

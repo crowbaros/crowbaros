@@ -1193,6 +1193,7 @@ impl State {
         let mut remaining: Vec<Rect> = self
             .outputs()
             .iter()
+            .filter(|o| self.workspace_on_output(o.number) == window.workspace)
             .filter_map(|o| {
                 let clipped = rect.intersection(&o.rect());
                 (!clipped.is_empty()).then_some(clipped)
@@ -1203,7 +1204,9 @@ impl State {
         }
         // Match `logical_scene` paint order: every window after `pos` in `showing` paints above `showing[pos]`.
         for cover in &showing[pos + 1..] {
-            if !self.surface(cover.surface).is_some_and(|s| s.current.content.is_some()) {
+            if cover.workspace != window.workspace
+                || !self.surface(cover.surface).is_some_and(|s| s.current.content.is_some())
+            {
                 continue;
             }
             let cover_rect = if cover.mode == Mode::Fullscreen {

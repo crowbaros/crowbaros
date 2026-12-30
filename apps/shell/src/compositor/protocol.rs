@@ -221,6 +221,13 @@ impl IncomingEvent {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub(crate) struct PreviewEnd {
+    pub(crate) preview: u64,
+    #[serde(default)]
+    pub(crate) unavailable: bool,
+}
+
 /// One unsolicited event from Fulcrum on the control channel, in its wire shape
 /// (`compositor/tests/fixtures/shell-control/*.event.json`).
 #[derive(Debug, Deserialize)]
@@ -253,9 +260,7 @@ enum WireEvent {
     StopAgent,
     PutAgentAway,
     Snapshot(SnapshotPayload),
-    WorkspacePreviewEnded {
-        preview: u64,
-    },
+    WorkspacePreviewEnded(PreviewEnd),
     WorkspacePreviewVisibility {
         preview: u64,
         visible: bool,
@@ -305,7 +310,7 @@ impl WireEvent {
             Self::StopAgent => Some(Event::StopAgent),
             Self::PutAgentAway => Some(Event::PutAgentAway),
             Self::Snapshot(payload) => Some(Event::Snapshot(payload.into_snapshot())),
-            Self::WorkspacePreviewEnded { preview } => Some(Event::WorkspacePreviewEnded(preview)),
+            Self::WorkspacePreviewEnded(end) => Some(Event::WorkspacePreviewEnded(end)),
             Self::WorkspacePreviewVisibility { preview, visible } => {
                 Some(Event::WorkspacePreviewVisibility(preview, visible))
             }
@@ -655,7 +660,7 @@ pub(crate) enum Event {
     MediaKey(MediaKey),
     Lock(bool),
     Snapshot(Snapshot),
-    WorkspacePreviewEnded(u64),
+    WorkspacePreviewEnded(PreviewEnd),
     WorkspacePreviewVisibility(u64, bool),
     Displays(Vec<String>),
     DisplayScale(DisplayScale),

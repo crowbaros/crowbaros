@@ -1860,8 +1860,13 @@ impl AgentSurface {
         self.scroll.workspace_previews.clear(window, cx);
     }
 
-    pub(crate) fn end_workspace_preview(&mut self, number: u64, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        self.scroll.workspace_previews.end(number, window, cx);
+    pub(crate) fn end_workspace_preview(
+        &mut self,
+        end: compositor::PreviewEnd,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.scroll.workspace_previews.end(end, Some(window), cx);
     }
 
     pub(crate) fn workspace_preview_visibility(
@@ -1885,11 +1890,7 @@ impl AgentSurface {
         number: u64,
         cx: &mut Context<Self>,
     ) -> Option<Receiver<crate::compositor::PreviewFrame>> {
-        let frame = self.scroll.workspace_previews.request(number, self.model.read(cx));
-        if frame.is_none() {
-            self.end_workspace_preview(number, None, cx);
-        }
-        frame
+        self.scroll.workspace_previews.request(number, &self.model, cx)
     }
 
     fn present_preview_frame(

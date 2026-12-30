@@ -1681,14 +1681,18 @@ exercise the choices and verify which prompts reach the harness.
   Scrolling a picture out of view clears it and stops requests for new
   frames, even in a long conversation. Scroll back to see a fresh picture.
   Covering the picture in a popped-out window pauses just that preview.
-  An approval, the screensaver or a check on a new app can also pause a
-  preview. It resumes when the picture can be shown safely.
+  If the Agent window spans two displays and you visit on one, pictures
+  still visible on the other keep updating. An approval, the screensaver
+  or a check on a new app can also pause a preview. It resumes when the
+  picture can be shown safely.
 
-  Closing the row or drawer, minimizing or moving the chosen window,
-  locking the desktop, Stop or losing access ends the preview. Choose
-  **Preview** again when the window is available. If an app is protected
-  or a window belongs to someone else, the drawer says **Preview
-  unavailable**. Choose **Retry preview** to ask again. You can still
+  Minimizing the Agent window or hiding it entirely with a visit or
+  workspace switch ends its previews. Closing the row or drawer,
+  minimizing or moving the chosen window, locking the desktop, Stop or
+  losing access also ends the preview. Choose **Preview** again when
+  the window is available. If an app is protected or a window belongs
+  to someone else, the drawer says **Preview unavailable**. Choose
+  **Retry preview** to ask again. You can still
   open the conversation, inspect results or use **Visit**. The pictures
   stay out of the Agent’s shares.
 

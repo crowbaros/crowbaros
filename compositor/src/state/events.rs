@@ -59,16 +59,20 @@ impl State {
             let Some(connection) = self.controls.connection_mut(id) else {
                 continue;
             };
-            let event = if next == PreviewStatus::Ended {
-                connection.close_preview(number);
-                format!(r#"{{"event":"workspace_preview_ended","preview":{number}}}"#)
-            } else {
-                let Some(preview) = connection.previews.iter_mut().find(|p| p.number == number) else {
-                    continue;
-                };
-                preview.status = next;
-                let visible = next == PreviewStatus::Visible;
-                format!(r#"{{"event":"workspace_preview_visibility","preview":{number},"visible":{visible}}}"#)
+            let event = match next {
+                PreviewStatus::Ended | PreviewStatus::Unavailable => {
+                    connection.close_preview(number);
+                    let unavailable = next == PreviewStatus::Unavailable;
+                    format!(r#"{{"event":"workspace_preview_ended","preview":{number},"unavailable":{unavailable}}}"#)
+                }
+                PreviewStatus::Visible | PreviewStatus::Paused => {
+                    let Some(preview) = connection.previews.iter_mut().find(|p| p.number == number) else {
+                        continue;
+                    };
+                    preview.status = next;
+                    let visible = next == PreviewStatus::Visible;
+                    format!(r#"{{"event":"workspace_preview_visibility","preview":{number},"visible":{visible}}}"#)
+                }
             };
             self.controls.queue(id, &event);
             if !self.controls.flush(&mut self.event_loop, id) {

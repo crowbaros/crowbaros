@@ -1262,7 +1262,7 @@ fn workspace_previews_exclude_person_only_and_unidentified_programs_even_after_a
             desk.becomes_person_only();
             assert_eq!(
                 desk.control.message(),
-                r#"{"event":"workspace_preview_ended","preview":1}"#
+                r#"{"event":"workspace_preview_ended","preview":1,"unavailable":true}"#
             );
             press(&desk.compositor, InputSource::Human);
         }

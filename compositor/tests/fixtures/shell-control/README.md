@@ -73,7 +73,11 @@ For a popped-out Agent, the shell sends `workspace_preview_area` before
 the first frame and when the visible part of a picture moves or changes
 size. The rectangle is in logical pixels from the surface’s top left. Its
 `x` and `y` are nonnegative and its `width` and `height` are positive.
-Each fits in 16 bits. A drawer needs no area report.
+Each fits in 16 bits. A drawer needs no area report. Only displays
+showing the Agent window’s workspace count toward a picture’s visibility.
+If a visit hides part of the Agent window, pictures still visible on
+another display keep updating. Pictures entirely on the visited display
+pause until the person returns.
 
 Fulcrum checks the grant at every request. Every unminimized window must
 belong to the child and be clear of program restrictions. Only those
@@ -87,11 +91,14 @@ It asks again only when the picture can be seen.
 
 A foreign window or a protected program ends the grant. So does losing
 the binding, hiding the Agent surface, locking, Stop or revoking the
-thread’s access from Lever or the shell. Moving the chosen window out or
-minimizing it ends the grant even if the window comes straight back.
-Only the connection that held it gets `workspace_preview_ended`. A
-voluntary `close_workspace_preview` needs no event. Dropping the connection
-drops all its grants.
+thread’s access from Lever or the shell. Moving the chosen window out,
+minimizing either window or leaving the Agent window’s workspace ends
+the grant even if the window comes straight back in the same batch.
+Only the connection that held it gets `workspace_preview_ended`.
+Its `unavailable` field is true for a foreign window or protected program.
+Otherwise the row offers a fresh preview when the window returns.
+A voluntary `close_workspace_preview` needs no event. Dropping the
+connection drops all its grants.
 
 ## Window frames
 

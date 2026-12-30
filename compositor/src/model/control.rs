@@ -44,6 +44,7 @@ pub(crate) enum PreviewStatus {
     Visible,
     Paused,
     Ended,
+    Unavailable,
 }
 
 pub(crate) struct WorkspacePreview {

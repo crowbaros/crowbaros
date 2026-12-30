@@ -181,10 +181,10 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                     });
                 }
             }
-            Event::WorkspacePreviewEnded(number) => {
+            Event::WorkspacePreviewEnded(end) => {
                 if let Some(drawer) = drawer::agent_window(model.read(cx)) {
                     let _ = drawer.update(cx, |view, window, cx| {
-                        view.end_workspace_preview(number, Some(window), cx);
+                        view.end_workspace_preview(end, window, cx);
                     });
                 }
             }

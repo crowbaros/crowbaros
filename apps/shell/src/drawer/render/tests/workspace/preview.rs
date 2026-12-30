@@ -22,6 +22,14 @@ fn open(peer: &mut UnixStream, thread: &str, window: &str) -> u64 {
     number
 }
 
+fn locate(peer: &mut UnixStream, number: u64) -> Value {
+    let request = next(peer);
+    assert_eq!(request["op"], "workspace_preview_area");
+    assert_eq!(request["preview"], number);
+    peer.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
+    request
+}
+
 fn request(peer: &mut UnixStream) -> u64 {
     let request = next(peer);
     let number = request["preview"].as_u64().unwrap();
@@ -33,6 +41,10 @@ fn draw(peer: &mut UnixStream, number: u64, rgb: &str) {
     let reply =
         json!({"reply":"workspace_preview","preview":number,"width":192,"height":120,"rgb":rgb.repeat(192*120)});
     peer.write_all(&framed(&reply.to_string())).unwrap();
+}
+
+fn end_event(preview: u64, unavailable: bool) -> crate::events::Event {
+    crate::events::Event::WorkspacePreviewEnded(crate::compositor::PreviewEnd { preview, unavailable })
 }
 
 fn close(peer: &mut UnixStream, number: u64) {
@@ -78,6 +90,9 @@ fn show(view: &Entity<AgentSurface>, win: &mut VisualTestContext, peer: &mut Uni
     };
     click_drawer_control(view, win, &format!("task-preview:{task}"));
     let number = open(peer, thread, window);
+    if view.read_with(win, |v, _| v.popped) {
+        locate(peer, number);
+    }
     assert_eq!(request(peer), number);
     assert!(control_bounds(view, win, &format!("task-preview-visit:{task}")).is_none());
     draw(peer, number, rgb);
@@ -280,7 +295,7 @@ fn a_denial_drops_the_image_without_losing_the_record_or_visit_and_a_late_frame_
     win.run_until_parked();
     assert_eq!(request(&mut peer), number);
     win.cx.update(|cx| {
-        crate::handle_events(&model, vec![crate::events::Event::WorkspacePreviewEnded(number)], cx);
+        crate::handle_events(&model, vec![end_event(number, true)], cx);
     });
     win.run_until_parked();
     assert!(has(win, Role::Status, "Preview unavailable"));
@@ -300,7 +315,7 @@ fn a_denial_drops_the_image_without_losing_the_record_or_visit_and_a_late_frame_
     let fresh = show(&view, win, &mut peer, "right");
     assert_ne!(number, fresh);
     win.cx.update(|cx| {
-        crate::handle_events(&model, vec![crate::events::Event::WorkspacePreviewEnded(number)], cx);
+        crate::handle_events(&model, vec![end_event(number, true)], cx);
     });
     assert!(colour(&view, win, fresh).is_some());
     model.update(win, |m, _| m.snapshot.locked = true);
@@ -524,18 +539,19 @@ fn a_request_chooser_hides_the_picture_and_stops_frames_until_dismissed(cx: &mut
     wait_for(win, |win| colour(&view, win, number) == Some([0x44, 0x33, 0x22, 255]));
 }
 
-fn preview_after_access_returns(cx: &mut TestAppContext, lost: crate::events::Event, back: crate::events::Event) {
-    let (model, view, win, mut peer) = parent_surface(cx, false, short_parent());
+fn preview_after_access_returns(
+    cx: &mut TestAppContext,
+    popped: bool,
+    lost: crate::events::Event,
+    back: crate::events::Event,
+) {
+    let (model, view, win, mut peer) = parent_surface(cx, popped, short_parent());
     win.run_until_parked();
     let handle = win.update(|w, _| w.window_handle());
     model.update(win, |m, _| m.agent_window = Some(handle));
     let number = show(&view, win, &mut peer, "left");
     win.cx.update(|cx| {
-        crate::handle_events(
-            &model,
-            vec![crate::events::Event::WorkspacePreviewEnded(number), lost, back],
-            cx,
-        );
+        crate::handle_events(&model, vec![end_event(number, false), lost, back], cx);
     });
     win.run_until_parked();
     close(&mut peer, number);
@@ -551,7 +567,100 @@ fn a_minimized_then_restored_window_offers_a_new_preview_without_a_stale_error(c
     use crate::events::Event::Snapshot;
     let mut minimized = desktop();
     minimized.clients[1].minimized = true;
-    preview_after_access_returns(cx, Snapshot(minimized), Snapshot(desktop()));
+    preview_after_access_returns(cx, false, Snapshot(minimized), Snapshot(desktop()));
+}
+
+#[gpui::test]
+fn restoring_a_minimized_agent_offers_a_new_preview_without_a_stale_error(cx: &mut TestAppContext) {
+    use crate::events::Event::Snapshot;
+    let mut restored = desktop();
+    restored.clients.push(Client {
+        address: "0x4".into(),
+        class: crate::agent::WINDOW_APP_ID.into(),
+        ..Default::default()
+    });
+    let mut minimized = restored.clone();
+    minimized.clients.last_mut().unwrap().minimized = true;
+    preview_after_access_returns(cx, true, Snapshot(minimized), Snapshot(restored));
+}
+
+#[gpui::test]
+fn returning_to_a_hidden_agent_after_a_visit_offers_fresh_previews_for_both_children(cx: &mut TestAppContext) {
+    use crate::events::Event::Snapshot;
+    let (model, view, win, mut peer) = parent_surface(cx, true, short_parent());
+    win.run_until_parked();
+    let handle = win.update(|w, _| w.window_handle());
+    model.update(win, |m, _| m.agent_window = Some(handle));
+    let left = show(&view, win, &mut peer, "left");
+    let right = show(&view, win, &mut peer, "right");
+    click_drawer_control(&view, win, "task-preview-visit:right");
+    recheck(&mut peer, &desktop());
+    expect(
+        &mut peer,
+        arrangement("visit", Some("0x2"), None),
+        json!({"reply":"ok"}),
+    );
+    let mut visiting = desktop();
+    visiting.visiting = Some("two".into());
+    win.cx.update(|cx| {
+        crate::handle_events(
+            &model,
+            vec![
+                end_event(left, false),
+                end_event(right, false),
+                Snapshot(visiting),
+                Snapshot(desktop()),
+            ],
+            cx,
+        );
+    });
+    win.run_until_parked();
+    close(&mut peer, left);
+    close(&mut peer, right);
+    no_frames(&model, win, &mut peer);
+    assert!(!has(win, Role::Status, "Preview unavailable"));
+    for (task, number) in [("left", left), ("right", right)] {
+        assert_eq!(colour(&view, win, number), None);
+        assert!(has(win, Role::Button, &format!("Preview workspace for {task}")));
+        assert!(control_bounds(&view, win, &format!("task-workspace:{task}")).is_some());
+    }
+    assert_ne!(show(&view, win, &mut peer, "right"), right);
+}
+
+#[gpui::test]
+fn an_ended_grant_clears_only_its_own_late_frame_error(cx: &mut TestAppContext) {
+    let (model, view, win, mut peer) = parent_surface(cx, true, short_parent());
+    win.run_until_parked();
+    let handle = win.update(|w, _| w.window_handle());
+    model.update(win, |m, _| m.agent_window = Some(handle));
+    let failed = |win: &mut VisualTestContext, peer: &mut UnixStream| {
+        let number = show(&view, win, peer, "left");
+        win.executor().advance_clock(Duration::from_millis(500));
+        win.run_until_parked();
+        assert_eq!(request(peer), number);
+        peer.write_all(&framed(
+            r#"{"reply":"error","message":"workspace preview unavailable"}"#,
+        ))
+        .unwrap();
+        wait_for(win, |win| has(win, Role::Status, "Preview unavailable"));
+        close(peer, number);
+        number
+    };
+    let ended = |win: &mut VisualTestContext, number| {
+        win.cx.update(|cx| {
+            crate::handle_events(&model, vec![end_event(number, false)], cx);
+        });
+        win.run_until_parked();
+    };
+    let old = failed(win, &mut peer);
+    ended(win, old);
+    assert!(has(win, Role::Button, "Preview workspace for left"));
+    let current = failed(win, &mut peer);
+    ended(win, old);
+    assert!(has(win, Role::Button, "Retry workspace preview for left"));
+    ended(win, current);
+    assert!(has(win, Role::Button, "Preview workspace for left"));
+    no_frames(&model, win, &mut peer);
 }
 
 #[gpui::test]
@@ -559,6 +668,7 @@ fn after_stop_and_resume_the_row_offers_a_new_preview_without_a_stale_error(cx: 
     use crate::{compositor::SharesSnapshot, events::Event::SharesChanged};
     preview_after_access_returns(
         cx,
+        false,
         SharesChanged(SharesSnapshot {
             stopped: true,
             ..Default::default()
@@ -578,14 +688,7 @@ fn a_popped_picture_tracks_its_area_and_waits_for_visibility_before_requesting_a
     wheel_at(win, middle, -4096.);
     click_drawer_control(&view, win, "task-preview:right");
     let number = open(&mut peer, "two", "0x2");
-    let locate = |peer: &mut UnixStream| {
-        let request = next(peer);
-        assert_eq!(request["op"], "workspace_preview_area");
-        assert_eq!(request["preview"], number);
-        peer.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
-        request
-    };
-    let first = locate(&mut peer);
+    let first = locate(&mut peer, number);
     assert_eq!(request(&mut peer), number);
     draw(&mut peer, number, "112233");
     wait_for(win, |win| colour(&view, win, number).is_some());
@@ -613,7 +716,7 @@ fn a_popped_picture_tracks_its_area_and_waits_for_visibility_before_requesting_a
     wheel_at(win, middle, 24.);
     win.update(gpui::Window::simulate_next_frame);
     win.run_until_parked();
-    let moved = locate(&mut peer);
+    let moved = locate(&mut peer, number);
     assert!(moved["y"].as_u64().unwrap() > u64::from(y));
     no_frames(&model, win, &mut peer);
     visibility(win, true);

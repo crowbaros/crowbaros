@@ -49,7 +49,7 @@ pub(crate) enum Event {
     Lock(bool),
     Quit,
     Snapshot(crate::compositor::Snapshot),
-    WorkspacePreviewEnded(u64),
+    WorkspacePreviewEnded(crate::compositor::PreviewEnd),
     WorkspacePreviewVisibility(u64, bool),
     /// Connected display names reported by the compositor.
     Displays(Vec<String>),
@@ -153,7 +153,7 @@ impl From<crate::compositor::Event> for Event {
             Told::MediaKey(key) => Event::MediaKey(key),
             Told::Lock(locked) => Event::Lock(locked),
             Told::Snapshot(snapshot) => Event::Snapshot(snapshot),
-            Told::WorkspacePreviewEnded(preview) => Event::WorkspacePreviewEnded(preview),
+            Told::WorkspacePreviewEnded(end) => Event::WorkspacePreviewEnded(end),
             Told::WorkspacePreviewVisibility(preview, visible) => Event::WorkspacePreviewVisibility(preview, visible),
             Told::Displays(displays) => Event::Displays(displays),
             Told::DisplayScale(scale) => Event::DisplayScale(scale),

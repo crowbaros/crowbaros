@@ -943,7 +943,13 @@ fn every_event_fixture_and_its_extra_field_form_is_read_over_the_channel() {
         ),
         ("shares_changed.event.json", Event::SharesChanged(pinned_shares())),
         ("snapshot.event.json", Event::Snapshot(pinned_desk())),
-        ("workspace_preview_ended.event.json", Event::WorkspacePreviewEnded(1)),
+        (
+            "workspace_preview_ended.event.json",
+            Event::WorkspacePreviewEnded(PreviewEnd {
+                preview: 1,
+                unavailable: false,
+            }),
+        ),
         (
             "workspace_preview_visibility.event.json",
             Event::WorkspacePreviewVisibility(1, false),
@@ -995,6 +1001,22 @@ fn every_event_fixture_and_its_extra_field_form_is_read_over_the_channel() {
         .filter(|name| name.ends_with(".event.json"))
         .collect();
     assert_eq!(covered, actual_files);
+}
+
+#[test]
+fn workspace_preview_ended_distinguishes_a_refusal_from_a_closed_grant() {
+    for (field, unavailable) in [("", false), (r#","unavailable":true"#, true)] {
+        let (event, closed) = pump_frame(&format!(r#"{{"event":"workspace_preview_ended","preview":2{field}}}"#));
+        assert!(!closed);
+        assert_event_eq(
+            event,
+            Some(Event::WorkspacePreviewEnded(PreviewEnd {
+                preview: 2,
+                unavailable,
+            })),
+            field,
+        );
+    }
 }
 
 #[test]
