@@ -97,17 +97,69 @@ fn goal_alternatives_editing_the_instructions_during_the_final_copy_check_withdr
     change_during_scan("edit", true);
 }
 
-#[test]
-fn goal_alternatives_a_closed_connection_withdraws_a_granted_write_during_the_final_copy_check() {
-    let mut versions = Versions::returned(false);
+fn hold_grant(versions: &mut Versions) -> impl FnOnce() + use<> {
     versions.saved();
     let idle = versions.work.pair.service.wait_poll_fds();
-    reach_final_copy_check(&mut versions);
+    reach_final_copy_check(versions);
     let pair = &mut versions.work.pair;
     let wake = pair.service.on_wake(&mut pair.log);
     assert!(wake.replies.iter().all(|reply| reply.peer_id != 40));
     ready(pair, &idle);
-    let release = pair.service.hold_write_authorization_for_test();
+    pair.service.hold_write_authorization_for_test()
+}
+
+fn child_change_after_grant(promote: bool) {
+    for index in [0, 1] {
+        let mut versions = Versions::returned(false);
+        let release = hold_grant(&mut versions);
+        let task = &versions.group["tasks"][index];
+        let child = task["child"].as_str().unwrap();
+        let copy = Path::new(task["copy"]["copy_path"].as_str().unwrap()).join("text");
+        let original = fs::read(&copy).unwrap();
+        if promote {
+            versions.work.child = child.into();
+            let promoted = versions.work.promote();
+            assert_eq!(promoted["reply"], "ok", "{promoted}");
+        } else {
+            let sent = person(
+                &mut versions.work.pair,
+                &json!({"op":"send","thread":child,"text":"Read this ending without editing it."}),
+            );
+            assert_eq!(sent["turn"], 2, "{sent}");
+            versions.work.prompt_in(child, 2).unwrap();
+            versions.work.finishes(child, 2);
+        }
+        let pair = &mut versions.work.pair;
+        assert_eq!(fs::read_to_string(pair.project.join("text")).unwrap(), ORIGINAL);
+        assert_eq!(fs::read(&copy).unwrap(), original);
+        release();
+        let receipt = project_reply(&mut pair.service, &mut pair.log, 40);
+        assert_eq!(
+            receipt["state"], "unchanged",
+            "child {index} left writes to {}",
+            receipt["written"]
+        );
+        assert_eq!(receipt["written"], json!([]));
+        assert_eq!(fs::read_to_string(pair.project.join("text")).unwrap(), ORIGINAL);
+        assert_eq!(fs::read(copy).unwrap(), original);
+    }
+}
+
+#[test]
+fn goal_alternatives_promoting_either_chosen_child_withdraws_a_granted_write() {
+    child_change_after_grant(true);
+}
+
+#[test]
+fn goal_alternatives_a_new_turn_without_edits_in_either_chosen_child_withdraws_a_granted_write() {
+    child_change_after_grant(false);
+}
+
+#[test]
+fn goal_alternatives_a_closed_connection_withdraws_a_granted_write_during_the_final_copy_check() {
+    let mut versions = Versions::returned(false);
+    let release = hold_grant(&mut versions);
+    let pair = &mut versions.work.pair;
     pair.service.on_peer_gone(40);
     release();
     let history = by_person(
