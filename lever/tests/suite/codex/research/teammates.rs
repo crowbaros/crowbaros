@@ -138,7 +138,11 @@ fn a_saved_teammate_keeps_only_its_own_project_and_parent_across_restart() {
     assert_eq!(recent[0]["child"], fresh["child"]);
     let deleted = call(&mut peer, json!({"op":"delete","thread":fresh["child"]}));
     assert_eq!(deleted["reply"], "deleted", "{deleted}");
-    assert!(members(&mut peer, &parent).is_empty());
+    let after_delete = members(&mut peer, &parent);
+    assert!(
+        after_delete.is_empty(),
+        "An older reviewer reappeared: {after_delete:?}"
+    );
     let request = reviewer(&parent, "gone", Some(fresh["child"].as_str().unwrap()));
     assert_eq!(call(&mut peer, request)["code"], "refused");
     let unchanged = call(

@@ -60,7 +60,7 @@ impl Store {
                 JOIN meta m ON m.key='task_role:'||t.id
                 JOIN meta p ON p.key='task_project:'||g.id AND p.value=?2
                 WHERE g.parent_thread=?1 AND t.state<>'refused'
-                  AND (t.child_thread IS NOT NULL OR t.deleted_prompt_may_have_been_sent IS NOT NULL)
+                  AND NOT EXISTS (SELECT 1 FROM waiting_tasks w WHERE w.task=t.id)
             )
             SELECT r.team,r.role,r.child_thread,r.id,r.limited_to,r.instance,r.model,r.effort,
                    r.limited_to<>'parent' AND EXISTS (SELECT 1 FROM task_discussions d WHERE d.group_id=r.group_id)
