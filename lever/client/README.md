@@ -1113,11 +1113,12 @@ The owner offers a thread with `fleet accept`. Use its address with
 `crowbar-agent fleet goal-targets LOCAL ID IP:PORT`, review the target
 and limits, then run
 `crowbar-agent fleet assign-goal LOCAL ID IP:PORT TARGET GOAL REV KEY INSTANCE MODEL EFFORT ACCESS BRIEF`.
-The task ID belongs to the originating conversation. Use
-`crowbar-agent fleet receipt PARENT TASK IP:PORT` to check its result
-without starting or stopping work. Use `fleet sync PARENT TASK IP:PORT`
-to retry delivery or follow up a pending Stop. The assigned machine
-keeps its files and owns the check. A new pairing cannot confirm old work.
+The task ID belongs to the originating conversation. If delivery is
+unconfirmed, check `crowbar-agent fleet receipt PARENT TASK IP:PORT`
+first. It cannot start or stop work. Use `fleet sync PARENT TASK IP:PORT`
+to retry delivery or follow up a pending Stop. Retrying may start work
+if it never arrived. The assigned machine keeps its files and owns the
+check. A new pairing cannot confirm old work.
 
 ## Personal instructions and skills
 

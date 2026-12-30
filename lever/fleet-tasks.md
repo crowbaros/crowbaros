@@ -86,16 +86,17 @@ In the terminal on the originating machine use the local project ID for
    `crowbar-agent fleet assign-goal LOCAL ID IP:PORT TARGET GOAL REV KEY INSTANCE MODEL EFFORT ACCESS BRIEF`.
    Use the reviewed target, current goal revision and one offered combination.
    Use a fresh key for new work and quote the brief as one argument.
-   Keep the printed parent, group and task IDs. If the reply is lost,
-   repeat the same command and key. If the work already started, this
-   recovers its task ID even when the destination has no places left.
+   Keep the printed parent, group and task IDs. If contact fails, use
+   the printed `fleet receipt` command to check delivery first. If you
+   missed the IDs, look for them in `project LOCAL --status`.
 
 Lever saves the assignment on the originating machine before sending it.
-The selected goal owns the assignment and receives its result. If you
-declined a request or the message failed before you made it a goal,
-you can still send the assignment and receive its answer. If you stopped
-the whole conversation, send a new message there first. Stopping another
-goal leaves this one alone, even if both came from the same message.
+The selected goal owns the assignment and receives its result.
+A decline or failure on a turn that ended before you assigned this work
+cannot hold up its report. You can also send new work after resuming a
+stopped goal. If you stopped the whole conversation, send a new message
+there first. Stopping another goal leaves this one alone, even if both
+came from the same message.
 
 The other machine receives the brief, choices and identifying information.
 The goal text, conversation history, Side questions, files, secrets,
@@ -113,9 +114,10 @@ the local project. No files are copied back. The person decides whether
 the result meets the goal.
 
 The assigned machine can finish even when the conversation cannot take
-its report. For example, you might decline a request on a later message
-for this goal. Look for **Report on hold** beside the answer and check
-the reason. Open the original conversation or run
+its report. For example, you might decline a request for this goal
+after you assign the work. That includes a request already waiting
+when you made the assignment. Look for **Report on hold** beside the
+answer and check the reason. Open the original conversation or run
 `crowbar-agent tasks PARENT` for [recovery choices](README.md#recover-tasks).
 
 After a lost acknowledgment, choose **Reconnect** and enter the current
@@ -128,6 +130,9 @@ If delivery is still uncertain and you want to send the same assignment
 again, choose **Retry contact** or run
 `crowbar-agent fleet sync PARENT TASK IP:PORT`. These may start the saved
 assignment if it never arrived. They keep the original task ID.
+Repeating `assign-goal` with the same choices and key can also start
+work. It recovers the original task ID even when that task took the
+destination's last place.
 
 A saved brief cannot start after a goal edit or while its link is missing.
 Without a receipt, delivery stays unconfirmed. Use **Stop group** in the

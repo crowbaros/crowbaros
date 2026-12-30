@@ -2441,11 +2441,13 @@ Lever to inspect or settle a request on its service loop.
   member. The originating machine commits the goal route with the
   outbox entry and rechecks the revision and link before starting work.
   A status request can only read a receipt, even after a link is restored.
-  The person explicitly assigns the work to a goal. The source message
-  identifies the goal's origin. A denial or interruption on that earlier
-  message cannot hold the linked result, even when another goal owns
-  the message. Thread Stop and later denials or interruptions on the
-  selected goal still apply. Local groups and waits keep their source
+  The original message identifies the goal's source. When the person
+  assigns linked work, Lever saves the conversation's last completed
+  turn in `goal_routes.linked_after_turn` with the group. A retry keeps
+  that number. At report time and again before dispatch, a denial or
+  interruption on the selected goal can hold the result only for a
+  turn still in progress at assignment or one that started later.
+  Thread Stop still applies. Local groups and waits keep their source
   checks.
   The receiving machine keeps its own task and decision records. Its
   receipt can report a test command's state from the exact child turn.
