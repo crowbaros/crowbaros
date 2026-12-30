@@ -179,6 +179,45 @@ fn goal_alternatives_continuing_a_chosen_assignment_withdraws_a_granted_write() 
 }
 
 #[test]
+fn goal_alternatives_archiving_the_parent_withdraws_a_granted_recovery() {
+    let mut versions = Versions::returned(false);
+    versions.saved();
+    let (selected, preview) = versions.preview(1);
+    let applied = versions.integrate(
+        1,
+        json!({"type":"apply","copies":versions.copies(),
+        "selected":selected,"preview":preview["digest"]}),
+    );
+    assert_eq!(applied["state"], "applied", "{applied}");
+    let review = versions.integrate(1, json!({"type":"review","point":applied["point"]}));
+    assert!(review["recovery"]["digest"].is_string(), "{review}");
+    let request = json!({"op":"integrate-copies","project":versions.project,
+        "goal":{"goal":versions.goal,"expected_revision":1},
+        "action":{"type":"recover","point":applied["point"],"preview":review["recovery"]["digest"]}});
+    let pair = &mut versions.work.pair;
+    let file = pair.project.join("text");
+    let saved = fs::read(&file).unwrap();
+    assert_ne!(saved, ORIGINAL.as_bytes());
+    let idle = pair.service.wait_poll_fds();
+    let start = pair.service.handle_request(40, true, false, &request, &mut pair.log);
+    assert_eq!(start.reply, None);
+    ready(pair, &idle);
+    let wake = pair.service.on_wake(&mut pair.log);
+    assert!(wake.replies.iter().all(|reply| reply.peer_id != 40));
+    ready(pair, &idle);
+    let wake = pair.service.on_wake(&mut pair.log);
+    assert!(wake.replies.iter().all(|reply| reply.peer_id != 40));
+    ready(pair, &idle);
+    let release = pair.service.hold_write_authorization_for_test();
+    archive(&mut versions.work, &versions.thread, true);
+    release();
+    let pair = &mut versions.work.pair;
+    let reply = project_reply(&mut pair.service, &mut pair.log, 40);
+    assert_eq!(fs::read(file).unwrap(), saved, "{reply}");
+    assert_eq!(reply["reply"], "error", "{reply}");
+}
+
+#[test]
 fn goal_alternatives_archiving_the_child_or_parent_withdraws_a_granted_write() {
     for parent in [false, true] {
         let mut versions = Versions::returned(false);

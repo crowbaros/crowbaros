@@ -209,6 +209,7 @@ impl Service {
         }
         if let Some(archived) = archive {
             if archived {
+                self.stop_project_actions(Some(thread), None);
                 self.cancel_chosen_integrations(thread);
                 for child in &children {
                     self.cancel_chosen_integrations(child);
@@ -366,6 +367,7 @@ impl Service {
                 });
             }
         }
+        self.stop_project_actions(Some(thread), None);
         self.cancel_chosen_integrations(thread);
         let mut ended_titles = self.close_private_requests(thread, None, "deleted", log);
         self.secret_files().delete_inputs(thread);

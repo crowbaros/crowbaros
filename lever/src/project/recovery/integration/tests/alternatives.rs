@@ -63,6 +63,30 @@ fn several_files() -> (Kit, Act) {
 }
 
 #[test]
+fn goal_alternatives_withdrawal_between_recovery_reads_keeps_applied_files() {
+    let (kit, apply) = several_files();
+    let View::Receipt(receipt) = kit.run(apply) else {
+        panic!()
+    };
+    assert_eq!(receipt.state, IntegrationState::Applied);
+    let preview = kit.review(&receipt.point).1.digest.unwrap();
+    let job = kit.job(Act::Recover {
+        point: receipt.point,
+        preview,
+    });
+    let cancelled = job.cancelled.clone();
+    crate::project::recovery::tests::staging::cancel_at_swap(cancelled.clone());
+    let result = job.run(|| true);
+    assert!(cancelled.load(std::sync::atomic::Ordering::Acquire));
+    assert_eq!(fs::read(kit.root.join("chapter")).unwrap(), b"Opening\n");
+    for path in ["map", "tickets", "travel"] {
+        assert_eq!(fs::read(kit.root.join(path)).unwrap(), b"New page.\n");
+    }
+    assert_eq!(fs::read_dir(&kit.root).unwrap().count(), 4);
+    assert!(result.is_err());
+}
+
+#[test]
 fn goal_alternatives_withdrawal_between_the_last_file_reads_prevents_the_swap() {
     let (kit, apply) = several_files();
     let job = kit.job(apply);
