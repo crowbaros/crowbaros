@@ -399,6 +399,18 @@ fn a_supervisor_whose_program_an_update_replaced_is_still_known() {
 }
 
 #[test]
+fn a_supervisor_caught_as_it_starts_a_program_names_its_folder_once() {
+    let mut machine = Machine::new();
+    let name = &only_here("starting");
+    machine.services.supervisor = fs::canonicalize("/bin/sh").unwrap();
+    fs::write(machine.dir.path().join(name), "while :; do sleep 0.02; done\n").unwrap();
+    let supervisor = || Command::new(&machine.services.supervisor);
+    let _runsv = Named::runs(supervisor(), name, machine.dir.path());
+    let _starting = Named::runs(supervisor(), name, machine.dir.path());
+    assert_eq!(machine.services.supervised_folders(name).len(), 1);
+}
+
+#[test]
 fn turning_a_service_on_that_base_keeps_up_never_ends_what_runs_of_it() {
     let is_kept_up = Services::of_the_system().is_kept_up;
     assert!(KEPT_UP_SERVICES.iter().all(|(name, _)| is_kept_up(name)));
@@ -463,9 +475,8 @@ fn a_service_is_off_when_only_its_supervisor_lingers_and_is_not_turned_on_again_
     machine.services.within = LONG;
     machine.services.turn_on(name, yes).unwrap();
     machine.services.turn_off(name, yes, never).unwrap();
-    assert_eq!(
-        machine.services.supervised_folders(name),
-        [],
+    assert!(
+        machine.services.supervised_folders(name).is_empty(),
         "it is let go before the act ends"
     );
 }
