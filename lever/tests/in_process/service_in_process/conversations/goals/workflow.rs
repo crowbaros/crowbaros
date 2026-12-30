@@ -62,6 +62,7 @@ fn run_seven(project: bool) -> Counts {
     let manuscript = book.dir.0.join("Manuscript");
     let second_project = book.call(json!({"op":"open-project","path":manuscript,"create":true}))["project"].clone();
     std::fs::write(manuscript.join("draft.md"), "manuscript\n").unwrap();
+    dependency::prepare(&mut book);
     let goals = project.then(|| Goals::open(&mut book));
     let sent = requests::send_seven(&mut book, goals.as_ref(), &second_project);
     let [notes, references, ending, overlap, citation, appendix, manuscript_send] = &sent;
@@ -138,21 +139,31 @@ fn run_seven(project: bool) -> Counts {
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(prompted.len(), 5, "{prompted:?}");
-    for (item, turn) in [
-        (notes, 1),
-        (references, reference_turn),
-        (ending, ending_turn),
-        (citation, citation_turn),
-        (manuscript_send, 1),
-    ] {
-        assert!(
-            prompted
-                .iter()
-                .any(|(owner, n, text)| owner == item.thread() && *n == turn && item.request["text"] == *text),
-            "{prompted:?}"
-        );
-    }
+    let order = if project {
+        [
+            (notes, 1),
+            (references, 2),
+            (manuscript_send, 1),
+            (ending, 3),
+            (citation, 4),
+        ]
+    } else {
+        [
+            (notes, 1),
+            (references, 1),
+            (ending, 1),
+            (citation, 1),
+            (manuscript_send, 1),
+        ]
+    };
+    assert_eq!(
+        prompted,
+        order.map(|(item, turn)| (
+            item.thread().to_owned(),
+            turn,
+            item.request["text"].as_str().unwrap().to_owned()
+        ))
+    );
     let decision = answer_while_notes_progress(&mut book, thread, notes.thread());
     let group = dependency::complete(&mut book, thread, citation_turn);
     book.svc.on_peer_gone(DRAWER);
@@ -235,24 +246,35 @@ fn take_back(book: &mut Book, item: &Sent) {
 fn correct_thread(book: &mut Book, thread: &str, overlap: &Sent) {
     take_back(book, overlap);
     let sent = book.call(json!({"op":"send","thread":thread,"text":CORRECTION}));
+    answer_steer(book, thread, CORRECTION, &sent, Ok(()));
+    assert_eq!(book.call(json!({"op":"stop","thread":thread}))["reply"], "ok");
+}
+
+fn answer_steer(book: &mut Book, thread: &str, message: &str, sent: &Value, taken: Result<(), String>) {
     assert_eq!(sent["state"], "steering", "{sent}");
-    let id = book
+    let steer = book
         .harness
         .calls()
         .into_iter()
         .find_map(|call| match call {
             RecordedCall::Steer {
                 thread_id, steer, text, ..
-            } if thread_id == thread && text == CORRECTION => Some(steer),
+            } if thread_id == thread && text == message => Some(steer),
             _ => None,
         })
         .unwrap();
-    book.harness.push_event(HarnessEvent::SteerAnswered {
-        steer: id,
-        taken: Ok(()),
-    });
-    book.svc.on_harness_readable(&mut book.log);
-    assert_eq!(book.call(json!({"op":"stop","thread":thread}))["reply"], "ok");
+    let accepted = taken.is_ok();
+    book.harness.push_event(HarnessEvent::SteerAnswered { steer, taken });
+    let effects = book.svc.on_harness_readable(&mut book.log);
+    assert!(effects.broadcasts.iter().any(|event| {
+        event.thread_id == thread
+            && event.message["queued"] == sent["queued"]
+            && if accepted {
+                event.message["event"] == "steered"
+            } else {
+                event.message["state"] == "queued"
+            }
+    }));
 }
 
 fn end_turn(book: &mut Book, thread: &str, turn: u64, text: &str, outcome: TurnOutcome) {

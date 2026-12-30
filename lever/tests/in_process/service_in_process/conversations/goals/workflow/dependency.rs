@@ -51,7 +51,7 @@ fn tasks(book: &mut Book, thread: &str, id: &Value, ready: impl Fn(&Value) -> bo
     }
 }
 
-fn assign(book: &mut Book, thread: &str, turn: u64) -> Value {
+pub(super) fn prepare(book: &mut Book) {
     catalog::read_catalog(
         &mut book.svc,
         &book.harness,
@@ -60,6 +60,9 @@ fn assign(book: &mut Book, thread: &str, turn: u64) -> Value {
         "writer",
         "high",
     );
+}
+
+fn assign(book: &mut Book, thread: &str, turn: u64) -> Value {
     let request = json!({
         "op":"delegate","thread":thread,"turn":turn,"key":"check-citation","report":"group",
         "assignments":[
@@ -122,6 +125,7 @@ pub(super) fn held(book: &mut Book, thread: &str, given: &Value) -> Vec<Value> {
 #[test]
 fn g9_a_failed_reference_check_never_starts_the_citation() {
     let mut book = Book::open();
+    prepare(&mut book);
     let thread = book.idle();
     let [goal, _] = book.two_goals(&thread);
     let send = book.goal_work(&thread, &goal, "check", requests::CITATION_REQUEST);

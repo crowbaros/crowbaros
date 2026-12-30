@@ -95,8 +95,7 @@ impl Goals {
 
 pub(super) fn send_seven(book: &mut Book, goals: Option<&Goals>, manuscript: &Value) -> [Sent; 7] {
     let mut threads = HashMap::<Topic, String>::new();
-    book.harness.set_decline_steer(goals.is_none());
-    let sent = std::array::from_fn(|index| {
+    std::array::from_fn(|index| {
         let (peer, topic, text, _) = REQUESTS[index];
         let number = index + 1;
         let key = format!("g9-{number}");
@@ -140,12 +139,14 @@ pub(super) fn send_seven(book: &mut Book, goals: Option<&Goals>, manuscript: &Va
                 if peer == DRAWER { "draft-resolved" } else { "queued" },
                 "{receipt}"
             );
-            assert_ne!(receipt["state"], "steering", "{receipt}");
+            if goals.is_some() {
+                assert_ne!(receipt["state"], "steering", "{receipt}");
+            } else {
+                answer_steer(book, thread, text, &receipt, Err("busy".into()));
+            }
         }
         Sent { request, receipt }
-    });
-    book.harness.set_decline_steer(false);
-    sent
+    })
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
