@@ -385,6 +385,9 @@ fn an_older_order_still_waits_for_a_place_when_its_prerequisite_succeeds() {
         .unwrap();
     settings(&mut plan.working, json!({"per_project":1}));
     plan.finish(0, "Nine calls.");
+    plan.until("the project has no place", |plan| {
+        plan.row(2).get("project_limit").is_some()
+    });
     plan.waits(2);
     assert_eq!(plan.row(2)["project_limit"], 1);
     plan.finish(1, "Checked.");

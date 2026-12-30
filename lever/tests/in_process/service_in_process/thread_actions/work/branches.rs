@@ -943,6 +943,8 @@ fn a_reader_that_answers_the_person_hears_of_that_work_and_owes_its_parent_nothi
     let (below, _) = working.child_of(&reader, "part", &assign("codex"));
     working.finishes(&reader, 2);
     working.finishes(&below, 1);
+    let latest = "SELECT CAST(max(turn_number) AS TEXT) FROM turns WHERE thread_id=?1";
+    working.rows_until(|working| working.text(latest, &reader) == "3");
     let report = working.opens(&reader, 3, "gpt");
     assert!(report.contains(&format!("Answer 1 of {below}.")), "{report}");
     assert!(!report.contains(TO_THE_PARENT), "{report}");

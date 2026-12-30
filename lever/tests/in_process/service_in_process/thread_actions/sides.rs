@@ -337,6 +337,15 @@ impl Beside {
         query.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
     }
 
+    fn queue_settles(&mut self) {
+        let deadline = Instant::now() + LIMIT;
+        while self.queue_states().iter().any(|state| state == "queued") {
+            assert!(Instant::now() < deadline, "the message is still queued");
+            self.pair.service.on_wake(&mut self.pair.log);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     fn turns(&self, thread: &str) -> i64 {
         self.pair
             .db
@@ -1159,6 +1168,7 @@ fn a_queued_message_that_can_no_longer_be_delivered_leaves_a_note_in_side() {
         .root_grants
         .insert(parent.clone());
     beside.end(&parent, 2);
+    beside.queue_settles();
     assert!(beside.prompts(&parent).is_empty());
     let notes = beside.notes(&side);
     assert_eq!(notes.len(), 1, "{notes:?}");

@@ -529,6 +529,7 @@ fn a_childs_new_mode_reaches_the_parents_row() {
     let mut working = Working::new(FULL);
     let (parent, child) = (working.parent.clone(), working.child.clone());
     working.end(&child, 1);
+    working.compared(&child, 1);
     let told = |working: &mut Working, request: Option<&Value>| {
         let mut events = match request {
             Some(request) => {

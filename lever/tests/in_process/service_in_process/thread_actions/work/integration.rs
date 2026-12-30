@@ -28,11 +28,11 @@ pub(super) fn report_text(work: &mut Working, child: &str, turn: u64, path: &Pat
 
 impl Working {
     pub(super) fn compared(&mut self, child: &str, turn: u64) {
-        let compared = format!(
-            "SELECT EXISTS(SELECT 1 FROM turn_changes c JOIN turns t ON t.id=c.turn_id
-                WHERE t.thread_id=?1 AND t.turn_number={turn} AND c.compared_at IS NOT NULL)||''"
-        );
-        self.rows_until(|work| work.text(&compared, child) == "1");
+        self.rows_until(|work| !work.comparing(child, turn));
+    }
+
+    pub(super) fn all_compared(&mut self) {
+        self.rows_until(|work| work.pair.service.comparisons_for_test().is_empty());
     }
 }
 

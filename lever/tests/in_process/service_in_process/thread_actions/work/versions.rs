@@ -50,6 +50,7 @@ fn start(git: bool) -> (Working, Value) {
 }
 
 fn inspect(work: &mut Working, group: &Value) -> Value {
+    work.all_compared();
     let query = json!({"op":"versions","thread":work.parent,"group":group["group"]});
     let result = by_person(&mut work.pair, &query);
     assert_eq!(result["reply"], "versions", "{result}");

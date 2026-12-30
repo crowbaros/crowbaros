@@ -20,7 +20,11 @@ impl Working {
 
     pub(super) fn breaks_off(&mut self, thread: &str, turn: u64) -> Vec<Value> {
         self.pair.harness.mark_exited(thread);
-        self.rows_until(|working| working.turn_state(thread, turn) != "working" && working.task_of(thread) != "working")
+        self.rows_until(|working| {
+            working.turn_state(thread, turn) != "working"
+                && working.task_of(thread) != "working"
+                && !working.comparing(thread, turn)
+        })
     }
 
     pub(super) fn reads(&mut self, reader: &str, child: &str) -> (Value, Vec<Value>) {
