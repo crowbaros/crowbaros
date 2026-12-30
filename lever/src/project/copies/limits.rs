@@ -82,8 +82,16 @@ impl PathRules {
         }
         let folders = folders.checked_sub(1).ok_or_else(|| unreadable(path))?;
         for entry in path.read_dir().map_err(failed)? {
-            let path = entry.map_err(failed)?.path();
-            if Self::reads(&path) || path.is_dir() {
+            let entry = entry.map_err(failed)?;
+            let path = entry.path();
+            let reads = Self::reads(&path);
+            if !reads
+                && let Some(watch) = watch.as_deref_mut()
+                && entry.file_type().map_err(failed)?.is_symlink()
+            {
+                watch.target(&path)?;
+            }
+            if reads || path.is_dir() {
                 self.check_within(&path, folders, watch.as_deref_mut())?;
             }
         }

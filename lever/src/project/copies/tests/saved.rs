@@ -770,6 +770,110 @@ fn a_saved_delegate_rechecks_a_personal_settings_link_during_permission() {
 }
 
 #[test]
+fn a_saved_delegate_checks_personal_links_that_resolve_to_settings_folders() {
+    for appears in [false, true] {
+        let fixture = Fixture::new();
+        let agents = fixture.root.join("agents");
+        let dotfiles = fixture.root.join("dotfiles");
+        fs::create_dir(&agents).unwrap();
+        fs::create_dir(&dotfiles).unwrap();
+        symlink("../dotfiles/team", agents.join("team")).unwrap();
+        symlink("loop", agents.join("loop")).unwrap();
+        let mut source = recorded(&fixture, true);
+        let task = source.task.as_mut().unwrap();
+        task.settings = crate::factory::describe(crowbar_protocol::lever::HarnessKind::OpenCode).settings_files;
+        task.person.files.push(agents);
+        let result = change_during_permission(&fixture, source, || {
+            if appears {
+                let rule = format!(
+                    "---\npermission:\n  read:\n    \"{}/**\": \"deny\"\n---\n",
+                    fixture.source.display()
+                );
+                put(&dotfiles, "team/careful.md", rule);
+            }
+        });
+        assert_eq!(result.is_err(), appears, "linked settings appeared: {appears}");
+    }
+}
+
+fn edit_through_another_name(fixture: &Fixture, path: &str, contents: &[u8]) {
+    let alias = fixture.root.join("alias");
+    fs::hard_link(fixture.source.join(path), &alias).unwrap();
+    fs::write(&alias, contents).unwrap();
+    fs::remove_file(alias).unwrap();
+}
+
+#[test]
+fn a_saved_copy_rechecks_exclusions_edited_through_another_hard_link() {
+    let mut published = Vec::new();
+    for retry in [false, true] {
+        for rule in [".gitignore", "notes/.gitignore", ".git/info/exclude", ".git/index"] {
+            let fixture = Fixture::repository();
+            let root = &fixture.source;
+            fixture.commit("first");
+            put(root, "draft", "saved");
+            put(root, "notes/draft", "saved");
+            let next = if rule == ".git/index" {
+                git(root, &["add", "draft"]);
+                let tracked = fs::read(root.join(rule)).unwrap();
+                git(root, &["rm", "--cached", "-q", "draft"]);
+                let next = fs::read(root.join(rule)).unwrap();
+                put(root, rule, tracked);
+                put(root, ".gitignore", "/draft\n");
+                next
+            } else {
+                put(root, rule, "");
+                b"draft\n".to_vec()
+            };
+            let source = recorded(&fixture, false);
+            let change = || edit_through_another_name(&fixture, rule, &next);
+            let ok = if retry {
+                let deadline = Instant::now() + TIME_LIMIT;
+                let copy = interrupted_start(&fixture, &source, deadline);
+                let mut granted = false;
+                let result = recover(&copy, deadline, source.saved.as_ref(), || {
+                    change();
+                    granted = true;
+                    Ok(())
+                });
+                assert!(granted, "{result:?}");
+                assert_eq!(at(&copy).exists(), result.is_ok());
+                result.is_ok()
+            } else {
+                change_during_permission(&fixture, source, change).is_ok()
+            };
+            if ok {
+                published.push((rule, retry));
+            }
+        }
+    }
+    assert!(
+        published.is_empty(),
+        "published despite a rule change (rule, retry): {published:?}"
+    );
+}
+
+#[test]
+fn a_saved_delegate_rechecks_limits_edited_through_another_hard_link() {
+    let mut published = Vec::new();
+    for path in [".claude/settings.json", "scripts/guard.sh", ".claude/commands/check.md"] {
+        let fixture = Fixture::repository();
+        let hooks = r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"scripts/guard.sh"}]}]}}"#;
+        put(&fixture.source, ".claude/settings.json", hooks);
+        put(&fixture.source, "scripts/guard.sh", "old");
+        put(&fixture.source, ".claude/commands/check.md", "old");
+        let source = claude(&fixture, false);
+        let result = change_during_permission(&fixture, source, || {
+            edit_through_another_name(&fixture, path, b"new");
+        });
+        if result.is_ok() {
+            published.push(path);
+        }
+    }
+    assert!(published.is_empty(), "published despite a change to {published:?}");
+}
+
+#[test]
 fn a_saved_delegate_rechecks_the_empty_folder_its_parent_works_in() {
     for empty in [true, false] {
         let fixture = Fixture::repository();

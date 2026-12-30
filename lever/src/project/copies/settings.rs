@@ -432,8 +432,11 @@ fn check_rules(
     Ok(())
 }
 
-fn same(root: &File, dest: &File, path: &Path, progress: &Progress<'_>) -> Result<bool> {
-    let (Found::File(ours, before), Found::File(copied, after)) = (look(root, path)?, look(dest, path)?) else {
+fn same(root: &File, dest: &File, path: &Path, progress: &mut Progress<'_>) -> Result<bool> {
+    let (Found::File(ours, before), Found::File(copied, after)) = (
+        watched(root, path, progress.watch.as_mut())?,
+        watched(dest, path, progress.watch.as_mut())?,
+    ) else {
         return Ok(false);
     };
     let check_mode = !progress.ignores_modes || matches!(progress.request.start, CopyStart::RecoveryPoint(_));

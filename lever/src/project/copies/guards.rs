@@ -108,8 +108,8 @@ impl Walk<'_, '_> {
             hidden,
         };
         if let Some(watch) = &mut self.progress.watch {
+            watch.ignores(dir)?;
             if let Some(name) = only.first() {
-                watch.ignores(dir)?;
                 watch.named(dir, name)?;
             } else {
                 watch.all(dir)?;

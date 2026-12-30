@@ -46,11 +46,15 @@ fn absent(error: &io::Error) -> bool {
     matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
 }
 
+fn unresolved(error: &io::Error) -> bool {
+    absent(error) || error.raw_os_error() == Some(libc::ELOOP)
+}
+
 impl Resolution {
     fn target(path: &Path) -> io::Result<Self> {
         match path.metadata() {
             Ok(meta) => Ok(Self::Target(Some(Stamp::from(&meta)))),
-            Err(error) if absent(&error) => Ok(Self::Target(None)),
+            Err(error) if unresolved(&error) => Ok(Self::Target(None)),
             Err(error) => Err(error),
         }
     }
@@ -97,6 +101,26 @@ impl RuleWatch {
 
     pub(super) fn named(&mut self, dir: &File, name: &OsStr) -> Result<()> {
         self.folder(dir)?.names.insert(name.to_owned());
+        self.file(dir, name)
+    }
+
+    fn file(&mut self, dir: &File, name: &OsStr) -> Result<()> {
+        let folder = pinned(dir);
+        let path = folder.join(name);
+        let meta = match path.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(error) if absent(&error) => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
+        if meta.is_file() {
+            self.changes
+                .add_watch(&path, MASK | libc::IN_DONT_FOLLOW)
+                .map_err(failed)?;
+            self.remember(
+                &folder.canonicalize()?.join(name),
+                Resolution::Target(Some(Stamp::from(&meta))),
+            )?;
+        }
         Ok(())
     }
 
@@ -107,7 +131,8 @@ impl RuleWatch {
 
     pub(super) fn ignores(&mut self, dir: &File) -> Result<()> {
         self.folder(dir)?.selection = true;
-        Ok(())
+        self.file(dir, OsStr::new(".gitignore"))?;
+        self.file(dir, OsStr::new(".git"))
     }
 
     fn remember(&mut self, path: &Path, resolution: Resolution) -> Result<()> {
@@ -144,23 +169,24 @@ impl RuleWatch {
         }
         match self.changes.add_watch(path, MASK) {
             Ok(wd) => self.inputs.entry(wd).or_default().all = true,
-            Err(e) if absent(&e) => {}
+            Err(e) if unresolved(&e) => {}
             Err(e) => return Err(failed(e)),
         }
         Ok(())
     }
 
-    fn directory(&mut self, path: &Path) -> Result<&mut Inputs> {
+    fn directory(&mut self, path: &Path, names: &[&str]) -> Result<()> {
         let dir = open_folder(path)?;
         self.remember(path, Resolution::Directory(identity(&dir)?))?;
-        self.folder(&dir)
+        for name in names {
+            self.named(&dir, OsStr::new(name))?;
+        }
+        Ok(())
     }
 
     pub(super) fn repository(&mut self, admin: &Path, common: &Path) -> Result<()> {
-        self.directory(admin)?
-            .names
-            .extend(["index", "index.lock", "commondir", "gitdir"].map(OsString::from));
-        self.directory(common)?.names.insert("info".into());
+        self.directory(admin, &["index", "index.lock", "commondir", "gitdir"])?;
+        self.directory(common, &["info"])?;
         match open_folder(&common.join("info")) {
             Ok(info) => self.named(&info, OsStr::new("exclude"))?,
             Err(error) if error.kind() == ErrorKind::NotFound => {}
