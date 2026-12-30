@@ -23,13 +23,29 @@ use crate::{
 };
 
 impl State {
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn hold_bridge_delivery_for_tests(&mut self, hold: bool) {
+        for client in self.agent_input.hold_bridge_delivery_for_tests(hold) {
+            self.bridge_delivery_expired(client);
+        }
+    }
+
     pub(crate) fn bridge_delivery_expired(&mut self, client: ClientId) {
-        if self.agent_input.expire_bridge_delivery(client)
-            && self.keyboard_client() == Some(client)
-            && self.agent_input.selection_holder(client) == Some(&FocusHolder::Human)
-        {
-            self.offer_selection(client);
-            self.offer_primary_selection(client);
+        if !self.agent_input.expire_bridge_delivery(client) {
+            return;
+        }
+        match self.agent_input.selection_holder(client) {
+            Some(FocusHolder::Human) if self.keyboard_client() == Some(client) => {
+                self.offer_selection(client);
+                self.offer_primary_selection(client);
+            }
+            None => {
+                if let Some(thread) = self.agent_input.agent_selection_holder(client) {
+                    self.ensure_agent_selection_offer(&thread, client);
+                }
+            }
+            _ => {}
         }
     }
 

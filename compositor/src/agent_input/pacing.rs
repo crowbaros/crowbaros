@@ -408,30 +408,34 @@ impl State {
         self.schedule_paced_op(paced, delay, PacedAction::TreeArrived(act, target, None));
     }
 
-    pub(crate) fn paced_input_on_client(&self, window: &AuthorizedWindow) -> bool {
+    pub(crate) fn input_on_client(&self, window: &AuthorizedWindow) -> bool {
         let client = window.client_id;
-        !self
-            .agent_input
-            .paced_ids_where(|op| {
-                !matches!(op.action, PacedAction::TreeReply { .. } | PacedAction::TreeArrived(..))
-                    && self
-                        .surface(op.target.surface)
-                        .is_some_and(|surface| surface.client == client)
-            })
-            .is_empty()
+        self.agent_input
+            .input_held_on(|id| self.surface(id).is_some_and(|surface| surface.client == client))
+            || !self
+                .agent_input
+                .paced_ids_where(|op| {
+                    !matches!(op.action, PacedAction::TreeReply { .. } | PacedAction::TreeArrived(..))
+                        && self
+                            .surface(op.target.surface)
+                            .is_some_and(|surface| surface.client == client)
+                })
+                .is_empty()
     }
 
     pub(crate) fn take_pending_tree_reply(
         &mut self,
         receiver: Receiver,
         serial: u32,
-        ready: bool,
+        accepted: Option<u32>,
     ) -> Option<PendingPacedOp> {
-        if !ready && let Some((client, until)) = self.agent_input.finish_cancelled_bridge(receiver, serial) {
+        if matches!(accepted, Some(0 | 1))
+            && let Some((client, until)) = self.agent_input.finish_cancelled_bridge(receiver, serial)
+        {
             self.set_timer(until, TimerKey::BridgeDelivery(client));
             return None;
         }
-        let pending = self.agent_input.take_tree_reply(receiver, serial, ready)?;
+        let pending = self.agent_input.take_tree_reply(receiver, serial, accepted.is_none())?;
         self.cancel_timer(pending.timer);
         Some(pending)
     }
@@ -591,7 +595,13 @@ impl State {
                     Err(("unavailable", "The app took too long to check the control.")),
                 );
             }
-            PacedAction::PointerGlide { points, index, .. } => {
+            PacedAction::PointerGlide { points, index, finish } => {
+                if matches!(finish, GlideFinish::Tree(_, tree) if matches!(tree.receiver, Receiver::Bridge(..)))
+                    && self.input_on_client(&target)
+                {
+                    self.abort_paced_op(pending, Some(("in_use", "another action is using this app")));
+                    return None;
+                }
                 if !still_paced {
                     // Finish immediately if the window was covered or hidden mid-glide.
                     if let PacedAction::PointerGlide { points, finish, .. } = pending.action

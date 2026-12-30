@@ -249,6 +249,8 @@ pub(crate) struct AgentInput {
     /// The paced steps that came due while a test holds the pace.
     #[cfg(any(test, feature = "test-support"))]
     held_ticks_for_tests: Option<Vec<u64>>,
+    #[cfg(any(test, feature = "test-support"))]
+    delivery_time_for_tests: Option<Instant>,
 }
 
 impl AgentInput {
@@ -298,7 +300,7 @@ impl AgentInput {
             self.human_serials.pop_front();
         }
         self.human_serials.push_back(serial);
-        let now = Instant::now();
+        let now = self.delivery_time();
         for (&client, delivery) in &self.bridge_deliveries {
             if delivery.until > now {
                 self.selection_boundaries.entry(client).or_default().last_human = Some(serial);
@@ -504,6 +506,7 @@ impl AgentInput {
         match self.client_selection_holder.get(&client) {
             Some(FocusHolder::Agent(thread)) => Some(thread.clone()),
             Some(FocusHolder::Human) => None,
+            None if self.bridge_in_use(client) => None,
             None => match self.client_keyboard_focus.get(&client) {
                 Some((_, FocusHolder::Agent(thread))) => Some(thread.clone()),
                 _ => None,
@@ -521,7 +524,9 @@ impl AgentInput {
             .map(|(cid, _)| (*cid, false))
             .collect();
         for (cid, (_, holder)) in &self.client_keyboard_focus {
-            if matches!(holder, FocusHolder::Agent(t) if t == thread) && !self.client_selection_holder.contains_key(cid)
+            if matches!(holder, FocusHolder::Agent(t) if t == thread)
+                && !self.client_selection_holder.contains_key(cid)
+                && !self.bridge_in_use(*cid)
             {
                 self.client_selection_holder.insert(*cid, holder.clone());
                 clients.push((*cid, true));
@@ -539,10 +544,40 @@ impl AgentInput {
             .collect()
     }
 
+    fn delivery_time(&self) -> Instant {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(now) = self.delivery_time_for_tests {
+            return now;
+        }
+        Instant::now()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn hold_bridge_delivery_for_tests(&mut self, hold: bool) -> Vec<ClientId> {
+        self.delivery_time_for_tests = hold.then(Instant::now);
+        if hold {
+            return Vec::new();
+        }
+        for delivery in self.bridge_deliveries.values_mut() {
+            delivery.until = Instant::now();
+        }
+        self.bridge_deliveries.keys().copied().collect()
+    }
+
     fn bridge_delivery(&self, client: ClientId) -> Option<&BridgeDelivery> {
         self.bridge_deliveries
             .get(&client)
-            .filter(|delivery| Instant::now() < delivery.until)
+            .filter(|delivery| self.delivery_time() < delivery.until)
+    }
+
+    pub(crate) fn input_held_on(&self, on_client: impl Fn(SurfaceId) -> bool) -> bool {
+        self.threads.values().any(|thread| {
+            thread
+                .held_buttons
+                .iter()
+                .chain(&thread.held_keys)
+                .any(|&(surface, _)| on_client(surface))
+        })
     }
 
     pub(crate) fn bridge_in_use(&self, client: ClientId) -> bool {
@@ -666,7 +701,7 @@ impl AgentInput {
         if self
             .bridge_deliveries
             .get(&client)
-            .is_some_and(|delivery| delivery.until <= Instant::now())
+            .is_some_and(|delivery| delivery.until <= self.delivery_time())
         {
             self.bridge_deliveries.remove(&client);
             return true;
@@ -1554,6 +1589,25 @@ mod tests {
             assert_eq!(input.selection_writer(1, 1, selection), None);
             assert_eq!(input.selection_writer(1, 42_000, selection), Some(FocusHolder::Human));
         }
+    }
+
+    #[test]
+    fn a_delayed_paste_cannot_fall_back_to_a_sibling_threads_keyboard() {
+        let mut input = AgentInput::default();
+        input.set_keyboard_focus(1, 2, FocusHolder::Agent("first".into()));
+        input.set_selection_holder(1, FocusHolder::Agent("second".into()));
+        let bridge = input
+            .note_tree_selection(1, "second", 14, Receiver::Bridge(3, 7))
+            .unwrap();
+        input.finish_bridge_delivery(&bridge, "second", Some(true));
+        input.remove_selection_holder(1);
+        assert_eq!(input.agent_selection_holder(1), None);
+        assert!(input.clients_holding_agent_selection("first").is_empty());
+        assert!(!input.expire_bridge_delivery(1));
+        input.bridge_deliveries.get_mut(&1).unwrap().until = Instant::now();
+        assert!(input.expire_bridge_delivery(1));
+        assert_eq!(input.agent_selection_holder(1).as_deref(), Some("first"));
+        assert_eq!(input.clients_holding_agent_selection("first"), [(1, true)]);
     }
 
     #[test]

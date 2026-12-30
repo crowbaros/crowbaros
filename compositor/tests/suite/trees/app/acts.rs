@@ -378,7 +378,7 @@ fn a_refusal_or_an_uncertain_result_never_replays_an_act() {
     }
 }
 
-fn prepare_bridge_click(w: &mut World) -> (ThreadOpsClient, u32, u32) {
+fn start_bridge_click(w: &mut World) -> (ThreadOpsClient, u32) {
     let _read = w.reader.read(&w.id).unwrap();
     assert_eq!(watched(&w.lever.take_bridge_events().unwrap()), [w.id.as_str()]);
     assert_eq!(
@@ -391,6 +391,11 @@ fn prepare_bridge_click(w: &mut World) -> (ThreadOpsClient, u32, u32) {
     let mut ops = ThreadOpsClient::connect(&w.socket).unwrap();
     let op = ops.start_tree_act(&w.id, &rev, "", 2, action::CLICK, 0).unwrap();
     ops.roundtrip().unwrap();
+    (ops, op)
+}
+
+fn prepare_bridge_click(w: &mut World) -> (ThreadOpsClient, u32, u32) {
+    let (ops, op) = start_bridge_click(w);
     let deadline = Instant::now() + WAIT;
     let serial = loop {
         let events = w.lever.take_bridge_events().unwrap();
@@ -517,6 +522,106 @@ fn a_bridge_copy_can_arrive_without_a_prior_button_serial() {
 }
 
 #[test]
+fn a_bridge_unknown_reply_does_not_release_an_outstanding_action_early() {
+    for cancelled in [false, true] {
+        let mut w = world();
+        w.app.listen_to_keyboard().unwrap();
+        w.compositor.with(|state| state.set_yolo_mode(true));
+        let (mut ops, op, serial) = prepare_bridge_click(&mut w);
+        w.lever.tree_reply(bridge::Request::Ready { serial }).unwrap();
+        wait_for_invoke(&mut w, serial);
+        if cancelled {
+            ops.destroy_op(op).unwrap();
+            ops.roundtrip().unwrap();
+        }
+        w.lever
+            .tree_reply(bridge::Request::Finished { serial, accepted: 2 })
+            .unwrap();
+        w.lever.roundtrip().unwrap();
+        if !cancelled {
+            let result = ops.wait_op(op, WAIT).unwrap();
+            assert_eq!(result.reason_str(), Some("unavailable"), "{result:?}");
+        }
+        std::thread::sleep(Duration::from_millis(550));
+        let next = ops.key(&w.id, "x", 0).unwrap();
+        assert_eq!(next.reason_str(), Some("in_use"), "{cancelled}: {next:?}");
+    }
+}
+
+#[test]
+fn a_bridge_invoke_respects_a_siblings_held_virtual_button() {
+    held_sibling_button(false);
+}
+
+#[test]
+fn a_bridge_glide_respects_a_siblings_held_virtual_button() {
+    held_sibling_button(true);
+}
+
+fn held_sibling_button(during_glide: bool) {
+    use crate::virtual_input::Hands;
+    let mut w = world();
+    w.compositor.with(|state| state.set_yolo_mode(true));
+    w.app.listen_to_pointer().unwrap();
+    let path = w.lever.create_thread_socket("t-sibling").unwrap().path;
+    let mut hands = Hands::connect(&path);
+    let output = hands.client.bind("wl_output", 4).unwrap();
+    hands.client.roundtrip().unwrap();
+    let pointer = hands.pointer(Some(output));
+    let _sibling = w
+        .app
+        .open_toplevel("Sibling", "org.example.Notes", (300, 200), 0xff00_0000)
+        .unwrap();
+    let desk = w.lever.desktop_context().unwrap();
+    let display = desk.displays.values().next().unwrap();
+    let sibling = desk.window_by_title("Sibling").unwrap();
+    let at = (
+        (sibling.x + sibling.width - 10 - display.x) as u32,
+        (sibling.y + sibling.height - 10 - display.y) as u32,
+    );
+    let extent = (display.width as u32, display.height as u32);
+    hands.move_to(pointer, at, extent);
+    hands.click(pointer);
+    w.app
+        .wait_until(|client| client.events.iter().filter(|event| event.name == "button").count() == 2)
+        .unwrap();
+    w.app.events.clear();
+    let (mut ops, op, serial) = if during_glide {
+        w.compositor.with(|state| state.hold_agent_pace_for_tests(true));
+        let (ops, op) = start_bridge_click(&mut w);
+        (ops, op, None)
+    } else {
+        let (ops, op, serial) = prepare_bridge_click(&mut w);
+        (ops, op, Some(serial))
+    };
+    hands.button(pointer, true);
+    w.app
+        .wait_until(|client| client.events.iter().any(|event| event.name == "button"))
+        .unwrap();
+    w.app.roundtrip().unwrap();
+    w.app.events.clear();
+    if let Some(serial) = serial {
+        w.lever.tree_reply(bridge::Request::Ready { serial }).unwrap();
+    } else {
+        w.compositor.with(|state| state.hold_agent_pace_for_tests(false));
+    }
+    let outcome = ops.wait_op(op, WAIT).unwrap();
+    assert_eq!(outcome.reason_str(), Some("in_use"), "{outcome:?}");
+    assert!(w.lever.take_bridge_events().unwrap().is_empty());
+    w.app.roundtrip().unwrap();
+    assert!(
+        !w.app
+            .events
+            .iter()
+            .any(|e| e.interface == "wl_pointer" && matches!(e.name, "leave" | "button" | "motion"))
+    );
+    hands.button(pointer, false);
+    w.app
+        .wait_until(|client| client.events.iter().any(|event| event.name == "button"))
+        .unwrap();
+}
+
+#[test]
 fn a_bridge_invoke_is_refused_during_sibling_typing_on_the_same_connection() {
     let mut w = world();
     w.app.listen_to_keyboard().unwrap();
@@ -547,6 +652,93 @@ fn a_bridge_invoke_is_refused_during_sibling_typing_on_the_same_connection() {
     sibling.destroy_op(text).unwrap();
 }
 
+fn write_selections(client: &mut Client, (dm, d): (u32, u32), (pm, p): (u32, u32), press: u32) -> [u32; 2] {
+    use crate::{data_device, primary_selection};
+    use fulcrum_wire::protocol::wayland::wl_data_device;
+    let source = data_device::source(client, dm, &["text/plain"]);
+    client
+        .request(
+            d,
+            wl_data_device::Request::SetSelection {
+                source: Some(ObjectId(source)),
+                serial: press,
+            },
+        )
+        .unwrap();
+    let primary = primary_selection::select_types(client, pm, p, &["text/plain"], press);
+    [source, primary]
+}
+
+fn has_offer(app: &mut Client, device: u32) -> bool {
+    let mut offered = false;
+    while let Some(event) = app.take_event(device, "selection") {
+        offered |= matches!(event.args.as_slice(), [Arg::Object(Some(_))]);
+    }
+    offered
+}
+
+#[test]
+fn a_bridge_paste_cannot_see_a_siblings_selection_when_its_keyboard_focus_remains() {
+    use crate::{data_device, primary_selection};
+    let mut w = world();
+    w.compositor.with(|state| state.set_yolo_mode(true));
+    w.app.listen_to_keyboard().unwrap();
+    let _sibling = w
+        .app
+        .open_toplevel("Sibling", "org.example.Notes", (300, 200), 0xff00_0000)
+        .unwrap();
+    let mut source = w.compositor.app();
+    source.listen_to_pointer().unwrap();
+    let _other = source
+        .open_toplevel("Copy", "org.example.Copy", (300, 200), 0xff11_2233)
+        .unwrap();
+    let path = w.lever.create_thread_socket("t-sibling").unwrap().path;
+    let desk = w.lever.desktop_context().unwrap();
+    let sibling = &desk.window_by_title("Sibling").unwrap().id;
+    let other = &desk.window_by_title("Copy").unwrap().id;
+    assert_eq!(
+        ask_reply(&mut w.control, &format!(r#"{{"op":"focus_window","id":"{other}"}}"#)),
+        r#"{"reply":"ok"}"#
+    );
+    let mut first = ThreadOpsClient::connect(&path).unwrap();
+    let outcome = first.key(sibling, "x", 0).unwrap();
+    assert!(matches!(outcome, OpOutcome::Done { .. }), "{outcome:?}");
+    let d = data_device::data_device(&mut w.app).1;
+    let p = primary_selection::device(&mut w.app).1;
+    let clip = data_device::data_device(&mut source);
+    let primary = primary_selection::device(&mut source);
+    let [press, _] = click_serials(&mut first, &mut source, other);
+    let (mut ops, op, serial) = prepare_bridge_click(&mut w);
+    w.lever.tree_reply(bridge::Request::Ready { serial }).unwrap();
+    wait_for_invoke(&mut w, serial);
+    w.compositor.with(|state| state.hold_bridge_delivery_for_tests(true));
+    w.lever
+        .tree_reply(bridge::Request::Finished { serial, accepted: 1 })
+        .unwrap();
+    assert!(matches!(ops.wait_op(op, WAIT).unwrap(), OpOutcome::Done { .. }));
+    w.lever.end_turn(THREAD).unwrap();
+    w.lever.roundtrip().unwrap();
+    write_selections(&mut source, clip, primary, press);
+    source.roundtrip().unwrap();
+    let late = data_device::data_device(&mut w.app).1;
+    let late_primary = primary_selection::device(&mut w.app).1;
+    w.app.roundtrip().unwrap();
+    for device in [d, p, late, late_primary] {
+        assert!(
+            !has_offer(&mut w.app, device),
+            "a delayed Paste received a sibling selection"
+        );
+    }
+    w.compositor.with(|state| state.hold_bridge_delivery_for_tests(false));
+    w.app.roundtrip().unwrap();
+    for device in [d, p, late, late_primary] {
+        assert!(
+            has_offer(&mut w.app, device),
+            "missing sibling selection after delivery"
+        );
+    }
+}
+
 #[test]
 fn a_bridge_paste_cannot_see_the_persons_selections_after_the_turn_ends() {
     use crate::{data_device, primary_selection};
@@ -562,13 +754,6 @@ fn a_bridge_paste_cannot_see_the_persons_selections_after_the_turn_ends() {
     let source = data_device::source(&mut w.app, dm, &["text/plain"]);
     data_device::set_selection(&mut w.app, d, Some(source));
     primary_selection::select(&mut w.app, pm, p, "text/plain");
-    let has_offer = |app: &mut Client, device| {
-        let mut offered = false;
-        while let Some(event) = app.take_event(device, "selection") {
-            offered |= matches!(event.args.as_slice(), [Arg::Object(Some(_))]);
-        }
-        offered
-    };
     for device in [d, p] {
         assert!(has_offer(&mut w.app, device), "missing initial selection");
     }
@@ -580,6 +765,7 @@ fn a_bridge_paste_cannot_see_the_persons_selections_after_the_turn_ends() {
         let selection = w.app.take_event(device, "selection").unwrap();
         assert!(matches!(selection.args.as_slice(), [Arg::Object(None)]));
     }
+    w.compositor.with(|state| state.hold_bridge_delivery_for_tests(true));
     w.lever
         .tree_reply(bridge::Request::Finished { serial, accepted: 1 })
         .unwrap();
@@ -596,7 +782,7 @@ fn a_bridge_paste_cannot_see_the_persons_selections_after_the_turn_ends() {
             "a delayed Paste received a personal selection"
         );
     }
-    std::thread::sleep(Duration::from_millis(550));
+    w.compositor.with(|state| state.hold_bridge_delivery_for_tests(false));
     w.app.roundtrip().unwrap();
     for device in [d, p, other, primary] {
         assert!(
@@ -692,7 +878,6 @@ fn click_serials(ops: &mut ThreadOpsClient, app: &mut Client, window: &str) -> [
 
 fn bridge_selection(same_thread: bool, delayed: Option<bool>, attempt: BridgeWrite) {
     use crate::{data_device, primary_selection};
-    use fulcrum_wire::protocol::wayland::wl_data_device;
     let mut w = world();
     w.compositor.with(|state| state.set_yolo_mode(true));
     w.app.listen_to_pointer().unwrap();
@@ -724,21 +909,7 @@ fn bridge_selection(same_thread: bool, delayed: Option<bool>, attempt: BridgeWri
     };
     let (dm, d) = data_device::data_device(&mut w.app);
     let (pm, p) = primary_selection::device(&mut w.app);
-    let write = |client: &mut Client, (dm, d), (pm, p), press| {
-        let source = data_device::source(client, dm, &["text/plain"]);
-        client
-            .request(
-                d,
-                wl_data_device::Request::SetSelection {
-                    source: Some(ObjectId(source)),
-                    serial: press,
-                },
-            )
-            .unwrap();
-        let primary = primary_selection::select_types(client, pm, p, &["text/plain"], press);
-        [source, primary]
-    };
-    let original = write(&mut w.app, (dm, d), (pm, p), press);
+    let original = write_selections(&mut w.app, (dm, d), (pm, p), press);
     let mut native = delayed.map(|late| {
         let mut client = w.compositor.app();
         client.listen_to_pointer().unwrap();
@@ -762,7 +933,7 @@ fn bridge_selection(same_thread: bool, delayed: Option<bool>, attempt: BridgeWri
         let serial = receive_act(&mut client, tree, window.surface, ("notes::Save", 0, 0), (150, 100));
         client.request(tree, Request::Finished { serial, accepted: 1 }).unwrap();
         assert!(matches!(first.wait_op(op, WAIT).unwrap(), OpOutcome::Done { .. }));
-        let saved = (!late).then(|| write(&mut client, clip, primary, serial));
+        let saved = (!late).then(|| write_selections(&mut client, clip, primary, serial));
         (client, clip, primary, serial, saved)
     });
     let (mut ops, op, serial) = prepare_bridge_click(&mut w);
@@ -793,7 +964,7 @@ fn bridge_selection(same_thread: bool, delayed: Option<bool>, attempt: BridgeWri
     w.app.events.retain(|event| event.name != "selection");
     let closed = matches!(attempt, BridgeWrite::Closed);
     let early = (closed || matches!(attempt, BridgeWrite::During | BridgeWrite::DuringRefusal))
-        .then(|| write(&mut w.app, (dm, d), (pm, p), event));
+        .then(|| write_selections(&mut w.app, (dm, d), (pm, p), event));
     if closed {
         use fulcrum_wire::protocol::xdg_shell::xdg_surface;
         w.app
@@ -818,9 +989,9 @@ fn bridge_selection(same_thread: bool, delayed: Option<bool>, attempt: BridgeWri
     } else {
         assert_eq!(outcome, OpOutcome::Done { drawn: false });
     }
-    let attempted = early.unwrap_or_else(|| write(&mut w.app, (dm, d), (pm, p), event));
+    let attempted = early.unwrap_or_else(|| write_selections(&mut w.app, (dm, d), (pm, p), event));
     if let Some((app, clip, primary, serial, saved)) = native.as_mut() {
-        let earlier = saved.unwrap_or_else(|| write(app, *clip, *primary, *serial));
+        let earlier = saved.unwrap_or_else(|| write_selections(app, *clip, *primary, *serial));
         app.roundtrip().unwrap();
         w.app.roundtrip().unwrap();
         assert_eq!(

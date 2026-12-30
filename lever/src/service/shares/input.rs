@@ -1077,6 +1077,9 @@ pub(in super::super) fn format_input_refusal(err: &FulcrumError, kind: &str, sur
             "That window is no longer open or cannot be targeted. Call desktop_context to see the current windows.".to_string()
         }
         FulcrumError::PersonOnly(msg) => msg.clone(),
+        FulcrumError::InUse(message) if message == "another action is using this app" => {
+            "An action is still using this app. Wait briefly and check the result before acting again.".to_string()
+        }
         FulcrumError::InUse(_) => {
             "Another thread is currently using that window. Wait until the other thread finishes before acting there.".to_string()
         }
@@ -1146,6 +1149,23 @@ mod tests {
         assert!(!is_foot_pipe_chord("Super+Control+Print"));
         assert!(!is_foot_pipe_chord("Ctrl+c"));
         assert!(!is_foot_pipe_chord(""));
+    }
+
+    #[test]
+    fn format_input_refusal_distinguishes_a_pending_action_from_another_window_owner() {
+        let pending = format_input_refusal(
+            &FulcrumError::InUse("another action is using this app".into()),
+            "use_window",
+            true,
+        );
+        assert!(pending.contains("action"), "{pending}");
+        assert!(!pending.contains("thread"), "{pending}");
+        let owned = format_input_refusal(
+            &FulcrumError::InUse("another thread is currently using this window".into()),
+            "use_window",
+            true,
+        );
+        assert!(owned.contains("Another thread"), "{owned}");
     }
 
     #[test]

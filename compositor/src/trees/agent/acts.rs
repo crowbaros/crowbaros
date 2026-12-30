@@ -88,6 +88,9 @@ impl State {
         }
         let window = self.validate_authorized_window(op.thread, op.window_id, &[], true)?;
         let target = self.locate_tree_act(window.surface, window.rect, &act)?;
+        if matches!(target.receiver, Receiver::Bridge(..)) && self.input_on_client(&window) {
+            return Err(("in_use", "another action is using this app".into()));
+        }
         self.pace_tree_act(op, window, act, target)
     }
 
@@ -111,7 +114,7 @@ impl State {
                 ));
             }
             self.validate_authorized_point(window.surface, window.rect, &auth, target.point)?;
-            if prepared.is_some() && self.paced_input_on_client(&window) {
+            if matches!(target.receiver, Receiver::Bridge(..)) && self.input_on_client(&window) {
                 return Err(("in_use", "another action is using this app".to_string()));
             }
             let serial = prepared.unwrap_or_else(|| self.next_serial());
@@ -143,7 +146,7 @@ impl State {
     }
 
     pub(in crate::trees) fn tree_act_reply(&mut self, receiver: Receiver, serial: u32, accepted: Option<u32>) {
-        let Some(pending) = self.take_pending_tree_reply(receiver, serial, accepted.is_none()) else {
+        let Some(pending) = self.take_pending_tree_reply(receiver, serial, accepted) else {
             return;
         };
         let PacedAction::TreeReply {
@@ -158,7 +161,10 @@ impl State {
         };
         let paced = pending.target;
         if let Some(bridge) = bridge {
-            self.finish_bridge_selections(&bridge, &paced.thread, Some(accepted == Some(1) && !closed));
+            let known = accepted
+                .filter(|&result| result <= 1)
+                .map(|result| result == 1 && !closed);
+            self.finish_bridge_selections(&bridge, &paced.thread, known);
         }
         match (accepted, preparing) {
             (None, Some((act, target))) => self.schedule_paced_op(

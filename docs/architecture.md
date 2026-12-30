@@ -165,8 +165,13 @@ The caller checks the result before trying again.
 A clipboard or primary selection write belongs to the input that requested
 it. GPUI carries that serial through a tree act and through image encoding.
 Fulcrum routes the write to that thread. After a tree act, it refuses
-ambiguous writes and writes with an obsolete serial. Fresh input from the
-person still selects the person's clipboard. GPUI marks each live source
+ambiguous writes and writes with an obsolete serial. An accessibility
+bridge cannot carry the serial through the app. Fulcrum reserves that
+connection through the act and for 400 ms after a definite reply, or for
+up to three seconds after cancellation or an uncertain result. During
+that time even fresh input from the person can leave copy or paste
+unavailable. When the interval ends, Fulcrum restores the selections for
+the current holder. GPUI marks each live source
 with a private MIME type. Only its own connection can see or request the
 marker. Other connections receive the ordinary formats.
 
