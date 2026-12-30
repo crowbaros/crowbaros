@@ -1530,7 +1530,7 @@ mod tests {
         let dir = temp_dir("permissions");
         let path = dir.join("lever.json");
         write_settings_file(&path, &LeverSettings::default()).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0)).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
         let mut manager = SettingsManager::from_file(path.clone());
         let unreadable = manager.error().is_some();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
