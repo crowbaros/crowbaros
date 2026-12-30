@@ -39,13 +39,13 @@ fn archive_attempted(dir: &Path) -> Vec<String> {
         .collect()
 }
 
-fn wait_for_text(peer: &mut UnixStream, thread: &str) {
+pub(super) fn wait_for_text(peer: &mut UnixStream, thread: &str) {
     read_until(peer, |v| {
         v["thread"] == thread && v["event"] == "text" && v["text"] == "waiting"
     });
 }
 
-fn stop(peer: &mut UnixStream, thread: &str) {
+pub(super) fn stop(peer: &mut UnixStream, thread: &str) {
     let reply = call(peer, json!({"op":"stop","thread":thread}));
     assert_eq!(reply["reply"], "ok", "{reply}");
     crate::common::wait_until("the stopped turn", || {

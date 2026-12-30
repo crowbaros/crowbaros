@@ -3,14 +3,6 @@ use crate::common::steer;
 use std::path::PathBuf;
 use std::time::Duration;
 
-fn set_limits(peer: &mut UnixStream, old: &Value, new: &Value) {
-    let saved = call(
-        peer,
-        json!({"op":"set-project-delegation","expected":old,"projects":new}),
-    );
-    assert_eq!(saved["reply"], "ok", "{saved}");
-}
-
 fn target_status(peer: &mut UnixStream, parent: &str, instance: &str) -> String {
     let reply = call(
         peer,
@@ -20,7 +12,7 @@ fn target_status(peer: &mut UnixStream, parent: &str, instance: &str) -> String 
     reply["targets"][0]["status"].as_str().unwrap().to_owned()
 }
 
-fn delegate_req(parent: &str, turn: u64, key: &str, instance: &str, brief: &str) -> Value {
+pub(super) fn delegate_req(parent: &str, turn: u64, key: &str, instance: &str, brief: &str) -> Value {
     json!({"op":"delegate","thread":parent,"turn":turn,"key":key,"assignments":[
         {"instance":instance,"model":"fixture","effort":"high","brief":brief,"access":"commands"}]})
 }
@@ -34,50 +26,6 @@ fn delegate_call(key: &str, instance: &str, brief: &str) -> Value {
     let mut call = bridge_assignment(key, brief);
     call["arguments"]["assignments"][0]["instance"] = json!(instance);
     call
-}
-
-fn launch_copy_parent(
-    dir: &Path,
-    instances: Vec<Value>,
-    shelf: &Path,
-    root: &Path,
-) -> (RunningLever, UnixStream, String, String, PathBuf) {
-    fs::create_dir_all(shelf).unwrap();
-    repo(root);
-    fs::write(dir.join("full"), "").unwrap();
-    let lever = start_with_instances(dir, instances);
-    let mut peer = handshake(&lever.person);
-    open(&mut peer, shelf);
-    let project = open(&mut peer, root);
-    let receipt = call(
-        &mut peer,
-        request(json!({
-            "project": project,
-            "request_id": "copy-parent",
-            "instance": "fixture",
-            "workspace": {"type": "copy", "branch": "edition"},
-            "message": "Inspect the copy"
-        })),
-    );
-    assert_eq!(receipt["reply"], "thread-launched", "{receipt}");
-    let parent = receipt["thread_id"].as_str().unwrap().to_owned();
-    let path = PathBuf::from(receipt["copy_path"].as_str().unwrap());
-    finished(&mut peer, &parent);
-    (lever, peer, project, parent, path)
-}
-
-fn turn_done(peer: &mut UnixStream, thread: &str, turn: usize) -> Value {
-    wait_until("the child turn to settle", || {
-        resume(peer, thread)["turns"]
-            .as_array()
-            .and_then(|turns| turns.get(turn - 1))
-            .is_some_and(|t| t["state"] != "working")
-    });
-    resume(peer, thread)["turns"][turn - 1].clone()
-}
-
-fn turn_count(peer: &mut UnixStream, thread: &str) -> usize {
-    resume(peer, thread)["turns"].as_array().unwrap().len()
 }
 
 fn wait_parent_turns(peer: &mut UnixStream, parent: &str, expected: usize) {
@@ -502,7 +450,8 @@ fn direct_threads_in_available_managed_copy_root_and_subfolder_enforce_limits_an
             copy_root.clone()
         };
         let parent = send_in_mode(&mut peer, &cwd, "unrestricted", "Inspect direct copy");
-        assert!(resume(&mut peer, &parent).get("copy_id").is_none());
+        assert_eq!(resume(&mut peer, &parent)["copy_id"], created["copy"]["id"]);
+        assert_unowned(&lever, &parent);
         call(&mut peer, json!({"op":"instances"}));
         assert_eq!(
             call(&mut peer, json!({"op":"models","instance":"fixture","cwd":cwd}))["reply"],
@@ -530,7 +479,30 @@ fn direct_threads_in_available_managed_copy_root_and_subfolder_enforce_limits_an
                 }
             }),
         );
-        assert_eq!(side["code"], "refused", "{side}");
+        assert_eq!(side["reply"], "sent", "{side}");
+        let aside = side["thread"].as_str().unwrap();
+        let saved = finished(&mut drawer, aside);
+        assert_eq!(saved["cwd"], json!(cwd));
+        assert_eq!(saved["copy_id"], created["copy"]["id"]);
+        assert!(saved["project"].is_null());
+        if in_subfolder {
+            let saved = dir.0.join("saved-notes");
+            swap_folder(&saved, &cwd, None);
+            let rejected = call(&mut peer, json!({"op":"send","thread":aside,"text":"Wrong subfolder"}));
+            assert_eq!(rejected["code"], "project-error", "{rejected}");
+            assert_eq!(turn_count(&mut peer, aside), 1);
+            restore_folder(&saved, &cwd, None);
+        }
+        let follow = call(
+            &mut peer,
+            json!({"op":"send","thread":aside,"text":"Read another chapter"}),
+        );
+        assert_eq!(follow["turn"], 2, "{follow}");
+        assert_eq!(turn_done(&mut peer, aside, 2)["state"], "done");
+        assert_eq!(
+            call(&mut drawer, json!({"op":"promote-side","thread":aside,"parent":parent}))["reply"],
+            "ok"
+        );
 
         let source_only = json!([{"folder": shelf, "allowed": ["fixture"]}]);
         set_limits(&mut peer, &json!([]), &source_only);

@@ -3337,7 +3337,7 @@ fn a_goal_hold_blocks_the_whole_report_but_not_a_separate_choice_to_resume() {
     assert!(json["recovery"].get("return_hold").is_none());
     let mut folder = first.clone();
     folder.recovery.as_mut().unwrap().return_hold = Some(GoalHold::Folder);
-    for reason in ["folder", "declined", "interrupted", "future"] {
+    for reason in ["folder", "access", "declined", "interrupted", "future"] {
         json["recovery"]["return_hold"] = json!(reason);
         let held: TaskSummary = serde_json::from_value(json.clone()).unwrap();
         assert!(held.supersedes(&last) && last.supersedes(&held));
@@ -3347,7 +3347,7 @@ fn a_goal_hold_blocks_the_whole_report_but_not_a_separate_choice_to_resume() {
             assert!(report.request("book", &pair).is_none());
             assert!(resume.request("book", &pair).is_some());
             assert!(TaskSummary::return_hold(&pair).is_some());
-            let expected = (reason == "folder").then_some(&request);
+            let expected = matches!(reason, "folder" | "access").then_some(&request);
             assert_eq!(
                 RecoveryAction::return_rechecking_folder("book", &pair).as_ref(),
                 expected
@@ -3356,7 +3356,7 @@ fn a_goal_hold_blocks_the_whole_report_but_not_a_separate_choice_to_resume() {
         for pair in [[folder.clone(), held.clone()], [held.clone(), folder.clone()]] {
             assert_eq!(
                 RecoveryAction::return_rechecking_folder("book", &pair).is_some(),
-                reason == "folder"
+                matches!(reason, "folder" | "access")
             );
         }
     }

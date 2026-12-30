@@ -1315,9 +1315,10 @@ exercise the choices and verify which prompts reach the harness.
   If Side can’t start, it explains why. The unsent question and quote
   stay in a draft you can reopen and retry.
   The Side list counts drafts separately from threads.
-  Side isn’t available yet in a thread that works in a managed copy.
-  The drawer leaves `/side`, `/btw` and **Ask in Side** out there, and
-  **Side** explains why without touching the draft.
+  When the parent works in a managed copy, the Side draft tells you
+  both threads see edits in that copy. Lever checks the original folder’s
+  limits and the copy before each send. If the copy was removed, you
+  can still read the conversation.
 - Side can edit files, run commands and use the desktop with the same
   approvals as its parent. Ask it to tell the parent something and it
   sends one message with a link back to Side. It can’t delegate, start a
@@ -1342,6 +1343,7 @@ exercise the choices and verify which prompts reach the harness.
   own work. **Stop all** in the parent stops attached work too and
   keeps the records. **Make independent** asks for confirmation, gives
   the thread its own row and lets it keep working when the parent stops.
+  It stays in the same copy. Both threads still see the same files.
   It keeps the access it has and follows the ordinary project history
   rules. If its mode and the parent's [differ in when they ask
   you](../../lever/README.md#set-mode) so that Lever can't keep to both, it asks

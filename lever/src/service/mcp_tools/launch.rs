@@ -339,7 +339,7 @@ impl Service {
             let process = self
                 .thread_harness(&s.thread)
                 .and_then(crate::harness::Harness::session_process_cwd);
-            let copy = match self.recorded().thread_copy(&s.thread) {
+            let copy = match self.recorded().copy_for_thread(&s.thread) {
                 Ok(copy) => copy,
                 Err(error) => return request::project_error(error),
             };

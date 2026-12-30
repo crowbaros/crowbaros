@@ -2,10 +2,68 @@ mod delegates;
 mod forks;
 mod ownership;
 mod recovery;
+mod sides;
 
 use super::*;
 use crate::projects::copies::{git, repo};
 use std::os::unix::fs::symlink;
+
+fn set_limits(peer: &mut UnixStream, old: &Value, new: &Value) {
+    let saved = call(
+        peer,
+        json!({"op":"set-project-delegation","expected":old,"projects":new}),
+    );
+    assert_eq!(saved["reply"], "ok", "{saved}");
+}
+
+fn launch_copy_parent(
+    dir: &Path,
+    instances: Vec<Value>,
+    shelf: &Path,
+    root: &Path,
+) -> (RunningLever, UnixStream, String, String, PathBuf) {
+    fs::create_dir_all(shelf).unwrap();
+    repo(root);
+    fs::write(dir.join("full"), "").unwrap();
+    let lever = start_with_instances(dir, instances);
+    let mut peer = handshake(&lever.person);
+    open(&mut peer, shelf);
+    let project = open(&mut peer, root);
+    let (parent, path) = launch_in_copy(&mut peer, &project);
+    (lever, peer, project, parent, path)
+}
+
+fn launch_in_copy(peer: &mut UnixStream, project: &str) -> (String, PathBuf) {
+    let receipt = call(
+        peer,
+        request(json!({
+            "project": project,
+            "request_id": "copy-parent",
+            "instance": "fixture",
+            "workspace": {"type": "copy", "branch": "edition"},
+            "message": "Inspect the copy"
+        })),
+    );
+    assert_eq!(receipt["reply"], "thread-launched", "{receipt}");
+    let parent = receipt["thread_id"].as_str().unwrap().to_owned();
+    let path = PathBuf::from(receipt["copy_path"].as_str().unwrap());
+    finished(peer, &parent);
+    (parent, path)
+}
+
+fn turn_done(peer: &mut UnixStream, thread: &str, turn: usize) -> Value {
+    wait_until("the child turn to settle", || {
+        resume(peer, thread)["turns"]
+            .as_array()
+            .and_then(|turns| turns.get(turn - 1))
+            .is_some_and(|t| t["state"] != "working")
+    });
+    resume(peer, thread)["turns"][turn - 1].clone()
+}
+
+fn turn_count(peer: &mut UnixStream, thread: &str) -> usize {
+    resume(peer, thread)["turns"].as_array().unwrap().len()
+}
 
 fn copies(peer: &mut UnixStream, project: &str) -> Vec<Value> {
     let result = call(peer, json!({"op":"project-copies","project":project}));
@@ -24,6 +82,14 @@ fn prepared(peer: &mut UnixStream, project: &str) -> Value {
 
 fn copy_path(copy: &Value) -> &Path {
     Path::new(copy["working"]["path"].as_str().unwrap())
+}
+
+fn assert_unowned(lever: &RunningLever, thread: &str) {
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
+    let owner: Option<String> = db
+        .query_row("SELECT copy_id FROM threads WHERE id=?1", [thread], |r| r.get(0))
+        .unwrap();
+    assert!(owner.is_none());
 }
 
 fn observed(dir: &Path) -> Vec<Value> {
@@ -336,7 +402,8 @@ fn a_direct_thread_can_undo_a_move_until_another_thread_claims_the_copy() {
     assert_eq!(restored["reply"], "project-saved", "{restored}");
     let record = resume(&mut peer, &direct);
     assert_eq!(record["cwd"], json!(path));
-    assert!(record.get("copy_id").is_none());
+    assert_eq!(record["copy_id"], copy["id"]);
+    assert_unowned(&lever, &direct);
     assert_eq!(call(&mut peer, movement)["reply"], "project-saved");
     let claim = request(json!({"project":project,"workspace":{"type":"existing_copy","id":copy["id"]}}));
     let claimed = call(&mut peer, claim);

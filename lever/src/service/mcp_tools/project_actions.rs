@@ -402,7 +402,7 @@ impl Service {
                 process: self
                     .thread_harness(thread)
                     .and_then(crate::harness::Harness::session_process_cwd),
-                copy: self.recorded().thread_copy(thread).map_err(project_error)?,
+                copy: self.recorded().copy_for_thread(thread).map_err(project_error)?,
             })
         } else {
             None

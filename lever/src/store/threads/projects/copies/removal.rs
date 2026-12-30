@@ -167,7 +167,7 @@ impl Store {
                       WHERE first.id=?5 AND origin.parent_thread=g.parent_thread AND t.copy->>'$.copy_id'=?2
                         AND t.child_thread=first.child_thread AND t.child_turn>=first.child_turn AND t.child_turn<?6))
                     AND (t.child_thread IN users OR t.copy->>'$.copy_id'=?2 OR g.parent_thread IN users
-                      OR t.cwd=?3 OR (t.cwd>?3||'/' AND t.cwd<?3||'0') OR g.id=?4 AND t.state='starting'))
+                      OR t.cwd=?3 OR (t.cwd>=?3||'/' AND t.cwd<?3||'0') OR g.id=?4 AND t.state='starting'))
                  OR EXISTS(SELECT 1 FROM task_groups WHERE parent_thread IN users AND delivery IN ('collecting','held','ready'))
                  OR EXISTS(SELECT 1 FROM waiting_tasks w JOIN tasks t ON t.id=w.task
                      JOIN task_prerequisites p ON p.task=t.id JOIN tasks earlier ON earlier.id=p.prerequisite

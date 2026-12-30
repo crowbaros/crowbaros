@@ -402,9 +402,17 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          LEFT JOIN main.goal_routes r ON r.group_id=g.id
          LEFT JOIN main.goal_turns w ON w.thread=g.parent_thread AND w.turn=g.parent_turn
          WHERE g.delivery='held' AND (r.goal IS NOT NULL OR w.goal IS NOT NULL);
+         CREATE TEMP VIEW held_report_checks AS
+         SELECT w.group_id,w.held,w.cwd,w.copy_id,g.parent_thread,g.recovery_version,g.folder_id
+         FROM main.task_groups g JOIN main.goal_wakes w ON w.group_id=g.id
+         WHERE g.delivery='held' AND (w.held IS NULL OR w.held IN ('goal-folder','goal-access'))
+           AND (w.held='goal-folder' OR w.copy_id IS NOT NULL OR EXISTS (
+               SELECT 1 FROM main.shared_copy_folders s WHERE s.thread=g.parent_thread AND s.cwd=w.cwd));
          CREATE TEMP TABLE report_harnesses (runnable TEXT NOT NULL);
          CREATE TEMP TRIGGER recovery_folder AFTER UPDATE OF held ON main.goal_wakes
-         WHEN OLD.group_id IS NOT NULL AND OLD.held='goal-folder' AND NEW.held IS NULL
+         WHEN OLD.group_id IS NOT NULL AND NEW.held IS NOT OLD.held
+           AND (OLD.held IN ('goal-folder','goal-access') OR OLD.held IS NULL
+               AND EXISTS (SELECT 1 FROM held_report_checks WHERE group_id=NEW.group_id))
          BEGIN
              INSERT INTO changed_recoveries VALUES(OLD.group_id) ON CONFLICT DO NOTHING;
          END;
@@ -1529,7 +1537,7 @@ BEGIN
       AND goal_wakes.rowid IN (SELECT wake FROM movable_goal_wakes WHERE thread=NEW.thread_id);
     DELETE FROM goal_handoffs WHERE thread=NEW.thread_id;
 END;
-CREATE INDEX held_report_folders ON goal_wakes(group_id) WHERE group_id IS NOT NULL AND held='goal-folder';
+CREATE INDEX held_report_folders ON goal_wakes(group_id) WHERE group_id IS NOT NULL AND held IN ('goal-folder','goal-access');
 CREATE TRIGGER goal_wait AFTER INSERT ON waits WHEN NEW.goal_source IS NOT NULL
 BEGIN
     INSERT INTO goal_wakes(wait_id,instance,mode,model,cwd,copy_id)
@@ -1677,6 +1685,12 @@ CREATE TABLE launch_requests (
 ) WITHOUT ROWID;
 CREATE INDEX launch_target ON launch_requests(thread);
 CREATE INDEX copy_reservation ON launch_requests(preparing_copy) WHERE preparing_copy IS NOT NULL;
+CREATE TABLE shared_copy_folders (
+    thread TEXT PRIMARY KEY NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    cwd TEXT NOT NULL,
+    copy_id TEXT NOT NULL REFERENCES project_copies(id),
+    folder_fingerprint BLOB NOT NULL
+);
 CREATE TABLE thread_sides (
     child TEXT PRIMARY KEY NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
     parent TEXT NOT NULL,
