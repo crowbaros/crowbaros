@@ -146,13 +146,23 @@ fn an_open_delegate_keeps_the_answer_and_stop_in_reach_when_edits_overlap(cx: &m
             .first()
             .copied()
             .unwrap_or_else(|| panic!("Submit answer missing at {width} × {height}: {:?}", drawer.labels()));
-        let first = shown(drawer.win, Role::RadioButton, "Scenario 1")[0];
+        let details = shown(drawer.win, Role::Group, "Request details");
+        let option = drawer.win.debug_bounds("first-question-option");
+        let first = shown(drawer.win, Role::RadioButton, "Scenario 1")
+            .first()
+            .copied()
+            .unwrap_or_else(|| panic!(
+                "Scenario 1 missing at {width} × {height}: {stop:?} {warnings:?} {details:?} {option:?} {submit:?} {:?}",
+                drawer.labels()
+            ));
         assert!(
             stop.y1 <= warnings.y0
-                && warnings.y1 < first.y0
-                && first.y1 <= submit.y0
+                && warnings.y1 < details[0].y0
+                && details[0].y0 <= first.y0
+                && first.y1 <= details[0].y1 + scale
+                && details[0].y1 <= submit.y0
                 && submit.y1 <= f64::from(height) * scale,
-            "{width} × {height}: {stop:?} {warnings:?} {first:?} {submit:?}"
+            "{width} × {height}: {stop:?} {warnings:?} {details:?} {first:?} {submit:?}"
         );
         assert!(drawer.composer_focused());
     }

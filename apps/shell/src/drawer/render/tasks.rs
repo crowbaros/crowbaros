@@ -492,6 +492,14 @@ pub(super) enum TaskLink<'a> {
     Result(&'a TaskSummary),
 }
 
+pub(super) fn overlap_space(controller: &AgentRenderSnapshot, p: Palette) -> Pixels {
+    if controller.overlaps().is_empty() {
+        return px(0.);
+    }
+    let lines = if controller.pending_ask.is_some() { 3. } else { 5. };
+    p.interface.line(18.) * lines + px(18.)
+}
+
 impl AgentSurface {
     pub(super) fn related_identity(
         &self,
@@ -765,12 +773,11 @@ impl AgentSurface {
         }
         let scroll = window.use_state(cx, |_, _| ScrollHandle::new()).read(cx).clone();
         let line = p.interface.line(18.);
-        let lines = if controller.pending_ask.is_some() { 3. } else { 5. };
         let body = div()
             .id("child-overlaps")
             .role(Role::Group)
             .aria_label("Overlapping edits")
-            .max_h(line * lines + px(12.))
+            .max_h(overlap_space(controller, p) - px(6.))
             .overflow_y_scroll()
             .bg(rgb(style::block_fill(p)))
             .px(px(10.))

@@ -3052,7 +3052,7 @@ impl AgentSurface {
         let list_open = self.picker_open || controller.share_menu.is_some() || menu.is_some();
         let area = div()
             .when_else(
-                list_open || tight || ask.is_some() && !controller.overlaps().is_empty(),
+                list_open || tight,
                 |d| d.flex().flex_col().min_h_0(),
                 gpui::Styled::flex_none,
             )
@@ -3145,9 +3145,8 @@ impl AgentSurface {
                             });
                             d.min_h_0()
                                 .when(!tight, |d| {
-                                    d.max_h(
-                                        (window.viewport_size().height - px(reserved - 12.) - room.below).max(px(270.)),
-                                    )
+                                    let space = window.viewport_size().height - px(reserved - 12.) - room.below;
+                                    d.max_h((space - tasks::overlap_space(controller, p)).max(px(270.)))
                                 })
                                 .child(
                                     self.pending_ask_panel(controller, ask, back, p, window, cx)
