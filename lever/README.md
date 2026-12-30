@@ -719,10 +719,16 @@ Harness instances are never passed on Lever's command line.
   `$XDG_STATE_HOME/opencode/service.json`. Each OpenCode instance keeps its own
   sign-in and sessions.
 - **Live reload and bad files.** Changes written to `lever.json` apply without
-  restarting Lever. A change to how an instance starts takes effect at the next
-  process Lever starts for that instance and never stops a running turn. If the
-  file is unreadable or invalid, Lever keeps its last good settings in place
-  and reports why in `settings_error` on `status` and `instances`.
+  restarting Lever. Lever follows symbolic links in the path and checks the
+  file again when a folder is replaced or access to it returns.
+  A change to how an instance starts takes effect at the next
+  process Lever starts for that instance and never stops a running turn. If
+  the file is unreadable or invalid, Lever keeps its last good settings in
+  place and reports why in `settings_error` on `status` and `instances`.
+  If the file disappears while Lever is running, Lever reports that it is
+  missing and keeps the last good settings. Settings edits and reports that
+  need the original folder’s harness limits wait for a valid file. Restore the
+  file to keep your choices or restart Lever without it to use the defaults.
 - **Instance states.** Lever probes instances at startup, after file changes,
   and on `check-instances`. When Lever has no local sign-in for Codex
   or Claude Code, `status` and updates to subscribers say
@@ -3749,8 +3755,9 @@ Reply:
   threads (from `lever.json`).
 - `last_pick`: person's last picked `{instance, model, effort}` persisted by
   Lever in SQLite.
-- `settings_error`: omitted when `lever.json` is valid or absent; explains why
-  the last read of `lever.json` failed while Lever keeps its last good settings.
+- `settings_error` explains why Lever could not read `lever.json`, including
+  when a file it read earlier goes missing. Lever omits the field when the
+  file is valid or when it starts without a file.
 
 #### `instances`, `check-instances`, `add-instance`, `update-instance`, `instance-access`, `instance-revision`, `update-instance-if-unchanged`, `remove-instance`, `reset-instance`, `set-instance-secret`, `remove-instance-secret`, `set-new-thread`, `set-last-pick`, `set-delegation`, `set-project-delegation`, `set-title-model`
 
@@ -4295,12 +4302,15 @@ harness is unavailable, the report stays on hold. Lever checks again
 when the harness or its sign-in changes.
 
 If Lever cannot verify the working folder, a second folder in the same
-project cannot take its place. Opening the goals or watching projects
-checks the original folder again without sending anything. After restoring
-that folder, choose **Return saved results** or use
-`crowbar-agent recover THREAD --return GROUP` in the terminal. That command
-checks the original folder before sending, even if the task list still
-shows the folder hold. Every other hold still prevents the return.
+project cannot take its place. Opening Goals or watching projects checks
+the original folder and its harness limits again without sending anything.
+For a managed copy, these checks also catch a second change of access or
+branch before you return the report. Goals and Tasks show what needs
+attention. After restoring the folder, branch or access, choose **Return
+saved results** or use `crowbar-agent recover THREAD --return GROUP` in the
+terminal. That command asks Lever to check the folder and access before
+sending, even if the task list still shows either hold. If any hold still
+applies, the report stays with the task.
 
 Making a child independent or deleting it keeps the fact that a request
 was declined on the assignment. Deleting the child discards the request
@@ -4469,10 +4479,27 @@ Any harness that runs the parent can run its Side. Side is an ordinary
 session in the parent’s current mode, with the same approvals. A Side of
 a parent in Plan or with read-only access starts with that limit.
 
-Side isn’t offered yet in a managed copy. Lever refuses `ask-side` when
-the parent owns a copy or its folder is inside one, before recording
-anything. Each Side gets its own session. It creates no assignment and
-delivers no result to the parent.
+When the parent works in a managed copy, Side uses that same copy and
+the same working folder, including a subfolder. Both threads see edits
+as they happen. If the parent owns the copy, it keeps its claim. Side gets its
+own session, creates no assignment and delivers no result to the parent.
+
+Lever checks the working folder, the copy and its Git branch, the
+original folder and the harness limits on both paths before accepting
+the question. It checks again before each prompt and when steering.
+A changed branch, a replaced folder or a tighter limit can prevent a
+send. If the session was opening, the saved turn explains the failure.
+Lever never redirects that turn to the original folder. `list` and
+`resumed` include the same `copy_id`, `copy_path`, `copy_source` and
+optional `copy_branch` for Side and its parent, including a parent
+opened directly in a subfolder. These fields identify the shared copy.
+Opening a thread directly in the folder gives it no claim on the copy.
+A delegation limit still lets the person send and queue messages and
+answer private requests in that direct thread. It also lets the thread
+receive notices and reports from allowed delegates. Side and forks that
+share the copy must meet the limit, including when a queued message goes
+out. Moving a fork within a copy keeps those limits. Moving it to a
+different copy applies the new copy’s limits.
 
 Lever saves the first turn, draft receipt and relationship together.
 A `sent` reply identifies the saved question. Both `list` and `resumed`
@@ -4568,6 +4595,11 @@ message that named more goes in that access. If the two modes
 it only reads and still asks until the person picks another mode. A Side made
 independent while its parent plans stays limited until the person picks
 another mode.
+An independent Side keeps its working folder and the copy’s limits,
+even after a restart or deletion of the parent. The person can also
+confirm this with `crowbar-agent promote THREAD`.
+[Removing a copy](#review-copies-remove-copies) checks Side work too.
+After removal the history remains readable and `copy_removed` is true.
 The parent receives neither the history nor an automatic answer.
 
 #### `promote`
@@ -5883,6 +5915,11 @@ A notice can reach a working parent when its turn and the turn that gave
 the task belong to the same open goal, even after an edit, or when neither
 belongs to a goal. In another turn the parent can still read the result
 as evidence. That reading leaves the report for its original goal or thread.
+In a managed copy Lever checks the working folder, branch, original
+folder and applicable harness limits before sending a notice or starting
+a report. If the report cannot start, Lever holds the result. Once access
+returns, the next eligible turn can hear about the task and read its
+result.
 
 | The parent | What it gets |
 | --- | --- |
@@ -8438,6 +8475,11 @@ access makes a fork in Full access. Neither action
 starts a harness, edits files or makes a Git branch. Stop applies to
 each thread independently. If the source owns a managed copy, it keeps
 that copy. The fork starts in the registered folder the copy came from.
+Forking an independent Side in that project also starts there. When
+the source has no project and works directly in a copy, its fork stays
+in the same folder and checks the copy and the original folder’s harness
+limits. Forking an independent Side there uses a text handoff. A removed
+copy cannot be forked.
 
 On the first ordinary message, Codex can fork up to 32 plain text turns
 within 64 KiB when both threads share a project choice and working
@@ -11125,7 +11167,10 @@ in a resumed thread. The person's messages omit it.
   form per caller and turn, even when that caller joined an existing
   request. Joining ends a live wait early and both callers get `pending`.
   A late answer goes to the working turn when possible, otherwise
-  to one follow-up turn. The harness gets the paths
+  to one follow-up turn. In a managed copy, Lever verifies the working
+  folder, branch, original folder and harness limits before either
+  delivery. A failed check leaves the answer `undelivered`.
+  The harness gets the paths
   in `input.file` or `input.files`. A retry gets `status` `submitted`
   until delivery. After delivery the same key gets `provided` without
   paths. The Agent can ask for a correction with a new key or no key

@@ -77,7 +77,7 @@ pub(super) fn still_running(tasks: RunningTasks) -> String {
 }
 
 impl Service {
-    pub(super) fn tell_working_parents(&mut self, log: &mut Log) {
+    pub(super) fn tell_working_parents(&mut self, log: &mut Log, folder_ready: impl Fn(&mut Self, &str, u64) -> bool) {
         for parent in self.working_parents_to_tell() {
             let Some((turn, session)) = self.steerable_prompt(&parent) else {
                 continue;
@@ -85,7 +85,7 @@ impl Service {
             if !self.hears_now(&parent, turn) {
                 continue;
             }
-            let notice = self.notice_for(&parent, turn).and_then(|notice| {
+            let notice = self.notice_for(&parent, turn, &folder_ready).and_then(|notice| {
                 if let Some(notice) = &notice {
                     let tasks: Vec<_> = notice.tasks.iter().map(|(task, _)| task.as_str()).collect();
                     self.record().heard_of(&parent, turn, &tasks)?;
@@ -122,7 +122,12 @@ impl Service {
                 .is_some_and(crate::harness::Harness::has_pending_events)
     }
 
-    fn notice_for(&mut self, parent: &str, turn: u64) -> Result<Option<PendingNotice>, String> {
+    fn notice_for(
+        &mut self,
+        parent: &str,
+        turn: u64,
+        folder_ready: &impl Fn(&mut Self, &str, u64) -> bool,
+    ) -> Result<Option<PendingNotice>, String> {
         let record = self.recorded();
         let untold = record.untold_tasks(parent, turn)?;
         let mut comparing = false;
@@ -150,6 +155,9 @@ impl Service {
             return Ok(None);
         }
         let running = still_running(record.running_for_notice(parent, turn)?);
+        if !folder_ready(self, parent, turn) {
+            return Ok(None);
+        }
         let interrupted = tasks.iter().any(|task| task.state == TaskState::Interrupted);
         let on_hold = if interrupted {
             self.own_answer_on_hold(parent, turn)?

@@ -22,6 +22,7 @@ pub(super) fn open_side(store: &Store, turn: u64) {
         parent_turn: turn,
         title: "Side question",
         mode: "ask-first",
+        copy: None,
     };
     assert_eq!(store.begin_side(&start, 15).unwrap(), 1);
     assert!(store.begin_side(&start, 16).is_err());

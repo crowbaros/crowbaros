@@ -469,14 +469,6 @@ impl Service {
         if record.draft_settled(&request.draft_key).map_err(storage)? {
             return Err(refused("This Side draft is already settled."));
         }
-        if record
-            .in_managed_copy(Some(&source.thread), &source.cwd)
-            .map_err(storage)?
-        {
-            return Err(refused(
-                "Side isn’t available in a managed copy yet. Ask in the thread or start a new thread.",
-            ));
-        }
         if !record.side_source_matches(source).map_err(storage)?
             || record.being_deleted(&source.thread)
             || record.stop_pending(Some(&source.thread))
@@ -538,18 +530,48 @@ impl Service {
         let parent_turn = parent
             .current_turn
             .ok_or_else(|| refused("Send the parent a message before asking in Side."))?;
-        result
+        let folder = result
             .folder()
             .filter(|folder| folder.cwd == source.cwd && folders.cwd == source.cwd)
             .ok_or_else(|| refused("Side needs a verified parent folder."))?;
-        let directory = self.delegate_directory(Some(&source.thread), &source.cwd, result)?;
+        if let Some(Err(error)) = &result.destination {
+            return Err(error_outcome(error.code(), error.message()));
+        }
+        let catalog_folder = if self
+            .recorded()
+            .in_managed_copy(Some(&source.thread), &source.cwd)
+            .map_err(storage)?
+        {
+            let (Some(copy), Some(Ok(checked))) = (&result.checked_copy, &result.destination) else {
+                return Err(refused("Check the parent’s copy before asking in Side."));
+            };
+            self.checked_thread_folder(&source.thread, &source.cwd, checked.projects(), Some(copy))?;
+            if !checked.session.first().is_some_and(|first| {
+                std::path::Path::new(&first.path) == std::path::Path::new(&source.cwd)
+                    && first.identity == folder.identity
+            }) || !self.session_matches_folders(&source.thread, &checked.session)
+                || !copy.1
+                    && self.session_catalog_folder(&source.thread).is_none()
+                    && self.recorded().shared_copy(&source.thread).map_err(storage)?.is_none()
+            {
+                return Err(refused("Check the parent’s copy before asking in Side."));
+            }
+            let limits = self.delegate_project_limits(&source.cwd, folders, result.matches())?;
+            if limits.iter().any(|rule| !rule.allowed.contains(&source.instance)) {
+                return Err(refused("The parent’s harness isn’t allowed in this project’s folder."));
+            }
+            Some(checked.fingerprint())
+        } else {
+            self.delegate_directory(Some(&source.thread), &source.cwd, result)?
+                .fingerprint()
+        };
         let mode = self.access_now(&source.thread, &parent.mode);
         Ok(SidePlan {
             parent_turn,
             harness_name: self
                 .instance_config(&source.instance)
                 .map_or_default(|instance| instance.name.clone()),
-            catalog_folder: directory.fingerprint(),
+            catalog_folder,
             mode,
         })
     }

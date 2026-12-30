@@ -10,7 +10,13 @@ pub(crate) struct ReportFolder {
     pub(crate) thread: String,
     pub(crate) group: String,
     pub(crate) revision: u64,
-    pub(crate) cwd: String,
+    pub(crate) folder: crate::project::Folder,
+}
+
+pub(crate) enum ReportCheck {
+    Ready,
+    AccessDenied,
+    FolderChanged,
 }
 
 #[derive(Clone, Copy)]

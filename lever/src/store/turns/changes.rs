@@ -29,7 +29,8 @@ impl Store {
         let target = self
             .conn
             .query_row(
-                "SELECT t.id, h.project_id, h.cwd, EXISTS(SELECT 1 FROM tasks WHERE child_thread=h.id) AS given, h.copy_id IS NOT NULL
+                "SELECT t.id, h.project_id, h.cwd, EXISTS(SELECT 1 FROM tasks WHERE child_thread=h.id) AS given,
+                    h.copy_id IS NOT NULL OR EXISTS(SELECT 1 FROM shared_copy_folders WHERE thread=h.id AND cwd=h.cwd)
              FROM turns t JOIN threads h ON h.id=t.thread_id
              WHERE t.thread_id=?1 AND t.turn_number=?2 AND h.archived=0 AND h.project_id IS NOT NULL
              AND h.project_state IN ('chosen','matched','pending') AND h.project_choices IS NULL",

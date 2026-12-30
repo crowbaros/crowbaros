@@ -183,6 +183,15 @@ pub(crate) fn goal_delivery_advice(thread: &str, task: &str) -> String {
     )
 }
 
+pub(crate) fn side_origin(side: &crowbar_protocol::lever::SideOrigin) -> String {
+    let label = if side.independent {
+        "Independent · started in Side with"
+    } else {
+        "Side of"
+    };
+    format!("{label} {} · turn {}", plain(&side.thread), side.turn)
+}
+
 pub(crate) fn task_origin(parent: &TaskParent) -> String {
     let source = parent
         .fleet

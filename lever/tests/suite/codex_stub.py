@@ -1014,6 +1014,14 @@ for line in sys.stdin:
             done("", status="failed")
         elif text == "Use the review tools":
             done(json.dumps(call_tools(bridge, json.loads((home / "tool-calls").read_text()))))
+        elif text == "Wait for an example field":
+            request = {"name": "request_secret", "arguments": {
+                "label": "Example field", "reason": "Check the example", "timeoutMs": 25}}
+            reply = call_tools(bridge, [request])["replies"][0]
+            if reply.get("status") == "pending":
+                emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta="waiting")
+            else:
+                done(reply.get("error", "The request did not wait."))
         elif forks and not is_limited and Path(__file__).with_name("visual_turn.py").is_file():
             from visual_turn import respond
             with tool_server(bridge) as rpc:
@@ -1467,6 +1475,10 @@ for line in sys.stdin:
             assert len(params["input"]) == 1 and params["input"][0]["type"] == "text"
             (home / "review-steer").write_text(params["input"][0]["text"])
         steer = params["input"][-1]["text"]
+        if steer.startswith("[From Lever] The person provided the requested private input."):
+            (home / "received-example-field").touch()
+            send(id=i, result={"turnId": str(turn)})
+            continue
         if steer.startswith("[From Lever"):
             with (home / "notices").open("a") as notices:
                 notices.write(json.dumps(steer) + "\n")

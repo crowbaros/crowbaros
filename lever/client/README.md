@@ -90,7 +90,7 @@ crowbar-agent harnesses reset ID       # reset a built-in harness instance
 crowbar-agent modes [--harness ID]     # list access choices for this folder
 crowbar-agent models [--harness ID]    # list the Models a harness offers
 crowbar-agent tasks THREAD             # list a thread’s assignments and its parent
-crowbar-agent promote THREAD           # make a child and its attached work independent
+crowbar-agent promote THREAD           # make a child or Side independent
 crowbar-agent targets THREAD [--harness ID]
                                        # show who can take a task and the access each
                                        # would have
@@ -623,6 +623,13 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   `--stop CHILD` to stop that thread and the work it gave out, or
   `--stop PARENT` to stop the parent and all its attached work, even if the
   parent is idle.
+- **[Side](../README.md#ask-side).** Ask in the drawer. `crowbar-agent --list`
+  shows the parent and marks a shared copy. `crowbar-agent --resume ID`
+  shows the working folder and lets you follow up in the same copy.
+  `--stop ID` stops that Side. Stopping the parent stops attached Sides too.
+  Run `crowbar-agent promote ID`, check the parent and folder, then type
+  `yes` to make Side independent. It keeps its folder and access limits.
+  Edits still affect both threads. A removed copy leaves readable history.
 - **[Make a thread independent](../README.md#promote).** Run
   `crowbar-agent promote CHILD` with the child ID from `tasks`. Check the
   source and type `yes` to confirm. Any other answer or Ctrl-D cancels.

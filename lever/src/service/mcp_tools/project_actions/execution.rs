@@ -74,7 +74,11 @@ pub(super) fn prepare_run(
                 .action_copy(&project.id, path, &service.pending_copy_keys(&project.id))
                 .map_err(project_error)?,
         )),
-        (None, Caller::Main(main)) => service.recorded().thread_copy(&main.thread).map_err(project_error)?,
+        (None, Caller::Main(main)) => service
+            .recorded()
+            .copy_for_thread(&main.thread)
+            .map_err(project_error)?
+            .map(|(copy, _)| copy),
         (None, _) => None,
     };
     if let Some(copy) = &copy

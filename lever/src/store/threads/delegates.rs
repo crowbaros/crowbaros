@@ -1313,6 +1313,10 @@ impl Store {
                 mode: &mode,
             };
             self.create_thread(child, &thread, now)?;
+            if copy.is_none() {
+                self.inherit_copy_folder(child, parent)
+                    .map_err(|e| format!("could not save the delegate’s working folder: {e}"))?;
+            }
             match plan {
                 DelegatePlan::Limited {
                     continuation_key: Some(key),

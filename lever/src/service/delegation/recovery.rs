@@ -1,6 +1,6 @@
 use super::super::SendClient;
 use super::super::catalog::{CatalogChoice, ModelReads};
-use super::super::instances::RecoveryCheck;
+use super::super::instances::{AutomaticCopy, RecoveryCheck};
 use super::super::thread_access;
 use super::super::turns::{TurnDispatch, WorkingTurn};
 use super::{
@@ -307,12 +307,27 @@ impl Service {
         )?;
         let directory = self.delegate_directory(Some(&request.thread), &parent.cwd, result)?;
         if matches!(request.action, RecoveryAction::ReturnResults {})
+            && result.checked_copy.is_some()
+            && self.automatic_copy(&request.thread, &parent.cwd).map_err(storage)? == Some(AutomaticCopy::CheckLimits)
+            && limits
+                .iter()
+                .any(|rule| !rule.allowed.contains(&parent.harness_instance))
+        {
+            return Err(refused("This harness isn’t allowed in this project’s folder.").into());
+        }
+        if matches!(request.action, RecoveryAction::ReturnResults {})
             && let Some(folders) = result.launch_folders()
             && self.session_matches_folders(&request.thread, folders)
             && let Some(first) = folders.first()
         {
             self.record()
-                .confirm_report_folder(&request.thread, &request.group, request.revision, first)
+                .update_report_hold(
+                    &request.thread,
+                    &request.group,
+                    request.revision,
+                    first,
+                    crate::store::ReportCheck::Ready,
+                )
                 .map_err(storage)?;
         }
         let Some(plan) = self.recorded().recovery_plan(request, folder).map_err(storage)? else {

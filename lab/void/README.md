@@ -40,7 +40,7 @@ Their [build](../../base/README.md#what-the-host-needs) replaces
 | [Visiting an assigned child](#visit-a-childs-workspace) | `lab/void/desktop_check.py --only task-workspace` | Six `drawer-workspace-*.png` frames, two live previews, a workspace visit, a return and **Bring here** |
 | [Comparing versions](#compare-versions) | `lab/void/desktop_check.py --only alternatives` | Nine `drawer-alternatives-*.png` frames, three visits, a revision, a saved choice, a restart and a separate decision about unique work |
 | [Task messages](#review-task-messages) | `lab/void/desktop_check.py --only task-messages` | Four `drawer-messages-*.png` frames, a group discussion, a decision in the child and Back to the parent |
-| [Ask in Side](#review-side) | `lab/void/desktop_check.py --only side` | Ten `drawer-side-*.png` frames, quoted text, parent and Side, Stop, promotion, search and a refused start |
+| [Ask in Side](#review-side) | `lab/void/desktop_check.py --only side` | 13 `drawer-side-*.png` frames, quoted text, parent and Side, Stop, promotion, search, a refused start and a shared copy |
 | [Project organization](#review-project-organization) | `lab/void/desktop_check.py --only project-organization` | 12 `organize-*.png` frames, project menus, ordering, search, paging, restart and a request elsewhere |
 | [Windows of an archived thread](#review-the-windows-of-an-archived-thread) | `lab/void/desktop_check.py --only archive-windows` | 14 `archive-windows-*.png` frames, Editor’s own prompt, Keep thread, End anyway, Undo, a terminal, Delete and the file on disk |
 | [Project archives](#review-project-archives) | `lab/void/desktop_check.py --only project-archive` | Ten `archive-*.png` frames, Finish, Undo, Cancel, a request, a wait, a schedule and restore |
@@ -1124,6 +1124,8 @@ keystroke after each switch and the space around Back and Stop.
 | Choose **Make independent**, confirm, stop the parent, then stop the independent thread separately | 07 | The confirmation explains which work continues. Check the saved states in `results.json`. |
 | Restart the shell, reopen parent details and search for `wait` | 08–09 | Both attached questions survive. The person can also find the promoted thread in search. |
 | Ask in Side when the adapter reports access it was not given | 10 | The failed start is visible. The script verifies that the adapter received neither the question nor its handoff. |
+| Open Side in a managed copy, send and follow up from the terminal socket | 11–12 | The narrow draft and answer identify the shared copy. The terminal lists its parent. Both prompts reach the harness in the same folder. Check Light with 20 px text. |
+| Choose **Make independent**, cancel and go Back | 13 | The confirmation says edits stay shared. Back restores the parent’s unsent draft. |
 
 ### Review a thread link
 

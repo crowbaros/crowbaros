@@ -263,7 +263,8 @@ impl ThreadPermit {
 
     pub(super) fn folder(&self, service: &Service) -> Option<FolderFingerprint> {
         let checked = FolderFingerprint::checked(&self.verified.as_ref()?.destination);
-        let in_project = !self.to_parent()
+        let in_project = self.scope.in_copy()
+            || !self.to_parent()
             || service
                 .recorded()
                 .stored_project(&self.target, &self.scope.destination)
@@ -288,9 +289,15 @@ impl ThreadPermit {
     }
 
     pub(super) fn can_report(&self, service: &Service) -> bool {
-        self.caller_current(service)
-            && (self.waits_for_parent()
-                || service.project_scope(&self.owner, &self.target).as_ref() == Some(&self.scope))
+        if !self.caller_current(service) {
+            return false;
+        }
+        let current = if self.waits_for_parent() {
+            self.scope.queued_copies_match(service, &self.owner, &self.target)
+        } else {
+            service.project_scope(&self.owner, &self.target).as_ref() == Some(&self.scope)
+        };
+        current
             && self
                 .verified
                 .as_ref()
@@ -301,7 +308,8 @@ impl ThreadPermit {
         let record = service.recorded();
         self.can_report(service)
             && record.message_notes_visible(&self.target, self.sent_input)
-            && (self.waits_for_parent() || service.project_settings_current(self.scope.revision))
+            && (self.waits_for_parent() && !self.scope.in_copy()
+                || service.project_settings_current(self.scope.revision))
             && service.instance_config(&self.instance.id) == Some(&self.instance)
             && !record.being_deleted(&self.target)
             && !record.stop_pending(Some(&self.target))
@@ -582,7 +590,7 @@ impl PermissionCheck {
         let verified = result.as_ref().ok_or(PermissionError::Unavailable)?;
         if permit.verified.as_ref().is_some_and(|initial| initial != verified)
             || !verified.matches(service, &permit.owner, &permit.target, &permit.scope)
-            || !permit.to_parent() && !verified.permits(&permit.instance.id)
+            || (!permit.to_parent() || permit.scope.in_copy()) && !verified.permits(&permit.instance.id)
         {
             return Poll::Ready(Err(PermissionError::Unavailable));
         }

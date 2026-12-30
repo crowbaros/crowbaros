@@ -6,7 +6,9 @@ use crate::factory::ProductionHarnessFactory;
 use crate::harness::HarnessConfig;
 use crate::project::copies::{CopyPlan, CopyTask, PersonSettings, SettingsFiles};
 use crate::service::decode::{MainCaller, MainProof};
+use crate::service::ops::{AutomaticWork, CheckedStart, StartFolder};
 use crate::service::wire;
+use crate::settings::{LeverSettings, SettingsManager};
 use crate::store::{CheckedFolder, DelegateGroup, Store};
 use crowbar_protocol::lever::{CopyStart, HarnessKind};
 use proptest::prelude::*;
@@ -351,6 +353,376 @@ fn said(result: &Result<Box<ProjectCopy>, ProjectError>) -> &str {
 
 fn at(copy: &ProjectCopy) -> &Path {
     Path::new(&copy.working.path)
+}
+
+#[derive(Clone, Copy)]
+enum FirstCheck {
+    Timeout,
+    RulesChanged,
+    RulesRestored,
+    UnavailableRuleRemoved,
+}
+
+fn desk_in_copy() -> Desk {
+    let mut desk = Desk::new();
+    let copy: ProjectCopy = serde_json::from_value(desk.create("draft")["copy"].clone()).unwrap();
+    let folders = crate::project::StartFolders::check(
+        &copy.working.path,
+        Path::new(&wire::default_cwd()),
+        &desk.service.recorded().reserved_project_folders().unwrap(),
+    )
+    .unwrap();
+    let db = rusqlite::Connection::open(desk.dir.join("state/lever.sqlite")).unwrap();
+    db.execute(
+        "UPDATE threads SET cwd=?1,copy_id=?2,project_id=?3,project_state='chosen',
+            harness_instance='fake',session_instance='fake' WHERE id=?4",
+        rusqlite::params![copy.working.path, copy.id, desk.project, PARENT],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO thread_launches(thread,folder_identity,folder_fingerprint,configured_access,receipt)
+         VALUES (?1,?2,?3,0,'{}')",
+        rusqlite::params![PARENT, copy.working.identity, folders.fingerprint()],
+    )
+    .unwrap();
+    desk
+}
+
+fn finish_automatic_check(service: &mut Service) -> CheckedStart {
+    let mut ready = Vec::new();
+    until("the automatic check", || {
+        ready.extend(service.checked_projects());
+        !ready.is_empty()
+    });
+    let (_, ProjectCheck::Automatic { start, .. }, result) = ready.pop().unwrap() else {
+        panic!("expected a copy check")
+    };
+    CheckedStart { start, result }
+}
+
+fn automatic_copy_check(work: impl Fn() -> AutomaticWork<'static>, change: FirstCheck) {
+    let mut desk = desk_in_copy();
+    let service = &mut desk.service;
+    if matches!(change, FirstCheck::UnavailableRuleRemoved) {
+        let old = desk.dir.join("Old");
+        fs::create_dir(&old).unwrap();
+        let mut settings = service.instances.settings().clone();
+        settings
+            .project_delegation
+            .push(crowbar_protocol::lever::ProjectDelegation {
+                folder: old.to_str().unwrap().into(),
+                allowed: BTreeSet::from(["fake".into()]),
+            });
+        service.instances.save_settings(settings).unwrap();
+        fs::remove_dir(old).unwrap();
+    }
+    for first in [true, false] {
+        assert!(matches!(
+            service.automatic_folder(PARENT, work(), &[]),
+            StartFolder::Checking
+        ));
+        let timeout = first && matches!(change, FirstCheck::Timeout);
+        if timeout {
+            service.instances.projects.last_mut().unwrap().deadline = Instant::now();
+        }
+        let CheckedStart { start, result } = finish_automatic_check(service);
+        assert_eq!(result.unanswered, timeout);
+        if first && matches!(change, FirstCheck::UnavailableRuleRemoved) {
+            assert!(result.matches().is_none());
+            let mut settings = service.instances.settings().clone();
+            settings.project_delegation.clear();
+            service.instances.save_settings(settings).unwrap();
+        } else if first && !timeout {
+            let mut settings = service.instances.settings().clone();
+            settings
+                .project_delegation
+                .push(crowbar_protocol::lever::ProjectDelegation {
+                    folder: desk.source.to_str().unwrap().into(),
+                    allowed: BTreeSet::from(["fake".into()]),
+                });
+            service.instances.save_settings(settings).unwrap();
+            if matches!(change, FirstCheck::RulesRestored) {
+                let mut settings = service.instances.settings().clone();
+                settings.project_delegation.clear();
+                service.instances.save_settings(settings).unwrap();
+            }
+        }
+        let status = service.automatic_folder(PARENT, work(), &[CheckedStart { start, result }]);
+        if first {
+            assert!(matches!(status, StartFolder::Retry));
+        } else {
+            assert!(matches!(status, StartFolder::Ready(Some(_))));
+        }
+    }
+}
+
+#[test]
+fn a_report_rechecks_the_copy_after_the_first_check_times_out() {
+    for group in [None, Some("held")] {
+        automatic_copy_check(|| AutomaticWork::Results(group), FirstCheck::Timeout);
+    }
+}
+
+#[test]
+fn private_input_rechecks_the_copy_after_the_first_check_times_out() {
+    for steering in [false, true] {
+        automatic_copy_check(|| AutomaticWork::Delivery { steering }, FirstCheck::Timeout);
+    }
+}
+
+#[test]
+fn a_copy_rechecks_delegation_rules_that_changed_during_the_check() {
+    for change in [FirstCheck::RulesChanged, FirstCheck::RulesRestored] {
+        automatic_copy_check(|| AutomaticWork::Results(None), change);
+        automatic_copy_check(|| AutomaticWork::Results(Some("held")), change);
+        automatic_copy_check(|| AutomaticWork::Delivery { steering: false }, change);
+    }
+}
+
+#[test]
+fn a_report_retries_after_an_unavailable_rule_is_removed() {
+    automatic_copy_check(|| AutomaticWork::Results(None), FirstCheck::UnavailableRuleRemoved);
+}
+
+#[test]
+fn private_input_retries_after_an_unavailable_rule_is_removed() {
+    for steering in [false, true] {
+        automatic_copy_check(
+            || AutomaticWork::Delivery { steering },
+            FirstCheck::UnavailableRuleRemoved,
+        );
+    }
+}
+
+enum SettingsChange {
+    Invalid,
+    Moved,
+    Linked,
+    Dangling,
+}
+
+fn report_while_settings_change(change: SettingsChange) {
+    let mut desk = desk_in_copy();
+    let service = &mut desk.service;
+    let path = desk.dir.join("lever.json");
+    let backup = desk.dir.join("lever.json.bak");
+    let linked = matches!(change, SettingsChange::Linked | SettingsChange::Dangling);
+    let file = if linked {
+        symlink("active.json", &path).unwrap();
+        desk.dir.join("active.json")
+    } else {
+        path.clone()
+    };
+    let mut writer = SettingsManager::from_file(file.clone());
+    writer.save(service.instances.settings().clone()).unwrap();
+    service.instances.settings = SettingsManager::from_file(path);
+    let report = || AutomaticWork::Results(None);
+    assert!(matches!(
+        service.automatic_folder(PARENT, report(), &[]),
+        StartFolder::Checking
+    ));
+    let checked = finish_automatic_check(service);
+    match change {
+        SettingsChange::Moved => fs::rename(&file, &backup).unwrap(),
+        SettingsChange::Dangling => fs::remove_file(&file).unwrap(),
+        _ => fs::write(&file, "{").unwrap(),
+    }
+    service.settings_changed(&mut desk.log);
+    assert!(
+        service.instances.settings() == writer.settings(),
+        "keep the last good settings"
+    );
+    let status = service.automatic_folder(PARENT, report(), &[checked]);
+    let next = service.automatic_folder(PARENT, report(), &[]);
+    assert!(service.instances.projects.is_empty(), "no repeated copy checks");
+    assert!(matches!(status, StartFolder::Checking), "wait for the settings file");
+    assert!(matches!(next, StartFolder::Checking));
+    if matches!(change, SettingsChange::Moved) {
+        fs::rename(&backup, &file).unwrap();
+    } else {
+        assert!(service.instances.settings_error().is_some());
+        let mut settings = writer.settings().clone();
+        if linked {
+            settings
+                .project_delegation
+                .push(crowbar_protocol::lever::ProjectDelegation {
+                    folder: desk.source.to_str().unwrap().into(),
+                    allowed: BTreeSet::from(["opencode".into()]),
+                });
+        }
+        writer.save(settings).unwrap();
+    }
+    service.settings_changed(&mut desk.log);
+    assert!(service.instances.settings_error().is_none());
+    assert!(matches!(
+        service.automatic_folder(PARENT, report(), &[]),
+        StartFolder::Checking
+    ));
+    let checked = finish_automatic_check(service);
+    let status = service.automatic_folder(PARENT, report(), &[checked]);
+    if linked {
+        assert!(matches!(status, StartFolder::Denied));
+    } else {
+        assert!(matches!(status, StartFolder::Ready(Some(_))));
+    }
+}
+
+#[test]
+fn a_copy_report_waits_for_readable_settings_without_starting_more_folder_checks() {
+    report_while_settings_change(SettingsChange::Invalid);
+}
+
+#[test]
+fn a_copy_report_waits_while_the_settings_file_is_moved_away() {
+    report_while_settings_change(SettingsChange::Moved);
+}
+
+#[test]
+fn a_copy_report_waits_for_the_new_limits_in_a_linked_settings_file() {
+    report_while_settings_change(SettingsChange::Linked);
+}
+
+#[test]
+fn a_copy_report_waits_when_the_linked_settings_file_disappears() {
+    report_while_settings_change(SettingsChange::Dangling);
+}
+
+fn copy_report_check(service: &mut Service) -> StartFolder {
+    let report = || AutomaticWork::Results(None);
+    let start = service.automatic_folder(PARENT, report(), &[]);
+    if service.instances.projects.is_empty() {
+        return start;
+    }
+    let checked = finish_automatic_check(service);
+    service.automatic_folder(PARENT, report(), &[checked])
+}
+
+fn restricted_copy() -> (Desk, LeverSettings) {
+    let desk = desk_in_copy();
+    desk.sql(&format!(
+        "UPDATE threads SET harness_instance='opencode',session_instance='opencode' WHERE id='{PARENT}'"
+    ));
+    let mut settings = LeverSettings::default();
+    settings
+        .project_delegation
+        .push(crowbar_protocol::lever::ProjectDelegation {
+            folder: desk.source.to_str().unwrap().into(),
+            allowed: BTreeSet::new(),
+        });
+    (desk, settings)
+}
+
+#[test]
+fn a_copy_report_keeps_its_limits_when_a_moved_settings_link_is_edited_at_the_target() {
+    let (mut desk, denied) = restricted_copy();
+    let path = desk.dir.join("lever.json");
+    let backup = desk.dir.join("lever.json.bak");
+    let mut writer = SettingsManager::from_file(desk.dir.join("active.json"));
+    writer.save(denied.clone()).unwrap();
+    symlink("active.json", &path).unwrap();
+    let service = &mut desk.service;
+    service.instances.settings = SettingsManager::from_file(path.clone());
+    assert!(matches!(copy_report_check(service), StartFolder::Denied));
+    fs::rename(&path, &backup).unwrap();
+    writer.save(LeverSettings::default()).unwrap();
+    service.settings_changed(&mut desk.log);
+    let status = copy_report_check(service);
+    assert!(
+        !matches!(status, StartFolder::Ready(_)),
+        "lost the original folder's denial"
+    );
+    assert!(matches!(status, StartFolder::Checking));
+    assert_eq!(service.project_delegation(), denied.project_delegation);
+    writer.save(denied).unwrap();
+    fs::rename(&backup, &path).unwrap();
+    service.settings_changed(&mut desk.log);
+    assert!(matches!(copy_report_check(service), StartFolder::Denied));
+    writer.save(LeverSettings::default()).unwrap();
+    service.settings_changed(&mut desk.log);
+    assert!(matches!(copy_report_check(service), StartFolder::Ready(Some(_))));
+}
+
+#[test]
+fn a_copy_report_keeps_tracking_settings_after_a_directory_link_changes() {
+    let (mut desk, denied) = restricted_copy();
+    let path = desk.dir.join("lever.json");
+    let current = desk.dir.join("current");
+    let mut first = SettingsManager::from_file(desk.dir.join("one/settings"));
+    let mut second = SettingsManager::from_file(desk.dir.join("two/settings"));
+    first.save(LeverSettings::default()).unwrap();
+    second.save(LeverSettings::default()).unwrap();
+    symlink("one", &current).unwrap();
+    symlink("current/settings", &path).unwrap();
+    let service = &mut desk.service;
+    service.instances.settings = SettingsManager::from_file(path);
+    assert!(matches!(copy_report_check(service), StartFolder::Ready(Some(_))));
+    symlink("two", desk.dir.join("next")).unwrap();
+    fs::rename(desk.dir.join("next"), &current).unwrap();
+    service.settings_changed(&mut desk.log);
+    second.save(denied).unwrap();
+    service.settings_changed(&mut desk.log);
+    assert!(
+        matches!(copy_report_check(service), StartFolder::Denied),
+        "missed the new directory's rule"
+    );
+}
+
+#[test]
+fn a_copy_report_rechecks_the_rules_when_access_to_the_settings_folder_returns() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for file in ["lever.json", "nested/lever.json"] {
+        let (mut desk, denied) = restricted_copy();
+        let folder = desk.dir.join("config");
+        let path = folder.join(file);
+        let mut writer = SettingsManager::from_file(path.clone());
+        writer.save(LeverSettings::default()).unwrap();
+        let service = &mut desk.service;
+        service.instances.settings = SettingsManager::from_file(path.clone());
+        assert!(matches!(copy_report_check(service), StartFolder::Ready(Some(_))));
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).unwrap();
+        service.settings_changed(&mut desk.log);
+        if fs::read(&path).is_err() {
+            assert!(service.instances.settings_error().is_some(), "{file}");
+            assert!(matches!(copy_report_check(service), StartFolder::Checking));
+        }
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        service.settings_changed(&mut desk.log);
+        assert!(
+            service.instances.settings_error().is_none(),
+            "missed access returning to {file}"
+        );
+        assert!(matches!(copy_report_check(service), StartFolder::Ready(Some(_))));
+        writer.save(denied).unwrap();
+        service.settings_changed(&mut desk.log);
+        assert!(matches!(copy_report_check(service), StartFolder::Denied), "{file}");
+    }
+}
+
+#[test]
+fn a_copy_report_follows_nested_settings_when_a_linked_folder_is_replaced() {
+    let (mut desk, denied) = restricted_copy();
+    let path = desk.dir.join("lever.json");
+    let mut writer = SettingsManager::from_file(desk.dir.join("one/config/settings"));
+    writer.save(LeverSettings::default()).unwrap();
+    SettingsManager::from_file(desk.dir.join("next/config/settings"))
+        .save(LeverSettings::default())
+        .unwrap();
+    symlink("one", desk.dir.join("current")).unwrap();
+    symlink("current/config/settings", &path).unwrap();
+    let service = &mut desk.service;
+    service.instances.settings = SettingsManager::from_file(path);
+    assert!(matches!(copy_report_check(service), StartFolder::Ready(Some(_))));
+    fs::rename(desk.dir.join("one"), desk.dir.join("old")).unwrap();
+    fs::rename(desk.dir.join("next"), desk.dir.join("one")).unwrap();
+    service.settings_changed(&mut desk.log);
+    assert!(matches!(copy_report_check(service), StartFolder::Ready(Some(_))));
+    writer.save(denied).unwrap();
+    service.settings_changed(&mut desk.log);
+    assert!(
+        matches!(copy_report_check(service), StartFolder::Denied),
+        "missed the new folder's rule"
+    );
 }
 
 #[test]

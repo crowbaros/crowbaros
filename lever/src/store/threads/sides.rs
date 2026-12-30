@@ -497,6 +497,10 @@ impl Store {
                     ],
                 )
                 .map_err(failed)?;
+            if let Some((copy, folder)) = start.copy {
+                self.share_copy_folder(start.child, &source.cwd, copy, folder)
+                    .map_err(failed)?;
+            }
             self.inherit_access(start.child, &source.thread)?;
             self.conn
                 .execute(

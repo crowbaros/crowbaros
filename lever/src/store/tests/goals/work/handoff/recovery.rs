@@ -488,6 +488,7 @@ fn goal_handoff_recovery_side_and_fork_handoffs_keep_instructions_without_replay
         parent_turn: turn,
         title: "A separate question",
         mode: "ask-first",
+        copy: None,
     };
     let side_turn = tree.store.begin_side(&side, 24).unwrap();
     assert!(tree.store.agent_history_access("t-aside", "book").unwrap().is_some());

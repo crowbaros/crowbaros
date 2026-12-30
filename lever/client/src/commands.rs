@@ -892,26 +892,54 @@ pub(crate) fn promote(lever: &mut Connection, thread: &str) -> Result<Ended> {
         refused(&reply);
         return Ok(Ended::Failed);
     };
-    let Some(source) = page
-        .parent
-        .filter(|source| !source.independent && page.thread == thread)
-    else {
-        eprintln!("Choose a child thread that is still attached.");
-        return Ok(Ended::Refused);
-    };
-    eprintln!("{} · {}", plain(thread), task_origin(&source));
     let Some(threads) = listed_threads(lever)? else {
         return Ok(Ended::Failed);
     };
-    let gave_work = threads.iter().any(|listed| listed.is_delegate_of(thread));
-    eprintln!("{}", source.promotion_explanation(gave_work));
+    let request = if let Some(source) = page
+        .parent
+        .filter(|source| !source.independent && page.thread == thread)
+    {
+        eprintln!("{} · {}", plain(thread), task_origin(&source));
+        let gave_work = threads.iter().any(|listed| listed.is_delegate_of(thread));
+        eprintln!("{}", source.promotion_explanation(gave_work));
+        ClientRequest::Promote {
+            thread: thread.into(),
+            task: source.task,
+        }
+    } else if let Some(row) = threads.iter().find(|row| row.thread == thread && page.thread == thread)
+        && let Some(side) = row.side.as_ref().filter(|side| !side.independent)
+    {
+        eprintln!("{} · {}", plain(thread), crate::render::side_origin(side));
+        if let Some(copy) = &row.copy {
+            if copy.copy_removed {
+                eprintln!("{}", crowbar_protocol::lever::COPY_REMOVED);
+            } else if !threads
+                .iter()
+                .any(|parent| parent.thread == side.thread && !parent.archived && parent.cwd == row.cwd)
+            {
+                eprintln!("It stays in the same copy at {}.", plain(&row.cwd));
+            } else {
+                eprintln!(
+                    "Both threads will still see edits in the same copy at {}.",
+                    plain(&row.cwd)
+                );
+            }
+        }
+        eprintln!(
+            "This thread will keep working when its parent stops. It keeps its access unless Lever can’t keep to both its mode and the parent’s. In that case it asks first and only reads until you pick another mode. Other threads can find it where history access allows."
+        );
+        ClientRequest::PromoteSide {
+            thread: thread.into(),
+            parent: side.thread.clone(),
+        }
+    } else {
+        eprintln!("Choose a child thread or Side that is still attached.");
+        return Ok(Ended::Refused);
+    };
     if let Some(ended) = confirm(lever, "Make this thread independent?", None)? {
         return Ok(ended);
     }
-    let reply = lever.request(&ClientRequest::Promote {
-        thread: thread.into(),
-        task: source.task,
-    })?;
+    let reply = lever.request(&request)?;
     if !matches!(reply, Reply::Ok) {
         refused(&reply);
         return Ok(Ended::Failed);
@@ -2000,6 +2028,14 @@ pub(crate) fn list(lever: &mut Connection) -> Result<Ended> {
             ThreadState::Interrupted => "  (interrupted)",
             ThreadState::Idle | ThreadState::Done | ThreadState::Other(_) => "",
         };
+        let side = thread.side.as_ref().map_or_else(String::new, |side| {
+            let copy = match &thread.copy {
+                Some(copy) if !copy.copy_removed && side.independent => " · managed copy",
+                Some(copy) if !copy.copy_removed => " · shared copy",
+                _ => "",
+            };
+            format!("  ({}{copy})", crate::render::side_origin(side))
+        });
         let independent = if thread.parent.as_ref().is_some_and(|source| source.independent) {
             "  (independent)"
         } else {
@@ -2016,7 +2052,7 @@ pub(crate) fn list(lever: &mut Connection) -> Result<Ended> {
             ""
         };
         println!(
-            "{}  {:<14}  {} turn{}  {}{sub_note}{badge}{held}{independent}{removed}",
+            "{}  {:<14}  {} turn{}  {}{sub_note}{side}{badge}{held}{independent}{removed}",
             plain(&thread.thread),
             ago(now.saturating_sub(updated)),
             thread.turns,

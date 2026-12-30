@@ -44,7 +44,7 @@ pub(in super::super) struct ProjectScope {
     pub(in super::super) project: Option<(String, String)>,
     source: String,
     pub(in super::super) destination: String,
-    copies: [Option<Box<ProjectCopy>>; 2],
+    copies: [Option<CheckedCopy>; 2],
     pub(in super::super) revision: u64,
     rules: Vec<ProjectDelegation>,
 }
@@ -65,10 +65,26 @@ pub(in super::super) enum ScopeStart {
 }
 
 impl ProjectScope {
+    pub(in super::super) fn in_copy(&self) -> bool {
+        self.copies.iter().any(Option::is_some)
+    }
+
+    pub(in super::super) fn queued_copies_match(&self, service: &Service, side: &str, parent: &str) -> bool {
+        let record = service.recorded();
+        !self.in_copy()
+            || [(side, &self.source), (parent, &self.destination)]
+                .into_iter()
+                .zip(&self.copies)
+                .all(|((thread, cwd), saved)| {
+                    matches!(record.meta(thread), Ok(Some(meta)) if meta.cwd == *cwd)
+                        && record.copy_for_thread(thread).is_ok_and(|current| &current == saved)
+                })
+    }
+
     fn resolve(&self, processes: [Option<PathBuf>; 2], home: &Path, roots: &[Folder]) -> Option<VerifiedScope> {
         let mut restrictions = Vec::new();
         let paths: Vec<_> = self.rules.iter().map(|rule| PathBuf::from(&rule.folder)).collect();
-        let mut inspect = |cwd: &str, process, copy: Option<&ProjectCopy>| {
+        let mut inspect = |cwd: &str, process, copy: Option<&CheckedCopy>| {
             let mut resolved = resolve(Some(PathBuf::from(cwd)), &paths, true, process)?;
             let folders = resolved.launch_folders(home, roots, copy, &paths)?.session;
             restrictions.extend(
@@ -82,8 +98,8 @@ impl ProjectScope {
         };
         let [source, destination] = processes;
         Some(VerifiedScope {
-            source: inspect(&self.source, source, self.copies[0].as_deref())?,
-            destination: inspect(&self.destination, destination, self.copies[1].as_deref())?,
+            source: inspect(&self.source, source, self.copies[0].as_ref())?,
+            destination: inspect(&self.destination, destination, self.copies[1].as_ref())?,
             restrictions,
         })
     }
@@ -99,7 +115,12 @@ impl VerifiedScope {
     ) -> bool {
         let record = service.recorded();
         let Some((project, _)) = &scope.project else {
-            return matches!(record.side_link(caller), Ok(Some(link)) if link.parent == target);
+            return matches!(record.side_link(caller), Ok(Some(link)) if link.parent == target)
+                && (!scope.in_copy()
+                    || service.session_matches_folders(caller, &self.source)
+                        && service.session_matches_folders(target, &self.destination)
+                        && record.catalog_folder_matches(caller, &self.source)
+                        && record.catalog_folder_matches(target, &self.destination));
         };
         [
             (caller, &scope.source, &self.source),
@@ -163,6 +184,12 @@ pub(in super::super) struct ProjectMove {
     pub(in super::super) expected: ProjectSource,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in super::super) enum AutomaticCopy {
+    Direct,
+    CheckLimits,
+}
+
 #[derive(PartialEq, Eq)]
 pub(in super::super) struct AutomaticStart {
     pub(in super::super) thread: String,
@@ -170,6 +197,7 @@ pub(in super::super) struct AutomaticStart {
     pub(in super::super) cwd: String,
     pub(in super::super) queued: Option<String>,
     pub(in super::super) recovery_group: Option<String>,
+    pub(in super::super) copy: Option<AutomaticCopy>,
 }
 
 pub(in super::super) enum DirectoryRequest {
@@ -217,7 +245,7 @@ pub(in super::super) struct LaunchCallerFolder {
     pub(in super::super) thread: String,
     pub(in super::super) cwd: PathBuf,
     pub(in super::super) process: Option<PathBuf>,
-    pub(in super::super) copy: Option<Box<ProjectCopy>>,
+    pub(in super::super) copy: Option<CheckedCopy>,
 }
 
 impl FolderRules {
@@ -307,6 +335,7 @@ pub(in super::super) enum ProjectCheck {
     ReportFolder {
         report: crate::store::ReportFolder,
         reserved: Vec<Folder>,
+        check_limits: bool,
     },
     Automatic {
         start: AutomaticStart,
@@ -431,13 +460,28 @@ impl ProjectCheck {
         }
     }
 
-    fn first_copy_cwd(&self) -> Option<&str> {
-        self.first_copy()?;
-        match self {
-            Self::Destination { cwd, .. } | Self::Capture { cwd, .. } => Some(cwd),
-            Self::SendDelegate { folders, .. } => Some(&folders.cwd),
-            _ => None,
+    fn copy_message_cwd(&self, service: &Service) -> Result<Option<&str>, String> {
+        let cwd = match self {
+            Self::Automatic { start, .. } if start.copy == Some(AutomaticCopy::CheckLimits) => {
+                return Ok(Some(&start.cwd));
+            }
+            Self::ReportFolder {
+                report,
+                check_limits: true,
+                ..
+            } => return Ok(Some(&report.folder.path)),
+            Self::Destination { cwd, request, .. } if request.send_thread().is_some() => cwd,
+            Self::Capture { cwd, .. } => cwd,
+            Self::SendDelegate { folders, .. } => &folders.cwd,
+            _ => return Ok(None),
+        };
+        if self.first_copy().is_some() {
+            return Ok(Some(cwd));
         }
+        let Some(thread) = self.destination_thread() else {
+            return Ok(None);
+        };
+        Ok((service.recorded().shared_copy(thread)? == Some(crate::store::SharedCopy::Inherited)).then_some(cwd))
     }
 
     fn destination_thread(&self) -> Option<&str> {
@@ -474,6 +518,8 @@ impl ProjectCheck {
             Self::Targets { thread, .. } => thread.as_deref(),
             Self::Fleet { thread, .. } => Some(thread),
             Self::Handoff { request, .. } => Some(&request.thread),
+            Self::Side { request, .. } => Some(&request.source.thread),
+            Self::LaunchPrompt { thread, .. } => Some(thread),
             Self::Recover(check) => Some(&check.request.thread),
             Self::Assign(check) => Some(&check.request.thread),
             Self::StartTask(check) => Some(&check.parent),
@@ -486,6 +532,9 @@ impl ProjectCheck {
 
     fn folders(&self) -> (Option<PathBuf>, Vec<PathBuf>) {
         match self {
+            Self::Automatic { start, .. } if start.copy == Some(AutomaticCopy::Direct) => {
+                (Some(PathBuf::from(&start.cwd)), Vec::new())
+            }
             Self::Destination { .. }
             | Self::Automatic { .. }
             | Self::ReportFolder { .. }
@@ -589,24 +638,24 @@ impl FolderCheck {
             return None;
         }
         let current = folders.session.first()?;
-        current.is(&folder.cwd, &folder.identity).then_some(folders)
+        (Path::new(&current.path) == Path::new(&folder.cwd) && current.identity == folder.identity).then_some(folders)
     }
 
     fn launch_folders(
         &mut self,
         home: &Path,
         reserved: &[Folder],
-        copy: Option<&ProjectCopy>,
+        copy: Option<&CheckedCopy>,
         rules: &[PathBuf],
     ) -> Option<StartFolders> {
         let folders = self.verified_folders(home, reserved)?;
-        if let Some(copy) = copy {
+        if let Some((copy, exact_root)) = copy {
             verify_copy_destination(
                 folders.projects(),
                 home,
                 reserved,
                 copy,
-                true,
+                *exact_root,
                 rules,
                 Some(&mut self.matches),
             )
@@ -875,6 +924,12 @@ impl ProjectResult {
         self.resolved.as_ref().map(|check| check.matches.as_slice())
     }
 
+    pub(in super::super) fn copy_rules_current(&self, service: &Service) -> bool {
+        self.limits.as_ref().is_some_and(|limits| {
+            limits.rules == service.project_delegation() && service.project_settings_current(limits.revision)
+        })
+    }
+
     pub(in super::super) fn task_copy(&self, copy: &ProjectCopy) -> Result<&CheckedTaskCopy, &'static str> {
         self.copies
             .get(&copy.id)
@@ -1034,6 +1089,17 @@ impl PendingProject {
 }
 
 impl Service {
+    pub(in super::super) fn automatic_copy(&self, thread: &str, cwd: &str) -> Result<Option<AutomaticCopy>, String> {
+        let record = self.recorded();
+        if !record.in_managed_copy(Some(thread), cwd)? {
+            return Ok(None);
+        }
+        Ok(Some(match record.shared_copy(thread)? {
+            Some(crate::store::SharedCopy::Direct) => AutomaticCopy::Direct,
+            _ => AutomaticCopy::CheckLimits,
+        }))
+    }
+
     pub(in super::super) fn check_held_report_folder(
         &mut self,
         owner: Option<&str>,
@@ -1065,7 +1131,18 @@ impl Service {
         if owner.is_none() {
             self.instances.last_report_folder.clone_from(&report.group);
         }
-        self.start_project_check(None, ProjectCheck::ReportFolder { report, reserved });
+        let check_limits = match self.automatic_copy(&report.thread, &report.folder.path) {
+            Ok(copy) => copy == Some(AutomaticCopy::CheckLimits),
+            Err(error) => return super::super::wire::store_failed(log, &error),
+        };
+        self.start_project_check(
+            None,
+            ProjectCheck::ReportFolder {
+                report,
+                reserved,
+                check_limits,
+            },
+        );
     }
 
     pub(in super::super) fn watch_projects(&mut self, peer: u64) {
@@ -1189,7 +1266,10 @@ impl Service {
             project,
             source: record.meta(caller).ok()??.cwd,
             destination: record.meta(target).ok()??.cwd,
-            copies: [record.thread_copy(caller).ok()?, record.thread_copy(target).ok()?],
+            copies: [
+                record.copy_for_thread(caller).ok()?,
+                record.copy_for_thread(target).ok()?,
+            ],
             revision: self.instances.settings.project_revision(),
             rules: self.project_delegation().to_vec(),
         })
@@ -1574,13 +1654,17 @@ impl Service {
     ) -> RequestOutcome {
         let retry_job = self.retry_job(&check);
         let process_cwd = match &check {
+            ProjectCheck::Automatic { start, .. } if start.copy.is_some() => self
+                .thread_harness(&start.thread)
+                .and_then(crate::harness::Harness::session_process_cwd),
             ProjectCheck::LaunchPrompt { thread: child, .. }
             | ProjectCheck::Prompt { child, .. }
             | ProjectCheck::Parent { thread: child, .. }
             | ProjectCheck::Result { thread: child, .. } => self
                 .thread_harness(child)
                 .and_then(crate::harness::Harness::session_process_cwd),
-            ProjectCheck::Discussion { .. }
+            ProjectCheck::Side { .. }
+            | ProjectCheck::Discussion { .. }
             | ProjectCheck::Capability(_)
             | ProjectCheck::ThreadImage { .. }
             | ProjectCheck::Image(_)
@@ -1651,16 +1735,19 @@ impl Service {
             }
         )
         .then(|| self.project_capability_paths().collect::<Vec<_>>());
-        let limits = check
-            .first_copy_cwd()
-            .map(|folder| self.folder_rules(folder.to_owned()));
+        let limits = match check.copy_message_cwd(self) {
+            Ok(folder) => folder.map(|folder| self.folder_rules(folder.to_owned())),
+            Err(err) => return error_outcome(ErrorCode::StorageError, &err),
+        };
         if let Some(limits) = &limits {
             cwd = Some(PathBuf::from(&limits.cwd));
             folders = limits.rules.iter().map(|rule| PathBuf::from(&rule.folder)).collect();
         }
         let destination = match &mut check {
             ProjectCheck::Automatic { start, reserved } => reserved.take().map(|roots| (start.cwd.clone(), roots)),
-            ProjectCheck::ReportFolder { report, reserved } => Some((report.cwd.clone(), std::mem::take(reserved))),
+            ProjectCheck::ReportFolder { report, reserved, .. } => {
+                Some((report.folder.path.clone(), std::mem::take(reserved)))
+            }
             ProjectCheck::Parent {
                 cwd,
                 continuation: true,
@@ -1810,10 +1897,6 @@ impl Service {
         };
         let (source, copy) = match &mut check {
             ProjectCheck::Launch { source, copy, .. } => (source.take(), copy.take()),
-            ProjectCheck::LaunchPrompt { thread, .. } => match self.recorded().thread_copy(thread) {
-                Ok(copy) => (None, copy),
-                Err(error) => return error_outcome(error.code(), error.message()),
-            },
             _ => (None, None),
         };
         let require_real = matches!(
@@ -1901,14 +1984,15 @@ impl Service {
                     copy.as_ref()
                         .is_some_and(|copy| !crate::project::copies::used_through_alias(copy, paths))
                 });
+                let checked_copy = destination_copy.or_else(|| copy.map(|copy| (copy, true)));
                 let destination = match &launch_roots {
                     Some(roots) => resolved
                         .as_mut()
-                        .and_then(|check| check.launch_folders(&home, roots, copy.as_deref(), &folders))
+                        .and_then(|check| check.launch_folders(&home, roots, checked_copy.as_ref(), &folders))
                         .map(Ok),
                     None if beside_first
                         .as_ref()
-                        .zip(destination_copy.as_ref())
+                        .zip(checked_copy.as_ref())
                         .is_some_and(|(paths, (copy, _))| crate::project::copies::used_through_alias(copy, paths)) =>
                     {
                         Some(Err(ProjectError::Invalid(
@@ -1920,7 +2004,7 @@ impl Service {
                             &path,
                             &home,
                             &reserved,
-                            destination_copy.as_ref(),
+                            checked_copy.as_ref(),
                             &folders,
                             resolved.as_mut(),
                         )
@@ -1942,7 +2026,7 @@ impl Service {
                     .zip(launch_roots)
                     .and_then(|(source, roots)| {
                         let mut caller = resolve(Some(source.cwd), &folders, true, source.process)?;
-                        let checked = caller.launch_folders(&home, &roots, source.copy.as_deref(), &folders)?;
+                        let checked = caller.launch_folders(&home, &roots, source.copy.as_ref(), &folders)?;
                         Some((checked.session, caller.matches))
                     })
                     .unwrap_or_default();
@@ -1953,11 +2037,10 @@ impl Service {
                     };
                     copies.into_iter().map(checked).collect()
                 });
-                let paired_source = destination_copy
+                let paired_source = checked_copy
                     .as_ref()
                     .filter(|_| paired)
                     .map_or_default(|(copy, _)| Folder::ancestors(&copy.source.path));
-                let checked_copy = destination_copy.or_else(|| copy.map(|copy| (copy, true)));
                 let _ = tx.send(ProjectResult {
                     unanswered: false,
                     instances,
