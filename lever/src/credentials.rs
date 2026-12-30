@@ -216,7 +216,7 @@ fn authorization(word: &str, value: &str) -> bool {
 fn password_url(word: &str) -> bool {
     word.match_indices("://").any(|(at, separator)| {
         let host = word[at + separator.len()..]
-            .split(['/', '?', '#', '"', '`', ']', '>', '}'])
+            .split(['/', '?', '#', '"', '`', ']'])
             .next()
             .unwrap_or_default();
         let protocol = word[..at]
@@ -224,7 +224,10 @@ fn password_url(word: &str) -> bool {
             .next()
             .unwrap_or_default();
         host.rsplit_once('@')
-            .is_some_and(|(user, _)| user.contains(':') || !protocol.eq_ignore_ascii_case("ssh"))
+            .is_some_and(|(user, _)| match user.split_once(':') {
+                Some((_, password)) => !environment_reference(password),
+                None => !protocol.eq_ignore_ascii_case("ssh"),
+            })
     })
 }
 
@@ -318,6 +321,11 @@ fn assignment<'a>(previous: &str, word: &str, following: impl Iterator<Item = &'
         if part.ends_with(':') {
             let field = unwrapped(name);
             if value.starts_with("//")
+                || (url
+                    && !parameter
+                    && rest
+                        .split_once('@')
+                        .is_some_and(|(password, _)| environment_reference(password)))
                 || (inline.is_none() && heading(previous, name, value))
                 || public_switch(name, value)
                 || (field.eq_ignore_ascii_case("headers") && value.starts_with('{') && header_references(value))
