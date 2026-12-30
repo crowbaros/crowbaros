@@ -8,6 +8,7 @@ use crate::project::copies::{CopyPlan, CopyTask, PersonSettings, SettingsFiles};
 use crate::service::decode::{MainCaller, MainProof};
 use crate::service::ops::{AutomaticWork, CheckedStart, StartFolder};
 use crate::service::wire;
+use crate::settings::{LeverSettings, SettingsManager};
 use crate::store::{CheckedFolder, DelegateGroup, Store};
 use crowbar_protocol::lever::{CopyStart, HarnessKind};
 use proptest::prelude::*;
@@ -512,9 +513,9 @@ fn report_while_settings_change(change: SettingsChange) {
     } else {
         path.clone()
     };
-    let mut writer = crate::settings::SettingsManager::from_file(file.clone());
+    let mut writer = SettingsManager::from_file(file.clone());
     writer.save(service.instances.settings().clone()).unwrap();
-    service.instances.settings = crate::settings::SettingsManager::from_file(path);
+    service.instances.settings = SettingsManager::from_file(path);
     let report = || AutomaticWork::Results(None);
     assert!(matches!(
         service.automatic_folder(PARENT, report(), &[]),
@@ -584,6 +585,86 @@ fn a_copy_report_waits_for_the_new_limits_in_a_linked_settings_file() {
 #[test]
 fn a_copy_report_waits_when_the_linked_settings_file_disappears() {
     report_while_settings_change(SettingsChange::Dangling);
+}
+
+fn copy_report_check(service: &mut Service) -> StartFolder {
+    let report = || AutomaticWork::Results(None);
+    let start = service.automatic_folder(PARENT, report(), &[]);
+    if service.instances.projects.is_empty() {
+        return start;
+    }
+    let checked = finish_automatic_check(service);
+    service.automatic_folder(PARENT, report(), &[checked])
+}
+
+fn restricted_copy() -> (Desk, LeverSettings) {
+    let desk = desk_in_copy();
+    desk.sql(&format!(
+        "UPDATE threads SET harness_instance='opencode',session_instance='opencode' WHERE id='{PARENT}'"
+    ));
+    let mut settings = LeverSettings::default();
+    settings
+        .project_delegation
+        .push(crowbar_protocol::lever::ProjectDelegation {
+            folder: desk.source.to_str().unwrap().into(),
+            allowed: BTreeSet::new(),
+        });
+    (desk, settings)
+}
+
+#[test]
+fn a_copy_report_keeps_its_limits_when_a_moved_settings_link_is_edited_at_the_target() {
+    let (mut desk, denied) = restricted_copy();
+    let path = desk.dir.join("lever.json");
+    let backup = desk.dir.join("lever.json.bak");
+    let mut writer = SettingsManager::from_file(desk.dir.join("active.json"));
+    writer.save(denied.clone()).unwrap();
+    symlink("active.json", &path).unwrap();
+    let service = &mut desk.service;
+    service.instances.settings = SettingsManager::from_file(path.clone());
+    assert!(matches!(copy_report_check(service), StartFolder::Denied));
+    fs::rename(&path, &backup).unwrap();
+    writer.save(LeverSettings::default()).unwrap();
+    service.settings_changed(&mut desk.log);
+    let status = copy_report_check(service);
+    assert!(
+        !matches!(status, StartFolder::Ready(_)),
+        "lost the original folder's denial"
+    );
+    assert!(matches!(status, StartFolder::Checking));
+    assert_eq!(service.project_delegation(), denied.project_delegation);
+    writer.save(denied).unwrap();
+    fs::rename(&backup, &path).unwrap();
+    service.settings_changed(&mut desk.log);
+    assert!(matches!(copy_report_check(service), StartFolder::Denied));
+    writer.save(LeverSettings::default()).unwrap();
+    service.settings_changed(&mut desk.log);
+    assert!(matches!(copy_report_check(service), StartFolder::Ready(Some(_))));
+}
+
+#[test]
+fn a_copy_report_keeps_tracking_settings_after_a_directory_link_changes() {
+    let (mut desk, denied) = restricted_copy();
+    let path = desk.dir.join("lever.json");
+    let current = desk.dir.join("current");
+    let mut first = SettingsManager::from_file(desk.dir.join("one/settings"));
+    let mut second = SettingsManager::from_file(desk.dir.join("two/settings"));
+    first.save(LeverSettings::default()).unwrap();
+    second.save(LeverSettings::default()).unwrap();
+    symlink("one", &current).unwrap();
+    symlink("current/settings", &path).unwrap();
+    let service = &mut desk.service;
+    service.instances.settings = SettingsManager::from_file(path);
+    assert!(matches!(copy_report_check(service), StartFolder::Ready(Some(_))));
+    symlink("two", desk.dir.join("next")).unwrap();
+    fs::rename(desk.dir.join("next"), &current).unwrap();
+    service.settings_changed(&mut desk.log);
+    second.save(denied).unwrap();
+    service.settings_changed(&mut desk.log);
+    assert!(
+        matches!(copy_report_check(service), StartFolder::Denied),
+        "missed the new directory's rule"
+    );
 }
 
 #[test]

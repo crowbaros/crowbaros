@@ -186,7 +186,7 @@ fn deferred_private_input_checks_the_copy_and_applies_source_limits_to_side() {
                 git(&path, &["switch", "-c", "other"]);
             }
             "limits" | "direct" | "direct idle" => {
-                set_limits(&mut peer, &json!([]), &json!([{"folder":root,"allowed":["desk"]}]))
+                set_limits(&mut peer, &json!([]), &json!([{"folder":root,"allowed":["desk"]}]));
             }
             _ => {}
         }

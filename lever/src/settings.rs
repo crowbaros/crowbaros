@@ -904,18 +904,7 @@ impl SettingsManager {
             watcher.replace_targets(settings_targets(path));
         }
         match read_settings_file(path) {
-            ReadSettings::Missing => {
-                let defaults = LeverSettings::default();
-                let changed = self.settings != defaults || self.error.is_some() || self.last_raw.is_some();
-                self.activate(defaults);
-                self.error = None;
-                self.last_raw = None;
-                if changed {
-                    ReloadOutcome::Updated
-                } else {
-                    ReloadOutcome::Unchanged
-                }
-            }
+            ReadSettings::Missing => ReloadOutcome::Unchanged,
             ReadSettings::Loaded(next, raw) => {
                 let next = *next;
                 if self.last_raw.as_deref() == Some(raw.as_slice()) && self.error.is_none() {
@@ -1042,23 +1031,34 @@ impl SettingsManager {
 
 fn settings_targets(path: &Path) -> Vec<Target> {
     let mut targets = Vec::new();
-    let mut file = path.to_path_buf();
-    for _ in 0..=40 {
-        let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else {
-            break;
-        };
-        let target = Target {
-            dir: dir.to_path_buf(),
-            filenames: vec![name.to_string_lossy().into_owned()],
-        };
-        if targets.contains(&target) {
-            break;
+    let mut dir = PathBuf::from(".");
+    let mut remaining = path.to_path_buf();
+    'resolve: for _ in 0..=40 {
+        let mut parts = remaining.components();
+        while let Some(part) = parts.next() {
+            let std::path::Component::Normal(name) = part else {
+                dir.push(part);
+                continue;
+            };
+            let entry = dir.join(name);
+            if !parts.as_path().as_os_str().is_empty() && entry.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+                dir = entry;
+                continue;
+            }
+            let target = Target {
+                dir: dir.clone(),
+                filenames: vec![name.to_string_lossy().into_owned()],
+            };
+            if !targets.contains(&target) {
+                targets.push(target);
+            }
+            if let Ok(link) = entry.read_link() {
+                remaining = link.join(parts.as_path());
+                continue 'resolve;
+            }
+            return targets;
         }
-        targets.push(target);
-        let Ok(link) = file.read_link() else {
-            break;
-        };
-        file = dir.join(link);
+        break;
     }
     targets
 }
