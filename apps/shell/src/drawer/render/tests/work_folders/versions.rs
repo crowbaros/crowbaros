@@ -206,6 +206,11 @@ fn version_review_distinguishes_an_unchanged_member_of_a_stale_pair_outside_a_go
     );
     let long = label("Long · assignment done");
     assert!(long.contains("This version changed or is unavailable"), "{long}");
+    assert!(has(
+        win,
+        Role::Status,
+        "A chosen version changed or is unavailable. Choose again or clear the choice. Every copy was kept."
+    ));
     assert!(has(win, Role::Button, "Select · Short"));
     assert!(has(win, Role::Button, "Select · Long"));
     assert!(!has(win, Role::Button, "Compare changes"));

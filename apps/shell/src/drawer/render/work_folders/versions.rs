@@ -28,6 +28,8 @@ fn details(review: &VersionReview, row: &ProjectVersion, picked: bool, active: b
                 choice.turn,
                 choice.revision.get(..12).unwrap_or(&choice.revision)
             ));
+        } else if review.current(row) {
+            lines.push(format!("Earlier choice · turn {} · review the whole set", choice.turn));
         } else {
             lines.push(format!(
                 "Chosen at turn {}. This version changed or is unavailable. Review it before choosing again.",
@@ -134,7 +136,11 @@ impl AgentSurface {
             .iter()
             .any(|row| row.alternative.chosen.is_some() && !review.current(row))
         {
-            "The goal or a chosen version changed. Choose again or clear the choice. Every copy was kept."
+            if review.goal.is_some() {
+                "The goal or a chosen version changed. Choose again or clear the choice. Every copy was kept."
+            } else {
+                "A chosen version changed or is unavailable. Choose again or clear the choice. Every copy was kept."
+            }
         } else if versions.chosen().is_some() {
             "Compare changes from your saved choice or update the choice. The project stays unchanged until you apply."
         } else {
