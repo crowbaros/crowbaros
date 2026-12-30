@@ -663,6 +663,7 @@ read -r line
 read -r line
 case "$line" in *account/read*) ;; *) exit 1;; esac
 echo asked >> "$0.calls"
+[ ! -e "$0.no-answer" ] || exit 0
 while [ -e "$0.wait" ]; do sleep 0.01; done
 echo '{"id":1,"result":{"requiresOpenaiAuth":false,"account":null}}'
 cat >/dev/null
@@ -682,6 +683,27 @@ cat >/dev/null
         ..Default::default()
     };
     Rig::start(dir, settings, keyring, None)
+}
+
+#[test]
+fn a_changed_launch_checks_sign_in_again_after_an_unanswered_check_with_an_unlocked_key() {
+    let keyring = MemoryKeyring::unlocked();
+    keyring.seed("work", "API_KEY", "example");
+    let mut rig = codex_with_account(keyring, true);
+    assert_eq!(rig.settled()["state"], "signed-in");
+    let marker = rig.dir.0.join("codex.no-answer");
+    std::fs::write(&marker, "").unwrap();
+    let mut rig = rig.restarted();
+    assert_eq!(rig.settled()["state"], "sign-in-unknown");
+    let mut instance = rig.svc.settings_snapshot().instances[0].clone();
+    instance.args.push("--example".into());
+    let saved = rig.ask(&json!({"op":"update-instance","instance":instance}));
+    assert_eq!(saved["instance"]["state"], "checking-sign-in", "{saved}");
+    let settled = rig.settled();
+    assert_eq!(settled["state"], "sign-in-unknown", "{settled}");
+    assert!(settled["state_detail"].as_str().unwrap().contains("Check harnesses"));
+    std::fs::remove_file(marker).unwrap();
+    assert_eq!(rig.check()["state"], "signed-in");
 }
 
 #[test]

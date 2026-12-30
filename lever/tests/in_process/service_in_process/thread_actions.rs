@@ -2444,6 +2444,7 @@ impl crowbar_lever::probe::InstanceProber for GatedProber {
             InstanceState::Off
         } else {
             match instance.id.as_str() {
+                "fake" if final_state == InstanceState::SignInUnknown => InstanceState::SignedIn,
                 "locked" => InstanceState::Locked,
                 "missing" => InstanceState::NotInstalled,
                 "unsupported" => InstanceState::UnsupportedVersion,

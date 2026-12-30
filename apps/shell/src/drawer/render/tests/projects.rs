@@ -403,6 +403,11 @@ fn the_first_status_and_refresh_show_sign_in_without_an_instances_reply(cx: &mut
             assert_eq!(m.agent.render_snapshot().send_blocker(), Some("Checking sign-in…"));
         });
     }
+    deliver(&view, win, status("sign-in-unknown"));
+    model.read_with(win, |m, _| {
+        assert!(m.agent.not_ready().unwrap().why.contains("Check harnesses"));
+        assert_eq!(m.agent.render_snapshot().send_blocker(), Some("Choose Check harnesses in Lever Settings"));
+    });
     let settled = json!({"event":"instances","instances":[{
         "id":"work","kind":"codex","name":"Work","program":"codex","enabled":true,"state":"not-signed-in"
     }]});

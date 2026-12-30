@@ -521,6 +521,31 @@ fn delegate_targets_distinguishes_the_first_sign_in_check_from_a_signed_out_harn
 }
 
 #[test]
+fn an_unanswered_refresh_preserves_the_account_until_a_real_sign_out() {
+    use crowbar_protocol::lever::InstanceState;
+    let extra = vec![json!({"id":"slow","name":"Slow","kind":"codex","program":"example"})];
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::SignedIn, extra);
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    let account = |pair: &mut Pair| person(pair, &json!({"op":"instances"}))["instances"][1].clone();
+    let signed_in = account(&mut pair);
+    assert_eq!(signed_in["state"], "signed-in");
+    assert_eq!(signed_in["signed_in_as"], "person@example.org");
+    for answer in [InstanceState::SignInUnknown, InstanceState::NotSignedIn] {
+        pair.start_gated_probe(&gate, answer);
+        gate.release();
+        catalog::settle_instances(&mut pair.service, &mut pair.log);
+        let current = account(&mut pair);
+        if answer == InstanceState::SignInUnknown {
+            assert_eq!(current, signed_in);
+        } else {
+            assert_eq!(current["state"], "not-signed-in", "{current}");
+            assert!(current["signed_in_as"].is_null());
+        }
+    }
+}
+
+#[test]
 fn a_signed_out_answer_reaches_subscribers_while_another_sign_in_is_pending() {
     use crowbar_protocol::lever::InstanceState;
     let extra = vec![

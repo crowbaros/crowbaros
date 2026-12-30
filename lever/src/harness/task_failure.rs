@@ -297,6 +297,7 @@ mod tests {
         assert_eq!(explanation(Some(&named), true), FEATURES);
         for (reason, expected) in [
             (DelegateStatus::NotSignedIn.label(), "needs a sign-in"),
+            (DelegateStatus::SignInUnknown.label(), "Check harnesses"),
             (DelegateStatus::DelegationOff.label(), "Delegation is disabled"),
             (DelegateStatus::ProjectRestricted.label(), "Delegation is disabled"),
             ("The task folder could not be checked.", "folder could not be verified"),
