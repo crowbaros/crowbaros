@@ -35,10 +35,11 @@ pub(super) fn scene(name: &str) -> Scene {
     let with = |thread: ResumedThread| {
         let id = thread.thread.clone();
         let front = if thread.working { "working" } else { "done" };
+        let settings = instances_for(thread.instance.as_deref());
         vec![
             connected(Some(thread)),
             home(),
-            instances(),
+            settings,
             threads(front),
             offer(),
             efforts(),

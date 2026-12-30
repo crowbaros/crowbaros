@@ -1499,6 +1499,10 @@ pub(super) fn signed_out() -> AgentEvent {
 /// The harness instances Lever has: OpenCode, a Claude Code, and a second
 /// Claude Code for work that is switched off.
 pub(super) fn instances() -> AgentEvent {
+    instances_for(None)
+}
+
+pub(super) fn instances_for(active: Option<&str>) -> AgentEvent {
     use crowbar_protocol::lever::{
         HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
         InstancesSnapshot,
@@ -1534,14 +1538,18 @@ pub(super) fn instances() -> AgentEvent {
         sensitive_env_set: Vec::new(),
         keyring_locked: false,
     };
+    let mut instances = vec![
+        instance("opencode", HarnessKind::OpenCode, "OpenCode", "#49D7E8", true),
+        instance("claude-code", HarnessKind::ClaudeCode, "Claude Code", "#D97757", true),
+        instance("claude-work", HarnessKind::ClaudeCode, "Claude Work", "#8B7CF6", false),
+    ];
+    if active == Some("codex") {
+        instances.push(instance("codex", HarnessKind::Codex, "Codex", "#49D7E8", true));
+    }
     AgentEvent::Instances(InstancesSnapshot {
         project_delegation: vec![],
         delegation: Default::default(),
-        instances: vec![
-            instance("opencode", HarnessKind::OpenCode, "OpenCode", "#49D7E8", true),
-            instance("claude-code", HarnessKind::ClaudeCode, "Claude Code", "#D97757", true),
-            instance("claude-work", HarnessKind::ClaudeCode, "Claude Work", "#8B7CF6", false),
-        ],
+        instances,
         new_thread: Default::default(),
         last_pick: Default::default(),
         titles: Default::default(),

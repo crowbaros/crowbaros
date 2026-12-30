@@ -1376,6 +1376,7 @@ mod tests {
                     }
                 }
                 "subagent-workflow" | "subagent-reader" | "subagent-read-only" | "subagent-message" => {
+                    assert!(state.instance_unusable().is_none());
                     let (turn, reader) = state.find_subagent("red").unwrap();
                     let controls = reader.controls.as_ref().unwrap();
                     assert_eq!(controls.steer, name == "subagent-message");
