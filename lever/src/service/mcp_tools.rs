@@ -15,6 +15,7 @@ mod notes;
 mod project_actions;
 mod removal;
 mod secrets;
+mod skills;
 mod task_workspace;
 mod tasks;
 mod thread_request;
