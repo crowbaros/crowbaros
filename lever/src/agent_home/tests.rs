@@ -934,6 +934,14 @@ fn role_instructions_can_discuss_authorization_and_token_limits() {
         "Check these headers: Content-Security-Policy and Content-Type.",
         "Check the header: Content-Security-Policy must block inline scripts.",
         "Check --max-tokens=4096, token_limit=1000 and max_output_tokens: 512.",
+        "Reject requests without a bearer token.\n\n## 2. Report findings",
+        "Reject requests without a bearer token.\n\nResponsibilities:",
+        "Check the design tokens: apps/shell/src/theme.rs",
+        "Check the password: lever/src/service/auth.rs",
+        "Check authorization: return 401 for missing sessions.",
+        "Reject requests without a bearer token.\n    Responsibilities:",
+        "Verify each bearer token\n\n    2. Check expiry.",
+        "Verify each bearer token\n## 2. Report findings",
         "Check the password: reject empty values.",
         "Check authorization: reject requests without a valid session.",
         "Check authorization: deny anonymous requests.",
@@ -962,6 +970,8 @@ fn a_role_cannot_save_headers_or_quoted_credentials() {
     let refused = [
         "password: example123",
         "X-API-Key: example123",
+        "Send `X-API-Key: opensesame` with each request.",
+        "X-API-Key: opensesame # staging",
         "X-API-Key: opensesame",
         "API_KEY: opensesame",
         "Authorization: Token example123",
@@ -971,6 +981,8 @@ fn a_role_cannot_save_headers_or_quoted_credentials() {
         "Use password: example/123.abc",
         "Password:\n    example123",
         "Use Bearer\n    example123token456",
+        "Use Bearer\nexample123token456",
+        "Authorization: Custom 401",
         "Password:\n    opensesame",
         "**Password:**\n    example123",
         "Authorization:\n    ApiKey example123",
@@ -990,7 +1002,7 @@ fn a_role_cannot_save_headers_or_quoted_credentials() {
             .request(edit(path, None, text))
             .is_err_and(|error| error.message.contains("credentials"))
     });
-    assert_eq!(refused, [true; 24]);
+    assert_eq!(refused, [true; 28]);
 }
 
 #[test]
