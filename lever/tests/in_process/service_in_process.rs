@@ -2294,6 +2294,7 @@ struct ShareFulcrumState {
     drop_on_next_refresh: bool,
     /// When true, drops the manager connection on the next refresh WITHOUT removing the socket file so Lever can reconnect.
     drop_keep_socket_on_next_refresh: bool,
+    thread_sockets_outlive_connection: bool,
     hold_refreshes: bool,
     /// When true, granted `crowbar_agent_ops_v1.wait` requests remain unanswered until cancelled.
     stall_granted_wait: bool,
@@ -3523,6 +3524,7 @@ impl FakeShareFulcrum {
             lock_on_clipboard_read: false,
             drop_on_next_refresh: false,
             drop_keep_socket_on_next_refresh: false,
+            thread_sockets_outlive_connection: false,
             hold_refreshes: false,
             stall_granted_wait: false,
             draw_wait_delay: Duration::ZERO,
@@ -3550,6 +3552,13 @@ impl FakeShareFulcrum {
                 u32,
                 (PathBuf, Arc<AtomicBool>, std::thread::JoinHandle<()>),
             > = std::collections::HashMap::new();
+            let mut kept_listeners = Vec::new();
+            let close_listener = |(sp, s_stop, jh): (PathBuf, Arc<AtomicBool>, std::thread::JoinHandle<()>)| {
+                s_stop.store(true, Ordering::Relaxed);
+                let _ = std::os::unix::net::UnixStream::connect(&sp);
+                let _ = jh.join();
+                let _ = std::fs::remove_file(&sp);
+            };
             while !stop_wl.load(Ordering::Relaxed) {
                 match wl_listener.accept() {
                     Ok((stream, _)) => {
@@ -3951,19 +3960,14 @@ impl FakeShareFulcrum {
                                     }
                                     Err(_) => {}
                                 }
-                            } else if let Some((sp, s_stop, jh)) = active_listeners.remove(&obj) {
+                            } else if let Some(listener) = active_listeners.remove(&obj) {
                                 st_wl.lock().unwrap().destroyed_thread_sockets.push((conn_seq, obj));
-                                s_stop.store(true, Ordering::Relaxed);
-                                let _ = std::os::unix::net::UnixStream::connect(&sp);
-                                let _ = jh.join();
-                                let _ = std::fs::remove_file(&sp);
+                                close_listener(listener);
                             }
                         }
-                        for (_, (sp, s_stop, jh)) in active_listeners.drain() {
-                            s_stop.store(true, Ordering::Relaxed);
-                            let _ = std::os::unix::net::UnixStream::connect(&sp);
-                            let _ = jh.join();
-                            let _ = std::fs::remove_file(&sp);
+                        kept_listeners.extend(active_listeners.drain().map(|(_, listener)| listener));
+                        if !st_wl.lock().unwrap().thread_sockets_outlive_connection {
+                            kept_listeners.drain(..).for_each(close_listener);
                         }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -3972,6 +3976,7 @@ impl FakeShareFulcrum {
                     Err(_) => break,
                 }
             }
+            kept_listeners.into_iter().for_each(close_listener);
         });
 
         Self {
@@ -11809,7 +11814,11 @@ fn parked_alias_draw_wait_does_not_destroy_reused_ephemeral_id_after_reconnect()
     );
     wait_for_alias_socket(&mut svc, &mut log, 1, captured + 1);
 
-    fulcrum.state.lock().unwrap().drop_keep_socket_on_next_refresh = true;
+    {
+        let mut state = fulcrum.state.lock().unwrap();
+        state.thread_sockets_outlive_connection = true;
+        state.drop_keep_socket_on_next_refresh = true;
+    }
     let _ = svc.handle_request(
         51,
         false,
