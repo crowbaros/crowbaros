@@ -484,17 +484,27 @@ fn resume_for_links(lab: &Lab, turns: Value) -> (Running, UnixStream) {
     resume_record(lab, json!({"turns":turns}))
 }
 
-fn resume_record(lab: &Lab, mut record: Value) -> (Running, UnixStream) {
+fn person_connection(lab: &Lab, args: &[&str]) -> (Running, UnixStream) {
     use std::os::unix::net::UnixListener;
 
     let socket = lab.directory.join("runtime/crowbar-lever");
     fs::create_dir_all(&socket).unwrap();
     let listener = UnixListener::bind(socket.join("person")).unwrap();
-    let client = Running::start(lab.agent(&["--resume", "t-1"]));
+    let client = Running::start(lab.agent(args));
     let (mut stream, _) = listener.accept().unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     assert_eq!(read_framed(&mut stream), json!({"version":1}));
     write_framed(&mut stream, &json!({"version":1}));
+    (client, stream)
+}
+
+fn answer_no_parent(stream: &mut UnixStream, thread: &str) {
+    assert_eq!(read_framed(stream), json!({"op":"tasks","thread":thread}));
+    write_framed(stream, &json!({"reply":"tasks","thread":thread,"tasks":[]}));
+}
+
+fn resume_record(lab: &Lab, mut record: Value) -> (Running, UnixStream) {
+    let (client, mut stream) = person_connection(lab, &["--resume", "t-1"]);
     assert_eq!(read_framed(&mut stream), json!({"op":"resume","thread":"t-1"}));
     record["reply"] = json!("resumed");
     record["thread"] = json!("t-1");
@@ -502,6 +512,607 @@ fn resume_record(lab: &Lab, mut record: Value) -> (Running, UnixStream) {
     write_framed(&mut stream, &record);
     client.wait_for_err("Switched on: fast, ultracode\n");
     (client, stream)
+}
+
+#[test]
+fn a_delegates_task_history_shows_only_its_own_warnings_without_following_the_parent() {
+    for archived in [false, true] {
+        let lab = Lab::empty();
+        let (mut client, mut stream) = person_connection(&lab, &["tasks", "child"]);
+        assert_eq!(read_framed(&mut stream), json!({"op":"tasks","thread":"child"}));
+        write_framed(
+            &mut stream,
+            &json!({"reply":"tasks","thread":"child","tasks":[],
+                "parent":{"thread":"parent","task":"fix","group":"drafts","turn":2,"access":"parent","mode":"plan"}}),
+        );
+        assert_eq!(read_framed(&mut stream), json!({"op":"tasks","thread":"parent"}));
+        let row = json!({"access":"parent","id":"fix","group":"drafts","turn":2,"position":0,
+            "state":"done","instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1},
+            "excerpt":"Other information","overlaps":[{"thread":"other","title":"Add a test","evidence":"reported",
+                "files":["worker/store.rs"],"count":1}]});
+        write_framed(
+            &mut stream,
+            &json!({"reply":"tasks","thread":"parent","archived":archived,"tasks":[row]}),
+        );
+        drop(stream);
+        assert_eq!(client.ended(), 0);
+        let out = client.out.lock().unwrap();
+        assert_eq!(
+            out.contains("worker/store.rs also edited by “Add a test”."),
+            !archived,
+            "{out}"
+        );
+        assert!(!out.contains("Other information"), "{out}");
+    }
+}
+
+#[test]
+fn following_a_delegate_shows_its_current_overlaps_and_nothing_else_from_the_parent() {
+    let lab = Lab::empty();
+    let link = json!({"thread":"parent","task":"fix","group":"drafts","turn":2,"access":"parent","mode":"auto"});
+    let (mut client, mut stream) = resume_record(
+        &lab,
+        json!({"working":true,"parent":link,
+        "turns":[{"turn":1,"state":"working","message":"Fix the limit"}]}),
+    );
+    assert_eq!(
+        read_framed(&mut stream),
+        json!({"op":"tasks","thread":"parent","watch":true})
+    );
+    write_framed(
+        &mut stream,
+        &json!({"reply":"tasks","thread":"parent","tasks":[],"before":10}),
+    );
+    assert_eq!(
+        read_framed(&mut stream),
+        json!({"op":"tasks","thread":"parent","before":10})
+    );
+    let overlap = |kind: &str| {
+        json!({"thread":"other","title":"Add a test","evidence":kind,
+        "files":["worker/store.rs"],"count":1})
+    };
+    let mut row = json!({"access":"parent","mode":"auto","id":"fix","group":"drafts","turn":2,"position":0,
+        "state":"working","instance":"work","model":"example","started":1,"child":{"thread":"t-1","turn":1},
+        "overlaps":[overlap("expected")]});
+    let update = |row: &Value| json!({"event":"task","thread":"parent","task":row});
+    write_framed(&mut stream, &json!({"reply":"tasks","thread":"parent","tasks":[row]}));
+    let expected = "worker/store.rs may also be changed by “Add a test”.";
+    let reported = "worker/store.rs also edited by “Add a test”.";
+    let clear = "No current overlap warnings.";
+    client.wait_for_err(expected);
+    write_framed(&mut stream, &update(&row));
+    row["overlaps"] = json!([]);
+    write_framed(&mut stream, &update(&row));
+    client.wait_for_err(clear);
+    row["overlaps"] = json!([overlap("reported")]);
+    write_framed(&mut stream, &update(&row));
+    client.wait_for_err(reported);
+    write_framed(&mut stream, &json!({"event":"done","thread":"t-1","turn":1}));
+    let mut sibling = row.clone();
+    sibling["id"] = json!("sibling");
+    sibling["child"]["thread"] = json!("other");
+    sibling["overlaps"][0]["title"] = json!("Unrelated");
+    for event in [
+        update(&sibling),
+        json!({"event":"message","thread":"parent","turn":3,"text":"Unrelated request"}),
+        json!({"event":"text","thread":"parent","turn":3,"text":"Unrelated reply"}),
+        json!({"event":"request","thread":"parent","turn":3,"request":"other","title":"Unrelated decision",
+            "kind":"other","state":"waiting","answers":[{"answer":"once","name":"Allow once"}]}),
+        json!({"event":"done","thread":"parent","turn":3}),
+    ] {
+        write_framed(&mut stream, &event);
+    }
+    row["overlaps"] = json!([]);
+    write_framed(&mut stream, &update(&row));
+    wait_for("the other thread’s deletion to clear the warning", || {
+        client.err.lock().unwrap().matches(clear).count() == 2
+    });
+    let mut next = row.clone();
+    next["id"] = json!("again");
+    next["group"] = json!("later");
+    next["turn"] = json!(4);
+    next["child"]["turn"] = json!(2);
+    let current = json!({"thread":"parent","evidence":"unattributed","files":["other.rs"],"count":1});
+    let additional = json!({"thread":"third","title":"Notes","evidence":"expected","files":["draft.md"],"count":1});
+    next["overlaps"] = json!([current, additional]);
+    write_framed(&mut stream, &update(&next));
+    client.wait_for_err("draft.md may also be changed by “Notes”.");
+    next["overlaps"] = json!([current]);
+    write_framed(&mut stream, &update(&next));
+    client.wait_for_err("Current overlap warnings\n[task] other.rs changed while the parent worked too. Lever can’t tell who changed it.");
+    row["overlaps"] = json!([overlap("expected")]);
+    write_framed(&mut stream, &update(&row));
+    write_framed(&mut stream, &json!({"event":"deleted","thread":"parent"}));
+    wait_for("the parent’s deletion to clear the warning", || {
+        client.err.lock().unwrap().matches(clear).count() == 3
+    });
+    next["overlaps"] = json!([overlap("reported")]);
+    write_framed(&mut stream, &update(&next));
+    write_framed(
+        &mut stream,
+        &json!({"event":"text","thread":"t-1","turn":2,"text":"Still open"}),
+    );
+    client.wait_for_out("Still open");
+    drop(client.child.stdin.take());
+    assert_eq!(client.ended(), 0);
+    let err = client.err.lock().unwrap();
+    assert_eq!(err.matches(expected).count(), 1, "{err}");
+    assert_eq!(err.matches(reported).count(), 1, "{err}");
+    assert!(!err.contains("Unrelated"), "{err}");
+    let out = client.out.lock().unwrap();
+    assert!(!out.contains("Unrelated") && !out.contains("worker/store.rs"), "{out}");
+}
+
+#[test]
+fn following_a_delegate_with_a_message_tracks_warnings_while_it_waits_to_steer() {
+    let lab = Lab::empty();
+    let (mut client, mut stream) = person_connection(&lab, &["--resume", "t-1", "Keep going"]);
+    let send = read_framed(&mut stream);
+    assert_eq!(
+        (&send["op"], &send["thread"], &send["text"]),
+        (&json!("send"), &json!("t-1"), &json!("Keep going"))
+    );
+    write_framed(
+        &mut stream,
+        &json!({"reply":"queued","thread":"t-1","queued":"q","state":"steering","turn":1}),
+    );
+    assert_eq!(read_framed(&mut stream), json!({"op":"tasks","thread":"t-1"}));
+    write_framed(
+        &mut stream,
+        &json!({"reply":"tasks","thread":"t-1","parent":delegate_link(),"tasks":[]}),
+    );
+    let mut row = assignment_row("first", 1, "draft.md");
+    answer_parent_watch(&mut stream, &[&row]);
+    client.wait_for_err("draft.md also edited by “Add a test”.");
+    row["overlaps"] = json!([]);
+    send_parent_row(&mut stream, &row);
+    client.wait_for_err("No current overlap warnings.");
+    write_framed(
+        &mut stream,
+        &json!({"event":"steered","thread":"t-1","queued":"q","text":"Keep going","turn":1,"at":2}),
+    );
+    finish_followed_message(&mut client, &mut stream, 1);
+}
+
+fn delegate_link() -> Value {
+    json!({"thread":"parent","task":"first","group":"work","turn":1,"access":"parent","mode":"auto"})
+}
+
+fn assignment_row(id: &str, turn: u64, file: &str) -> Value {
+    json!({"access":"parent","mode":"auto","id":id,"group":"work","turn":turn,"position":0,
+        "state":"working","instance":"work","model":"example","started":1,"child":{"thread":"t-1","turn":turn},
+        "overlaps":[{"thread":"other","title":"Add a test","evidence":"reported","files":[file],"count":1}]})
+}
+
+fn answer_parent_watch(stream: &mut UnixStream, rows: &[&Value]) {
+    assert_eq!(
+        read_framed(stream),
+        json!({"op":"tasks","thread":"parent","watch":true})
+    );
+    write_framed(stream, &json!({"reply":"tasks","thread":"parent","tasks":rows}));
+}
+
+fn send_parent_row(stream: &mut UnixStream, row: &Value) {
+    write_framed(stream, &json!({"event":"task","thread":"parent","task":row}));
+}
+
+fn finish_followed_message(client: &mut Running, stream: &mut UnixStream, turn: u64) {
+    for event in [
+        json!({"event":"text","thread":"parent","turn":3,"text":"Unrelated reply"}),
+        json!({"event":"text","thread":"t-1","turn":turn,"text":"All done."}),
+        json!({"event":"done","thread":"t-1","turn":turn}),
+    ] {
+        write_framed(stream, &event);
+    }
+    assert_eq!(client.ended(), 0);
+    let out = client.out.lock().unwrap();
+    assert!(
+        out.contains("All done.") && !out.contains("Unrelated") && !out.contains("draft.md"),
+        "{out}"
+    );
+}
+
+#[test]
+fn following_a_delegate_on_a_standalone_retry_shows_the_warning_and_its_removal() {
+    let lab = Lab::empty();
+    let (mut client, mut stream) = person_connection(&lab, &["retry", "t-1"]);
+    assert_eq!(read_framed(&mut stream), json!({"op":"resume","thread":"t-1"}));
+    write_framed(
+        &mut stream,
+        &json!({"reply":"resumed","thread":"t-1","parent":delegate_link(),
+        "turns":[{"turn":1,"state":"failed","message":"Edit the draft","error":"No reply","retry":{}}]}),
+    );
+    let send = read_framed(&mut stream);
+    assert_eq!(send["op"], "send");
+    assert_eq!(send["retry"]["turn"], 1);
+    write_framed(&mut stream, &json!({"reply":"sent","thread":"t-1","turn":2}));
+    let mut row = assignment_row("first", 2, "draft.md");
+    row["turn"] = json!(1);
+    answer_parent_watch(&mut stream, &[&row]);
+    client.wait_for_err("draft.md also edited by “Add a test”.");
+    row["overlaps"] = json!([]);
+    send_parent_row(&mut stream, &row);
+    client.wait_for_err("No current overlap warnings.");
+    finish_followed_message(&mut client, &mut stream, 2);
+}
+
+#[test]
+fn following_a_delegate_uses_the_assignment_that_started_before_the_parent_watch() {
+    for separate_pages in [false, true] {
+        let lab = Lab::empty();
+        let (mut client, mut stream) = resume_record(
+            &lab,
+            json!({"parent":delegate_link(),
+            "turns":[{"turn":1,"state":"done","message":"Edit","answer":"Done"}]}),
+        );
+        let mut old = assignment_row("first", 1, "stale.md");
+        old["state"] = json!("done");
+        let mut next = assignment_row("again", 2, "current.md");
+        next["group"] = json!("next");
+        if separate_pages {
+            assert_eq!(
+                read_framed(&mut stream),
+                json!({"op":"tasks","thread":"parent","watch":true})
+            );
+            write_framed(
+                &mut stream,
+                &json!({"reply":"tasks","thread":"parent","tasks":[next],"before":7}),
+            );
+            assert_eq!(
+                read_framed(&mut stream),
+                json!({"op":"tasks","thread":"parent","before":7})
+            );
+            write_framed(&mut stream, &json!({"reply":"tasks","thread":"parent","tasks":[old]}));
+        } else {
+            answer_parent_watch(&mut stream, &[&next, &old]);
+        }
+        client.wait_for_out("Done");
+        send_parent_row(&mut stream, &old);
+        next["overlaps"] = json!([]);
+        send_parent_row(&mut stream, &next);
+        write_framed(
+            &mut stream,
+            &json!({"event":"text","thread":"t-1","turn":2,"text":"Still here"}),
+        );
+        client.wait_for_out("Still here");
+        drop(client.child.stdin.take());
+        assert_eq!(client.ended(), 0);
+        let err = client.err.lock().unwrap();
+        assert!(
+            err.contains("again from parent · turn 2 · next")
+                && err.contains("current.md also edited by “Add a test”.")
+                && err.contains("No current overlap warnings.")
+                && !err.contains("stale.md"),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn following_a_delegate_archived_before_opening_hides_old_warnings_until_the_parent_is_restored() {
+    let lab = Lab::empty();
+    let (mut client, mut stream) = resume_record(
+        &lab,
+        json!({"parent":delegate_link(),
+        "turns":[{"turn":1,"state":"done","message":"Edit","answer":"Finished editing."}]}),
+    );
+    let mut row = assignment_row("first", 1, "archived.md");
+    row["state"] = json!("done");
+    assert_eq!(
+        read_framed(&mut stream),
+        json!({"op":"tasks","thread":"parent","watch":true})
+    );
+    write_framed(
+        &mut stream,
+        &json!({"reply":"tasks","thread":"parent","archived":true,"tasks":[row]}),
+    );
+    client.wait_for_out("Finished editing.");
+    assert!(!client.err.lock().unwrap().contains("archived.md"));
+    write_framed(
+        &mut stream,
+        &json!({"event":"archived","thread":"parent","archived":false}),
+    );
+    row["overlaps"][0]["files"] = json!(["current.md"]);
+    answer_parent_watch(&mut stream, &[&row]);
+    client.wait_for_err("current.md also edited by “Add a test”.");
+    drop(client.child.stdin.take());
+    assert_eq!(client.ended(), 0);
+}
+
+#[test]
+fn following_a_delegate_can_stop_an_accepted_turn_during_the_parent_lookup() {
+    interrupt_while_finding_warnings(false);
+}
+
+#[test]
+fn following_a_delegate_can_take_back_a_queued_message_during_the_parent_lookup() {
+    interrupt_while_finding_warnings(true);
+}
+
+fn interrupt_while_finding_warnings(queued: bool) {
+    let lab = Lab::empty();
+    let (mut client, mut stream) = person_connection(&lab, &["--resume", "t-1", "Keep going"]);
+    assert_eq!(read_framed(&mut stream)["op"], "send");
+    let accepted = if queued {
+        json!({"reply":"queued","thread":"t-1","queued":"q","state":"queued","turn":1})
+    } else {
+        json!({"reply":"sent","thread":"t-1","turn":2})
+    };
+    write_framed(&mut stream, &accepted);
+    assert_eq!(read_framed(&mut stream), json!({"op":"tasks","thread":"t-1"}));
+    if !queued {
+        write_framed(
+            &mut stream,
+            &json!({"reply":"tasks","thread":"t-1","parent":delegate_link(),"tasks":[]}),
+        );
+        assert_eq!(
+            read_framed(&mut stream),
+            json!({"op":"tasks","thread":"parent","watch":true})
+        );
+    }
+    client.signal(libc::SIGINT);
+    let cancel = read_framed(&mut stream);
+    if queued {
+        assert_eq!(cancel, json!({"op":"unqueue","thread":"t-1","queued":"q"}));
+    } else {
+        assert_eq!(cancel, json!({"op":"stop","thread":"t-1","turn":2}));
+    }
+    write_framed(
+        &mut stream,
+        &json!({"reply":"error","code":"no-thread","message":"There is no such thread."}),
+    );
+    write_framed(&mut stream, &json!({"reply":"ok"}));
+    if queued {
+        client.wait_for_err("Taken back.");
+    } else {
+        write_framed(&mut stream, &json!({"event":"stopped","thread":"t-1","turn":2}));
+    }
+    assert_eq!(client.ended(), 130);
+    let err = client.err.lock().unwrap();
+    assert!(!err.contains("no such thread"), "{err}");
+}
+
+#[test]
+fn following_a_delegate_can_leave_a_working_child_alone_while_loading_its_parent() {
+    interrupt_before_following("working");
+}
+
+#[test]
+fn following_a_delegate_can_leave_an_idle_child_before_printing_its_history() {
+    interrupt_before_following("done");
+}
+
+fn interrupt_before_following(state: &str) {
+    let lab = Lab::empty();
+    let (mut client, mut stream) = resume_record(
+        &lab,
+        json!({"parent":delegate_link(),"working":state=="working",
+        "turns":[{"turn":1,"state":state,"message":"Edit the draft"}]}),
+    );
+    assert_eq!(
+        read_framed(&mut stream),
+        json!({"op":"tasks","thread":"parent","watch":true})
+    );
+    client.signal(libc::SIGINT);
+    assert_eq!(stream.read(&mut [0]).unwrap(), 0, "unexpected request during resume");
+    assert_eq!(client.ended(), 130);
+    assert!(client.out.lock().unwrap().is_empty());
+    assert!(!client.err.lock().unwrap().contains("[task]"));
+}
+
+#[test]
+fn following_a_delegate_after_stopping_during_parent_restoration_keeps_warnings_live() {
+    let lab = Lab::empty();
+    let (mut client, mut stream) = resume_record(
+        &lab,
+        json!({"parent":delegate_link(),"working":true,
+        "turns":[{"turn":1,"state":"working","message":"Edit the draft"}]}),
+    );
+    let mut row = assignment_row("first", 1, "outdated.md");
+    answer_parent_watch(&mut stream, &[&row]);
+    client.wait_for_err("outdated.md also edited by “Add a test”.");
+    write_framed(
+        &mut stream,
+        &json!({"event":"archived","thread":"parent","archived":true}),
+    );
+    client.wait_for_err("No current overlap warnings.");
+    write_framed(
+        &mut stream,
+        &json!({"event":"archived","thread":"parent","archived":false}),
+    );
+    assert_eq!(
+        read_framed(&mut stream),
+        json!({"op":"tasks","thread":"parent","watch":true})
+    );
+    client.signal(libc::SIGINT);
+    assert_eq!(read_framed(&mut stream), json!({"op":"stop","thread":"t-1","turn":1}));
+    write_framed(&mut stream, &json!({"reply":"tasks","thread":"parent","tasks":[row]}));
+    write_framed(&mut stream, &json!({"reply":"ok"}));
+    write_framed(&mut stream, &json!({"event":"stopped","thread":"t-1","turn":1}));
+    client.wait_for_err("Stopped.");
+    writeln!(client.child.stdin.as_mut().unwrap(), "Keep going").unwrap();
+    row["overlaps"] = json!([]);
+    row["state"] = json!("stopped");
+    answer_parent_watch(&mut stream, &[&row]);
+    let send = read_framed(&mut stream);
+    assert_eq!(send["op"], "send");
+    assert_eq!(send["thread"], "t-1");
+    assert_eq!(send["text"], "Keep going");
+    write_framed(&mut stream, &json!({"reply":"sent","thread":"t-1","turn":2}));
+    let next = assignment_row("again", 2, "current.md");
+    send_parent_row(&mut stream, &next);
+    client.wait_for_err("current.md also edited by “Add a test”.");
+    drop(client.child.stdin.take());
+    finish_followed_message(&mut client, &mut stream, 2);
+    let err = client.err.lock().unwrap();
+    assert_eq!(err.matches("outdated.md").count(), 1, "{err}");
+}
+
+fn leave_restoration_early(lab: &Lab, reply_prefix: &[u8]) -> (Running, UnixStream, Value) {
+    let mut parent = delegate_link();
+    parent["independent"] = json!(true);
+    let (client, mut stream) = resume_record(
+        lab,
+        json!({"parent":parent,"working":true,
+        "turns":[{"turn":1,"state":"done","message":"Edit the draft","answer":"Done."},
+                 {"turn":2,"state":"working","message":"Keep going","answer":"Checking the draft"}]}),
+    );
+    let mut row = assignment_row("first", 1, "archived.md");
+    row["independent"] = json!(true);
+    row["state"] = json!("done");
+    assert_eq!(
+        read_framed(&mut stream),
+        json!({"op":"tasks","thread":"parent","watch":true})
+    );
+    write_framed(
+        &mut stream,
+        &json!({"reply":"tasks","thread":"parent","tasks":[row],"archived":true}),
+    );
+    client.wait_for_out("Checking the draft");
+    write_framed(
+        &mut stream,
+        &json!({"event":"archived","thread":"parent","archived":false}),
+    );
+    assert_eq!(
+        read_framed(&mut stream),
+        json!({"op":"tasks","thread":"parent","watch":true})
+    );
+    stream.write_all(reply_prefix).unwrap();
+    client.signal(libc::SIGINT);
+    assert_eq!(read_framed(&mut stream), json!({"op":"stop","thread":"t-1","turn":2}));
+    client.signal(libc::SIGINT);
+    client.wait_for_out("Checking the draft\n");
+    (client, stream, row)
+}
+
+#[test]
+fn following_a_delegate_can_leave_on_the_second_interrupt_without_a_restore_or_stop_reply() {
+    for prefix in [&[][..], &[0][..]] {
+        let lab = Lab::empty();
+        let (mut client, mut stream, _) = leave_restoration_early(&lab, prefix);
+        drop(client.child.stdin.take());
+        assert_eq!(
+            stream.read(&mut [0]).unwrap(),
+            0,
+            "another request after leaving the watch"
+        );
+        assert_eq!(client.ended(), 0);
+    }
+}
+
+#[test]
+fn following_a_delegate_after_two_interrupts_still_shows_live_updates_at_the_prompt() {
+    let lab = Lab::empty();
+    let (mut client, mut stream, mut row) = leave_restoration_early(&lab, &[]);
+    write_framed(&mut stream, &json!({"reply":"tasks","thread":"parent","tasks":[row]}));
+    write_framed(&mut stream, &json!({"reply":"ok"}));
+    row["overlaps"][0]["files"] = json!(["current.md"]);
+    send_parent_row(&mut stream, &row);
+    write_framed(&mut stream, &json!({"event":"stopped","thread":"t-1","turn":2}));
+    client.wait_for_err("current.md also edited by “Add a test”.");
+    writeln!(client.child.stdin.as_mut().unwrap(), "Try again").unwrap();
+    let send = read_framed(&mut stream);
+    assert_eq!(send["op"], "send");
+    write_framed(&mut stream, &json!({"reply":"sent","thread":"t-1","turn":3}));
+    drop(client.child.stdin.take());
+    finish_followed_message(&mut client, &mut stream, 3);
+    let err = client.err.lock().unwrap();
+    assert_eq!(err.matches("current.md").count(), 1, "{err}");
+    assert!(!err.contains("archived.md"), "{err}");
+}
+
+#[test]
+fn following_a_delegate_can_check_the_assignment_on_the_next_message_after_two_interrupts() {
+    let lab = Lab::empty();
+    let (mut client, mut stream, mut row) = leave_restoration_early(&lab, &[]);
+    writeln!(client.child.stdin.as_mut().unwrap(), "Try again").unwrap();
+    write_framed(&mut stream, &json!({"reply":"tasks","thread":"parent","tasks":[row]}));
+    write_framed(&mut stream, &json!({"reply":"ok"}));
+    write_framed(&mut stream, &json!({"event":"stopped","thread":"t-1","turn":2}));
+    row["overlaps"][0]["files"] = json!(["current.md"]);
+    answer_parent_watch(&mut stream, &[&row]);
+    client.wait_for_err("current.md also edited by “Add a test”.");
+    let send = read_framed(&mut stream);
+    assert_eq!(send["op"], "send");
+    assert_eq!(send["text"], "Try again");
+    write_framed(&mut stream, &json!({"reply":"sent","thread":"t-1","turn":3}));
+    row["overlaps"] = json!([]);
+    send_parent_row(&mut stream, &row);
+    client.wait_for_err("No current overlap warnings.");
+    drop(client.child.stdin.take());
+    finish_followed_message(&mut client, &mut stream, 3);
+    assert!(!client.err.lock().unwrap().contains("archived.md"));
+}
+
+#[test]
+fn following_a_delegate_refreshes_its_assignment_when_the_parent_is_restored() {
+    let lab = Lab::empty();
+    let (mut client, mut stream) = resume_record(
+        &lab,
+        json!({"parent":delegate_link(),
+        "turns":[{"turn":1,"state":"done","message":"Edit","answer":"Done"}]}),
+    );
+    let mut row = assignment_row("first", 1, "draft.md");
+    row["state"] = json!("done");
+    answer_parent_watch(&mut stream, &[&row]);
+    client.wait_for_err("draft.md also edited by “Add a test”.");
+    write_framed(
+        &mut stream,
+        &json!({"event":"archived","thread":"parent","archived":true}),
+    );
+    client.wait_for_err("No current overlap warnings.");
+    row["overlaps"][0]["files"] = json!(["archived.md"]);
+    send_parent_row(&mut stream, &row);
+    write_framed(
+        &mut stream,
+        &json!({"event":"archived","thread":"parent","archived":false}),
+    );
+    row["overlaps"] = json!([]);
+    answer_parent_watch(&mut stream, &[&row]);
+    let mut next = assignment_row("again", 2, "current.md");
+    next["group"] = json!("next");
+    send_parent_row(&mut stream, &next);
+    client.wait_for_err("current.md also edited by “Add a test”.");
+    drop(client.child.stdin.take());
+    assert_eq!(client.ended(), 0);
+    let err = client.err.lock().unwrap();
+    assert!(
+        !err.contains("archived.md") && err.matches("draft.md").count() == 1,
+        "{err}"
+    );
+}
+
+#[test]
+fn following_a_delegate_without_its_parent_keeps_the_child_open_and_never_uses_another_assignment() {
+    for missing in [true, false] {
+        let lab = Lab::empty();
+        let link = json!({"thread":"parent","task":"fix","group":"work","turn":2,"access":"parent","independent":true});
+        let (mut client, mut stream) = resume_record(
+            &lab,
+            json!({"parent":link,"turns":[{"turn":1,"state":"done","message":"Fix","answer":"Fixed"}]}),
+        );
+        assert_eq!(
+            read_framed(&mut stream),
+            json!({"op":"tasks","thread":"parent","watch":true})
+        );
+        let reply = if missing {
+            json!({"reply":"error","code":"no-thread","message":"There is no such thread."})
+        } else {
+            let row = json!({"access":"parent","id":"fix","group":"work","turn":2,"position":0,
+                "state":"done","instance":"work","model":"example","started":1,"child":{"thread":"other","turn":1},
+                "overlaps":[{"thread":"parent","evidence":"reported","files":["unrelated.rs"],"count":1}]});
+            json!({"reply":"tasks","thread":"parent","tasks":[row]})
+        };
+        write_framed(&mut stream, &reply);
+        client.wait_for_out("Fixed");
+        drop(client.child.stdin.take());
+        assert_eq!(client.ended(), 0);
+        let err = client.err.lock().unwrap();
+        assert!(
+            err.contains("Independent") && !err.contains("unrelated.rs") && !err.contains("no such thread"),
+            "{err}"
+        );
+    }
 }
 
 #[test]
@@ -2227,6 +2838,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                 (9, "send") => {
                     assert_eq!(req["thread"], "t-01a2b3c4d5e6");
                     write_framed(&mut stream, &reply_sent);
+                    answer_no_parent(&mut stream, "t-01a2b3c4d5e6");
                     write_framed(&mut stream, &ev_text);
                     write_framed(&mut stream, &ev_done);
                 }
@@ -2250,12 +2862,14 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                 (20, "commands") => write_framed(&mut stream, &reply_commands),
                 (21, "send") => {
                     write_framed(&mut stream, &reply_steering);
+                    answer_no_parent(&mut stream, "t-01a2b3c4d5e6");
                     write_framed(&mut stream, &ev_steered);
                     write_framed(&mut stream, &ev_text);
                     write_framed(&mut stream, &ev_done);
                 }
                 (22, "send") => {
                     write_framed(&mut stream, &reply_queued);
+                    answer_no_parent(&mut stream, "t-01a2b3c4d5e6");
                     write_framed(&mut stream, &ev_queued);
                     let mut sent = ev_queued.clone();
                     sent["state"] = json!("sent");
@@ -2273,6 +2887,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                 }
                 (27, "send") => {
                     write_framed(&mut stream, &reply_sent);
+                    answer_no_parent(&mut stream, "t-01a2b3c4d5e6");
                     write_framed(&mut stream, &ev_text);
                     write_framed(&mut stream, &ev_closed);
                 }
@@ -3596,6 +4211,12 @@ impl GivesCopies {
                 "default_model":"writer",
                 "modes":true,
                 "turns":[
+                    {"match":"Revise the outline","steps":[
+                        {"kind":"text","text":"Editing the outline"},
+                        {"kind":"await_file","path":go},
+                        {"kind":"act","id":"change","tool_kind":"edit","title":"Revise text","status":"completed","raw_input":{"path":book.join("text")}},
+                        {"kind":"act","id":"send","tool_kind":"other","title":"Send proof","status":"completed"}
+                    ]},
                     {"match":"Change it","steps":[{"kind":"await_file","path":go},{"kind":"text","text":"{cwd}"}]},
                     {"steps":[{"kind":"text","text":"ready"}]}
                 ]
@@ -3659,6 +4280,58 @@ impl GivesCopies {
     fn children(&mut self) -> usize {
         self.ask(json!({"op":"list"}))["threads"].as_array().unwrap().len() - 1
     }
+}
+
+#[test]
+fn selective_undo_in_the_terminal_previews_conflicts_rechecks_and_takes_back_an_undo() {
+    let gives = GivesCopies::new();
+    let text = gives.book.join("text");
+    fs::write(&text, "one\ntwo\nthree\n").unwrap();
+    let mut writing = Running::start(gives.agent(&["--resume", &gives.thread, "Revise the outline"]));
+    writing.wait_for_out("Editing the outline");
+    fs::write(&text, "revised\ntwo\nthree\n").unwrap();
+    fs::write(gives.lab.directory.join("go"), "").unwrap();
+    assert_eq!(writing.ended(), 0);
+    let choice = ["files-before", &gives.thread, "--all-turns"];
+    let review = gives.run(&choice);
+    assert_eq!(review.status, 0, "{review:?}");
+    assert!(
+        review.out.contains("text  put back") && review.out.contains("Send proof"),
+        "{review:?}"
+    );
+    let token = |result: &Ran, option: &str| {
+        result
+            .out
+            .split_once(option)
+            .unwrap_or_else(|| panic!("{result:?}"))
+            .1
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    let apply = |review: &Ran| gives.run(&[&choice[..], &["--restore", &token(review, "--restore ")]].concat());
+    fs::write(&text, "mine\ntwo\nthree\n").unwrap();
+    let stale = apply(&review);
+    assert_ne!(stale.status, 0, "{stale:?}");
+    assert!(
+        stale.out.contains("Nothing was changed") && stale.out.contains("text  stays"),
+        "{stale:?}"
+    );
+    assert!(!stale.out.contains("--restore") && !stale.out.contains("--include"));
+    assert_eq!(fs::read_to_string(&text).unwrap(), "mine\ntwo\nthree\n");
+    fs::write(&text, "revised\ntwo\nmine\n").unwrap();
+    let seen = gives.run(&choice);
+    assert!(seen.out.contains("keeping later edits"), "{seen:?}");
+    let done = apply(&seen);
+    assert_eq!(done.status, 0, "{done:?}");
+    assert_eq!(fs::read_to_string(&text).unwrap(), "one\ntwo\nmine\n");
+    let receipt = token(&done, "--undo ");
+    let undo = [&choice[..], &["--undo", &receipt]].concat();
+    let seen = gives.run(&undo);
+    let taken_back = gives.run(&[&undo[..], &["--restore", &token(&seen, "--restore ")]].concat());
+    assert_eq!(taken_back.status, 0, "{taken_back:?}");
+    assert_eq!(fs::read_to_string(text).unwrap(), "revised\ntwo\nmine\n");
 }
 
 #[test]
@@ -4873,6 +5546,7 @@ fn private_terminal_delivery(end: &str, delivered: bool) {
     assert_eq!(send["op"], "send");
     assert_eq!(send["thread"], "t-1");
     write_framed(&mut stream, &json!({"reply":"sent","thread":"t-1","turn":1}));
+    answer_no_parent(&mut stream, "t-1");
     let mut card = private_request();
     card["event"] = json!("request");
     card["thread"] = json!("t-1");
@@ -7353,6 +8027,18 @@ fn usage_limit_in_the_terminal_keeps_delegation_checks_on_an_ordinary_retry() {
             }
         };
         let (mut client, mut lever) = resume_record(&lab, record.clone());
+        if blocked == "parent" {
+            assert_eq!(
+                read_framed(&mut lever),
+                json!({"op":"tasks","thread":"parent","watch":true})
+            );
+            write_framed(
+                &mut lever,
+                &json!({"reply":"tasks","thread":"parent","tasks":[{
+                "id":"job","group":"g","turn":1,"position":0,"access":"parent","state":"failed",
+                "instance":"source","model":"example","started":1,"child":{"thread":"t-1","turn":1}}]}),
+            );
+        }
         client.wait_for_err("Send it again with");
         for switch in ["--at-reset", "--harness target"] {
             writeln!(client.child.stdin.as_mut().unwrap(), "/retry {switch}").unwrap();

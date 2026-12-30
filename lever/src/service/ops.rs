@@ -2762,16 +2762,20 @@ impl Service {
     }
 
     fn delegate_parent_snapshot(&self, child: &str) -> Result<Option<ResumedWire>, String> {
-        let Some((parent, _)) = self.recorded().task_for_child(child)? else {
+        let Some((parent, assignment)) = self.recorded().task_for_child(child)? else {
             return Ok(None);
         };
         if self.recorded().archived(child)? || self.recorded().archived(&parent)? {
             return Ok(None);
         }
-        self.resume_snapshot(&parent)
+        self.resume_snapshot_including(&parent, Some(&assignment.group))
     }
 
     pub(super) fn resume_snapshot(&self, thread_id: &str) -> Result<Option<ResumedWire>, String> {
+        self.resume_snapshot_including(thread_id, None)
+    }
+
+    fn resume_snapshot_including(&self, thread_id: &str, group: Option<&str>) -> Result<Option<ResumedWire>, String> {
         let recorded = self.recorded();
         let (recent, first, newest) = recorded.resume_starts(thread_id, TURNS_READ_AT_ONCE)?;
         let Some(mut record) = self.thread_as_it_stands(thread_id, first, u64::MAX)? else {
@@ -2806,7 +2810,7 @@ impl Service {
         }) || recorded.turn_before(thread_id, first)?.is_some();
         let turns = part.into_turns();
         let earlier_tasks = match turns.first() {
-            Some(turn) if more => recorded.earlier_tasks(thread_id, turn.turn)?,
+            Some(turn) if more => recorded.earlier_tasks(thread_id, turn.turn, group)?,
             _ => Vec::new(),
         };
         let part = RecordPart {

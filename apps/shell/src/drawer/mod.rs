@@ -30,6 +30,7 @@ mod thread_list;
 mod waits;
 mod window;
 mod workspace;
+mod workspace_preview;
 
 #[cfg(feature = "gallery")]
 pub(crate) use effects::MarkOverlay;
@@ -40,8 +41,9 @@ pub(crate) use render::TRAY_ROWS;
 pub(crate) use selection::decode_png_thumbnail_base64;
 pub(crate) use window::{
     handle_agent_event, open_activity_from_launcher, open_from_app, open_from_launcher, open_to_target, preload_drawer,
-    project_actions_changed, put_agent_surface_away, put_drawer_away, reconcile_drawer_window, room_beside,
-    spawn_sync_external_drawer_place, summoned, toggle_from_bar, trigger_in_drawer_quote,
+    project_actions_changed, put_agent_surface_away, put_drawer_away, recheck_workspace_previews,
+    reconcile_drawer_window, room_beside, spawn_sync_external_drawer_place, summoned, toggle_from_bar,
+    trigger_in_drawer_quote,
 };
 
 use crowbar_protocol::lever::{
@@ -245,7 +247,8 @@ pub(crate) struct ControlFrame {
     behind_file_picker: bool,
     after_draw: Option<AfterDraw>,
     pub(crate) controls: Vec<(String, Bounds<Pixels>, bool)>,
-    workspace_controls: Vec<FocusHandle>,
+    transient_controls: Vec<FocusHandle>,
+    preview_tiles: Vec<(u64, Bounds<Pixels>)>,
     decision_choices: Vec<usize>,
     menu_choice: Option<(String, Rc<std::cell::Cell<bool>>)>,
     pub(crate) thread_area: Option<Bounds<Pixels>>,
@@ -698,6 +701,8 @@ impl AgentSurface {
         });
         cx.on_release(Self::clear_private_inputs).detach();
         cx.on_release(Self::clear_private_entry).detach();
+        cx.on_release(|this, cx| this.clear_workspace_previews(None, cx))
+            .detach();
         let quotes = selection::QuoteSelection::new(palette, cx);
         let project_name_input = cx.new(|cx| {
             let field = crowbar_ui::TextInput::new("Project name", crowbar_fs::new_folder::MAX_NAME_BYTES, cx)
@@ -1859,9 +1864,68 @@ impl AgentSurface {
         self.workspace_result(Some((action, reply)), cx);
     }
 
+    fn workspace_previews(&self) -> &workspace_preview::Previews {
+        &self.scroll.workspace_previews
+    }
+
+    fn toggle_workspace_preview(
+        &mut self,
+        target: &workspace_preview::Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.scroll.workspace_previews.toggle(target, &self.model, window, cx);
+    }
+
+    pub(crate) fn clear_workspace_previews(&mut self, window: Option<&mut Window>, cx: &mut App) {
+        self.scroll.workspace_previews.clear(window, cx);
+    }
+
+    pub(crate) fn end_workspace_preview(
+        &mut self,
+        end: compositor::PreviewEnd,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.scroll.workspace_previews.end(end, Some(window), cx);
+    }
+
+    pub(crate) fn workspace_preview_visibility(
+        &mut self,
+        number: u64,
+        visible: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.scroll
+            .workspace_previews
+            .visibility(number, visible, Some(window), cx);
+    }
+
+    fn recheck_workspace_previews(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.scroll.workspace_previews.recheck(&self.model, window, cx);
+    }
+
+    fn request_preview_frame(
+        &mut self,
+        number: u64,
+        cx: &mut Context<Self>,
+    ) -> Option<Receiver<crate::compositor::PreviewFrame>> {
+        self.scroll.workspace_previews.request(number, &self.model, cx)
+    }
+
+    fn present_preview_frame(
+        &mut self,
+        number: u64,
+        frame: Option<crate::compositor::PreviewFrame>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.scroll.workspace_previews.present(number, frame, &self.model, cx)
+    }
+
     fn use_task_workspace(&mut self, choice: &workspace::Choice, cx: &mut Context<Self>) {
         let m = self.model.read(cx);
-        if choice.requests(&m.snapshot).is_none() || !choice.assignment.matches(&m.agent.render_snapshot()) {
+        if choice.requests(&m.snapshot).is_none() || !choice.assignment.matches(&m.agent) {
             return self.workspace_result(None, cx);
         }
         let action = match choice.action {
@@ -2535,6 +2599,9 @@ impl AgentSurface {
             return;
         }
         self.question_advance_task = None;
+        if matches!(action, ThreadAction::UndoFiles(_)) {
+            self.scroll.changes.set_offset(Point::default());
+        }
         let action = if let ThreadAction::AskMove(None) = action {
             let excerpt = self.selection_pill_snapshot().map(|s| s.extracted.plain.into());
             self.clear_text_selection(cx);
@@ -2844,7 +2911,11 @@ impl AgentSurface {
             return;
         }
         let available = state.picker_modes();
-        let mode = if state.access_problem().is_some() {
+        let mode = if state.task_parent().is_some() {
+            state
+                .shown_mode()
+                .or_else(|| available.first().map(|id| (*id).to_owned()))
+        } else if state.access_problem().is_some() {
             self.picker_harness.show_current_settings = true;
             available.first().map(|id| (*id).to_owned())
         } else {
@@ -2858,6 +2929,11 @@ impl AgentSurface {
             self.picker_harness.show_current_settings = true;
             self.picker_harness.mode_focus = Some((mode, focus));
         }
+    }
+
+    fn mode_only_picker(&self, cx: &App) -> bool {
+        let agent = &self.model.read(cx).agent;
+        agent.state().task_parent().is_some() && agent.picking_retry().is_none()
     }
 
     /// Brings up the picker of Model, effort, and mode, or puts it away.
@@ -2877,7 +2953,9 @@ impl AgentSurface {
         self.picker_harness = PickerHarness::default();
         self.picker_search.update(cx, |input, cx| input.set_text("", cx));
         self.dispatch_intent(AgentIntent::PickerOpened, window, cx);
-        window.focus(&self.picker_search.focus_handle(cx), cx);
+        if !self.mode_only_picker(cx) {
+            window.focus(&self.picker_search.focus_handle(cx), cx);
+        }
         cx.notify();
     }
 
@@ -4899,6 +4977,7 @@ impl AgentSurface {
     /// Tears down the surface's tracked state and cached images before its
     /// GPUI window closes.
     pub(crate) fn prepare_put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_workspace_previews(Some(window), cx);
         self.clear_private_inputs(cx);
         self.put_away_quote(window, cx);
         self.remember_place(Some(window), cx);

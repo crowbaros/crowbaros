@@ -2936,8 +2936,8 @@ impl AgentSurface {
             || (controller.share_menu.is_some() && !self.picker_open && available < p.grow(640.))
             || (compact && !state.turns().is_empty() && attachments::has_material(controller));
         let stacked = check_folder || column < 606. + stop_room + quote_room || controller.pending_question.is_some();
-        let fixed = is_child || state.side_draft().is_some() || state.fixed_harness_problem().is_some();
-        let inline_actions = single_line || (tight && stacked && !fixed);
+        let compact_toolbar = is_child || state.side_draft().is_some() || state.fixed_harness_problem().is_some();
+        let inline_actions = single_line || (tight && stacked && !compact_toolbar);
         let inline_settings = inline_actions && controller.pending_question.is_none();
         let settings = self.settings(
             state,
@@ -3010,11 +3010,14 @@ impl AgentSurface {
                         )
                 }))
                 .child(send)
-        } else if fixed {
+        } else if compact_toolbar {
+            let mode = is_child && state.mode_options_available();
             toolbar
                 .items_center()
                 .justify_between()
-                .child(buttons.unwrap_or_else(div))
+                .when(is_child, |row| row.gap(px(4.)))
+                .when(mode, |row| row.child(settings))
+                .child(buttons.unwrap_or_else(div).when(mode, |buttons| buttons.mr(px(8.))))
                 .children(progress)
                 .child(send)
         } else if stacked && !inline_settings {
@@ -3064,9 +3067,10 @@ impl AgentSurface {
             controller.menu.as_ref(),
         );
         let list_open = self.picker_open || controller.share_menu.is_some() || menu.is_some();
+        let ask_with_warnings = ask.is_some_and(|ask| !ask.collapsed) && !controller.overlaps().is_empty();
         let area = div()
             .when_else(
-                list_open || tight,
+                list_open || tight || ask_with_warnings,
                 |d| d.flex().flex_col().min_h_0(),
                 gpui::Styled::flex_none,
             )
@@ -3159,9 +3163,8 @@ impl AgentSurface {
                             });
                             d.min_h_0()
                                 .when(!tight, |d| {
-                                    d.max_h(
-                                        (window.viewport_size().height - px(reserved - 12.) - room.below).max(px(270.)),
-                                    )
+                                    let space = window.viewport_size().height - px(reserved - 12.) - room.below;
+                                    d.max_h((space - tasks::overlap_space(controller, p)).max(px(270.)))
                                 })
                                 .child(
                                     self.pending_ask_panel(controller, ask, back, p, window, cx)

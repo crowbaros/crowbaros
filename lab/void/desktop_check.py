@@ -28,7 +28,7 @@ import guest
 from scenarios import project_capacity, project_search, visual_work
 from scenarios import agent_recordings, agent_surface, agent_threads, apps, compact_notifications, date_time, default_apps, documents, drawer, fulcrum, launcher_entries, lever_settings, notifications, portal, recording, screenshot, shell, snapshots, text_size, time_format
 from scenarios import alternatives, archive_windows, assignment_recovery, delegate_copies, task_messages, task_workspace
-from scenarios import drafts, file_links, forks, group_stop, launcher_agent, linked_projects, paired_threads, project_archive, project_desktop, project_history, project_launch, project_moves, project_organization, project_preferences, side, thread_links, turn_changes, viewer_actions, viewer_originals, windows
+from scenarios import drafts, file_links, forks, group_stop, launcher_agent, linked_projects, paired_threads, project_archive, project_desktop, project_history, project_launch, project_moves, project_organization, project_preferences, selective_undo, side, thread_links, turn_changes, viewer_actions, viewer_originals, windows
 
 void_base = guest.void_base
 
@@ -209,6 +209,10 @@ def run_thread_links(session, built):
     run_drawer(session, built, thread_links)
 
 
+def run_selective_undo(session, built):
+    run_drawer(session, built, selective_undo)
+
+
 def run_turn_changes(session, built):
     run_drawer(session, built, turn_changes)
 
@@ -364,7 +368,7 @@ ONLY = {'appearance': run_appearance, 'archive-windows': run_archive_windows,
         'project-preferences': run_project_preferences,
         'notifications': run_notifications, 'recording': run_recording, 'screenshot': run_screenshot, 'side': run_side,
         'text-size': run_text_size, 'time-format': run_time_format, 'thread-links': run_thread_links,
-        'turn-changes': run_turn_changes, 'viewer': run_viewer, 'viewer-actions': run_viewer_actions,
+        'turn-changes': run_turn_changes, 'selective-undo': run_selective_undo, 'viewer': run_viewer, 'viewer-actions': run_viewer_actions,
         'viewer-originals': run_viewer_originals, 'visual-work': run_visual_work, 'windows': run_windows}
 
 

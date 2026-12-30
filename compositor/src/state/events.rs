@@ -8,8 +8,9 @@ use crate::{
     json::quote,
     log,
     model::{
-        control::ControlConnection,
+        control::{ControlConnection, PreviewStatus, WorkspacePreview},
         ids::{ClientId, SurfaceId},
+        windows::Window,
         xdg::ProgramKnown,
     },
 };
@@ -29,6 +30,70 @@ impl State {
 
     fn send_control_event(&mut self, event: String) {
         for id in self.controls.ids_where(ControlConnection::hears_events) {
+            self.controls.queue(id, &event);
+            if !self.controls.flush(&mut self.event_loop, id) {
+                self.close_control(id);
+            }
+        }
+    }
+
+    pub(crate) fn window_blocks_preview(&self, window: &Window, preview: &WorkspacePreview) -> bool {
+        window.thread.as_ref() != Some(&preview.thread)
+            || self.is_agent_window(window.surface)
+            || self.only_the_person_uses(window.surface)
+    }
+
+    pub(crate) fn check_workspace_preview_window(&mut self, surface: SurfaceId) {
+        self.update_workspace_previews(|state, preview| {
+            if state
+                .preview_windows(preview.workspace)
+                .any(|window| window.surface == surface && state.window_blocks_preview(window, preview))
+            {
+                PreviewStatus::Unavailable
+            } else {
+                preview.status
+            }
+        });
+    }
+
+    pub(crate) fn end_workspace_previews_where(&mut self, end: impl Fn(&WorkspacePreview) -> bool) {
+        self.update_workspace_previews(|_, preview| {
+            if end(preview) {
+                PreviewStatus::Ended
+            } else {
+                preview.status
+            }
+        });
+    }
+
+    pub(crate) fn update_workspace_previews(&mut self, status: impl Fn(&Self, &WorkspacePreview) -> PreviewStatus) {
+        let changes: Vec<_> = self
+            .controls
+            .previews()
+            .filter_map(|(id, preview)| {
+                let next = status(self, preview);
+                (next != preview.status).then_some((id, preview.number, next))
+            })
+            .collect();
+        for (id, number, next) in changes {
+            let Some(connection) = self.controls.connection_mut(id) else {
+                continue;
+            };
+            let event = match next {
+                PreviewStatus::Ended | PreviewStatus::Unavailable => {
+                    connection.close_preview(number);
+                    let unavailable = next == PreviewStatus::Unavailable;
+                    format!(r#"{{"event":"workspace_preview_ended","preview":{number},"unavailable":{unavailable}}}"#)
+                }
+                PreviewStatus::Visible | PreviewStatus::Paused => {
+                    let Some(preview) = connection.previews.iter_mut().find(|p| p.number == number) else {
+                        continue;
+                    };
+                    preview.status = next;
+                    let visible = next == PreviewStatus::Visible;
+                    format!(r#"{{"event":"workspace_preview_visibility","preview":{number},"visible":{visible}}}"#)
+                }
+            };
             self.controls.queue(id, &event);
             if !self.controls.flush(&mut self.event_loop, id) {
                 self.close_control(id);

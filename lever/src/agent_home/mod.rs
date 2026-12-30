@@ -12,7 +12,7 @@ use crowbar_protocol::lever::{
 use git2::{Commit, Oid, Repository};
 use std::path::Path;
 
-pub(crate) use instructions::{Instructions, instructions, is_empty};
+pub(crate) use instructions::{Instructions, Skill, Skills, instructions, is_empty};
 
 const DIRECTORY: &str = ".crowbar-agent";
 const MAX_DEFINITIONS: usize = 4096;
@@ -73,23 +73,25 @@ fn validate(path: &DefinitionPath, text: &str) -> Result<()> {
     if path.kind() == DefinitionKind::Project {
         crowbar_protocol::lever::ProjectPreferences::read(text).map_err(invalid)?;
     }
-    if path.kind() == DefinitionKind::Skill {
-        let mut lines = text.lines();
-        if lines.next() != Some("---")
-            || lines.next().and_then(|s| s.strip_prefix("name: ")) != Some(path.name())
-            || !lines
-                .next()
-                .and_then(|s| s.strip_prefix("description: "))
-                .is_some_and(|s| !s.trim().is_empty() && s.len() <= 1024)
-            || lines.next() != Some("---")
-            || !lines.any(|line| !line.trim().is_empty())
-        {
-            return Err(invalid(
-                "Start SKILL.md with ---, a matching name: line, a short description: line and ---, then write the skill.",
-            ));
-        }
+    if path.kind() == DefinitionKind::Skill && skill_description(path, text).is_none() {
+        return Err(invalid(
+            "Start SKILL.md with ---, a matching name: line, a short description: line and ---, then write the skill.",
+        ));
     }
     Ok(())
+}
+
+fn skill_description<'a>(path: &DefinitionPath, text: &'a str) -> Option<&'a str> {
+    let mut lines = text.lines();
+    if lines.next()? != "---" || lines.next()?.strip_prefix("name: ")? != path.name() {
+        return None;
+    }
+    let description = lines.next()?.strip_prefix("description: ")?;
+    (!description.trim().is_empty()
+        && description.len() <= 1024
+        && lines.next()? == "---"
+        && lines.any(|line| !line.trim().is_empty()))
+    .then_some(description)
 }
 
 pub(crate) fn run(home: &Path, request: Request) -> Result<Answer> {

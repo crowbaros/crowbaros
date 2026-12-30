@@ -1,4 +1,5 @@
 mod lookup;
+mod model_changes;
 mod sign_in;
 mod verification;
 

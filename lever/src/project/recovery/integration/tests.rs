@@ -143,7 +143,7 @@ impl Kit {
             .enumerate()
             .filter_map(|(i, source)| {
                 let paths = source.assignment.as_ref()?.reported.clone();
-                let read: super::super::ReadReports = Arc::new(move || {
+                let read: super::super::ReadReports = Arc::new(move |_| {
                     Ok(super::super::Reported {
                         own: paths.clone(),
                         ..Default::default()
@@ -636,7 +636,7 @@ fn only_an_assigned_reported_edit_with_matching_turn_evidence_can_be_selected_by
     let late = contested.clone();
     disputed.reports.push((
         0,
-        Arc::new(move || {
+        Arc::new(move |_| {
             let mut evidence = super::super::Reported {
                 own: reported.clone(),
                 ..Default::default()

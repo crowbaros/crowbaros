@@ -1435,7 +1435,7 @@ impl ClaudeHarness {
                             crate::mcp::TOOL_REQUEST_SECRET
                                 | crate::mcp::TOOL_REQUEST_THREAD
                                 | crate::mcp::TOOL_KEEP_NOTE
-                        ) || crate::mcp::names_history_caller(tool, &input))
+                        ) || crate::mcp::names_read_caller(tool, &input))
                         && let Some(session) = self.thread_to_session.get(&thread_id)
                         && child_task.as_ref().is_none_or(|task| {
                             self.task_to_thread

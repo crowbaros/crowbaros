@@ -111,6 +111,18 @@ pub(crate) struct SendWorkspace {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FileRequest {
+    Preview(crowbar_protocol::lever::PreviewRecoveryPoint),
+    Restore(crowbar_protocol::lever::RestoreRecoveryPoint),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FileResult {
+    Preview(Box<crowbar_protocol::lever::RecoveryPreview>),
+    Restored(Box<crowbar_protocol::lever::RecoveredFiles>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CopyResponse {
     Integration {
         view: Box<crowbar_protocol::lever::IntegrationResult>,
@@ -163,6 +175,10 @@ pub(crate) enum AgentEvent {
         thread: String,
         cwd: String,
         copy: Option<String>,
+    },
+    FilesReviewed {
+        serial: u64,
+        result: Result<FileResult, String>,
     },
     CopiesChecked {
         key: String,
@@ -675,6 +691,10 @@ pub(crate) enum AgentCommand {
     },
     TaskEvidence {
         thread: String,
+    },
+    ReviewFiles {
+        serial: u64,
+        request: Box<FileRequest>,
     },
     ReadChanges {
         thread: String,

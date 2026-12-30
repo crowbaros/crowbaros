@@ -114,6 +114,7 @@ impl AgentController {
                 | ThreadAction::OpenGeneratedImage(_)
                 | ThreadAction::OpenVideo(_)
                 | ThreadAction::Context(_)
+                | ThreadAction::UndoFiles(_)
                 | ThreadAction::ChangeView
                 | ThreadAction::Changes { .. }
                 | ThreadAction::Subagent(_)
@@ -1419,7 +1420,15 @@ impl AgentController {
                 }));
             }
             ThreadAction::Context(turn) => self.unfolded.toggle_context(turn),
+            ThreadAction::UndoFiles(action) => {
+                if !self.unfolded.undo_files(&self.state, action, effects) {
+                    return false;
+                }
+            }
             ThreadAction::ChangeView => {
+                if self.unfolded.changes.as_ref().is_some_and(OpenChanges::applying) {
+                    return false;
+                }
                 if self.unfolded.changes.take().is_some() {
                     effects.push(AgentEffect::Focus(FocusTarget::Composer));
                 } else {

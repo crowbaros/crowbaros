@@ -471,7 +471,9 @@ impl AgentSurface {
                             .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
                             .child(body),
                     )
-                    .when(reading.fade_top, |area| area.child(top_fade(p)))
+                    .when(reading.fade_top, |area| {
+                        area.child(self.thread_fade(p, ThreadFade::Top))
+                    })
                     .mt(px(12.)),
             )
             .child(

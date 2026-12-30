@@ -210,6 +210,7 @@ impl State {
             attention: false,
             thread,
         });
+        self.check_workspace_preview_window(surface);
         if let Some(rect) = self.toplevel_mode_rect(surface, mode)
             && let Some(window) = self.window_mut(surface)
         {

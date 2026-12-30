@@ -340,11 +340,13 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             file: None,
         },
         ClientRequest::PreviewRecoveryPoint(crowbar_protocol::lever::PreviewRecoveryPoint {
+            scope: Default::default(),
             thread: thread(),
             turn: 1,
             restore: None,
         }),
         ClientRequest::RestoreRecoveryPoint(crowbar_protocol::lever::RestoreRecoveryPoint {
+            scope: Default::default(),
             thread: thread(),
             turn: 1,
             restore: Some("r-1".into()),

@@ -157,6 +157,7 @@ impl State {
         self.forget_drag_press();
         self.end_idle_art();
         self.lock.engage();
+        self.end_workspace_previews_where(|_| true);
         self.recorder_lock_changed();
         if self.recorder_holds_session() {
             let timer = self.set_timer(Instant::now() + LOCK_SCREEN_HELD_WITHIN, TimerKey::LockScreenHeld);

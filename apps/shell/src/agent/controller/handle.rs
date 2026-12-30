@@ -931,6 +931,15 @@ impl AgentController {
         self.shares
             .check_destinations(&self.state, &self.project, &event, &mut effects);
         match event {
+            AgentEvent::FilesReviewed { serial, result } => {
+                if let Some(view) = self.unfolded.changes.as_mut()
+                    && self.state.thread() == Some(&view.thread)
+                    && view.receive_files(serial, result)
+                {
+                    effects.push(AgentEffect::NotifyDrawer);
+                }
+                return effects;
+            }
             AgentEvent::Changes {
                 thread,
                 turn,
@@ -2001,6 +2010,8 @@ impl AgentController {
                     self.slash_menu.dismiss_for(self.composer.current_draft.clone());
                     self.reconcile_ui(&mut effects);
                     effects.push(AgentEffect::NotifyDrawer);
+                } else if self.unfolded.changes.as_ref().is_some_and(|view| view.undo.is_some()) {
+                    self.apply_action(ThreadAction::UndoFiles(super::UndoAction::Cancel), &mut effects);
                 } else if self.unfolded.changes.is_some() {
                     self.apply_action(ThreadAction::ChangeView, &mut effects);
                 } else if self.unfolded.open_subagent.is_some() {

@@ -22,7 +22,7 @@ use crate::agent::slash::Run;
 use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance, Snapshot};
 pub(crate) use crate::compositor::{ShareKind, ShareScope, YoloDuration};
 use crowbar_protocol::lever::{
-    SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW, Switches,
+    RecoveryScope, SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW, Switches,
 };
 use crowbar_protocol::quote::{MAX_PATH_CHARS, MAX_TITLE_CHARS, MAX_URL_CHARS};
 
@@ -279,6 +279,16 @@ pub(super) struct PendingRetry {
     pub(super) stage: RetryStage,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum UndoAction {
+    Choose,
+    Select(RecoveryScope),
+    TakeBack(String),
+    Apply(String),
+    Retry,
+    Cancel,
+}
+
 /// Actions triggered by the person from the Agent drawer's controls and shortcuts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ThreadAction {
@@ -477,6 +487,7 @@ pub(crate) enum ThreadAction {
         subagent: Option<String>,
     },
     Context(u64),
+    UndoFiles(UndoAction),
     ChangeView,
     Changes {
         thread: String,

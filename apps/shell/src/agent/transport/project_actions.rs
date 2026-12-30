@@ -4,7 +4,9 @@ use super::{
     AgentEvent, ClientRequest, FramedStream, INIT_DEADLINE, MAX_FRAME, Reply, SURFACE_VERSION, Sender,
     read_message_before, read_reply,
 };
-use crate::agent::types::{CopyResponse, LaunchOutcome, PairedAnswer, PairedJob, RunFailure, SavedAction};
+use crate::agent::types::{
+    CopyResponse, FileRequest, FileResult, LaunchOutcome, PairedAnswer, PairedJob, RunFailure, SavedAction,
+};
 use crowbar_protocol::lever::{
     CancelProjectCopy, CancelProjectScript, CheckWorkFolder, CreateProjectCopy, ErrorCode, LaunchThread, ListProjects,
     MAX_PROJECT_ACTION_COMMAND_BYTES, MAX_PROJECT_ACTIONS, ProjectCopies, ProjectCopy, ProjectScriptRun, RemoveCopies,
@@ -274,6 +276,12 @@ impl ProjectActions {
         }
     }
 
+    pub(super) fn review_files(&self, request: FileRequest) -> Result<FileResult, String> {
+        let start = Instant::now();
+        let mut stream = self.connect(start + INIT_DEADLINE).ok_or(OFFLINE)?;
+        exchange_files(&mut stream, request, start)
+    }
+
     pub(super) fn versions(&self, query: crowbar_protocol::lever::VersionsRequest) -> Result<CopyResponse, String> {
         let deadline = Instant::now() + COPY_DEADLINE;
         let mut stream = self.connect(deadline).ok_or(OFFLINE)?;
@@ -496,6 +504,19 @@ impl ProjectActions {
     }
 }
 
+fn exchange_files(stream: &mut FramedStream, request: FileRequest, start: Instant) -> Result<FileResult, String> {
+    let (request, timeout) = match request {
+        FileRequest::Preview(request) => (ClientRequest::PreviewRecoveryPoint(request), LOOK_DEADLINE),
+        FileRequest::Restore(request) => (ClientRequest::RestoreRecoveryPoint(request), COPY_DEADLINE),
+    };
+    match exchange(stream, &request, start + timeout) {
+        Some(Reply::RecoveryPreview(view)) => Ok(FileResult::Preview(view)),
+        Some(Reply::RecoveredFiles(done)) => Ok(FileResult::Restored(Box::new(done))),
+        Some(Reply::Error { message, .. }) => Err(message),
+        _ => Err("Lever couldn’t confirm the result. Review the files before trying again.".into()),
+    }
+}
+
 fn exchange(stream: &mut FramedStream, request: &ClientRequest, deadline: Instant) -> Option<Reply> {
     stream.write_frame_before(request, deadline).ok()?;
     reply_before(stream, deadline)
@@ -594,6 +615,35 @@ pub(crate) mod tests {
         drop(peer);
         drop(listener);
         waiting.join().unwrap()
+    }
+
+    #[test]
+    fn selective_undo_waits_for_the_write_receipt_beyond_the_preview_deadline() {
+        let (client, mut peer) = UnixStream::pair().unwrap();
+        let mut stream = FramedStream::from_stream(client, MAX_FRAME);
+        let restore = serde_json::from_value(serde_json::json!({
+            "thread":"story", "turn":1, "digest":"confirmed"
+        }))
+        .unwrap();
+        let done = serde_json::from_value(serde_json::json!({
+            "thread":"story", "turn":1, "restored":["draft"], "restore":"saved"
+        }))
+        .unwrap();
+        peer.write_all(&encode_frame(&Reply::RecoveredFiles(done))).unwrap();
+        let started = Instant::now().checked_sub(LOOK_DEADLINE).unwrap();
+        let result = exchange_files(&mut stream, FileRequest::Restore(restore), started);
+        assert!(
+            matches!(&result, Ok(FileResult::Restored(done)) if done.restore.as_deref() == Some("saved")),
+            "{result:?}"
+        );
+        assert!(matches!(request(&mut peer), ClientRequest::RestoreRecoveryPoint(_)));
+        let preview = serde_json::from_value(serde_json::json!({"thread":"story", "turn":1})).unwrap();
+        let page = serde_json::from_value(serde_json::json!({
+            "thread":"story", "turn":1, "at":1, "folders":["/Book"], "base":"/Book", "digest":"first", "files":[]
+        }))
+        .unwrap();
+        peer.write_all(&encode_frame(&Reply::RecoveryPreview(page))).unwrap();
+        assert!(exchange_files(&mut stream, FileRequest::Preview(preview), started).is_err());
     }
 
     #[test]

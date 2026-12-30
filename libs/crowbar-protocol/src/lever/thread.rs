@@ -1037,6 +1037,8 @@ impl TaskSummary {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskHistory {
     pub thread: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub archived: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<TaskParent>,
     pub tasks: Vec<TaskSummary>,

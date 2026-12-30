@@ -31,7 +31,8 @@ def controls(view, parent, pair, draft):
     links = [(t['id'], t['child']['thread']) for t in tasks]
     if links != [(a['task'], a['child']) for a in pair]:
         return None
-    return {c['id']: c['y'] for c in view['controls'] if c['id'].startswith(('task:', 'task-workspace:', 'task-bring:'))}
+    actions = ('task:', 'task-workspace:', 'task-bring:', 'task-preview-visit:')
+    return {c['id']: c['y'] for c in view['controls'] if c['id'].startswith(actions)}
 
 
 def ownership(context, expected, caller):
@@ -127,29 +128,54 @@ def run(session):
         names = {row, visit, bring, 'task:' + left['task'], 'task-workspace:' + left['task'],
                  f"task-bring:{left['task']}:{editor}"}
 
-        def ready():
-            found = controls(session.agent_view(), parent, pair, NOTE)
-            return found if found and found.keys() == names else None
+        previews = set()
+
+        def ready(latest=False):
+            view = session.agent_view()
+            if latest and 'newest' in side.controls(view):
+                return None
+            found = controls(view, parent, pair, NOTE)
+            return found if found and found.keys() == names | previews else None
 
         session.type(NOTE)
         session.wait('The drawer has the finished assignments and the unsent draft',
                      lambda: controls(session.agent_view(), parent, pair, NOTE) is not None)
         if 'newest' in side.controls(session.agent_view()):
             stub.click_control('newest', click=session.click)
-        start = session.wait('Both assignments have separate conversation and workspace controls', ready)
-        session.scroll(1080, 420, direction='up')
-        before = session.wait('The drawer is partway up the record',
-                              lambda: (place := ready()) and place[visit] > start[visit] and place)
-        session.check('Both live owners match their receipts', at(session.snapshot(), home, None, initial))
+        session.wait('Both assignments have separate conversation and workspace controls', ready)
         drawer.frame(session, 'workspace-01-rows', min_canvas=0.20)
-        stub.click_control(visit, click=session.click)
+        for task, app in [(left, 'Editor'), (right, 'Files')]:
+            stub.click_control('task-preview:' + task['task'], click=session.click)
+            previews.add('task-preview-visit:' + task['task'])
+            session.wait(f'{app} has a live preview and the draft has no shares', ready)
+        session.scroll(1080, 420, direction='up', count=12)
+        session.wait('Scrolling away hides both assignments and pictures',
+                     lambda: controls(session.agent_view(), parent, pair, NOTE) == {})
+        session.scroll(1080, 420, direction='down', count=24)
+        before = session.wait('Both pictures return above the draft without another press', lambda: ready(latest=True))
+        session.check('Both live owners match their receipts', at(session.snapshot(), home, None, initial))
+        drawer.frame(session, 'workspace-02-previews', min_canvas=0.20)
+        stub.click_control('task-preview-visit:' + right['task'], click=session.click)
         session.wait('Sources shows Files while the parent keeps the same place and draft',
                      lambda: at(session.snapshot(), home, right['child'], initial) and ready() == before)
-        drawer.frame(session, 'workspace-02-visit', min_canvas=0.20)
+        drawer.frame(session, 'workspace-03-visit', min_canvas=0.20)
         stub.click_control(visit, click=session.click)
         session.wait('Back restores the numbered workspace and the same row positions',
                      lambda: at(session.snapshot(), home, None, initial) and ready() == before)
-        drawer.frame(session, 'workspace-03-back', min_canvas=0.20)
+        drawer.frame(session, 'workspace-04-back', min_canvas=0.20)
+        for task in pair:
+            stub.click_control('task-preview:' + task['task'], click=session.click)
+        previews.clear()
+        start = session.wait('Hiding both previews leaves the original controls and draft', ready)
+        session.scroll(1080, 420, direction='up')
+        before = session.wait('The drawer is partway up the record',
+                              lambda: (place := ready()) and place[visit] > start[visit] and place)
+        stub.click_control(visit, click=session.click)
+        session.wait('Visit works without previews and keeps the reading position',
+                     lambda: at(session.snapshot(), home, right['child'], initial) and ready() == before)
+        stub.click_control(visit, click=session.click)
+        session.wait('Back keeps the same position without previews',
+                     lambda: at(session.snapshot(), home, None, initial) and ready() == before)
         session.type(' here')
         session.wait('The keyboard continues the unsent parent draft',
                      lambda: controls(session.agent_view(), parent, pair, NOTE + ' here'))
@@ -161,10 +187,10 @@ def run(session):
                      lambda: at(session.snapshot(), home, None, moved) and
                      (place := controls(session.agent_view(), parent, pair, NOTE + ' here'))
                      and place.keys() == names - {visit, bring})
-        drawer.frame(session, 'workspace-04-brought', min_canvas=0.20)
+        drawer.frame(session, 'workspace-05-brought', min_canvas=0.20)
         stub.click_control(row, click=session.click)
         session.wait('The child opens without a workspace preview', lambda: side.visible(session.agent_view(), right['child']))
-        drawer.frame(session, 'workspace-05-child', min_canvas=0.20)
+        drawer.frame(session, 'workspace-06-child', min_canvas=0.20)
         session.key('esc')
         session.wait('Back keeps the parent and its unsent text',
                      lambda: controls(session.agent_view(), parent, pair, NOTE + ' here'))

@@ -122,6 +122,10 @@ impl AgentRenderSnapshot {
         child::assignment(self.parent_state.as_deref(), &self.state, turn)
     }
 
+    pub(crate) fn overlaps(&self) -> &[crowbar_protocol::lever::TaskOverlap] {
+        child::task_in_front(self.parent_state.as_deref(), &self.state).map_or(&[], |task| task.overlaps.as_slice())
+    }
+
     pub(crate) fn waits_for_delegates(&self) -> bool {
         child::waits_for_delegates(self.parent_state.as_deref(), &self.state)
     }

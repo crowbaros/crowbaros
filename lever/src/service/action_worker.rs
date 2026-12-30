@@ -10,7 +10,7 @@ mod videos;
 mod viewed;
 
 pub(super) use capabilities::CapabilityJob;
-pub(super) use definitions::{InstructionsRead, SessionRead};
+pub(super) use definitions::{SessionRead, SkillLookup, SkillRead};
 pub(super) use images::viewed_reply;
 pub(super) use videos::{VideoJob, VideoNews, VideoPlace};
 pub(super) use viewed::{CapturePlace, Sight, ViewedCall, ViewedJob, is_own_tool, runs_code, share_out};
@@ -56,6 +56,7 @@ pub(super) struct FinishedActions {
     pub(super) offers: Vec<ViewerOffer>,
     pub(super) prepared: Vec<PreparedAct>,
     pub(super) sessions: Vec<SessionRead>,
+    pub(super) skills: Vec<SkillRead>,
 }
 
 /// The act as root `text` holds, if it is the action that was called.
@@ -161,9 +162,10 @@ impl PendingActions {
         thread: &str,
         turn: u64,
         context: crowbar_protocol::lever::DefinitionContext,
-    ) -> std::task::Poll<InstructionsRead> {
+        prefix: Option<crate::harness::InstructionPrefix>,
+    ) -> std::task::Poll<crate::guidance::InstructionsRead> {
         self.definitions
-            .read_for_session(thread, turn, context, self.wake_tx.as_ref())
+            .read_for_session(thread, turn, context, prefix, self.wake_tx.as_ref())
     }
 
     pub(super) fn inspect_guidance(
@@ -172,6 +174,10 @@ impl PendingActions {
         inspection: crate::guidance::Inspection,
     ) -> super::wire::RequestOutcome {
         self.definitions.inspect(peer, inspection, self.wake_tx.as_ref())
+    }
+
+    pub(super) fn read_skill(&mut self, lookup: SkillLookup) -> Result<(), &'static str> {
+        self.definitions.read_skill(lookup, self.wake_tx.as_ref())
     }
 
     pub(super) fn wake_fd(&self) -> Option<RawFd> {
@@ -336,7 +342,8 @@ impl PendingActions {
         self.drain_wake();
         let mut replies = self.image_launches.drain_replies();
         let mut sessions = Vec::new();
-        replies.extend(self.definitions.completed(&mut sessions));
+        let mut skills = Vec::new();
+        replies.extend(self.definitions.completed(&mut sessions, &mut skills));
         while let Ok((peer_id, req_id, mut ok, mut text)) = self.rx.try_recv() {
             if self.active.get(&peer_id).is_some_and(|e| e.req_id == req_id)
                 && let Some(entry) = self.active.remove(&peer_id)
@@ -387,6 +394,7 @@ impl PendingActions {
             offers,
             prepared,
             sessions,
+            skills,
         }
     }
 

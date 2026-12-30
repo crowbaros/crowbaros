@@ -54,6 +54,11 @@ class TaskWorkspace(unittest.TestCase):
             return work.controls(current, 'parent', PAIR, work.NOTE)
 
         self.assertEqual(place(view), {button['id']: 480})
+        toggles = [dict(id='task-preview:' + row['id'], y=450) for row in rows]
+        self.assertEqual(place(dict(view, controls=[button, *toggles])), place(view))
+        pictures = [dict(id='task-preview-visit:' + row['id'], y=y) for row, y in zip(rows, [225, 525], strict=True)]
+        self.assertEqual(place(dict(view, controls=[button, *toggles, *pictures])),
+                         {button['id']: 480, 'task-preview-visit:draft': 225, 'task-preview-visit:sources': 525})
         self.assertNotEqual(place(view), place(dict(view, controls=[dict(button, y=460)])))
         self.assertIsNone(place(dict(view, draft='')))
         for change in [dict(thread='two'), dict(list_view=True), dict(active_allowances=['window']),
