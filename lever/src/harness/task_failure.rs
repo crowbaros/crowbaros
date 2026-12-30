@@ -142,6 +142,7 @@ fn known(error: Option<&str>, never_sent: bool) -> Option<&'static str> {
         Some(reason) if reason == DelegateStatus::NotSignedIn.label() => {
             "The harness needs a sign-in. Open Lever Settings to connect it."
         }
+        Some(reason) if reason == DelegateStatus::SignInUnknown.label() => crate::probe::SIGN_IN_UNKNOWN,
         _ => return None,
     })
 }

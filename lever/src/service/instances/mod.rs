@@ -733,7 +733,7 @@ impl Service {
         if batch.generation >= self.instances.settings_probe_gen {
             match batch.results {
                 ProbeBatchResults::Full(results) => {
-                    for (id, res) in results {
+                    for (id, mut res) in results {
                         let first = self.instances.first_checks.remove(&id);
                         if let Some(config) = self.instances.settings().instance(&id) {
                             let version_changed = config.enabled
@@ -753,10 +753,19 @@ impl Service {
                                             verified.version_changed
                                         },
                                     );
-                            let was_locked = self.instances.probed.get(&id).is_some_and(|p| p.keyring_locked);
-                            if self.instances.probed.get(&id) != Some(&res)
-                                || first && res.state == InstanceState::NotSignedIn
+                            let known = self.instances.probed.get(&id);
+                            if res.state == InstanceState::SignInUnknown
+                                && let Some(active) = known
+                                && active.state == InstanceState::SignedIn
+                                && active.sensitive_env_set == res.sensitive_env_set
                             {
+                                res.state = InstanceState::SignedIn;
+                                res.signed_in_as.clone_from(&active.signed_in_as);
+                                res.account.clone_from(&active.account);
+                                res.state_detail = None;
+                            }
+                            let was_locked = known.is_some_and(|p| p.keyring_locked);
+                            if known != Some(&res) || first && res.state == InstanceState::NotSignedIn {
                                 changed = true;
                             }
                             if was_locked && !res.keyring_locked {
@@ -1032,7 +1041,7 @@ impl Service {
                     if quick.version.is_none() {
                         quick.version.clone_from(&existing.version);
                     }
-                    if quick.signed_in_as.is_none() {
+                    if !checks_sign_in(inst) && quick.signed_in_as.is_none() {
                         quick.signed_in_as.clone_from(&existing.signed_in_as);
                     }
                 }
@@ -1054,7 +1063,9 @@ impl Service {
                     if quick.state == InstanceState::Locked {
                         quick.state = if !inst.enabled {
                             InstanceState::Off
-                        } else if !matches!(existing.state, InstanceState::Off | InstanceState::Locked) {
+                        } else if !checks_sign_in(inst)
+                            && !matches!(existing.state, InstanceState::Off | InstanceState::Locked)
+                        {
                             existing.state
                         } else {
                             factory::describe(inst.kind).unknown_signin_state()
