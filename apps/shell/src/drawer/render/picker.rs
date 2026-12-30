@@ -647,7 +647,7 @@ impl AgentSurface {
     ) -> Div {
         const SETTING_HEIGHT: f32 = 24.;
         let delegate = state.task_parent().is_some();
-        if !state.mode_options_available() || delegate && state.instance_unusable().is_some() {
+        if !state.mode_options_available() {
             return div().flex_1().h(view.palette.grow(SETTING_HEIGHT));
         }
         let chrome::ComposerView { column, palette: p, .. } = view;

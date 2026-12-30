@@ -2996,11 +2996,13 @@ impl AgentSurface {
                 }))
                 .child(send)
         } else if compact_toolbar {
+            let mode = is_child && state.mode_options_available();
             toolbar
                 .items_center()
                 .justify_between()
-                .when(is_child && state.mode_options_available(), |row| row.child(settings))
-                .child(buttons.unwrap_or_else(div))
+                .when(is_child, |row| row.gap(px(4.)))
+                .when(mode, |row| row.child(settings))
+                .child(buttons.unwrap_or_else(div).when(mode, |buttons| buttons.mr(px(8.))))
                 .children(progress)
                 .child(send)
         } else if stacked && !inline_settings {
@@ -3050,9 +3052,10 @@ impl AgentSurface {
             controller.menu.as_ref(),
         );
         let list_open = self.picker_open || controller.share_menu.is_some() || menu.is_some();
+        let question_with_warnings = question.is_some() && !controller.overlaps().is_empty();
         let area = div()
             .when_else(
-                list_open || tight,
+                list_open || tight || question_with_warnings,
                 |d| d.flex().flex_col().min_h_0(),
                 gpui::Styled::flex_none,
             )

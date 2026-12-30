@@ -1150,7 +1150,8 @@ impl Render for AgentSurface {
         let this = cx.entity().downgrade();
 
         let showing_turns = in_thread && changes.is_none();
-        let fill_thread = !inline_question || (showing_turns && self.scroll.active.is_list());
+        let fill_thread =
+            !inline_question || !controller.overlaps().is_empty() || (showing_turns && self.scroll.active.is_list());
         if !showing_project_form && !split && state.list_view() {
             self.focus_list_start(window, cx);
         }

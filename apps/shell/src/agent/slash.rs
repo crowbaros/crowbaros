@@ -96,6 +96,12 @@ impl DrawerAction for Own {
                 "The assignment sets this thread’s access. {}",
                 parent.access.description()
             )),
+            Own::Mode
+                if state.task_parent().is_some()
+                    && let Some(problem) = state.instance_unusable() =>
+            {
+                Some(problem.fixed_harness_hint().into())
+            }
             Own::Model | Own::Effort | Own::Project if state.task_parent().is_some() => {
                 Some("The assignment sets this thread’s Model, effort and project.".into())
             }

@@ -134,6 +134,34 @@ fn an_open_delegate_accepts_only_offered_modes_from_the_composer_or_slash_comman
 }
 
 #[test]
+fn an_open_delegate_explains_why_its_modes_are_unavailable_when_its_harness_is_off() {
+    use crate::agent::wire::parse_agent_event;
+    use serde_json::json;
+
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    act(&mut ctrl, ThreadAction::Open("child".into()));
+    for record in [
+        json!({"reply":"instances","instances":[
+            {"id":"work","name":"Work","kind":"claude-code","program":"claude","enabled":false,"state":"off"},
+            {"id":"other","name":"OpenCode","kind":"opencode","program":"opencode","enabled":true,"state":"signed-in"}
+        ]}),
+        json!({"reply":"resumed","thread":"child","instance":"work","model":"example","mode":"full-access",
+            "parent":{"thread":"parent","turn":1,"task":"fix","group":"work","access":"parent"},
+            "turns":[{"turn":1,"state":"done","message":"Fix the limit"}]}),
+    ] {
+        ctrl.handle_event(parse_agent_event(&record).unwrap());
+    }
+    let state = ctrl.state();
+    assert!(!state.active_instance_enabled());
+    let menu = slash::menu("/mode ", state, None).unwrap();
+    let hint = state.instance_unusable().unwrap().fixed_harness_hint();
+    assert_eq!(menu.note.as_deref(), Some(hint));
+    assert!(menu.wants.is_none() && menu.items.is_empty());
+    assert!(matches!(slash::resolve("/mode ask-first", state), slash::Resolve::Refuse(why) if why == hint));
+}
+
+#[test]
 fn an_open_delegate_reports_levers_reason_when_its_parent_prevents_a_mode_change() {
     use crate::agent::wire::parse_agent_event;
     use serde_json::json;

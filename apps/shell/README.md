@@ -1777,15 +1777,18 @@ exercise the choices and verify which prompts reach the harness.
   If the child was given its parent’s access, choose its mode in the message
   box between turns. Tab to the current mode and press Enter, then Tab or
   Shift+Tab to a choice and press Enter. Escape returns to the draft.
-  `/mode` offers the same choices. Lever explains a refusal and leaves the
-  current mode selected. A stricter choice holds when the parent’s limit
+  `/mode` offers the same choices. If the harness is off, it tells you
+  where to turn it on. When a new turn starts during a choice, the picker
+  closes and focus returns to the draft. Lever explains a refusal and leaves
+  the current mode selected. A stricter choice holds when the parent’s limit
   tightens and lifts again. **Detach** removes that limit. An explicit
   restriction such as **Files only** stays in force even after detaching,
   with an explanation in the header and no mode control.
   [Overlapping edits](../../lever/README.md#overlapping-edits) appear below
   the header, with **Stop** in reach. Each warning names the file and the other
   thread. It updates without taking keyboard focus. An unavailable parent
-  leaves no old warnings on display.
+  leaves no old warnings on display. Restoring the parent refreshes the
+  assignment and its warnings.
   **Back** (`review-back`) returns to the parent. At 760 pixels wide the
   drawer shows the parent conversation beside the child. Read replies as
   they arrive or open a sibling. **Reply in parent** returns to the parent

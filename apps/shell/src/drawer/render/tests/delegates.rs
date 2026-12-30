@@ -111,22 +111,36 @@ fn an_open_delegate_keeps_the_answer_and_stop_in_reach_when_edits_overlap(cx: &m
     question_with_warnings(
         Drawer::open(cx, 420.),
         &[(420., 480.), (360., 540.), (420., 580.), (420., 640.)],
+        false,
     );
 }
 
 #[test]
 fn an_open_delegate_keeps_large_question_options_in_reach_when_edits_overlap() {
-    let (mut cx, model) = large_text_drawer(child_drawer);
-    cx.update(crate::ui::bind_keys);
-    cx.update(crate::composer::bind);
-    question_with_warnings(
-        Drawer::with_model(&mut cx, 360., model),
-        &[(360., 540.), (360., 720.), (760., 800.)],
-    );
+    for independent in [false, true] {
+        let (mut cx, model) = large_text_drawer(child_drawer);
+        cx.update(crate::ui::bind_keys);
+        cx.update(crate::composer::bind);
+        question_with_warnings(
+            Drawer::with_model(&mut cx, 360., model),
+            &[
+                (360., 540.),
+                (360., 560.),
+                (360., 688.),
+                (360., 689.),
+                (360., 700.),
+                (360., 720.),
+                (360., 760.),
+                (760., 800.),
+            ],
+            independent,
+        );
+    }
 }
 
-fn question_with_warnings(mut drawer: Drawer<'_>, sizes: &[(f32, f32)]) {
+fn question_with_warnings(mut drawer: Drawer<'_>, sizes: &[(f32, f32)], independent: bool) {
     drawer.win.simulate_resize(size(px(sizes[0].0), px(sizes[0].1)));
+    drawer.happens(super::picker_instances(true));
     drawer.open_child();
     let options: Vec<_> = (1..=9)
         .map(|n| {
@@ -135,13 +149,14 @@ fn question_with_warnings(mut drawer: Drawer<'_>, sizes: &[(f32, f32)]) {
         })
         .collect();
     drawer.hear(
-        &json!({"reply":"resumed","thread":"child","working":true,"mode":"ask-first",
-        "parent":{"access":"parent","thread":"parent","turn":1,"group":"retry","task":"fix"},
+        &json!({"reply":"resumed","thread":"child","working":true,"mode":"full-access","instance":"work","model":"example","effort":"high",
+        "parent":{"access":"parent","thread":"parent","turn":1,"group":"retry","task":"fix","independent":independent},
         "turns":[{"turn":1,"state":"working","message":"Fix the limit","answer":"Checking the tests. ".repeat(40),
             "requests":[{"request":"question","kind":"question","state":"waiting","title":"Scope",
                 "questions":[{"id":"which","prompt":"Which scenarios should I check?", "options":options}]}]}]}),
     );
     let mut row = task("working");
+    row["independent"] = json!(independent);
     drawer.hear(&json!({"reply":"task-parent","thread":"child","parent":parent(&[row.clone()])}));
     drawer.type_draft("Include the restart case.");
     let scale = drawer.win.update(|w, _| f64::from(w.scale_factor()));
@@ -157,7 +172,8 @@ fn question_with_warnings(mut drawer: Drawer<'_>, sizes: &[(f32, f32)]) {
     for &(width, height) in sizes {
         drawer.win.simulate_resize(size(px(width), px(height)));
         drawer.win.run_until_parked();
-        let stop = shown(drawer.win, Role::Button, "Stop task")[0];
+        let stop_label = if independent { "Stop thread" } else { "Stop task" };
+        let stop = shown(drawer.win, Role::Button, stop_label)[0];
         let warnings = shown(drawer.win, Role::Group, "Overlapping edits")[0];
         let submit = shown(drawer.win, Role::Button, "Submit answer")
             .first()
@@ -176,10 +192,13 @@ fn question_with_warnings(mut drawer: Drawer<'_>, sizes: &[(f32, f32)]) {
             stop.y1 <= warnings.y0
                 && warnings.y1 < details[0].y0
                 && details[0].y0 <= first.y0
+                && first.y1 - first.y0 >= stop.y1 - stop.y0
                 && first.y1 <= details[0].y1 + scale
                 && details[0].y1 <= submit.y0
+                && submit.x1 <= f64::from(width) * scale
+                && submit.y1 - submit.y0 + scale >= stop.y1 - stop.y0
                 && submit.y1 <= f64::from(height) * scale,
-            "{width} × {height}: {stop:?} {warnings:?} {details:?} {first:?} {submit:?}"
+            "{width} × {height}, independent={independent}: {stop:?} {warnings:?} {details:?} {first:?} {submit:?}"
         );
         assert!(drawer.composer_focused());
     }
@@ -401,6 +420,55 @@ fn an_independent_delegate_can_leave_a_mode_missing_from_a_late_offer(cx: &mut T
     assert!(drawer.commands.try_iter().any(|command| matches!(command,
         AgentCommand::SetMode { thread, mode } if thread == "child" && mode == "ask-first")));
     assert!(drawer.composer_focused());
+}
+
+#[gpui::test]
+fn an_open_delegate_leaves_space_between_file_paths_and_send(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 360.);
+    open_delegate(&mut drawer, DelegateAccess::Parent, false, false);
+    let scale = drawer.win.update(|w, _| f64::from(w.scale_factor()));
+    let paths = shown(drawer.win, Role::Button, "Insert file paths only")[0];
+    let send = shown(drawer.win, Role::Button, "Send message")[0];
+    assert!(paths.x1 + 4. * scale <= send.x0, "{paths:?} {send:?}");
+}
+
+#[gpui::test]
+fn an_open_delegate_keeps_the_fixed_harness_status_on_the_left_while_it_is_off(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 420.);
+    open_delegate(&mut drawer, DelegateAccess::Parent, false, false);
+    drawer.happens(super::picker_instances(false));
+    let scale = drawer.win.update(|w, _| f64::from(w.scale_factor()));
+    let status = shown(drawer.win, Role::Status, "Work (Off)")[0];
+    let settings = shown(drawer.win, Role::Button, "Lever Settings")[0];
+    let send = shown(drawer.win, Role::Button, "Send message")[0];
+    assert!(
+        status.x0 <= 50. * scale && status.x1 <= settings.x0 && settings.x1 + 4. * scale <= send.x0,
+        "{status:?} {settings:?} {send:?}"
+    );
+    assert!(drawer.win.debug_bounds("composer-access").is_none());
+}
+
+#[test]
+fn an_open_delegate_explains_fixed_access_on_a_short_window_with_large_text() {
+    let (mut cx, model) = large_text_drawer(child_drawer);
+    let mut drawer = Drawer::with_model(&mut cx, 360., model);
+    for access in DelegateAccess::ALL.into_iter().filter(|access| access.limited()) {
+        open_delegate(&mut drawer, access, false, true);
+        for height in [480., 560., 700., 760.] {
+            drawer.win.simulate_resize(size(px(360.), px(height)));
+            drawer.win.run_until_parked();
+            let limit = drawer
+                .win
+                .debug_bounds("child-access-limit")
+                .unwrap_or_else(|| panic!("Missing {access:?} explanation at {height}: {:?}", drawer.labels()));
+            assert!(limit.size.height > px(0.) && limit.bottom() < px(height), "{limit:?}");
+            assert!(drawer.win.debug_bounds("composer-access").is_none());
+            assert!(!shown(drawer.win, Role::Button, "Stop task").is_empty());
+            let scale = drawer.win.update(|w, _| f64::from(w.scale_factor()));
+            let send = shown(drawer.win, Role::Button, "Send message")[0];
+            assert!(send.y1 <= f64::from(height) * scale, "{access:?} at {height}: {send:?}");
+        }
+    }
 }
 
 #[gpui::test]

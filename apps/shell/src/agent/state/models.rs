@@ -870,7 +870,7 @@ impl AgentState {
                 .thread_instance
                 .parent
                 .as_deref()
-                .is_none_or(|parent| !parent.access.limited())
+                .is_none_or(|parent| !parent.access.limited() && self.instance_unusable().is_none())
     }
 
     pub(crate) fn selection_busy(&self) -> bool {
