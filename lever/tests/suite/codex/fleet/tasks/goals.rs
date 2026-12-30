@@ -2,7 +2,7 @@ mod linked;
 
 use super::*;
 
-fn conversation(machine: &mut Machine) -> (Value, Value) {
+fn first_message(machine: &mut Machine, mode: &str, text: &str) -> Value {
     let folder = machine.directory.0.join("Book");
     std::fs::create_dir(&folder).unwrap();
     let person = &mut machine.person;
@@ -13,13 +13,17 @@ fn conversation(machine: &mut Machine) -> (Value, Value) {
         person,
         json!({
             "op":"send","project":project,"conversation":project,"cwd":folder,"instance":"fixture",
-            "mode":"unrestricted","text":"Check references","draft_key":"first"
+            "mode":mode,"text":text,"draft_key":"first"
         }),
     );
     assert_eq!(first["reply"], "sent", "{first}");
     first["thread"].as_str().unwrap().clone_into(&mut machine.thread);
+    project
+}
+
+fn first_goal(machine: &mut Machine, project: &Value) -> (Value, Value) {
+    let person = &mut machine.person;
     let thread = &machine.thread;
-    assert_eq!(text_of(&turn_events(person, thread, 1)), "answered");
     let changed = call(
         person,
         json!({
@@ -29,6 +33,31 @@ fn conversation(machine: &mut Machine) -> (Value, Value) {
     );
     assert_eq!(changed["reply"], "goal-changed", "{changed}");
     let goal = &changed["goal"]["goal"];
+    let read = json!({"op":"project-goals","project":project,"thread":thread,"version":1});
+    let stop = json!({
+        "op":"change-goal","project":project,"thread":thread,"version":1,"key":format!("{:032x}",2),
+        "change":{"kind":"stop","goal":goal,"expected_revision":1}
+    });
+    (read, stop)
+}
+
+fn conversation(machine: &mut Machine) -> (Value, Value) {
+    let project = first_message(machine, "unrestricted", "Check references");
+    assert_eq!(
+        text_of(&turn_events(&mut machine.person, &machine.thread, 1)),
+        "answered"
+    );
+    let (read, stop) = first_goal(machine, &project);
+    message_goal(machine, &read, &stop);
+    (read, stop)
+}
+
+fn message_goal(machine: &mut Machine, read: &Value, stop: &Value) {
+    let project = &read["project"];
+    let person = &mut machine.person;
+    let thread = &machine.thread;
+    let folder = machine.directory.0.join("Book");
+    let goal = &stop["change"]["goal"];
     let start = call(
         person,
         json!({
@@ -38,12 +67,6 @@ fn conversation(machine: &mut Machine) -> (Value, Value) {
     );
     assert_eq!(start["turn"], 2, "{start}");
     assert_eq!(text_of(&turn_events(person, thread, 2)), "answered");
-    let read = json!({"op":"project-goals","project":project,"thread":thread,"version":1});
-    let stop = json!({
-        "op":"change-goal","project":project,"thread":thread,"version":1,"key":format!("{:032x}",2),
-        "change":{"kind":"stop","goal":goal,"expected_revision":1}
-    });
-    (read, stop)
 }
 
 fn assign(origin: &mut Machine, turn: u64, key: &str, assignment: FleetAssignment) -> (String, String) {

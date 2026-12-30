@@ -100,10 +100,14 @@ struct Linked {
 
 impl Linked {
     fn new() -> Self {
+        Self::from_conversation(conversation)
+    }
+
+    fn from_conversation(source: impl FnOnce(&mut Machine) -> (Value, Value)) -> Self {
         let mut origin = Machine::new();
         let mut owner = Machine::new();
         let pair = pair_machines(&origin.lever, &owner.lever);
-        let (read, stop) = conversation(&mut origin);
+        let (read, stop) = source(&mut origin);
         let link = link(&mut origin, &mut owner, &pair, &read);
         Self {
             origin,

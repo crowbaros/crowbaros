@@ -59,10 +59,8 @@ fn a_fifty_kibibyte_paste_cannot_replace_or_send_the_existing_paired_brief(cx: &
     );
 }
 
-#[gpui::test]
-fn a_missing_link_can_only_check_an_uncertain_start_and_never_offers_to_send_it(cx: &mut TestAppContext) {
-    let mut d = Drawer::open(cx);
-    let mut data = pending_stop(&mut d);
+fn uncertain_start(d: &mut Drawer<'_>, unlinked: bool) -> Value {
+    let mut data = pending_stop(d);
     let goal = &mut data["goals"][0];
     goal["revision"] = json!(1);
     goal["state"] = json!("open");
@@ -71,12 +69,60 @@ fn a_missing_link_can_only_check_an_uncertain_start_and_never_offers_to_send_it(
     let status = &mut data["status"]["g-map"];
     status["kind"] = json!("waiting");
     let paired = &mut status["tasks"][0]["paired"];
-    paired["unlinked"] = json!(true);
+    paired["unlinked"] = json!(unlinked);
     paired["view"]["state"] = json!("unsent");
     paired["view"].as_object_mut().unwrap().remove("child");
     deliver(&d.view, d.win, data.clone());
-    tab_to(&mut d, "goal-reconnect:remote", "Reconnect");
+    tab_to(d, "goal-reconnect:remote", "Reconnect");
     d.keys("enter");
+    data
+}
+
+#[gpui::test]
+fn enter_checks_an_uncertain_delivery_even_when_the_link_is_current(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    uncertain_start(&mut d, false);
+    d.win.simulate_input("127.0.0.1:4567");
+    d.keys("enter");
+    let (_, Request::GoalTask { operation }, None) = next(&d) else {
+        panic!()
+    };
+    assert!(
+        matches!(operation.as_ref(), LinkedGoalTask::Status { task, .. } if task == "remote"),
+        "{operation:?}"
+    );
+}
+
+#[gpui::test]
+fn only_an_explicit_retry_may_start_a_saved_assignment_after_an_uncertain_delivery(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    uncertain_start(&mut d, false);
+    assert!(has(d.win, Role::Button, "Check assignment"));
+    assert!(has(d.win, Role::Button, "Retry contact"));
+    d.win.simulate_input("127.0.0.1:4567");
+    tab_to(&mut d, "goal-retry-contact", "Retry contact");
+    d.keys("enter");
+    let (_, Request::GoalTask { operation }, None) = next(&d) else {
+        panic!()
+    };
+    assert!(matches!(*operation, LinkedGoalTask::Sync { task, .. } if task == "remote"));
+}
+
+#[gpui::test]
+fn removing_the_link_while_the_address_is_open_retires_retry_but_keeps_the_receipt_check(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    let mut data = uncertain_start(&mut d, false);
+    data["request"] = pending_stop(&mut d)["request"].clone();
+    data["status"]["g-map"]["tasks"][0]["paired"]["unlinked"] = json!(true);
+    deliver(&d.view, d.win, data);
+    assert!(!has(d.win, Role::Button, "Retry contact"));
+    assert!(has(d.win, Role::Button, "Check assignment"));
+}
+
+#[gpui::test]
+fn a_missing_link_can_only_check_an_uncertain_start_and_never_offers_to_send_it(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    let mut data = uncertain_start(&mut d, true);
     assert!(has(d.win, Role::Button, "Check assignment"));
     assert!(!has(d.win, Role::Button, "Retry contact"));
 

@@ -13,6 +13,16 @@ fn checking_an_uncertain_assignment_cannot_start_it_when_another_client_restores
     assert_eq!(work.paired(&task)["view"]["unconfirmed"], false);
     assert!(work.owner.tasks().is_empty());
     lifecycle::miss_contact(&mut work.origin, &task);
+    {
+        let terminal = crate::codex::promotion::terminal(&work.origin.directory.0, &work.origin.lever);
+        let (ok, status) = terminal(&["project", work.read["project"].as_str().unwrap(), "--status"], "");
+        let receipt = format!("fleet receipt {} {task} IP:PORT", work.origin.thread);
+        let sync = format!("fleet sync {} {task} IP:PORT", work.origin.thread);
+        assert!(
+            ok && status.contains(&receipt) && status.contains(&sync) && status.contains("may start"),
+            "{status}"
+        );
+    }
     let unlinked = call(
         &mut work.origin.person,
         json!({"op":"linked-project","action":"unlink","link":work.link}),
@@ -172,6 +182,11 @@ fn shared_source(declined: bool) {
             resume(&mut work.origin.person, &thread)["turns"][2]["state"] == "stopped"
         });
     }
+    returned(&work, task, group, address, goal, 3);
+}
+
+fn returned(work: &Linked, task: &str, group: &str, address: SocketAddr, goal: &str, after: u64) {
+    let thread = work.origin.thread.clone();
     let mut watcher = handshake(&work.origin.lever.person);
     resume(&mut watcher, &thread);
     work.owner.release(1);
@@ -188,12 +203,12 @@ fn shared_source(declined: bool) {
     wait_until("result delivery or a hold", || {
         matches!(state().0.as_str(), "held" | "delivered" | "suppressed")
     });
-    assert_eq!(state(), ("delivered".to_owned(), None, Some(4)));
-    assert_eq!(groups::report(&mut watcher, &thread, 3)[0]["answer"], "Finding 1");
+    assert_eq!(state(), ("delivered".to_owned(), None, Some(after as i64 + 1)));
+    assert_eq!(groups::report(&mut watcher, &thread, after)[0]["answer"], "Finding 1");
     let recipient: String = db
         .query_row(
-            "SELECT goal FROM goal_turns WHERE thread=?1 AND turn=4",
-            [&thread],
+            "SELECT goal FROM goal_turns WHERE thread=?1 AND turn=?2",
+            rusqlite::params![thread, after as i64 + 1],
             |row| row.get(0),
         )
         .unwrap();
@@ -250,4 +265,123 @@ fn the_person_can_collect_an_independent_childs_original_result_without_controll
         page["status"][work.stop["change"]["goal"].as_str().unwrap()]["tasks"][0]["paired"]["excerpt"],
         "Finding 1"
     );
+}
+
+fn assign_and_receive(mut work: Linked, after: u64) {
+    let (_route, address) = work.owner.route(&work.pair);
+    let task = work.assign("second", "part 1");
+    let started = work.sync(&task, address);
+    assert_eq!(started["response"]["state"], "working", "{started}");
+    let group = started["response"]["id"]["group"].as_str().unwrap();
+    let goal = work.stop["change"]["goal"].as_str().unwrap();
+    returned(&work, &task, group, address, goal, after);
+    let page = call(&mut work.origin.person, work.read);
+    assert!(page["goals"][0].get("scope").is_none(), "{page}");
+}
+
+#[test]
+fn an_ordinary_message_with_a_declined_request_can_become_a_goal_and_receive_a_linked_result() {
+    let work = Linked::from_conversation(|origin| {
+        let project = first_message(origin, "read-only", "run");
+        let approval = waiting(&mut origin.person);
+        let mut drawer = handshake(&origin.lever.surface);
+        let decline = json!({"op":"answer","thread":origin.thread,"request":approval["request"],"answer":"no"});
+        assert_eq!(call(&mut drawer, decline)["reply"], "ok");
+        assert_eq!(text_of(&turn_events(&mut origin.person, &origin.thread, 1)), "decline");
+        first_goal(origin, &project)
+    });
+    assign_and_receive(work, 1);
+}
+
+#[test]
+fn a_failed_ordinary_message_with_a_recorded_prompt_can_become_a_goal_and_receive_a_linked_result() {
+    let work = Linked::from_conversation(|origin| {
+        let project = first_message(origin, "read-only", "Provider unavailable for this handoff");
+        let events = turn_events(&mut origin.person, &origin.thread, 1);
+        assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+        let recorded = origin
+            .db()
+            .execute(
+                "UPDATE turns SET prompted=1 WHERE thread_id=?1 AND turn_number=1 AND state='failed'",
+                [&origin.thread],
+            )
+            .unwrap();
+        assert_eq!(recorded, 1);
+        first_goal(origin, &project)
+    });
+    assign_and_receive(work, 1);
+}
+
+#[test]
+fn a_stopped_ordinary_message_can_receive_a_linked_result_only_after_the_person_resumes() {
+    let mut work = Linked::from_conversation(|origin| {
+        let project = first_message(origin, "unrestricted", "wait");
+        read_until(&mut origin.person, |event| {
+            event["event"] == "text" && event["turn"] == 1
+        });
+        let mut drawer = handshake(&origin.lever.surface);
+        assert_eq!(
+            call(&mut drawer, json!({"op":"stop","thread":origin.thread}))["reply"],
+            "ok"
+        );
+        let events = turn_events(&mut origin.person, &origin.thread, 1);
+        assert_eq!(events.last().unwrap()["event"], "stopped", "{events:?}");
+        first_goal(origin, &project)
+    });
+    let blocked = work.request("blocked", "part 1");
+    let reply = call(&mut work.origin.person, blocked);
+    assert_eq!(reply["reply"], "error", "{reply}");
+    assert!(work.origin.tasks().is_empty());
+    message_goal(&mut work.origin, &work.read, &work.stop);
+    assign_and_receive(work, 2);
+}
+
+#[test]
+fn an_independent_childs_pending_result_stays_ahead_of_eight_newer_completed_receipts() {
+    let mut work = Linked::new();
+    let (_route, address) = work.owner.route(&work.pair);
+    let task = work.assign("pending", "part 1");
+    let child = work.origin.status(&task, address, false).child.unwrap().thread;
+    lifecycle::detach(&mut work.owner, &child);
+    assert_eq!(work.sync(&task, address)["response"]["independent"], true);
+    let mut watcher = handshake(&work.origin.lever.person);
+    resume(&mut watcher, &work.origin.thread);
+    for n in 1..=8 {
+        let recent = work.assign(&format!("recent-{n}"), "Check assigned folder");
+        work.sync(&recent, address);
+        work.owner.wait_for("done", n);
+        assert_eq!(work.sync(&recent, address)["response"]["state"], "done");
+        assert_eq!(
+            groups::report(&mut watcher, &work.origin.thread, n as u64 + 1)[0]["answer"],
+            "Read the findings"
+        );
+    }
+    let mut drawer = handshake(&work.origin.lever.surface);
+    let page = call(&mut drawer, work.read.clone());
+    let goal = work.stop["change"]["goal"].as_str().unwrap();
+    let status = &page["status"][goal];
+    assert_eq!(page["goals"][0]["scope"]["groups"], 1, "{page}");
+    assert_eq!(status["more_tasks"], true);
+    assert_eq!(status["tasks"].as_array().unwrap().len(), 8);
+    let terminal = crate::codex::promotion::terminal(&work.origin.directory.0, &work.origin.lever);
+    let (ok, printed) = terminal(&["project", work.read["project"].as_str().unwrap(), "--status"], "");
+    let command = format!("fleet receipt {} {task} IP:PORT", work.origin.thread);
+    assert_eq!(
+        (status["tasks"][0]["id"].as_str(), ok && printed.contains(&command)),
+        (Some(task.as_str()), true)
+    );
+    assert_eq!(status["tasks"][0]["paired"]["view"]["independent"], true);
+    work.owner.release(1);
+    work.owner.wait_for("done", 9);
+    let (ok, result) = terminal(
+        &["fleet", "receipt", &work.origin.thread, &task, &address.to_string()],
+        "",
+    );
+    assert!(ok && result.contains("Finding 1"), "{result}");
+    assert_eq!(
+        groups::report(&mut watcher, &work.origin.thread, 10)[0]["answer"],
+        "Finding 1"
+    );
+    let page = call(&mut drawer, work.read);
+    assert!(page["goals"][0].get("scope").is_none(), "{page}");
 }
