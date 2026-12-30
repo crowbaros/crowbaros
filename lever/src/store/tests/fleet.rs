@@ -450,3 +450,23 @@ fn an_existing_pairing_reconciles_a_member_saved_without_a_goal_or_check() {
             .is_none()
     );
 }
+
+#[test]
+fn the_store_for_linked_goal_receipts_leaves_the_previous_fleet_database_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let previous = dir.path().join(schema::file_name(74, schema::SCHEMA));
+    let old = Store::open(&previous, 1).unwrap();
+    let receipt = assign(&old, &["B"]).pop().unwrap();
+    old.close().unwrap();
+    let bytes = std::fs::read(&previous).unwrap();
+
+    let path = database_in(dir.path());
+    assert_ne!(path, previous);
+    let current = Store::open(&path, 2).unwrap();
+    assert!(current.list_threads().unwrap().is_empty());
+    current.close().unwrap();
+    assert_eq!(std::fs::read(&previous).unwrap(), bytes);
+    let reopened = Store::open(&previous, 3).unwrap();
+    assert_eq!(stored(&reopened, &receipt.id.task).id, receipt.id);
+    reopened.close().unwrap();
+}

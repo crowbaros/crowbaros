@@ -3569,7 +3569,10 @@ The person socket also carries [fleet requests](fleet.md). A person can
 pair two machines and open a direct route for questions from one local
 thread or [share one project](linked-projects.md) with a selected peer.
 A person using the surface or person socket can inspect and visit a
-linked project. Peers use a separate authenticated protocol with a narrow
+linked project and [send read-only work from its goal](fleet-tasks.md#send-part-of-a-project-goal)
+to a thread offered for assignments. The project conversation keeps
+the goal and revision. The assigned machine owns the child and any
+checks it runs. Peers use a separate authenticated protocol with a narrow
 set of operations. They never receive a connection to either local socket.
 
 Every message on both sockets is framed with a 4-byte unsigned big-endian
@@ -11234,6 +11237,12 @@ Lever never looks for a database with another name. One with another version or
 fingerprint, and a `lever.sqlite`, stay as they are, and the Lever that made one
 opens it again. The person can delete one, with its `-wal` and `-shm` files,
 once they no longer need the Lever that made it.
+
+[Linked goal assignments](fleet-tasks.md#send-part-of-a-project-goal)
+add the goal, destination folder and copy to the saved fleet binding
+and a remote check to the receipt. Their database has a new version.
+Earlier links, assignments and pending Stops remain in the earlier
+database. Use the Lever that made it to follow up that work.
 
 Some indexes are not part of the schema's text, because they only make reads
 faster. Lever adds any that are missing each time it opens its database, so a
