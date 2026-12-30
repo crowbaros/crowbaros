@@ -5988,6 +5988,57 @@ fn a_child_offers_its_own_request_and_says_what_it_can_do_once_independent(cx: &
 }
 
 #[test]
+fn long_running_turns_and_agents_keep_seconds_in_a_narrow_drawer() {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Role, px, size};
+    use serde_json::json;
+    let (mut cx, model) = large_text_drawer(child_drawer);
+    let now = crate::agent::unix_now();
+    model.update(&mut cx, |m, _| {
+        m.preferences.reduced_motion = true;
+        m.agent.handle_event(
+            parse_agent_event(&json!({"reply":"resumed","thread":"parent","working":true,"turns":[{
+                "turn":1,"message":"Review","state":"working","started":now-10800,
+                "subagents":[{"subagent":"helper","title":"Compare the examples","state":"working","started":now-7200}],
+                "tasks":[{"access":"files-only","mode":"read-only+never","id":"test","group":"check",
+                    "purpose":"Check the tests","turn":1,"position":0,"state":"working","instance":"work",
+                    "model":"example","started":now-3600,"child":{"thread":"child","turn":1}}]
+            }]}))
+            .unwrap(),
+        );
+    });
+    let (_, win) = cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(900.)));
+    win.run_until_parked();
+    let scale = f64::from(win.update(|w, _| w.scale_factor()));
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    for prefix in ["Working · 3h ", "2h ", "1h "] {
+        let (label, bounds) = tree
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                let label = node.label()?;
+                (label.starts_with(prefix) && matches!(node.role(), Role::Label | Role::Button | Role::Status))
+                    .then(|| (label, node.bounds().unwrap()))
+            })
+            .unwrap_or_else(|| panic!("missing {prefix}"));
+        assert!(label.ends_with('s'), "{label}");
+        assert!(
+            bounds.x0 >= 0. && bounds.x1 <= 360. * scale && bounds.width() > 0.,
+            "{label} {bounds:?}"
+        );
+    }
+    let handle = win.update(|w, _| w.window_handle());
+    for _ in 0..2 {
+        win.update(gpui::Window::simulate_next_frame);
+        let wakes = win.frame_wake_count(handle);
+        win.executor().advance_clock(std::time::Duration::from_secs(1));
+        win.run_until_parked();
+        assert!(win.frame_wake_count(handle) > wakes);
+    }
+}
+
+#[test]
 fn independent_task_timers_keep_their_position_as_the_digits_change() {
     use crate::agent::wire::parse_agent_event;
     use gpui::{Role, px, size};

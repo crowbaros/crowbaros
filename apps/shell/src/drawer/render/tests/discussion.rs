@@ -1,4 +1,4 @@
-use super::{child_drawer, focus_button, large_text_drawer, press_and_hold};
+use super::{child_drawer, focus_button, focus_button_matching, large_text_drawer, press_and_hold};
 use crate::agent::wire::parse_agent_event;
 use crowbar_protocol::lever::TaskDiscussion;
 use gpui::{Focusable, Role, px, size};
@@ -17,7 +17,7 @@ fn messages_follow_their_group_and_only_the_waiting_child_needs_a_person() {
             {"id":1,"sender":other,"origin":other,"to":"child","kind":"message","text":"I checked both examples."}]}});
     let waiting = json!({"mode":"read-only+never","id":"test","group":"check","turn":1,"position":1,"access":"commands","purpose":"Draft",
         "state":"working","instance":"work","model":"example","waiting":true,
-        "started":crate::agent::unix_now() - 2 * 3600,"child":child});
+        "started":crate::agent::unix_now(),"child":child});
     model.update(&mut cx, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({"reply":"resumed","thread":"parent",
@@ -68,16 +68,9 @@ fn messages_follow_their_group_and_only_the_waiting_child_needs_a_person() {
         );
         bottom = bounds.y1;
     }
-    let name = tree
-        .nodes
-        .iter()
-        .find_map(|(_, node)| {
-            node.label()
-                .filter(|s| node.role() == Role::Button && s.starts_with("Draft · Waiting for you"))
-        })
-        .unwrap();
     win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
-    focus_button(win, name);
+    let name = "Draft · Waiting for you";
+    focus_button_matching(win, name, |label| label.starts_with(name));
     press_and_hold(win, "enter");
     model.update(win, |m, _| {
         assert_eq!(m.agent.state().thread(), Some("child"));

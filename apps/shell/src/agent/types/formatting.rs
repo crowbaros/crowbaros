@@ -33,7 +33,7 @@ pub(crate) fn providers(models: &[ModelInfo]) -> Vec<Provider> {
     out
 }
 
-/// How long a turn worked, as the thread shows it: `8s`, `1m 05s`, `1h 02m`.
+/// How long a turn worked, as the thread shows it: `8s`, `1m 05s`, `1h 02m 05s`.
 pub(crate) fn format_elapsed(seconds: i64) -> String {
     let seconds = seconds.max(0);
     if seconds < 60 {
@@ -41,7 +41,7 @@ pub(crate) fn format_elapsed(seconds: i64) -> String {
     } else if seconds < 3600 {
         format!("{}m {:02}s", seconds / 60, seconds % 60)
     } else {
-        format!("{}h {:02}m", seconds / 3600, (seconds % 3600) / 60)
+        format!("{}h {:02}m {:02}s", seconds / 3600, seconds / 60 % 60, seconds % 60)
     }
 }
 
