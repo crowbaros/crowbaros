@@ -2,6 +2,52 @@ use super::*;
 use proptest::prelude::*;
 
 #[test]
+fn shared_quoted_assignments_keep_delimiters_inside_the_value() {
+    let mut missed = Vec::new();
+    for delimiter in ['&', ';', '#', ',', '[', ']', '?', '!', '.', '*'] {
+        for text in [
+            format!("export PASSWORD='{delimiter}example-private'"),
+            format!("export PASSWORD=\"{delimiter}example-private\""),
+            serde_json::json!({"password":format!("{delimiter}example-private")}).to_string(),
+        ] {
+            if !in_definition(&text) {
+                missed.push(text);
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{missed:?}");
+}
+
+#[test]
+fn shared_project_actions_allow_the_same_public_options_in_compact_and_pretty_json() {
+    for option in [
+        "--token-limit 10",
+        "--token-limit=10",
+        "--primary-key user_id",
+        "--max-tokens 9",
+    ] {
+        let action = serde_json::json!({"actions":[{"id":"check","name":"Check","command":format!("tool {option}")}]});
+        for text in [serde_json::to_string_pretty(&action).unwrap(), action.to_string()] {
+            assert!(!in_definition(&text), "{text}");
+        }
+    }
+}
+
+#[test]
+fn shared_option_warnings_end_at_the_sentence_boundary() {
+    for text in [
+        "Never use `--password`. Read credentials from stdin.",
+        "Avoid `--password`! Read credentials from stdin.",
+        "Why pass `--password`? Use a file instead.",
+    ] {
+        assert!(!in_definition(text), "{text}");
+    }
+    for text in ["Run `--password example-private`.", "Run `--password` example-private."] {
+        assert!(in_definition(text), "{text}");
+    }
+}
+
+#[test]
 fn shared_prose_references_and_public_identifiers_are_not_credentials() {
     let blocked: Vec<_> = [
         "Headers: use level-2 headings.",

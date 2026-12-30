@@ -390,6 +390,10 @@ fn a_private_selection_is_refused_as_a_whole_without_echoing_its_contents() {
     let mut latest = None;
     for text in [
         "Use token=example-private.",
+        "export PASSWORD='#example-private'",
+        r##"{"password":"#example-private"}"##,
+        "PASSWORD='&example-private'",
+        "PASSWORD=';example-private'",
         "Set serviceApiKey = example-private",
         "**Password:** example-private",
         "Run tool --password example-private",
@@ -470,8 +474,11 @@ fn routine_skill_examples_switches_and_long_public_ids_can_be_offered_and_read()
         save(&m.owner, path, text, None);
     }
     let project = "project/guide/project.json";
-    let preferences =
-        json!({"name":"Guide","icon":"pencil","pinned":false,"switches":{"fast_pass":true,"show_headers":false}});
+    let preferences = json!({
+        "name":"Guide", "icon":"pencil", "pinned":false,
+        "switches":{"fast_pass":true,"show_headers":false},
+        "actions":[{"id":"check","name":"Check","command":"tool --token-limit 10"}]
+    });
     save(
         &m.owner,
         project,
