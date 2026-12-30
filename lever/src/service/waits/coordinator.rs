@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 pub(super) struct WatchedPid {
+    pub(super) pid_only: bool,
     pub(super) pidfd: PidFd,
     pub(super) start_time: Option<u64>,
     pub(super) command: Option<String>,
@@ -21,6 +22,7 @@ pub(super) struct WatchedPid {
 /// A process Lever follows through the kernel's process events because it is
 /// a thread's: a fork by it is the thread's too.
 pub(super) struct FollowedProcess {
+    pid_only: bool,
     start_time: Option<u64>,
     command: Option<String>,
     /// The thread's harness. Its children are the thread's, and its own end
@@ -470,23 +472,32 @@ impl WaitCoordinator {
     /// Notes `pids` as `thread_id`'s processes, and `harness_pid` as the
     /// harness whose children are the thread's, for the kernel's process
     /// events to be read against.
-    pub(super) fn follow_processes(&mut self, thread_id: &str, harness_pid: Option<u32>, pids: &[u32]) {
+    pub(super) fn follow_processes(
+        &mut self,
+        thread_id: &str,
+        harness_pid: Option<u32>,
+        pids: &[u32],
+        stopping: &HashSet<u32>,
+    ) {
         let followed = self.followed.entry(thread_id.to_string()).or_default();
         if self.followed_stale.remove(thread_id) {
             followed.retain(|pid, process| process.harness || pids.contains(pid));
         }
         for &pid in pids {
-            followed.entry(pid).or_insert_with(|| FollowedProcess {
+            let process = followed.entry(pid).or_insert_with(|| FollowedProcess {
+                pid_only: false,
                 start_time: sys::start_time(pid),
                 command: sys::process_command(pid),
                 harness: false,
                 over: false,
             });
+            process.pid_only |= stopping.contains(&pid);
         }
         if let Some(pid) = harness_pid {
             followed.insert(
                 pid,
                 FollowedProcess {
+                    pid_only: false,
                     start_time: None,
                     command: None,
                     harness: true,
@@ -540,9 +551,11 @@ impl WaitCoordinator {
                 let Some(thread_id) = thread_of(&self.followed, parent) else {
                     return;
                 };
+                let pid_only = self.followed[&thread_id][&parent].pid_only;
                 self.followed.entry(thread_id).or_default().insert(
                     child,
                     FollowedProcess {
+                        pid_only,
                         start_time: sys::start_time(child),
                         command: sys::process_command(child),
                         harness: false,
@@ -567,6 +580,7 @@ impl WaitCoordinator {
                     return;
                 };
                 let harness = process.harness;
+                let pid_only = process.pid_only;
                 // Prefer cached command fallback when `/proc` is already gone after exit.
                 let command = sys::process_command(pid).or_else(|| process.command.clone());
                 let start_time = process.start_time.or_else(|| sys::start_time(pid));
@@ -587,6 +601,7 @@ impl WaitCoordinator {
                             Ok(pidfd) => {
                                 held = true;
                                 wait.watched_pids.push(WatchedPid {
+                                    pid_only,
                                     pidfd,
                                     start_time,
                                     command: command.clone(),
@@ -607,7 +622,7 @@ impl WaitCoordinator {
                 // Mark over rather than removing immediately so trailing fork events in this read batch still attribute.
                 self.process_is_over(&thread_id, pid);
                 if !harness && !sys::is_mcp_bridge_process(pid, command.as_deref()) {
-                    self.record_process_exit(&thread_id, pid, start_time, command, status);
+                    self.buffer_process_exit(&thread_id, pid, start_time, command, status, pid_only);
                 }
             }
         }
@@ -735,7 +750,10 @@ impl WaitCoordinator {
         let buf = self.process_events.entry(thread_id.to_string()).or_default();
         let mut consumed_mut = self.consumed_process_seqs.get_mut(thread_id);
         while buf.len() >= MAX_BUFFERED_EVENTS {
-            let index = match buf.iter().position(|event| event.pid_only) {
+            let available = buf
+                .iter()
+                .position(|event| consumed_mut.as_ref().is_some_and(|set| set.contains(&event.seq)));
+            let index = match available.or_else(|| buf.iter().position(|event| event.pid_only)) {
                 Some(index) => index,
                 None if pid_only => return,
                 None => 0,

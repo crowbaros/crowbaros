@@ -286,6 +286,7 @@ impl Service {
                 pid: Some(target_pid), ..
             } => {
                 // Capture `(start_time, command)` before membership check so a zombie reaped mid-check retains verified identity for ESRCH.
+                let pid_only = self.stopping_process(thread_id, *target_pid);
                 let pre_start = sys::start_time(*target_pid);
                 let pre_cmd = sys::process_command(*target_pid);
                 if !self
@@ -312,7 +313,7 @@ impl Service {
                                 signal: None,
                             });
                             self.waits
-                                .record_process_exit(thread_id, *target_pid, proc_start, cmd, status);
+                                .buffer_process_exit(thread_id, *target_pid, proc_start, cmd, status, pid_only);
                             if let Some(ev) = self.waits.find_buffered_process_match(thread_id, &spec.matcher) {
                                 let payload = format_process_event_json(&ev);
                                 let detail = format_event_act_detail(&payload);
@@ -333,6 +334,7 @@ impl Service {
                             // Filtered out or already delivered: fall through to timeout instead of fabricating a match.
                         } else {
                             watched_pids.push(WatchedPid {
+                                pid_only,
                                 pidfd,
                                 start_time: proc_start,
                                 command: cmd,
@@ -437,7 +439,7 @@ impl Service {
             if self.waits.proc_events.is_some() {
                 // Open ProcEvents before listing thread_child_pids so no child forked during setup can be missed.
                 let pids = self.cgroups.thread_child_pids(thread_id, harness_pid, &other_harnesses);
-                self.waits.follow_processes(thread_id, harness_pid, &pids);
+                self.follow_wait_processes(thread_id, harness_pid, &pids);
             }
         }
         let (act_call_id, broadcasts) =
@@ -570,6 +572,15 @@ impl Service {
         (harness_pid, other_harnesses)
     }
 
+    fn follow_wait_processes(&mut self, thread: &str, harness: Option<u32>, pids: &[u32]) {
+        let stopping = pids
+            .iter()
+            .copied()
+            .filter(|&pid| self.stopping_process(thread, pid))
+            .collect();
+        self.waits.follow_processes(thread, harness, pids, &stopping);
+    }
+
     fn attach_thread_child_pidfds(
         &self,
         thread_id: &str,
@@ -596,6 +607,7 @@ impl Service {
             let proc_start = sys::start_time(pid);
             if let Ok(pidfd) = PidFd::open(pid) {
                 watched.push(WatchedPid {
+                    pid_only: self.stopping_process(thread_id, pid),
                     pidfd,
                     start_time: proc_start,
                     command: cmd,
@@ -618,7 +630,7 @@ impl Service {
                 continue;
             };
             if !sys::is_mcp_bridge_process(orphan.pid, orphan.command.as_deref()) {
-                let pid_only = self.cgroups.ending_command(&orphan) || self.harnesses.rechecking_exit(&tid, &orphan);
+                let pid_only = self.cgroups.ending_command(&orphan) || self.rechecking_exit(&tid, &orphan);
                 self.waits.buffer_process_exit(
                     &tid,
                     orphan.pid,
@@ -730,6 +742,7 @@ impl Service {
         }
 
         struct ObservedProcessExit {
+            pid_only: bool,
             thread_id: String,
             pid: u32,
             start_time: Option<u64>,
@@ -747,6 +760,7 @@ impl Service {
                         signal: None,
                     });
                     newly_exited.push(ObservedProcessExit {
+                        pid_only: wp.pid_only,
                         thread_id: wait.thread_id.clone(),
                         pid: wp.pidfd.pid(),
                         start_time: wp.start_time,
@@ -765,8 +779,14 @@ impl Service {
         }
         for exit in newly_exited {
             self.waits.process_is_over(&exit.thread_id, exit.pid);
-            self.waits
-                .record_process_exit(&exit.thread_id, exit.pid, exit.start_time, exit.command, exit.status);
+            self.waits.buffer_process_exit(
+                &exit.thread_id,
+                exit.pid,
+                exit.start_time,
+                exit.command,
+                exit.status,
+                exit.pid_only,
+            );
         }
         for (idx, tid) in to_rescan {
             let (hpid, others) = self.thread_harness_identity(&tid);
@@ -778,7 +798,7 @@ impl Service {
                 .collect();
             let pids = self.cgroups.thread_child_pids(&tid, hpid, &others);
             if self.waits.proc_events.is_some() {
-                self.waits.follow_processes(&tid, hpid, &pids);
+                self.follow_wait_processes(&tid, hpid, &pids);
             }
             let room = MAX_PIDFDS_PER_WAIT.saturating_sub(self.waits.active[idx].watched_pids.len());
             for pid in pids {
@@ -795,6 +815,7 @@ impl Service {
                 let proc_start = sys::start_time(pid);
                 if let Ok(pidfd) = PidFd::open(pid) {
                     extra.push(WatchedPid {
+                        pid_only: self.stopping_process(&tid, pid),
                         pidfd,
                         start_time: proc_start,
                         command: cmd,

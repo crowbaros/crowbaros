@@ -192,10 +192,7 @@ impl HarnessSlots {
         !self.retired_stops.is_empty()
     }
 
-    pub(super) fn rechecking_exit(&self, thread: &str, orphan: &crate::sys::ReapedOrphan) -> bool {
-        let Some((group, started)) = orphan.pgrp.zip(orphan.start_time) else {
-            return false;
-        };
+    fn rechecking_member(&self, thread: &str, group: u32, started: u64) -> bool {
         self.retired_stops
             .iter()
             .any(|(&(leader, birth), stop)| group == leader && started >= birth && stop.thread == thread)
@@ -702,6 +699,35 @@ impl HarnessSlots {
 }
 
 impl Service {
+    pub(super) fn rechecking_exit(&self, thread: &str, orphan: &crate::sys::ReapedOrphan) -> bool {
+        orphan
+            .pgrp
+            .zip(orphan.start_time)
+            .is_some_and(|(group, started)| self.harnesses.rechecking_member(thread, group, started))
+    }
+
+    pub(super) fn stopping_process(&self, thread: &str, pid: u32) -> bool {
+        if !self.harnesses.rechecking_stops() && !self.cgroups.ending_processes() {
+            return false;
+        }
+        let mut next = crate::sys::LiveProcess::read(pid);
+        for _ in 0..64 {
+            let Some(process) = next else {
+                return false;
+            };
+            if self.harnesses.rechecking_member(thread, process.group, process.started)
+                || self.cgroups.ending_member(thread, process)
+            {
+                return true;
+            }
+            if process.parent <= 1 || process.parent == std::process::id() {
+                return false;
+            }
+            next = process.verified_parent();
+        }
+        false
+    }
+
     pub(super) fn set_session_clock(&mut self, clock: super::later::SessionClock) {
         self.harnesses.session_clock = clock;
     }

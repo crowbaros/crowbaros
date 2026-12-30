@@ -15,6 +15,7 @@ thread_local! {
     static CHILD_LISTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static REFUSE_SIGNALS_TO: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     pub(crate) static REFUSED_STOPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static AFTER_HARNESS_SCAN: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static NO_CHILD_LISTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -1027,8 +1028,7 @@ pub(crate) fn original_group_remains(pgid: u32, started: u64, keep: &[u32]) -> b
 }
 
 pub(crate) fn group_needs_recheck(pgid: u32, started: u64, keep: &[u32]) -> bool {
-    needs_fresh_scan()
-        && original_group_remains(pgid, started, keep)
+    original_group_remains(pgid, started, keep)
         && ProcessTree::current(|tree| {
             tree.groups.get(&pgid).is_none_or(|members| {
                 members
@@ -1087,6 +1087,10 @@ pub fn live_of_harness(harness: u32, started: u64, keep_harnesses: &[u32]) -> Ve
     // Snapshot worker PIDs without holding the mutex across `/proc` scans.
     let workers: Vec<u32> = worker_children().clone();
     let tree = ProcessTree::for_harness(harness, keep_harnesses, &workers);
+    #[cfg(test)]
+    if let Some(after) = AFTER_HARNESS_SCAN.take() {
+        after();
+    }
     let excluded = excluded_pids(&tree, Some(harness), keep_harnesses, &workers);
     if !excluded.contains(&harness) && start_time(harness) == Some(started) && is_live(harness) {
         found.push(harness);

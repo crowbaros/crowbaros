@@ -235,7 +235,24 @@ sleep 30 & echo $! > "$WORK/child""#,
     }
 }
 
+#[test]
+fn one_cleanup_pass_follows_a_replacement_before_the_liveness_filter() {
+    stop_replacement(Replacement::Early);
+}
+
+#[test]
+fn one_cleanup_pass_keeps_an_unstable_group_after_incomplete_scans() {
+    assert!(processes::has_commands(|| vec![5_000_000]));
+}
+
+#[test]
+fn one_cleanup_pass_keeps_a_parent_reaped_exit_out_of_a_later_parked_wait() {
+    stop_replacement(Replacement::Parked);
+}
+
 enum Replacement {
+    Early,
+    Parked,
     Sender,
     Exit,
     Stop,
@@ -291,7 +308,9 @@ fn stop_replacement(case: Replacement) {
     if !sys::in_reaper_test() {
         return;
     }
-    sys::disable_child_lists_for_test();
+    if !matches!(case, Replacement::Early) {
+        sys::disable_child_lists_for_test();
+    }
     let (mut service, dir) = test_service("retired-replacement");
     let mut log = Log::open(dir.join("lever.log")).unwrap();
     service
@@ -309,6 +328,22 @@ fn stop_replacement(case: Replacement) {
         )
         .unwrap();
     let program = match case {
+        Replacement::Parked => {
+            fs::write(
+                dir.join("nested.sh"),
+                r#"while [ ! -e "$WORK/release" ]; do :; done; exit 17"#,
+            )
+            .unwrap();
+            fs::write(
+                dir.join("next"),
+                r#"sh "$WORK/nested.sh" & echo $! > "$WORK/nested"
+wait
+touch "$WORK/exited"
+exec sleep 30"#,
+            )
+            .unwrap();
+            r#"sh "$WORK/next""#
+        }
         Replacement::Sender | Replacement::Exit => {
             let nested = if matches!(case, Replacement::Sender) {
                 r#"setsid sleep 30 & echo $! > "$WORK/nested"; wait"#
@@ -347,7 +382,15 @@ sleep 30 & echo $! > "$WORK/last""#,
     service.cgroups.prune_fallback_groups("thread", &[]);
     sys::take_process_scans_for_test();
     let pass = sys::cleanup_pass();
-    let child = replace_after_scan(&dir, parent, "start", "child");
+    let child = if matches!(case, Replacement::Early) {
+        let work = dir.clone();
+        sys::AFTER_HARNESS_SCAN.set(Some(Box::new(move || {
+            replace_after_scan(&work, parent, "start", "child");
+        })));
+        None
+    } else {
+        Some(replace_after_scan(&dir, parent, "start", "child"))
+    };
     let mut replacement = sys::spawn_harness("cat", &[], &[], &[]).unwrap();
     let key = HarnessKey::Thread("thread".into());
     let install = |service: &mut Service| {
@@ -363,7 +406,7 @@ sleep 30 & echo $! > "$WORK/last""#,
     };
     let bridge = matches!(case, Replacement::Bridge | Replacement::ClosingBridge);
     if bridge {
-        until(|| sys::process_command(child).as_deref() == Some("crowbar-lever"));
+        until(|| sys::process_command(child.unwrap()).as_deref() == Some("crowbar-lever"));
     }
     if matches!(case, Replacement::Bridge) {
         install(&mut service);
@@ -377,6 +420,36 @@ sleep 30 & echo $! > "$WORK/last""#,
     .reply
     .unwrap();
     drop(pass);
+    let child = child.unwrap_or_else(|| fs::read_to_string(dir.join("child")).unwrap().trim().parse().unwrap());
+    if matches!(case, Replacement::Parked) {
+        until(|| fs::read_to_string(dir.join("nested")).is_ok_and(|pid| !pid.trim().is_empty()));
+        let nested: u32 = fs::read_to_string(dir.join("nested")).unwrap().trim().parse().unwrap();
+        until(|| sys::process_command(nested).as_deref() == Some("sh"));
+        service.prime_turn_waits("thread");
+        let request = serde_json::json!({"on":"process_exited","command":"sh","timeout_ms":5000});
+        let parked = service.handle_mcp_wait_tool(1, "thread", 2, None, &request);
+        fs::write(dir.join("release"), "").unwrap();
+        until(|| dir.join("exited").exists());
+        let effects = service.process_waits();
+        let request = serde_json::json!({"on":"process_exited","pid":nested,"timeout_ms":0});
+        let by_pid = service.handle_mcp_wait_tool(2, "thread", 2, None, &request);
+        sys::take_process_scans_for_test();
+        finish(&mut service, &mut log);
+        replacement.wait().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert!(parked.reply.is_none());
+        assert!(
+            effects.replies.is_empty(),
+            "cleanup exit satisfied a later command wait"
+        );
+        let Some(Reply::McpResult { ok, text, .. }) = by_pid.reply.as_ref().unwrap().as_reply() else {
+            panic!("expected a PID wait reply");
+        };
+        assert!(*ok, "{text}");
+        let event: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(event["process"]["pid"], nested);
+        return;
+    }
     if matches!(case, Replacement::Sender) {
         let mut nested = 0;
         until(|| {

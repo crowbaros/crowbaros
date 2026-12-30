@@ -24,7 +24,7 @@ pub(super) fn has_commands(mut members: impl FnMut() -> Vec<u32>) -> bool {
             return false;
         }
     }
-    false
+    true
 }
 
 #[cfg(test)]

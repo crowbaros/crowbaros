@@ -27,6 +27,11 @@ pub(crate) use fds::{
     WakePipe, WakeSender, civil_from_days, days_from_civil, normalize_lexical, ready_now, real_edits,
 };
 #[cfg(test)]
+pub(crate) use process::{
+    AFTER_HARNESS_SCAN, REFUSE_SIGNALS_TO, REFUSED_STOPS, disable_child_lists_for_test, in_reaper_test,
+    take_process_scans_for_test,
+};
+#[cfg(test)]
 use process::{
     CN_MSG_HEADER_LEN, NLMSG_HEADER_LEN, PROC_EVENT_DATA_OFFSET, PROC_EVENT_EXEC, PROC_EVENT_EXIT, PROC_EVENT_FORK,
     parse_proc_events, process_state,
@@ -41,10 +46,6 @@ pub use process::{
     decode_wait_status, descendants, has_live_in_process_group, has_other_threads, kill_all_of_harness,
     kill_process_group, live_of_harness, pid_in_process_group_including_zombie, process_command, process_group,
     reap_orphans, reap_orphans_with_info, signal_label, signal_pid, start_time,
-};
-#[cfg(test)]
-pub(crate) use process::{
-    REFUSE_SIGNALS_TO, REFUSED_STOPS, disable_child_lists_for_test, in_reaper_test, take_process_scans_for_test,
 };
 pub use signals::{SignalPipe, signal_name};
 #[cfg(test)]

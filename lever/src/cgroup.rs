@@ -424,6 +424,16 @@ impl CgroupManager {
             .or_else(|| self.fallback_owner(process.pid, process.group, process.started))
     }
 
+    pub(crate) fn ending_member(&self, thread: &str, process: sys::LiveProcess) -> bool {
+        self.ending_children
+            .get(&(process.pid, process.started))
+            .is_some_and(|owner| owner == thread)
+            || self
+                .ending_groups
+                .iter()
+                .any(|(&(group, birth), owner)| owner == thread && group == process.group && process.started >= birth)
+    }
+
     pub(crate) fn ending_processes(&self) -> bool {
         !self.ending_groups.is_empty() || !self.ending_children.is_empty()
     }
