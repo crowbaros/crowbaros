@@ -141,7 +141,11 @@ impl State {
         };
         let paced = pending.target;
         match (accepted, preparing) {
-            (None, Some((act, target))) => self.dispatch_tree_act(paced, act, target, Some(serial)),
+            (None, Some((act, target))) => self.schedule_paced_op(
+                paced,
+                Duration::ZERO,
+                PacedAction::TreeArrived(act, target, Some(serial)),
+            ),
             (Some(1), None) => self.finish_tree_act(paced, drawn),
             (Some(0), _) => self.finish_agent_op(
                 paced.reply,

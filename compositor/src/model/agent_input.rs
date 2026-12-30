@@ -94,7 +94,7 @@ pub(crate) enum GlideFinish {
 
 /// In-flight paced step sequence for one visible Agent input op.
 pub(crate) enum PacedAction {
-    TreeArrived(TreeAct, TreeTarget),
+    TreeArrived(TreeAct, TreeTarget, Option<u32>),
     TreeReply {
         serial: u32,
         receiver: Receiver,

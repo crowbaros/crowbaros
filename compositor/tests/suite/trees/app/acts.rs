@@ -310,9 +310,17 @@ fn a_refusal_or_an_uncertain_result_never_replays_an_act() {
 
 #[test]
 fn an_accessibility_act_needs_a_fresh_go_ahead_after_the_live_control_check() {
-    for interrupt in ["none", "revoked", "renamed", "refused"] {
+    for interrupt in [
+        "none",
+        "revoked",
+        "renamed",
+        "refused",
+        "pointer moved",
+        "person stepped in",
+    ] {
         let mut w = world();
         grant(&w.compositor, &mut w.control, "use_window", &w.id);
+        w.app.listen_to_pointer().unwrap();
         let _read = w.reader.read(&w.id).unwrap();
         assert_eq!(watched(&w.lever.take_bridge_events().unwrap()), [w.id.as_str()]);
         assert_eq!(
@@ -361,19 +369,45 @@ fn an_accessibility_act_needs_a_fresh_go_ahead_after_the_live_control_check() {
                 .lever
                 .tree_reply(bridge::Request::Finished { serial, accepted: 0 })
                 .unwrap(),
+            "pointer moved" => {
+                assert_eq!(
+                    ops.pointer_move(&w.id, 20, 20, 0).unwrap(),
+                    OpOutcome::Done { drawn: false }
+                );
+            }
+            "person stepped in" => {
+                w.compositor.with(|state| state.hold_agent_pace_for_tests(true));
+                assert_eq!(
+                    ask_reply(&mut w.control, &format!(r#"{{"op":"focus_window","id":"{}"}}"#, w.id)),
+                    r#"{"reply":"ok"}"#
+                );
+            }
             _ => {}
         }
         w.lever.tree_reply(bridge::Request::Ready { serial }).unwrap();
-        let events = w.lever.take_bridge_events().unwrap();
+        if interrupt == "person stepped in" {
+            human_key(&w.compositor);
+            w.compositor.with(|state| state.hold_agent_pace_for_tests(false));
+        }
         if interrupt != "none" {
-            assert!(!events.iter().any(|event| matches!(event, BridgeEvent::Invoke { .. })));
-            let reason = if interrupt == "revoked" {
-                "not_shared"
-            } else {
-                "invalid_request"
+            let reason = match interrupt {
+                "revoked" => "not_shared",
+                "person stepped in" => "stepped_in",
+                _ => "invalid_request",
             };
-            assert_eq!(ops.wait_op(op, WAIT).unwrap().reason_str(), Some(reason));
+            assert_eq!(ops.wait_op(op, WAIT).unwrap().reason_str(), Some(reason), "{interrupt}");
+            let events = w.lever.take_bridge_events().unwrap();
+            assert!(!events.iter().any(|event| matches!(event, BridgeEvent::Invoke { .. })));
         } else {
+            let deadline = Instant::now() + WAIT;
+            let events = loop {
+                let events = w.lever.take_bridge_events().unwrap();
+                if !events.is_empty() {
+                    break events;
+                }
+                assert!(Instant::now() < deadline, "the bridge received no invoke");
+                std::thread::sleep(Duration::from_millis(5));
+            };
             assert_eq!(events, [BridgeEvent::Invoke { serial }]);
             w.lever
                 .tree_reply(bridge::Request::Finished { serial, accepted: 1 })

@@ -391,7 +391,7 @@ impl State {
         } else {
             Duration::ZERO
         };
-        self.schedule_paced_op(paced, delay, PacedAction::TreeArrived(act, target));
+        self.schedule_paced_op(paced, delay, PacedAction::TreeArrived(act, target, None));
     }
 
     pub(crate) fn take_pending_tree_reply(
@@ -500,7 +500,10 @@ impl State {
         self.agent_input.hold_ticks_for_tests(hold)
     }
 
-    pub(crate) fn advance_agent_pace(&mut self, pace_id: u64) -> Option<(PacedTarget, TreeAct, TreeTarget)> {
+    pub(crate) fn advance_agent_pace(
+        &mut self,
+        pace_id: u64,
+    ) -> Option<(PacedTarget, TreeAct, TreeTarget, Option<u32>)> {
         let mut pending = self.agent_input.take_paced(pace_id)?;
         let (target, auth) = match self.revalidate_paced_target(&pending.target) {
             Ok(ok) => ok,
@@ -522,8 +525,21 @@ impl State {
         };
         match &mut pending.action {
             PacedAction::TreeArrived(..) => {
-                if let PacedAction::TreeArrived(act, target) = pending.action {
-                    return Some((pending.target, act, target));
+                if let PacedAction::TreeArrived(act, destination, prepared) = pending.action {
+                    let at_target = self.agent_input.thread(&pending.target.thread).is_some_and(|thread| {
+                        thread.pointer_window == Some(target.surface) && thread.pointer_pos == Some(destination.point)
+                    });
+                    if !at_target {
+                        self.finish_agent_op(
+                            pending.target.reply,
+                            Err((
+                                "invalid_request",
+                                "The Agent's pointer moved. Read the window's tree again.",
+                            )),
+                        );
+                        return None;
+                    }
+                    return Some((pending.target, act, destination, prepared));
                 }
             }
             PacedAction::TreeReply { preparing, .. } => {

@@ -48,8 +48,8 @@ impl State {
     }
 
     fn run_agent_pace_tick(&mut self, pace_id: u64) {
-        if let Some((paced, act, target)) = self.advance_agent_pace(pace_id) {
-            self.dispatch_tree_act(paced, act, target, None);
+        if let Some((paced, act, target, prepared)) = self.advance_agent_pace(pace_id) {
+            self.dispatch_tree_act(paced, act, target, prepared);
         }
     }
 
