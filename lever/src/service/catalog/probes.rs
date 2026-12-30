@@ -10,6 +10,7 @@ use crowbar_protocol::lever::SecretValue;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, mpsc};
+use std::time::Instant;
 
 type Secrets = Vec<(String, SecretValue)>;
 
@@ -255,7 +256,16 @@ impl Service {
         }
     }
 
+    fn expire_model_lookups_for(&mut self, instance: &str) {
+        if let Some(catalog) = self.catalog.by_instance.get_mut(instance) {
+            let mut replies = Vec::new();
+            catalog.expire_model_lookups(Instant::now(), &mut replies);
+            self.reply_later_all(replies);
+        }
+    }
+
     pub(in crate::service) fn start_probes(&mut self, instance: &str) {
+        self.expire_model_lookups_for(instance);
         let cat = self.catalog.instance_mut(instance);
         cat.reading_keys = None;
         let mut probes = Vec::new();
@@ -354,6 +364,7 @@ impl Service {
         instance: &str,
         answer: ProbeAnswer,
     ) -> Option<ProbeAnswer> {
+        self.expire_model_lookups_for(instance);
         let probe = match &answer {
             ProbeAnswer::Models(dir, _) => Probe::models(dir.clone()),
             ProbeAnswer::Efforts(target, _) => Probe::efforts(target),
@@ -409,6 +420,7 @@ impl Service {
         check: u64,
         folders: Option<StartFolders>,
     ) -> Option<ProbeAnswer> {
+        self.expire_model_lookups_for(instance);
         let pending = &self.catalog.instance(instance)?.probes;
         let index = pending
             .iter()

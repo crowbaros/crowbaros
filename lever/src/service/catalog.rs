@@ -231,6 +231,28 @@ struct InstanceCatalog {
     commands_ready_at: Option<Instant>,
 }
 
+impl InstanceCatalog {
+    fn expire_model_lookups(&mut self, now: Instant, replies: &mut Vec<PeerReply>) {
+        let overdue = |reader: &Reader| matches!(reader, Reader::SetModel(change) if now.duration_since(change.asked) >= search::TIMEOUT);
+        self.probes.retain_mut(|probe| {
+            if !probe.readers.iter().any(overdue) {
+                return true;
+            }
+            probe.timed_out = probe.waiting_on_harness();
+            probe.forget(|reader| {
+                if !overdue(reader) {
+                    return false;
+                }
+                replies.extend(reader.refusal(
+                    &ErrorCode::HarnessError,
+                    "The harness did not list its Models in time. The thread kept its Model.",
+                ));
+                true
+            })
+        });
+    }
+}
+
 #[derive(Default)]
 pub(super) struct CatalogState {
     by_instance: HashMap<String, InstanceCatalog>,
@@ -712,25 +734,9 @@ impl CatalogState {
 
     fn expire_model_lookups(&mut self, replies: &mut Vec<PeerReply>) -> Vec<HarnessKey> {
         let now = Instant::now();
-        let overdue = |reader: &Reader| matches!(reader, Reader::SetModel(change) if now.duration_since(change.asked) >= search::TIMEOUT);
         let mut affected = Vec::new();
         for (instance, catalog) in &mut self.by_instance {
-            catalog.probes.retain_mut(|probe| {
-                if !probe.readers.iter().any(overdue) {
-                    return true;
-                }
-                probe.timed_out = probe.waiting_on_harness();
-                probe.forget(|reader| {
-                    if !overdue(reader) {
-                        return false;
-                    }
-                    replies.extend(reader.refusal(
-                        &ErrorCode::HarnessError,
-                        "The harness did not list its Models in time. The thread kept its Model.",
-                    ));
-                    true
-                })
-            });
+            catalog.expire_model_lookups(now, replies);
             if catalog.probes.iter().any(|probe| probe.timed_out)
                 && !catalog
                     .probes
