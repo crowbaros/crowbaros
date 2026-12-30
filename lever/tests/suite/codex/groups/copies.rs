@@ -419,42 +419,65 @@ mod rounds;
 
 #[test]
 fn retention_keeps_the_uncommitted_version_a_delegate_started_from_after_the_result_is_committed() {
-    use crate::projects::copies::retention::{choose, expire, integrate};
+    use crate::projects::copies::retention::{choose, expire, integrate, wait_removed};
 
     let dir = TempDir::new();
     let book = dir.0.join("Book");
     repo(&book);
-    fs::write(book.join("text"), "my uncommitted draft").unwrap();
     let (lever, mut peer, parent) = at_work(&dir.0, Vec::new(), &book);
     let project = call(&mut peer, json!({"op":"open-project","path":book}))["project"].clone();
-    let task = assignment(
-        "fixture",
-        "fixture",
-        "Run here: cat text; printf revised > text",
-        &json!({"type":"copy"}),
-    );
-    let turn = send_calls(&dir.0, &mut peer, &parent, json!([in_copies("review", &[task])]));
-    let receipt = tool_results(&mut peer, &parent, turn)["replies"][0].clone();
-    let child = &receipt["tasks"][0]["copy"];
-    assert_eq!(report(&mut peer, &parent, turn)[0]["answer"], "my uncommitted draft");
+    let draft = "my uncommitted draft";
+    let mut copies = ["text", "remove"].map(|file| {
+        fs::write(book.join(file), draft).unwrap();
+        let task = assignment(
+            "fixture",
+            "fixture",
+            &format!("Run here: cat {file}; printf revised > {file}"),
+            &json!({"type":"copy"}),
+        );
+        let turn = send_calls(&dir.0, &mut peer, &parent, json!([in_copies(file, &[task])]));
+        let receipt = tool_results(&mut peer, &parent, turn)["replies"][0].clone();
+        assert_eq!(report(&mut peer, &parent, turn)[0]["answer"], draft);
+        git(&book, &["restore", "--", file]);
+        (file, receipt["tasks"][0]["copy"].clone())
+    });
+    copies.sort_by_key(|(_, child)| child["copy_id"].as_str().unwrap().to_owned());
+    let [(file, child), (staged, control)] = copies;
     let path = Path::new(child["copy_path"].as_str().unwrap());
     let id = &child["copy_id"];
-    let point = integrate(&mut peer, &project, id, "text");
+    fs::write(book.join(file), draft).unwrap();
+    let point = integrate(&mut peer, &project, id, file);
     expire(&lever, &point);
     git(&book, &["commit", "-am", "Keep the delegated result"]);
+    fs::write(book.join(staged), draft).unwrap();
+    git(&book, &["add", staged]);
+    let point = integrate(&mut peer, &project, &control["copy_id"], staged);
+    expire(&lever, &point);
+    let db = rusqlite::Connection::open(lever.state.join("recovery.db")).unwrap();
+    let linked = db
+        .prepare("SELECT copy FROM copy_applications ORDER BY copy")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(json!(linked), json!([id, control["copy_id"]]));
     choose(&mut peer, "forever", "one-day");
+    wait_removed(&lever, &control["copy_id"]);
     let review = call(
         &mut peer,
         json!({"op":"review-copies","type":"project","project":project}),
     );
+    assert_eq!(review["copies"].as_array().unwrap().len(), 1, "{review}");
     assert_eq!(review["copies"][0]["copy"]["id"], *id, "{review}");
     assert_eq!(
         review["copies"][0]["work"]["unique"]["paths"],
-        json!(["text"]),
+        json!([file]),
         "{review}"
     );
-    assert_eq!(git(&book, &["show", "HEAD:text"]), "revised");
-    assert_eq!(git(path, &["show", "lever-start:text"]), "my uncommitted draft");
+    assert_eq!(git(&book, &["show", &format!("HEAD:{file}")]), "revised");
+    assert_eq!(git(&book, &["show", &format!(":{staged}")]), draft);
+    assert_eq!(git(path, &["show", &format!("lever-start:{file}")]), draft);
 }
 
 #[test]
