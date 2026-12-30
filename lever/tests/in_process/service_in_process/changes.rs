@@ -822,6 +822,47 @@ fn outcomes(preview: &Value) -> Vec<(&str, &str)> {
 }
 
 #[test]
+fn a_batch_that_moves_a_folder_link_cannot_undo_someone_elses_edit_at_its_new_target() {
+    use std::os::unix::fs::symlink;
+
+    let root = TempDir::new();
+    let current = root.0.join("current");
+    let other = root.0.join("other/page");
+    for folder in ["first", "other"] {
+        fs::create_dir(root.0.join(folder)).unwrap();
+        fs::write(root.0.join(folder).join("page"), "draft\n").unwrap();
+    }
+    symlink("first", &current).unwrap();
+    let mut h = ProjectTurn::start_in(TempDir::new(), root.0.clone(), root);
+    h.wait_for_prompt(1);
+    fs::write(current.join("page"), "by the Agent\n").unwrap();
+    fs::remove_file(&current).unwrap();
+    symlink("other", &current).unwrap();
+    fs::write(&other, "my edit\n").unwrap();
+    fs::write(h.root.0.join("chapter"), "by the Agent\n").unwrap();
+    h.handle.push_event(HarnessEvent::FilesEdited {
+        thread_id: h.thread.clone(),
+        paths: vec![current.join("page"), current, "chapter".into()],
+    });
+    h.svc.on_harness_readable(&mut h.log);
+    h.finish(1, TurnOutcome::Done);
+    let mut h = h.restart();
+    let preview = h.before(1);
+    assert_eq!(
+        outcomes(&preview),
+        [
+            ("chapter", "restores"),
+            ("first/page", "conflict"),
+            ("other/page", "conflict")
+        ]
+    );
+    assert_eq!(preview["files"][2]["conflict"], "unattributed");
+    assert_eq!(h.put_back(1, &preview)["restored"], json!(["chapter"]));
+    assert_eq!(fs::read_to_string(other).unwrap(), "my edit\n");
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
 fn the_person_puts_back_a_turns_files_after_a_restart_and_keeps_what_came_later() {
     let mut h = ProjectTurn::start();
     h.wait_for_prompt(1);

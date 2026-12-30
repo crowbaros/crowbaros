@@ -79,6 +79,31 @@ fn an_edit_belongs_to_the_file_a_link_led_to_when_it_was_reported() {
 }
 
 #[test]
+fn reporting_a_folder_link_in_either_order_keeps_only_independent_evidence() {
+    for reverse in [false, true] {
+        let book = Edited::new("recovery-batch");
+        symlink("part", book.root.join("current")).unwrap();
+        symlink("current", book.root.join("indirect")).unwrap();
+        book.thread("own", &book.root);
+        book.thread("other", &book.root);
+        let mut paths = vec![
+            "current".into(),
+            book.root.join("current/chapter"),
+            "indirect/draft".into(),
+            "chapter".into(),
+        ];
+        if reverse {
+            paths.reverse();
+        }
+        book.store.files_edited("own", 1, &paths, 13).unwrap();
+        assert_eq!(book.reported("own").own, BTreeSet::from([book.full("chapter")]));
+        assert!(book.reported("other").during.contains_key(&book.full("part/chapter")));
+        book.edits("own", "part/chapter");
+        assert!(book.reported("own").own.contains(&book.full("part/chapter")));
+    }
+}
+
+#[test]
 fn a_report_that_can_mean_the_link_or_lost_its_folder_proves_nothing_for_the_turn_itself() {
     let book = Edited::new("recovery-moved-link");
     symlink("chapter", book.root.join("moved")).unwrap();

@@ -334,8 +334,21 @@ impl Store {
                  ON CONFLICT DO UPDATE SET edited_at=excluded.edited_at",
             )
             .map_err(failed)?;
-        for path in paths {
-            let (path, certain) = crate::sys::real_path(&folder.join(path));
+        let paths: Vec<_> = paths.iter().map(|path| folder.join(path)).collect();
+        let links: HashSet<_> = paths
+            .iter()
+            .map(PathBuf::as_path)
+            .filter(|path| path.is_symlink())
+            .collect();
+        let targets: HashSet<_> = links.iter().filter_map(|path| path.canonicalize().ok()).collect();
+        for source in &paths {
+            let (path, certain) = crate::sys::real_path(source);
+            let through_moved_link = !links.is_empty()
+                && source.ancestors().skip(1).any(|parent| {
+                    links.contains(parent)
+                        || parent.is_symlink() && parent.canonicalize().is_ok_and(|target| targets.contains(&target))
+                });
+            let certain = certain && !through_moved_link;
             if let Some(path) = path.to_str() {
                 save.execute(params![thread, turn as i64, path, now, certain])
                     .map_err(failed)?;

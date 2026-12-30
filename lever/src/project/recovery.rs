@@ -210,11 +210,11 @@ impl RecoveryJob {
     fn planned(
         &self,
         book: &Book,
-        (places, base): (&Places<'_>, &Path),
+        (places, base, rules): (&Places<'_>, &Path, &mut restore::PreviewRules),
         reported: &Reported,
         file: Candidate,
     ) -> rusqlite::Result<Planned> {
-        let now = places.look(&file.path);
+        let now = places.preview(&file.path, rules);
         let full = base.join(&file.path).to_string_lossy().into_owned();
         let named = |by: &BTreeMap<String, BTreeSet<String>>| by.get(&full).cloned().unwrap_or_default();
         let (during, since) = (named(&reported.during), named(&reported.since));
@@ -310,9 +310,10 @@ impl RecoveryJob {
         } else {
             (self.reports)()?
         };
+        let mut rules = restore::PreviewRules::default();
         let mut files = candidates
             .into_iter()
-            .map(|file| self.planned(book, (places, base), &reported, file))
+            .map(|file| self.planned(book, (places, base, &mut rules), &reported, file))
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(|error| storage(&error))?;
         files.sort_by_key(|file| match (file.shown.outcome, file.shown.conflict) {

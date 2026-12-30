@@ -104,6 +104,32 @@ pub(super) struct Places<'a> {
     reviewed: Option<BTreeMap<String, Target>>,
 }
 
+#[derive(Default)]
+pub(super) struct PreviewRules {
+    levels: Vec<(PathBuf, Result<Ignores, ProjectError>)>,
+}
+
+impl PreviewRules {
+    fn at(
+        &mut self,
+        depth: usize,
+        folder: &Path,
+        load: impl FnOnce(&mut Ignores) -> Result<(), ProjectError>,
+    ) -> Result<&Ignores, ProjectError> {
+        if self.levels.get(depth).is_none_or(|(path, _)| path != folder) {
+            self.levels.truncate(depth);
+            let mut rules = self
+                .levels
+                .last()
+                .map(|(_, rules)| rules.clone())
+                .transpose()?
+                .unwrap_or_default();
+            self.levels.push((folder.to_owned(), load(&mut rules).map(|()| rules)));
+        }
+        self.levels[depth].1.as_ref().map_err(Clone::clone)
+    }
+}
+
 pub(super) struct Place {
     folder: File,
     name: OsString,
@@ -400,35 +426,46 @@ impl<'a> Places<'a> {
 
     /// Whether the project's rules leave the file out now.
     pub(super) fn ignored(&self, path: &str, planned: &[Wanted]) -> Result<bool, ProjectError> {
+        self.ignored_with(path, planned, &mut PreviewRules::default())
+    }
+
+    fn ignored_with(&self, path: &str, planned: &[Wanted], rules: &mut PreviewRules) -> Result<bool, ProjectError> {
         let full = self.base.join(path);
         let Some((root, _, folder, tracked)) = self.root(&full) else {
             return Ok(true);
         };
-        let mut ignores = Ignores::default();
-        if let Some(rules) = copies::info_exclude(root)? {
-            ignores.add(root, &rules)?;
-        }
         let (mut folder, mut at) = (Some(folder.try_clone()?), root.clone());
         let mut ignored = false;
-        let mut parts = full.strip_prefix(root).unwrap_or(&full).components().peekable();
-        while let Some(part) = parts.next() {
-            let replacement = planned.iter().find(|file| {
-                let name = Path::new(&file.path);
-                name.ends_with(".gitignore") && name.parent().is_some_and(|parent| self.base.join(parent) == at)
-            });
-            if let Some(replacement) = replacement {
-                if let Some(file) = &replacement.then {
-                    let Ok(text) = std::str::from_utf8(&file.bytes) else {
-                        return Ok(true);
-                    };
-                    if text.len() as u64 > IGNORE_BYTES {
-                        return Ok(true);
-                    }
-                    ignores.add(&at, text)?;
+        let mut parts = full
+            .strip_prefix(root)
+            .unwrap_or(&full)
+            .components()
+            .enumerate()
+            .peekable();
+        while let Some((depth, part)) = parts.next() {
+            let ignores = rules.at(depth, &at, |ignores| {
+                if depth == 0
+                    && let Some(exclude) = copies::info_exclude(root)?
+                {
+                    ignores.add(root, &exclude)?;
                 }
-            } else if let Some(folder) = &folder {
-                ignores.read(folder, &at)?;
-            }
+                let replacement = planned.iter().find(|file| {
+                    let name = Path::new(&file.path);
+                    name.ends_with(".gitignore") && name.parent().is_some_and(|parent| self.base.join(parent) == at)
+                });
+                if let Some(replacement) = replacement {
+                    if let Some(file) = &replacement.then {
+                        let text = std::str::from_utf8(&file.bytes)
+                            .ok()
+                            .filter(|text| text.len() as u64 <= IGNORE_BYTES)
+                            .ok_or_else(|| lost("Lever couldn’t read the proposed ignore rules."))?;
+                        ignores.add(&at, text)?;
+                    }
+                } else if let Some(folder) = &folder {
+                    ignores.read(folder, &at)?;
+                }
+                Ok(())
+            })?;
             at.push(part);
             ignored |= ignores.matched(&at, parts.peek().is_some());
             if parts.peek().is_none() {
@@ -517,7 +554,11 @@ impl<'a> Places<'a> {
     }
 
     pub(super) fn look(&self, path: &str) -> Now {
-        if self.ignored(path, &[]).unwrap_or(true) {
+        self.preview(path, &mut PreviewRules::default())
+    }
+
+    pub(super) fn preview(&self, path: &str, rules: &mut PreviewRules) -> Now {
+        if self.ignored_with(path, &[], rules).unwrap_or(true) {
             return Now::Unusable;
         }
         match self.place(path, None) {

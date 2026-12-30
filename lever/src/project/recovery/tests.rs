@@ -288,6 +288,39 @@ fn a_document_an_image_and_uncommitted_work_come_back_after_a_restart() {
 }
 
 #[test]
+#[ignore = "measure a full preview on an idle worker"]
+fn preview_ten_thousand_changes_with_five_hundred_ignore_rules() {
+    let mut kit = Kit::new();
+    let names = (0..10_000).map(|i| format!("part/{i:05}")).collect::<Vec<_>>();
+    for name in &names {
+        kit.write(name, "before\n");
+    }
+    let edits = names
+        .iter()
+        .map(|name| (name.as_str(), Some(b"after\n".as_slice())))
+        .collect::<Vec<_>>();
+    kit.turn(&edits);
+    kit.restart();
+    let mut rules = (0..499).map(|i| format!("notes-{i}\n")).collect::<String>();
+    rules.push_str("part/00000\n");
+    for ignore in ["", &rules] {
+        kit.write(".gitignore", ignore);
+        let start = std::time::Instant::now();
+        let seen = kit.preview();
+        let elapsed = start.elapsed();
+        eprintln!("10,000 files, {} rules, {elapsed:?}", ignore.lines().count());
+        assert!(!seen.incomplete);
+        assert_eq!(seen.files.len() + seen.more as usize, names.len());
+        assert_eq!(
+            seen.files[0].path,
+            if ignore.is_empty() { "part/00000" } else { "part/00001" }
+        );
+        assert!(seen.files.iter().all(|file| file.outcome == RecoveryOutcome::Restores));
+        assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    }
+}
+
+#[test]
 fn a_large_turn_saved_by_a_slow_writer_comes_back_whole_after_a_restart() {
     const PAGES: usize = 135;
     let large = |last: u8| {
@@ -932,6 +965,46 @@ fn what_is_left_out_is_named_and_sensitive_contents_are_never_kept() {
         .permissions()
         .mode();
     assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+fn one_preview_reuses_rules_only_within_their_folder_and_reads_them_again_before_writing() {
+    let mut kit = Kit::new();
+    git2::Repository::init(&kit.root).unwrap();
+    for path in ["a/keep.txt", "a/hide.txt", "b/keep.txt", "b/local", "c/page"] {
+        kit.write(path, "before");
+    }
+    kit.turn(&[
+        ("a/keep.txt", Some(b"after")),
+        ("a/hide.txt", Some(b"after")),
+        ("b/keep.txt", Some(b"after")),
+        ("b/local", Some(b"after")),
+        ("c/page", Some(b"after")),
+    ]);
+    kit.write(".git/info/exclude", "local\n");
+    kit.write(".gitignore", "*.txt\n");
+    kit.write("a/.gitignore", "!keep.txt\n");
+    kit.write("c/.gitignore", "[\n");
+    let preview = kit.preview();
+    assert_eq!(preview.files[0].path, "a/keep.txt");
+    assert_eq!(preview.files[0].outcome, RecoveryOutcome::Restores);
+    assert!(
+        preview.files[1..]
+            .iter()
+            .all(|file| file.conflict == Some(RecoveryConflict::Unavailable))
+    );
+    kit.write("a/.gitignore", "");
+    let Recovery::Preview(next) = kit.try_restore(&preview, &[]).unwrap() else {
+        panic!("a change to a nested rule must invalidate the preview");
+    };
+    assert!(
+        next.stale
+            && next
+                .files
+                .iter()
+                .all(|file| file.conflict == Some(RecoveryConflict::Unavailable))
+    );
+    assert_eq!(kit.text("a/keep.txt"), "after");
 }
 
 #[test]
