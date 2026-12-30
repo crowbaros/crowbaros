@@ -62,6 +62,7 @@ pub(super) fn details(
     if let Some(reason) = &task.waiting {
         body = body.child(
             line(reason.clone(), p.text, p)
+                .id(SharedString::from(format!("goal-receipt-wait:{}", task.id)))
                 .role(Role::Status)
                 .aria_label(reason.clone()),
         );
