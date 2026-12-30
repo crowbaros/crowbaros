@@ -35,8 +35,12 @@ fn review(saved: bool) -> VersionReview {
             row["blocked"] = json!("Ask for another pass.");
             row["revision"] = Value::Null;
         } else {
+            row["name"] = json!("Ending");
             let turn = if saved || name=="Short" {2} else {1};
             row["alternative"]["chosen"] = json!({"goal_revision":1,"turn":turn,"outcome":"done","revision":row["revision"],"at":5});
+            if turn == 1 {
+                row["alternative"]["chosen"]["revision"] = json!("earlier-Long");
+            }
         }
         row
     });
@@ -128,12 +132,20 @@ fn goal_alternatives_choose_again_from_the_keyboard_and_cancel_before_preview(cx
         assert_eq!((first.review, first.selected), (None, None));
         deliver_event(&view, win, versions(key, review(false)));
         assert!(has(win, Role::Dialog, "Compare versions"));
-        assert!(has(win, Role::Button, "Select · Short"));
+        assert!(has(win, Role::Button, "Select · Ending · Copy copy-Short"));
         assert!(!has(win, Role::Button, "Select · Rough"));
         assert!(!has(win, Role::Button, "Compare changes"));
-        assert!(!has(win, Role::Button, "Review removal · Short"));
-        activate(win, "Select · Short");
-        activate(win, "Select · Long");
+        assert!(!has(win, Role::Button, "Review removal · Ending · Copy copy-Short"));
+        activate(win, "Select · Ending · Copy copy-Short");
+        activate(win, "Select · Ending · Copy copy-Long");
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.role() == Role::Group
+                && node.label().is_some_and(|label| {
+                    label.contains("Turn 2 · Version edit-Long")
+                        && label.contains("Earlier choice · turn 1 · version earlier-Long · goal revision 1")
+                })
+        }));
         activate(win, "Save choice");
         let (key, saved) = request(commands.try_iter());
         assert_eq!(saved.review.as_deref(), Some("older"));

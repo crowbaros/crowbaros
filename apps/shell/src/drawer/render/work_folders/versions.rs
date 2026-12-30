@@ -19,8 +19,9 @@ fn details(review: &VersionReview, row: &ProjectVersion, picked: bool) -> Vec<St
             lines.push(format!("Saved choice · turn {}", choice.turn));
         } else if let Some(revision) = choice.goal_revision {
             lines.push(format!(
-                "Earlier choice · turn {} · goal revision {revision}",
-                choice.turn
+                "Earlier choice · turn {} · version {} · goal revision {revision}",
+                choice.turn,
+                choice.revision.get(..12).unwrap_or(&choice.revision)
             ));
         } else {
             lines.push(format!(
