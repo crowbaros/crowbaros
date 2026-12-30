@@ -17,13 +17,15 @@ pub(in crate::store::threads) const PUBLIC_TURNS: &str = "r.from_person AND r.or
     AND r.images IS NULL AND r.documents IS NULL AND r.shares IS NULL
     AND r.sent_by IS NULL AND r.sender IS NULL AND r.delegate IS NULL
     AND NOT EXISTS (SELECT 1 FROM requests q WHERE q.thread_id=r.thread_id AND q.turn_number=r.turn_number)
-    AND NOT EXISTS (SELECT 1 FROM steers s WHERE s.thread_id=r.thread_id AND s.turn_number=r.turn_number)";
+    AND NOT EXISTS (SELECT 1 FROM steers s WHERE s.thread_id=r.thread_id AND s.turn_number=r.turn_number)
+    AND can_record_scope(r.message) AND can_record_scope(r.answer)";
 
 const FIELDS: &str = "r.turn_number, substr(r.message,1,8193), substr(r.reply,1,8193), r.state";
 
 pub(in crate::store::threads) fn private_title(public: &str) -> String {
     format!(
-        "EXISTS (SELECT 1 FROM turns r WHERE r.thread_id=t.id AND r.turn_number<=t.title_through_turn
+        "NOT can_record_scope(t.title) OR EXISTS (
+            SELECT 1 FROM turns r WHERE r.thread_id=t.id AND r.turn_number<=t.title_through_turn
             AND NOT ({public}))"
     )
 }
@@ -75,12 +77,7 @@ impl Store {
                 let mut messages = turns.query([id])?;
                 while let Some(row) = messages.next()? {
                     let turn = projected(row)?;
-                    if (matches(&turn.message) || matches(&turn.answer))
-                        && [&turn.message, &turn.answer].into_iter().all(|text| {
-                            !crate::store::contains_base64_png_payload(text)
-                                && crate::fulcrum::strip_share_fences(text) == *text
-                        })
-                    {
+                    if matches(&turn.message) || matches(&turn.answer) {
                         matched = Some(turn);
                         break;
                     }
