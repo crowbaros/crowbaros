@@ -1,5 +1,5 @@
-use super::super::ProjectError;
 use super::super::history::{Contents, Large, Scope, Snapshot, changed_paths, common_base};
+use super::super::{Folder, ProjectError};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest as _, Sha256};
 use std::borrow::Cow;
@@ -148,12 +148,16 @@ impl Point {
         common_base(&self.scope.folders).ok_or_else(|| lost("The saved project folder is missing."))
     }
 
-    pub(super) fn covered_by(&self, scope: &Scope, full: &Path) -> bool {
+    pub(super) fn folder_at(&self, full: &Path) -> Option<&Folder> {
         self.scope
             .folders
             .iter()
             .filter(|folder| full.starts_with(&folder.path))
             .max_by_key(|folder| folder.path.len())
+    }
+
+    pub(super) fn covered_by(&self, scope: &Scope, full: &Path) -> bool {
+        self.folder_at(full)
             .is_some_and(|folder| scope.folders.contains(folder))
     }
 }
@@ -622,6 +626,16 @@ impl Book {
         self.conn
             .prepare_cached("SELECT path FROM restore_kept WHERE parent=?1 ORDER BY path")?
             .query_map([parent], |row| row.get(0))?
+            .collect()
+    }
+
+    pub(super) fn receipts_with_kept_files(&self, project: &str, selection: &str) -> rusqlite::Result<Vec<String>> {
+        self.conn
+            .prepare_cached(
+                "SELECT DISTINCT k.parent FROM restore_kept k JOIN restore_selections s ON s.point=k.parent
+                 JOIN points p ON p.id=k.parent WHERE p.project=?1 AND s.selection=?2",
+            )?
+            .query_map([project, selection], |row| row.get(0))?
             .collect()
     }
 

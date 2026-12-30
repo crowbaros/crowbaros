@@ -160,7 +160,7 @@ impl<'a> Selection<'a> {
                 interrupted,
             })
             .collect();
-        let (parent, saved) = if job.restore.is_some() || parts.is_empty() {
+        let (parent, mut saved) = if job.restore.is_some() || parts.is_empty() {
             let (point, saved) = Self::receipt(book, job, &current, &restores)?;
             let parent = point.parent.clone().ok_or_else(missing)?;
             incomplete |= saved.folders.len() != point.scope.folders.len();
@@ -179,24 +179,13 @@ impl<'a> Selection<'a> {
                 combine(parts.iter().map(|part| &part.point.scope))?,
             )
         };
-        let base = history::common_base(&saved.folders).ok_or_else(missing)?;
-        let mut kept = BTreeSet::new();
-        for id in ids {
-            let beside = book.kept_beside(&id).map_err(|error| storage(&error))?;
-            if !beside.is_empty()
-                && let Some(point) = book.point(&id)?
-            {
-                let root = point.base()?;
-                for path in beside {
-                    let full = root.join(path);
-                    if point.covered_by(&saved, &full)
-                        && let Ok(name) = full.strip_prefix(base)
-                    {
-                        kept.insert(name.to_string_lossy().into_owned());
-                    }
-                }
-            }
+        if let Some(key) = &key {
+            ids.extend(
+                book.receipts_with_kept_files(&job.project, key)
+                    .map_err(|error| storage(&error))?,
+            );
         }
+        let kept = Self::kept(book, ids, &mut saved, &current, job.restore.is_none())?;
         Ok(Self {
             parts,
             saved,
@@ -207,6 +196,45 @@ impl<'a> Selection<'a> {
             restores,
             incomplete,
         })
+    }
+
+    fn kept(
+        book: &Book,
+        ids: Vec<String>,
+        saved: &mut Scope,
+        current: &[&Scope],
+        reviewing_work: bool,
+    ) -> Result<BTreeSet<String>, ProjectError> {
+        let mut files = Vec::new();
+        for id in ids {
+            let beside = book.kept_beside(&id).map_err(|error| storage(&error))?;
+            if beside.is_empty() {
+                continue;
+            }
+            let Some(point) = book.point(&id)? else { continue };
+            let root = point.base()?;
+            for path in beside {
+                let full = root.join(path);
+                let Some(folder) = point.folder_at(&full) else { continue };
+                if !saved.folders.contains(folder) {
+                    if !reviewing_work
+                        || point.parent.is_none()
+                        || !current.iter().any(|scope| scope.folders.contains(folder))
+                        || !restore::available(folder)
+                    {
+                        continue;
+                    }
+                    saved.folders.push(folder.clone());
+                }
+                files.push(full);
+            }
+        }
+        let base = history::common_base(&saved.folders).ok_or_else(missing)?;
+        Ok(files
+            .iter()
+            .filter_map(|file| file.strip_prefix(base).ok())
+            .map(|name| name.to_string_lossy().into_owned())
+            .collect())
     }
 
     pub(super) fn base(&self) -> Result<&Path, ProjectError> {
@@ -235,10 +263,16 @@ impl<'a> Selection<'a> {
             } else {
                 BTreeMap::new()
             };
-            let originals = if point.parent.is_some() {
-                book.sources(&point.id).map_err(|error| storage(&error))?
+            let (originals, fallback) = if let Some(parent) = &point.parent {
+                let turn = book.point(parent)?.ok_or_else(missing)?;
+                let fallback = if turn.scope.folders == point.scope.folders {
+                    parent
+                } else {
+                    &point.id
+                };
+                (book.sources(&point.id).map_err(|error| storage(&error))?, fallback)
             } else {
-                BTreeMap::new()
+                (BTreeMap::new(), &point.id)
             };
             for (source, file) in files {
                 let full = base.join(&file.path);
@@ -247,11 +281,8 @@ impl<'a> Selection<'a> {
                     let name = local.to_str().ok_or_else(missing)?;
                     if let Some(original) = originals.get(name) {
                         sources.insert(file.path.clone(), original.clone());
-                    } else {
-                        let member = point.parent.as_ref().unwrap_or(&point.id);
-                        if *member != self.parent || base != root {
-                            sources.insert(file.path.clone(), (member.clone(), name.to_owned()));
-                        }
+                    } else if *fallback != self.parent || base != root {
+                        sources.insert(file.path.clone(), (fallback.clone(), name.to_owned()));
                     }
                 }
                 if file.now.is_none() {

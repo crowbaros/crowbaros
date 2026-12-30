@@ -1950,13 +1950,30 @@ fn selective_undo_locates_a_displaced_edit_when_a_copy_expires_before_take_back(
     fs::write(&beside, "mine").unwrap();
     kit.restart();
     job.keeper = kit.keeper.clone();
-    let Recovery::Preview(group) = job.run().unwrap() else {
+    let Recovery::Preview(group) = job.clone().run().unwrap() else {
         panic!()
     };
     assert!(group.incomplete);
     assert_eq!(fs::read_to_string(&beside).unwrap(), "mine");
     assert_eq!(group.not_covered.len(), 1, "{group:?}");
     assert_eq!(Path::new(&group.base).join(&group.not_covered[0]), beside);
+    let mut parent = job.clone();
+    parent.selection = RecoveryScope::Turn;
+    parent.members.truncate(1);
+    parent.thread.clone_from(&parent.members[0].thread);
+    parent.turn = parent.members[0].turn;
+    let Recovery::Preview(turn) = parent.run().unwrap() else {
+        panic!()
+    };
+    assert!(turn.not_covered.is_empty(), "{turn:?}");
+    fs::rename(kit.root.join("copy-0"), kit.outer.join("saved")).unwrap();
+    kit.write("copy-0/pages/draft", "replacement");
+    let Recovery::Preview(replaced) = job.run().unwrap() else {
+        panic!()
+    };
+    assert!(replaced.not_covered.is_empty(), "{replaced:?}");
+    assert_eq!(replaced.folders, [kit.full("copy-1")]);
+    assert_eq!(kit.text("copy-0/pages/draft"), "replacement");
 }
 
 #[test]
