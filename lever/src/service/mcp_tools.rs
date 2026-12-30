@@ -24,7 +24,7 @@ mod thread_search;
 use super::decode::McpCall;
 use super::delegation::Card;
 use super::instances::{ProjectCaller, ProjectCheck};
-use super::proposed::Proposed;
+use super::proposed::AllowedWork;
 use super::record::ReadScope;
 use super::secrets::boottime;
 use super::shares::{CaptureSite, PendingInputOp};
@@ -43,7 +43,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-pub(super) use tasks::{RoleCall, stale_caller, task_reply};
+pub(super) use tasks::{stale_caller, task_reply};
 
 const ELSEWHERE: &str = "elsewhere";
 
@@ -71,14 +71,6 @@ impl Confirmation {
             Self::Removal(_) | Self::Action(_) | Self::Image(_) | Self::Launch(_) | Self::Project(_) => None,
         }
     }
-}
-
-struct AllowedWork {
-    inherited_goal: bool,
-    goal: Option<crowbar_protocol::lever::GoalWork>,
-    text: String,
-    members: Vec<Proposed>,
-    elsewhere: Option<Vec<Proposed>>,
 }
 
 struct Approval {

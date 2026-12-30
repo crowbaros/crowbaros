@@ -1,6 +1,7 @@
 use super::super::decode::MainCaller;
 use super::super::delegation::{CHECKING_SIGN_IN, NO_ELIGIBLE_HARNESS, Proposal, TargetsQuery, takes_work};
 use super::super::instances::ProjectCheck;
+use super::super::proposed::RoleCall;
 use super::super::turns::WorkingTurn;
 use super::super::wire::ReplyFrame;
 use super::{Approval, McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp, mcp_result};
@@ -79,12 +80,6 @@ fn stop_reply(mut outcome: RequestOutcome, thread: &str, tasks: Result<Vec<TaskS
         message: &message,
     }));
     outcome
-}
-
-pub(in crate::service) struct RoleCall {
-    arguments: serde_json::Value,
-    meta: Option<String>,
-    approval: Option<Approval>,
 }
 
 pub(super) enum TaskTool {
@@ -427,7 +422,7 @@ impl Service {
                                 Box::new(RoleCall {
                                     arguments: call.arguments.clone(),
                                     meta: call.meta_session.map(str::to_owned),
-                                    approval,
+                                    work: approval.and_then(|approval| approval.work),
                                 }),
                             ),
                         ));
@@ -705,7 +700,13 @@ impl Service {
                     tool: mcp::TOOL_DELEGATE,
                     arguments: &call.arguments,
                 },
-                call.approval,
+                call.work.map(|work| Approval {
+                    turn: caller.turn,
+                    arrived: caller.arrived,
+                    work: Some(work),
+                    workspace: None,
+                    replaces: request.replaces,
+                }),
                 Some((&caller, roster)),
                 log,
             );

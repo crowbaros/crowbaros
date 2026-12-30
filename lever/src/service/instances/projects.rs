@@ -308,7 +308,7 @@ pub(in super::super) enum ProjectCheck {
         request: Box<DelegateGroup>,
         bridge: Option<(
             Box<super::super::decode::MainCaller>,
-            Box<super::super::mcp_tools::RoleCall>,
+            Box<super::super::proposed::RoleCall>,
         )>,
     },
     Handoff {
